@@ -344,7 +344,42 @@ function checkTells({ texts, add }) {
   }
 }
 
-function review(dir, { commands = false, sizes = false, tells = false } = {}) {
+// Allowed backticked names in the Octocode family: hosts, executables and packages; the repo-only dev skill; and
+// the package-owned skills staged beside the public ones, which a single-skill run in this repository cannot see.
+const NOT_SKILLS = new Set(['octocode-code', 'octocode-mcp', 'octocode-native', 'octocode-agents-communication', 'octocode-dev', 'octocode-graph', 'octocode-chrome-devtools']);
+const SKILL_MENTION = /`([a-z0-9]+(?:-[a-z0-9]+)+)`/g;
+
+const skillsIn = (folder) => readdirSync(folder, { withFileTypes: true })
+  .filter((entry) => (entry.isDirectory() || entry.isSymbolicLink()) && existsSync(join(folder, entry.name, 'SKILL.md')))
+  .map((entry) => entry.name);
+
+/** Skill folder names in the collection that holds dir; a repo-only skills-dev skill also sees the other collections. */
+function siblingSkills(dir) {
+  const collection = dirname(realpathSync(dir));
+  if (basename(collection) !== 'skills-dev') return skillsIn(collection);
+  const root = dirname(collection);
+  return readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules').flatMap((entry) => skillsIn(join(root, entry.name)));
+}
+
+// A backticked name in the family the skill shares with another known skill (octocode-…) is a skill reference;
+// it must name a skill in this run or beside this one. A line that says "when installed" or "if installed" names
+// a skill that ships elsewhere.
+function checkSkillReferences({ dir, name, texts, known, add }) {
+  const names = new Set([name, ...siblingSkills(dir), ...known]);
+  const family = `${name.split('-')[0]}-`;
+  if (!name.includes('-') || [...names].filter((item) => item.startsWith(family)).length < 2) return;
+  for (const [path, text] of texts) {
+    withoutFences(text).split('\n').forEach((lineText, index) => {
+      if (/\b(?:when|if) installed\b/i.test(lineText)) return;
+      for (const [, mention] of lineText.matchAll(SKILL_MENTION)) {
+        if (!mention.startsWith(family) || names.has(mention) || NOT_SKILLS.has(mention)) continue;
+        add('WARN', 'skill-reference-unknown', `${path}:${index + 1} names \`${mention}\`, which no skill in this run or beside this one provides; fix the name, or say it applies when installed.`, { file: path, line: index + 1 });
+      }
+    });
+  }
+}
+
+function review(dir, { commands = false, sizes = false, tells = false, known = new Set() } = {}) {
   const name = basename(dir);
   const findings = [];
   const add = (level, code, message, at = {}) => findings.push({ level, code, message, ...at });
@@ -354,7 +389,7 @@ function review(dir, { commands = false, sizes = false, tells = false } = {}) {
   }
   const files = filesUnder(dir);
   const texts = new Map(files.filter((path) => path.endsWith('.md')).map((path) => [path, readFileSync(join(dir, path), 'utf8')]));
-  const ctx = { dir, name, files, texts, skill: texts.get('SKILL.md') || '', add };
+  const ctx = { dir, name, files, texts, known, skill: texts.get('SKILL.md') || '', add };
   checkFrontmatter(ctx);
   checkLayout(ctx);
   checkDocLength(ctx);
@@ -362,6 +397,7 @@ function review(dir, { commands = false, sizes = false, tells = false } = {}) {
   for (const [path, text] of texts) checkDocLinks(ctx, path, text);
   const reachable = checkRouting(ctx);
   checkScripts(ctx);
+  checkSkillReferences(ctx);
   if (commands) checkCommandFlags(ctx);
   if (tells) checkTells(ctx);
   return { skill: name, path: dir, findings, ...(sizes ? { sizes: routeSizes(ctx, reachable) } : {}) };
@@ -577,6 +613,21 @@ function selfTestTells(skill) {
   rmSync(join(skill, 'references/c.md'));
 }
 
+// Part 9: a backticked skill name in prose must name a skill in this run or beside the reviewed one.
+function selfTestSkillReferences(dir) {
+  const collection = join(dir, 'named');
+  for (const name of ['octocode-alpha', 'octocode-beta']) {
+    mkdirSync(join(collection, name), { recursive: true });
+    writeFileSync(join(collection, name, 'SKILL.md'), `---\nname: ${name}\ndescription: "Use when an example needs review."\n---\n\n# Example\n`);
+  }
+  const alpha = join(collection, 'octocode-alpha');
+  writeFileSync(join(alpha, 'SKILL.md'), `${readFileSync(join(alpha, 'SKILL.md'), 'utf8')}\nHand off to \`octocode-beta\`, then \`octocode-gamma\`; on \`octocode-code\` hosts skip it.\nOffload to \`octocode-delta\` when installed. Run \`octocode-alpha --help\`.\n\n\`\`\`text\n\`octocode-epsilon\`\n\`\`\`\n`);
+  const line = readFileSync(join(alpha, 'SKILL.md'), 'utf8').split('\n').findIndex((text) => text.startsWith('Hand off')) + 1;
+  const unknown = review(alpha).findings.filter((item) => item.code === 'skill-reference-unknown');
+  if (unknown.length !== 1 || unknown[0].level !== 'WARN' || unknown[0].file !== 'SKILL.md' || unknown[0].line !== line || !unknown[0].message.includes('octocode-gamma')) throw new Error(`an unknown skill name was missed, or a known, allowlisted, "when installed" or fenced one was flagged: ${JSON.stringify(unknown)}`);
+  if (review(alpha, { known: new Set(['octocode-gamma']) }).findings.some((item) => item.code === 'skill-reference-unknown')) throw new Error('a skill named elsewhere in the run was flagged');
+}
+
 function selfTest() {
   const dir = mkdtempSync(join(tmpdir(), 'skill-review-'));
   try {
@@ -589,6 +640,7 @@ function selfTest() {
     selfTestCommandFlags(skill);
     selfTestEscapingLinks(skill);
     selfTestTells(skill);
+    selfTestSkillReferences(dir);
     console.log('PASS skill-review-self-test');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
@@ -601,7 +653,8 @@ if (args.includes('--help') || args.includes('-h')) {
   console.log('--sizes adds UTF-8 bytes per skill: description, entry (SKILL.md) and each routed document (sizes in --json; a line per skill otherwise).');
   console.log(`--tells also warns on writing tells in each skill's Markdown, outside fenced code: tell-must-never (uppercase MUST or NEVER outside code spans, counted per file with its lines; a slash-joined MUST/NEVER names the words and is not counted) and tell-repeated-sentence (a sentence, list item or table cell of ${MIN_SENTENCE_WORDS} or more words found in two or more files after case and whitespace folding, with every file:line; table headers and items that are only code or links are skipped).`);
   console.log('Every run also warns on link-escapes-skill: a Markdown link outside fenced code that resolves outside the skill folder (a ../ path out of it or a root-absolute /path), which a standalone install does not ship; URLs such as https: are not checked, and repo-only skills in a skills-dev collection are exempt.');
-  console.log('Output: findings carry level, code and message; link-escapes-skill and the tell findings also carry file and line. Exit 1 when any ERROR is found; WARN alone exits 0.');
+  console.log(`Every run also warns on skill-reference-unknown: a backticked name outside fenced code, in the name family the skill shares with another known skill (octocode-...), that names no skill in this run or in the reviewed skill's collection folder; a line that says "when installed" or "if installed" is skipped, and ${[...NOT_SKILLS].join(', ')} (hosts, executables, packages, the repo-only dev skill and package-owned skills) are allowed.`);
+  console.log('Output: findings carry level, code and message; link-escapes-skill, skill-reference-unknown and the tell findings also carry file and line. Exit 1 when any ERROR is found; WARN alone exits 0.');
   process.exit(0);
 }
 if (args.includes('--self-test')) { selfTest(); process.exit(0); }
@@ -621,8 +674,9 @@ function skillDirs(target, collection = false) {
   return collection || children.length ? children : [target];
 }
 const dirs = [...new Set(targets.flatMap(target => skillDirs(target, args.includes('--collections'))))];
+const known = new Set(dirs.map((dir) => basename(dir)));
 const results = dirs.map((dir) => {
-  try { return review(dir, { commands: args.includes('--commands'), sizes: args.includes('--sizes'), tells: args.includes('--tells') }); }
+  try { return review(dir, { commands: args.includes('--commands'), sizes: args.includes('--sizes'), tells: args.includes('--tells'), known }); }
   catch (error) { return { skill: basename(dir), path: dir, findings: [{ level: 'ERROR', code: 'read-failed', message: error.message }] }; }
 });
 const errorCount = results.flatMap((item) => item.findings).filter((item) => item.level === 'ERROR').length;

@@ -34,6 +34,7 @@ pub(super) fn rust_server_config(
         )])),
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     }
 }
 

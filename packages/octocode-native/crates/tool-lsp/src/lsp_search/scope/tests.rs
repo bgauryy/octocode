@@ -491,6 +491,7 @@ fn cargo_caches_are_unloaded_for_either_spelling_of_build_scripts_off() {
             env: None,
             max_memory_mb: None,
             source: Default::default(),
+            light_load: false,
         };
         config.language_id = Some(language.into());
         scope.serve_with(&config).cargo_caches_unloaded

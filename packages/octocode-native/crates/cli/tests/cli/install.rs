@@ -53,7 +53,7 @@ fn install_scopes_list_status_and_remove_round_trip() {
     ]);
     assert!(removed.status.success(), "{}", stderr(&removed));
     assert!(
-        stdout(&removed).contains("Undo: octocode install --rollback "),
+        stdout(&removed).contains("Undo: octocode-mcp install --rollback "),
         "{}",
         stdout(&removed)
     );
@@ -115,12 +115,44 @@ fn install_writes_npx_latest_and_never_octo_mcp() {
         .output()
         .expect("write");
     assert!(written.status.success(), "{}", stderr(&written));
+    // This home has no GitHub token: the next steps say how to add one.
+    let steps = stdout(&written);
     assert!(
-        stdout(&written).contains("Next: restart cursor")
-            && stdout(&written).contains("octocode auth status"),
-        "{}",
-        stdout(&written)
+        steps.contains("No GitHub token found")
+            && steps.contains("Sign in once:    npx -y octocode-mcp auth login")
+            && steps.contains("--ide cursor --pass-env --force")
+            && steps.contains("Then restart cursor.")
+            && steps.contains("docs/CONFIGURATION.md#github-token-for-mcp"),
+        "{steps}"
     );
+    // With a token, reinstalling over the same entry keeps the plain restart line.
+    let signed_in = workspace
+        .cli()
+        .env("GH_TOKEN", "test-token")
+        .args(["install", "--ide", "cursor", "--force"])
+        .output()
+        .expect("write with a token");
+    assert!(signed_in.status.success(), "{}", stderr(&signed_in));
+    let steps = stdout(&signed_in);
+    assert!(
+        steps.contains("Next: restart cursor") && steps.contains("octocode-mcp auth status"),
+        "{steps}"
+    );
+    assert!(!steps.contains("No GitHub token"), "{steps}");
+    // JSON says the same as a field, for an agent that installs for the user.
+    for (token, found) in [(None, false), (Some("test-token"), true)] {
+        let mut command = workspace.cli();
+        if let Some(token) = token {
+            command.env("GH_TOKEN", token);
+        }
+        let reply = command
+            .args(["install", "--ide", "cursor", "--force", "--json"])
+            .output()
+            .expect("install --json");
+        assert!(reply.status.success(), "{}", stderr(&reply));
+        let reply: serde_json::Value = serde_json::from_str(stdout(&reply)).expect("json");
+        assert_eq!(reply["githubToken"], found, "{reply}");
+    }
     let installed: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&config).expect("mcp.json"))
             .expect("written json");

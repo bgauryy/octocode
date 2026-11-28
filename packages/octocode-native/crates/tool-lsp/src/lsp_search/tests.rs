@@ -104,3 +104,30 @@ pub(super) fn write_executable(path: &std::path::Path, contents: impl AsRef<[u8]
     octocode_io::atomic::write_atomic_mode(path, contents.as_ref(), 0o700, false)
         .expect("write an executable fixture");
 }
+
+/// What a call with a deadline may take past it: the call ends its waits
+/// a reserve before the deadline, and a loaded machine shapes the row late.
+pub(super) const DEADLINE_SLACK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `row` carries one warning naming the server's open work: it starts with
+/// `opening` (the server and its work), states the seconds so far, and ends
+/// with the retry advice.
+pub(super) fn assert_still_working(row: &serde_json::Value, opening: &str) {
+    const RETRY: &str = " s so far. The work continues in the background; retry this call.";
+    let named = row["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|warning| warning.starts_with(opening))
+        .collect::<Vec<_>>();
+    assert_eq!(named.len(), 1, "one warning names the work: {row}");
+    let seconds = named[0]
+        .strip_prefix(opening)
+        .and_then(|rest| rest.strip_suffix(RETRY))
+        .and_then(|seconds| seconds.parse::<u64>().ok());
+    assert!(
+        seconds.is_some(),
+        "the warning states the seconds so far: {row}"
+    );
+}

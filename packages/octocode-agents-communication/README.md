@@ -41,32 +41,43 @@ npx -y @octocodeai/octocode-agents-communication /cli --help
 npx -y @octocodeai/octocode-agents-communication /cli skill --json
 ```
 
-The bare executable serves MCP over stdio and needs an identity (a `--session required` error means none was supplied); `/cli` runs operations. [Entry points](docs/INTERFACES.md) covers input forms, lifecycle and package imports. `skill --json` returns `instructions`, `packageRoot` and `referenceRoot`; resolve the guide's documentation links under `referenceRoot`.
+The bare executable serves MCP over stdio; started without `--session` or `--managed`, it lists only the `init` tool, which creates the identity. `/cli` runs operations, and an operation that acts as an agent needs `--session` (`missing required flag: --session` means none was supplied). [Entry points](docs/INTERFACES.md) covers input forms, lifecycle and package imports. `skill --json` returns `instructions`, `packageRoot` and `referenceRoot`; resolve the guide's documentation links under `referenceRoot`.
 
 Requirements and the companion skill: [installation](docs/INSTALLATION.md).
 
 ## Requirements and limits
 
-- **Runtime:** Node.js `^24.15.0` and its built-in `node:sqlite`; nothing else to install ([installation](docs/INSTALLATION.md#install-the-cli-and-companion-skill)). Only the current schema v9 is supported. Incompatible databases are left unchanged; preserve them and select a fresh explicit `--database` path. All operational entities use strict types and enforced identity/workspace relationships.
+- **Runtime:** Node.js `>=24.15.0` and its built-in `node:sqlite`; nothing else to install ([installation](docs/INSTALLATION.md#install-the-cli-and-companion-skill)). Only the current schema v9 is supported. Incompatible databases are left unchanged; preserve them and select a fresh explicit `--database` path. All operational entities use strict types and enforced identity/workspace relationships.
 - **Upgrading:** run one runtime per database. Earlier releases held the delivery-owner lock as a file lock and this one holds a socket, so the two do not exclude each other: stop every old `listen`, `dispatch` and `run` before starting new ones ([DB.md](docs/DB.md#cleanup-and-conformance)).
 - **Database path:** On Unix, SQLite opens at most 504 bytes of resolved path (symlinks followed); Windows delegates path limits to its VFS/OS. An overlong Unix `--database` is refused before creating files ([DB.md](docs/DB.md#identity-and-discovery)).
 - **Numbers:** `5.0` is the integer `5`; `5.5` still fails an `integer` field ([entry points](docs/INTERFACES.md#supply-cli-input)).
 - **`activity` `pathRegex`:** a JavaScript `RegExp` with the `u` flag under a timeout; other dialects' syntax is refused ([commands](docs/COMMANDS.md#activity-pathregex)).
-- **Worker cleanup:** a managed `run` worker killed outright leaves a watchdog that kills the vendor's process group on POSIX; Windows has no equivalent and leaks the vendor process tree ([service protocol](docs/SERVICE_PROTOCOL.md#identity-and-capabilities)). The Windows named-pipe owner lock is untested.
+- **Worker cleanup:** when a managed `run` worker receives SIGKILL, its watchdog stops the vendor's process group on POSIX; Windows has no equivalent and leaks the vendor process tree ([service protocol](docs/SERVICE_PROTOCOL.md#identity-and-capabilities)). The Windows named-pipe owner lock is untested.
 - **Messages:** requests, progress, and notices use the same `parts` envelope. Reply requirements and context IDs are explicit; task content has no implicit effects on leases, recipients, or evidence references.
 
 ## Start with the CLI
 
-Use two participating sessions: `coordinator` sends the request and `api-reviewer` answers it. In each session, set up the `comm` and `agent` helpers, `join` with that session's own name and actual host vendor, and set `COMMUNICATION_SESSION` to the returned `id` (or to the host-supplied binding) as in [installation](docs/INSTALLATION.md#reuse-or-create-the-binding). The helpers are POSIX; installation also covers Windows.
-
-With the helpers set, advertise the task and list peers:
+Use two sessions on one checkout: `coordinator` sends the request and `api-reviewer` answers it. In each session, define the helpers with the same two absolute paths, then `join` with that session's own name and its actual host as `vendor`:
 
 ```sh
+COMMUNICATION_WORKSPACE=/absolute/repo-or-worktree
+COMMUNICATION_DB=/absolute/shared/communication.sqlite
+comm() { npx -y @octocodeai/octocode-agents-communication /cli "$@" --json --workspace "$COMMUNICATION_WORKSPACE" --database "$COMMUNICATION_DB"; }
+comm join '{"name":"coordinator","vendor":"codex"}'
+```
+
+`join` prints the new identity's `id`. Within 60 seconds, set `COMMUNICATION_SESSION` to that `id` and renew presence for 10 minutes; a raw identity expires 60 seconds after `join`:
+
+```sh
+COMMUNICATION_SESSION=EXACT_DB_AGENT_ID
+agent() { comm "$@" --session "$COMMUNICATION_SESSION"; }
 agent heartbeat '{"ttlMs":600000,"task":"Review API compatibility","status":"busy"}'
 comm peers
 ```
 
-Confirm both sessions appear in `peers`. In `coordinator`, send a message containing text parts. Set `replyRequired` when you expect a correlated request outcome:
+Repeat both blocks in the second session with `"name":"api-reviewer"`. The helpers are POSIX shell; for Windows and for reusing a host-supplied binding, see [installation](docs/INSTALLATION.md#reuse-or-create-the-binding). Confirm both sessions appear in `peers`.
+
+In `coordinator`, send a message containing text parts. Set `replyRequired` when you expect a correlated request outcome:
 
 ```sh
 agent send_message '{"to":"api-reviewer","parts":[{"text":"Review src/api.ts for compatibility. Return a list of risks with evidence."}],"replyRequired":true,"reasoning":"Resolve API compatibility before handoff","key":"api-review-1","contextId":"api-review"}'
@@ -94,11 +105,11 @@ agent complete '{"message":ANSWER_MESSAGE_ID}'
 
 Replace `ANSWER_MESSAGE_ID` with the answer's message `id`. Complete an FYI with `message` or `messages` only. Leave unfinished requests pending; a receipt or acknowledgement proves neither task success nor approval. See [workflow details](docs/WORKFLOW.md#request-progress-and-final-answer).
 
-Raw identities expire after 60 seconds; the walkthrough heartbeat keeps this one for ten minutes. Renew before expiry ([presence rules](docs/WORKFLOW.md#presence-and-lease-expiry)), use [managed MCP](#connect-through-mcp) for a maintained connection, and run `agent leave` when your process owns the lifecycle.
+Renew presence before the 10 minutes end ([presence rules](docs/WORKFLOW.md#presence-and-lease-expiry)), use [managed MCP](#connect-through-mcp) for a maintained connection, and run `agent leave` in each session when you finish.
 
 ## Coordinate edits and share evidence
 
-Before changing a shared path, acquire a reservation and check `ok:true`:
+Before changing a shared path, acquire a lease and check `ok:true`:
 
 ```sh
 agent lock '{"path":"src/api.ts","reasoning":"Implement the reviewed API change"}'
@@ -207,6 +218,6 @@ node packages/octocode-agents-communication/bin/octocode-agents-communication.mj
 yarn workspace @octocodeai/octocode-agents-communication verify
 ```
 
-`build` bundles the runtime into `dist/` with its type declarations; `lint` checks the generated catalog types and runs oxlint; `typecheck` checks `src/` and `tests/`; `verify` runs lint, typecheck and the Node regression tests; the repo-root `docs:verify` checks this package's Markdown links and anchors. Checks cover the local platform only. To try an unpublished npm tarball: `npx -y --package /absolute/package.tgz octocode-agents-communication /cli --help`.
+`build` bundles the runtime into `dist/` with its type declarations; `lint` checks the generated catalog types and runs oxlint; `typecheck` checks `src/` and `tests/`; `verify` runs lint, typecheck and the Node regression tests; `node skills-dev/octocode-dev/scripts/dev.mjs docs:verify` checks this package's Markdown links and anchors. Checks cover the local platform only. To try an unpublished npm tarball: `npx -y --package /absolute/package.tgz octocode-agents-communication /cli --help`.
 
 The packed package and real Pi, Claude and Codex workers are checked by hand: [operations](docs/OPERATIONS.md#verify-concurrent-native-workers).

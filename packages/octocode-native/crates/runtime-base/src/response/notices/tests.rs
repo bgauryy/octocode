@@ -3,7 +3,7 @@
 use super::place;
 use serde_json::{Value, json};
 
-const CAUSE: &str = "GitHub rate limit reached (rateLimited); it resets at 2999-01-01T00:00:00Z. Run `octocode auth login` for a higher quota.";
+const CAUSE: &str = "GitHub rate limit reached (rateLimited); it resets at 2999-01-01T00:00:00Z. Run `npx -y octocode-mcp auth login` for a higher quota.";
 
 fn evidence(notices: &[&str]) -> Value {
     json!({"data": {"files": [], "notices": notices}})

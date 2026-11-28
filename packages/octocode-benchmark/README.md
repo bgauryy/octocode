@@ -1,7 +1,5 @@
 # Octocode benchmark
 
-[Latest 17-tool scorecard](results/rounds/20.2.0-2026-11-20-independent-ratings/SCORECARD.md) — 8 independent raters, 12 dimensions per tool, every claim checked against ground truth ([how it is measured](briefs/independent-raters.md)). Earlier rounds are summarized in the [version timeline](results/README.md#version-timeline); their files are in git history.
-
 Does Octocode give an AI agent correct, source-backed answers with less context and less
 waiting than the tools an expert would otherwise use, and is each version ready? This package is the one
 home of Octocode's checks and benchmarks, as behavioral docs (what to check, what to compare it against,
@@ -10,11 +8,13 @@ of stored results. Checks and capability rounds are run by direct calls and judg
 and no pass/fail exit codes: questions, repositories and instructions define the work, and a person or agent
 reads the answers. A research round is run, judged, counted and replayed by the [harness](harness/README.md).
 
+Every stored round, newest first, with its build and headline: the [version timeline](results/README.md#version-timeline). Tool ratings use independent raters scoring 12 dimensions per tool against ground truth ([how ratings are measured](briefs/independent-raters.md)). Rounds dropped from `results/rounds/` remain in git history.
+
 | Doc | What it owns |
 |---|---|
 | [CHECKS.md](CHECKS.md) | Every check of Octocode, core tools first: the tool review and 1–10 ratings, end to end, per tool, workflows, security, skills, and the areas other packages own |
 | [METHOD.md](METHOD.md) | Benchmark rounds: arms, isolation, what to measure, blind judging, aggregation, accepting a cost claim, comparing a new version, what a round records |
-| [harness/](harness/README.md) | The research-round harness, driven by a round manifest: `dev bench run`, `judge`, `analyze` (paired ratios with intervals, the per-field ledger) and `replay` (the evidence gate between two pinned builds) |
+| [harness/](harness/README.md) | The research-round harness, driven by a round manifest: `dev.mjs bench run`, `judge`, `analyze` (paired ratios with intervals, the per-field ledger) and `replay` (the evidence gate between two pinned builds) |
 | [COMPARISONS.md](COMPARISONS.md) | Each Octocode tool and workflow against its expert competitor (rg, ast-grep, graphify, gh and gh-lean, registries, OSV, RTK, Headroom), and what "better" means |
 | [briefs/](briefs/) | What an agent is handed: [runner](briefs/runner.md), [judge](briefs/judge.md), [arm briefs](briefs/arms/), [check-local](briefs/check-local.md) and [check-github](briefs/check-github.md) capability rounds, [independent raters](briefs/independent-raters.md) (12-dimension tool ratings), and the [scorecard](briefs/SCORECARD.md) every round fills in |
 | [questions/](questions/README.md) | Specific capability questions for all 17 tools, plus the GitHub and local research sets |
@@ -47,7 +47,7 @@ flowchart LR
    `results/rounds/<version>-<date>/` and add the version to the
    [timeline](results/README.md#version-timeline). A new headline also updates the results index.
 
-## Current tool ratings
+## Rate each tool
 
 Use [one question file per tool](questions/tools/README.md), the shared CLI/MCP checks in
 [CHECKS.md](CHECKS.md), and the [1–10 rubric](RATINGS.md). Rate every tool separately, including
@@ -55,10 +55,11 @@ Use [one question file per tool](questions/tools/README.md), the shared CLI/MCP 
 and cache behavior; a passed schema check alone is not a passed tool. The [results index](results/README.md)
 links completed rounds and their exact builds.
 
-## Historical research results
+## Results
 
-The following results describe their named builds and dates. They are not measurements of the
-current local binary. Current capability comparisons and per-tool ratings live in the round reports.
+These historical results describe their named builds and dates, not the local binary you
+build today. Later capability comparisons and per-tool ratings are in the round reports of the
+[results index](results/README.md).
 
 ### GitHub research, 30 questions
 
@@ -92,7 +93,7 @@ xychart-beta
 | **Characters per question** | Text that reached the model: tool output plus the agent's commands and final answer. Characters measure text volume, not exact token usage or provider billing. |
 | **Characters vs Octocode v20** | The setup's characters divided by v20's, per question, averaged as a geometric mean (which resists outliers), with a bootstrap 95% interval. Below 1× means the setup was leaner. |
 | **Questions where v20 used fewer characters** | On how many of the 30 questions v20 used fewer characters than this setup. |
-| **Speed** | From a paired timing run on one machine ([Speed](#speed)). **In a session** means v20's warm `octocode serve` process is running; a **cold call** has nothing running yet. **not measured:** no fair `gh` timing exists, because the 2026-08 campaign timed Octocode through an `npx` start on every call. |
+| **Speed** | From a paired timing run on one machine ([Speed](#speed)). **In a session** means v20's warm `octocode-mcp serve` process is running; a **cold call** has nothing running yet. **not measured:** no fair `gh` timing exists, because the 2026-08 campaign timed Octocode through an `npx` start on every call. |
 
 Where the comparison numbers come from:
 
@@ -121,8 +122,9 @@ Where the comparison numbers come from:
 | Is v20 as lean as gh lean? | gh lean used 0.47× v20's characters (95% CI 0.39–0.57); v20 leaner on 2 of 30 | **Reject**: gh lean is about 2× leaner |
 | Is the v18 comparison like-for-like? | Different judge model and pass count, runs 11 weeks apart | **Inconclusive** for exact sizes; confirm with a same-day rerun |
 
-The full v20 run is in `results/github30-v20-2026-10-29/` (`REPORT.md`, `per-question.md`, verdicts,
-logs, timing). Totals: 467,696 characters over all 30 questions, against v18's 663,319.
+Totals: 467,696 characters over all 30 questions, against v18's 663,319. The run's per-question
+numbers are the [GitHub 30 baseline](results/baselines/github30.md); its raw folder,
+`github30-v20-2026-10-29` (report, verdicts, logs and timing), is gitignored and not in a fresh checkout.
 
 ### Local code against a lean shell, 30 questions
 
@@ -139,7 +141,6 @@ Octocode's local tools against a lean shell, on the [local-core](questions/local
 
 By question kind, the shell's characters against Octocode's: basic 0.70×, advanced 0.99×, edge cases 0.53×, workflow 1.04×. Correctness differs slightly by pair because each pair is a separate blind verdict; the table shows Octocode's score from the pair against the shell.
 
-
 ### Package lookup
 
 `artifactSearch` against `npm view` and the registries' JSON (2026-11-04, characters only):
@@ -154,7 +155,7 @@ Both versions ran on the same machine against the same work:
 - **Work:** GitHub reads pinned to one axios commit, plus two local repositories: tokio (about 2k files) and a TypeScript monorepo (about 19k files).
 
 v20 is timed two ways:
-- **v20 warm** is normal use. After a session's first call, the CLI hands each read-only call to its background `octocode serve` process.
+- **v20 warm** is normal use. After a session's first call, the CLI hands each read-only call to its background `octocode-mcp serve` process.
 - **v20 cold** is a single call with nothing running yet.
 
 | 7 tasks per group, median ms summed | v18 | v20 cold | **v20 warm** | Warm vs v18 | Cold vs v18 |
@@ -163,7 +164,7 @@ v20 is timed two ways:
 | Local tools, tokio | 1,378 | 2,823 | **710** | **2.30× faster** | 2.0× slower |
 | Local tools, 19k-file TypeScript repo | 2,668 | 4,868 | **2,645** | **1.51× faster** | 1.9× slower |
 
-The two ratio columns are geometric means of the seven tasks' own ratios, so they differ from a ratio of the summed medians, which gives warm 1.40×, 1.94× and 1.01×. The gains are uneven. On GitHub, file outline (13×) and package lookup (8×) carry the mean through v20's response cache, while repo lookup (805 → 1,296 ms) and repo tree (515 → 870 ms) got slower even when warm. Raw per-task medians: `results/github30-v20-2026-10-29/timing/v18-vs-v20.json`.
+The two ratio columns are geometric means of the seven tasks' own ratios, so they differ from a ratio of the summed medians, which gives warm 1.40×, 1.94× and 1.01×. The gains are uneven. On GitHub, file outline (13×) and package lookup (8×) carry the mean through v20's response cache, while repo lookup (805 → 1,296 ms) and repo tree (515 → 870 ms) got slower even when warm.
 
 The chart shows v20's speed relative to v18 (1.0 = the same; higher is faster):
 
@@ -193,7 +194,7 @@ Single calls, v20 warm against v18:
 > [!NOTE]
 > **Part of the GitHub speedup is caching.** Warm GitHub times include v20's response cache, which v18 does not have. For example, the outline task re-read files the previous task had just fetched: 65 ms vs 852 ms.
 
-Raw data: `results/github30-v20-2026-10-29/timing/v18-vs-v20.json` and `v18-vs-v20.log`. To time a new release the same way: fresh CLI processes, 5 reps per task with the order rotated and a different query each rep, GitHub reads pinned to one commit plus the `rust` and `huge-ts` clones, and each version timed warm and cold ([COMPARISONS.md](COMPARISONS.md#version-against-version)).
+The raw timing (`timing/v18-vs-v20.json` and `.log` in that gitignored folder) is not tracked. To time a new release the same way: fresh CLI processes, 5 reps per task with the order rotated and a different query each rep, GitHub reads pinned to one commit plus the `rust` and `huge-ts` clones, and each version timed warm and cold ([COMPARISONS.md](COMPARISONS.md#version-against-version)).
 
 > [!IMPORTANT]
 > Run `yarn workspace @octocodeai/octocode-native build` (the host release build) before timing. `build:dev` installs a **debug** binary, which is several times slower.
@@ -215,7 +216,7 @@ These historical single runs on November 3, 2026 estimated main-agent tokens fro
 
 The Java corpus had 26 known matching files. Section assessment found 25 with two extra candidates. Filtering just the search hits found 14. Exact filename search used the least context when only filenames were needed.
 
-A row for one named fact in a large document was withdrawn: its source document has changed since, and a later re-check found that the reported `evaluate` size came from four questions, not one. To measure it again, sum the response characters of every page of a whole read (`octocode localFetch '{"queries":[{"path":"<document>"}]}'`, following `responsePagination.next`) and compare them with the response characters of one `evaluate` question on the same `localFetch` source, as in the [classification guide](../../docs/OCTOCODE_CLASIFY.md); take Jev tokens from that call's provider usage. Each `evaluate` is billed.
+A row for one named fact in a large document was withdrawn: its source document has changed since, and a later re-check found that the reported `evaluate` size came from four questions, not one. To measure it again, sum the response characters of every page of a whole read (`octocode-mcp localFetch '{"queries":[{"path":"<document>"}]}'`, following `responsePagination.next`) and compare them with the response characters of one `evaluate` question on the same `localFetch` source, as in the [classification guide](../../docs/OCTOCODE_CLASIFY.md); take Jev tokens from that call's provider usage. Each `evaluate` is billed.
 
 Offering it is not the same as using it. In a paired run over 40 local and 30 GitHub questions (2026-10-13, `gpt-5.6-terra`), agents made no `clasify` or goal calls in the enabled arm, so no general saving appeared: enabled ÷ disabled character ratios were 1.009 (95% CI 0.885–1.137) locally and 1.041 (0.923–1.179) on GitHub.
 
@@ -235,9 +236,8 @@ Offering it is not the same as using it. In a paired run over 40 local and 30 Gi
    - Keep one canonical field name; do not add aliases to conceal stale instructions.
 5. **Benchmark hygiene:**
    - **Build:** time release builds only.
-   - **Primer:** check the [Octocode arm brief](briefs/arms/octocode.md) against `octocode schema` for each release.
+   - **Primer:** check the [Octocode arm brief](briefs/arms/octocode.md) against `octocode-mcp schema` for each release.
    - **Concurrency:** serialize paired timing windows and honor provider rate-limit responses; record shared-host interference.
-
 
 ## Layout and checks
 

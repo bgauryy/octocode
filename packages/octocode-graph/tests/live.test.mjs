@@ -548,7 +548,7 @@ test('a refused file listing stops with the native cause', () => {
 test('runs reuse one frozen image and replacing the source cannot change a running image', async () => {
   const { freezeExecutable } = await import('../src/runtime/lib/pin-cli.ts');
   const folder = tempDir('graph-pin-');
-  const source = join(folder, 'octocode');
+  const source = join(folder, 'octocode-mcp');
   writeFileSync(source, 'first');
   const cache = join(folder, 'cache');
   const first = await freezeExecutable(source, cache);
@@ -885,11 +885,11 @@ test('a full refresh can repeat its run header while event numbers advance', asy
   assert.deepEqual(readEvents(dir), events);
 });
 
-test('the graph package resolves its engine through the declared octocode dependency outside a checkout', () => {
+test('the graph package resolves its engine through the declared octocode-mcp dependency outside a checkout', () => {
   const root = tempDir('graph-mcp-dependency-');
   const req = createRequire(import.meta.url);
   const pkg = req('../package.json');
-  assert.ok(pkg.dependencies?.octocode);
+  assert.ok(pkg.dependencies?.['octocode-mcp']);
   const bin = join(root, 'native');
   writeFileSync(bin, '#!/bin/sh\necho graph-package-test\n', { mode: 0o755 });
   const env = {

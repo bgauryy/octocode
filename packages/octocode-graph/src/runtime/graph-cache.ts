@@ -320,7 +320,7 @@ export interface ChunkRequest {
   extensions: ReadonlySet<string>;
 }
 
-/** The lspSearch route that serves an extension, as `octocode lsp-server status --json` lists it. */
+/** The lspSearch route that serves an extension, as `octocode-mcp lsp-server status --json` lists it. */
 interface Route {
   extension?: string;
   available?: boolean;
@@ -1058,7 +1058,7 @@ function restoreChunk(
 // ---- what the engine reads besides the tree ----
 
 let settingsMemo: Promise<{ files: string[] }> | undefined;
-// The Octocode config files the engine reads (global and project .octocoderc and .env), from `octocode config`.
+// The Octocode config files the engine reads (global and project .octocoderc and .env), from `octocode-mcp config`.
 function settingsFilesOnce() {
   settingsMemo ??= (async () => {
     try {

@@ -21,10 +21,13 @@ const slotFiles = dir => (existsSync(dir) ? readdirSync(dir).filter(name => /^sl
 const record = (dir, n) => JSON.parse(readFileSync(path.join(dir, `slot-${n}.json`), 'utf8'));
 const settledWithin = (promise, ms) => Promise.race([promise.then(() => true), new Promise(resolve => setTimeout(resolve, ms, false))]);
 
-/** A child holding a slot under `tmp` (its os.tmpdir()), started by the CLI form. Resolves once the slot is taken. */
+/**
+ * A child holding a slot under `tmp` (its os.tmpdir()), started by the CLI form. Resolves once the slot is taken.
+ * It inherits neither the caller's held slot nor its lane, so what it records is the test's alone.
+ */
 function cliHolder(tmp, script, extraEnv = {}) {
   const child = spawn(process.execPath, [SCRIPT, '--', process.execPath, '-e', script], {
-    env: { ...process.env, TMPDIR: tmp, [HELD_ENV]: '', ...extraEnv },
+    env: { ...process.env, TMPDIR: tmp, [HELD_ENV]: '', [LANE_ENV]: '', ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const output = { stdout: '', stderr: '' };

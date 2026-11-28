@@ -82,7 +82,7 @@ export function dataOf(
   return data;
 }
 
-// One graph tool call through the CLI's generated tool command (`octocode graphQuery --json '<envelope>'`).
+// One graph tool call through the CLI's generated tool command (`octocode-mcp graphQuery --json '<envelope>'`).
 // A fresh query carries the response budget; a continuation is the tool's own input, sent unchanged.
 export const graphCall: GraphRun = (tool, input, { onStderr } = {}) =>
   octocode([tool, '--json', JSON.stringify(input)], {

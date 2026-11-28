@@ -468,7 +468,7 @@ fn no_hits_a_failure_and_a_first_page_differ_on_stdout() {
     let cases = cases();
     let outs: Vec<String> = cases.iter().take(3).map(|case| text(case).out).collect();
     assert!(outs[0].ends_with(
-        "# pagination: lines 1-3 of 58\n# next.nextPage: octocode localSearch '{\"cursor\":\"cursor2.search-page\"}'"
+        "# pagination: lines 1-3 of 58\n# next.nextPage: octocode-mcp localSearch '{\"cursor\":\"cursor2.search-page\"}'"
     ), "{}", outs[0]);
     assert_eq!(outs[1], "# status: empty");
     assert_eq!(
@@ -537,7 +537,7 @@ fn the_response_page_comes_before_the_rows_next_page() {
         at("cursor2.response-page") < at("cursor2.search-page"),
         "{out}"
     );
-    assert!(out.contains("\n# next: octocode "), "{out}");
+    assert!(out.contains("\n# next: octocode-mcp "), "{out}");
 }
 
 /// (b) Stdout and stderr together carry every string and number of the JSON
@@ -792,14 +792,14 @@ fn a_batch_row_without_content_states_its_status() {
     assert!(
         lines
             .notes
-            .contains("# results[0] related[0]: octocode localSearch "),
+            .contains("# results[0] related[0]: octocode-mcp localSearch "),
         "{}",
         lines.notes
     );
     assert!(
         lines
             .notes
-            .contains("# results[1] related[0]: octocode structureSearch "),
+            .contains("# results[1] related[0]: octocode-mcp structureSearch "),
         "{}",
         lines.notes
     );
@@ -840,7 +840,7 @@ fn the_text_view_follows_a_three_page_response_to_its_end() {
             .out;
         let stated: Vec<&str> = out
             .lines()
-            .filter(|line| line.starts_with("# next: octocode localSearch "))
+            .filter(|line| line.starts_with("# next: octocode-mcp localSearch "))
             .collect();
         match stated.as_slice() {
             [] => break,

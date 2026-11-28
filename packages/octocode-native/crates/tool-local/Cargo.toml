@@ -39,13 +39,10 @@ octocode-tools-shared = { path = "../tools-shared" }
 sha2 = { workspace = true }
 octocode-engine = { path = "../engine", features = ["test-hooks"] }
 tempfile = { workspace = true }
-wiremock = { workspace = true }
 octocode-runtime-base = { path = "../runtime-base", features = ["test-support"] }
 octocode-tools-shared = { path = "../tools-shared", features = ["test-support"] }
 octocode-test-support = { path = "../test-support" }
 octocode-io = { path = "../io" }
-secrecy = { workspace = true }
-tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "sync", "time", "signal", "process", "io-util"] }
 
 [lints]
 workspace = true

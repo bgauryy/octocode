@@ -44,8 +44,8 @@ generated tool commands with the standard `{queries:[...]}` envelope, exactly as
 does. Use `--json` for machine callers, including errors:
 
 ```sh
-octocode --json graphBuild '{"queries":[{"path":".","keep":10}]}'
-octocode --json graphQuery '{"queries":[{"operation":"stats","path":"."}]}'
+octocode-mcp --json graphBuild '{"queries":[{"path":".","keep":10}]}'
+octocode-mcp --json graphQuery '{"queries":[{"operation":"stats","path":"."}]}'
 octocode-graph schema graphQuery --view query
 ```
 
@@ -64,7 +64,7 @@ its enclosing directory have separate snapshot histories. Use the directory for
 cross-file callers and imports. Evidence paths still identify the original source.
 
 `graphBuild` accepts one query per call; `graphQuery` accepts up to five. On the
-CLI, `graphQuery` runs on the warm `octocode serve` server like every read-only tool.
+CLI, `graphQuery` runs on the warm `octocode-mcp serve` server like every read-only tool.
 Each query opens its selected snapshot and reads the tables and evidence it needs;
 decoded graph snapshots are not retained across queries. `graphBuild`
 writes, so it runs in the calling process and prints its progress (`graphBuild:

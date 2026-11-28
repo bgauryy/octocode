@@ -59,7 +59,7 @@ fn lists_counts_and_empty_results() {
     );
     assert_eq!(lines.notes, "# matchCount 0");
     assert!(
-        !lines.out.contains("octocode localSearch"),
+        !lines.out.contains("octocode-mcp localSearch"),
         "prose is never promoted to a command"
     );
 }

@@ -23,7 +23,7 @@ impl ToolPackage {
 
     pub(super) const fn cli(self) -> &'static str {
         match self {
-            Self::Research => "octocode",
+            Self::Research => "octocode-mcp",
             Self::Graph => "octocode-graph",
         }
     }
@@ -31,7 +31,7 @@ impl ToolPackage {
     /// The command that runs this package without installing it.
     pub(super) const fn launch(self) -> &'static str {
         match self {
-            Self::Research => "npx -y octocode",
+            Self::Research => "npx -y octocode-mcp",
             Self::Graph => "npx -y @octocodeai/octocode-graph",
         }
     }

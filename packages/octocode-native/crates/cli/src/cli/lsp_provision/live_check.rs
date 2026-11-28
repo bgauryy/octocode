@@ -1,4 +1,4 @@
-//! `octocode lsp-server status --live`: start servers and complete `initialize`.
+//! `octocode-mcp lsp-server status --live`: start servers and complete `initialize`.
 use super::status::{absolute_path, routes};
 use octocode_engine::lsp::client::NativeLspClient;
 use octocode_engine::lsp::config::{

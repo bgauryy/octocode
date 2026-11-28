@@ -5,7 +5,7 @@ description: "Load this skill first when asked to remove dead code, duplicate he
 
 # Octocode clean agentic code
 
-1. Record the requested scope, existing edits and affected checks before cleanup. Save each affected check's baseline report (JUnit XML, TAP, JSON, or a list of failing check names) and coverage report under `<workspace>/.octocode/tmp/octocode-clean-agentic-code/`; mark a blocked baseline.
+1. Record the requested scope, existing edits and affected checks before cleanup. Save each affected check's baseline report (JUnit XML, TAP, JSON, or a list of failing check names) and coverage report under `<workspace>/.octocode/tmp/octocode-clean-agentic-code/`; mark a blocked baseline. Skip the baselines when the request is report-only (no edits).
 2. List literal candidates with [scan-signals](scripts/scan-signals.mjs): `node <skill-folder>/scripts/scan-signals.mjs [paths] --diff <base>` for the change (omit `--diff` to audit whole paths). Judge each JSON-line candidate with the reference below that names its `signal`; exit 1 only means rows were printed.
 3. For each candidate, check semantic references, public entry points, configuration, dynamic loading and external consumers. Use Octocode `lspSearch` references and exact `localSearch` reads. An empty search alone cannot justify deletion.
 4. Keep live contracts. Defer uncertain removals with the check that would settle them. Group proven removals into reversible batches, update their callers and regenerate derived files at their source. Flag authentication, authorization, deletion, billing and public API changes for human review. Explain any rewrite beyond the candidates, or a file where `git diff --numstat` shows more added than deleted lines (an untracked file counts as all added).

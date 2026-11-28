@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkVersions, parseArgs, parseSpec } from '../check-versions.mjs';
@@ -17,6 +17,8 @@ const registry = {
   request: { 'dist-tags': { latest: '2.88.2' }, versions: { '2.88.2': { deprecated: 'request has been deprecated' } } },
   '@types/node': { 'dist-tags': { latest: '26.6.10' }, versions: { '20.19.43': {}, '26.6.10': {} } },
   vite: { 'dist-tags': { latest: '8.3.8' }, versions: { '8.3.8': {} } },
+  '@vitest/coverage-v8': { 'dist-tags': { latest: '5.1.2' }, versions: { '5.1.2': {
+    peerDependencies: { vitest: '5.1.2', '@vitest/browser': '5.1.2' }, peerDependenciesMeta: { '@vitest/browser': { optional: true } } } } },
 };
 registry.vitest.versions['5.1.2'].peerDependencies['@types/node'] = '^22.0.0 || >=24.0.0';
 registry.vitest.versions['5.1.2'].peerDependenciesMeta['@types/node'] = { optional: true };
@@ -47,6 +49,13 @@ test('required peers outside the set are listed; optional peers are not', async 
   const report = await run(['vitest']);
   assert.deepEqual(report.missingPeers, [{ package: 'vitest', peer: 'vite', range: '^8.0.0' }]);
   assert.equal(report.ok, true, 'a missing peer is advice, not a failure');
+});
+
+test("a template's dev dependencies are a complete install set: no required peer is left out", async () => {
+  const template = JSON.parse(readFileSync(new URL('../../templates/node-ts/template.json', import.meta.url), 'utf8'));
+  const report = await run(template.devDependencies);
+  assert.deepEqual(report.errors, []);
+  assert.deepEqual(report.missingPeers, [], 'Yarn installs no peer itself: the template must list it');
 });
 
 test('deprecations, engine misfits and unknown packages fail the check', async () => {

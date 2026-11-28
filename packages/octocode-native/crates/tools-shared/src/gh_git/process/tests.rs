@@ -267,42 +267,37 @@ fn real_git_refuses_a_transport_outside_the_allow_list() {
     );
 }
 
-/// End to end with real git against a loopback server that challenges: git
-/// hands its environment through `git-remote-http` to the helper, which
-/// answers git's exact prompts for this origin (port included), so the
-/// retried request carries the token as HTTP Basic.
+/// A loopback server that challenges a request without credentials (401)
+/// and answers one carrying them (404), recording each request's
+/// `Authorization`, until it has answered the authorized retry or the run
+/// it serves has returned ([`ChallengeServer::finish`]). A connection that
+/// fails part-way records nothing.
 #[cfg(unix)]
-#[test]
-fn real_git_sends_the_token_after_a_challenge_from_the_authorized_origin() {
-    use std::io::{BufRead, BufReader, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    // The server waits for git's two requests only until git's own deadline has passed: a run
-    // that ends without the authorized retry fails the test with git's error, never hangs it.
-    listener
-        .set_nonblocking(true)
-        .expect("nonblocking listener");
-    let serve_until = Instant::now() + Duration::from_secs(30);
-    let server = std::thread::spawn(move || {
-        let mut authorizations = Vec::new();
-        while authorizations.len() < 2 && Instant::now() < serve_until {
-            let mut stream = match listener.accept() {
-                Ok((stream, _)) => stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(20));
-                    continue;
-                }
-                Err(error) => panic!("accept: {error}"),
-            };
-            stream.set_nonblocking(false).expect("blocking stream");
-            stream
-                .set_read_timeout(Some(Duration::from_secs(20)))
-                .expect("read timeout");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+struct ChallengeServer {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<Vec<Option<String>>>,
+}
+
+#[cfg(unix)]
+impl ChallengeServer {
+    /// A request git sends cannot take longer to read than git's run.
+    fn start(read_timeout: Duration) -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        use std::sync::atomic::Ordering;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let answer = move |mut stream: std::net::TcpStream| -> std::io::Result<Option<String>> {
+            stream.set_nonblocking(false)?;
+            stream.set_read_timeout(Some(read_timeout))?;
+            let mut reader = BufReader::new(stream.try_clone()?);
             let mut authorization = None;
             loop {
                 let mut line = String::new();
-                if reader.read_line(&mut line).expect("read") == 0 || line == "\r\n" {
+                if reader.read_line(&mut line)? == 0 || line == "\r\n" {
                     break;
                 }
                 if let Some((name, value)) = line.split_once(':')
@@ -316,38 +311,92 @@ fn real_git_sends_the_token_after_a_challenge_from_the_authorized_origin() {
             } else {
                 "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"fixture\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             };
-            stream.write_all(response.as_bytes()).expect("write");
-            authorizations.push(authorization);
-            if authorizations.last().is_some_and(Option::is_some) {
-                break;
+            stream.write_all(response.as_bytes())?;
+            Ok(authorization)
+        };
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = std::sync::Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            let mut authorizations = Vec::new();
+            while authorizations.len() < 2 && !stopped.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        if let Ok(authorization) = answer(stream) {
+                            let authorized = authorization.is_some();
+                            authorizations.push(authorization);
+                            if authorized {
+                                break;
+                            }
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(error) => panic!("accept: {error}"),
+                }
             }
-        }
-        authorizations
-    });
+            authorizations
+        });
+        Self { port, stop, thread }
+    }
+
+    /// The `Authorization` of each request answered, once the run has
+    /// returned: it sends nothing more.
+    fn finish(self) -> Vec<Option<String>> {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.thread.join().expect("server")
+    }
+}
+
+/// End to end with real git against a loopback server that challenges: git
+/// hands its environment through `git-remote-http` to the helper, which
+/// answers git's exact prompts for this origin (port included), so the
+/// retried request carries the token as HTTP Basic.
+#[cfg(unix)]
+#[test]
+fn real_git_sends_the_token_after_a_challenge_from_the_authorized_origin() {
     let home = octocode_runtime_base::test_support::Fixture::new();
-    let url = format!("http://127.0.0.1:{port}/o/r.git");
     let token = "ghp_fixtureToken123";
-    let ran = SystemGit::with_env(&BTreeMap::new()).run(
-        &GitRunRequest {
-            args: vec!["ls-remote".into(), url.clone().into()],
-            timeout: Duration::from_secs(20),
-            label: "challenge fixture".into(),
-            authorization: Some(token),
-            authorization_url: Some(&url),
-            stdin: None,
-        },
-        &GitRunControl {
-            cancellation: &octocode_runtime_base::execution::cancel::NeverCancel,
-            deadline: Instant::now() + Duration::from_secs(25),
-            home: &home.0,
-        },
-    );
-    let error = ran.expect_err("the fixture serves no repository");
+    // git runs the askpass helper this run writes, a file no warm-up can
+    // reach: the OS assesses a new executable on its first run, which under
+    // parallel load takes seconds (macOS). A run its timeout ended tested
+    // nothing and is repeated with a longer one, against a server of its own,
+    // so the requests compared are one run's. The server serves until git
+    // returns: a run that ends without the authorized retry fails the test
+    // with git's error, never hangs it.
+    let timeouts = [20, 60].map(Duration::from_secs);
+    let (error, authorizations) =
+        octocode_runtime_base::process_fixture::until_set_up(&timeouts, |timeout| {
+            let server = ChallengeServer::start(timeout);
+            let url = format!("http://127.0.0.1:{}/o/r.git", server.port);
+            let ran = SystemGit::with_env(&BTreeMap::new()).run(
+                &GitRunRequest {
+                    args: vec!["ls-remote".into(), url.clone().into()],
+                    timeout,
+                    label: "challenge fixture".into(),
+                    authorization: Some(token),
+                    authorization_url: Some(&url),
+                    stdin: None,
+                },
+                &GitRunControl {
+                    cancellation: &octocode_runtime_base::execution::cancel::NeverCancel,
+                    deadline: Instant::now() + timeout + Duration::from_secs(5),
+                    home: &home.0,
+                },
+            );
+            let authorizations = server.finish();
+            match ran {
+                Err(error) if error.code == ErrorCode::Timeout => None,
+                ran => Some((
+                    ran.expect_err("the fixture serves no repository"),
+                    authorizations,
+                )),
+            }
+        });
     octocode_runtime_base::test_support::checks::assert_absent(
         &serde_json::json!(error.message),
         token,
     );
-    let authorizations = server.join().expect("server");
     assert_eq!(
         authorizations,
         [None, Some(format!("Basic {}", basic_credential(token)))],

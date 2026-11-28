@@ -19,7 +19,7 @@ For a launcher failure, inspect the helper for the route that failed: [host dete
 
 | Need | Run / check |
 |---|---|
-| Cross-vendor one-off send without a reply | `python3 "$RELAY" send --workspace "$REPO" --to codex:THREAD_UUID --session "$OPERATOR" --file message.txt` (optional `--reply-required --context ID --key KEY`). |
+| Cross-vendor one-off send without a reply | `python3 "$RELAY" send --workspace "$REPO" --to VENDOR:ID --session "$OPERATOR" --file message.txt` (any store vendor; optional `--reply-required --context ID --key KEY`). |
 | Ongoing same-vendor native proxy | `python3 "$RELAY" start --native --worker-vendor "$VENDOR" --workspace "$REPO" --task "$TASK"`. A separate session, not a member of the operator's team; use the managed route for durable reply correlation. |
 | Native discovery | Claude: `claude agents --cwd "$REPO" --json`, then `ListAgents`/`SendMessage`. Codex: `codex agents` is an interactive roster; `codex queue --thread "$THREAD_ID" --message "$TEXT"` queues to a verified UUID with that thread's model. Octocode: `agent` type `coordinate` `list`. |
 | A2A peers with operator-supplied Agent Cards | Needs `uv` and the official `a2a` CLI: `python3 "$RELAY" start --card "worker=$CARD_URL" --once --deliver worker message.txt`. Repeat `--card` per peer; use `--task "$TASK"` instead of `--deliver` for conversational routing; omit `--once` for an interactive relay. Keep returned task/context IDs and artifacts; inspect the existing task after an uncertain send. |

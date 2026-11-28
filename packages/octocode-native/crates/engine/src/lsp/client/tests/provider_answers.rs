@@ -70,6 +70,7 @@ fn fresh_requests_observe_each_provider_answer() {
             ])),
             max_memory_mb: None,
             source: Default::default(),
+            light_load: false,
         });
         client.start().await.expect("fake server starts");
         let line = |scope: ResponseScope| {
@@ -234,6 +235,7 @@ fn open_documents_follow_their_files_and_never_replay_older_answers() {
             )])),
             max_memory_mb: None,
             source: Default::default(),
+            light_load: false,
         });
         client.start().await.expect("fake server starts");
         client

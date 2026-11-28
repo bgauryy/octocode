@@ -35,6 +35,7 @@ fn ts_config() -> LspLanguageServerConfig {
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     }
 }
 
@@ -171,6 +172,7 @@ fn configurable_server(
         ),
         max_memory_mb,
         source: Default::default(),
+        light_load: false,
     };
     (tmp, root, config)
 }

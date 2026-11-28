@@ -1,6 +1,7 @@
 // `search ... --provider`: the top rows of a search, judged by the classification provider the user configured for
-// Octocode's clasify tool (classification.api, classification.apiHost, classification.model in @octocodeai/config;
-// no setting of its own), and reranked by fusing that judgment with the model-free ranking. Node only: the query
+// Octocode's clasify tool (@octocodeai/config classification.api, classification.apiHost and classification.model,
+// whose env names are OCTOCODE_TYPESAFE_KEY, OCTOCODE_TYPESAFE_HOST and OCTOCODE_CLASSIFICATION_MODEL; no setting of
+// its own), and reranked by fusing that judgment with the model-free ranking. Node only: the query
 // engine stays pure and marks the request (stats.provider: 'requested'); the CLI, MCP and the viewer server call
 // withProvider on the answer. Without a configured provider clasify refuses before sending anything, and the answer
 // stays exactly the model-free one with a warning that says so. No embeddings: no Octocode setting names an
@@ -89,7 +90,7 @@ function sourceOf(root: string, row: Row) {
 
 /**
  * A search answer reranked by the configured classification provider when it asked for one (`--provider`);
- * every other answer as it is. `call` runs the octocode CLI (lib.ts octocode).
+ * every other answer as it is. `call` runs octocode-mcp (lib.ts octocode).
  */
 export async function withProvider(
   r: QueryResult,

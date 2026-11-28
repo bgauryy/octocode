@@ -62,7 +62,7 @@ const TASKS = {
   verify: ['Full repo contract: oxlint baseline (the one oxlint run), core lint-copy sync, dedupe, docs, per-package verify:own', [OXLINT_BASELINE, script('core-lint-sync.mjs'), health('verify')]],
   'health:check': ['Required workspace scripts exist', [health('check')]],
   'health:report': ['Workspace script matrix', [health('report')]],
-  'check-outputs': ['Build outputs and host native version/contract match (--all checks every staged platform)', [health('check-outputs')]],
+  'check-outputs': ['Build outputs and host native version/contract match (--all checks every staged platform and refuses a debug build)', [health('check-outputs')]],
   clean: ['Remove every workspace build output (dist/, out/, native target/ + staged binaries)', [yarn('workspaces', 'foreach', '-A', 'run', 'clean')]],
   'clean:cache': ['Drop stale native build copies; compiled dependencies stay warm', [yarn('workspace', '@octocodeai/octocode-native', 'clean:cache')]],
   'prune:rust': ['Delete native target/ outputs no build:dev, test:rust or lint:rust run of the last 7 days used, and copied binaries; refuses while cargo runs ([--dry-run] [--days N])', [['node', [path.join(NATIVE, 'scripts', 'target-hygiene.cjs'), 'prune']]]],

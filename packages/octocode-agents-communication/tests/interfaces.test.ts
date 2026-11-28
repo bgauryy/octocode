@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import manifest from '../package.json' with { type: 'json' };
 import { createCommunicationCli } from '../dist/cli.js';
-import { commandHelp, parseCommandInput } from 'octocode-mcp-cli';
+import { commandHelp, parseCommandInput } from '@octocodeai/mcp-to-cli';
 import type { JsonRecord } from './json-record.ts';
 import { execFileSync, root, tempWorkspace } from './helpers.ts';
 import { readFileSync } from 'node:fs';

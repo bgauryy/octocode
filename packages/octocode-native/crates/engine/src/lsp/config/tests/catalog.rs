@@ -14,6 +14,7 @@ fn server_languages_keep_catalog_order_and_drop_unresolved_servers() {
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     let languages = server_languages_with(
         |extension| match extension {
@@ -56,6 +57,7 @@ fn a_rustup_proxy_resolves_only_when_the_toolchain_rustup_selects_ships_the_comp
         env: Some(view_env(&view).into_iter().collect()),
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     let resolves = |command: &std::path::Path| {
         with_view(view.clone(), || server_command_resolves(&config(command)))
@@ -101,7 +103,7 @@ fn node_launcher_never_treats_the_native_octocode_binary_as_node() {
     )));
     assert!(is_node_executable(std::path::Path::new("C:/node.exe")));
     assert!(!is_node_executable(std::path::Path::new(
-        "/usr/local/bin/octocode"
+        "/usr/local/bin/octocode-mcp"
     )));
 }
 
@@ -265,6 +267,7 @@ fn a_users_clangd_fallback_flags_replace_the_cuda_default() {
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     crate::lsp::config::apply_server_default_options(&mut config, None, None);
     crate::lsp::config::apply_server_default_options(&mut config, None, None);

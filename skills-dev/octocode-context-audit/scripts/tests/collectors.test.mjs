@@ -59,6 +59,29 @@ test("malformed transcript entries are ignored while valid calls survive", t => 
   assert.ok(result.report.findings.some(finding => finding.subject === "transcript coverage"));
 });
 
+test("shell calls of the octocode-mcp command count as octocode CLI use", t => {
+  const f = fixture(t);
+  const project = join(f.home, ".claude", "projects", f.workspace.replace(/[^A-Za-z0-9]/g, "-"));
+  mkdirSync(project, { recursive: true });
+  const commands = [
+    "octocode-mcp localSearch '{}'",
+    "npx -y octocode-mcp auth status",
+    "node packages/octocode-mcp/dist/index.js schema",
+    "/usr/local/bin/octocode-mcp schema",
+    "npx -y octocode-mcp",
+    "npx -y octocode-mcp@latest",
+    "octocode localSearch '{}'",
+    "octocode-mcp-vscode schema",
+  ];
+  const lines = commands.map((command, id) => JSON.stringify({ message: { content: [{ type: "tool_use", name: "Bash", id: String(id), input: { command } }] } }));
+  writeFileSync(join(project, "session.jsonl"), `${lines.join("\n")}\n`);
+  const result = run(f, ["--no-probe"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.report.usage.shell["octocode CLI"], 6);
+  assert.equal(result.report.usage.shell["other (octocode)"], 1);
+  assert.equal(result.report.usage.shell["other (octocode-mcp-vscode)"], 1);
+});
+
 test("absent transcript directory is empty, while directory and stat failures mark coverage incomplete", t => {
   const f = fixture(t);
   const absent = run(f, ["--all-projects", "--no-probe"]);

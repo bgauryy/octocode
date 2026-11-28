@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stageSkills } from '../../octocode/scripts/stage-skills.mjs';
+import { stageSkills } from '../../octocode-mcp/scripts/stage-skills.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const output = resolve(process.argv[2]);

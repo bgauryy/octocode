@@ -15,6 +15,7 @@ fn mirrored_config(root: &Path, home: &Path) -> LspLanguageServerConfig {
         env: None,
         max_memory_mb: None,
         source: crate::lsp::types::ServerSource::Path,
+        light_load: false,
     };
     mirror_database(&mut config, home);
     config

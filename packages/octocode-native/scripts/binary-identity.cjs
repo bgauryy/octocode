@@ -3,8 +3,8 @@
 /**
  * Static identity of a staged platform binary, read from its bytes on any
  * host: executable format and CPU (Mach-O, ELF, PE), the ELF interpreter and
- * the newest GLIBC_ version it requires, and the embedded package version and
- * contract fingerprint. `pack-release.cjs` checks every
+ * the newest GLIBC_ version it requires, the embedded package version and
+ * contract fingerprint, and the release profile (no debug build). `pack-release.cjs` checks every
  * platform package against `bin/platform.cjs` with it; only a run on the
  * target proves the binary works.
  */
@@ -13,7 +13,7 @@ const { readFileSync, statSync } = require('fs');
 const path = require('path');
 const { PLATFORMS, executableName, platformPackageName } = require('../bin/platform.cjs');
 const { GLIBC_FLOOR } = require('./build-native.cjs');
-const { expectedFingerprint } = require('./stage-binary.cjs');
+const { expectedFingerprint, isDebugBuild } = require('./stage-binary.cjs');
 
 const FORMAT_BY_OS = { darwin: 'mach-o', linux: 'elf', win32: 'pe' };
 const MACHO_CPU = { 0x0100000c: 'arm64', 0x01000007: 'x64' };
@@ -101,7 +101,7 @@ function readPackage(dir) {
   const manifest = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
   const platform = Object.keys(PLATFORMS).find(suffix => platformPackageName(suffix) === manifest.name);
   if (!platform) throw new Error(`${dir}: ${manifest.name} is not a package of bin/platform.cjs`);
-  return { platform, version: manifest.version, binary: path.join(dir, executableName('octocode', PLATFORMS[platform].os)) };
+  return { platform, version: manifest.version, binary: path.join(dir, executableName(PLATFORMS[platform].os)) };
 }
 
 /** Static checks of one platform package dir, as `[{ name, ok, detail }]`. */
@@ -117,6 +117,7 @@ function identityChecks(dir, fingerprint = expectedFingerprint()) {
     { name: 'arch', ok: header.arch === target.arch, detail: `${header.arch}, want ${target.arch}` },
     { name: 'embeddedVersion', ok: bytes.includes(version), detail: version },
     { name: 'embeddedFingerprint', ok: bytes.includes(fingerprint), detail: fingerprint },
+    { name: 'releaseProfile', ok: !isDebugBuild(bytes), detail: 'a debug build (build:dev stages one) is not a release; rebuild with build:publish' },
   ];
   if (header.format === 'elf') checks.push({ name: 'libc', ...libcCheck(target.libc, header) });
   // A zip artifact or a Windows checkout drops the mode bit; npm packs what the file has.

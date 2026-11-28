@@ -70,6 +70,25 @@ test('a join waits on every producer that is not accepted; a failed producer can
   assert.deepEqual(cancelled.neverReady, [{ id: 'join', cause: 'cancelled-producer', via: ['c-out', 'c'] }]);
 });
 
+test('a failed producer lists the waiting tasks it holds, through every task that waits on it', () => {
+  const plan = {
+    available: ['spec'],
+    tasks: [
+      task('build', { inputs: ['spec'], output: 'lib', status: 'failed' }),
+      task('alt', { inputs: ['spec'], output: 'docs', status: 'running' }),
+      task('test', { inputs: ['lib'], output: 'report' }),
+      task('ship', { inputs: ['report', 'docs'], status: 'blocked' }),
+      task('other', { inputs: ['docs'] }),
+    ],
+  };
+  const result = analyze(plan);
+  assert.deepEqual(result.failed, [{ id: 'build', blocks: ['test', 'ship'] }]);
+  assert.equal(result.counts.failed, 1);
+  assert.equal(result.ok, true, 'a failed task can be redone: not a plan defect');
+  assert.deepEqual(analyze({ tasks: [task('lone', { status: 'failed' })] }).failed, [{ id: 'lone', blocks: [] }]);
+  assert.deepEqual(analyze({ tasks: [task('a', { output: 'x' }), task('b', { inputs: ['x'] })] }).failed, []);
+});
+
 test('without a change the plan is clean: ready and waiting tasks only, exit 0', () => {
   const { status, json } = run(['--plan', 'changed-contract.json']);
   assert.equal(status, 0);

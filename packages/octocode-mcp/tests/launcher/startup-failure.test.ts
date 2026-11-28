@@ -2,7 +2,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   STARTUP_FAILURE_REPLY_MS,
   failStartup,
+  servesMcp,
 } from '../../src/startup-failure.js';
+
+describe('servesMcp', () => {
+  it('is the server bare on a pipe and as `mcp`, never bare in a terminal or for a command', () => {
+    expect(servesMcp([], false)).toBe(true);
+    expect(servesMcp(['mcp'], false)).toBe(true);
+    expect(servesMcp(['mcp'], true)).toBe(true);
+    expect(servesMcp([], true)).toBe(false);
+    for (const args of [
+      ['auth', 'login'],
+      ['--help'],
+      ['schema'],
+      ['localSearch', 'mcp'],
+    ]) {
+      expect(servesMcp(args, false), args.join(' ')).toBe(false);
+    }
+  });
+});
 
 describe('failStartup', () => {
   let written: string[];

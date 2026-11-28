@@ -363,6 +363,30 @@ fn trust_fetched_code_reaches_server_discovery() {
     assert!(roots(json_fixture(r#"{"lsp": {"trustFetchedCode": true}}"#)).is_empty());
 }
 
+/// The fetched-code roots stay known when trusted: a server rooted in one
+/// loads light. Untrusted, the same roots are refused before any load.
+#[test]
+fn fetched_code_roots_stay_light_load_roots_when_trusted() {
+    let home = tempfile::tempdir().expect("home");
+    let cwd = tempfile::tempdir().expect("cwd");
+    let light = |rc: Value| {
+        runtime(home.path(), cwd.path(), &rc)
+            .lsp_execution_config()
+            .discovery()
+            .light_load_roots
+    };
+    for rc in [json!({}), json!({"lsp": {"trustFetchedCode": true}})] {
+        let roots = light(rc);
+        for root in [
+            octocode_tool_github::gh_clone_repo::storage::clones_root(home.path()),
+            octocode_tool_github::gh_structure::materialize::materialize_root(home.path()),
+            octocode_tools_shared::source_capture::url::capture_root(home.path()),
+        ] {
+            assert!(roots.contains(&root), "{root:?} in {roots:?}");
+        }
+    }
+}
+
 /// `security.credentialFiles: allow` opens credential-named files to local
 /// reads and searches, with secret values still redacted, and keeps saved work
 /// off disk. Graphs and classifier reads never read them.

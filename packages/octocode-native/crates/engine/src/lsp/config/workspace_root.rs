@@ -35,6 +35,13 @@ pub(super) static SOURCE_FAMILIES: std::sync::LazyLock<Vec<(&str, Vec<&str>)>> =
 pub(super) const SKIPPED_DIRS: &[&str] =
     &["node_modules", "target", "dist", "build", "out", "vendor"];
 
+/// The directories a representative-file walk does not enter
+/// ([`SKIPPED_DIRS`]): what no file chosen to start a server sits under.
+#[must_use]
+pub fn representative_skipped_dirs() -> &'static [&'static str] {
+    SKIPPED_DIRS
+}
+
 /// Project markers checked (in priority order) to pick a language server for a
 /// workspace root that has no file of its own. `tsconfig.json` is the strongest
 /// TypeScript signal; a bare `package.json` ranks last because npm wrappers
@@ -69,6 +76,19 @@ const WORKSPACE_ROOT_MARKERS: &[(&str, &str)] = &[
     ("jsconfig.json", ".js"),
     ("package.json", ".ts"),
 ];
+
+/// Each built-in project marker with the source extensions (without the
+/// dot) of the server it selects ([`SOURCE_FAMILIES`]), in priority order.
+pub(super) fn marker_sources() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
+    WORKSPACE_ROOT_MARKERS
+        .iter()
+        .filter_map(|(marker, extension)| {
+            let (_, sources) = SOURCE_FAMILIES
+                .iter()
+                .find(|(probe, _)| *probe == js_family(extension))?;
+            Some((*marker, sources.as_slice()))
+        })
+}
 
 /// The project markers that select a language server for a workspace root,
 /// in priority order (each once).

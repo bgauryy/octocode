@@ -15,7 +15,7 @@ const { execFileSync } = require('child_process');
 const { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } = require('fs');
 const nodePath = require('node:path');
 const { gunzipSync } = require('zlib');
-const { PLATFORMS, executableName, platformPackageName } = require('./platform.cjs');
+const { NATIVE_BINARY, PLATFORMS, executableName, platformPackageName } = require('./platform.cjs');
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org/';
 const METADATA_TIMEOUT_MS = 30_000;
@@ -100,14 +100,15 @@ function sameVersion(reported, version) {
   return reported === version || (reported.startsWith(`${version}+`) && /^[0-9a-f]+$/.test(reported.slice(version.length + 1)));
 }
 
-/** True when `--version` output is `octocode <version>`, optionally `+<hex>`. */
+/** True when `--version` output is `octocode-mcp <version>`, optionally `+<hex>`. */
 function reportsVersion(output, version) {
   const text = output.trim();
-  return text.startsWith('octocode ') && sameVersion(text.slice('octocode '.length), version);
+  const program = `${NATIVE_BINARY} `;
+  return text.startsWith(program) && sameVersion(text.slice(program.length), version);
 }
 
 /**
- * Throws unless `bin --version` (through `run`) reports `octocode <version>`
+ * Throws unless `bin --version` (through `run`) reports `octocode-mcp <version>`
  * (optionally `+<hex>`): the binary runs on this machine and is the pinned
  * release.
  *
@@ -118,7 +119,7 @@ function reportsVersion(output, version) {
 function verifyBinaryVersion(bin, version, run = versionOutput) {
   const reported = run(bin).trim();
   if (!reportsVersion(reported, version)) {
-    throw new Error(`${bin} reports '${reported}', expected 'octocode ${version}'`);
+    throw new Error(`${bin} reports '${reported}', expected '${NATIVE_BINARY} ${version}'`);
   }
 }
 
@@ -142,7 +143,7 @@ async function fetchNativeBinary({
   const target = PLATFORMS[suffix];
   if (!target) throw new Error(`no platform package for '${suffix}'`);
   const name = platformPackageName(suffix);
-  const file = executableName('octocode', target.os);
+  const file = executableName(target.os);
   const dir = nodePath.join(home, 'native', version, suffix);
   const destination = nodePath.join(dir, file);
   if (existsSync(destination)) return destination;

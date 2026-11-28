@@ -1,4 +1,4 @@
-//! Single integration-test binary for octocode-cli.
+//! Single integration-test binary for the `octocode-mcp` command.
 //!
 //! Every `tests/*.rs` file is a module here instead of its own test target
 //! (`autotests = false`). Separate targets each linked a full copy of the crate

@@ -178,7 +178,7 @@ fn help_names_each_tools_required_fields_and_output_reference() {
             "{flag}: {root}"
         );
         assert!(
-            root.contains("Before a tool's first call: octocode <tool> --help"),
+            root.contains("Before a tool's first call: octocode-mcp <tool> --help"),
             "{flag}: {root}"
         );
         let (_, section) = root
@@ -275,7 +275,7 @@ fn help_names_each_tools_required_fields_and_output_reference() {
             cli.arg("__graph");
             "octocode-graph"
         } else {
-            "octocode"
+            "octocode-mcp"
         };
         let own = all_tools_enabled(cli.args([name, "--help"]))
             .output()
@@ -295,5 +295,36 @@ fn help_names_each_tools_required_fields_and_output_reference() {
             own.contains(&format!("{bin} schema {name} --view output")),
             "{name}: {own}"
         );
+    }
+}
+
+/// Both root helps open with the command's uses, so a person who runs it
+/// bare in a terminal (which prints this help) reads that an MCP client runs
+/// it bare: the server bare, `mcp` started by hand, a command for the CLI.
+#[test]
+fn root_help_opens_with_the_mcp_server_and_cli_uses() {
+    let workspace = Workspace::new();
+    for flag in ["--help", "-h"] {
+        let output = workspace.cli().arg(flag).output().expect("help");
+        assert!(output.status.success(), "{flag}: {}", stderr(&output));
+        let text = stdout(&output);
+        let lines: Vec<&str> = text.lines().take(4).collect();
+        assert!(
+            lines[0].contains("MCP server") && lines[0].contains("CLI"),
+            "{flag}: {text}"
+        );
+        let uses: Vec<Vec<&str>> = lines[1..]
+            .iter()
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        assert_eq!(uses[0][0], "octocode-mcp", "{flag}: {text}");
+        assert!(lines[1].contains("MCP client"), "{flag}: {text}");
+        assert_eq!(uses[1][..2], ["octocode-mcp", "mcp"], "{flag}: {text}");
+        assert_eq!(
+            uses[2][..2],
+            ["octocode-mcp", "<command>"],
+            "{flag}: {text}"
+        );
+        assert!(text.contains("Usage: octocode-mcp "), "{flag}: {text}");
     }
 }

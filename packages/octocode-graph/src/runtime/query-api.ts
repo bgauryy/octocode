@@ -40,7 +40,7 @@ import { hopsText, reach, why, type Hop } from './query-reach.ts';
 import { hubs } from './query-hubs.ts';
 import { bundle } from './bundle.ts';
 import { hot } from './profile.ts';
-import { formatBytes, grouped } from './query-group.ts';
+import { formatBytes, grouped, isGroupRow } from './query-group.ts';
 import type { NextCalls, Op, OpResult, QueryArgs, Row } from './query-ops.ts';
 import type { LoadMode } from '../loads.ts';
 
@@ -420,7 +420,7 @@ export function resolveNodes(
 }
 
 function rowLine(r: Row) {
-  if (r.group)
+  if (isGroupRow(r))
     return `${r.id}  ${r.count} ${r.count === 1 ? 'row' : 'rows'}${r.bytes != null ? `  ${formatBytes(Number(r.bytes))}` : ''}`;
   const symbol = r.symbol
     ? `${r.name ?? r.symbol} (${r.via ?? r.kind ?? 'symbol'}${r.confidence ? `/${r.confidence}` : ''}${(r.count ?? 1) > 1 ? ` ×${r.count}` : ''})`
@@ -507,11 +507,11 @@ export function formatResult(r: QueryResult) {
   const next = r.next as NextCalls | undefined;
   if (next?.read)
     lines.push(
-      `read: octocode localFetch '${JSON.stringify(next.read.input)}'`
+      `read: octocode-mcp localFetch '${JSON.stringify(next.read.input)}'`
     );
   if (next?.confirm)
     lines.push(
-      `confirm: octocode lspSearch '${JSON.stringify(next.confirm.input)}'`
+      `confirm: octocode-mcp lspSearch '${JSON.stringify(next.confirm.input)}'`
     );
   if (next?.query) lines.push(`more: ${next.query}`);
   for (const x of r.rows ?? []) lines.push(`  ${rowLine(x)}`);

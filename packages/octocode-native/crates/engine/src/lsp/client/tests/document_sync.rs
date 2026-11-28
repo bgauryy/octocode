@@ -139,6 +139,7 @@ fn clangd_config(root: &Path, language_id: &str) -> LspLanguageServerConfig {
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     }
 }
 

@@ -1,5 +1,5 @@
 //! Native execution shared by the CLI commands and the stdio MCP server
-//! (`octocode mcp`) of the one `octocode` binary. Every tool runs
+//! (`octocode-mcp mcp`) of the one `octocode-mcp` binary. Every tool runs
 //! here, admitted and dispatched by [`runtime`]; the tools live in their
 //! family crates. The interfaces have no execution fallback.
 

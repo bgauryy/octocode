@@ -574,7 +574,9 @@ function render() {
   svg.style('display', S.view==='3d' ? 'none' : null);
   sidebar(); flowBar(); syncHash();
   const keep = d3.zoomTransform(svg.node());
-  DRAW.get(S.view)();
+  // An unknown view (a hand-edited #hash) draws the layers instead of throwing.
+  const draw = DRAW.get(S.view);
+  (typeof draw === 'function' ? draw : drawLayers)();
   if (S.view!=='graph' && S.view!=='3d') { if (render.last === S.view + S.level + S.flow) svg.call(zoom.transform, keep); else fit(true); } render.last = S.view + S.level + S.flow;
 }
 document.addEventListener('keydown', (e) => {

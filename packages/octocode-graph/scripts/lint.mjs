@@ -1,2 +1,7 @@
-// Run the skill checker shipped by the Octocode development dependency.
-await import('octocode/skills/octocode-skills/scripts/skill-review.mjs');
+// Run the repository's skill checker (the source octocode-mcp stages its bundled copy from).
+await import(
+  new URL(
+    '../../../skills/octocode-skills/scripts/skill-review.mjs',
+    import.meta.url
+  ).href
+);

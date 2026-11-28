@@ -20,12 +20,12 @@ mod push_diagnostics;
 mod server_requests;
 
 pub(crate) use connection::JsonRpcConnection;
-pub use patience::with_caller_deadline;
 pub(crate) use patience::{CpuClock, WaitBudget};
+pub use patience::{caller_wait_deadline, with_caller_deadline};
 #[cfg(test)]
 pub(crate) use progress::CACHE_PRIMING_TOKEN;
 pub use progress::Readiness;
-pub use progress::{HealthLevel, ServerHealth};
+pub use progress::{HealthLevel, NOT_QUIESCENT, OpenWork, ServerHealth};
 pub(crate) use progress::{ProgressTracker, STARTUP_SETTLE_MS};
 pub(crate) use server_requests::ClientRequestContext;
 pub use server_requests::lookup_section;

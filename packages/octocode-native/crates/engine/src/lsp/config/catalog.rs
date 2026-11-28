@@ -374,7 +374,7 @@ const INSTALL_HINTS: &[(&str, &str)] = &[
 pub fn install_hint(command: &str) -> Option<String> {
     if crate::lsp::managed::manifest().contains_key(command) {
         return Some(format!(
-            "install it with `octocode lsp-server install {command}` or put it on PATH"
+            "install it with `octocode-mcp lsp-server install {command}` or put it on PATH"
         ));
     }
     INSTALL_HINTS

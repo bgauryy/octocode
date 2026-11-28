@@ -54,8 +54,7 @@ coverage
 .env
 .cursor
 .context
-# Bundled skills copied into the octocode CLI and octocode-mcp packages during build/prepack.
-/packages/octocode/skills/
+# Bundled skills copied into the octocode-mcp package during build/prepack.
 /packages/octocode-mcp/skills/
 # sqlite DB
 mcp.sqlite

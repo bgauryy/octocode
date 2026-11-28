@@ -111,12 +111,28 @@ def watch(process, log):
 def stop(process):
     if process.poll() is not None:
         return
-    os.killpg(process.pid, signal.SIGTERM)
+    if not signal_group(process, signal.SIGTERM):
+        process.wait()
+        return
     try:
         process.wait(STOP_GRACE_SECONDS)
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
+        signal_group(process, signal.SIGKILL)
         process.wait()
+
+
+def signal_group(process, sig):
+    """Signal the proxy's process group; False when nothing is left to signal.
+
+    A proxy can exit between `poll()` and the signal: the group is then gone
+    (ProcessLookupError), or only its exited, unreaped leader remains, which
+    macOS answers with EPERM (PermissionError).
+    """
+    try:
+        os.killpg(process.pid, sig)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
 
 
 def proxy_failure(events, log_path):

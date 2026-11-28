@@ -55,15 +55,11 @@ test('stagePackage refuses a repository without docs instead of shipping none', 
   }
 });
 
-test('both published packages stage skills and docs when packed', () => {
+test('the published package stages skills and docs when packed', () => {
   const root = join(import.meta.dirname, '..', '..', '..');
   const read = path => JSON.parse(readFileSync(join(root, path), 'utf8'));
   const mcp = read('packages/octocode-mcp/package.json');
   assert.ok(mcp.files.includes('skills/**'), 'octocode-mcp files list the staged skills');
   assert.ok(mcp.files.includes('dist/docs/**'), 'octocode-mcp files list the staged docs');
   assert.match(mcp.scripts.prepack, /package-build\.mjs stage dist\b/);
-  const cli = read('packages/octocode/package.json');
-  assert.ok(cli.files.includes('skills/**'), 'octocode files list the staged skills');
-  assert.ok(cli.files.includes('out'), 'octocode files list out/, which holds out/docs');
-  assert.match(readFileSync(join(root, 'packages/octocode/scripts/prepack.mjs'), 'utf8'), /stagePackage\([^)]*'out'/);
 });

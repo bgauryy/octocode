@@ -3,7 +3,7 @@
 //! the token status check, and logout. These decide; interfaces print.
 use super::ToolRuntime;
 use octocode_contract_types::ErrorCode;
-use octocode_github::ProviderError;
+use octocode_github::{ProviderError, ProviderErrorKind};
 use octocode_io::budget::RequestBudget;
 use octocode_runtime_base::providers::github::login::{self, TokenCheck};
 use octocode_runtime_base::providers::github::{
@@ -86,6 +86,24 @@ impl ToolRuntime {
             .await
             .ok()
             .flatten()
+    }
+
+    /// Whether a GitHub token is found for the configured host, without
+    /// verifying it or touching the network. `None` when the lookup itself
+    /// failed (a store error, the deadline), so a caller never reports a
+    /// missing token it could not look for; no usable store and no other
+    /// token is `Some(false)`, as requests then run anonymously.
+    pub async fn github_token_found(&self) -> Option<bool> {
+        let host = self.github_credential_host();
+        let auth = Authentication::new(std::sync::Arc::new(self.config().clone()));
+        let budget = RequestBudget::with_timeout(STATUS_WAIT, 0);
+        match auth.resolve(&host, AuthMode::Inspect, &budget).await {
+            Ok(selection) => Some(selection.is_some()),
+            Err(error) if error.kind == ProviderErrorKind::CredentialStoreUnavailable => {
+                Some(false)
+            }
+            Err(_) => None,
+        }
     }
 
     /// Where the active GitHub token comes from, without verifying it.

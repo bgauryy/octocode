@@ -6,7 +6,7 @@ import shutil
 import subprocess
 
 AGENTS = ("claude", "codex", "cursor", "octocode", "grok", "pi")
-# Octocode coding agents title their process `octocode-<role>-<id>`; a path (the research CLI) never matches.
+# Octocode coding agents title their process `octocode-<role>-<id>`; the research CLI (`octocode-mcp`) never matches.
 OCTOCODE_TITLE = re.compile(r"^octocode-(?:[A-Za-z0-9._]+-[A-Za-z0-9._-]+|main|rpc)(?:\s|$)")
 EXECUTABLES = {"claude": "claude", "codex": "codex", "cursor-agent": "cursor", "grok": "grok", "pi": "pi"}
 RUNTIMES = {"node", "bun", "deno"}

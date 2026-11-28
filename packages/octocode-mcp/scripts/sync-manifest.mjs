@@ -49,7 +49,7 @@ function describe(tool) {
 
 function manifestTools() {
   return getPublicToolCatalog()
-    .tools.filter(tool => toolPackage(tool.name) === 'octocode')
+    .tools.filter(tool => toolPackage(tool.name) === 'octocode-mcp')
     .map(tool => ({ name: tool.name, description: describe(tool) }));
 }
 

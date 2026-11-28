@@ -39,7 +39,7 @@ function sources(): string[] {
   // A skill's scripts/keys.mjs is this package, bundled: it carries the whole contract.
   const isTest = /tests?[./]|\/tests\/|\.test\.|\/scripts\/keys\.mjs$|node_modules|process_fixture\.rs$/;
   return [
-    ...walk('packages/octocode/src', path => path.endsWith('.ts')),
+    ...walk('packages/octocode-mcp/src', path => path.endsWith('.ts')),
     // The graph package's TypeScript runtime (CLI, saved-graph commands, channel) reads configuration too.
     ...walk('packages/octocode-graph/src', path => path.endsWith('.ts') && !path.endsWith('.d.ts')),
     ...walk('packages/octocode-native/crates', path => /\/src\/.*\.rs$/.test(path)),

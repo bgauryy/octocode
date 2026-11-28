@@ -1,11 +1,10 @@
 //! Readiness, liveness, capability, and busy-state queries.
 
 use super::{LspLease, NativeLspClient};
-use crate::error::Result;
-use crate::lsp::transport::{Readiness, STARTUP_SETTLE_MS, ServerHealth};
+use crate::lsp::transport::{OpenWork, Readiness, STARTUP_SETTLE_MS, ServerHealth};
 use serde_json::Value;
 use std::sync::{Arc, atomic::Ordering};
-use tokio::time::Duration;
+use tokio::time::{Duration, Instant};
 
 /// Longest a later acquire re-waits for a server whose first readiness wait
 /// timed out: long enough to catch an index that is about to finish, short
@@ -15,23 +14,36 @@ pub(crate) const RESUME_REWAIT_MS: u32 = 15_000;
 impl NativeLspClient {
     /// Wait for the server to finish any post-`initialized` indexing, returning
     /// how the wait ended, so a caller can tell a confirmed-idle server apart
-    /// from one that never reported progress or is still busy.
-    pub(crate) async fn wait_for_ready(&self, timeout_ms: Option<u32>) -> Result<Readiness> {
-        let timeout_ms = u64::from(timeout_ms.unwrap_or(45_000));
+    /// from one that never reported progress or is still busy. Tests drive
+    /// the startup wait with it; callers owe [`Self::wait_for_project_readiness`].
+    #[cfg(test)]
+    pub(crate) async fn wait_for_ready(
+        &self,
+        timeout_ms: Option<u32>,
+    ) -> crate::error::Result<Readiness> {
         let readiness = self
-            .inner
-            .progress
-            .wait_until_idle(timeout_ms, self.settle_ms(self.startup_settle_ms()))
+            .wait_until_ready(u64::from(timeout_ms.unwrap_or(45_000)))
             .await;
-        {
-            let mut slot = self
-                .inner
-                .readiness
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *slot = Some(readiness);
-        }
+        self.record_readiness(readiness);
         Ok(readiness)
+    }
+
+    /// The startup readiness wait: the settle for a first `$/progress`, then
+    /// the drain of the load it announced, within `budget_ms`.
+    async fn wait_until_ready(&self, budget_ms: u64) -> Readiness {
+        self.inner
+            .progress
+            .wait_until_idle(budget_ms, self.settle_ms(self.startup_settle_ms()))
+            .await
+    }
+
+    /// Store how this server's latest readiness wait ended ([`Self::readiness`]).
+    fn record_readiness(&self, readiness: Readiness) {
+        *self
+            .inner
+            .readiness
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(readiness);
     }
 
     /// `false` if the client was never started/already stopped, or if its
@@ -96,6 +108,12 @@ impl NativeLspClient {
     /// answers may be incomplete or wrong.
     pub fn health(&self) -> Option<ServerHealth> {
         self.inner.progress.health()
+    }
+
+    /// The work the server reports open now, oldest first (see
+    /// [`OpenWork`]): what a reply names while the server is still loading.
+    pub fn work_snapshot(&self) -> Vec<OpenWork> {
+        self.inner.progress.snapshot()
     }
 
     /// Whether this server has finished an index of its project: it announced the
@@ -219,11 +237,23 @@ impl NativeLspClient {
 
     /// Serialize readiness probes on this server so simultaneous semantic requests
     /// share its first completed wait. Outlines only need this on an empty answer.
-    pub async fn wait_for_project_readiness(&self) {
-        if let Some(timeout) = crate::lsp::pool::readiness_timeout(self.language_id()) {
-            let _wait = self.inner.readiness_wait.lock().await;
-            self.resume_timed_out_readiness(timeout).await;
-        }
+    /// `deadline` (a caller's [`Self::load_deadline`]; none: no bound) ends
+    /// every part of it, the queue behind another call's probe included.
+    /// `false` when it ended there before the server's readiness was known:
+    /// the server is still starting its load, so it is not asked yet.
+    pub async fn wait_for_project_readiness(&self, deadline: Option<Instant>) -> bool {
+        let Some(timeout) = crate::lsp::pool::readiness_timeout(self.language_id()) else {
+            return true;
+        };
+        let queue = self.inner.readiness_wait.lock();
+        let _wait = match deadline {
+            Some(deadline) => match self.inner.clock.timeout_at(deadline, queue).await {
+                Ok(wait) => wait,
+                Err(_) => return self.readiness().is_some(),
+            },
+            None => queue.await,
+        };
+        self.resume_timed_out_readiness(timeout, deadline).await
     }
 
     /// The readiness wait a pooled client owes before it is handed out: the
@@ -235,14 +265,34 @@ impl NativeLspClient {
     /// once. A re-wait never pays the silent-server settle again: a
     /// `timeout` means the server already reported progress. The wait holds
     /// a lease, so idle expiry cannot stop the server under it.
-    pub(crate) async fn resume_timed_out_readiness(&self, timeout_ms: u32) {
-        let budget = match self.readiness() {
+    ///
+    /// `deadline` cuts the budget to the time left before it. A cut that
+    /// ends the startup settle before any progress came says nothing of the
+    /// server, so no readiness is stored (a later call pays the whole
+    /// settle) and the wait returns `false`; otherwise `true`.
+    pub(crate) async fn resume_timed_out_readiness(
+        &self,
+        timeout_ms: u32,
+        deadline: Option<Instant>,
+    ) -> bool {
+        let owed = match self.readiness() {
             None => timeout_ms,
             Some(Readiness::Timeout) => timeout_ms.min(RESUME_REWAIT_MS),
-            Some(Readiness::ProgressIdle | Readiness::SilentServer) => return,
+            Some(Readiness::ProgressIdle | Readiness::SilentServer) => return true,
         };
+        let left = deadline.map(|deadline| {
+            let left = deadline.saturating_duration_since(self.inner.clock.now());
+            u32::try_from(left.as_millis()).unwrap_or(u32::MAX)
+        });
+        let budget = left.map_or(owed, |left| owed.min(left));
         let _activity = self.lease();
-        let _ = self.wait_for_ready(Some(budget)).await;
+        let readiness = self.wait_until_ready(u64::from(budget)).await;
+        let settle_ms = self.settle_ms(self.startup_settle_ms());
+        if readiness == Readiness::SilentServer && budget < owed && u64::from(budget) < settle_ms {
+            return self.readiness().is_some();
+        }
+        self.record_readiness(readiness);
+        true
     }
 
     /// Mark this client busy for as long as the returned guard lives. Hold

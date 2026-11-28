@@ -7,7 +7,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let generator = repository.join("packages/octocode-native/scripts/embed-skills.mjs");
     for path in [
         repository.join("skills"),
-        repository.join("packages/octocode/scripts/stage-skills.mjs"),
+        repository.join("packages/octocode-mcp/scripts/stage-skills.mjs"),
         repository.join("packages/octocode-config/src"),
         generator.clone(),
     ] {

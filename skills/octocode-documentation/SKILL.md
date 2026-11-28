@@ -39,7 +39,7 @@ node <skill-folder>/scripts/doc-check.mjs <docs-root> --renamed '<file.md>#<old 
 |---|---|
 | Exit 0, `ok: true` | No mechanical finding. |
 | `brokenLinks`, `missingAnchors` | Fix each entry; `suggestion` names the anchor a fragment was probably meant to be. |
-| `missingCommands` | Fix the path or script name, unless the command runs the reader's own file (such as `app.mjs`) or a folder the text names. |
+| `missingCommands` | Fix the path or script name, unless the command runs the reader's own file (such as `app.mjs`) or a folder the text names. `counts.commands: 0` means no command was checked. |
 | `staleInboundAnchors` | An entry without `written: true` still needs its `link` replaced by `replacement`; `replacementOk: false` means the renamed heading or file does not exist yet. |
 | `headingIssues`, `wordListHits`, `styleIssues` | Judge each in context with `wordGuidance` and `styleGuidance`; keep names and quoted examples as written. |
 | Exit 2 | Fix the arguments the error names; `--help` lists the options. |

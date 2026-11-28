@@ -5,6 +5,7 @@ use octocode_github::{
     ProviderError, ProviderErrorKind, ProviderErrorReason, RequestContext, tags_pointing_at,
 };
 use octocode_runtime_base::execution::ExecutionContext;
+use octocode_runtime_base::providers::github::GITHUB_LOGIN_COMMAND;
 use octocode_tool_packages::security_check::{
     AdvisoryFuture, AdvisoryRead, CommitFacts, CommitFuture, CommitLookup, GhsaFuture, GhsaRead,
     OtherRefs, RepoFacts, RepoFailure, RepoFuture, RepoRead, RepositoryRead, Unread, Visibility,
@@ -35,15 +36,15 @@ fn failure_of(error: &ProviderError) -> RepoFailure {
                 });
             match reset {
                 Some(reset) => format!(
-                    "GitHub rate limit reached ({code}); it resets at {reset}. Run `octocode auth login` for a higher quota."
+                    "GitHub rate limit reached ({code}); it resets at {reset}. Run `{GITHUB_LOGIN_COMMAND}` for a higher quota."
                 ),
                 None => format!(
-                    "GitHub rate limit reached ({code}), with no reset time stated. Run `octocode auth login` for a higher quota."
+                    "GitHub rate limit reached ({code}), with no reset time stated. Run `{GITHUB_LOGIN_COMMAND}` for a higher quota."
                 ),
             }
         }
         (ProviderErrorKind::Authentication | ProviderErrorKind::Permission, _) => format!(
-            "GitHub did not answer ({code}); run `octocode auth login` to sign in with a token that can read it."
+            "GitHub did not answer ({code}); run `{GITHUB_LOGIN_COMMAND}` to sign in with a token that can read it."
         ),
         _ => format!("GitHub did not answer ({code}); retry later."),
     };

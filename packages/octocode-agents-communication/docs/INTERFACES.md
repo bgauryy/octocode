@@ -9,7 +9,7 @@ flowchart LR
   N[npm executable] --> M[MCP stdio]
   N --> C[/cli operations]
   M --> P[TypeScript runtime]
-  C --> G[octocode-mcp-cli validation and help]
+  C --> G["@octocodeai/mcp-to-cli validation and help"]
   G --> P
   P --> S[(Shared SQLite store)]
 ```

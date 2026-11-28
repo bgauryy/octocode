@@ -2,9 +2,11 @@
 
 `@octocodeai/config` is the private workspace package that owns Octocode
 home-directory resolution, `.env` policy, the configuration contract
-(Zod declaration emitting `config-contract.json`), and the generated tool contract. The CLI launcher, MCP
-server, extensions, and standalone skills bundle it. The native runtime resolves
-settings from the same contract; `npx octocode config` shows the result.
+(Zod declaration emitting `config-contract.json`), and the generated tool contract. The CLI and MCP
+launchers, the VS Code extension, the Chrome DevTools, graph and agents-communication
+packages, and the standalone skills bundle it. The native runtime resolves
+settings from the same contract; `npx octocode-mcp config list` shows the result (inside
+this repository, `npx octocode-mcp` runs the workspace build).
 
 The root entry uses Node builtins only. The `./schema` (research tools) and
 `./chrome` (Chrome DevTools) subpaths re-export `@octocodeai/octocode-core` for
@@ -24,7 +26,7 @@ variables that are not settings, such as API keys, endpoints and proxies.
 | What it is | keys, strings, URLs, paths, booleans, lists, choices | `type`, `values` |
 | Its default | | `default`, `displayDefault` |
 | Whether it is sensitive | masked in every output, never resolved into configuration | `credential` |
-| Who may set it | any file, trusted home only, or the process only | `dotenv`, `workspaceNarrowsTo` |
+| Who can set it | any file, trusted home only, or the process only | `dotenv`, `workspaceNarrowsTo` |
 | Where it appears on the settings page | provider group, where to get a key | `group`, `docsUrl` |
 
 An API endpoint receives its key, so it must be `dotenv: 'home'`. Otherwise a
@@ -40,19 +42,17 @@ Everything else derives from this, and `generate:config-contract` regenerates it
 | The table in `docs/CONFIGURATION.md` | Generated |
 
 [`tests/config-coverage.test.ts`](tests/config-coverage.test.ts) enforces this:
-the code may not read an `OCTOCODE_*`, `*_API_KEY` or `*_BASE_URL` name that is
+the code must not read an `OCTOCODE_*`, `*_API_KEY` or `*_BASE_URL` name that is
 not declared, endpoints must be home-only, secrets must be marked, and the settings
-page may not keep its own list of keys or providers.
-
-To see the result on a machine: `npx octocode config list`.
+page must not keep its own list of keys or providers.
 
 ## Public API
 
 - `getOctocodeHome(env?)` resolves `OCTOCODE_HOME` or the platform default.
-- `getKey(name, options?)` returns `{ value, source, files }` for one API key: the process environment, then the home `.env`, then the workspace `.octocode/.env` (first nonblank wins; home-only keys never come from a workspace). `listKeys(names?, options?)` reports every key in `API_KEYS` (or the named ones) as set or missing with its source, never a value; `setKey(name, value, { scope })` saves one to the home (default) or workspace `.env`, owner-only; `runKeysCli(argv)` is the `list`/`get`/`set` CLI that skills ship as `scripts/keys.mjs`. Skill scripts read keys only this way.
-- `loadOctocodeEnv(options)` loads the home and workspace `.env` files, legacy names read as their current ones; `applyOctocodeEnv(map, options)` applies them under the protected-key policy; `propagateOctocodeEnv(options)` does both.
+- `getKey(name, options?)` returns `{ value, source, files }` for one API key: the process environment, then the home `.env`, then the workspace `.octocode/.env` (first nonblank wins; home-only keys never come from a workspace). `keyFiles(options?)` returns the two file paths it reads. `listKeys(names?, options?)` reports every key in `API_KEYS` (or the named ones) as set or missing with its source, never a value; `setKey(name, value, { scope })` saves one to the home (default) or workspace `.env`, owner-only; `runKeysCli(argv)` is the `list`/`get`/`set` CLI that skills ship as `scripts/keys.mjs`. Skill scripts read keys only this way.
+- `loadOctocodeEnv(options)` loads the home and workspace `.env` files (the workspace wins, except for an API key the home file sets); `applyOctocodeEnv(map, options)` applies them under the protected-key policy; `propagateOctocodeEnv(options)` does both.
 - `CONFIG_FIELDS` (every setting's metadata), `DEFAULT_CONFIG` (generated defaults), `configFieldEnvName(path)` (a setting's env variable), and `ENV_TOKEN_VARS` (GitHub token names, priority order) come from the contract.
-- `devOverridesAllowed(env, { bundled })` gates the dev-only `OCTOCODE_NATIVE_BIN` override for the launchers; `RuntimeSurface` names the runtime surfaces.
+- `devOverridesAllowed(env, { bundled })` gates the dev-only `OCTOCODE_NATIVE_BIN` override for the `octocode-mcp` launcher; `RuntimeSurface` names the runtime surfaces.
 
 Do not reimplement these rules in a consuming package.
 
@@ -85,10 +85,8 @@ yarn workspace @octocodeai/config test
 yarn workspace @octocodeai/config lint
 ```
 
-Configuration fields, defaults, environment bindings, trust policy, and
-validation constraints are edited only in the Zod declaration
-(`scripts/config-contract/declaration/`, shaped by `scripts/config-contract/schema.ts`).
-`generate:config-contract` validates it with Zod and emits `config-contract.json` and
+`generate:config-contract` validates the [declaration](#the-one-place-configuration-is-known)
+with Zod and emits `config-contract.json` and
 `config-contract.schema.json`; both are generated, guarded by a drift test and
 `lint:own`, and never hand-edited. The generator also emits the
 field metadata and defaults this package exports and the user settings

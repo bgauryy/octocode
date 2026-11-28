@@ -1,5 +1,5 @@
 // Chat between the viewer and the agent: the channel's MCP handshake and tools, chat delivery through the channel
-// and the inbox, and the token-gated /reply endpoint. Hermetic: replays a tiny result directory, no octocode CLI.
+// and the inbox, and the token-gated /reply endpoint. Hermetic: replays a tiny result directory, no octocode-mcp.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -109,8 +109,8 @@ const stopped = (child) => new Promise((ok) => {
 });
 
 // The channel as Claude Code runs it: a child on stdio, one JSON-RPC message per line.
-function channel(cwd, command = 'channel') {
-  const child = spawn(process.execPath, [join(here, 'commands', `${command}.ts`)], { cwd, env: { ...process.env, GRAPH_VIEW_NO_OPEN: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+function channel(cwd, command = 'channel', env = {}) {
+  const child = spawn(process.execPath, [join(here, 'commands', `${command}.ts`)], { cwd, env: { ...process.env, GRAPH_VIEW_NO_OPEN: '1', ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
   const lines = [];
   const waiters = new Set();
   createInterface({ input: child.stdout }).on('line', (line) => {
@@ -147,15 +147,15 @@ test('the channel declares claude/channel, an earlier protocol revision and its 
   assert.equal(older.result.protocolVersion, '2025-03-26');
   c.notify('notifications/initialized');
   const list = await c.call('tools/list', {});
-  // Ours, and the engine's graph tools passed through when the engine resolves.
+  // Ours only: the engine's graphBuild and graphQuery are CLI commands, never MCP tools.
   const names = list.result.tools.map((tool) => tool.name);
   const ours = ['build_graph', 'check_graph', 'diff_graph', 'link_graph', 'open_graph', 'query_graph', 'refresh_graph', 'reply', 'wiki_lint', 'wiki_note', 'wiki_promote', 'wiki_read'];
-  assert.deepEqual(names.filter((n) => ours.includes(n)).toSorted(), ours);
-  assert.ok(names.filter((n) => !ours.includes(n)).every((n) => ['graphBuild', 'graphQuery'].includes(n)), names.join(','));
+  assert.deepEqual(names.toSorted(), ours);
   assert.match(init.result.instructions, /query_graph/);
   assert.match(init.result.instructions, /wiki_promote/);
-  const missing = await c.call('resources/list', {});
-  assert.equal(missing.error.code, -32601);
+  // No resources capability: resources/list is an unknown method.
+  const resources = await c.call('resources/list', {});
+  assert.equal(resources.error?.code, -32601, JSON.stringify(resources));
   const noGraph = await c.call('tools/call', { name: 'refresh_graph', arguments: {} });
   assert.equal(noGraph.result.isError, true);
   c.child.stdin.end();
@@ -508,4 +508,29 @@ test('mcp serves the saved-graph tools without a viewer: no channel capability, 
   assert.ok(!('path' in query.inputSchema.properties) && !/viewer/.test(query.description));
   const missing = await c.call('tools/call', { name: 'query_graph', arguments: { query: 'search x' } });
   assert.match(missing.result.content[0].text, /result is required/);
+});
+
+// The engine's graph tools stay CLI commands (`octocode-graph graphBuild`): the MCP server never starts an engine to
+// list them, even when one resolves.
+const markingEngine = (marker) => `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(marker)}, 'started');
+`;
+
+test('mcp lists only its own tools and starts no engine for MCP', { timeout: 30000 }, async (t) => {
+  const dir = tempDir('graph-mcp-own-');
+  const bin = join(dir, 'engine.mjs');
+  const marker = join(dir, 'engine-started');
+  writeFileSync(bin, markingEngine(marker), { mode: 0o755 });
+  const c = channel(dir, 'mcp', { NODE_ENV: 'development', OCTOCODE_NATIVE_BIN: bin });
+  t.after(async () => { await stopped(c.child); rmSync(dir, { recursive: true, force: true }); });
+  const init = await c.call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
+  assert.deepEqual(init.result.capabilities, { tools: {} });
+  assert.doesNotMatch(init.result.instructions, /graphBuild|graphQuery/);
+  c.notify('notifications/initialized');
+  const names = (await c.call('tools/list', {})).result.tools.map((tool) => tool.name);
+  assert.deepEqual(names.toSorted(), ['build_graph', 'check_graph', 'diff_graph', 'link_graph', 'query_graph', 'refresh_graph']);
+  const call = await c.call('tools/call', { name: 'graphQuery', arguments: {} });
+  assert.equal(call.error?.code, -32602, JSON.stringify(call));
+  assert.ok(!existsSync(marker), 'the MCP server started an engine');
 });

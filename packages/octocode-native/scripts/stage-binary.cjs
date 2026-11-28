@@ -2,6 +2,7 @@
 
 const { spawnSync } = require('child_process');
 const { reportsVersion } = require('../bin/fetch-binary.cjs');
+const { NATIVE_BINARY } = require('../bin/platform.cjs');
 const { randomUUID } = require('crypto');
 const { chmodSync, closeSync, copyFileSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync } = require('fs');
 const { join } = require('path');
@@ -9,6 +10,19 @@ const { join } = require('path');
 // Cold Darwin Mach-O validation can run for tens of seconds before user code.
 const SMOKE_TIMEOUT_MS = process.platform === 'darwin' ? 60_000 : 20_000;
 const PROVENANCE = join(__dirname, '..', '..', 'octocode-config', 'contract', 'provenance.json');
+
+/**
+ * Prefix of Rust's `ub_checks` panic messages. Codegen keeps those checks only with
+ * debug assertions on, the dev profile's default, so a dev-profile `octocode-mcp` carries
+ * thousands of copies and a release one none. Neither `--version` nor the embedded
+ * version and contract fingerprint tell the two builds apart.
+ */
+const DEBUG_BUILD_MARKER = 'unsafe precondition(s) violated';
+
+/** Whether a binary's bytes come from a dev-profile (debug) build. */
+function isDebugBuild(bytes) {
+  return bytes.includes(DEBUG_BUILD_MARKER);
+}
 
 /** The contract fingerprint the binary must embed, from generated provenance. */
 function expectedFingerprint() {
@@ -41,7 +55,7 @@ function sameFileBytes(left, right, size) {
 /**
  * Copy `source` to `destination` by replacing the inode, never overwriting it.
  * An in-place overwrite of a binary that a running process has mapped (the
- * CLI, or a live `octocode mcp` server) can crash that process or leave a
+ * CLI, or a live `octocode-mcp` server) can crash that process or leave a
  * stale kernel code-signature cache that SIGKILLs later launches.
  */
 function stageFile(source, destination, { executable = false, verify } = {}) {
@@ -68,7 +82,7 @@ function stageFile(source, destination, { executable = false, verify } = {}) {
 }
 
 /**
- * Run `binaryPath --version`; it must exit 0 and print `octocode <version>`, optionally followed by `+<hex>` build metadata.
+ * Run `binaryPath --version`; it must exit 0 and print `octocode-mcp <version>`, optionally followed by `+<hex>` build metadata.
  * `run(args)` returns a spawnSync result; the smoke passes one that runs in a container.
  */
 function verifyBinaryRuns(binaryPath, version, run = args => spawnSync(binaryPath, args, { encoding: 'utf8', timeout: SMOKE_TIMEOUT_MS })) {
@@ -80,9 +94,9 @@ function verifyBinaryRuns(binaryPath, version, run = args => spawnSync(binaryPat
   }
   const reported = ran.stdout.trim();
   if (!reportsVersion(reported, version)) {
-    throw new Error(`Binary ${binaryPath} reports '${reported}', expected 'octocode ${version}': it was built before the version bump`);
+    throw new Error(`Binary ${binaryPath} reports '${reported}', expected '${NATIVE_BINARY} ${version}': it was built before the version bump`);
   }
   return reported;
 }
 
-module.exports = { SMOKE_TIMEOUT_MS, expectedFingerprint, stageFile, verifyBinaryRuns };
+module.exports = { DEBUG_BUILD_MARKER, SMOKE_TIMEOUT_MS, expectedFingerprint, isDebugBuild, stageFile, verifyBinaryRuns };

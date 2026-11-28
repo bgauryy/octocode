@@ -14,6 +14,7 @@ fn rust_analyzer(options: Option<serde_json::Value>) -> LspLanguageServerConfig 
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     crate::lsp::config::apply_server_default_options(&mut config, None, None);
     config
@@ -86,6 +87,7 @@ fn typescript_layout() -> (crate::test_support::TmpDir, LspLanguageServerConfig,
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     let pinned = std::fs::canonicalize(&pinned).expect("canonical");
     (dir, config, pinned.to_string_lossy().into_owned())

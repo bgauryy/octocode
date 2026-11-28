@@ -13,7 +13,7 @@ use super::mcp_manage::{self, Method, ServerSpec};
 pub(super) use apply::valid_server;
 use apply::{install, rollback_destination};
 use clients::{client_status, list_clients, select_client, unknown_client_message};
-use dry_run::{Existing, already_installed, command_line, dry_run_text};
+use dry_run::{Existing, already_installed, command_line, dry_run_report, dry_run_text};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::response::exit::ExitClass;
 use serde_json::json;
@@ -71,7 +71,7 @@ impl Scope {
     }
 }
 
-/// `octocode install`: add the Octocode MCP server to an agent client's configuration.
+/// `octocode-mcp install`: add the Octocode MCP server to an agent client's configuration.
 #[derive(clap::Args, Debug, Default)]
 pub(super) struct InstallArgs {
     /// Client id from `--list`, e.g. `claude-code`, `cursor`, `claude-desktop`.
@@ -98,6 +98,11 @@ pub(super) struct InstallArgs {
     /// Print JSON: the global `--json`.
     #[arg(skip)]
     pub json: bool,
+    /// Whether a GitHub token is found (as `auth status` selects one); set by
+    /// the dispatcher. Without one, a written entry's next steps say how to
+    /// add one.
+    #[arg(skip)]
+    pub github_token: bool,
     /// Override whether local (filesystem) tools are enabled in the MCP server.
     #[arg(long)]
     pub enable_local: Option<bool>,
@@ -207,7 +212,7 @@ pub(super) fn run(mut args: InstallArgs) -> u8 {
     let Some(requested_ide) = args.ide.as_deref().filter(|value| !value.is_empty()) else {
         super::emit_error(
             ErrorCode::InvalidInput,
-            "Usage: octocode install --ide <id> [--scope home|workspace|local] [--check|--remove] [--force] [--dry-run] [--json]; clients: octocode install --list",
+            "Usage: octocode-mcp install --ide <id> [--scope home|workspace|local] [--check|--remove] [--force] [--dry-run] [--json]; clients: octocode-mcp install --list",
             args.json,
         );
         return 2;

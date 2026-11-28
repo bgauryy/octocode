@@ -87,6 +87,7 @@ fn initialize_advertises_push_diagnostics_so_servers_publish_them() {
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     let params = initialize_params(&config).expect("initialize params");
     assert_eq!(

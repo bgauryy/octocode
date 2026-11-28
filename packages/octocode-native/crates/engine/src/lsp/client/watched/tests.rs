@@ -12,6 +12,7 @@ fn client() -> NativeLspClient {
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     })
 }
 

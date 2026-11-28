@@ -2,24 +2,22 @@ Load when choosing a cache eviction or admission policy, or a read and write str
 
 # Data systems: caching
 
-## Caching
-
-### Eviction and admission
+## Eviction and admission
 
 | Policy | Purpose | Trade-off |
 |---|---|---|
 | LRU | Evict least recently used | O(1) with a hash map and a doubly linked list; one large scan flushes it |
 | LFU | Evict least frequently used | Frequency bookkeeping (O(1) with frequency buckets); stale popular items linger without aging |
 | FIFO | Evict oldest inserted | Simple, ignores popularity |
-| TTL eviction | Expire stale records | Needs a sweep or lazy expiry check; synchronized expiry causes stampedes, so add jitter |
+| TTL eviction | Expire stale records | Needs a sweep or a lazy expiry check |
 | ARC | Adapt between recency and frequency | More complex, keeps ghost lists |
 | 2Q | Protect the cache from one-time scans | Multiple queues to size |
 | TinyLFU / W-TinyLFU | Frequency-based admission (Caffeine) | Approximate counts in a sketch with periodic aging |
 | CLOCK | Low-overhead replacement with a reference bit | Approximates recency; variants run OS page caches and PostgreSQL's buffer clock sweep |
-| Consistent hashing | Distribute keys across nodes | A node change moves about 1/N of the keys; load is uneven without virtual nodes |
-| Rendezvous hashing | Stable node assignment by highest hash(key, node) | O(N) scoring per lookup; minimal movement without virtual nodes |
 
-### Read and write strategies
+Placing keys on nodes (consistent or rendezvous hashing) is partitioning: [distributed data](data-systems-distributed.md).
+
+## Read and write strategies
 
 | Strategy | How it works | Trade-off |
 |---|---|---|
@@ -30,4 +28,4 @@ Load when choosing a cache eviction or admission policy, or a read and write str
 | Write-around | Write only the store | The next read misses |
 | Stampede protection | Request coalescing (single flight), early refresh, jittered TTLs | More moving parts; essential for hot keys |
 
-Design invalidation explicitly: state how stale a read may be, who invalidates, and what happens when invalidation is lost.
+Whether to cache, what the key holds, and how fresh an entry stays: [cache keys and freshness](data-systems-cache-keys.md).

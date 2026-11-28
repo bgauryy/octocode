@@ -21,7 +21,7 @@
  * no record of the last N (7) days lists, rustc's leftover temp dirs, `incremental/`,
  * and top-level files Cargo did not produce (copies of binaries). It also deletes
  * `target/debug/incremental` and `target/rust-lint/{debug,tmp}`. Nothing outside
- * `target/` is touched, so the staged launcher binaries (npm/<platform>/octocode) stay.
+ * `target/` is touched, so the staged launcher binaries (npm/<platform>/octocode-mcp) stay.
  */
 
 const { spawnSync } = require('node:child_process');

@@ -57,9 +57,9 @@ const WINDOWS_SUFFIXES: &[&str] = &[
     r"BraveSoftware\Brave-Browser\Application\brave.exe",
 ];
 
-/// The first entry of a `PATH`-style list holding an executable `name`.
-#[cfg(any(test, all(not(target_os = "windows"), not(target_os = "macos"))))]
-fn on_path(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+/// The first entry of a `PATH`-style list holding an executable `name`; only
+/// absolute entries count. `install --check` looks up launchers with it too.
+pub(in crate::cli) fn on_path(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|directory| directory.is_absolute())
         .map(|directory| directory.join(name))
@@ -200,7 +200,7 @@ impl IsolatedWindow {
 }
 
 /// Whether this terminal's user can see a window opened from here. A remote or
-/// display-less session cannot, so `octocode config` prints instead.
+/// display-less session cannot, so `octocode-mcp config` prints instead.
 pub(in crate::cli) fn can_show_window(env: impl Fn(&str) -> Option<OsString>) -> bool {
     let set = |name: &str| env(name).is_some_and(|value: OsString| !value.is_empty());
     if set("SSH_CONNECTION") || set("SSH_TTY") {

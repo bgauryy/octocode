@@ -11,7 +11,11 @@ definePluginPackageTests({
   manifest: '.claude-plugin/plugin.json',
   mcp: '.mcp.json',
   marketplace: '.claude-plugin/marketplace.json',
-  archiveRequired: ['.claude-plugin/plugin.json', '.mcp.json'],
+  archiveRequired: [
+    '.claude-plugin/plugin.json',
+    '.claude-plugin/icon.png',
+    '.mcp.json',
+  ],
 });
 
 test('script import discovery separates dependencies from fixture source', () => {

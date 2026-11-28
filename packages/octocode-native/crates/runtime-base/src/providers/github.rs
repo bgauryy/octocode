@@ -8,3 +8,8 @@ pub use auth::{
     StoredCredentials, configured_credential_host,
 };
 pub use dates::utc_timestamp;
+
+pub use crate::response::rows::{GITHUB_LOGIN_COMMAND, GITHUB_TOKEN_GUIDE};
+
+#[cfg(test)]
+mod guide_tests;

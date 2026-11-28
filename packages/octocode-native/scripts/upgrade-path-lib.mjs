@@ -12,10 +12,10 @@ export const { reportsVersion, sameVersion } = createRequire(import.meta.url)('.
 
 export const USAGE =
   'Usage: node packages/octocode-native/scripts/upgrade-path.mjs --packages <dir> ' +
-  '[--from octocode@<v>,octocode-mcp@<v>] --json <out.json> [--keep]';
+  '[--from octocode-mcp@<v>] --json <out.json> [--keep]';
 
-/** Launcher names the `--from` list may pin. */
-export const LAUNCHERS = ['octocode', 'octocode-mcp'];
+/** The package names the `--from` list may pin: the one package, the MCP server and the CLI. */
+export const LAUNCHERS = ['octocode-mcp'];
 
 export function parseArgs(argv) {
   const options = { packages: null, from: {}, json: null, keep: false, help: false };
@@ -37,7 +37,7 @@ export function parseArgs(argv) {
   return options;
 }
 
-/** `octocode@20.1.0,octocode-mcp@19.1.0` → { octocode: '20.1.0', 'octocode-mcp': '19.1.0' }. */
+/** `octocode-mcp@19.1.0` → { 'octocode-mcp': '19.1.0' }. */
 export function parseFrom(text) {
   const from = {};
   for (const entry of text.split(',').map(part => part.trim()).filter(Boolean)) {
@@ -55,8 +55,8 @@ export function parseFrom(text) {
 const VERSION = String.raw`(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`;
 
 /**
- * The tarballs one upgrade needs, from a directory listing: both launchers
- * and the host platform's package, all at one version.
+ * The tarballs one upgrade needs, from a directory listing: the package and
+ * the host platform's package, at one version.
  */
 export function findTarballs(names, suffix) {
   const pick = (pattern, label) => {
@@ -66,12 +66,11 @@ export function findTarballs(names, suffix) {
     }
     return { file: hits[0][0], version: hits[0][1][1] };
   };
-  const cli = pick(new RegExp(`^octocode-${VERSION}\\.tgz$`), 'octocode');
   const mcp = pick(new RegExp(`^octocode-mcp-${VERSION}\\.tgz$`), 'octocode-mcp');
   const platform = pick(new RegExp(`^octocodeai-octocode-native-${suffix}-${VERSION}\\.tgz$`), `${suffix} platform`);
-  const versions = new Set([cli.version, mcp.version, platform.version]);
+  const versions = new Set([mcp.version, platform.version]);
   if (versions.size !== 1) throw new Error(`tarball versions differ: ${[...versions].join(', ')}`);
-  return { version: cli.version, cli: cli.file, mcp: mcp.file, platform: platform.file };
+  return { version: mcp.version, mcp: mcp.file, platform: platform.file };
 }
 
 /** Variables that could reach real user state or credentials: never inherited. */
@@ -125,12 +124,12 @@ export function quoteWin(arg) {
   return `"${text.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
 }
 
-/** An npm shim: `npm.cmd`/`octocode.cmd` on Windows, the bare name elsewhere. */
+/** An npm shim: `npm.cmd`/`octocode-mcp.cmd` on Windows, the bare name elsewhere. */
 export function shim(name, platform = process.platform) {
   return platform === 'win32' ? `${name}.cmd` : name;
 }
 
-/** A launcher's command in a project (`node_modules/.bin`) or a `--prefix` global install. */
+/** A package's command in a project (`node_modules/.bin`) or a `--prefix` global install. */
 export function binPath(dir, name, kind, platform = process.platform) {
   if (kind === 'project') return join(dir, 'node_modules', '.bin', shim(name, platform));
   return platform === 'win32' ? join(dir, shim(name, platform)) : join(dir, 'bin', name);
@@ -273,7 +272,7 @@ export function callText(reply) {
 }
 
 /**
- * The live `octocode serve` daemons whose sockets sit under `tmp` (posix):
+ * The live `octocode-mcp serve` daemons whose sockets sit under `tmp` (posix):
  * pid, socket, and the socket's modification time (the server touches it on
  * every request it answers).
  */

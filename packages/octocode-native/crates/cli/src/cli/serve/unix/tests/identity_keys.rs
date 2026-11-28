@@ -187,7 +187,7 @@ fn configuration_keys_the_runtime_and_not_the_server() {
 #[test]
 fn different_versions_do_not_share_a_server() {
     let dir = tempfile::tempdir().expect("dir");
-    let file = dir.path().join("octocode");
+    let file = dir.path().join("octocode-mcp");
     std::fs::write(&file, b"one build").expect("binary");
     let meta = std::fs::metadata(&file).expect("meta");
     assert_ne!(
@@ -208,14 +208,14 @@ fn every_path_to_one_binary_is_one_build() {
     let dir = tempfile::tempdir().expect("dir");
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).expect("bin");
-    let real = bin.join("octocode");
+    let real = bin.join("octocode-mcp");
     std::fs::write(&real, b"build one").expect("binary");
-    let link = dir.path().join("octocode-link");
+    let link = dir.path().join("octocode-mcp-link");
     std::os::unix::fs::symlink(&real, &link).expect("symlink");
     let identity = build_identity(&real).expect("real path");
     assert_eq!(build_identity(&link), Some(identity.clone()));
     assert_eq!(
-        build_identity(&bin.join("..").join("bin").join("octocode")),
+        build_identity(&bin.join("..").join("bin").join("octocode-mcp")),
         Some(identity.clone())
     );
     std::fs::write(&real, b"build two, rebuilt").expect("rebuild");
@@ -227,11 +227,11 @@ fn every_path_to_one_binary_is_one_build() {
 #[test]
 fn a_hard_link_is_one_build_and_a_copy_is_another() {
     let dir = tempfile::tempdir().expect("dir");
-    let real = dir.path().join("octocode");
+    let real = dir.path().join("octocode-mcp");
     std::fs::write(&real, b"one build").expect("binary");
-    let linked = dir.path().join("octocode-linked");
+    let linked = dir.path().join("octocode-mcp-linked");
     std::fs::hard_link(&real, &linked).expect("hard link");
-    let copied = dir.path().join("octocode-copied");
+    let copied = dir.path().join("octocode-mcp-copied");
     std::fs::copy(&real, &copied).expect("copy");
     let identity = build_identity(&real).expect("real");
     assert_eq!(build_identity(&linked), Some(identity.clone()));

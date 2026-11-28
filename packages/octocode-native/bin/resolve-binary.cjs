@@ -2,8 +2,9 @@
 
 /**
  * Shared platform → binary resolver: the single place that maps the current
- * platform to its compiled native binary. The `octocode` and `octocode-mcp`
- * launchers bundle it and spawn the binary directly.
+ * platform to its compiled native binary. The `octocode-mcp` launcher (and
+ * `octocode-graph`, through its `./native` export) bundles it and spawns the
+ * binary directly.
  */
 
 const { join } = require('path');
@@ -70,7 +71,7 @@ function resolveNativeBinaryPath() {
     throw missingPackageError(suffix);
   }
 
-  const binaryPath = join(dir, executableName('octocode'));
+  const binaryPath = join(dir, executableName());
   if (!existsSync(binaryPath)) {
     throw new Error(
       `octocode: binary not found at '${binaryPath}'.\n` +

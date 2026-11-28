@@ -1,6 +1,6 @@
 /**
  * external-effects-guard.ts — Vitest setup file (setupFiles) shared by the
- * octocode-mcp, octocode and @octocodeai/config suites.
+ * octocode-mcp and @octocodeai/config suites.
  *
  * Makes every unit test hermetic by construction:
  * - a fresh empty OCTOCODE_HOME and GH_CONFIG_DIR per test file, so no test

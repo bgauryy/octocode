@@ -9,7 +9,6 @@ import {
 const answer = ids => JSON.stringify({ results: [{ index: 0, data: { results: ids.map(id => ({ id })) } }] });
 
 const NAMES = [
-  'octocode-20.2.0.tgz',
   'octocode-mcp-20.2.0.tgz',
   'octocodeai-octocode-native-darwin-arm64-20.2.0.tgz',
   'octocodeai-octocode-native-linux-x64-gnu-20.2.0.tgz',
@@ -17,33 +16,34 @@ const NAMES = [
 ];
 
 test('parseArgs keeps the CI interface and rejects unknown flags', () => {
-  const options = parseArgs(['--packages', 'pkgs', '--from', 'octocode@20.1.0,octocode-mcp@19.1.0', '--json', 'out.json']);
-  assert.deepEqual(options, { packages: 'pkgs', from: { octocode: '20.1.0', 'octocode-mcp': '19.1.0' }, json: 'out.json', keep: false, help: false });
+  const options = parseArgs(['--packages', 'pkgs', '--from', 'octocode-mcp@19.1.0', '--json', 'out.json']);
+  assert.deepEqual(options, { packages: 'pkgs', from: { 'octocode-mcp': '19.1.0' }, json: 'out.json', keep: false, help: false });
   assert.deepEqual(parseArgs(['--packages', 'p', '--json', 'o']).from, {});
   assert.throws(() => parseArgs(['--packages', 'p']), /--json are required/);
   assert.throws(() => parseArgs(['--packages', 'p', '--json', 'o', '--publish']), /unknown argument '--publish'/);
   assert.throws(() => parseArgs(['--packages', '--json', 'o']), /--packages needs a value/);
 });
 
-test('parseFrom accepts either launcher in any order and rejects other names', () => {
+test('parseFrom accepts the one package and rejects other names', () => {
   assert.deepEqual(parseFrom('octocode-mcp@19.1.0'), { 'octocode-mcp': '19.1.0' });
-  assert.deepEqual(parseFrom(' octocode-mcp@1.0.0-rc.1 , octocode@2.0.0 '), { 'octocode-mcp': '1.0.0-rc.1', octocode: '2.0.0' });
-  assert.throws(() => parseFrom('octocode'), /must be/);
+  assert.deepEqual(parseFrom(' octocode-mcp@1.0.0-rc.1 , '), { 'octocode-mcp': '1.0.0-rc.1' });
+  assert.throws(() => parseFrom('octocode-mcp'), /must be/);
+  assert.throws(() => parseFrom('octocode-graph@1.0.0'), /must be <octocode-mcp>@<version>/);
   assert.throws(() => parseFrom('left-pad@1.0.0'), /must be/);
 });
 
-test('findTarballs picks both launchers and the host platform at one version', () => {
+test('findTarballs picks the package and the host platform at one version', () => {
   assert.deepEqual(findTarballs(NAMES, 'darwin-arm64'), {
     version: '20.2.0',
-    cli: 'octocode-20.2.0.tgz',
     mcp: 'octocode-mcp-20.2.0.tgz',
     platform: 'octocodeai-octocode-native-darwin-arm64-20.2.0.tgz',
   });
   assert.equal(findTarballs([...NAMES, 'octocodeai-octocode-native-linux-arm64-gnu-20.2.0.tgz'], 'linux-x64-gnu').platform,
     'octocodeai-octocode-native-linux-x64-gnu-20.2.0.tgz');
   assert.throws(() => findTarballs(NAMES, 'win32-x64-msvc'), /win32-x64-msvc platform tarball, found none/);
-  assert.throws(() => findTarballs(['octocode-20.2.0.tgz', 'octocode-mcp-20.2.1.tgz', NAMES[2]], 'darwin-arm64'), /versions differ/);
-  assert.throws(() => findTarballs([...NAMES, 'octocode-20.1.0.tgz'], 'darwin-arm64'), /one octocode tarball, found octocode-20.2.0.tgz, octocode-20.1.0.tgz/);
+  assert.throws(() => findTarballs(['octocode-mcp-20.2.1.tgz', NAMES[1]], 'darwin-arm64'), /versions differ/);
+  assert.throws(() => findTarballs([...NAMES, 'octocode-mcp-20.1.0.tgz'], 'darwin-arm64'), /one octocode-mcp tarball, found octocode-mcp-20.2.0.tgz, octocode-mcp-20.1.0.tgz/);
+  assert.throws(() => findTarballs(NAMES.slice(1), 'darwin-arm64'), /one octocode-mcp tarball, found none/);
 });
 
 test('isolatedEnv replaces homes, caches, prefix and temp, and drops tokens and Octocode settings', () => {
@@ -74,20 +74,20 @@ test('quoteWin leaves plain words alone and quotes cmd.exe metacharacters', () =
 });
 
 test('binPath follows npm project and global layouts per platform', () => {
-  assert.equal(binPath('/p', 'octocode', 'project', 'linux'), join('/p', 'node_modules', '.bin', 'octocode'));
-  assert.equal(binPath('/p', 'octocode', 'project', 'win32'), join('/p', 'node_modules', '.bin', 'octocode.cmd'));
-  assert.equal(binPath('/g', 'octocode', 'global', 'darwin'), join('/g', 'bin', 'octocode'));
-  assert.equal(binPath('/g', 'octocode', 'global', 'win32'), join('/g', 'octocode.cmd'));
+  assert.equal(binPath('/p', 'octocode-mcp', 'project', 'linux'), join('/p', 'node_modules', '.bin', 'octocode-mcp'));
+  assert.equal(binPath('/p', 'octocode-mcp', 'project', 'win32'), join('/p', 'node_modules', '.bin', 'octocode-mcp.cmd'));
+  assert.equal(binPath('/g', 'octocode-mcp', 'global', 'darwin'), join('/g', 'bin', 'octocode-mcp'));
+  assert.equal(binPath('/g', 'octocode-mcp', 'global', 'win32'), join('/g', 'octocode-mcp.cmd'));
 });
 
 test('parseDaemons keeps only serve processes whose socket is under the run root', () => {
   const listing = [
-    '  101 /x/octocode serve --socket /run/t/octocode-501/serve-aaaa.sock',
-    '  102 /x/octocode serve --socket /real/T/octocode-501/serve-bbbb.sock',
-    '  103 /x/octocode localSearch --input q.json',
+    '  101 /x/octocode-mcp serve --socket /run/t/octocode-501/serve-aaaa.sock',
+    '  102 /x/octocode-mcp serve --socket /real/T/octocode-501/serve-bbbb.sock',
+    '  103 /x/octocode-mcp localSearch --input q.json',
   ].join('\n');
   assert.deepEqual(parseDaemons(listing, '/run/t'), [
-    { pid: 101, command: '/x/octocode serve --socket /run/t/octocode-501/serve-aaaa.sock', socket: '/run/t/octocode-501/serve-aaaa.sock' },
+    { pid: 101, command: '/x/octocode-mcp serve --socket /run/t/octocode-501/serve-aaaa.sock', socket: '/run/t/octocode-501/serve-aaaa.sock' },
   ]);
 });
 
@@ -106,11 +106,11 @@ test('graphVerdict accepts the same answer or a clear rebuild error, never a cra
 test('fallbackVerdict accepts a fetched binary or a fast error naming the package', () => {
   const name = '@octocodeai/octocode-native-linux-x64-gnu';
   const base = { stdout: '', stderr: '', ms: 5, signal: null };
-  assert.equal(fallbackVerdict({ ...base, status: 0, stdout: 'octocode 1.2.3\n' }, '1.2.3', name).kind, 'fetched');
+  assert.equal(fallbackVerdict({ ...base, status: 0, stdout: 'octocode-mcp 1.2.3\n' }, '1.2.3', name).kind, 'fetched');
   assert.equal(fallbackVerdict({ ...base, status: 5, stderr: `platform package '${name}' is not installed. HTTP 404` }, '1.2.3', name).kind, 'clear-error');
   assert.equal(fallbackVerdict({ ...base, status: 5, stderr: 'failed' }, '1.2.3', name).kind, 'unclear');
-  assert.equal(fallbackVerdict({ ...base, status: 0, stdout: 'octocode 1.0.0' }, '1.2.3', name).ok, false);
-  assert.equal(fallbackVerdict({ ...base, status: 0, stdout: 'octocode 1.2.3+01a553b7\n' }, '1.2.3', name).kind, 'fetched');
-  assert.equal(fallbackVerdict({ ...base, status: 0, stdout: 'octocode 1.2.3+nothex' }, '1.2.3', name).ok, false);
+  assert.equal(fallbackVerdict({ ...base, status: 0, stdout: 'octocode-mcp 1.0.0' }, '1.2.3', name).ok, false);
+  assert.equal(fallbackVerdict({ ...base, status: 0, stdout: 'octocode-mcp 1.2.3+01a553b7\n' }, '1.2.3', name).kind, 'fetched');
+  assert.equal(fallbackVerdict({ ...base, status: 0, stdout: 'octocode-mcp 1.2.3+nothex' }, '1.2.3', name).ok, false);
   assert.equal(fallbackVerdict({ ...base, timedOut: true, status: null }, '1.2.3', name).kind, 'hang');
 });

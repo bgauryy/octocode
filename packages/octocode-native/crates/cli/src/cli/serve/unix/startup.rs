@@ -1,4 +1,4 @@
-//! Starting a server. The client launches `octocode serve` with a private
+//! Starting a server. The client launches `octocode-mcp serve` with a private
 //! startup channel, the child's stdout, and keeps the child's handle and
 //! stderr while it starts. The server announces one [`Startup`] outcome on
 //! that channel before it serves, then points its stdio at `/dev/null`
@@ -119,7 +119,7 @@ pub(super) async fn start(
     }
 }
 
-/// Launch `octocode serve --socket <path>` in `workspace`, in its own
+/// Launch `octocode-mcp serve --socket <path>` in `workspace`, in its own
 /// session. Its stdout is the startup channel and its stderr says why it
 /// failed; both are this process's pipes, never the caller's, so a caller
 /// capturing our output does not wait for the server. It inherits this

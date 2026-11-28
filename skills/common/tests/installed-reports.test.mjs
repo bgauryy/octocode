@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync, mkdirSync, rmSyn
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { stageSkills, PACKAGE_SKILLS } from '../../../packages/octocode/scripts/stage-skills.mjs';
+import { stageSkills, PACKAGE_SKILLS } from '../../../packages/octocode-mcp/scripts/stage-skills.mjs';
 
 test('every installed report skill renders, discovers and rejects invalid reports from an unrelated working directory', t => {
   const root = mkdtempSync(join(tmpdir(), 'installed-reports-'));

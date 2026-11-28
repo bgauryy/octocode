@@ -15,6 +15,7 @@ fn clangd(language: &str, root: &Path, args: &[&str]) -> LspLanguageServerConfig
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     }
 }
 

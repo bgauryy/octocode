@@ -3,7 +3,7 @@
 Which languages each native capability covers. Tool fields and behavior are in the [tools reference](../../../../docs/OCTOCODE_TOOLS.md); which evidence to choose is in [Text, AST, graph, and LSP](../../../../docs/OCTOCODE_TOOLS.md#text-ast-graph-and-lsp-choose-the-evidence-you-need). The shipped build prints its grammar inventory:
 
 ```bash
-npx octocode schema --view full | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>console.log(JSON.stringify(JSON.parse(d).grammarCapabilities,null,2)))"
+npx octocode-mcp schema --view full | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>console.log(JSON.stringify(JSON.parse(d).grammarCapabilities,null,2)))"
 ```
 
 ## Language matrix
@@ -63,15 +63,15 @@ Markdown, YAML, TOML and JSON (`md`, `markdown`, `mdx`, `yaml`, `yml`, `toml`, `
 
 ## Language servers
 
-Routing order, trust, provisioning, pooling, and memory caps are in [LSP_SERVER_LIFECYCLE.md](LSP_SERVER_LIFECYCLE.md). Managed installs (`npx octocode lsp-server install`) cover `rust-analyzer` and `clangd`; every other built-in route uses an installed executable. A custom `lsp-servers.json` entry adds or replaces a route for any extension. An IDE provider or language server supplies semantic results. If a server is unavailable, a supported file can return labeled syntax candidates. [Result levels](../../../../docs/OCTOCODE_TOOLS.md#lspsearch) Use `localFetch view:"symbols"` for syntax outlines or Markdown headings without a server; Markdown LSP needs a custom server route.
+Routing order, trust, provisioning, pooling, and memory caps are in [LSP_SERVER_LIFECYCLE.md](LSP_SERVER_LIFECYCLE.md). Managed installs (`npx octocode-mcp lsp-server install`) cover `rust-analyzer` and `clangd`; every other built-in route uses an installed executable. A custom `lsp-servers.json` entry adds or replaces a route for any extension. An IDE provider or language server supplies semantic results. If a server is unavailable, a supported file can return labeled syntax candidates. [Result levels](../../../../docs/OCTOCODE_TOOLS.md#lspsearch) Use `localFetch view:"symbols"` for syntax outlines or Markdown headings without a server; Markdown LSP needs a custom server route.
 
 ## Verify a build
 
 Read the grammar inventory (above), then exercise the public path. Don't infer grammar support from an LSP route.
 
 ```bash
-npx octocode astSearch '{"queries":[{"operation":"symbols","path":"src/file.ts"}]}'
-npx octocode lspSearch '{"queries":[{"operation":"documentSymbols","path":"src/file.ts"}]}'
+npx octocode-mcp astSearch '{"queries":[{"operation":"symbols","path":"src/file.ts"}]}'
+npx octocode-mcp lspSearch '{"queries":[{"operation":"documentSymbols","path":"src/file.ts"}]}'
 yarn workspace @octocodeai/octocode-native test:rust
 yarn workspace @octocodeai/octocode-native test:node
 ```

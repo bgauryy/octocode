@@ -78,7 +78,7 @@ fn only_schema_declared_calls_become_commands_and_source_evidence_stays_exact() 
         (calls[0].label.as_str(), calls[0].lead),
         ("next.read", false)
     );
-    assert!(calls[1].command.contains("octocode localSearch"));
+    assert!(calls[1].command.contains("octocode-mcp localSearch"));
     assert_eq!(
         (calls[1].label.as_str(), calls[1].lead),
         ("related[0]", true)
@@ -129,18 +129,20 @@ fn served_calls_without_kind_print_by_the_channel_that_holds_them() {
     assert_eq!(display["results"][0]["data"]["source"], lookalike);
     let lines = render(ToolId::LocalFetch, &structured, &json!({}), None).expect("lines");
     assert!(
-        lines.out.contains("# next.read: octocode localFetch"),
+        lines.out.contains("# next.read: octocode-mcp localFetch"),
         "{}",
         lines.out
     );
     assert!(
-        lines.out.contains("# next: octocode localFetch"),
+        lines.out.contains("# next: octocode-mcp localFetch"),
         "{}",
         lines.out
     );
     assert!(!lines.out.contains("related[0]"), "{}", lines.out);
     assert!(
-        lines.notes.contains("# related[0]: octocode localSearch"),
+        lines
+            .notes
+            .contains("# related[0]: octocode-mcp localSearch"),
         "{}",
         lines.notes
     );
@@ -267,7 +269,7 @@ fn warnings_and_hints_print_in_the_stdout_trailer_of_every_row_shape() {
     assert_eq!(
         lines.out,
         format!(
-            "a.rs:3:x\n# pagination: items 1-1\n{ADVICE}\n# warnings: From the envelope.\n# next.nextPage: octocode localSearch '{{\"cursor\":\"c\"}}'"
+            "a.rs:3:x\n# pagination: items 1-1\n{ADVICE}\n# warnings: From the envelope.\n# next.nextPage: octocode-mcp localSearch '{{\"cursor\":\"c\"}}'"
         )
     );
     assert_eq!(lines.notes, "# matchCount 1");

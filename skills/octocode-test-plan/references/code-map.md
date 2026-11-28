@@ -1,4 +1,4 @@
-Load to pin an unfamiliar input or map code and tests before designing cases. The CLI prints text by default; add `--json` to read the fields named here. Live schemas own exact fields: `octocode schema <tool> --view variants`.
+Load to pin an unfamiliar input or map code and tests before designing cases. The CLI prints text by default; add `--json` to read the fields named here. Live schemas own exact fields: `octocode-mcp schema <tool> --view variants`.
 
 # Map the code for a test plan
 

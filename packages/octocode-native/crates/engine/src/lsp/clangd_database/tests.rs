@@ -12,6 +12,7 @@ fn config(root: &Path, args: &[&str], init: Option<serde_json::Value>) -> LspLan
         env: None,
         max_memory_mb: None,
         source: crate::lsp::types::ServerSource::Path,
+        light_load: false,
     }
 }
 

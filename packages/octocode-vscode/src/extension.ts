@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import * as path from 'path';
 
 import { createMcpClients, detectEditorInfo } from './configPaths';
 import {
@@ -191,7 +192,12 @@ export async function activate(
     );
     context.subscriptions.push(statusBarItem, outputChannel);
     mcpInstaller = new McpInstaller({
-      clients: createMcpClients(),
+      clients: createMcpClients({
+        // This extension's storage sits beside every other extension's in the
+        // running editor, so Cline and Roo Code resolve in Cursor or Insiders too.
+        globalStorage: path.dirname(context.globalStorageUri.fsPath),
+        hasExtension: id => vscode.extensions.getExtension(id) !== undefined,
+      }),
       editorInfo: getEditorInfo,
       getToken: () => getGitHubToken(log),
       output: log,

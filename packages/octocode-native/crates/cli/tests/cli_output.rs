@@ -127,7 +127,7 @@ fn terminal_cursor_commands_execute_in_a_later_process() {
     let commands: Vec<_> = stdout(&output)
         .lines()
         .filter_map(|line| {
-            let (_, call) = line.split_once("octocode localSearch ")?;
+            let (_, call) = line.split_once("octocode-mcp localSearch ")?;
             let input = call.strip_prefix('\'')?.strip_suffix('\'')?;
             serde_json::from_str::<Value>(&input.replace(r"'\''", "'")).ok()
         })
@@ -154,7 +154,9 @@ fn printed_call(text: &str, label: &str) -> Value {
         .lines()
         .find(|line| line.starts_with(&format!("# {label}: ")))
         .unwrap_or_else(|| panic!("{label} in {text}"));
-    let (_, call) = line.split_once("octocode localSearch ").expect("command");
+    let (_, call) = line
+        .split_once("octocode-mcp localSearch ")
+        .expect("command");
     let input = call
         .strip_prefix('\'')
         .and_then(|call| call.strip_suffix('\''))
@@ -348,7 +350,7 @@ fn json_argument_errors_keep_the_whole_clap_message() {
         "{envelope}"
     );
     let details = envelope["details"].to_string();
-    assert!(details.contains("Usage: octocode"), "{envelope}");
+    assert!(details.contains("Usage: octocode-mcp "), "{envelope}");
     assert!(details.contains("--help"), "{envelope}");
 }
 
@@ -393,7 +395,7 @@ fn served_calls_state_no_kind_and_text_prints_leads_by_their_channel() {
     let notes = stderr(&text);
     let printed = notes
         .lines()
-        .find_map(|line| line.strip_prefix("# related[0]: octocode structureSearch "))
+        .find_map(|line| line.strip_prefix("# related[0]: octocode-mcp structureSearch "))
         .unwrap_or_else(|| panic!("a related[0] lead note: {notes}"));
     let printed: Value = serde_json::from_str(
         &printed

@@ -1,6 +1,6 @@
 # Octocode configuration
 
-Run `octocode config list` from the directory where your agent starts Octocode. It shows each setting’s effective value, default and source. Run `octocode config` in an interactive terminal to open the settings page. With the npm launcher, use `npx -y octocode` in place of `octocode`.
+Run `octocode-mcp config list` from the directory where your agent starts Octocode. It shows each setting's effective value, default and source, then a warning for each value, key or file Octocode ignores, such as a v19 `.octocoderc` key no setting reads (`--json`: `diagnostics`). Run `octocode-mcp config` in an interactive terminal to open the settings page. Without a global install, use `npx -y octocode-mcp` in place of `octocode-mcp`.
 
 ## Where every value comes from
 
@@ -10,23 +10,22 @@ Run `octocode config list` from the directory where your agent starts Octocode. 
 | `<project root>/.octocode/` | Graph snapshots in `graph/` under the graph workspace, unless `local.graphHome` redirects them. A language server can use `lsp-servers.json` under its detected project root when you enable `lsp.trustProjectConfig` in trusted settings. |
 | `~/.octocode/` (user home) | Shared `.env` and `.octocoderc`, saved GitHub logins (`credentials.json` and `.key`), language server definitions (`lsp-servers.json`) and installs (`lsp/`), installed `skills/`, checkouts (`clones/`) and their shared Git objects (`clone-store/`), cached answers (`cache/`) and resumable results (`tmp/`). |
 
-**Settings precedence, highest first.** Process environment (including MCP’s `env`) → project `.env` → user `.env` → project `.octocoderc` → user `.octocoderc` → default. Each setting defines what a project may change. For example, a project can disable cloning. Enabling it requires user or process configuration. [Permissions by setting](#all-settings-and-defaults)
+**Settings precedence, highest first.** Process environment (including MCP's `env`) → project `.env` → user `.env` → project `.octocoderc` → user `.octocoderc` → default. Each setting defines what a project can change. For example, a project can disable cloning. Enabling it requires user or process configuration. [Permissions by setting](#all-settings-and-defaults)
 
-**API keys, highest first.** Process environment → user `.env` → project `.env`. A key in the user `.env` (GitHub tokens, Tavily, Exa, Serper, DeepSeek, ScrapingAnt) beats the same key in a project `.env`, so a repository only fills a key you have not set and cannot swap in its own; the classification key is user-only. The CLI, the MCP server and skill scripts (`scripts/keys.mjs list` in a skill that calls a provider) read keys in this order.
+**API keys, highest first.** Process environment → user `.env` → project `.env`. A key in the user `.env` (GitHub tokens, Tavily, Exa, Serper, DeepSeek, ScrapingAnt) beats the same key in a project `.env`, so a repository only fills a key you have not set and cannot swap in its own; the classification key is user-only. The CLI, the MCP server and skill scripts (`scripts/keys.mjs list` in a skill that calls a provider) read keys in this order. GitHub tokens add saved logins after these files: [GitHub token resolution](AUTHENTICATION.md#github-token-resolution).
 
-
-Run `octocode config home` to locate your user settings. The Windows default is `%USERPROFILE%\.octocode`. Set `OCTOCODE_HOME` to use another directory directly. When the project and user settings are the same files, Octocode reads them once as user settings. [Storage and cleanup](STORAGE_AND_LIMITS.md)
+Run `octocode-mcp config home` to locate your user settings. The Windows default is `%USERPROFILE%\.octocode`. Set `OCTOCODE_HOME` to use another directory directly. When the project and user settings are the same files, Octocode reads them once as user settings. [Storage and cleanup](STORAGE_AND_LIMITS.md)
 
 ## Set a value
 
 | Scope | Example |
 |---|---|
-| One command (POSIX shell) | `OCTOCODE_STORAGE_MODE=memory octocode config get storage.mode` |
-| One MCP server | Put `"env": {"OCTOCODE_BETA":"true"}` in its server entry. Restart MCP after changing its configuration. |
-| All your projects | `octocode config set local.beta true` writes to the user `.env`. Undo with `octocode config unset local.beta`. |
+| One command (POSIX shell) | `OCTOCODE_STORAGE_MODE=memory octocode-mcp config get storage.mode` |
+| One MCP server | Put `"env": {"OCTOCODE_ENABLE_LOCAL":"true"}` in its server entry. Restart MCP after changing its configuration. |
+| All your projects | `octocode-mcp config set local.enabled true` writes to the user `.env`. Undo with `octocode-mcp config unset local.enabled`. |
 | One project | Put `{"tools":{"disabled":["ghSearchHistory"]}}` in the workspace `.octocoderc`. Use `KEY=VALUE` in `.env`. |
 
-For a secret, use `octocode config set OCTOCODE_TYPESAFE_KEY --stdin`. Verify it with `octocode config check OCTOCODE_TYPESAFE_KEY` (exit 0 if set, 1 if unset). Keep credential files out of version control.
+For a secret, use `octocode-mcp config set OCTOCODE_TYPESAFE_KEY --stdin`. Verify it with `octocode-mcp config check OCTOCODE_TYPESAFE_KEY` (exit 0 if set, 1 if unset). Keep credential files out of version control.
 
 For a custom language server, put its command in your user `lsp-servers.json`. This entry uses an installed `tsgo` for TypeScript files.
 
@@ -36,26 +35,25 @@ For a custom language server, put its command in your user `lsp-servers.json`. T
 
 ### Change the classification host
 
-Use `octocode config set classification.apiHost https://gateway.example.com` (or set `OCTOCODE_TYPESAFE_HOST`) for a compatible gateway; unset, calls go to `https://api.typesafe.ai`. It receives your key and selected evidence. Use an HTTPS root URL without a path. HTTP is also allowed on loopback. [Classification settings and billing](OCTOCODE_CLASIFY.md)
+Use `octocode-mcp config set classification.apiHost https://gateway.example.com` (or set `OCTOCODE_TYPESAFE_HOST`) for a compatible gateway; unset, calls go to `https://api.typesafe.ai`. It receives your key and selected evidence. Use an HTTPS root URL without a path. HTTP is also allowed on loopback. [Classification settings and billing](OCTOCODE_CLASIFY.md)
 
-## Tool availability CLI and MCP
+## Tool availability: CLI and MCP
 
 The CLI has 14 tools by default. MCP starts with 7: the external section.
 
-The tools fall into four sections, each with one switch for MCP:
+The tools fall into four sections. MCP always lists the external section and turns on each of the others with its own setting:
 
 | Section | MCP tools | Availability |
 |---|---|---|
 | External (GitHub and packages) | `ghSearchRepo`, `ghSearchCode`, `ghStructure`, `ghGetFileContent`, `ghSearchHistory`, `ghGetHistoryItem`, `artifactSearch` | Always on. |
 | Local | `structureSearch`, `localSearch`, `localFetch`, `astSearch`, `lspSearch` | Off by default. Set `local.enabled=true` (`OCTOCODE_ENABLE_LOCAL=true`). [Turn local tools on](#local-profile) |
-| Local | `graphBuild`, `graphQuery` | Install the separate `@octocodeai/octocode-graph` MCP server with local tools enabled. Its launcher opts into the graph tools. |
 | Local | `ghCloneRepo` | Set `tools.enableClone=true` with the local tools on: they are the only readers of a checkout. Clones require persistent storage on either interface. |
 | Security | `securityCheck` | Off by default. Set `tools.enableSecurity=true` (`OCTOCODE_ENABLE_SECURITY=true`). [What advisory checks send](SECURITY.md#advisory-egress) |
 | Clasify | `clasify` | On whenever a nonblank `OCTOCODE_TYPESAFE_KEY` is set, on both interfaces. |
 
-MCP applies `tools.enabled` as an allowlist and gives `tools.disabled` priority. Allowlisted tools still need their opt-ins. The CLI includes clone and advisory commands by default and ignores both MCP lists; the graph commands `graphBuild` and `graphQuery` run through the separate graph CLI (`npx -y @octocodeai/octocode-graph graphBuild '<json>'`). [Tool examples](OCTOCODE_TOOLS.md)
+MCP applies `tools.enabled` as an allowlist and gives `tools.disabled` priority. Allowlisted tools still need their opt-ins. The CLI includes clone and advisory commands by default and ignores both MCP lists; the graph commands `graphBuild` and `graphQuery` run through the separate graph CLI (`npx -y @octocodeai/octocode-graph graphBuild '<json>'`) and are never MCP tools; [Octocode Graph](../packages/octocode-graph/README.md#connect-an-mcp-client) has its own MCP server for saved graphs. [Tool examples](OCTOCODE_TOOLS.md)
 
-Each tool's section is declared in the tool contract, and `octocode schema` prints it per tool. [Design and reasoning](rfcs/tool-sections.md)
+Each tool's section is declared in the tool contract, and `octocode-mcp schema` prints it per tool. [Design and reasoning](rfcs/tool-sections.md)
 
 ### Local profile
 
@@ -65,24 +63,39 @@ An MCP session starts with the GitHub and package tools only. To search and read
 "env": {"OCTOCODE_ENABLE_LOCAL": "true"}
 ```
 
-Or run `octocode config set local.enabled true` once: it applies to every MCP server on this machine. `octocode mcp install --enable-local true` writes the variable into a client's config. A repository's `.octocoderc` can turn local tools off but never on. Restart MCP afterwards.
+Or run `octocode-mcp config set local.enabled true` once: it applies to every MCP server on this machine. `octocode-mcp install --ide <id> --enable-local true` writes the variable into a client's configuration file. A repository's `.octocoderc` can turn local tools off but never on. Restart MCP afterwards.
 
 | | Default | With local tools |
 |---|---:|---:|
 | MCP tools listed | 7 | 12 |
-| Tool definitions sent to the model | 21.6k characters | 41.4k characters |
+| Tool definitions sent to the model | 21.6k characters | 41.9k characters |
 
-Measured on the 26 November 2026 build as the JSON of each `tools/list` entry. The server instructions gain the route lines that name the local tools. Add `OCTOCODE_ENABLE_CLONE=true` to clone a repository and search it with them.
+Measured on November 27, 2026 (version 20.2.0) as the compact JSON of each `tools/list` entry. The server instructions gain the route lines that name the local tools. Add `OCTOCODE_ENABLE_CLONE=true` to clone a repository and search it with them.
 
 The difference matters where the host loads every tool definition into the prompt. A host that loads definitions on demand, as Claude Code does by default, already leaves them out. The CLI is not affected: it runs every local tool with no setting.
 
-## GitHub token resolution
+## GitHub token for MCP
 
-CLI and MCP check these sources in order for the configured host.
+Without a GitHub token, the GitHub tools run anonymously: 60 requests an hour, public repositories only and no code search. In that case, the MCP server writes `No GitHub token found` to the client's MCP log after it starts, each anonymous GitHub reply asks the agent to tell you, and `octocode-mcp install` prints these steps after it writes an entry.
 
-Process token → workspace `.env` token → user `.env` token → saved Octocode login → OS credential store → GitHub CLI login → anonymous access where supported. Within one environment source the order is `GH_TOKEN`, then `GITHUB_TOKEN`. The source decides first, so a process `GITHUB_TOKEN` wins over a project `GH_TOKEN`.
+Give the server a token in one of two ways, then restart your MCP client:
 
-Run `octocode auth status --json` to see the selected host, account and `tokenSource`. [Token sources, Enterprise and recovery](AUTHENTICATION.md#github-token-resolution)
+1. Sign in once: `npx -y octocode-mcp auth login` ([sign-in steps](AUTHENTICATION.md#oauth-device-login)). The server reads this saved login from the Octocode home, so no token goes into a client configuration file.
+2. Or put a token in the server's `env` in your client's MCP configuration: the `npx` entry that `install` writes, shown below, or a native entry (`"command": "octocode-mcp"`). The file then holds the token in plain text. To write it in your client's own format (`env`, opencode's `environment`, Codex's TOML), run `GITHUB_TOKEN=<your token> npx -y octocode-mcp install --ide <id> --pass-env --force`. A later `install`, `--force` included, keeps the env variables you added.
+
+```json
+{
+  "mcpServers": {
+    "octocode": {
+      "command": "npx",
+      "args": ["-y", "octocode-mcp@latest"],
+      "env": {"GITHUB_TOKEN": "<your token>"}
+    }
+  }
+}
+```
+
+A token exported in your shell reaches the server only when the client inherits your shell's environment, so a client started from the Dock or Start menu can miss it. After the restart, the client's MCP log no longer shows `No GitHub token found`. `npx -y octocode-mcp auth status` checks a saved login, but it cannot see a token in the client's configuration file. Octocode also uses an existing `gh` login; when several sources hold a token, [GitHub token resolution](AUTHENTICATION.md#github-token-resolution) decides which one wins.
 
 ## Proxies and certificates
 
@@ -90,8 +103,8 @@ Set proxy and TLS variables in the shell, CI or MCP process environment. `SSL_CE
 
 ## Troubleshooting
 
-- **Unexpected value or ignored file.** Run `octocode config get local.beta --json` with the setting you want to inspect. `octocode config --json` lists loaded files and diagnostics, including protected and already-set variables.
-- **Missing tool.** Check the MCP server’s working directory, opt-ins and tool lists. Compare with the [availability table](#tool-availability-cli-and-mcp).
+- **Unexpected value or ignored file.** Run `octocode-mcp config get local.enabled --json` with the setting you want to inspect. `octocode-mcp config --json` lists loaded files and diagnostics, including protected and already-set variables.
+- **Missing tool.** Check the MCP server's working directory, opt-ins and tool lists. Compare with the [availability table](#tool-availability-cli-and-mcp).
 
 <a id="all-settings-reference"></a>
 
@@ -115,10 +128,10 @@ Set proxy and TLS variables in the shell, CI or MCP process environment. `SSL_CE
 | `tools.enableClone` | `OCTOCODE_ENABLE_CLONE` | boolean | `false` | no | only `false` | Expose ghCloneRepo through MCP, with the local tools that read its checkout (local.enabled). CLI remains available. Clone execution requires persistent storage on both surfaces. Restart MCP after changing this setting. |
 | `tools.enableSecurity` | `OCTOCODE_ENABLE_SECURITY` | boolean | `false` | no | only `false` | Expose securityCheck through MCP: it asks OSV (api.osv.dev, operated by Google) about packages, sending each public package name and version it checks. Off, MCP leaves it out and sends nothing. The CLI always offers it, and a CLI call sends the package name to OSV only when you run it. Restart MCP after changing this setting. Home-only, so a repository can turn it off for MCP but cannot turn it on. |
 | `network.allowPrivateRegistry` | `OCTOCODE_ALLOW_PRIVATE_REGISTRY` | boolean | `false` | no | no | Allow private, loopback, or link-local artifact registries. Security-sensitive SSRF escape hatch; opt in only for trusted enterprise registries. |
-| `lsp.autoInstall` | `OCTOCODE_LSP_AUTO_INSTALL` | prompt \| off \| auto | `prompt` | no | no | Whether `octocode lsp-server install` may download a managed language server: prompt (ask), off, or auto. |
+| `lsp.autoInstall` | `OCTOCODE_LSP_AUTO_INSTALL` | prompt \| off \| auto | `prompt` | no | no | Whether `octocode-mcp lsp-server install` may download a managed language server: prompt (ask), off, or auto. |
 | `lsp.trustProjectConfig` | `OCTOCODE_TRUST_PROJECT_LSP_CONFIG` | boolean | `false` | no | no | Trust a project .octocode/lsp-servers.json. Security-sensitive: a trusted project config can launch server binaries. |
 | `lsp.trustFetchedCode` | `OCTOCODE_LSP_TRUST_FETCHED_CODE` | boolean | `false` | no | only `false` | Let lspSearch start language servers on code Octocode fetched: ghCloneRepo and ghStructure materialize checkouts and URL captures under its home. Off by default, because a language server can run code from the repository it opens; text, AST and graph tools read that code without running anything. Security-sensitive: turning it on lets a repository you fetched run code on this machine when lspSearch opens it. Home-only, so a repository cannot turn it on. |
-| `lsp.prewarm` | `OCTOCODE_LSP_PREWARM` | targeted \| all \| off | `targeted` | no | yes | Language-server prewarm: targeted warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers; all also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. Only languages with a configured server start, and each start indexes a whole project: targeted avoids unrelated server starts, but a lookup before any read or search can take seconds. |
+| `lsp.prewarm` | `OCTOCODE_LSP_PREWARM` | targeted \| all \| off | `targeted` | no | yes | Language-server prewarm: targeted warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. Only languages with a configured server start, and each start indexes a whole project: targeted avoids unrelated server starts, but a lookup before any read or search can take seconds. |
 | `output.redactEmails` | `OCTOCODE_REDACT_EMAILS` | boolean | `false` | no | only `true` | Mask email addresses such as GitHub commit authors. |
 | `output.redactUuid` | `OCTOCODE_REDACT_UUID` | boolean | `false` | no | only `true` | Mask UUIDs (8-4-4-4-12 hexadecimal) in every tool result. Off by default: a UUID is an identifier, not a secret. |
 | `output.mcpResult` | `OCTOCODE_MCP_RESULT` | json \| text | `json` | no | no | Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{"tool","input"}` call), which a client must not parse as JSON. |
@@ -136,8 +149,8 @@ Set proxy and TLS variables in the shell, CI or MCP process environment. `SSL_CE
 | — | `EXA_BASE_URL` | url | `https://api.exa.ai` | no | no | Exa API root; receives EXA_API_KEY. Home-only, so a repository cannot redirect your key. |
 | — | `SERPER_BASE_URL` | url | `https://google.serper.dev` | no | no | Serper API root; receives SERPER_API_KEY. Home-only, so a repository cannot redirect your key. |
 | — | `DEEPSEEK_BASE_URL` | url | `https://api.deepseek.com` | no | no | DeepSeek API root; receives DEEPSEEK_API_KEY. Home-only, so a repository cannot redirect your key. |
-| — | `GH_TOKEN` | key | `unset (octocode auth login also works)` | yes | yes | GitHub CLI token |
-| — | `GITHUB_TOKEN` | key | `unset (octocode auth login also works)` | yes | yes | GitHub Actions token |
+| — | `GH_TOKEN` | key | `unset (npx -y octocode-mcp auth login also works)` | yes | yes | GitHub CLI token |
+| — | `GITHUB_TOKEN` | key | `unset (npx -y octocode-mcp auth login also works)` | yes | yes | GitHub Actions token |
 | — | `SCRAPING_ANT` | key | `unset`; [get a key](https://app.scrapingant.com/) | yes | yes | ScrapingAnt API credential used by the octocode-scraping skill. |
 | — | `HTTPS_PROXY` | url | `unset` | yes | no | Proxy for HTTPS requests and clone git. Shell, CI or MCP env block only. |
 | — | `HTTP_PROXY` | url | `unset` | yes | no | Proxy for HTTP requests and clone git. Shell, CI or MCP env block only. |

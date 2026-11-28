@@ -16,6 +16,7 @@ Load when naming a messaging or distributed-system pattern (pub/sub, outbox, sag
 | Dead letter queue (DLQ) | Stores messages that cannot be processed | Recovering failed message operations |
 | Inbox | Tracks processed incoming message ids | Consumer deduplication |
 | Idempotent consumer | Safely handles duplicate deliveries | At-least-once messaging |
+| One-shot signal | A warning or hint shown at most once; set its "said once" flag when the signal is delivered, not when it is raised, so a dropped, truncated or filtered one is raised again | Deprecation warnings, first-run hints, one-time notices |
 | Choreography | Services react to each other's events | Decentralized workflows |
 | Orchestration | A coordinator directs workflow steps | Explicit workflow management |
 | Message broker | Intermediary that stores and delivers messages | Reliable asynchronous service integration |

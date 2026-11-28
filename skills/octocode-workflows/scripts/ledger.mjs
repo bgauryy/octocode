@@ -18,14 +18,16 @@ Ledger input (the coverage ledger in references/verification.md):
                     Deciding evidence and relevant conditions   required; a verified row needs it filled
                     State                  queued | verified | failed | unverified | stale (backticks ignored)
                     Depends on             optional; the rows or inputs (source, contract, configuration,
-                                           fixture) the evidence relies on, separated by ";"
+                                           fixture) the evidence relies on, separated by ";". An entry
+                                           ending in "*" ("sanity · *") names every row whose name starts
+                                           with the text before the "*".
                   Other columns, such as "Gap or next action", are kept and not read.
   coverage.jsonl  one JSON object per line, keyed by the same headings, with string values; a missing key other
                   than "Surface or scenario" and "State" reads as an empty cell.
   Names are compared after removing backticks and collapsing whitespace; they are case-sensitive.
 
 Ledger options:
-  --stale-after <name>  <name> (a row's name or a Depends on entry) changed. That row and every row that depends on
+  --stale-after <name>  <name> (a row's name, a "*" prefix or a Depends on entry) changed. That row and every row that depends on
                         it, directly or through other rows, changes from verified or failed to stale; queued,
                         unverified and stale rows keep their state. Repeatable. Run it before rechecking anything.
   --dedupe              group rows that share a name. A group keeps every row that is not queued (or its first row
@@ -206,12 +208,22 @@ export function markStale(rows, names) {
     byName.set(row.name, [...(byName.get(row.name) ?? []), row]);
     for (const name of row.dependsOn) dependents.set(name, [...(dependents.get(name) ?? []), row]);
   }
+  // A name ending in "*" is a prefix: it names every row whose name starts with the text before the "*".
+  const prefixOf = name => (name.endsWith('*') ? name.slice(0, -1) : null);
+  const rowsNamed = name => {
+    const prefix = prefixOf(name);
+    return prefix === null ? byName.get(name) ?? [] : rows.filter(row => row.name.startsWith(prefix));
+  };
+  const dependentsOf = name => [...dependents].flatMap(([entry, list]) => {
+    const prefix = prefixOf(entry);
+    return entry === name || (prefix !== null && name.startsWith(prefix)) ? list : [];
+  });
   const marked = [];
   const reached = new Set();
   const queue = [];
   for (const raw of names) {
     const name = normalizeName(raw);
-    if (!byName.has(name) && !dependents.has(name)) throw new InputError('unknown-name', `--stale-after ${JSON.stringify(raw)} is neither a row name nor a Depends on entry`);
+    if (!rowsNamed(name).length && !dependentsOf(name).length) throw new InputError('unknown-name', `--stale-after ${JSON.stringify(raw)} is neither a row name nor a Depends on entry`);
     queue.push({ name, via: [name] });
   }
   const seen = new Set();
@@ -219,7 +231,7 @@ export function markStale(rows, names) {
     const { name, via } = queue.shift();
     if (seen.has(name)) continue;
     seen.add(name);
-    const affected = [...(byName.get(name) ?? []).map(row => ({ row, via })), ...(dependents.get(name) ?? []).map(row => ({ row, via: [...via, row.name] }))];
+    const affected = [...rowsNamed(name).map(row => ({ row, via })), ...dependentsOf(name).map(row => ({ row, via: [...via, row.name] }))];
     for (const { row, via: path } of affected) {
       if (reached.has(row)) continue;
       reached.add(row);

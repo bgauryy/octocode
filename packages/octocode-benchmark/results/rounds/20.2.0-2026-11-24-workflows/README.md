@@ -1,7 +1,7 @@
 # v19 vs v20 vs `gh`: 10 workflow questions
 
 Ten questions that each take several tools in sequence ([question set](../../../questions/workflows/README.md)). The
-upgrade guide that summarizes them is [19.1.0 to 20.2.0](../../../../../docs/V19_V20.md).
+upgrade guide that summarizes them is [Octocode 20](../../../../../docs/V20.md#workflows).
 
 ## Setup
 

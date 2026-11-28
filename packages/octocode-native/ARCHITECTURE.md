@@ -3,16 +3,16 @@
 `octocode-native` is the sole public tool execution owner and the npm distribution owner for the native binary (CLI and MCP server).
 
 ```text
-octocode <tool> (CLI) ────────┐
+octocode-mcp <tool> (CLI) ────┐
                              ├──▶ Rust ToolRuntime
-octocode mcp (stdio MCP) ─────┘       ├── generated octocode-core contracts
+octocode-mcp (stdio MCP) ─────┘       ├── generated octocode-core contracts
                                       ├── config and security policy
                                       ├── providers, credentials, and retained work
                                       ├── tool orchestration and responses
                                       └── octocode-engine primitives
 ```
 
-Neither interface loads JavaScript. The CLI commands and `octocode mcp` run in the same binary and call the same Rust runtime. The Node launchers (`octocode`, `octocode-mcp`) own process startup only; Rust owns command parsing, output, interactive selection, skills, the browser configuration server and the MCP server. `octocode mcp` (rmcp) owns protocol framing for both eras (2025-11-25 `initialize`, 2026-07-28 `server/discover`) and lists tools from the embedded presentation; execution, validation and response shaping are the runtime's.
+Neither interface loads JavaScript. The CLI commands and the MCP server run in the same binary, `octocode-mcp`, and call the same Rust runtime: bare with stdin not a terminal (as an MCP client starts it) or `octocode-mcp mcp` is the server, bare in a terminal prints help, and any other first argument is a CLI command (`parse_args` in `crates/cli/src/cli/parse.rs`). The Node launcher (`octocode-mcp`) owns process startup only; Rust owns command parsing, output, interactive selection, skills, the browser configuration server and the MCP server. The MCP server (rmcp) owns protocol framing for both eras (2025-11-25 `initialize`, 2026-07-28 `server/discover`) and lists tools from the embedded presentation; execution, validation and response shaping are the runtime's.
 
 GitHub materialization separates acquisition from persistence. `gh_structure/materialize` (`octocode-tool-github`)
 owns listing order, provider reads, limits, and continuations; its `snapshot` module owns
@@ -321,14 +321,14 @@ the migration fixtures preserve installer reports and filesystem behavior.
 
 ## Build modes
 
-`scripts/build-native.cjs` builds `octocode-cli` (all its binaries) in one Cargo
+`scripts/build-native.cjs` builds the `octocode-cli` crate (its `octocode-mcp` binary) in one Cargo
 invocation with the committed lockfile.
 
 - The binary contains the full CLI, the MCP server and the runtime. The crate declares no default Cargo features.
-- Every build stages the host binary into its platform package so the local launchers execute the rebuilt runtime. Staging atomically replaces the inode — never an in-place overwrite, which can crash a running MCP server or leave a stale macOS code-signature cache.
-- Each platform package contains the optimized native binary only; there is no addon. The workspace root is private: the launchers depend on the platform packages directly, and `bin/platform.cjs` (`PLATFORMS`) is the one platform list that `scripts/platform-packages.cjs` derives their manifests and pins from.
+- Every build stages the host binary into its platform package so the local launcher executes the rebuilt runtime. Staging atomically replaces the inode — never an in-place overwrite, which can crash a running MCP server or leave a stale macOS code-signature cache.
+- Each platform package contains the optimized native binary only; there is no addon. The workspace root is private: the `octocode-mcp` launcher depends on the platform packages directly, and `bin/platform.cjs` (`PLATFORMS`) is the one platform list that `scripts/platform-packages.cjs` derives their manifests and pins from.
 - Host-platform staging and platform verification run the binary in a subprocess before release acceptance.
-- Release acceptance exercises the direct native CLI, the built Node launchers, and real stdio MCP calls (`octocode mcp` directly and through `octocode-mcp`).
+- Release acceptance exercises the direct native CLI, the built Node launcher, and real stdio MCP calls (the binary directly and through the `octocode-mcp` package).
 
 Rust crate extraction does not create new npm packages. Build commands use the
 committed lockfile; release preparation synchronizes versions before compilation,

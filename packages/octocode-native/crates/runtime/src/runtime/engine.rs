@@ -116,7 +116,7 @@ pub struct ToolRuntime {
 /// their continuations name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Channel {
-    /// The `octocode` CLI (JSON or its views, printed from the same JSON).
+    /// The `octocode-mcp` CLI (JSON or its views, printed from the same JSON).
     Cli,
     /// An MCP CallToolResult.
     Mcp,
@@ -171,7 +171,7 @@ impl ToolRuntime {
     }
 
     /// Start the language servers of the runtime's workspace in the
-    /// background, for a host that serves calls from now on (`octocode mcp`
+    /// background, for a host that serves calls from now on (`octocode-mcp mcp`
     /// after `initialize`): only under `lsp.prewarm` `all`, its top languages,
     /// and only while `lspSearch` is available. Each start is a whole-project
     /// index, up to gigabytes for a session that may never call `lspSearch`,

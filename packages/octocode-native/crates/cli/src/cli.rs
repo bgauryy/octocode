@@ -16,6 +16,7 @@ mod schema;
 mod serve;
 mod skill;
 mod system;
+mod token_notice;
 mod tool_call;
 mod tool_package;
 use catalog::machine_catalog;
@@ -47,7 +48,7 @@ fn build_version() -> String {
 
 #[derive(Parser)]
 #[command(
-    name = "octocode",
+    name = "octocode-mcp",
     version = build_version(),
     about = "Native Octocode research tools",
     after_help = ROOT_HELP_AFTER
@@ -62,12 +63,36 @@ pub(crate) struct Args {
     json: bool,
 }
 
-/// The long root help, composed by `help_command`: this opening (routing and
-/// the call envelope), each listed tool's required fields, then the tail, so
-/// the fields are read before the output rules.
-const ROOT_HELP_HEAD: &str = r#"Native Octocode research tools.
+/// The first lines of both root helps: the command's uses. Run bare in a
+/// terminal it prints this help, so the help first says that an MCP client
+/// runs it bare.
+fn root_uses() -> String {
+    let cli = ToolPackage::Research.cli();
+    let uses = [
+        (
+            cli.to_owned(),
+            "run by an MCP client (stdin not a terminal): the MCP server",
+        ),
+        (format!("{cli} mcp"), "the MCP server, started by hand"),
+        (
+            format!("{cli} <command>"),
+            "the CLI: a tool, schema, auth, config, install, ...",
+        ),
+    ];
+    let width = uses.iter().map(|(form, _)| form.len()).max().unwrap_or(0);
+    let lines = uses
+        .iter()
+        .map(|(form, what)| format!("  {form:width$}  {what}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("Octocode research tools: the MCP server and the CLI in one command.\n{lines}")
+}
 
-Route by where the evidence is: this checkout (local tools, lspSearch), a package
+/// The long root help, composed by `help_command`: the uses
+/// ([`root_uses`]), this opening (routing and the call envelope), each
+/// listed tool's required fields, then the tail, so the fields are read
+/// before the output rules.
+const ROOT_HELP_HEAD: &str = r#"Route by where the evidence is: this checkout (local tools, lspSearch), a package
 (artifactSearch), another repo (gh tools); read the deciding span before a claim.
 Which tool, how little to ask for: schema --view flow.
 
@@ -117,7 +142,7 @@ else 0; stdout still carries every row's result.
 More pages still exit 0: the reply ends with a # next: command while more remains; run it until none does."#;
 
 /// The last lines of both root helps.
-const ROOT_HELP_AFTER: &str = "Run: octocode <tool> '<json>' or --input FILE|-\nUse --help for output rules and exit codes; <tool> --help for JSON examples.";
+const ROOT_HELP_AFTER: &str = "Run: octocode-mcp <tool> '<json>' or --input FILE|-\nUse --help for output rules and exit codes; <tool> --help for JSON examples.";
 
 /// How a command answers: JSON or text, and whether a pipe chose JSON.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -194,7 +219,7 @@ pub(crate) async fn run(args: Args) -> u8 {
             return config_view::run(false, commands::VIEW_IDLE_SECONDS, false).await;
         }
         Command::Serve { socket } => return serve::run(&socket).await,
-        Command::Mcp => mcp_server::run(package).await,
+        Command::Mcp => mcp_server::run().await,
         Command::Tool(tool) => return run_tool(tool, mode).await,
         command => command,
     };
@@ -342,10 +367,18 @@ async fn dispatch(
             }
         }
         Command::Skill { command } => skill::run(runtime, command, json_out).await,
-        Command::Install(args) => mcp_install::run(mcp_install::InstallArgs {
-            json: json_out,
-            ..args
-        }),
+        Command::Install(args) => {
+            // Only a written entry reports it (its next steps, or JSON
+            // `githubToken`); a lookup that failed does not claim there is none.
+            let writes = !(args.list || args.check || args.remove || args.dry_run)
+                && args.rollback.is_none();
+            let github_token = !writes || runtime.github_token_found().await != Some(false);
+            mcp_install::run(mcp_install::InstallArgs {
+                json: json_out,
+                github_token,
+                ..args
+            })
+        }
         Command::LspServer { command } => lsp_provision::run(runtime, command, json_out).await,
         // Handled in `run` before the runtime starts.
         Command::Tool(_) | Command::Serve { .. } | Command::Mcp => 2,

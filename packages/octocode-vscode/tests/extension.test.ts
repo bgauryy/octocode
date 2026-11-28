@@ -12,6 +12,7 @@ const host = vi.hoisted(() => ({
   spawn: vi.fn(),
   home: '',
   homeError: undefined as Error | undefined,
+  extensions: new Set<string>(),
   log: [] as string[],
   appName: 'Cursor',
   autoInstall: false,
@@ -31,6 +32,7 @@ vi.mock('os', async importOriginal => ({
 }));
 vi.mock('child_process', () => ({ spawn: host.spawn }));
 vi.mock('vscode', () => ({
+  extensions: { getExtension: (id: string) => (host.extensions.has(id) ? {} : undefined) },
   env: {
     get appName() {
       return host.appName;
@@ -81,9 +83,13 @@ let extension: typeof import('../src/extension');
 let directory: string;
 const subscriptions: { dispose(): void }[] = [];
 
-async function activate() {
+/** Activate as the editor does; `globalStorage` is its User/globalStorage folder. */
+async function activate(globalStorage = path.join(host.home, 'editor', 'User', 'globalStorage')) {
   extension = await import('../src/extension');
-  await extension.activate({ subscriptions } as never);
+  await extension.activate({
+    subscriptions,
+    globalStorageUri: { fsPath: path.join(globalStorage, 'bgauryy.octocode-mcp-vscode') },
+  } as never);
 }
 
 async function command(name: string) {
@@ -103,6 +109,7 @@ beforeEach(async () => {
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'octocode-extension-'));
   host.home = directory;
   host.homeError = undefined;
+  host.extensions.clear();
   host.log.length = 0;
   vi.stubEnv('APPDATA', path.join(directory, 'AppData'));
   vi.stubEnv('OCTOCODE_HOME', path.join(directory, '.octocode'));
@@ -176,12 +183,12 @@ describe('extension command integration', () => {
     });
     await host.sessionChanged!({ provider: { id: 'github' } });
     const log = host.log.join('\n');
-    for (const client of ['Cline', 'Roo Code', 'Trae']) {
-      expect(log).toContain(`Cannot resolve the ${client} config path`);
-    }
+    // Cline and Roo Code live in the editor's own storage; only Trae needs the home folder.
+    expect(log).toContain('Cannot resolve the Trae config path');
+    expect(log).not.toContain('Cannot resolve the Cline config path');
     expect(log).toContain('no home directory');
     expect(host.error).toHaveBeenCalledWith(
-      expect.stringContaining('Could not update MCP configs for: Cline, Roo Code, Trae')
+      expect.stringContaining('Could not update MCP configs for: Trae')
     );
   });
 
@@ -189,8 +196,10 @@ describe('extension command integration', () => {
     await activate();
     host.homeError = new Error('no home directory');
     await command('installForAll');
-    expect(host.log.join('\n')).toContain('Cannot resolve the Cline config path');
-    expect(host.info.mock.calls.at(-1)?.[0]).toContain('❌ Cline (failed)');
+    expect(host.log.join('\n')).toContain('Cannot resolve the Trae config path');
+    const summary = host.info.mock.calls.at(-1)?.[0];
+    expect(summary).toContain('❌ Trae (failed)');
+    expect(summary).toContain('⏭️ Cline (not installed)');
   });
 
   it('leaves invalid configuration untouched and reports failure', async () => {
@@ -210,7 +219,8 @@ describe('extension command integration', () => {
     const base = getPlatformConfigBase();
     await fs.mkdir(path.dirname(base), { recursive: true });
     await fs.writeFile(base, 'blocked');
-    await activate();
+    host.extensions.add('saoudrizwan.claude-dev');
+    await activate(path.join(base, 'Code', 'User', 'globalStorage'));
     await command('installForAll');
     const summary = host.info.mock.calls.at(-1)?.[0];
     expect(summary).toContain('(failed)');

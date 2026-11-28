@@ -1,14 +1,11 @@
 // The package's MCP server over stdio, in two modes from one implementation:
 // - `mcp` (octocode-graph mcp): the saved-graph tools (build_graph, query_graph, refresh_graph, diff_graph,
-//   check_graph, link_graph) and the engine's own graphBuild and graphQuery, passed through unchanged from a child
-//   `octocode __graph mcp` (its tools/list entries and tools/call results, cursors and errors included);
+//   check_graph, link_graph); the engine's graphBuild and graphQuery stay CLI commands (`octocode-graph graphBuild`);
 // - `channel` (octocode-graph channel): the same, plus the live viewer as a Claude Code channel (research preview):
 //   open_graph, reply and the wiki tools, each viewer chat message pushed as a `notifications/claude/channel` event.
 // Zero dependencies: newline-delimited JSON-RPC 2.0; stdout carries only JSON-RPC, every log goes to stderr.
 // Channel contract: https://code.claude.com/docs/en/channels-reference.md
-import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { resolveNativeBin } from 'octocode/native';
 import { statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { defaults } from './pipeline.ts';
@@ -127,7 +124,7 @@ const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const SOURCE = 'graph-view';
 
 const SAVED_INSTRUCTIONS =
-  "Build a graph once with build_graph, then ask query_graph with its result directory: start with search <name> and about <file|symbol>; every row cites path:line and the answer names the next Octocode call. After edits, query_graph with refresh: true answers from a refreshed graph; refresh_graph, then diff_graph, shows what changed. link_graph records a link the graph cannot find, with quoted evidence. graphBuild and graphQuery are the engine's single-scope tools.";
+  'Build a graph once with build_graph, then ask query_graph with its result directory: start with search <name> and about <file|symbol>; every row cites path:line and the answer names the next Octocode call. After edits, query_graph with refresh: true answers from a refreshed graph; refresh_graph, then diff_graph, shows what changed. link_graph records a link the graph cannot find, with quoted evidence.';
 const INSTRUCTIONS = [
   `Viewer messages arrive as <channel source="${SOURCE}" chat_id="...">text</channel>. A selection can include a repository-relative file, line and metrics.`,
   'Send the answer with reply using that chat_id. Include nodes to highlight relevant files, or use path:line for a source link.',
@@ -740,95 +737,6 @@ const CALLS: Partial<Record<string, ToolCall>> = {
 const isResult = (r: ToolReturn): r is ToolResult =>
   typeof r === 'object' && Boolean(r.content);
 
-// The engine's MCP server as a child (`octocode __graph mcp`, the graph tools enabled as `octocode-graph mcp` always
-// did): its tools are listed beside ours and its answers returned as they come. Without an engine, only the
-// saved-graph tools are served, and the reason is logged.
-/** A reply of the engine's MCP server, read only for its id, result and error. */
-interface EngineReply {
-  id?: number;
-  result?: unknown;
-  error?: { code?: number; message?: string };
-}
-
-const native = (() => {
-  let child: ChildProcess | null = null;
-  let ready: Promise<{ name: string }[]> | null = null;
-  let seq = 0;
-  const waiting = new Map<number, (m: EngineReply) => void>();
-  const send = (method: string, params?: unknown, id?: number) =>
-    child?.stdin?.write(
-      `${JSON.stringify({ jsonrpc: '2.0', ...(id !== undefined && { id }), method, ...(params !== undefined && { params }) })}\n`
-    );
-  const ask = (method: string, params?: unknown) =>
-    new Promise<EngineReply>((ok, fail) => {
-      if (!child) return fail(new Error('no engine'));
-      const id = ++seq;
-      waiting.set(id, ok);
-      send(method, params, id);
-    });
-  return {
-    start(protocolVersion: string) {
-      if (ready) return;
-      ready = (async () => {
-        const engine = await resolveNativeBin();
-        if ('error' in engine) {
-          log(`engine tools unavailable: ${engine.error}`);
-          return [];
-        }
-        // Installing the graph server opts into the engine's graph tools and the local section they belong to; the
-        // host's own environment, workspace restrictions and enabled and disabled tool lists still apply.
-        child = spawn(engine.bin, ['__graph', 'mcp'], {
-          stdio: ['pipe', 'pipe', 'inherit'],
-          env: {
-            OCTOCODE_BETA: 'true',
-            OCTOCODE_ENABLE_LOCAL: 'true',
-            ...process.env,
-          },
-        });
-        child.once('exit', () => {
-          child = null;
-        });
-        let buf = '';
-        child.stdout?.on('data', d => {
-          buf += d;
-          for (let i; (i = buf.indexOf('\n')) >= 0;) {
-            const line = buf.slice(0, i);
-            buf = buf.slice(i + 1);
-            if (!line.trim()) continue;
-            const m = JSON.parse(line) as EngineReply;
-            if (typeof m.id === 'number') waiting.get(m.id)?.(m);
-          }
-        });
-        await ask('initialize', {
-          protocolVersion,
-          capabilities: {},
-          clientInfo: { name: 'octocode-graph', version: packageVersion() },
-        });
-        send('notifications/initialized');
-        const list = await ask('tools/list', {});
-        return (
-          isRecord(list.result) && Array.isArray(list.result.tools)
-            ? list.result.tools
-            : []
-        ) as { name: string }[];
-      })().catch((error: unknown) => {
-        log(`engine tools unavailable: ${errorMessage(error)}`);
-        return [];
-      });
-    },
-    tools: async () => (ready ? await ready : []),
-    has: async (name: string) =>
-      (ready ? await ready : []).some(tool => tool.name === name),
-    async call(params: Record<string, unknown>) {
-      const m = await ask('tools/call', params);
-      if (m.error)
-        throw Object.assign(new Error(String(m.error.message)), m.error);
-      return m.result;
-    },
-    stop: () => child?.kill(),
-  };
-})();
-
 const METHODS: Partial<Record<string, MethodHandler>> = {
   initialize: p => {
     const protocolVersion =
@@ -836,7 +744,6 @@ const METHODS: Partial<Record<string, MethodHandler>> = {
       PROTOCOLS.includes(p.protocolVersion)
         ? p.protocolVersion
         : PROTOCOLS[0];
-    native.start(protocolVersion);
     return {
       protocolVersion,
       capabilities:
@@ -854,13 +761,9 @@ const METHODS: Partial<Record<string, MethodHandler>> = {
     };
   },
   ping: () => ({}),
-  'tools/list': async () => ({
-    tools: [...TOOLS, ...(await native.tools())],
-  }),
+  'tools/list': () => ({ tools: TOOLS }),
   'tools/call': async (p): Promise<ToolResult> => {
     const name = String(p.name);
-    // The engine's own tools answer unchanged.
-    if (await native.has(name)) return native.call(p) as Promise<ToolResult>;
     const call = Object.hasOwn(CALLS, name) ? CALLS[name] : undefined;
     if (!call)
       throw Object.assign(new Error(`unknown tool ${String(p.name)}`), {
@@ -962,7 +865,6 @@ function onLine(line: string) {
 }
 
 async function shutdown() {
-  native.stop();
   await Promise.allSettled([...viewers.values()].map(v => v.server.close()));
   process.exit(0);
 }

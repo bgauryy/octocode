@@ -47,7 +47,7 @@ Choose observed terms and enough context for the predicate. Literal retrieval ca
 
 A high answer marks a hit to read, not a fact. A window can include adjacent counterevidence, so read the deciding record (`next.read`) before answering. For a yes/no decision about a complete unread record, ask a `noul` question on its source reference after structural narrowing. Small records may cost less to read directly. Inspect `coverage`: quiet, undecided and failed units stay unresolved (`next.quiet`, `next.retry`). For an exhaustive task, unresolved hits still require inspection; do not claim savings from hiding them.
 
-**Need to choose which unread resources to read:** batch native `clasify` rows with `source` references. Ask independent questions about the same source in one row. Use `npx -y octocode schema clasify --view query` to check the installed contract; run a saved request with `npx -y octocode clasify --input request.json`:
+**Need to choose which unread resources to read:** batch native `clasify` rows with `source` references. Ask independent questions about the same source in one row. Use `npx -y octocode-mcp schema clasify --view query` to check the installed contract; run a saved request with `npx -y octocode-mcp clasify --input request.json`:
 
 ```json
 {"queries":[{

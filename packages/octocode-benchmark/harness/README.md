@@ -121,7 +121,7 @@ transcripts and runs it on both binaries through the CLI, following every top-le
 [walk.mjs](../../../skills-dev/octocode-dev/scripts/walk.mjs):
 
 ```bash
-NODE_ENV=development OCTOCODE_NATIVE_BIN=<pin> node packages/octocode/out/octocode.js <tool> '<json>' --json
+NODE_ENV=development OCTOCODE_NATIVE_BIN=<pin> node packages/octocode-mcp/dist/index.js <tool> '<json>' --json
 ```
 
 The rebuilt rows are reduced to evidence items ([evidence.mjs](evidence.mjs)): a file line is path, line number

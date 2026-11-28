@@ -116,7 +116,7 @@ export async function readAllPages(
   };
 }
 
-// The CLI's exit rule (`octocode --help`, "Exits:"): a batch exits with its strictest failed row's class, in this
+// The CLI's exit rule (`octocode-mcp --help`, "Exits:"): a batch exits with its strictest failed row's class, in this
 // order, else 1 when every row is empty or out of range, else 0. A failed row without a known class is unservable.
 const FAILED_EXIT: [string, number][] = [
   ['correctInput', 2],
@@ -128,7 +128,7 @@ const FAILED_EXIT: [string, number][] = [
 export const exitCodeOf = (errorClass: unknown) =>
   FAILED_EXIT.find(([name]) => name === errorClass)?.[1] ?? 5;
 
-/** The exit code `octocode graphQuery` gives the same rows. */
+/** The exit code `octocode-mcp graphQuery` gives the same rows. */
 export function replyExitCode(reply: JoinedReply) {
   const classes = reply.results
     .filter(r => r.status === 'error' || r.data.errorCode || r.data.error)

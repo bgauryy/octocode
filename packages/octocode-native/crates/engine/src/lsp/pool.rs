@@ -5,14 +5,16 @@ mod start_guards;
 mod state;
 
 use crate::error::{Error, Result};
-use crate::lsp::client::{LspLease, NativeLspClient};
+use crate::lsp::client::{LspLease, NativeLspClient, OpenWork};
 use crate::lsp::types::LspLanguageServerConfig;
 use acquire::GenericPool;
 use serde_json::Value;
 use start_guards::run_cancellation_safe_start;
 use state::{SharedResult, shared_error};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
+use tokio::time::Instant;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LspPoolOptions {
@@ -42,15 +44,10 @@ impl Default for LspPoolOptions {
     }
 }
 
-/// Start one pooled client; the pool's factory for both acquire flavors.
+/// Start `client`; the pool's factory for both acquire flavors.
 /// Installation finishes after the initialize handshake. Callers that depend on
 /// a project index wait under their lease.
-async fn start_client(
-    config: LspLanguageServerConfig,
-    options: super::client::LspClientOptions,
-    clock: super::clock::LspClock,
-) -> SharedResult<NativeLspClient> {
-    let client = NativeLspClient::with_clock(config, options, clock);
+async fn start_client(client: NativeLspClient) -> SharedResult<NativeLspClient> {
     let starting_client = client.clone();
     let start = run_cancellation_safe_start(client.clone(), |abandoned| async move {
         starting_client.start_until(abandoned.wait()).await
@@ -62,7 +59,99 @@ async fn start_client(
 }
 
 pub struct LspClientPool {
-    inner: GenericPool<NativeLspClient>,
+    /// Shared with the task a deadline-bound acquire runs in
+    /// ([`Self::acquire_initialized`]).
+    inner: Arc<GenericPool<NativeLspClient>>,
+    /// The clients whose start is under way, by pool key.
+    starting: Starting,
+}
+
+/// The clients a pool is starting, by pool key: what a caller whose deadline
+/// came before the start ended reads the server's work from, whoever began
+/// the start.
+type Starting = Arc<StdMutex<HashMap<String, NativeLspClient>>>;
+
+/// Keeps `client` in its pool's [`Starting`] under `key` while its start
+/// runs; dropping it (the start ended, or was dropped) takes it out, unless a
+/// later start of the key replaced it.
+struct StartingEntry {
+    starting: Starting,
+    key: String,
+    client: NativeLspClient,
+}
+
+impl StartingEntry {
+    fn new(starting: &Starting, key: &str, client: &NativeLspClient) -> Self {
+        starting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.to_owned(), client.clone());
+        Self {
+            starting: Arc::clone(starting),
+            key: key.to_owned(),
+            client: client.clone(),
+        }
+    }
+}
+
+impl Drop for StartingEntry {
+    fn drop(&mut self) {
+        let mut starting = self
+            .starting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if starting
+            .get(&self.key)
+            .is_some_and(|client| client.same_client(&self.client))
+        {
+            starting.remove(&self.key);
+        }
+    }
+}
+
+/// What [`LspClientPool::acquire_initialized`] hands its caller.
+pub enum Acquired {
+    /// The initialized server, leased for the caller's operation.
+    Leased(NativeLspClient, LspLease),
+    /// No server: its start was cleared before it finished.
+    Cleared,
+    /// The caller's deadline came while the server was still starting. The
+    /// start goes on in the background and installs the server, which a
+    /// later acquire joins or reuses; this is the work the starting server
+    /// reports open (see [`NativeLspClient::work_snapshot`]).
+    Starting(Vec<OpenWork>),
+}
+
+impl From<Option<(NativeLspClient, LspLease)>> for Acquired {
+    fn from(leased: Option<(NativeLspClient, LspLease)>) -> Self {
+        match leased {
+            Some((client, lease)) => Self::Leased(client, lease),
+            None => Self::Cleared,
+        }
+    }
+}
+
+/// Acquire a leased client for `key` (the pool key of `config`) on `pool`,
+/// registering a client it starts in `starting` while the start runs.
+async fn acquire_keyed(
+    pool: &GenericPool<NativeLspClient>,
+    starting: &Starting,
+    key: String,
+    family: String,
+    config: LspLanguageServerConfig,
+) -> Result<Option<(NativeLspClient, LspLease)>> {
+    let options = pool.options.client;
+    let factory = || {
+        let client = NativeLspClient::with_clock(config.clone(), options, pool.clock.clone());
+        let entry = StartingEntry::new(starting, &key, &client);
+        async move {
+            let _entry = entry;
+            start_client(client).await
+        }
+    };
+    pool.acquire_leased(key.clone(), family, factory, NativeLspClient::lease)
+        .await
+        .map_err(Arc::unwrap_or_clone)
 }
 
 impl Default for LspClientPool {
@@ -74,7 +163,8 @@ impl Default for LspClientPool {
 impl LspClientPool {
     pub fn new(options: LspPoolOptions) -> Self {
         Self {
-            inner: GenericPool::new(options),
+            inner: Arc::new(GenericPool::new(options)),
+            starting: Starting::default(),
         }
     }
 
@@ -95,31 +185,61 @@ impl LspClientPool {
         &self,
         config: LspLanguageServerConfig,
     ) -> Result<Option<(NativeLspClient, LspLease)>> {
-        let leased = self.acquire_initialized(config).await?;
+        let (key, family) = keys_of(&config).await?;
+        let leased = acquire_keyed(&self.inner, &self.starting, key, family, config).await?;
         if let Some((client, _lease)) = &leased {
-            client.wait_for_project_readiness().await;
+            client
+                .wait_for_project_readiness(client.load_deadline())
+                .await;
         }
         Ok(leased)
     }
 
     /// Lease a server after initialization. A document outline can be requested
     /// immediately, while index-dependent operations still owe their readiness wait.
+    ///
+    /// `deadline` (none: wait for the start however long it takes) ends the
+    /// caller's wait for a server still starting, never the start: the
+    /// acquire then runs in a task of its own, which finishes the start and
+    /// installs the server whether or not the caller still waits, and the
+    /// caller gets [`Acquired::Starting`] with what the server reports it is
+    /// doing. With no deadline the acquire runs in the caller's task, and a
+    /// start no caller waits for any more is stopped.
     pub async fn acquire_initialized(
         &self,
         config: LspLanguageServerConfig,
-    ) -> Result<Option<(NativeLspClient, LspLease)>> {
+        deadline: Option<Instant>,
+    ) -> Result<Acquired> {
         let (key, family) = keys_of(&config).await?;
-        let options = self.inner.options.client;
-        let clock = &self.inner.clock;
-        self.inner
-            .acquire_leased(
-                key,
-                family,
-                || start_client(config.clone(), options, clock.clone()),
-                NativeLspClient::lease,
-            )
-            .await
-            .map_err(Arc::unwrap_or_clone)
+        let Some(deadline) = deadline else {
+            return acquire_keyed(&self.inner, &self.starting, key, family, config)
+                .await
+                .map(Acquired::from);
+        };
+        let pool = Arc::clone(&self.inner);
+        let starting = Arc::clone(&self.starting);
+        let task_key = key.clone();
+        let acquire =
+            tokio::spawn(
+                async move { acquire_keyed(&pool, &starting, task_key, family, config).await },
+            );
+        match self.inner.clock.timeout_at(deadline, acquire).await {
+            Ok(joined) => joined
+                .map_err(|error| Error::new(format!("LSP pool acquire task failed: {error}")))?
+                .map(Acquired::from),
+            Err(_) => Ok(Acquired::Starting(self.starting_work(&key))),
+        }
+    }
+
+    /// The work the server starting under `key` reports open; none when no
+    /// start of it is under way.
+    fn starting_work(&self, key: &str) -> Vec<OpenWork> {
+        self.starting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .map(NativeLspClient::work_snapshot)
+            .unwrap_or_default()
     }
 
     pub async fn clear(&self, config: &LspLanguageServerConfig) -> Result<bool> {
@@ -155,6 +275,33 @@ impl LspClientPool {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// The started server of `config`, when the pool holds one: never starts
+    /// one, waits for a start under way, or leases it.
+    pub async fn started(
+        &self,
+        config: &LspLanguageServerConfig,
+    ) -> Result<Option<NativeLspClient>> {
+        let (key, _) = keys_of(config).await?;
+        Ok(self
+            .inner
+            .state
+            .lock()
+            .await
+            .entries
+            .get(&key)
+            .map(|entry| entry.client.clone()))
+    }
+
+    /// Another handle on this pool: the same servers, starts and budget, for
+    /// a task that outlives the caller's borrow (a background start).
+    #[must_use]
+    pub fn shared(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            starting: Arc::clone(&self.starting),
+        }
     }
 }
 

@@ -29,8 +29,11 @@ fn a_missing_built_in_server_names_its_install_command() {
         ("csharp-ls", "dotnet tool install --global csharp-ls"),
         ("metals", "cs install metals"),
         ("jdtls", "jdtls"),
-        ("clangd", "octocode lsp-server install clangd"),
-        ("rust-analyzer", "octocode lsp-server install rust-analyzer"),
+        ("clangd", "octocode-mcp lsp-server install clangd"),
+        (
+            "rust-analyzer",
+            "octocode-mcp lsp-server install rust-analyzer",
+        ),
     ] {
         let note = lookup_note(command);
         assert!(note.contains(install), "{command}: {note}");

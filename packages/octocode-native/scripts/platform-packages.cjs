@@ -4,7 +4,7 @@
 /**
  * Everything derived from `bin/platform.cjs` (`PLATFORMS`): each
  * `npm/<suffix>/package.json` and `README.md`, and the launchers'
- * (`octocode`, `octocode-mcp`) `optionalDependencies`, pinned exactly at the
+ * (`octocode-mcp`) `optionalDependencies`, pinned exactly at the
  * native package version.
  *
  *   platform-packages.cjs          write them
@@ -13,18 +13,18 @@
 
 const { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync } = require('fs');
 const nodePath = require('node:path');
-const { PLATFORMS, executableName, platformPackageName } = require('../bin/platform.cjs');
+const { NATIVE_BINARY, PLATFORMS, executableName, platformPackageName } = require('../bin/platform.cjs');
 
 const ROOT = nodePath.join(__dirname, '..');
 const REPO = nodePath.join(ROOT, '..', '..');
-const LAUNCHERS = ['packages/octocode/package.json', 'packages/octocode-mcp/package.json'];
+const LAUNCHERS = ['packages/octocode-mcp/package.json'];
 
 const json = value => `${JSON.stringify(value, null, 2)}\n`;
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
 
 function platformManifest(suffix, native) {
   const { os, arch, libc } = PLATFORMS[suffix];
-  const binary = executableName('octocode', os);
+  const binary = executableName(os);
   return {
     name: platformPackageName(suffix),
     description: `Octocode native binary — ${suffix}`,
@@ -47,9 +47,9 @@ function platformReadme(suffix) {
   return [
     `# ${platformPackageName(suffix)}`,
     '',
-    `Pre-compiled \`octocode\` binary (CLI and MCP server) for **${PLATFORMS[suffix].label}**.`,
+    `Pre-compiled \`${NATIVE_BINARY}\` binary (CLI and MCP server) for **${PLATFORMS[suffix].label}**.`,
     '',
-    'Installed automatically as an optional dependency of `octocode` and `octocode-mcp`.',
+    'Installed automatically as an optional dependency of `octocode-mcp`.',
     'Do not install this package directly.',
     '',
   ].join('\n');

@@ -67,7 +67,7 @@ Setting up the agents, tool allowlists, Octocode home, clones and cleanup is in 
 - **Live GitHub targets.** Public repositories; never `facebook/react` (renamed, and some
   repositories are refused by the API). Confirm a GitHub defect on a second repository.
 - **Overfitting.** The questions are public and Octocode is developed against them. Before a
-  round, search the briefs and the live tool instructions (`octocode schema`, the MCP
+  round, search the briefs and the live tool instructions (`octocode-mcp schema`, the MCP
   instructions) for each question's distinctive terms (repository names, paths, identifiers)
   and remove any hit. A product rule written after a question failed makes that question a weak
   test: confirm headlines on questions written after the change.
@@ -159,7 +159,7 @@ request (25 November 2026, GitHub set: $0.012 for v20, $0.009 for `gh`).
 Every version is compared twice: against the previous version, and against the stored baselines. Both
 comparisons use the same questions and the same per-question pairing.
 
-1. **Identify the version.** Record `octocode --version`, the native binary's SHA-256, the commit (and
+1. **Identify the version.** Record `octocode-mcp --version`, the native binary's SHA-256, the commit (and
    whether the tree was dirty) and the date. A round without these cannot enter the timeline.
 2. **Against the previous version.** Find it in the [version timeline](results/README.md#version-timeline).
    - For a research round, run the new build on the same question IDs, then judge blind against the previous
@@ -167,7 +167,7 @@ comparisons use the same questions and the same per-question pairing.
      per-question numbers in [results/baselines](results/baselines/), and say the comparison is numeric
      only, with a different judge and date.
    - For speed, time both versions on the same machine, interleaved: the previous one through
-     `npx -y octocode@<previous>`, warm and cold, release builds only.
+     `npx -y octocode-mcp@<previous>`, warm and cold, release builds only.
    - For a capability round, repeat the previous scorecard's tasks with the same targets and compare row by
      row: rating, characters, calls and time.
 3. **Against the stored baselines.** Use the per-question tables in [results/baselines](results/baselines/):

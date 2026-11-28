@@ -19,8 +19,8 @@ Required, under these names: `## Summary`, `## Features`, `## Proposed design`, 
 | Decisions and reasoning | When a choice had viable alternatives, one block each: **D1: choice.** Evidence · Reasoning (why the evidence selects it) · Rejected (option and the evidence against it) · Reverses if |
 | Risks and mitigations | Drawbacks, failure conditions, prevention or detection |
 | Tasks and rollout | `T` · what to make (module, function, field, doc, test, config, script) · where (exact paths) · serves (`F`, `P`) · depends on (`T`, `P`) · done when (a check someone else can run), in dependency order; the [task graph](references/diagrams.md#choose-by-the-readers-question) when dependencies branch; migration, rollout signals, rollback. A revision of accepted work adds a State column: `todo`, `doing`, `blocked` with its `Q`, `done` with its evidence |
-| Validation and success | `V` as Given–When–Then (given <state>, when <action>, then <observable result>), naming the `F` it accepts; baselines, targets, rollback thresholds; measurements apart from estimates |
-| Open questions | Each starts `Blocking:` (an objection and its consequence) or `Non-blocking:` (a concern): what is unresolved, impact, what settles it, owner; `None.` when nothing is open |
+| Validation and success | `V` as Given–When–Then (given <state>, when <action>, then <observable result>), naming the `F` it accepts: a table row whose first cell is `V1` with `F1` in the row, or a labelled item `**V1 (F1):** given …`; baselines, targets, rollback thresholds; measurements apart from estimates |
+| Open questions | Each starts `Blocking (Q1):` (an objection and its consequence) or `Non-blocking (Q2):` (a concern), the ID inside the label so tasks can cite it: what is unresolved, impact, what settles it, owner; `None.` when nothing is open |
 | Sources | Every cited source as a link: code `path:line` at a commit, issues and PRs, prior RFCs, docs and specs, measurements with their command |
 
 ## Language

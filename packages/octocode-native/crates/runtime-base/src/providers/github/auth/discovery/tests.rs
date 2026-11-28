@@ -68,10 +68,11 @@ async fn gh_is_asked_again_only_when_its_login_state_changes() {
     );
     std::fs::write(&executable, script).unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let _ = std::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg("true")
-        .output();
+    // The first exec of a new executable can wait on the system's scan of
+    // it (seconds under load), which would spend discovery's own 5 s cap:
+    // run it once first, then forget that run.
+    let _ = std::process::Command::new(&executable).output();
+    let _ = std::fs::remove_file(&runs);
     let config = dir.path().join(".config/gh");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("hosts.yml"), "github.com:\n  user: a\n").unwrap();

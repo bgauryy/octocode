@@ -1,3 +1,4 @@
+use super::rows::NAMED_WORK;
 use super::*;
 use octocode_test_support::json_fixture;
 
@@ -185,4 +186,77 @@ fn an_empty_named_symbol_leads_with_a_workspace_text_search() {
         related.iter().all(|call| call["tool"] != "localFetch"),
         "{row}"
     );
+}
+
+/// The still-working warning names the server and its open work, oldest
+/// first, each with how far it is, at most [`NAMED_WORK`] of them and a count
+/// of the rest; its seconds are the longer of the call's wait and the oldest
+/// work's age. A server that reports nothing is said to have reported nothing
+/// yet. Both end with the retry advice.
+#[test]
+fn the_still_working_warning_names_the_open_work() {
+    use octocode_engine::lsp::client::OpenWork;
+    use std::time::Duration;
+    let work = |title: &str, message: Option<&str>, percentage: Option<u32>, secs: u64| OpenWork {
+        title: title.to_owned(),
+        message: message.map(str::to_owned),
+        percentage,
+        elapsed: Duration::from_secs(secs),
+    };
+    let open = [
+        work("Indexing", Some("340/812"), Some(42), 38),
+        work("Roots Scanned", None, None, 2),
+        work("Building", None, Some(10), 1),
+        work("Fetching", Some("crates"), None, 1),
+        work("Loading", None, None, 0),
+    ];
+    assert_eq!(
+        still_working("rust-analyzer", &open[..2], Duration::from_secs(10)),
+        "rust-analyzer is still working: Indexing (42%: 340/812), Roots Scanned; 38 s so far. The work continues in the background; retry this call."
+    );
+    let all = still_working("rust-analyzer", &open, Duration::from_secs(40));
+    let named = all
+        .strip_prefix("rust-analyzer is still working: ")
+        .and_then(|rest| rest.split_once("; 40 s so far."))
+        .map(|(named, _)| named.split(", ").collect::<Vec<_>>())
+        .expect("named work");
+    assert_eq!(named.len(), NAMED_WORK + 1, "{all}");
+    assert_eq!(
+        named.last().copied(),
+        Some(format!("and {} more", open.len() - NAMED_WORK).as_str())
+    );
+    assert_eq!(
+        still_working("sourcekit-lsp", &open[3..4], Duration::ZERO),
+        "sourcekit-lsp is still working: Fetching (crates); 1 s so far. The work continues in the background; retry this call."
+    );
+    assert_eq!(
+        still_working("jdtls", &[], Duration::from_millis(47_600)),
+        "jdtls has not reported its work yet; 47 s so far. The work continues in the background; retry this call."
+    );
+}
+
+/// A request timeout of a server with work open names that work after the
+/// timeout's own message; another failure, or a server with none open,
+/// keeps its message.
+#[test]
+fn a_timeout_names_the_work_its_server_has_open() {
+    use octocode_engine::lsp::client::OpenWork;
+    let open = [OpenWork {
+        title: "Importing Maven project".to_owned(),
+        message: None,
+        percentage: Some(40),
+        elapsed: std::time::Duration::from_secs(47),
+    }];
+    let timeout = LspFailure::overdue("The request timed out after 30 s.".to_owned());
+    let named = timeout.clone().with_open_work("jdtls", &open);
+    assert_eq!(
+        named.message,
+        format!(
+            "The request timed out after 30 s. {}",
+            still_working("jdtls", &open, std::time::Duration::ZERO)
+        )
+    );
+    assert_eq!(timeout.clone().with_open_work("jdtls", &[]), timeout);
+    let other = LspFailure::invalid_query("bad");
+    assert_eq!(other.clone().with_open_work("jdtls", &open), other);
 }

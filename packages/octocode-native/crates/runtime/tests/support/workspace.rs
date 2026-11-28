@@ -56,12 +56,32 @@ impl Workspace {
 
     /// `PATH` whose `gh` answers only `gh auth token --hostname 127.0.0.1`
     /// (with no token env set) and logs each call to `$OCTOCODE_HOME/gh-calls`.
+    ///
+    /// The first exec of a newly written executable can wait seconds on the
+    /// system's assessment of it (macOS, under load), which would spend the
+    /// caller's auth deadline before gh starts: the fake runs once here, and
+    /// that run is forgotten, so the log counts the caller's calls alone.
     #[cfg(unix)]
     pub fn fake_gh_path(&self) -> String {
         use std::os::unix::fs::PermissionsExt;
         let script = self.write("bin/gh", "#!/bin/sh\n[ \"$1 $2 $3 $4\" = 'auth token --hostname 127.0.0.1' ] || exit 2\n[ -z \"$GH_TOKEN$GITHUB_TOKEN\" ] || exit 3\nprintf x >> \"$OCTOCODE_HOME/gh-calls\"\nprintf synthetic-gh-credential\n");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
             .expect("fake gh permissions");
+        // No pipes: a child a sibling test spawns could inherit one and hold
+        // it open. The log proves the run.
+        let warmup = std::process::Command::new(&script)
+            .args(["auth", "token", "--hostname", "127.0.0.1"])
+            .env_clear()
+            .env("OCTOCODE_HOME", &self.home)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("start fake gh");
+        assert!(warmup.success(), "fake gh warm-up: {warmup}");
+        let calls = self.home.join("gh-calls");
+        assert_eq!(std::fs::read_to_string(&calls).expect("warm-up log"), "x");
+        std::fs::remove_file(&calls).expect("forget the warm-up run");
         format!(
             "{}:/usr/bin:/bin",
             script.parent().expect("fake gh dir").display()

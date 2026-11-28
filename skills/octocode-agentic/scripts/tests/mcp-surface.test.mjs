@@ -38,18 +38,26 @@ function discoverFile(dir, name, tools, instructions = 'Use tools — carefully.
 
 // A stdio server of the handshake revisions: pings the client, emits a notification and serves tools/list in two
 // pages. Before initialize it ignores an unknown request, or answers -32601 (argv "reject"), or exits 8 (argv "strict").
+// argv "resources" also declares the resources capability and serves resources/list in two pages and one
+// resources/templates/list page; without it a resources request exits 7.
 const SERVER = `
 import { createInterface } from 'node:readline';
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
 const pages = { '': { tools: [{ name: 'a', inputSchema: { type: 'object' } }], nextCursor: 'p2' },
   p2: { tools: [{ name: 'b', inputSchema: { type: 'object' } }, { name: 'c', inputSchema: { type: 'object' } }] } };
+const resources = process.argv[2] === 'resources';
+const resourcePages = { '': { resources: [{ uri: 'x://a', name: 'a' }], nextCursor: 'r2' },
+  r2: { resources: [{ uri: 'x://b', name: 'b' }, { uri: 'x://c', name: 'c' }] } };
 createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line);
   if (m.method === 'initialize') {
     send({ id: 900, method: 'ping' });
     send({ method: 'notifications/message', params: {} });
-    send({ id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '1' }, instructions: 'é' } });
+    send({ id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: resources ? { tools: {}, resources: {} } : { tools: {} }, serverInfo: { name: 'fake', version: '1' }, instructions: 'é' } });
   } else if (m.method === 'tools/list') send({ id: m.id, result: pages[m.params.cursor ?? ''] });
+  else if (m.method?.startsWith('resources/') && !resources) process.exit(7);
+  else if (m.method === 'resources/list') send({ id: m.id, result: resourcePages[m.params.cursor ?? ''] });
+  else if (m.method === 'resources/templates/list') send({ id: m.id, result: { resourceTemplates: [{ uriTemplate: 'x://{id}', name: 't' }] } });
   else if (m.id === 900 && !m.result) process.exit(9);
   else if (m.method === 'server/discover' && process.argv[2] === 'strict') process.exit(8);
   else if (m.method === 'server/discover' && process.argv[2] === 'reject') send({ id: m.id, error: { code: -32601, message: 'Method not found' } });
@@ -99,14 +107,34 @@ test('capture follows every tools/list page, answers pings and refuses to overwr
     const out = join(dir, 'cap.json');
     const result = run('capture', '--cmd', `${process.execPath} server.mjs reject`, '--cwd', dir, '--out', out);
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), { ok: true, out, handshake: 'initialize', protocolVersion: '2025-11-25', serverInfo: { name: 'fake', version: '1' }, pages: 2, tools: 3 });
+    assert.deepEqual(JSON.parse(result.stdout), { ok: true, out, handshake: 'initialize', protocolVersion: '2025-11-25', serverInfo: { name: 'fake', version: '1' }, pages: 2, tools: 3, resources: null, resourceTemplates: null });
     const capture = JSON.parse(readFileSync(out, 'utf8'));
     assert.equal(capture.handshake, 'initialize');
     assert.equal(capture.initialize.instructions, 'é');
     assert.deepEqual(capture.toolsList.map((page) => page.cursor), [null, 'p2']);
+    assert.equal(Object.hasOwn(capture, 'resourcesList'), false);
     const again = run('capture', '--cmd', `${process.execPath} server.mjs reject`, '--cwd', dir, '--out', out);
     assert.equal(again.status, 2);
     assert.equal(JSON.parse(again.stdout).error.code, 'outputExists');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('capture pages resources/list and resources/templates/list when the server declares resources', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mcp-surface-'));
+  try {
+    writeFileSync(join(dir, 'server.mjs'), SERVER);
+    const out = join(dir, 'cap.json');
+    const result = run('capture', '--cmd', `${process.execPath} server.mjs resources`, '--cwd', dir, '--out', out, '--probe-wait', '100');
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const body = JSON.parse(result.stdout);
+    assert.deepEqual([body.tools, body.resources, body.resourceTemplates], [3, 3, 1]);
+    const capture = JSON.parse(readFileSync(out, 'utf8'));
+    assert.deepEqual(capture.resourcesList.map((page) => page.cursor), [null, 'r2']);
+    assert.deepEqual(capture.resourcesList.flatMap((page) => page.result.resources.map((r) => r.uri)), ['x://a', 'x://b', 'x://c']);
+    assert.deepEqual(capture.resourceTemplatesList.map((page) => page.result.resourceTemplates.length), [1]);
+    assert.equal(run('size', out).status, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -136,7 +164,7 @@ test('capture speaks the stateless revision: server/discover and per-request _me
     const out = join(dir, 'cap.json');
     const result = run('capture', '--cmd', `${process.execPath} modern.mjs strict`, '--cwd', dir, '--out', out);
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), { ok: true, out, handshake: 'discover', protocolVersion: '2026-07-28', serverInfo: { name: 'modern', version: '2' }, pages: 2, tools: 3 });
+    assert.deepEqual(JSON.parse(result.stdout), { ok: true, out, handshake: 'discover', protocolVersion: '2026-07-28', serverInfo: { name: 'modern', version: '2' }, pages: 2, tools: 3, resources: null, resourceTemplates: null });
     const capture = JSON.parse(readFileSync(out, 'utf8'));
     assert.equal(capture.handshake, 'discover');
     assert.equal(capture.discover.instructions, 'é');

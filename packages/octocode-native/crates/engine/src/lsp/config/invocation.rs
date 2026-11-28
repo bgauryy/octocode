@@ -48,6 +48,7 @@ pub(super) fn route_from_spec(
         env: None,
         max_memory_mb: None,
         source: resolved.source,
+        light_load: false,
     };
     Route::built_in(spec, config, resolved.answered)
 }

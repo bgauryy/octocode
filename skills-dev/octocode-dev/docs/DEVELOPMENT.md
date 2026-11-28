@@ -28,7 +28,7 @@ Where code lives and the contract pipeline. Repo rules and the package map: `<re
 | Response shaping, pages, continuations, partial marks | `crates/runtime-base/src/response/` (`paging.rs`, `continuations.rs`, `cursor.rs`) |
 | Path sandbox, redaction | `crates/runtime-base/src/{policy,security}/`, `crates/engine/src/security/` |
 | Internal limits | `crates/runtime-base/src/execution/limits.rs` (`RuntimeLimits::DEFAULT`) |
-| CLI and stdio MCP server | `crates/cli/src/cli.rs`, `crates/cli/src/cli/mcp_server*`; launchers `packages/octocode/src/cli/native-delegate.ts`, `packages/octocode-mcp/src/index.ts` |
+| CLI and stdio MCP server | `crates/cli/src/cli.rs`, `crates/cli/src/cli/mcp_server*`; launcher `packages/octocode-mcp/src/index.ts`, `packages/octocode-mcp/src/cli/native-delegate.ts` |
 | Skill commands | `crates/cli/src/cli/skill/`; its build script embeds public `skills/` through the Node staging filter (Node needed at build time) |
 | Settings | [ADDING_CONFIG.md](ADDING_CONFIG.md) |
 | Loopback providers, answer recorder | `skills-dev/octocode-dev/scripts/providers/` |

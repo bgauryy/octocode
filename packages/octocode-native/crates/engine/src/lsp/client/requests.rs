@@ -268,7 +268,7 @@ impl NativeLspClient {
             return Ok((symbols, None));
         }
         if self.readiness().is_none() {
-            self.wait_for_project_readiness().await;
+            self.wait_for_project_readiness(self.load_deadline()).await;
         }
         let readiness = self
             .open_document_and_wait(file_path, content, None, None)

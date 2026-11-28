@@ -21,10 +21,10 @@ Edit the Zod source and run its generator (`$DEV` as [AGENTS.md](../../AGENTS.md
 | Tool schemas in core (`../octocode-mcp-host/packages/octocode-core`) | `packages/octocode-config/contract/` | `$DEV contracts:regen` ([pipeline](../octocode-dev/docs/DEVELOPMENT.md#contract-pipeline)) |
 | `packages/octocode-config/scripts/config-contract/` (`schema.ts` validates `declaration/`) | `config-contract.json` and `.schema.json`, `src/config/contract.generated.ts` (package root), `<repo>/docs/CONFIGURATION.md` | `yarn workspace @octocodeai/config generate:config-contract` ([adding config](../octocode-dev/docs/ADDING_CONFIG.md)) |
 | `packages/octocode-agents-communication/src/catalog/` | `<pkg>/assets/catalog.json`, `src/runtime/catalog-types.generated.ts` | `yarn workspace @octocodeai/octocode-agents-communication types` |
-| `packages/octocode-mcp-cli`: `defineCommand({ schema })` | CLI flags and help, MCP `inputSchema` | none: built at run time |
+| `packages/mcp-to-cli`: `defineCommand({ schema })` | CLI flags and help, MCP `inputSchema` | none: built at run time |
 
 - agents-communication: Zod is a devDependency; nothing in `src/runtime`, `src/entries` or `src/hosts` may import it (`tests/catalog-source.test.ts`). A shared shape goes through `define()` in `catalog/registry.ts` (one `$defs` entry, `$ref` at each use); keywords Zod cannot state ride in `.meta()`; `catalog/json-schema.ts` maps Zod's output to the dialect `src/runtime/validation.ts` enforces.
-- mcp-cli: flags come from `z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' })`. MCP SDK v2 takes the Zod schema itself as a Standard Schema; a JSON Schema tool is wrapped by `jsonSchemaStandard`.
+- mcp-to-cli: flags come from `z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' })`. MCP SDK v2 takes the Zod schema itself as a Standard Schema; a JSON Schema tool is wrapped by `jsonSchemaStandard`.
 
 ## Zod 4 behaviors
 

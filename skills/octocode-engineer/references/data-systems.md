@@ -1,6 +1,6 @@
 Load when choosing or reviewing caches, storage engines, approximate counting, replication, partitioning, distributed transactions, integrity checks, data pipelines and governance, or data-management practice.
 
-Read next: [caching](data-systems-caching.md) for eviction and read or write strategies; [probabilistic and streaming algorithms](data-systems-probabilistic.md) for approximate answers; [distributed data and integrity](data-systems-distributed.md) for replication, consistency, deduplication and synchronization; [data architecture and governance](data-systems-governance.md) for pipelines, schema evolution and retention.
+Read next: [cache keys and freshness](data-systems-cache-keys.md) for whether and what to cache, keys and invalidation; [caching](data-systems-caching.md) for eviction and read or write strategies; [probabilistic and streaming algorithms](data-systems-probabilistic.md) for approximate answers; [distributed data and integrity](data-systems-distributed.md) for replication, consistency, deduplication and synchronization; [data architecture and governance](data-systems-governance.md) for pipelines, schema evolution and retention.
 
 # Data systems
 

@@ -71,6 +71,24 @@ test('--stale-after marks the changed row and its transitive dependents that hol
   assert.equal(run([file]).json.counts.stale, written.json.staleMarked.length, 'the rewritten ledger reads back with the marks');
 });
 
+test('a Depends on entry ending in * names every row whose name starts with the text before it', t => {
+  const file = workspace(t)('coverage.md', table([
+    ['sanity · build', 'build', 'log', 'verified', '', ''],
+    ['sanity · tests', 'tests', 'log', 'verified', '', ''],
+    ['sanityx', 'other', 'log', 'verified', '', ''],
+    ['release · publish', 'registry serves it', 'log', 'verified', 'sanity · *', ''],
+    ['docs', 'link check', 'ok', 'verified', '', ''],
+  ]));
+  const one = run([file, '--stale-after', 'sanity · tests']);
+  assert.equal(one.status, 0);
+  assert.deepEqual(one.json.staleMarked.map(row => row.row), ['sanity · tests', 'release · publish']);
+  assert.deepEqual(one.json.staleMarked.at(-1).via, ['sanity · tests', 'release · publish']);
+  assert.deepEqual(run([file, '--stale-after', 'sanityx']).json.staleMarked.map(row => row.row), ['sanityx'], 'the prefix includes its separator');
+  const all = run([file, '--stale-after', 'sanity · *']);
+  assert.equal(all.status, 0);
+  assert.deepEqual(all.json.staleMarked.map(row => row.row), ['sanity · build', 'sanity · tests', 'release · publish']);
+});
+
 test('a --stale-after name that is neither a row nor a Depends on entry is invalid input', t => {
   const file = workspace(t)('coverage.md', table([['api', 'test', 'log', 'verified', 'config', '']]));
   assert.equal(run([file, '--stale-after', 'config']).status, 0, 'a Depends on entry is a valid name');

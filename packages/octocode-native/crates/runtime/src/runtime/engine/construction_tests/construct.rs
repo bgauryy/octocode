@@ -295,7 +295,7 @@ async fn sections_runtime_checks_paths_and_sanitizes_before_inference() {
     runtime.close().await;
 }
 
-/// Keys no setting reads are left to `octocode config`; an ignored value
+/// Keys no setting reads are left to `octocode-mcp config`; an ignored value
 /// of a live setting prints at every start.
 #[test]
 fn startup_prints_only_ignored_values_of_live_settings() {

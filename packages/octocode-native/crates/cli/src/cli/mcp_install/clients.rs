@@ -126,7 +126,7 @@ pub(super) fn list_clients(scope: Scope, statuses: &[ClientStatus], json_out: bo
         println!("  {:width$}  {:11}  {detail}", row.id, row.status);
     }
     println!(
-        "Install: octocode install --ide <id> [--scope {}]",
+        "Install: octocode-mcp install --ide <id> [--scope {}]",
         scope.name()
     );
     0

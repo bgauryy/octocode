@@ -1,6 +1,9 @@
 {
   "name": "@octocodeai/claude-plugin",
   "version": "0.1.0",
+  "engines": {
+    "node": ">=24.15.0"
+  },
   "description": "Octocode code research tools and public skills for Claude Code",
   "type": "module",
   "license": "MIT",
@@ -16,7 +19,7 @@
     "access": "public"
   },
   "files": [
-    ".claude-plugin/plugin.json",
+    ".claude-plugin/",
     ".mcp.json",
     "skills/",
     "LICENSE",

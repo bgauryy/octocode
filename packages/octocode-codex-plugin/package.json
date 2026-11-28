@@ -1,6 +1,9 @@
 {
   "name": "@octocodeai/codex-plugin",
   "version": "0.1.0",
+  "engines": {
+    "node": ">=24.15.0"
+  },
   "description": "Octocode code research tools and public skills for Codex",
   "type": "module",
   "license": "MIT",

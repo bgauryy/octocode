@@ -30,7 +30,7 @@ pub(super) use rows::provider_error;
 pub(crate) use warm::BatchWarm;
 
 /// Auth failure of a token the host supplied with the request: the remote
-/// caller has no local `octocode auth login` to run.
+/// caller has no local `npx -y octocode-mcp auth login` to run.
 const REQUEST_TOKEN_AUTH_HINT: &str = "GitHub rejected the token supplied with this request; re-authenticate with the host and retry.";
 
 pub(super) struct QueryExecution<'a> {

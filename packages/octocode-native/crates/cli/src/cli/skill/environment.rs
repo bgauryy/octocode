@@ -1,5 +1,6 @@
 use super::super::ToolRuntime;
 use octocode_runtime_base::config::ENV_TOKEN_VARS;
+use octocode_runtime_base::providers::github::GITHUB_LOGIN_COMMAND;
 use serde_json::{Value, json};
 
 pub(super) fn status(runtime: &ToolRuntime, name: &str, github_auth: bool) -> Value {
@@ -86,13 +87,13 @@ pub(super) fn status(runtime: &ToolRuntime, name: &str, github_auth: bool) -> Va
         "ready"
     };
     let hint = match (github_ready, github_skill, github_pr_input) {
-        (false, true, _) => {
-            "GitHub research needs a token: run octocode auth login or configure a GitHub token."
-        }
-        (false, false, true) => {
-            "Pull-request input needs a GitHub token: run octocode auth login or configure a GitHub token. Local planning needs none."
-        }
-        _ => "",
+        (false, true, _) => format!(
+            "GitHub research needs a token: run {GITHUB_LOGIN_COMMAND} or configure a GitHub token."
+        ),
+        (false, false, true) => format!(
+            "Pull-request input needs a GitHub token: run {GITHUB_LOGIN_COMMAND} or configure a GitHub token. Local planning needs none."
+        ),
+        _ => String::new(),
     };
     json!({"readiness":readiness,"params":params,"hint":hint})
 }

@@ -1,7 +1,7 @@
 # v19 vs v20 vs `gh`: 60 research questions
 
-The upgrade guide with these results is [19.1.0 to 20.2.0](../../../../../docs/V19_V20.md). This page keeps the
-per-question numbers.
+This page keeps the per-question numbers. The [upgrade guide](../../../../../docs/V20.md#results) reports the
+[24 November rerun](../20.2.0-2026-11-24-v19-v20-gh/README.md) instead.
 
 ## Setup
 

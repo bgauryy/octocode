@@ -5,7 +5,7 @@ description: "Load this skill first when asked what code depends on what: caller
 
 # Octocode Graph
 
-Answer structural questions from a saved graph; every row cites `path:line`. Run `octocode-graph <command>`; when it is not on PATH (`command not found`), `npx -y @octocodeai/octocode-graph <command>` takes the same commands and flags. The CLI's own hints name the form that works where it runs. Build a workspace from its root: one package's build keeps sibling packages as externals, and its stderr and `brief.txt` (`SCOPE`) name them. With no saved graph, `query` fails with the `build` command to run.
+Answer structural questions from a saved graph; every row cites `path:line`. Run `octocode-graph <command>`; when it is not on PATH (`command not found`), `npx -y @octocodeai/octocode-graph <command>` takes the same commands and flags where the package is installed. In an Octocode checkout, where the package is not on npm yet, run `node packages/octocode-graph/bin/octocode-graph.mjs <command>` and read that form wherever a hint or `brief.txt` prints the npx one. Build a workspace from its root: one package's build keeps sibling packages as externals, and its stderr and `brief.txt` (`SCOPE`) name them. With no saved graph, `query` fails with the `build` command to run.
 
 ```sh
 octocode-graph build .                              # into .octocode/octocode-graph/<run> (--out elsewhere); unchanged code restores from the shared cache
@@ -20,7 +20,7 @@ octocode-graph check . --format sarif                      # dependency rules fr
 |---|---|
 | Find code by name or by what it does | `search <words>`; filter with `--kind`, `--lang`, `--role`, `--path`, `--exported`, `--param`, `--returns` |
 | What surrounds a file or symbol | `about <file\|symbol>`; `context <file\|symbol...> --tokens N` ranks the neighbourhood under a token budget (`more:` continues) |
-| Who depends on it or calls it, what it uses | `impact`, `dependents`, `deps`, `callers`, `callees` |
+| Who depends on it or calls it, what it uses | `impact`, `dependents`, `deps`, `callers`, `callees`; for a hub file (a module root such as `cli.rs`, an `index` file) file-level `impact` reaches most of the package, so ask `callers <file>#<item>` per public item |
 | Every caller of one function | `lspSearch callers`; a graph `callers` answer without full probes is `isPartial` (`callersNotProbed`) and carries that call as `confirm` |
 | How A reaches B, loops, prerequisite order | `path [--all]`, `cycle`, `order`, `trace` |
 | What an entry loads, why, at what cost | `reach <entry\|dir>`, `why <entry> <target>`, `hubs [<dir>]` |

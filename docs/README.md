@@ -4,9 +4,10 @@ Start with a local file from your terminal or coding agent. [Install Octocode an
 
 | I want to… | Open |
 |---|---|
-| Connect my agent or troubleshoot MCP startup | [MCP server](OCTOCODE_MCP.md) |
+| Install Octocode, connect my agent or troubleshoot MCP startup | [MCP server](OCTOCODE_MCP.md) |
 | Run a tool from the terminal or a script | [CLI](OCTOCODE_CLI.md) |
 | Sign in to GitHub or use GitHub Enterprise | [Authentication](AUTHENTICATION.md) |
+| Give the MCP server a GitHub token | [GitHub token for MCP](CONFIGURATION.md#github-token-for-mcp) |
 | Change a default, set a key or enable an optional tool | [Configuration](CONFIGURATION.md) |
 | Find code, read a GitHub revision or check a dependency for advisories | [Tool reference](OCTOCODE_TOOLS.md) |
 | See how an agent goes from a question to source evidence | [Worked examples](../README.md#how-an-agent-uses-octocode) |

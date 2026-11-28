@@ -17,7 +17,7 @@ Each line of `events.jsonl` records an event with a sequence number and elapsed 
 | `rows` | `files`, `witnesses` or `symbols` rows of one graph page, root-relative |
 | `findings` | One chunk's ranked issues, cycles, health, detector counts |
 | `stitched`, `graph-ready`, `lsp` | Cross-chunk imports and calls, package nodes, gaps; per-batch call provenance updates and LSP-only calls |
-| `tool` | Every octocode call: tool, detail, page (first or cursor), rows, total, continues, ms, bytes, error |
+| `tool` | Every engine tool call: tool, detail, page (first or cursor), rows, total, continues, ms, bytes, error |
 | `metrics`, `done`, `error`, `note` | Per-file metric columns aligned to one id list, weighted edges as index columns, cycles, communities, packages, timings; result paths; failures; warnings |
 | `ast`, `lspResult` | On-demand answers from the page |
 

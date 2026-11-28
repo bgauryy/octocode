@@ -74,6 +74,17 @@ test('near misses, out-of-scope files and fixtures raise nothing', () => {
   for (const [file, text] of Object.entries(CLEAN)) assert.deepEqual(scanText(file, text), [], file);
 });
 
+test('a program that prints on purpose (shebang, argv, main, an expected print lint) raises no print row; debugger stops still do', () => {
+  const debugPrints = (file, text) => scanText(file, text).filter(row => row.signal === 'debug-print').map(row => row.match);
+  assert.deepEqual(debugPrints('scripts/run.mjs', "#!/usr/bin/env node\nconsole.log('done');\n"), []);
+  assert.deepEqual(debugPrints('src/cli.js', "const [file] = process.argv.slice(2);\nconsole.log(file);\ndebugger;\n"), ['debugger;']);
+  assert.deepEqual(debugPrints('src/main.rs', 'fn main() {\n    println!("ok");\n    dbg!(x);\n}\n'), ['dbg!(']);
+  assert.deepEqual(debugPrints('src/report.rs', '#[expect(clippy::print_stderr)]\npub fn warn(m: &str) { eprintln!("{m}"); }\n'), []);
+  assert.deepEqual(debugPrints('tool.py', 'print("hi")\nif __name__ == "__main__":\n    main()\n'), []);
+  assert.deepEqual(debugPrints('src/lib.rs', '#![allow(dead_code)]\npub fn f() { println!("x"); }\n'), ['println!('], 'an inner attribute is not a shebang');
+  assert.deepEqual(debugPrints('src/app.js', "console.log('x');\n"), ["console.log("]);
+});
+
 test('credentials are scanned in fixtures too and printed redacted', () => {
   const rows = scanText('tests/fixtures/config.js', `key = "${AWS_KEY}"\n`);
   assert.equal(rows.length, 1);

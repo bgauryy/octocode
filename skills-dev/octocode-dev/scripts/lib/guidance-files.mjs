@@ -1,5 +1,5 @@
 // The Markdown an agent or developer reads about the Octocode tools: every skill in each collection, the repository
-// docs, and each package README and docs folder. Packages that declare their own MCP tools through octocode-mcp-cli
+// docs, and each package README and docs folder. Packages that declare their own MCP tools through @octocodeai/mcp-to-cli
 // document their own vocabulary, so their docs are not prose about this tool contract.
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { join, relative } from 'node:path';
 import { SKILL_ROOTS } from './workspaces.mjs';
 
 const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'out', 'build', 'coverage', 'target', 'fixtures']);
-const OWN_TOOLS_DEPENDENCY = 'octocode-mcp-cli';
+const OWN_TOOLS_DEPENDENCY = '@octocodeai/mcp-to-cli';
 // The canonical source of the shared references that skills/common/build.mjs copies into skills.
 const SHARED_SOURCE = 'skills/common/';
 const sourceFirst = (a, b) => Number(!a.startsWith(SHARED_SOURCE)) - Number(!b.startsWith(SHARED_SOURCE)) || a.localeCompare(b);

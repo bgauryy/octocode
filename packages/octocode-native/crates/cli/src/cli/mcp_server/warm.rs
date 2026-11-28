@@ -1,5 +1,5 @@
 //! The MCP server's warm server: the read-only tools of a session whose
-//! storage is persistent run on the workspace's `octocode serve`, which
+//! storage is persistent run on the workspace's `octocode-mcp serve`, which
 //! keeps one language-server pool for every MCP session and CLI call there
 //! (`serve.rs` states what keys it). The MCP process keeps the protocol:
 //! its stdio, its listing and its progress and cancellation relay. A tool

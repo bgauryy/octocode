@@ -350,3 +350,14 @@ fn a_gated_clause_is_served_only_while_its_tool_is_listed() {
         assert_eq!(lean, description(&with).replacen(&text, "", 1), "{tool}");
     }
 }
+
+/// A server whose settings turn every tool off says which settings to look
+/// at.
+#[test]
+fn a_catalog_with_no_available_tool_names_the_settings_to_check() {
+    let Err(error) = build(presentation(), &json!({"tools": []})) else {
+        panic!("an empty catalog lists no tools");
+    };
+    assert!(error.contains("TOOLS_TO_RUN"), "{error}");
+    assert!(error.contains("DISABLE_TOOLS"), "{error}");
+}

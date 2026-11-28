@@ -1,6 +1,18 @@
 /** How long a failed start waits for the client's first request. */
 export const STARTUP_FAILURE_REPLY_MS = 10_000;
 
+/**
+ * Whether these arguments start the MCP server under the native binary's
+ * entry rule: `mcp`, or no arguments with stdin not a terminal (an MCP client
+ * spawned it). Only a failed start asks: the binary decides every other time.
+ */
+export function servesMcp(
+  argv: readonly string[],
+  stdinIsTerminal: boolean
+): boolean {
+  return argv.length === 0 ? !stdinIsTerminal : argv[0] === 'mcp';
+}
+
 /** The JSON-RPC id of a request line; undefined for anything else. */
 function requestId(line: string): string | number | undefined {
   let message: unknown;

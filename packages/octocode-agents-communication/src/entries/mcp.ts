@@ -20,7 +20,7 @@ CLI operations and help:
   npx -y @octocodeai/octocode-agents-communication /cli --help
   npx -y @octocodeai/octocode-agents-communication /cli join --help
 Programmatic exports: package root (MCP), package/cli (CLI).
-Requires Node 24.15+ (24.x).`);
+Requires Node 24.15 or later.`);
     return 0;
   }
   if (argv.includes('--version')) { console.log(manifest.version); return 0; }

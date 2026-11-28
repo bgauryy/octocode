@@ -92,8 +92,11 @@ test('lint:rust runs clippy in a build slot and releases it', { skip: process.pl
   const slots = path.join(root, 'octocode-build-slots');
   const log = path.join(root, 'cargo.log');
   fs.mkdirSync(path.join(root, 'bin'));
+  // Node reads an extension-less script as the nearest package.json's module type: ESM under a
+  // `"type": "module"` package (a TMPDIR inside this repo), CommonJS elsewhere. The fake takes fs
+  // the way both allow, so it runs wherever TMPDIR points.
   fs.writeFileSync(path.join(root, 'bin', 'cargo'), `#!${process.execPath}
-const fs = require('node:fs');
+const fs = process.getBuiltinModule('node:fs');
 const labels = fs.readdirSync(${JSON.stringify(slots)}).filter(name => name.endsWith('.json'))
   .map(name => JSON.parse(fs.readFileSync(${JSON.stringify(slots)} + '/' + name, 'utf8')).label);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(labels) + '\\n');

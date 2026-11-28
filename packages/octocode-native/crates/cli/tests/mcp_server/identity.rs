@@ -35,6 +35,6 @@ fn the_server_version_and_the_cli_version_carry_the_contract_fingerprint() {
         .expect("--version");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        format!("octocode {served}")
+        format!("octocode-mcp {served}")
     );
 }

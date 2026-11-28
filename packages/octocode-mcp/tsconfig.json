@@ -5,7 +5,7 @@
     "moduleResolution": "bundler",
     "preserveSymlinks": true,
     "noEmit": true,
-    "rootDir": "..",
+    "rootDir": "../..",
     "esModuleInterop": true,
     "allowJs": true,
     "checkJs": false,

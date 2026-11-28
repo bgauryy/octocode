@@ -59,6 +59,8 @@ mod discovery;
 #[cfg(unix)]
 mod fetched_code;
 mod invocation;
+mod light_load;
+mod manifests;
 #[cfg(unix)]
 mod probe;
 mod repository_code;

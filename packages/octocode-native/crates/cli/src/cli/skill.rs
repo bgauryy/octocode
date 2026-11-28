@@ -83,7 +83,7 @@ fn bundled(name: &str) -> Result<&'static EmbeddedSkill, String> {
     SKILLS
         .iter()
         .find(|skill| skill.name == name)
-        .ok_or_else(|| format!("Unknown bundled skill: {name}. Run octocode skill list."))
+        .ok_or_else(|| format!("Unknown bundled skill: {name}. Run octocode-mcp skill list."))
 }
 fn source(skill: &'static EmbeddedSkill) -> BundledSkill {
     BundledSkill {

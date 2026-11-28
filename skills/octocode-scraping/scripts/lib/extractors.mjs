@@ -192,9 +192,10 @@ export function extractResourcesFromHtml(html, baseUrl, pageId) {
 
 export function extractCodeBlocksFromMarkdown(markdown, pageId) {
   const rows = [];
-  const rx = /```([^\n`]*)\n([\s\S]*?)```/g;
+  // A fence closes on a backtick run as long as its opener, so code that holds ``` stays inside a ```` fence.
+  const rx = /^[ \t]*(`{3,})([^\n`]*)\n([\s\S]*?)^[ \t]*\1`*[ \t]*$/gm;
   let m;
-  while ((m = rx.exec(markdown || ''))) rows.push({ pageId, kind: 'code-block', language: (m[1] || '').trim() || null, textPreview: m[2].trim().slice(0, 1000), textBytes: bytes(m[2]), workflowHint: classifyWorkflow(m[2]), source: 'markdown' });
+  while ((m = rx.exec(markdown || ''))) rows.push({ pageId, kind: 'code-block', language: (m[2] || '').trim() || null, textPreview: m[3].trim().slice(0, 1000), textBytes: bytes(m[3]), workflowHint: classifyWorkflow(m[3]), source: 'markdown' });
   return rows;
 }
 

@@ -3,11 +3,12 @@ mod envelope;
 mod recovery;
 mod restart;
 pub use envelope::{envelope, placeholders_per_row, warn_redacted_rows};
-pub(crate) use recovery::attach_diagnostics;
 pub use recovery::{
-    CANCELLED_HINT, GITHUB_AUTH_RECOVERY_HINT, LARGE_SOURCE_HINT, WRITE_ACCESS_HINT,
-    attach_error_hint, error_code_hint, finish_error_row, note_error_hint,
+    ANONYMOUS_RATE_LIMIT_HINT, CANCELLED_HINT, GITHUB_AUTH_RECOVERY_HINT, GITHUB_LOGIN_COMMAND,
+    GITHUB_TOKEN_GUIDE, LARGE_SOURCE_HINT, WRITE_ACCESS_HINT, attach_error_hint, error_code_hint,
+    finish_error_row, note_error_hint,
 };
+pub(crate) use recovery::{attach_diagnostics, github_login_command, github_token_guide};
 pub use restart::require_restart;
 use serde_json::{Value, json};
 

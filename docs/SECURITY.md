@@ -1,6 +1,6 @@
 # Security
 
-Octocode runs on your machine. The CLI and MCP server share one set of path, credential and content rules. Returned text is scanned before it becomes part of the calling agent's conversation. To report a vulnerability, use the repository's [private security advisory channel](https://github.com/bgauryy/octocode/security/advisories/new).
+Octocode runs on your machine. The CLI and MCP server share one set of path, credential and content rules. Results are screened for secrets before they reach the calling agent. To report a vulnerability, use the repository's [private security advisory channel](https://github.com/bgauryy/octocode/security/advisories/new).
 
 ## What leaves your machine
 
@@ -10,7 +10,7 @@ Octocode runs on your machine. The CLI and MCP server share one set of path, cre
 | GitHub search, read, history, clone | GitHub or your Enterprise host, with that host's credential |
 | Package lookup | The package registry and its source host |
 | `securityCheck` | OSV, GitHub, public registries. [Advisory egress](#advisory-egress) |
-| `clasify` | The provider. [Classification egress](#classification-egress) |
+| `clasify` | The classification provider; for a `url` source, also that page's host. [Classification egress](#classification-egress) |
 
 ### Preview an outbound query
 
@@ -18,35 +18,35 @@ Set `preview: true` on a query row for `artifactSearch`, `securityCheck`, or a f
 
 ## Files and credentials
 
-Relative paths resolve against `local.workspaceRoot`; `local.allowedPaths` adds roots. Sensitive directories stay restricted.
+Relative paths resolve against `local.workspaceRoot` (default: the working directory); `local.allowedPaths` adds roots.
 
-Octocode withholds credential files such as `.env`, private keys and npm credentials by default. You can change `security.credentialFiles` for trusted local reads. Graph and classification tools always withhold these files. [Configuration](CONFIGURATION.md#all-settings-and-defaults)
+Octocode withholds credential files such as `.env`, private keys and npm credentials by default. Set `security.credentialFiles` to `allow` for trusted local reads; credential directories such as `.ssh`, `.aws` and `.git` stay withheld either way. Graph and classification tools always withhold credential files. [Configuration](CONFIGURATION.md#all-settings-and-defaults)
 
 ## Secrets in results
 
-Recognized secrets are replaced with a redaction marker in text results. Line numbers stay the same. Pattern matching can miss unfamiliar formats. Enable `output.redactEmails` or `output.redactUuid` if you also want those values masked.
+Recognized secrets are replaced with a redaction marker in text results, and the row carries `redacted: true`. Line numbers stay the same. Pattern matching can miss unfamiliar formats. Enable `output.redactEmails` or `output.redactUuid` if you also want those values masked.
 
 ## Trust for project code
 
 | Setting | Default | Effect |
 |---|---|---|
-| `lsp.trustProjectConfig` | `false` | A project's language-server config cannot launch an executable until trusted |
+| `lsp.trustProjectConfig` | `false` | A project's language-server configuration cannot launch an executable until trusted |
 | `lsp.trustFetchedCode` | `false` | No language server on fetched checkouts, materialized files or URL captures |
 
-Language servers can run project code, so use them only on projects you trust. Check routing with `octocode lsp-server status <file>`.
+Language servers can run project code, so use them only on projects you trust. Check routing with `octocode-mcp lsp-server status <file>`.
 
 ## Classification egress
 
-Listing catalog tools sends nothing. A `clasify` call sends questions, context (a `clasify` row's `mainGoal` and `background`, never its `reasoning`) and selected evidence to the provider, after access and redaction checks. The default provider is Jev at `https://api.typesafe.ai`; set `OCTOCODE_TYPESAFE_HOST` and `OCTOCODE_TYPESAFE_KEY` in home or process configuration, then restart MCP. URL captures fetch a public HTTPS page with no stored credential. PNG and JPEG pixels are not text-redacted: treat a sent image as disclosed. [Classification guide](OCTOCODE_CLASIFY.md)
+Listing catalog tools sends nothing. A `clasify` call sends questions, context (a `clasify` row's `mainGoal` and `background`, never its `reasoning`) and selected evidence to the provider, after access and redaction checks. The default provider is TypeSafe at `https://api.typesafe.ai` (model `jev-latest`); set `OCTOCODE_TYPESAFE_HOST` and `OCTOCODE_TYPESAFE_KEY` in home or process configuration, then restart MCP. URL captures fetch a public HTTPS page with no stored credential. PNG and JPEG pixels are not text-redacted: treat a sent image as disclosed. [Classification guide](OCTOCODE_CLASIFY.md)
 
 ## Advisory egress
 
-`securityCheck` is on by default in the CLI and opt-in over MCP ([availability](OCTOCODE_TOOLS.md#securitycheck)).
+`securityCheck` is on by default in the CLI and opt-in over MCP with `tools.enableSecurity` ([availability](CONFIGURATION.md#tool-availability-cli-and-mcp)). To see what your query sends before you run it, [preview it](#preview-an-outbound-query).
 
 | Operation | What is sent |
 |---|---|
-| `package` | OSV receives the name and version when supplied, including names missing from a registry. Registry and GitHub lookups can also receive package coordinates. |
-| `url` | Octocode extracts coordinates from a supported registry page URL or package URL (purl), then checks them as a package. |
+| `package` | OSV receives the name and version when supplied, including names missing from a registry. The registry and GitHub can also receive the package coordinates; for npm, the downloads API receives the name and similar names for a lookalike check. |
+| `url` | Octocode reads coordinates from a registry page, package URL (purl) or GitHub advisory, repository or commit URL, then sends what the matching operation in this table sends. |
 | `repository` | GitHub gets `owner/name`; OSV gets advisory IDs only after GitHub identifies the repository as public |
 | `commit` | OSV receives the full hash. Use a public commit. When you supply a repository, GitHub also receives the repository and hash. |
 | `advisory` | OSV gets the ID; for a GHSA, GitHub also gets the ID and any repository given |
@@ -55,4 +55,4 @@ Listing catalog tools sends nothing. A `clasify` call sends questions, context (
 
 Tool queries take identifiers, never tokens. The configured GitHub host determines which credential Octocode selects and where it sends it. [Token resolution](AUTHENTICATION.md#github-token-resolution)
 
-Octocode stores your GitHub sign-in encrypted in its home. Protect `credentials.json` and its companion key together. `octocode auth logout` removes the saved sign-in. Credentials supplied with `config set` are written to the home `.env` in plain text.
+Octocode stores your GitHub sign-in encrypted in its home. Protect `credentials.json` and the `.key` file beside it together: the key decrypts the file. `octocode-mcp auth logout` removes the saved sign-in. Credentials supplied with `config set` are written to the home `.env` in plain text.

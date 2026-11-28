@@ -65,6 +65,18 @@ function reportingLoadUntilReleased() {
 function handle(msg) {
   if (msg.method === 'initialize') {
     fs.appendFileSync(__dirname + '/started.txt', 'started\n');
+    // A load reported, with its title and how far it is, before the answer:
+    // the client knows it is open when its readiness wait begins.
+    if (scenario === 'indexingUntilReleased' || scenario === 'indexingFor4s') {
+      progress({ kind: 'begin', title: 'Indexing', percentage: 0 });
+      progress({ kind: 'report', message: '340/812', percentage: 42 });
+    }
+    if (scenario === 'indexingUntilReleased') {
+      const gate = setInterval(() => {
+        if (fs.existsSync(__dirname + '/released')) { clearInterval(gate); finish(); }
+      }, 100);
+    }
+    if (scenario === 'indexingFor4s') setTimeout(finish, 4000);
     send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: { definitionProvider: true, referencesProvider: true, textDocumentSync: 1 } } });
     // Its load, reported and over before the client's readiness wait begins, however loaded the machine.
     if (scenario === 'busyAfterItsLoad') { begin(); progress({ kind: 'end' }); }
@@ -80,6 +92,9 @@ function handle(msg) {
     status('error');
   } else if (msg.method === 'initialized' && scenario === 'healthRecovers') {
     status('error', 'Failed to load workspaces: unparsable Cargo.toml');
+  } else if (msg.method === 'textDocument/didOpen' && scenario === 'loadOnOpenNeverEnds') {
+    // tsserver starts its project load once a document opens.
+    begin();
   } else if (msg.method === 'textDocument/definition') {
     asked += 1;
     if (scenario === 'healthRecovers' && asked === 2) status('ok');
@@ -436,6 +451,77 @@ fn a_load_past_the_deadline_is_retried_on_the_same_server() {
     std::fs::write(server.root.join("released"), "").expect("release the load");
     assert_located(&server.definition());
     assert_eq!(server.started(), 1, "the retry reuses the loading server");
+}
+
+/// A load that would outlast the language's readiness budget (15 s for Go)
+/// ends the wait at the caller's deadline: the call returns by it, still
+/// indexing, with a warning that names the server's open work and how far it
+/// is. Once the load ends, the next call is answered by the same server.
+#[test]
+fn a_load_past_the_deadline_returns_by_it_naming_the_open_work() {
+    if !octocode_runtime_base::test_support::require_node() {
+        return;
+    }
+    let server = Loading::new("indexingUntilReleased", "go", Duration::ZERO);
+    let deadline = Duration::from_secs(3);
+    let started = std::time::Instant::now();
+    let row = server.definition_within(Some(deadline));
+    let waited = started.elapsed();
+    assert!(
+        waited < deadline + crate::lsp_search::tests::DEADLINE_SLACK,
+        "the call ends by its deadline: {waited:?} / {row}"
+    );
+    assert_eq!(row["status"], "empty", "{row}");
+    assert_eq!(row["category"], "languageServerIndexing", "{row}");
+    assert_eq!(
+        row["partialReasons"],
+        json_fixture(r#"["languageServerIndexing"]"#),
+        "{row}"
+    );
+    crate::lsp_search::tests::assert_still_working(
+        &row,
+        "fake-lsp.js is still working: Indexing (42%: 340/812); ",
+    );
+    std::fs::write(server.root.join("released"), "").expect("release the load");
+    assert_located(&server.definition());
+    assert_eq!(server.started(), 1, "the retry reuses the loading server");
+}
+
+/// A load the anchor's open starts (as tsserver's does) ends that open's
+/// wait at the caller's deadline too, not at the open wait's own budget, and
+/// the server is not asked while it loads.
+#[test]
+fn a_load_the_open_starts_ends_its_wait_at_the_deadline() {
+    if !octocode_runtime_base::test_support::require_node() {
+        return;
+    }
+    // A settle long enough to see the open's `begin` on a loaded machine.
+    let server = Loading::new("loadOnOpenNeverEnds", "go", Duration::from_secs(1));
+    let deadline = Duration::from_secs(4);
+    let started = std::time::Instant::now();
+    let row = server.definition_within(Some(deadline));
+    let waited = started.elapsed();
+    assert!(
+        waited < deadline + crate::lsp_search::tests::DEADLINE_SLACK,
+        "the call ends by its deadline: {waited:?} / {row}"
+    );
+    assert_eq!(row["category"], "languageServerIndexing", "{row}");
+    crate::lsp_search::tests::assert_still_working(&row, "fake-lsp.js is still working: Loading; ");
+    assert_eq!(server.asked(), 0, "a loading server is not asked: {row}");
+}
+
+/// With no deadline (the CLI) the call waits the whole load out, however
+/// longer than an MCP call's deadline it is, and answers from the loaded
+/// server.
+#[test]
+fn without_a_deadline_the_call_waits_the_whole_load() {
+    if !octocode_runtime_base::test_support::require_node() {
+        return;
+    }
+    let server = Loading::new("indexingFor4s", "go", Duration::ZERO);
+    let started = std::time::Instant::now();
+    assert_located(&server.definition());
+    assert!(started.elapsed() >= Duration::from_secs(4));
 }
 
 /// A server may wrap each request in its own progress, as pyright does for

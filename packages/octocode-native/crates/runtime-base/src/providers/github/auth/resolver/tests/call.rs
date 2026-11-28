@@ -124,3 +124,41 @@ async fn gh_failed_resolution_is_not_kept_for_the_next_row() {
         .unwrap();
     assert_eq!(retry.token(), "gh-token");
 }
+
+/// Without a token and without a usable credential store (headless, CI, a
+/// sandboxed home), a request runs anonymously; a later call that resumes
+/// its saved reply (a cursor, a retry) must see the same anonymous identity,
+/// not the store failure, or every anonymous page expires at once.
+#[tokio::test]
+async fn gh_an_anonymous_reply_resumes_when_the_store_is_unavailable() {
+    let mut backend = Backend::new(None);
+    backend.gh = None;
+    backend.stored = Err(ProviderError::new(
+        ProviderErrorKind::CredentialStoreUnavailable,
+        "store unavailable",
+    ));
+    let auth = authentication(None);
+    let call = CallSelection::default();
+    let sent = auth
+        .resolve_shared_with(&call, HOST, &budget(), &backend)
+        .await
+        .unwrap();
+    assert!(sent.is_none(), "the request ran anonymously");
+    let anonymous = octocode_github::Partition::new(HOST, None::<&secrecy::SecretString>);
+    let resumed = auth
+        .identity_shared_with(&CallSelection::default(), HOST, &budget(), &backend)
+        .await
+        .expect("a resumed anonymous reply has an identity");
+    assert_eq!(resumed, anonymous.identity());
+
+    // Another store failure still surfaces.
+    backend.stored = Err(ProviderError::new(
+        ProviderErrorKind::Configuration,
+        "broken store",
+    ));
+    assert!(
+        auth.identity_shared_with(&CallSelection::default(), HOST, &budget(), &backend)
+            .await
+            .is_err()
+    );
+}

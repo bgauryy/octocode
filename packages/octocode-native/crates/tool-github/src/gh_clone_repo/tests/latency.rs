@@ -312,7 +312,7 @@ fn a_cold_clone_spawns_few_git_processes() {
 /// answers the pin, not after it: the availability check is held until the
 /// pin request reaches the API, which only happens while it runs when the
 /// two overlap. The test runtime is single-threaded, as the CLI's and
-/// `octocode mcp`'s are: the setup must run off that thread for the request
+/// `octocode-mcp mcp`'s are: the setup must run off that thread for the request
 /// to be sent while it runs.
 #[tokio::test]
 async fn git_setup_overlaps_the_pin_request() {

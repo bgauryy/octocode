@@ -9,7 +9,7 @@
     "allowImportingTsExtensions": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "paths": { "octocode-mcp-cli": ["../octocode-mcp-cli/src/index.ts"] },
+    "paths": { "@octocodeai/mcp-to-cli": ["../mcp-to-cli/src/index.ts"] },
     // Tests import the built bundles (dist/<entry>.js, dist/hosts/<host>.js); rootDirs
     // resolves their types from the sources, so a typecheck needs no build.
     "rootDirs": ["dist", "src/entries", "src"]

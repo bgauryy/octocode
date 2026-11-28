@@ -7,9 +7,10 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync }
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { before, test } from 'node:test';
+import { configFieldEnvName } from '@octocodeai/config';
 import { localScriptImports } from './bundled-imports.mjs';
-import { readJson } from '../packages/octocode/scripts/build-plugin.mjs';
-import { PACKAGE_SKILLS } from '../packages/octocode/scripts/stage-skills.mjs';
+import { readJson } from '../packages/octocode-mcp/scripts/build-plugin.mjs';
+import { PACKAGE_SKILLS } from '../packages/octocode-mcp/scripts/stage-skills.mjs';
 
 export interface PluginPackage {
   packageRoot: string;
@@ -44,6 +45,9 @@ export function definePluginPackageTests(plugin: PluginPackage): void {
     const manifest = readJson(join(packageRoot, plugin.manifest));
     const server = readJson(join(packageRoot, plugin.mcp)).mcpServers.octocode;
     const catalog = readJson(join(repoRoot, plugin.marketplace));
+    // A plugin runs inside a coding agent: the local tools are on.
+    const localTools = configFieldEnvName('local.enabled');
+    assert.ok(localTools, 'local.enabled has an environment variable');
     assert.equal(manifest.version, pkg.version);
     assert.equal(catalog.plugins[0].name, manifest.name);
     assert.deepEqual(catalog.plugins[0].source, { source: 'npm', package: pkg.name, version: pkg.version });
@@ -51,6 +55,7 @@ export function definePluginPackageTests(plugin: PluginPackage): void {
       type: 'stdio',
       command: 'npx',
       args: ['-y', `octocode-mcp@${readJson(join(repoRoot, 'packages/octocode-mcp/package.json')).version}`],
+      env: { [localTools]: 'true' },
     });
   });
 

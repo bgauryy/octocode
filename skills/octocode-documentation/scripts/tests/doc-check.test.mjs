@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CHECKS, VERDICTS, checkDocs, formatResult, githubSlug, loadWordList, lookupWords, namedForms, parseArgs,
-  parseMarkdown, renderHeading, scopeOf, titleCaseWords,
+  parseMarkdown, renderHeading, scopeOf, titleCaseWords, variantsOf,
 } from '../doc-check.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../doc-check.mjs', import.meta.url));
@@ -127,6 +127,20 @@ test('word list: listed terms in prose with guidance; code, sense-only entries a
   assert.ok(all.wordListHits.length >= plain.wordListHits.length);
 });
 
+test('word list: an inverted entry is one phrase; quoted text and timeless-only terms are not word hits', (t) => {
+  assert.deepEqual(variantsOf('reservation, off the'), ['off the reservation']);
+  assert.deepEqual(variantsOf('future, in the future'), ['future', 'in the future']);
+  const newer = loadWordList().find((entry) => entry.term === 'new, newer');
+  assert.equal(newer.scope, 'sense', 'avoided only in timeless documentation');
+  const root = fixture(t, {
+    'w.md': '# Words\n\nRead it off the top level. The team went off the reservation.\nAdd a new input. Label it "repo" or “repo”, then open the repo.\n',
+  });
+  const result = checkDocs({ paths: ['w.md'], checks: ['words'], cwd: root });
+  assert.deepEqual(result.wordListHits.map(({ line, word }) => [line, word]), [[3, 'off the reservation'], [4, 'repo']]);
+  const senses = checkDocs({ paths: ['w.md'], checks: ['words'], senses: true, cwd: root });
+  assert.ok(senses.wordListHits.some((hit) => hit.word === 'new' && hit.scope === 'sense'));
+});
+
 test('style: filler, modal verbs, quotes, dates, times, link text, placeholders and example names', (t) => {
   const root = fixture(t, {
     'w.md': [
@@ -171,6 +185,9 @@ test('commands: missing scripts and package scripts; skill folders, cd, inline c
     ['scripts/missing.mjs', 'missing-file'], ['nope', 'missing-script'], ['scripts/also-missing.mjs', 'missing-file'],
   ]);
   assert.deepEqual(result.missingCommands.find((item) => item.reason === 'missing-script').packageJson, ['package.json']);
+  assert.equal(result.counts.commands, 7, 'every script call looked up, code flags and option-only calls excluded');
+  const none = fixture(t, { 'n.md': '# N\n\nNo commands here.\n' });
+  assert.deepEqual(checkDocs({ paths: ['n.md'], checks: ['commands'], cwd: none }).counts, { files: 1, links: 0, externalLinks: 0, skippedLinks: 0, commands: 0, missingCommands: 0 });
 });
 
 test('commands resolve from the package above the file and from declared workspaces', (t) => {
@@ -183,6 +200,7 @@ test('commands resolve from the package above the file and from declared workspa
   const result = checkDocs({ paths: ['packages'], checks: ['commands'], cwd: root });
   assert.deepEqual(result.missingCommands.map(({ missing, reason }) => [missing, reason]), [['absent', 'missing-script']]);
   assert.deepEqual(result.missingCommands[0].packageJson, ['packages/native/package.json', 'package.json']);
+  assert.equal(result.counts.commands, 3);
 });
 
 const renameFiles = {

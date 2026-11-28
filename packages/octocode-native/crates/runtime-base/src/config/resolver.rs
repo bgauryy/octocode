@@ -135,6 +135,49 @@ pub(crate) fn nearest_tool_name(name: &str) -> Option<&'static str> {
         .map(|(_, candidate)| candidate)
 }
 
+/// Each v19 tool name v20 dropped, with the v20 tools that do its work
+/// (docs/V20.md, tool map). It only words the unknown-name warning: a v19
+/// name is no alias, stays unknown and is never listed. The v19 names v20
+/// kept (`ghGetFileContent`, `ghSearchHistory`, `ghGetHistoryItem`,
+/// `ghCloneRepo`, `localSearch`) are tools and need no entry.
+pub(super) const V19_SUCCESSORS: [(&str, &[crate::id::ToolId]); 5] = {
+    use crate::id::ToolId;
+    [
+        (
+            "ghSearch",
+            &[
+                ToolId::GhSearchCode,
+                ToolId::GhSearchRepo,
+                ToolId::GhStructure,
+            ],
+        ),
+        ("npmSearch", &[ToolId::ArtifactSearch]),
+        ("localGetFileContent", &[ToolId::LocalFetch]),
+        ("lspGetSemantics", &[ToolId::LspSearch]),
+        (
+            "localAnalyzeGraph",
+            &[ToolId::GraphBuild, ToolId::GraphQuery],
+        ),
+    ]
+};
+
+/// A tool-list entry no tool has, quoted with what it likely meant: for a v19
+/// name the v20 tools that took its work ([`V19_SUCCESSORS`]), else the
+/// nearest spelling.
+fn unknown_tool_entry(name: &str) -> String {
+    if let Some((_, successors)) = V19_SUCCESSORS.iter().find(|(v19, _)| *v19 == name) {
+        let successors: Vec<String> = successors
+            .iter()
+            .map(|id| format!("\"{}\"", id.as_str()))
+            .collect();
+        return format!("\"{name}\" (a v19 tool; in v20: {})", successors.join(", "));
+    }
+    match nearest_tool_name(name) {
+        Some(nearest) => format!("\"{name}\" (did you mean \"{nearest}\"?)"),
+        None => format!("\"{name}\""),
+    }
+}
+
 /// The tool-list settings: each names tools by their wire name.
 const TOOL_LIST_FIELDS: [&ConfigFieldSpec; 2] = [field::TOOLS_ENABLED, field::TOOLS_DISABLED];
 
@@ -154,10 +197,7 @@ fn unknown_tool_names(
                 .iter()
                 .filter_map(Value::as_str)
                 .filter(|name| crate::id::ToolId::from_name(name).is_none())
-                .map(|name| match nearest_tool_name(name) {
-                    Some(nearest) => format!("\"{name}\" (did you mean \"{nearest}\"?)"),
-                    None => format!("\"{name}\""),
-                })
+                .map(unknown_tool_entry)
                 .collect();
             (!unknown.is_empty()).then(|| ConfigDiagnostic {
                 severity: Severity::Warning,

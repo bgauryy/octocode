@@ -189,7 +189,7 @@ async fn github_authentication_failure_uses_exit_four_and_actionable_hint() {
     assert_eq!(output.status.code(), Some(4), "{}", stdout(&output));
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).expect("tool JSON");
     assert_eq!(result["results"][0]["data"]["errorCode"], "authentication");
-    assert!(stdout(&output).contains("octocode auth login"));
+    assert!(stdout(&output).contains("Run npx -y octocode-mcp auth login or set GH_TOKEN"));
     assert!(stdout(&output).contains("invalid env token"));
     assert!(!stdout(&output).contains("invalid-fixture-token"));
 }

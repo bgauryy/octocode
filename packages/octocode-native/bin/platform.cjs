@@ -63,9 +63,15 @@ function getPlatformSuffix(system = {}) {
   return match ? match[0] : null;
 }
 
-/** Executable file name of a native binary (`octocode`) for an OS. */
-function executableName(binary, os = process.platform) {
-  return os === 'win32' ? `${binary}.exe` : binary;
+/**
+ * The native binary's name: the `octocode-mcp` command, its file in every
+ * platform package and the program name its `--version` line starts with.
+ */
+const NATIVE_BINARY = 'octocode-mcp';
+
+/** File name of the native binary for an OS (`octocode-mcp`, `octocode-mcp.exe`). */
+function executableName(os = process.platform) {
+  return os === 'win32' ? `${NATIVE_BINARY}.exe` : NATIVE_BINARY;
 }
 
-module.exports = { PLATFORMS, executableName, getPlatformSuffix, platformPackageName };
+module.exports = { NATIVE_BINARY, PLATFORMS, executableName, getPlatformSuffix, platformPackageName };

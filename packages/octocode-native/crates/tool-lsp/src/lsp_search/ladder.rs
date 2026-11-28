@@ -93,6 +93,7 @@ async fn run_server(
         pool,
         paths,
         &execution_config.security,
+        &execution_config.saved_symbols,
         response_window,
     )
     .await;

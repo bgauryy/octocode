@@ -3,8 +3,9 @@
 //! schema MCP lists, embedded through the presentation). An example agents
 //! copy that either rejects teaches a call that fails.
 //!
-//! Requests are found three ways: an `octocode <tool> '<json>'` command (or `octocode.js <tool> …`), a
-//! `{"tool":"<tool>","input":{…}}` call, and a fenced `json` block under a
+//! Requests are found three ways: an `octocode-mcp <tool> '<json>'` command
+//! (or this repository's `node packages/octocode-mcp/dist/index.js <tool> …`),
+//! a `{"tool":"<tool>","input":{…}}` call, and a fenced `json` block under a
 //! heading (its own or an enclosing one) that names exactly one tool.
 use super::validate_input_schema;
 use crate::id::ToolId;
@@ -72,7 +73,8 @@ fn is_request(value: &Value) -> bool {
 
 fn examples_in(file: &Path, text: &str, out: &mut Vec<Example>, unattributed: &mut Vec<String>) {
     let command =
-        regex::Regex::new(r"octocode(?:\.js)? ([A-Za-z<>]+) '(\{[^']*\})'").expect("regex");
+        regex::Regex::new(r"octocode-mcp(?:/dist/index\.js)? ([A-Za-z<>]+) '(\{[^']*\})'")
+            .expect("regex");
     let name = file
         .strip_prefix(repository_root())
         .unwrap_or(file)
@@ -171,7 +173,7 @@ fn every_documented_request_is_accepted_by_native_and_the_published_schema() {
         .map(|at| format!("{at}: a JSON request whose heading names no single tool"))
         .collect();
     for Example { at, tool, input } in examples {
-        // A template slot (`octocode <tool> '…'`) is not a request.
+        // A template slot (`octocode-mcp <tool> '…'`) is not a request.
         if tool.starts_with('<') {
             continue;
         }
@@ -242,7 +244,8 @@ fn every_core_example_is_accepted_by_native_admission() {
 fn the_extractor_finds_every_request_form() {
     let text = concat!(
         "# Guide\n",
-        "Run `octocode localSearch '{\"queries\":[{\"path\":\".\",\"matchString\":[\"x\"]}]}'`.\n",
+        "Run `octocode-mcp localSearch '{\"queries\":[{\"path\":\".\",\"matchString\":[\"x\"]}]}'`.\n",
+        "Locally: `node packages/octocode-mcp/dist/index.js structureSearch '{\"queries\":[{\"path\":\".\"}]}'`.\n",
         "{\"tool\":\"localFetch\",\"input\":{\"queries\":[{\"path\":\"README.md\"}]}}\n",
         "## lspSearch\n",
         "```json\n",
@@ -263,7 +266,7 @@ fn the_extractor_finds_every_request_form() {
         .collect();
     assert_eq!(
         tools,
-        ["localSearch", "localFetch", "lspSearch"],
+        ["localSearch", "structureSearch", "localFetch", "lspSearch"],
         "{tools:?}"
     );
     assert!(unattributed.is_empty(), "{unattributed:?}");

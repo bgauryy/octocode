@@ -77,6 +77,137 @@ pub(super) fn site_start(
     )
 }
 
+/// What a `workspace/symbol` answer's row is built from: the request, not
+/// the server, so a saved answer renders as a live one
+/// ([`super::super::symbol_cache`]).
+pub(in crate::lsp_search) struct WorkspaceSymbols<'a, 'p> {
+    pub(in crate::lsp_search) query: &'a LspSearchQuery,
+    pub(in crate::lsp_search) sources: &'a mut SourceCache<'p>,
+    pub(in crate::lsp_search) scope: &'a Scope,
+    /// Canonical file (or workspace-root directory) path of the request.
+    pub(in crate::lsp_search) path: &'a str,
+    /// A `workspaceRoot`-only request (no source file).
+    pub(in crate::lsp_search) root_only: bool,
+    /// Characters a page of rows may spend.
+    pub(in crate::lsp_search) budget: usize,
+}
+
+impl WorkspaceSymbols<'_, '_> {
+    /// The row of the server's raw answer `symbols` to `name`, with the cap
+    /// it reached (`capped_at`).
+    pub(in crate::lsp_search) async fn render(
+        self,
+        symbols: Value,
+        name: &str,
+        capped_at: Option<(usize, &str)>,
+    ) -> Value {
+        let query = self.query;
+        // workspace/symbol URIs are server-controlled and span the whole
+        // project; drop any that fall outside the read policy before emitting.
+        let mut symbols = items(&filter_authorized_items(symbols, self.sources.policy()))
+            .iter()
+            .map(public_workspace_symbol)
+            .collect::<Vec<_>>();
+        rank_workspace_symbols(&mut symbols, name);
+        let exact = symbols
+            .iter()
+            .any(|symbol| symbol.get("symbolName").and_then(Value::as_str) == Some(name));
+        let mut row = items_payload(query, "symbols", json!(symbols), self.budget);
+        let shown = row
+            .get("matches")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let imports = super::reexport::import_rows(self.sources, &shown).await;
+        octocode_runtime_base::response::paging::push_warnings(
+            &mut row,
+            super::reexport::warning(&imports),
+        );
+        if capped_at.is_some() && !exact {
+            super::super::server_coverage::capped_without_exact(&mut row, query, name, self.scope);
+        }
+        if self.root_only {
+            self.state_directory_route(&mut row, name);
+        }
+        super::super::server_coverage::workspace_symbols(
+            &mut row, query, name, self.scope, capped_at,
+        );
+        row
+    }
+
+    /// What a directory-path search searched: the language its files (or
+    /// markers) route it by, and each other language the directory holds,
+    /// which this search did not reach, with a ready call for each. The row is
+    /// partial (`workspaceSymbolOneProject`), its warning naming the file whose
+    /// project was searched; an empty row also names the language, and its
+    /// hint that file.
+    fn state_directory_route(&self, row: &mut Value, name: &str) {
+        let languages = directory_languages(self.path, &self.scope.root);
+        let searched = languages
+            .first()
+            .map_or("unknown", |extension| language_name(extension));
+        let mut others = Vec::new();
+        for extension in languages.iter().skip(1) {
+            let Some(file) = representative_source_for(self.path, extension) else {
+                continue;
+            };
+            others.push(language_name(extension));
+            if let Some(lead) = lsp_search_query::workspace_symbol_lead(name, &file, None) {
+                octocode_runtime_base::response::result::attach_related(
+                    row,
+                    // No other call searches this language's sources.
+                    octocode_runtime_base::response::result::Continuation::related_query(lead)
+                        .required()
+                        .build(),
+                );
+            }
+        }
+        if !others.is_empty() {
+            octocode_runtime_base::response::paging::push_warnings(
+                row,
+                [format!(
+                    "This directory search used the {searched} server; its {} sources were not searched: a related search asks each.",
+                    others.join(", ")
+                )],
+            );
+        }
+        // The server answers for the one project it loads for the directory
+        // (or workspace root): symbols of other projects are not in the
+        // list, so an empty one is no absence.
+        let project = directory_representative(self.path, &self.scope.root).map(|file| {
+            std::path::Path::new(&file)
+                .strip_prefix(&self.scope.root)
+                .map_or(file.clone(), |relative| {
+                    relative.to_string_lossy().into_owned()
+                })
+        });
+        let note = match &project {
+            Some(file) => format!("The {searched} server searched only the project of {file}."),
+            None => format!(
+                "The {searched} server found no {searched} source file here to load a project; it searched only what it had loaded."
+            ),
+        };
+        octocode_runtime_base::response::paging::mark_partial(
+            row,
+            octocode_runtime_base::response::paging::PartialReason::WorkspaceSymbolOneProject,
+            &[note],
+        );
+        if row.pointer("/status").and_then(Value::as_str) != Some("empty") {
+            return;
+        }
+        row["lsp"]["language"] = json!(searched);
+        let hint = match project {
+            Some(file) => format!(
+                "Directory search: the {searched} server searched the project of {file}; for another project, pass path there."
+            ),
+            None => format!(
+                "Directory search found no {searched} source file to load a project; pass path for a file in the symbol's project."
+            ),
+        };
+        octocode_runtime_base::response::result::add_hints(row, [hint]);
+    }
+}
+
 impl Operation<'_, '_> {
     pub(super) async fn definition(mut self) -> Result<Value, LspFailure> {
         let query = self.query;
@@ -257,109 +388,17 @@ impl Operation<'_, '_> {
             .workspace_symbol_limit()
             .filter(|limit| symbols.as_array().map_or(0, Vec::len) == *limit)
             .map(|limit| (limit, self.client.workspace_symbol_cap_advice()));
-        // workspace/symbol URIs are server-controlled and span the whole
-        // project; drop any that fall outside the read policy before emitting.
-        let mut symbols = items(&filter_authorized_items(symbols, self.sources.policy()))
-            .iter()
-            .map(public_workspace_symbol)
-            .collect::<Vec<_>>();
-        rank_workspace_symbols(&mut symbols, &name);
-        let exact = symbols
-            .iter()
-            .any(|symbol| symbol.get("symbolName").and_then(Value::as_str) == Some(name.as_str()));
-        let mut row = items_payload(query, "symbols", json!(symbols), self.budget);
-        let shown = row
-            .get("matches")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let imports = super::reexport::import_rows(self.sources, &shown).await;
-        octocode_runtime_base::response::paging::push_warnings(
-            &mut row,
-            super::reexport::warning(&imports),
-        );
-        if capped_at.is_some() && !exact {
-            super::super::server_coverage::capped_without_exact(&mut row, query, &name, self.scope);
+        super::super::symbol_cache::received(&symbols, capped_at);
+        Ok(WorkspaceSymbols {
+            query,
+            sources: self.sources,
+            scope: self.scope,
+            path: self.path,
+            root_only: self.root_only,
+            budget: self.budget,
         }
-        if self.root_only {
-            self.state_directory_route(&mut row, &name);
-        }
-        super::super::server_coverage::workspace_symbols(
-            &mut row, query, &name, self.scope, capped_at,
-        );
-        Ok(row)
-    }
-
-    /// What a directory-path search searched: the language its files (or
-    /// markers) route it by, and each other language the directory holds,
-    /// which this search did not reach, with a ready call for each. The row is
-    /// partial (`workspaceSymbolOneProject`), its warning naming the file whose
-    /// project was searched; an empty row also names the language, and its
-    /// hint that file.
-    fn state_directory_route(&self, row: &mut Value, name: &str) {
-        let languages = directory_languages(self.path, &self.scope.root);
-        let searched = languages
-            .first()
-            .map_or("unknown", |extension| language_name(extension));
-        let mut others = Vec::new();
-        for extension in languages.iter().skip(1) {
-            let Some(file) = representative_source_for(self.path, extension) else {
-                continue;
-            };
-            others.push(language_name(extension));
-            if let Some(lead) = lsp_search_query::workspace_symbol_lead(name, &file, None) {
-                octocode_runtime_base::response::result::attach_related(
-                    row,
-                    // No other call searches this language's sources.
-                    octocode_runtime_base::response::result::Continuation::related_query(lead)
-                        .required()
-                        .build(),
-                );
-            }
-        }
-        if !others.is_empty() {
-            octocode_runtime_base::response::paging::push_warnings(
-                row,
-                [format!(
-                    "This directory search used the {searched} server; its {} sources were not searched: a related search asks each.",
-                    others.join(", ")
-                )],
-            );
-        }
-        // The server answers for the one project it loads for the directory
-        // (or workspace root): symbols of other projects are not in the
-        // list, so an empty one is no absence.
-        let project = directory_representative(self.path, &self.scope.root).map(|file| {
-            std::path::Path::new(&file)
-                .strip_prefix(&self.scope.root)
-                .map_or(file.clone(), |relative| {
-                    relative.to_string_lossy().into_owned()
-                })
-        });
-        let note = match &project {
-            Some(file) => format!("The {searched} server searched only the project of {file}."),
-            None => format!(
-                "The {searched} server found no {searched} source file here to load a project; it searched only what it had loaded."
-            ),
-        };
-        octocode_runtime_base::response::paging::mark_partial(
-            row,
-            octocode_runtime_base::response::paging::PartialReason::WorkspaceSymbolOneProject,
-            &[note],
-        );
-        if row.pointer("/status").and_then(Value::as_str) != Some("empty") {
-            return;
-        }
-        row["lsp"]["language"] = json!(searched);
-        let hint = match project {
-            Some(file) => format!(
-                "Directory search: the {searched} server searched the project of {file}; for another project, pass path there."
-            ),
-            None => format!(
-                "Directory search found no {searched} source file to load a project; pass path for a file in the symbol's project."
-            ),
-        };
-        octocode_runtime_base::response::result::add_hints(row, [hint]);
+        .render(symbols, &name, capped_at)
+        .await)
     }
 
     pub(super) async fn diagnostic(self) -> Result<Value, LspFailure> {

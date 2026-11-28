@@ -1,8 +1,22 @@
-// npm otherwise accepts an incomplete dist directory and silently omits a missing entry.
+// npm otherwise accepts an incomplete build and silently omits a missing entry:
+// the bin stub, the `./native` export, the desktop extension's Node entry and
+// the installer the postinstall runs.
 import { statSync } from 'node:fs';
 import manifest from '../package.json' with { type: 'json' };
+import extension from '../manifest.json' with { type: 'json' };
 
-const path = new URL(manifest.bin, new URL('../', import.meta.url));
-if (!statSync(path, { throwIfNoEntry: false })?.isFile()) {
-  throw new Error(`Build octocode-mcp before packing: missing ${manifest.bin}`);
+const root = new URL('../', import.meta.url);
+const entries = [
+  manifest.bin,
+  manifest.exports['./native'],
+  extension.server.entry_point,
+  'dist/install.js',
+];
+const missing = entries.filter(
+  entry => !statSync(new URL(entry, root), { throwIfNoEntry: false })?.isFile()
+);
+if (missing.length) {
+  throw new Error(
+    `Build octocode-mcp before packing: missing ${missing.join(', ')}`
+  );
 }

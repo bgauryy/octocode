@@ -4,7 +4,7 @@ Load when a claim turns on a repository (mechanism, failures, adoption, changes,
 
 ## GitHub
 
-Repositories hold the primary artifact a web claim is about: the code that implements a mechanism, the issues where it failed, the release that changed it. Use Octocode tools when the host lists them; otherwise the same tools run from the `octocode` CLI (`octocode <tool> '{"queries":[…]}'`, fields in `octocode schema <tool> --view query`, or `npx -y octocode` when it is not installed), and `gh` covers issues, pull requests, releases and the API. Both need GitHub sign-in: `octocode auth status`, `gh auth status`. For a repository or package beyond one claim, the `octocode-research` skill owns the full tool routing.
+Repositories hold the primary artifact a web claim is about: the code that implements a mechanism, the issues where it failed, the release that changed it. Use Octocode tools when the host lists them; otherwise the same tools run from the `octocode-mcp` CLI (`octocode-mcp <tool> '{"queries":[…]}'`, fields in `octocode-mcp schema <tool> --view query`, or `npx -y octocode-mcp` when it is not installed), and `gh` covers issues, pull requests, releases and the API. Both need GitHub sign-in: `octocode-mcp auth status`, `gh auth status`. For a repository or package beyond one claim, the `octocode-research` skill owns the full tool routing.
 
 | The claim turns on | Read on GitHub | Octocode tool | `gh` |
 |---|---|---|---|

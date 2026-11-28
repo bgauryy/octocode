@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// The configuration diagnostics every runtime start prints. A key no
-/// setting reads changes nothing, so `octocode config` reports it instead of
+/// setting reads changes nothing, so `octocode-mcp config` reports it instead of
 /// every call; an ignored value of a live setting (invalid, protected, an
 /// unreadable file) is said each time.
 pub(super) fn startup_diagnostics(
@@ -219,6 +219,12 @@ impl ToolRuntime {
             RequestRuntime::new(RequestLimits::default()).map_err(runtime_execution_error)?;
         let persistent = config::is_persistent_storage_enabled(&config.resolved);
         let saves_local = config::saves_local_results(&config.resolved);
+        // Outlines and workspace symbols are local results: on disk only
+        // where those are saved.
+        let saved_symbols = octocode_tool_lsp::lsp_search::SavedSymbols::new(
+            saves_local
+                .then(|| octocode_runtime_base::cache::Directory::LspSymbols.path(&config.home)),
+        );
         let lsp_execution_config = Arc::new(octocode_tool_lsp::lsp_search::LspExecutionConfig {
             trust_project_config: config.resolved.lsp.trust_project_config,
             env: config
@@ -243,8 +249,14 @@ impl ToolRuntime {
                     .map(|(root, _)| root.clone())
                     .collect()
             },
+            // Kept when trusted: a server rooted in fetched code loads light.
+            light_load_roots: fetched_code_roots
+                .iter()
+                .map(|(root, _)| root.clone())
+                .collect(),
             security: security.clone(),
             prewarm_state: std::sync::Arc::default(),
+            saved_symbols,
         });
         let classification = octocode_runtime_base::providers::classification::provider();
         let evaluator = evaluator(&config, &limits, classification);

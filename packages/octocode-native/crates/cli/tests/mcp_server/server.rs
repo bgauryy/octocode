@@ -1,4 +1,4 @@
-//! The `octocode mcp` child process and its JSON-RPC line protocol, shared by
+//! The `octocode-mcp mcp` child process and its JSON-RPC line protocol, shared by
 //! the era tests and `progress`.
 
 use crate::support::{PersistentCli, Workspace};
@@ -38,8 +38,18 @@ impl Server {
     }
 
     pub(super) fn spawn(mut command: std::process::Command) -> Self {
+        command.arg("mcp");
+        Self::spawn_as(command)
+    }
+
+    /// The server as an MCP client starts it: the binary with no arguments,
+    /// stdin a pipe.
+    pub(super) fn start_bare(workspace: &Workspace) -> Self {
+        Self::spawn_as(workspace.cli())
+    }
+
+    fn spawn_as(mut command: std::process::Command) -> Self {
         let mut child = command
-            .arg("mcp")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())

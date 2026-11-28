@@ -10,7 +10,7 @@ A preset the user accepted needs steps 1–3 and 6–7. A new SDK or an unusual 
 | Web | Docs that live only on a website, provider comparisons, pricing and limits, announcements newer than a release | The host's web search; read a page with `clasify` `source:{"url":…}` and its `next.read`, or the host's fetch tool |
 | Brainstorm | An open idea, or several viable stacks with no deciding constraint | The `octocode-brainstorming` skill when installed: options, then evidence for and against each |
 
-Use the Octocode MCP tools when they are listed. Otherwise the CLI takes the same input: `npx -y octocode <tool> '{"queries":[…]}'`. GitHub tools need a sign-in; `npx -y octocode auth status` shows it. Batch independent lookups (up to 5 queries in one call). Follow every reply's `next` before citing.
+Use the Octocode MCP tools when they are listed. Otherwise the CLI takes the same input: `npx -y octocode-mcp <tool> '{"queries":[…]}'`. GitHub tools need a sign-in (`npx -y octocode-mcp auth login`); `npx -y octocode-mcp auth status` shows it. Batch independent lookups (up to 5 queries in one call). Follow every reply's `next` before citing.
 
 ## Recipe
 

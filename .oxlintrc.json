@@ -125,7 +125,13 @@
     },
     {
       // Command-line entry points, build and maintenance scripts write to the console by design.
-      "files": ["**/bin/**", "**/scripts/**", "**/tools/**", "**/build.mjs", "**/build.ts", "**/*.config.*", "skills/*/src/**", "skills/common/bundle-skill.mjs"],
+      // Kept identical to octocode-core's copy (core-lint-sync); this repo's own paths follow.
+      "files": ["**/bin/**", "**/scripts/**", "**/tools/**", "**/build.mjs", "**/build.ts", "**/*.config.*"],
+      "rules": { "no-console": "off" }
+    },
+    {
+      // This repo's skill command sources and bundler, console by design as above.
+      "files": ["skills/*/src/**", "skills/common/bundle-skill.mjs"],
       "rules": { "no-console": "off" }
     },
     {

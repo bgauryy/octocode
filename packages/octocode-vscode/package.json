@@ -7,8 +7,8 @@
   ],
   "bugs": "https://github.com/bgauryy/octocode/issues",
   "categories": [
-    "Other",
-    "Machine Learning",
+    "AI",
+    "Chat",
     "Programming Languages"
   ],
   "contributes": {
@@ -65,7 +65,7 @@
         "octocode.autoInstallMcp": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically configure Octocode MCP server in supported editors (Cursor, Windsurf, Trae, Antigravity)."
+          "description": "On startup, add the Octocode MCP server to the running editor's MCP configuration when it has no Octocode entry: VS Code's own mcp.json, or the MCP config of Cursor, Windsurf, Trae or Antigravity."
         },
         "octocode.ideBridge.enabled": {
           "type": "boolean",
@@ -75,7 +75,8 @@
         "octocode.githubToken": {
           "type": "string",
           "default": "",
-          "description": "GitHub personal access token (optional). Prefer using 'Sign in to GitHub' command for OAuth authentication."
+          "scope": "machine",
+          "markdownDescription": "GitHub personal access token, used only when you are not signed in. Prefer **Octocode MCP: Sign in to GitHub**. Kept in user settings on this machine only: it is never synced and a workspace cannot set it."
         }
       }
     }
@@ -84,15 +85,15 @@
     "@octocodeai/config": "workspace:*",
     "@types/node": "^24.19.2",
     "@types/vscode": "1.107.0",
-    "@vitest/coverage-v8": "^5.0.4",
+    "@vitest/coverage-v8": "^5.1.2",
     "esbuild": "^0.28.2",
     "prettier": "^3.9.10",
     "vite": "^8.3.4",
-    "vitest": "^5.0.4"
+    "vitest": "^5.1.2"
   },
   "displayName": "Octocode MCP",
   "engines": {
-    "node": "^24.15.0",
+    "node": ">=24.15.0",
     "vscode": "^1.107.0"
   },
   "files": [

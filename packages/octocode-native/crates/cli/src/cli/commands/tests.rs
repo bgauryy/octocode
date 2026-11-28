@@ -7,13 +7,13 @@ fn tool_calls_have_one_json_language() {
         for json in [r#"{"queries":[{}]}"#, r#"{"cursor":"issued"}"#] {
             assert!(
                 super::super::Args::command()
-                    .try_get_matches_from(["octocode", tool.as_str(), json])
+                    .try_get_matches_from(["octocode-mcp", tool.as_str(), json])
                     .is_ok()
             );
             // One envelope per call: a second one, or a file beside it,
             // is a parse error.
             for second in [[json, json], ["--input", "query.json"]] {
-                let args = ["octocode", tool.as_str(), second[0], second[1], json];
+                let args = ["octocode-mcp", tool.as_str(), second[0], second[1], json];
                 assert!(
                     super::super::Args::command()
                         .try_get_matches_from(args)
@@ -38,26 +38,29 @@ fn a_tool_command_is_read_only_from_a_contract_tools_subcommand() {
             .try_get_matches_from(args)
             .expect("parsed")
     };
-    let none = matches(clap::Command::new("octocode"), &["octocode"]);
+    let none = matches(clap::Command::new("octocode-mcp"), &["octocode-mcp"]);
     assert_eq!(
         ToolCommand::from_arg_matches(&none)
             .expect_err("no tool")
             .kind(),
         clap::error::ErrorKind::MissingSubcommand
     );
-    let unknown = matches(clap::Command::new("octocode"), &["octocode", "noSuchTool"]);
+    let unknown = matches(
+        clap::Command::new("octocode-mcp"),
+        &["octocode-mcp", "noSuchTool"],
+    );
     assert_eq!(
         ToolCommand::from_arg_matches(&unknown)
             .expect_err("not a tool")
             .kind(),
         clap::error::ErrorKind::InvalidSubcommand
     );
-    let parser = ToolCommand::augment_subcommands_for_update(clap::Command::new("octocode"));
+    let parser = ToolCommand::augment_subcommands_for_update(clap::Command::new("octocode-mcp"));
     for tool in octocode_runtime_base::id::ToolId::ALL {
         assert!(parser.find_subcommand(tool.as_str()).is_some(), "{tool:?}");
     }
-    let local = ToolCommand::augment_subcommands(clap::Command::new("octocode"))
-        .try_get_matches_from(["octocode", "localSearch", "{}"])
+    let local = ToolCommand::augment_subcommands(clap::Command::new("octocode-mcp"))
+        .try_get_matches_from(["octocode-mcp", "localSearch", "{}"])
         .expect("tool call");
     let mut command = ToolCommand::from_arg_matches(&local).expect("tool");
     assert_eq!(command.name, "localSearch");

@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { PLATFORMS, getPlatformSuffix } = require('../bin/platform.cjs');
+const { NATIVE_BINARY, PLATFORMS, executableName, getPlatformSuffix } = require('../bin/platform.cjs');
 for (const [platform, arch, musl, expected] of [
   ['darwin', 'arm64', false, 'darwin-arm64'],
   ['darwin', 'x64', false, 'darwin-x64'],
@@ -52,4 +52,11 @@ assert.equal(
   }),
   'linux-arm64-musl'
 );
+// One binary name for the command, every platform package's file and the
+// `--version` line: `octocode-mcp`, with `.exe` on Windows only.
+assert.equal(NATIVE_BINARY, 'octocode-mcp');
+for (const { os } of Object.values(PLATFORMS)) {
+  assert.equal(executableName(os), os === 'win32' ? 'octocode-mcp.exe' : 'octocode-mcp');
+}
+assert.equal(executableName(), process.platform === 'win32' ? 'octocode-mcp.exe' : 'octocode-mcp');
 console.log('platform detection ok');

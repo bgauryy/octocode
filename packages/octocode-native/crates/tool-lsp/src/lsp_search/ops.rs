@@ -46,6 +46,7 @@ mod references;
 use diagnostics::anchor_diagnostics;
 pub(super) use diagnostics::{dedupe_diagnostics, diagnostic_items};
 pub(super) use gaps::verify_answer_gaps;
+pub(super) use lookups::WorkspaceSymbols;
 use lookups::*;
 
 /// Label for references found from a verified importer anchor.
@@ -389,6 +390,7 @@ impl Operation<'_, '_> {
                         .get_document_symbols_settled(self.path.to_owned(), content),
                 )
                 .await??;
+                super::symbol_cache::received(&symbols, None);
                 Ok(outline_row(
                     query,
                     std::sync::Arc::unwrap_or_clone(symbols),
@@ -407,8 +409,8 @@ impl Operation<'_, '_> {
 
 /// The `documentSymbols` row: the outline, with a TypeScript alias named
 /// from `content`, flagged partial when the wait the outline paid (`readiness`)
-/// timed out.
-fn outline_row(
+/// timed out. A saved outline renders here too ([`super::symbol_cache`]).
+pub(super) fn outline_row(
     query: &LspSearchQuery,
     mut symbols: Value,
     language_id: Option<&str>,

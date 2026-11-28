@@ -2,7 +2,7 @@
 // Walks a tool reply's top-level `next` through the CLI to its end and checks the continuation contract
 // (docs/TOOL_DATA_CONTRACT.md#executable-continuations): the walk terminates, no cursor or page repeats, and every
 // query index rebuilds from its row parts exactly once. Row parts are joined by the output schema's collection
-// paths (`octocode schema <tool> --view output`), as a client joins them.
+// paths (`octocode-mcp schema <tool> --view output`), as a client joins them.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -11,11 +11,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { isMainModule } from './lib/entrypoint.mjs';
 import { ROOT } from './lib/workspaces.mjs';
 
-export const CLI = path.join(ROOT, 'packages', 'octocode', 'out', 'octocode.js');
+export const CLI = path.join(ROOT, 'packages', 'octocode-mcp', 'dist', 'index.js');
 
-const HELP = `Usage: node skills-dev/octocode-dev/scripts/walk.mjs <tool> '<json>' [--bin <octocode binary>] [--max-pages N] [--out <file>]
+const HELP = `Usage: node skills-dev/octocode-dev/scripts/walk.mjs <tool> '<json>' [--bin <octocode-mcp binary>] [--max-pages N] [--out <file>]
 
-Runs \`node packages/octocode/out/octocode.js <tool> <json> --json\` (or \`<bin> <tool> <json> --json\`, e.g. a
+Runs \`node packages/octocode-mcp/dist/index.js <tool> <json> --json\` (or \`<bin> <tool> <json> --json\`, e.g. a
 \`dev pin\` path), then sends each reply's top-level next.input to next.tool until a reply has none. Row parts
 (rowPart) are joined per query index with the tool's output collectionPaths, as a client joins them.
 

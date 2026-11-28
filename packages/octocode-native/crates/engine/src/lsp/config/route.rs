@@ -7,7 +7,10 @@
 //! ([`inputs_of`], [`searched`]) and resolved again as soon as one differs. A route with no
 //! server (an extension nothing routes) is kept the same way.
 use super::catalog::spec_for_extension;
-use super::defaults::{apply_rust_analyzer_defaults, apply_server_default_options};
+use super::defaults::{
+    apply_rust_analyzer_defaults, apply_server_default_options, light_load_defaults,
+    merge_default_options, merge_over_options, rust_analyzer_light_options,
+};
 use super::invocation::rustup::{self, RustupView};
 use super::invocation::{PYRIGHT_FAMILY, is_typescript_server_command};
 use super::kept::{Kept, follow_path_search, kept};
@@ -83,6 +86,9 @@ pub(super) struct Route {
     config: LspLanguageServerConfig,
     finish: Finish,
     lookups: Lookups,
+    /// A user entry's `fetchedInitializationOptions`: merged over its
+    /// options for a light-load workspace ([`Self::finished`]).
+    fetched_options: Option<serde_json::Value>,
     /// Whether every question resolution asked got an answer. A route built on
     /// an unanswered one (a rustup probe its caller stopped) is the caller's,
     /// not kept: the next call asks again.
@@ -96,6 +102,7 @@ impl Route {
             lookups: Lookups::of(&user.command),
             config: user.config,
             finish: Finish::AsIs,
+            fetched_options: user.fetched_options,
             answered: true,
         }
     }
@@ -123,12 +130,17 @@ impl Route {
                 Finish::Defaults
             },
             lookups: Lookups::built_in(spec),
+            fetched_options: None,
             answered,
         }
     }
 
     /// The launch configuration: the route with its defaults, applied on every
-    /// call (a clangd database mirror follows its source).
+    /// call (a clangd database mirror follows its source). A workspace of
+    /// trusted fetched code ([`LspDiscoveryOptions::loads_light`]) also gets
+    /// its server's light options, under the entry's own (rust-analyzer's
+    /// `cargo.noDeps`), then the entry's `fetchedInitializationOptions` over
+    /// them; the launch is marked light when they changed it.
     pub(super) fn finished(&self, options: &LspDiscoveryOptions) -> LspLanguageServerConfig {
         let mut config = self.config.clone();
         // The server runs under the call's environment, with what its entry
@@ -136,9 +148,12 @@ impl Route {
         let mut env = options.spawn_environment();
         env.extend(config.env.take().unwrap_or_default());
         config.env = (!env.is_empty()).then_some(env);
-        match self.finish {
-            Finish::AsIs => {}
-            Finish::RustAnalyzer => apply_rust_analyzer_defaults(&mut config),
+        let light_defaults = match self.finish {
+            Finish::AsIs => None,
+            Finish::RustAnalyzer => {
+                apply_rust_analyzer_defaults(&mut config);
+                Some(rust_analyzer_light_options())
+            }
             Finish::Defaults => {
                 apply_server_default_options(
                     &mut config,
@@ -146,7 +161,18 @@ impl Route {
                     options.index_home(),
                 );
                 super::invocation::pin_tsserver(&mut config, options);
+                light_load_defaults(&config)
             }
+        };
+        if options.loads_light(&config.workspace_root) {
+            let full = config.initialization_options.clone();
+            if let Some(defaults) = light_defaults {
+                merge_default_options(&mut config, defaults);
+            }
+            if let Some(fetched) = self.fetched_options.clone() {
+                merge_over_options(&mut config, fetched);
+            }
+            config.light_load = config.initialization_options != full;
         }
         config
     }

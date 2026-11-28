@@ -138,3 +138,34 @@ fn tool_help_names_exactly_the_required_fields_of_each_form() {
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
+
+/// Every command a tool's help shows (an example call, `schema <tool>`)
+/// runs on the CLI that serves the tool: `octocode-mcp` for the research
+/// tools, `octocode-graph` for the graph tools. Core writes the help and the
+/// native binary owns the command names, so a copied command must not name
+/// a program that is not installed.
+#[test]
+fn tool_help_commands_name_the_cli_that_serves_the_tool() {
+    let mut failures = Vec::new();
+    for tool in ToolId::ALL {
+        let name = tool.as_str();
+        let cli = super::tool_package::ToolPackage::of(tool).cli();
+        let help = octocode_runtime_base::contracts::cli_tool_help(name).unwrap_or_default();
+        let words: Vec<&str> = help.split_whitespace().collect();
+        let commands: Vec<&str> = words
+            .windows(3)
+            .filter(|window| {
+                (window[1] == name && window[2].starts_with('\''))
+                    || (window[1] == "schema" && window[2] == name)
+            })
+            .map(|window| window[0])
+            .collect();
+        if commands.is_empty() {
+            failures.push(format!("{name}: its help shows no command"));
+        }
+        for command in commands.into_iter().filter(|command| *command != cli) {
+            failures.push(format!("{name}: its help runs {command}, not {cli}"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}

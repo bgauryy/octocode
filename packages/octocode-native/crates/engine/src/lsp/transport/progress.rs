@@ -1,10 +1,11 @@
 //! `$/progress` tracking and the readiness signal derived from it.
 
 use crate::lsp::clock::LspClock;
-use std::collections::HashSet;
+use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::watch;
 use tokio::time::{Duration, Instant};
 
 /// Cap on concurrently-active `$/progress` begin tokens. A conformant server has a
@@ -19,6 +20,69 @@ const SERVER_STATUS_TOKEN: &str = "\0octocode/serverStatus";
 /// rust-analyzer's cache priming token: it indexes every crate in the
 /// background so later queries run warm, and answers need none of it.
 pub(crate) const CACHE_PRIMING_TOKEN: &str = "rustAnalyzer/cachePriming";
+
+/// The title of rust-analyzer's non-quiescent status in [`OpenWork`]: the
+/// status has no title of its own, only a message.
+pub const NOT_QUIESCENT: &str = "<not quiescent>";
+
+/// The most characters of a title or message kept per open token: a server
+/// names its work in a few words, and the cap of open tokens times this
+/// bounds what a server can make the tracker hold.
+pub(crate) const MAX_WORK_TEXT_CHARS: usize = 120;
+
+/// One piece of work a language server reports open: a `$/progress` token
+/// between its `begin` and `end`, or rust-analyzer's non-quiescent status.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenWork {
+    /// The `begin` title ([`NOT_QUIESCENT`] for the status; the token when a
+    /// `begin` names none).
+    pub title: String,
+    /// The latest message the work reported.
+    pub message: Option<String>,
+    /// The latest percentage the work reported, 0 to 100.
+    pub percentage: Option<u32>,
+    /// How long the work has been open.
+    pub elapsed: Duration,
+}
+
+/// What the tracker keeps of one open token ([`OpenWork`] without its age).
+struct Work {
+    title: Option<String>,
+    message: Option<String>,
+    percentage: Option<u32>,
+    began: Instant,
+}
+
+impl Work {
+    /// Keeps what a `begin` or `report` says; a field it leaves out keeps its
+    /// last value, as the protocol has it.
+    fn note(&mut self, notice: &Value) {
+        if let Some(title) = work_text(notice, "title") {
+            self.title = Some(title);
+        }
+        if let Some(message) = work_text(notice, "message") {
+            self.message = Some(message);
+        }
+        if let Some(percentage) = notice.get("percentage").and_then(Value::as_f64) {
+            // `as` saturates; the clamp keeps a server's 140 % at 100.
+            self.percentage = Some(percentage.round().clamp(0.0, 100.0) as u32);
+        }
+    }
+}
+
+/// The text of `field` with its whitespace runs as single spaces, at most
+/// [`MAX_WORK_TEXT_CHARS`] characters; `None` when absent or blank.
+fn work_text(notice: &Value, field: &str) -> Option<String> {
+    let text = notice.get(field)?.as_str()?;
+    let text = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_WORK_TEXT_CHARS)
+        .collect::<String>();
+    (!text.is_empty()).then_some(text)
+}
 
 /// How `wait_until_idle` concluded — a readiness signal the LSP tool uses to
 /// tell "server confirmed indexing is done" apart from "server never told us,
@@ -109,7 +173,9 @@ pub struct ServerHealth {
 ///      Servers that don't use progress return immediately after this window.
 ///   2. **Drain**: wait until every active token ends or the original deadline expires.
 pub(crate) struct ProgressTracker {
-    active: Mutex<HashSet<String>>,
+    /// Open tokens and what each said about its work. A std lock: no hold
+    /// spans an await, and [`Self::snapshot`] reads it from sync code.
+    active: StdMutex<HashMap<String, Work>>,
     /// What the server last said is wrong with it; `None` while it reports
     /// `ok` or nothing.
     health: StdMutex<Option<ServerHealth>>,
@@ -139,13 +205,13 @@ pub(crate) struct ProgressTracker {
 /// ([`CACHE_PRIMING_TOKEN`]), and while it is open the server's own
 /// `quiescent:false` status means that priming, so it is no work either; the
 /// status alone, or beside any other token, is.
-fn open_work(active: &HashSet<String>) -> usize {
-    let priming = active.contains(CACHE_PRIMING_TOKEN);
+fn open_work(active: &HashMap<String, Work>) -> usize {
+    let priming = active.contains_key(CACHE_PRIMING_TOKEN);
     let work = active
-        .iter()
+        .keys()
         .filter(|token| token.as_str() != CACHE_PRIMING_TOKEN)
         .count();
-    if priming && work == usize::from(active.contains(SERVER_STATUS_TOKEN)) {
+    if priming && work == usize::from(active.contains_key(SERVER_STATUS_TOKEN)) {
         0
     } else {
         work
@@ -156,7 +222,7 @@ impl ProgressTracker {
     pub(crate) fn new(clock: LspClock) -> Arc<Self> {
         let (count_tx, count_rx) = watch::channel(0usize);
         Arc::new(Self {
-            active: Mutex::new(HashSet::new()),
+            active: StdMutex::new(HashMap::new()),
             health: StdMutex::new(None),
             ever_active: AtomicBool::new(false),
             begins: AtomicU64::new(0),
@@ -169,19 +235,47 @@ impl ProgressTracker {
         })
     }
 
+    /// One `$/progress` work-done notice: a `begin`, `report` or `end` of
+    /// `token`, with what it says about its work (title, message,
+    /// percentage) kept for [`Self::snapshot`].
+    pub(crate) async fn on_progress(&self, token: String, value: &Value) {
+        match value.get("kind").and_then(Value::as_str) {
+            Some("begin") => {
+                self.on_begin(token.clone()).await;
+                self.note_work(&token, value);
+            }
+            Some("report") => {
+                self.on_report();
+                self.note_work(&token, value);
+            }
+            Some("end") => self.on_end(&token).await,
+            _ => {}
+        }
+    }
+
     pub(crate) async fn on_begin(&self, token: String) {
         self.on_report();
-        let mut active = self.active.lock().await;
+        let mut active = self.lock_active();
         // Cap the active set so a server emitting an unbounded stream of distinct
         // `begin` tokens (never matched by `end`) cannot grow memory or wedge
-        // `wait_until_idle` forever. Re-inserting an already-tracked token is fine;
-        // only genuinely new tokens beyond the cap are dropped.
-        if !active.contains(&token) && active.len() >= MAX_ACTIVE_PROGRESS_TOKENS {
+        // `wait_until_idle` forever. Re-beginning an already-tracked token is fine
+        // (it keeps the time it began); only genuinely new tokens beyond the cap
+        // are dropped.
+        if !active.contains_key(&token) && active.len() >= MAX_ACTIVE_PROGRESS_TOKENS {
             return;
         }
         let work = token != CACHE_PRIMING_TOKEN
-            && !(token == SERVER_STATUS_TOKEN && active.contains(CACHE_PRIMING_TOKEN));
-        if active.insert(token) {
+            && !(token == SERVER_STATUS_TOKEN && active.contains_key(CACHE_PRIMING_TOKEN));
+        if !active.contains_key(&token) {
+            active.insert(
+                token,
+                Work {
+                    title: None,
+                    message: None,
+                    percentage: None,
+                    began: self.clock.now(),
+                },
+            );
             self.begins.fetch_add(1, Ordering::AcqRel);
             if work {
                 self.work_begins.fetch_add(1, Ordering::AcqRel);
@@ -193,9 +287,54 @@ impl ProgressTracker {
 
     pub(crate) async fn on_end(&self, token: &str) {
         self.on_report();
-        let mut active = self.active.lock().await;
+        let mut active = self.lock_active();
         active.remove(token);
         let _ = self.count_tx.send(open_work(&active));
+    }
+
+    /// What a `begin` or `report` of an open `token` says about its work; a
+    /// token that never began (or was dropped at the cap) keeps nothing.
+    fn note_work(&self, token: &str, notice: &Value) {
+        if let Some(work) = self.lock_active().get_mut(token) {
+            work.note(notice);
+        }
+    }
+
+    fn lock_active(&self) -> std::sync::MutexGuard<'_, HashMap<String, Work>> {
+        self.active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The work the server reports open now, oldest first: every open token
+    /// with its title, latest message and percentage and how long it has
+    /// been open, and rust-analyzer's non-quiescent status as
+    /// [`NOT_QUIESCENT`].
+    pub(crate) fn snapshot(&self) -> Vec<OpenWork> {
+        let now = self.clock.now();
+        let mut open = self
+            .lock_active()
+            .iter()
+            .map(|(token, work)| {
+                let title = if token == SERVER_STATUS_TOKEN {
+                    NOT_QUIESCENT.to_owned()
+                } else {
+                    work.title.clone().unwrap_or_else(|| token.clone())
+                };
+                (
+                    work.began,
+                    token.clone(),
+                    OpenWork {
+                        title,
+                        message: work.message.clone(),
+                        percentage: work.percentage,
+                        elapsed: now.saturating_duration_since(work.began),
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        open.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+        open.into_iter().map(|(_, _, work)| work).collect()
     }
 
     /// One work-done notice from the server: a `report` on an open token, or
@@ -237,7 +376,7 @@ impl ProgressTracker {
     /// transitions. Reading them separately can pair a new begin with the
     /// previous idle count.
     pub(crate) async fn work_state(&self) -> (u64, bool) {
-        let active = self.active.lock().await;
+        let active = self.lock_active();
         (self.work_begins(), open_work(&active) > 0)
     }
 
@@ -251,12 +390,18 @@ impl ProgressTracker {
     /// as one open progress token and `quiescent:true` as its end, so readiness
     /// waits for rust-analyzer's own "done loading" signal as well as for
     /// `$/progress`. Only rust-analyzer sends it, and only when the client
-    /// opted in with `experimental.serverStatusNotification`.
-    pub(crate) async fn on_server_status(&self, quiescent: bool) {
+    /// opted in with `experimental.serverStatusNotification`. The status's
+    /// `message` is the open work's message ([`Self::snapshot`]).
+    pub(crate) async fn on_server_status(&self, quiescent: bool, message: Option<&str>) {
         if quiescent {
             self.on_end(SERVER_STATUS_TOKEN).await;
         } else {
             self.on_begin(SERVER_STATUS_TOKEN.to_owned()).await;
+            if let Some(work) = self.lock_active().get_mut(SERVER_STATUS_TOKEN) {
+                // Each status states the whole message: none is no message.
+                work.message = None;
+                work.note(&serde_json::json!({ "message": message }));
+            }
         }
     }
 

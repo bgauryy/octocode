@@ -7,6 +7,7 @@ const path = require('node:path');
 const { tmpdir } = require('node:os');
 const { platformPackageName } = require('../bin/platform.cjs');
 const { identityChecks, maxGlibc, readHeader } = require('../scripts/binary-identity.cjs');
+const { DEBUG_BUILD_MARKER } = require('../scripts/stage-binary.cjs');
 
 /** A minimal ELF64 executable: one PT_INTERP and one `.gnu.version_r` need on libc.so.6. */
 function elf({ machine = 62, interpreter = '/lib64/ld-linux-x86-64.so.2', needs = [] } = {}) {
@@ -80,16 +81,16 @@ test('identityChecks hold a gnu binary to the glibc floor and the embedded ident
   const dir = mkdtempSync(path.join(tmpdir(), 'octocode-identity-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: platformPackageName('linux-x64-gnu'), version: '9.8.7' }));
-  const stamp = Buffer.from('octocode 9.8.7 fingerprint-abc');
+  const stamp = Buffer.from('octocode-mcp 9.8.7 fingerprint-abc');
   const failing = () => identityChecks(dir, 'fingerprint-abc').filter(check => !check.ok).map(check => check.name);
 
-  writeFileSync(path.join(dir, 'octocode'), Buffer.concat([elf({ needs: ['GLIBC_2.17', 'GLIBC_2.28'] }), stamp]), { mode: 0o755 });
+  writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ needs: ['GLIBC_2.17', 'GLIBC_2.28'] }), stamp]), { mode: 0o755 });
   assert.deepEqual(failing(), []);
-  writeFileSync(path.join(dir, 'octocode'), Buffer.concat([elf({ needs: ['GLIBC_2.28', 'GLIBC_2.34'] }), stamp]));
+  writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ needs: ['GLIBC_2.28', 'GLIBC_2.34'] }), stamp]));
   assert.deepEqual(failing(), ['libc']);
-  writeFileSync(path.join(dir, 'octocode'), elf({ machine: 183, needs: ['GLIBC_2.17'] }));
+  writeFileSync(path.join(dir, 'octocode-mcp'), elf({ machine: 183, needs: ['GLIBC_2.17'] }));
   assert.deepEqual(failing(), ['arch', 'embeddedVersion', 'embeddedFingerprint']);
-  rmSync(path.join(dir, 'octocode'));
+  rmSync(path.join(dir, 'octocode-mcp'));
   assert.deepEqual(failing(), ['binary']);
 });
 
@@ -98,21 +99,32 @@ test('identityChecks accept a static musl binary and reject a glibc one', t => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: platformPackageName('linux-x64-musl'), version: '1.0.0' }));
   const stamp = Buffer.from('1.0.0 fp');
-  writeFileSync(path.join(dir, 'octocode'), Buffer.concat([elf({ interpreter: null }), stamp]), { mode: 0o755 });
+  writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ interpreter: null }), stamp]), { mode: 0o755 });
   assert.ok(identityChecks(dir, 'fp').every(check => check.ok));
-  writeFileSync(path.join(dir, 'octocode'), Buffer.concat([elf({ needs: ['GLIBC_2.17'] }), stamp]));
+  writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ needs: ['GLIBC_2.17'] }), stamp]));
   assert.equal(identityChecks(dir, 'fp').find(check => check.name === 'libc').ok, false);
+});
+
+test('identityChecks refuse a debug build that carries the right version and fingerprint', t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'octocode-identity-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: platformPackageName('linux-x64-musl'), version: '1.0.0' }));
+  const failing = () => identityChecks(dir, 'fp').filter(check => !check.ok).map(check => check.name);
+  writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ interpreter: null }), Buffer.from(`1.0.0 fp ${DEBUG_BUILD_MARKER}: slice index`)]), { mode: 0o755 });
+  assert.deepEqual(failing(), ['releaseProfile']);
+  writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ interpreter: null }), Buffer.from('1.0.0 fp')]), { mode: 0o755 });
+  assert.deepEqual(failing(), []);
 });
 
 test('a launcher packs only when its bin is the Node stub and out/ holds no half-written bin', t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'pack-launcher-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(path.join(dir, 'out'));
-  const bin = 'out/octocode';
+  const bin = 'out/octocode-mcp';
   const file = path.join(dir, bin);
   const { launcherBinProblems } = require('../scripts/pack-release.cjs');
 
-  writeFileSync(file, '#!/usr/bin/env node\nvoid import("./octocode.js");\n');
+  writeFileSync(file, '#!/usr/bin/env node\nvoid import("../dist/index.js");\n');
   assert.deepEqual(launcherBinProblems(dir, [bin]), []);
 
   // A native binary is not valid UTF-8 text; the check reads its first bytes only.

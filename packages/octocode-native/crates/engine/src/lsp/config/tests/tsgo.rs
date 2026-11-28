@@ -178,6 +178,7 @@ fn only_tsgo_serves_requests_concurrently() {
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     assert!(serves_requests_concurrently(&config(
         "/i/@typescript/native-preview-darwin-arm64/lib/tsgo"
@@ -205,6 +206,7 @@ fn servers_that_cap_workspace_symbols_state_their_limit() {
             env: None,
             max_memory_mb: None,
             source: Default::default(),
+            light_load: false,
         }
     };
     let limit =
@@ -250,7 +252,7 @@ fn tsserver_is_the_fallback_when_tsgo_is_absent_or_fails() {
     let (_install, anchor, tsgo) = install_with_bundled_tsgo();
     let bare = TmpDir::new();
     std::fs::create_dir_all(&bare).expect("bare install");
-    let bare_anchor = bare.join("octocode");
+    let bare_anchor = bare.join("octocode-mcp");
     let workspace = TmpDir::new();
     std::fs::create_dir_all(&workspace).expect("workspace");
     let root = workspace.to_str().expect("utf-8 root");

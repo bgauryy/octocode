@@ -194,3 +194,98 @@ fn a_lone_leased_server_over_its_memory_budget_is_not_reported_as_an_overrun() {
         runtime.block_on(pool.clear_all());
     }
 }
+
+/// A start slower than the caller's deadline ends the call by that deadline,
+/// still indexing, with what the starting server reports it is doing; the
+/// start goes on in the background, and the next call is answered by the
+/// server it started (one spawn in all).
+#[test]
+fn a_start_past_the_deadline_returns_by_it_and_the_next_call_reuses_the_server() {
+    if !require_node() {
+        return;
+    }
+    let (_dir, root, script) = fixture();
+    let server = FAKE_SERVER
+        .replace(
+            "const pids = process.env.FAKE_LSP_PIDS;",
+            "const pids = __dirname + '/pids.txt';",
+        )
+        .replace(
+            "    send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: { hoverProvider: true, textDocumentSync: 1 } } });",
+            "    const start = (value) => send({ jsonrpc: '2.0', method: '$/progress', params: { token: 'start', value } });\n    start({ kind: 'begin', title: 'Starting', message: 'reading the build' });\n    setTimeout(() => {\n      start({ kind: 'end' });\n      send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: { hoverProvider: true, textDocumentSync: 1 } } });\n    }, 6000);",
+        )
+        .replace(
+            "  } else if (msg.method === 'textDocument/hover') {\n    process.exit(3);",
+            "  } else if (msg.method === 'textDocument/hover') {\n    send({ jsonrpc: '2.0', id: msg.id, result: { contents: 'ready' } });",
+        );
+    assert_ne!(server, FAKE_SERVER, "the slow start is injected");
+    crate::lsp_search::tests::write_executable(&script, &server);
+    let execution = execution_config(&root, &script, "shellscript");
+    let query: LspSearchQuery = serde_json::from_value(serde_json::json!({
+        "operation": "hover", "path": root.join("a.ts").to_string_lossy(),
+        "symbolName": "a", "line": 1
+    }))
+    .expect("query");
+    let paths = octocode_runtime_base::test_support::workspace_policy(&root);
+    let pool = LspClientPool::new(LspPoolOptions::default());
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let call = |deadline: Option<Duration>| {
+        runtime
+            .block_on(async {
+                octocode_engine::lsp::with_caller_deadline(
+                    deadline.map(|after| tokio::time::Instant::now() + after),
+                    crate::lsp_search::execute(
+                        query.clone(),
+                        &octocode_runtime_base::execution::cancel::NeverCancel,
+                        &pool,
+                        &paths,
+                        &execution,
+                        None,
+                        crate::lsp_search::test_answers(),
+                    ),
+                )
+                .await
+            })
+            .expect("row")
+    };
+    let spawns = || {
+        std::fs::read_to_string(root.join("pids.txt"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+            / 2
+    };
+    let deadline = Duration::from_secs(3);
+    let started = Instant::now();
+    let first = call(Some(deadline));
+    let waited = started.elapsed();
+    assert!(
+        waited < deadline + crate::lsp_search::tests::DEADLINE_SLACK,
+        "the call ends by its deadline, not the start's 6 s: {waited:?} / {first}"
+    );
+    assert_row_contract(ToolId::LspSearch, &first);
+    assert_eq!(first["status"], "empty", "{first}");
+    assert_eq!(first["category"], "languageServerIndexing", "{first}");
+    assert_eq!(first["isPartial"], true, "{first}");
+    let rerun = crate::lsp_search::failure::same_query_rerun(&query);
+    assert!(
+        first["related"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|call| call["input"]["queries"][0] == rerun),
+        "{first}"
+    );
+    crate::lsp_search::tests::assert_still_working(
+        &first,
+        "fake-lsp.js is still working: Starting (reading the build); ",
+    );
+    let second = call(None);
+    assert_eq!(second["hover"]["contents"], "ready", "{second}");
+    assert_eq!(
+        spawns(),
+        1,
+        "the next call reuses the server the start finished"
+    );
+    runtime.block_on(pool.clear_all());
+}

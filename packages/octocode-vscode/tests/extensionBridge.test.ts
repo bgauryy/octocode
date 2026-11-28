@@ -14,6 +14,7 @@ const host = vi.hoisted(() => ({
 }));
 
 vi.mock('vscode', () => ({
+  extensions: { getExtension: () => undefined },
   env: { appName: 'Cursor' },
   StatusBarAlignment: { Right: 2 },
   authentication: {
@@ -54,7 +55,10 @@ const lockFile = () => path.join(directory, 'ide', `${process.pid}.json`);
 
 async function activate() {
   extension = await import('../src/extension');
-  await extension.activate({ subscriptions } as never);
+  await extension.activate({
+    subscriptions,
+    globalStorageUri: { fsPath: '/editor/User/globalStorage/bgauryy.octocode-mcp-vscode' },
+  } as never);
 }
 
 beforeEach(async () => {

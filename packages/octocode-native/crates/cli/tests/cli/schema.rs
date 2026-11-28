@@ -174,7 +174,7 @@ fn schema_views_and_help_examples_are_usable_without_node() {
         .expect("help");
     assert!(help.status.success());
     let example = stdout(&help)
-        .split("\n  octocode localSearch '")
+        .split("\n  octocode-mcp localSearch '")
         .nth(1)
         .and_then(|example| example.split_once('\''))
         .map(|(input, _)| input)
@@ -215,7 +215,7 @@ fn a_catalog_view_asked_of_a_tool_is_refused_with_the_catalog_call() {
         );
         assert!(
             text.contains("query (default), variants or output")
-                && text.contains("octocode schema --view full|flow")
+                && text.contains("octocode-mcp schema --view full|flow")
                 && text.contains("without a tool"),
             "{view}: {text}"
         );

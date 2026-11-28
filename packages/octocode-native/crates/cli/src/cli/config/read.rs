@@ -18,11 +18,14 @@ fn plain(value: &serde_json::Value) -> String {
         .map_or_else(|| value.to_string(), str::to_owned)
 }
 
-/// `config list`: every setting, its effective value, source and default.
+/// `config list`: every setting, its effective value, source and default,
+/// then the configuration diagnostics `config` reports, such as a key no
+/// setting reads (one an older Octocode wrote), which startup never prints.
 pub(crate) fn list(runtime: &ToolRuntime, json_out: bool) -> u8 {
-    let reports = octocode_runtime_base::config::setting_reports(runtime.config());
+    let config = runtime.config();
+    let reports = octocode_runtime_base::config::setting_reports(config);
     if json_out {
-        return write_json(&json!({"settings": reports}));
+        return write_json(&json!({"settings": reports, "diagnostics": config.diagnostics}));
     }
     let row = |report: &octocode_runtime_base::config::SettingReport| {
         [
@@ -42,6 +45,9 @@ pub(crate) fn list(runtime: &ToolRuntime, json_out: bool) -> u8 {
     let (key, value, source) = (width(0), width(1), width(2));
     for [k, v, s, d] in &rows {
         println!("{k:<key$}  {v:<value$}  {s:<source$}  default: {d}");
+    }
+    for diagnostic in &config.diagnostics {
+        println!("{diagnostic}");
     }
     0
 }
@@ -74,7 +80,7 @@ fn write_report(report: &octocode_runtime_base::config::SettingReport, json_out:
 }
 
 /// `config get KEY`: the value on stdout (nothing else, so
-/// `$(octocode config get KEY)` captures it); exit 1 when unset. A secret is
+/// `$(octocode-mcp config get KEY)` captures it); exit 1 when unset. A secret is
 /// masked, with the layer and file that hold it, so a person or agent can
 /// read it there.
 pub(crate) fn get(runtime: &ToolRuntime, key: &str, json_out: bool) -> u8 {

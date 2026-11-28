@@ -25,7 +25,7 @@ fn server_uses_bunx_when_specified() {
 
 /// The module promise, held by the entry's inputs: every runner
 /// (`--method`) in every client's shape starts the npm server through
-/// that runner, never the native host (`octo`/`octocode`) or an `mcp`
+/// that runner, never the native binary as the command or an `mcp`
 /// subcommand. Only the env varies at run time, so this is checked here,
 /// not on every install.
 #[test]

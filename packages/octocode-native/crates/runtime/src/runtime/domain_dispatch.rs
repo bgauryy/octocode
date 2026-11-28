@@ -262,10 +262,12 @@ impl DomainDispatcher {
         // `lsp.prewarm` warms the file a row names, as an editor starts a
         // server when a file of its language opens: `all` for every local
         // tool, `targeted` for a read or search (localSearch, localFetch,
-        // astSearch). Both also warm the file of the lspSearch call the
-        // settled response serves ([`Self::warm_served_leads`]).
-        let prewarm_query =
-            warms_named_file(self.config.resolved.lsp.prewarm, tool).then_some(query);
+        // astSearch). Both also warm the server of a project manifest any
+        // local row names (a structureSearch listing's `Cargo.toml`), and
+        // the file of the lspSearch call the settled response serves
+        // ([`Self::warm_served_leads`]).
+        let prewarm = self.config.resolved.lsp.prewarm;
+        let prewarm_query = warms_named_file(prewarm, tool).then_some(query);
         // The row already runs on a blocking or scoped worker thread inside
         // the runtime context ([`Self::execute`]): no further thread hop.
         let discovery = self.lsp_execution_config.discovery();
@@ -306,6 +308,16 @@ impl DomainDispatcher {
                 &self.paths,
                 &self.lsp_execution_config,
                 &file,
+            );
+        }
+        if warms_manifests(prewarm, tool) {
+            prewarm::manifest::schedule_manifests(
+                &self.handle,
+                &self.lsp_pool,
+                &self.paths,
+                &self.lsp_execution_config,
+                query,
+                &result.data,
             );
         }
         Ok(result)
@@ -349,6 +361,17 @@ fn warms_named_file(prewarm: octocode_runtime_base::config::LspPrewarm, tool: To
         LspPrewarm::All => true,
     }
 }
+
+/// Whether `prewarm` starts the server of a project manifest a `tool` row
+/// names.
+/// Any local tool's row may name one (a structureSearch listing of
+/// `Cargo.toml`, a search hit, a read): every mode but `off` warms it.
+fn warms_manifests(prewarm: octocode_runtime_base::config::LspPrewarm, tool: ToolId) -> bool {
+    prewarm != octocode_runtime_base::config::LspPrewarm::Off && tool.family() == ToolFamily::Local
+}
+
+#[cfg(test)]
+mod prewarm_tests;
 
 /// When the language-server waits of a request end: the caller's deadline,
 /// else `reply_budget` from `now` (the channel's default, `None` when it

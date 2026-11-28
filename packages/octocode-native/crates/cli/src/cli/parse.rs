@@ -115,7 +115,47 @@ pub(crate) fn parse_args() -> Result<Args, u8> {
     parse_args_from(std::env::args_os())
 }
 
+/// Which standard streams are a terminal: a bare invocation's command
+/// depends on them.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Terminals {
+    pub(super) stdin: bool,
+    pub(super) stdout: bool,
+}
+
+impl Terminals {
+    fn of_this_process() -> Self {
+        use std::io::IsTerminal;
+        Self {
+            stdin: io::stdin().is_terminal(),
+            stdout: stdout_is_terminal(),
+        }
+    }
+}
+
 pub(super) fn parse_args_from<I, T>(argv: I) -> Result<Args, u8>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    parse_args_on(argv, Terminals::of_this_process())
+}
+
+/// The command a bare invocation runs. The research package is the MCP
+/// server when stdin is not a terminal (an MCP client started it) and the
+/// root help when it is (a person typed it). The graph selector answers a
+/// pipe with the schema: its MCP server is `octocode-graph mcp`, which runs
+/// in Node, not this binary.
+fn bare_command(package: ToolPackage, terminals: Terminals) -> &'static str {
+    match package {
+        ToolPackage::Research if !terminals.stdin => "mcp",
+        ToolPackage::Graph if !terminals.stdout => "schema",
+        ToolPackage::Research | ToolPackage::Graph => "--help",
+    }
+}
+
+/// [`parse_args_from`] with the terminal state given, so tests decide it.
+pub(super) fn parse_args_on<I, T>(argv: I, terminals: Terminals) -> Result<Args, u8>
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
@@ -129,12 +169,8 @@ where
     } else {
         ToolPackage::Research
     };
-    // A bare `octocode` on a pipe is an agent asking what it can do. A
-    // terminal is the ordinary clap help path (stdout and a successful exit).
-    if argv.len() == 1 && !stdout_is_terminal() {
-        argv.push("schema".into());
-    } else if argv.len() == 1 {
-        argv.push("--help".into());
+    if argv.len() == 1 {
+        argv.push(bare_command(package, terminals).into());
     }
     match package_command(package)
         .try_get_matches_from(&argv)
@@ -194,9 +230,9 @@ fn package_command(package: ToolPackage) -> clap::Command {
                     let name = sub.get_name();
                     match ToolId::from_name(name) {
                         Some(id) => ToolPackage::of(id) == package,
-                        None => {
-                            package == ToolPackage::Research || matches!(name, "mcp" | "schema")
-                        }
+                        // The graph distribution's selector keeps `schema`; its graph
+                        // tools are CLI commands, never MCP tools, so it serves no MCP.
+                        None => package == ToolPackage::Research || name == "schema",
                     }
                 })
                 .cloned(),
@@ -205,7 +241,7 @@ fn package_command(package: ToolPackage) -> clap::Command {
         command = command.about("Create and query Octocode graph snapshots");
     } else {
         command = command
-            .about("Native Octocode research tools")
+            .about(super::root_uses())
             .after_help(super::ROOT_HELP_AFTER);
     }
     command
@@ -284,11 +320,8 @@ pub(super) fn help_command(package: ToolPackage) -> clap::Command {
         })
         .filter_map(|name| Some((name, super::schema::required_by_operation(name)?)))
         .collect();
-    let (head, tail, after) = (
-        super::ROOT_HELP_HEAD,
-        super::ROOT_HELP_TAIL,
-        super::ROOT_HELP_AFTER,
-    );
+    let head = format!("{}\n\n{}", super::root_uses(), super::ROOT_HELP_HEAD);
+    let (tail, after) = (super::ROOT_HELP_TAIL, super::ROOT_HELP_AFTER);
     if listed.is_empty() {
         return command.long_about(format!("{head}\n\n{tail}"));
     }
@@ -332,7 +365,7 @@ fn required_fields_block(listed: &[(&str, Vec<String>)]) -> String {
         block.push_str(&line);
     }
     block.push_str(
-        "\nBefore a tool's first call: octocode <tool> --help (every form, examples).\n\
+        "\nBefore a tool's first call: octocode-mcp <tool> --help (every form, examples).\n\
          What output fields mean: schema <tool> --view output",
     );
     block

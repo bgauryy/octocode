@@ -1,23 +1,57 @@
-# Octocode MCP server
+# octocode-mcp
 
-Connect an agent to Octocode's local, GitHub and package research tools over stdio. This package launches the native `octocode mcp` command and requires Node.js 22 or later. The standalone native binary can serve MCP directly.
+Octocode's GitHub, package and local code research tools, as an MCP server and a CLI in one package and one command. Run bare by an MCP client, `octocode-mcp` is the MCP server over stdio; `octocode-mcp <command>` runs a CLI command (a research tool, `schema`, `auth`, `config`, `install`, `skill` and more). Typed bare in a terminal, it prints help; `octocode-mcp mcp` starts the server by hand.
+
+The package requires Node.js 24.15 or later and runs the native Octocode binary for your platform. Run it with `npx -y octocode-mcp`, or install it with `npm install -g octocode-mcp` and drop `npx -y`. When npm runs the package's install script, the installed `octocode-mcp` command is the binary itself, so calls skip Node's startup; otherwise (`--ignore-scripts`, Windows, Yarn 2 or later, a pnpm global install) a Node launcher starts it.
 
 ## Connect a client
 
-Run `npx -y octocode install` in a terminal to choose a client. For a manual entry, configure your client to launch:
+1. In a terminal, run `npx -y octocode-mcp install --enable-local true` and choose a client. `--enable-local true` adds the tools that search and read code on this machine; without it, the server lists only the GitHub and package tools.
+2. Sign in to GitHub: `npx -y octocode-mcp auth login`. Without a token, GitHub tools run anonymously, with no code search or private repositories. [Sign-in steps](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md#oauth-device-login)
+3. Restart the client. In a project with a README, ask your agent to read the first line of `README.md` with Octocode. The answer quotes that line.
 
-```sh
-npx -y octocode-mcp
+For a manual entry, add this server to your client's MCP configuration. After a global install, the entry can run `"command": "octocode-mcp"` with no `args` instead.
+
+```json
+{
+  "mcpServers": {
+    "octocode": {
+      "command": "npx",
+      "args": ["-y", "octocode-mcp@latest"],
+      "env": {"OCTOCODE_ENABLE_LOCAL": "true"}
+    }
+  }
+}
 ```
 
-Restart the client. In a project with a README, ask your agent to read the first line of `README.md` with `localFetch`.
+## Run the CLI
+
+In a project with a README, run:
+
+```bash
+npx -y octocode-mcp localFetch '{"queries":[{"path":"README.md","ranges":[{"startLine":1,"endLine":1}]}]}'
+```
+
+The result contains the first source line. Add `--json` for an indexed result envelope. A tool accepts JSON inline, from `--input FILE` or from stdin with `--input -`. The CLI and MCP accept the same tool inputs. If a result has more pages, run its emitted continuation unchanged.
+
+| Goal | Command |
+|---|---|
+| List available tools | `npx -y octocode-mcp schema` |
+| See a tool's operations and example inputs | `npx -y octocode-mcp schema localSearch --view variants` |
+| Check which GitHub account is in use | `npx -y octocode-mcp auth status` |
+| Inspect settings, sources and defaults | `npx -y octocode-mcp config list` |
+| Browse bundled agent workflows | `npx -y octocode-mcp skill list` |
+
+## Guides
 
 | Task | Where to look |
 |---|---|
-| Set the project directory or troubleshoot startup | [MCP setup guide](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_MCP.md) |
+| Install options, the project directory, or startup troubleshooting | [MCP setup guide](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_MCP.md) |
+| CLI commands, output and exit codes | [CLI guide](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_CLI.md) |
 | Inspect the available tools and workflows | Your client's `tools/list` and the [tool reference](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_TOOLS.md) |
 | Enable local, clone, advisory or classification tools | [Configuration defaults and opt-ins](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#tool-availability-cli-and-mcp) |
-| Sign in to GitHub or use an existing token | [Authentication](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md) |
+| Add a GitHub token without signing in, or act on the `No GitHub token found` notice | [GitHub token for MCP](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#github-token-for-mcp) |
+| Use GitHub Enterprise or an existing `gh` login | [Authentication](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md) |
 
 ## Graph tools
 
@@ -25,7 +59,7 @@ Graph creation, graph queries, the graph CLI, and the graph skill ship in [Octoc
 
 ## Development
 
-The package ships `dist/index.js` as its stdio launcher. `manifest.json` describes the desktop extension and `server.json` describes the MCP registry package. Run `yarn workspace octocode-mcp build` and `yarn workspace octocode-mcp test` from the repository root. [Launcher architecture](https://github.com/bgauryy/octocode/blob/main/packages/octocode-mcp/ARCHITECTURE.md)
+The package ships `dist/index.js` as its launcher and `out/octocode-mcp` as its bin. `manifest.json` describes the desktop extension and `server.json` describes the MCP registry package. Run `yarn workspace octocode-mcp build` and `yarn workspace octocode-mcp test` from the repository root. [Launcher architecture](https://github.com/bgauryy/octocode/blob/main/packages/octocode-mcp/ARCHITECTURE.md)
 
 ## License
 

@@ -180,7 +180,7 @@ var CONFIG_FIELDS = [
     "type": "enum",
     "resolved": true,
     "credential": false,
-    "description": "Whether `octocode lsp-server install` may download a managed language server: prompt (ask), off, or auto.",
+    "description": "Whether `octocode-mcp lsp-server install` may download a managed language server: prompt (ask), off, or auto.",
     "env": {
       "name": "OCTOCODE_LSP_AUTO_INSTALL",
       "dotenv": "home",

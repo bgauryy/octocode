@@ -22,13 +22,13 @@ function parseJson(text) {
 }
 
 /**
- * The file a `.bin`/global shim runs: the bin the installed `octocode` package
- * declares (its postinstall may have made it the native binary), not another
- * package's bin.
+ * The file a `.bin`/global shim runs: the bin the installed `octocode-mcp`
+ * package declares (its postinstall may have made it the native binary), not
+ * another package's bin.
  */
 function shimTarget(bin, pkgDir) {
   const declared = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')).bin;
-  const wanted = join('octocode', declared);
+  const wanted = join('octocode-mcp', typeof declared === 'string' ? declared : declared['octocode-mcp']);
   if (!existsSync(bin)) return { ok: false, note: `${bin} missing` };
   if (!POSIX) {
     const text = readFileSync(bin, 'utf8');
@@ -73,70 +73,87 @@ function configReadback(ctx, bin) {
   const keys = view?.configFile?.exists ? view.configFile.keys ?? [] : [];
   const tokenOk = check.status === 0 && token.status === 0 && !leaked;
   return {
-    ok: tokenOk && setting?.value === 'true' && keys.includes('tools') && errors.length === 0,
+    // `config get --json` reports a boolean setting as a JSON boolean (earlier releases printed the string).
+    ok: tokenOk && String(setting?.value) === 'true' && keys.includes('tools') && errors.length === 0,
     note: `token: check exit ${check.status}, get '${token.stdout.trim().split(' ')[0]}'${leaked ? ' (LEAKED)' : ''}; ` +
       `OCTOCODE_REDACT_EMAILS=${setting?.value}; .octocoderc keys ${JSON.stringify(keys)}; ${errors.length} config errors`,
   };
 }
 
-/** Path 1 and 4 (before): the published CLI as a project dependency writes state. */
+/** The home `.env` (a dummy token, a setting) and `.octocoderc` a CLI writes; read back by `configReadback`. */
+function writeConfig(ctx, bin) {
+  const token = ctx.exec(bin, ['config', 'set', 'GH_TOKEN', '--stdin'], { input: `${ctx.DUMMY_TOKEN}\n` });
+  const setting = ctx.exec(bin, ['config', 'set', 'OCTOCODE_REDACT_EMAILS', 'true']);
+  mkdirSync(ctx.env.OCTOCODE_HOME, { recursive: true });
+  writeFileSync(join(ctx.env.OCTOCODE_HOME, '.octocoderc'), `${JSON.stringify({ tools: { disabled: ['ghSearchRepo'] } })}\n`);
+  const view = ctx.exec(bin, ['config', '--json']);
+  return { ok: token.status === 0 && setting.status === 0, note: `config --json exit ${view.status}` };
+}
+
+/**
+ * Path 1 and 4 (before): the published package as a project dependency. Its
+ * native binary, when the release ships one, is its CLI and writes state; a
+ * release without one (a Node MCP server only) writes none, and the steps
+ * that read old state skip.
+ */
 async function oldCliPhase(ctx, run) {
   const { step, npm, exec } = ctx;
-  const { from, cli, bin } = run;
-  const installed = await step('cli.old.install', `npm install octocode@${from}`, () => ({ ok: npm(['install', `octocode@${from}`], cli).status === 0 }));
-  if (installed.status !== 'PASS') throw new Error(`octocode@${from} did not install`);
-  await step('cli.old.use', `octocode@${from}: --version, schema, localSearch`, () => useCheck(ctx, bin), { required: false });
-  await step('state.old.config', `octocode@${from} writes the home .env (dummy token, a setting) and .octocoderc`, () => {
-    const token = exec(bin, ['config', 'set', 'GH_TOKEN', '--stdin'], { input: `${ctx.DUMMY_TOKEN}\n` });
-    const setting = exec(bin, ['config', 'set', 'OCTOCODE_REDACT_EMAILS', 'true']);
-    mkdirSync(ctx.env.OCTOCODE_HOME, { recursive: true });
-    writeFileSync(join(ctx.env.OCTOCODE_HOME, '.octocoderc'), `${JSON.stringify({ tools: { disabled: ['ghSearchRepo'] } })}\n`);
-    const view = exec(bin, ['config', '--json']);
-    return { ok: token.status === 0 && setting.status === 0, note: `config --json exit ${view.status}` };
-  });
-  run.oldCache = await step('state.old.cache', `octocode@${from} fills its response cache (npm registry read)`, () => {
+  const { from, cli } = run;
+  const installed = await step('cli.old.install', `npm install octocode-mcp@${from}`, () => ({ ok: npm(['install', `octocode-mcp@${from}`], cli).status === 0 }));
+  if (installed.status !== 'PASS') throw new Error(`octocode-mcp@${from} did not install`);
+  const native = ctx.nativeBinary(cli, 'project');
+  run.oldCli = existsSync(native) ? native : null;
+  const old = body => () => (run.oldCli ? body(run.oldCli) : { skip: true, note: `octocode-mcp@${from} ships no native CLI` });
+  await step('cli.old.use', `octocode-mcp@${from}: --version, schema, localSearch`, old(bin => useCheck(ctx, bin)), { required: false });
+  run.oldConfig = await step('state.old.config', `octocode-mcp@${from} writes the home .env (dummy token, a setting) and .octocoderc`, old(bin => writeConfig(ctx, bin)));
+  run.oldCache = await step('state.old.cache', `octocode-mcp@${from} fills its response cache (npm registry read)`, old(bin => {
     const result = ctx.artifactSearch(bin);
     return { ok: result.status === 0, note: `artifactSearch exit ${result.status}` };
-  }, { required: false });
-  run.oldGraph = await step('state.old.graph', `octocode@${from} builds a code graph`, () => {
-    if (exec(bin, ['schema', 'graphBuild']).status !== 0) return { skip: true, note: 'no graphBuild tool' };
+  }), { required: false });
+  run.oldGraph = await step('state.old.graph', `octocode-mcp@${from} builds a code graph`, old(bin => {
+    if (!ctx.hasGraph(bin)) return { skip: true, note: 'no graphBuild tool' };
     const build = ctx.graphBuild(bin);
     const ids = ctx.graphResultIds(ctx.graphCallers(bin).stdout);
     return { ok: build.status === 0 && Boolean(ids?.includes(CALLER)), note: `callers: ${JSON.stringify(ids)}` };
-  });
-  await step('state.old.daemon', `octocode@${from} binary runs a warm \`serve\` daemon in the shared socket dir`, async () => {
+  }));
+  await step('state.old.daemon', `octocode-mcp@${from} binary runs a warm \`serve\` daemon in the shared socket dir`, old(async bin => {
     if (!POSIX) return { skip: true, note: 'the warm server is unix-only' };
-    const native = ctx.nativeBinary(cli, 'project');
-    if (exec(native, ['serve', '--help']).status !== 0) return { skip: true, note: 'old binary has no serve' };
-    const daemon = ctx.startOldDaemon(native);
+    if (exec(bin, ['serve', '--help']).status !== 0) return { skip: true, note: 'old binary has no serve' };
+    const daemon = ctx.startOldDaemon(bin);
     run.oldDaemon = daemon;
     for (let tries = 0; tries < 50 && !existsSync(daemon.socket); tries += 1) await sleep(100);
     const live = ctx.listDaemons(ctx.dirs.tmp).some(entry => entry.pid === daemon.child.pid);
     return { ok: live && existsSync(daemon.socket), note: `pid ${daemon.child.pid}, ${daemon.socket}` };
-  }, { required: false });
+  }), { required: false });
 }
 
-/** Path 1 and 4 (after): upgrade the project dependency in place and read the old state. */
+/** Path 1 and 4 (after): upgrade the project dependency in place; its command is the CLI and reads the old state. */
 async function upgradeCliPhase(ctx, run) {
   const { step, npm, exec, tgz } = ctx;
   const { from, to, cli, bin, platformName } = run;
   const homeBefore = ctx.listFiles(ctx.env.OCTOCODE_HOME);
   const daemonsBefore = ctx.listDaemons(ctx.dirs.tmp);
-  await step('cli.upgrade.install', `npm install <octocode-${to}.tgz> <${platformName}-${to}.tgz> over octocode@${from}`, () => {
-    const install = npm(['install', tgz('cli'), tgz('platform')], cli);
-    const shim = shimTarget(bin, packageDir(cli, 'octocode', 'project'));
+  await step('cli.upgrade.install', `npm install <octocode-mcp-${to}.tgz> <${platformName}-${to}.tgz> over octocode-mcp@${from}`, () => {
+    const install = npm(['install', tgz('mcp'), tgz('platform')], cli);
+    const shim = shimTarget(bin, packageDir(cli, 'octocode-mcp', 'project'));
     const stale = existsSync(packageDir(cli, '@octocodeai/octocode-native', 'project'));
     return { ok: install.status === 0 && shim.ok && !stale, note: `${shim.note}${stale ? '; @octocodeai/octocode-native is still installed' : ''}` };
   });
-  await step('cli.new.use', `octocode ${to}: --version, schema, localSearch`, () => {
+  await step('cli.new.use', `octocode-mcp ${to}: --version, schema, localSearch`, () => {
     const result = useCheck(ctx, bin);
     return { ok: result.ok && reportsVersion(result.version, to), note: result.note };
   });
-  await step('state.new.config', `${to} reads the .env and .octocoderc that ${from} wrote`, () => configReadback(ctx, bin));
+  const wroteOld = run.oldConfig.status === 'PASS';
+  await step('state.new.config', wroteOld ? `${to} reads the .env and .octocoderc that ${from} wrote` : `${to} writes and reads back the home .env and .octocoderc`, () => {
+    const written = wroteOld ? { ok: true } : writeConfig(ctx, bin);
+    const readback = configReadback(ctx, bin);
+    return { ok: written.ok && readback.ok, note: readback.note };
+  });
   await step('state.new.home', `${to} keeps and reuses what ${from} wrote under the home`, () => {
     const cache = run.oldCache.status === 'PASS' ? ctx.artifactSearch(bin) : null;
     const after = ctx.listFiles(ctx.env.OCTOCODE_HOME);
-    const lost = homeBefore.filter(file => !after.includes(file) && !/\.lock$|\.tmp$|(^|\/)locks\//.test(file));
+    // Locks, temp files and cache-maintenance markers (`.last-gc`, `.last-cache-maintenance`) are not state.
+    const lost = homeBefore.filter(file => !after.includes(file) && !/\.lock$|\.tmp$|(^|\/)locks\/|(^|\/)\.last-[^/]*$/.test(file));
     const home = exec(bin, ['config', 'home']).stdout.trim();
     return {
       ok: lost.length === 0 && (!cache || cache.status === 0) && home === ctx.env.OCTOCODE_HOME,
@@ -170,49 +187,48 @@ async function upgradeCliPhase(ctx, run) {
 }
 
 /** Path 2 (before): the published MCP server, left running across its upgrade. */
-async function mcpOldPhase(ctx, { fromMcp, mcp }) {
-  await ctx.step('mcp.old.install', `npm install octocode-mcp@${fromMcp}`, () => ({ ok: ctx.npm(['install', `octocode-mcp@${fromMcp}`], mcp).status === 0 }));
+async function mcpOldPhase(ctx, { from, mcp }) {
+  await ctx.step('mcp.old.install', `npm install octocode-mcp@${from}`, () => ({ ok: ctx.npm(['install', `octocode-mcp@${from}`], mcp).status === 0 }));
   const session = ctx.startMcp(mcp, 'project');
-  await ctx.step('mcp.old.session', `octocode-mcp@${fromMcp}: initialize, tools/list, tools/call localSearch`, () => ctx.mcpCheck(session), { required: false });
+  await ctx.step('mcp.old.session', `octocode-mcp@${from}: initialize, tools/list, tools/call localSearch`, () => ctx.mcpCheck(session), { required: false });
   return session;
 }
 
 /** Path 2: upgrade octocode-mcp while the old server runs (Windows locks running files: stop it first). */
 async function mcpUpgradePhase(ctx, run, oldSession) {
   const { step, npm, tgz } = ctx;
-  const { fromMcp, to, mcp, platformName } = run;
+  const { from, to, mcp, platformName } = run;
   if (!POSIX) await oldSession.close();
-  await step('mcp.upgrade.install', `npm install <octocode-mcp-${to}.tgz> <${platformName}-${to}.tgz> over octocode-mcp@${fromMcp}${POSIX ? ', old server running' : ''}`, () => ({
+  await step('mcp.upgrade.install', `npm install <octocode-mcp-${to}.tgz> <${platformName}-${to}.tgz> over octocode-mcp@${from}${POSIX ? ', old server running' : ''}`, () => ({
     ok: npm(['install', tgz('mcp'), tgz('platform')], mcp).status === 0,
   }));
-  await step('mcp.old.survives', `the running octocode-mcp@${fromMcp} answers after npm replaced its files, or fails clearly`, () => (
+  await step('mcp.old.survives', `the running octocode-mcp@${from} answers after npm replaced its files, or fails clearly`, () => (
     POSIX ? survives(ctx, oldSession) : { skip: true, note: 'Windows: npm cannot replace files of a running server; it was stopped first' }
   ));
-  await step('mcp.new.session', `octocode-mcp ${to}: initialize, tools/list, tools/call; home .octocoderc applies`, async () => {
+  await step('mcp.new.session', `octocode-mcp ${to}, bare: initialize, tools/list, tools/call; home .octocoderc applies`, async () => {
     const session = ctx.startMcp(mcp, 'project');
     const result = await ctx.mcpCheck(session, to);
     await session.close();
     const rc = !result.names.includes('ghSearchRepo');
     return { ok: result.ok && rc, note: `${result.note}; .octocoderc tools.disabled ${rc ? 'applied' : 'NOT applied'}` };
   });
-  await step('mcp.legacy.settings', `${to} with ${fromMcp}-era settings: renamed names no longer read, removed ones reported`, () => legacySettings(ctx, mcp), { required: false });
+  await step('mcp.legacy.settings', `${to} with ${from}-era settings: renamed names no longer read, removed ones reported`, () => legacySettings(ctx, mcp), { required: false });
 }
 
-/** Path 3: global installs with a temp prefix, and npx. */
+/** Path 3: a global install with a temp prefix, and npx. */
 async function globalPhase(ctx, run) {
   const { step, npm, exec, tgz, NPX } = ctx;
-  const { from, fromMcp, to, platformName } = run;
+  const { from, to, platformName } = run;
   const prefix = ctx.dirs.globalPrefix;
-  const gbin = binPath(prefix, 'octocode', 'global');
-  await step('global.old', `npm install -g --prefix <tmp> octocode@${from} octocode-mcp@${fromMcp}`, () => {
-    const install = npm(['install', '-g', '--prefix', prefix, `octocode@${from}`, `octocode-mcp@${fromMcp}`], ctx.root);
-    const version = exec(gbin, ['--version']);
-    return { ok: install.status === 0 && version.status === 0, note: `--version '${version.stdout.trim()}'` };
+  const gbin = binPath(prefix, 'octocode-mcp', 'global');
+  await step('global.old', `npm install -g --prefix <tmp> octocode-mcp@${from}`, () => {
+    const install = npm(['install', '-g', '--prefix', prefix, `octocode-mcp@${from}`], ctx.root);
+    return { ok: install.status === 0 && existsSync(gbin), note: existsSync(gbin) ? gbin : `${gbin} missing` };
   });
-  await step('global.upgrade', `npm install -g --prefix <tmp> <octocode, octocode-mcp, ${platformName} ${to} tarballs>`, async () => {
-    const install = npm(['install', '-g', '--prefix', prefix, tgz('cli'), tgz('mcp'), tgz('platform')], ctx.root);
+  await step('global.upgrade', `npm install -g --prefix <tmp> <octocode-mcp, ${platformName} ${to} tarballs>`, async () => {
+    const install = npm(['install', '-g', '--prefix', prefix, tgz('mcp'), tgz('platform')], ctx.root);
     const use = useCheck(ctx, gbin);
-    const shim = shimTarget(gbin, packageDir(prefix, 'octocode', 'global'));
+    const shim = shimTarget(gbin, packageDir(prefix, 'octocode-mcp', 'global'));
     const session = ctx.startMcp(prefix, 'global');
     const result = await ctx.mcpCheck(session, to);
     await session.close();
@@ -221,15 +237,17 @@ async function globalPhase(ctx, run) {
       note: `${use.note}; ${shim.note}; MCP ${result.note}`,
     };
   });
-  await step('npx.old', `npx -y octocode@${from} --version`, () => {
-    const version = exec(NPX, ['-y', `octocode@${from}`, '--version'], { timeoutMs: 600_000 });
-    return { ok: version.status === 0, note: `'${version.stdout.trim()}'` };
+  await step('npx.old', `npx -y octocode-mcp@${from}, bare: initialize, tools/list, tools/call`, async () => {
+    const session = ctx.mcpCommand(NPX, ['-y', `octocode-mcp@${from}`]);
+    const result = await ctx.mcpCheck(session);
+    await session.close();
+    return result;
   }, { required: false });
-  await step('npx.new', `npx -y -p <octocode-${to}.tgz> -p <platform.tgz> octocode; npx octocode-mcp session`, async () => {
-    const npx = ['-y', '-p', tgz('cli'), '-p', tgz('platform'), 'octocode'];
+  await step('npx.new', `npx -y -p <octocode-mcp-${to}.tgz> -p <platform.tgz> octocode-mcp: --version, schema, and bare as the MCP server`, async () => {
+    const npx = ['-y', '-p', tgz('mcp'), '-p', tgz('platform'), 'octocode-mcp'];
     const version = exec(NPX, [...npx, '--version'], { timeoutMs: 600_000 });
     const schema = exec(NPX, [...npx, 'schema'], { timeoutMs: 600_000 });
-    const session = ctx.mcpCommand(NPX, ['-y', '-p', tgz('mcp'), '-p', tgz('platform'), 'octocode-mcp']);
+    const session = ctx.mcpCommand(NPX, npx);
     const result = await ctx.mcpCheck(session, to);
     await session.close();
     return {
@@ -242,12 +260,11 @@ async function globalPhase(ctx, run) {
 export async function pathChecks(ctx) {
   const cli = ctx.newProject('cli');
   const run = {
-    from: ctx.report.from.octocode,
-    fromMcp: ctx.report.from['octocode-mcp'],
+    from: ctx.report.from['octocode-mcp'],
     to: ctx.tarballs.version,
     platformName: platformPackageName(ctx.suffix),
     cli,
-    bin: binPath(cli, 'octocode', 'project'),
+    bin: binPath(cli, 'octocode-mcp', 'project'),
     mcp: ctx.newProject('mcp'),
   };
   await oldCliPhase(ctx, run);

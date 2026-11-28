@@ -177,14 +177,14 @@ test('stageFile keeps unchanged bytes on their existing inode', t => {
 
 test('host staging rejects a stale contract before replacing the destination', { skip: process.platform === 'win32' }, t => {
   const { stageBinary } = require('../scripts/build-native.cjs');
-  const { executableName, getPlatformSuffix } = require('../bin/platform.cjs');
+  const { NATIVE_BINARY, executableName, getPlatformSuffix } = require('../bin/platform.cjs');
   const { contractFingerprint } = json(join(__dirname, '..', '..', 'octocode-config', 'contract', 'provenance.json'));
   const platform = getPlatformSuffix();
   const root = mkdtempSync(join(tmpdir(), 'octocode-contract-stage-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const target = join(root, 'target');
   const packageDir = join(root, 'package');
-  const file = executableName('octocode', process.platform);
+  const file = executableName(process.platform);
   const candidate = join(target, 'debug', file);
   const destination = join(packageDir, file);
   mkdirSync(join(target, 'debug'), { recursive: true });
@@ -196,15 +196,15 @@ test('host staging rejects a stale contract before replacing the destination', {
   const fingerprint = contractFingerprint.slice(0, 8);
   const stale = (fingerprint[0] === '0' ? '1' : '0') + fingerprint.slice(1);
   const report = suffix => writeFileSync(candidate,
-    `#!/usr/bin/env node\nif (process.argv[2] === '--version') console.log(${JSON.stringify(`octocode ${version}${suffix}`)});\n`,
+    `#!/usr/bin/env node\nif (process.argv[2] === '--version') console.log(${JSON.stringify(`${NATIVE_BINARY} ${version}${suffix}`)});\n`,
     { mode: 0o755 });
 
   for (const suffix of [`+${stale}`, '']) {
     report(suffix);
     assert.throws(() => stageBinary(platform, false, false, target, packageDir), error => {
       assert.match(error.message, /contract fingerprint mismatch/i);
-      assert.ok(error.message.includes(`octocode ${version}${suffix}`));
-      assert.ok(error.message.includes(`octocode ${version}+${fingerprint}`));
+      assert.ok(error.message.includes(`${NATIVE_BINARY} ${version}${suffix}`));
+      assert.ok(error.message.includes(`${NATIVE_BINARY} ${version}+${fingerprint}`));
       return true;
     });
     assert.equal(readFileSync(destination, 'utf8'), 'previous binary');
@@ -226,7 +226,7 @@ test('foreign staging copies the target artifact without trying to run it', t =>
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const built = join(root, triple, 'release');
   const packageDir = join(root, 'package');
-  const file = executableName('octocode', os);
+  const file = executableName(os);
   mkdirSync(built, { recursive: true });
   writeFileSync(join(built, file), 'foreign binary fixture');
 
@@ -235,14 +235,41 @@ test('foreign staging copies the target artifact without trying to run it', t =>
   assert.equal(readFileSync(destination, 'utf8'), 'foreign binary fixture');
 });
 
+test('a dev build that replaces a staged release binary warns, and one over a dev build stays quiet', t => {
+  const { stageBinary } = require('../scripts/build-native.cjs');
+  const { DEBUG_BUILD_MARKER } = require('../scripts/stage-binary.cjs');
+  const { PLATFORMS, executableName, getPlatformSuffix } = require('../bin/platform.cjs');
+  const platform = Object.keys(PLATFORMS).find(name => name !== getPlatformSuffix());
+  const { triple, os } = PLATFORMS[platform];
+  const root = mkdtempSync(join(tmpdir(), 'octocode-dev-over-release-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = executableName(os);
+  const packageDir = join(root, 'package');
+  const destination = join(packageDir, file);
+  mkdirSync(join(root, triple, 'debug'), { recursive: true });
+  mkdirSync(packageDir);
+  writeFileSync(join(root, triple, 'debug', file), `debug build ${DEBUG_BUILD_MARKER}`);
+  writeFileSync(destination, 'release build');
+  const warn = t.mock.method(console, 'warn', () => {});
+
+  stageBinary(platform, true, false, root, packageDir);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.ok(warn.mock.calls[0].arguments.join(' ').includes(destination));
+  assert.match(warn.mock.calls[0].arguments.join(' '), /release binary/);
+  assert.equal(readFileSync(destination, 'utf8'), `debug build ${DEBUG_BUILD_MARKER}`);
+
+  stageBinary(platform, true, false, root, packageDir);
+  assert.equal(warn.mock.callCount(), 1);
+});
+
 test('verifyBinaryRuns requires the staged binary to report the package version', { skip: process.platform === 'win32' }, t => {
   const { verifyBinaryRuns } = require('../scripts/stage-binary.cjs');
   const root = mkdtempSync(join(tmpdir(), 'octocode-smoke-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const bin = join(root, 'octocode');
-  writeFileSync(bin, '#!/bin/sh\necho "octocode 1.2.3"\n', { mode: 0o755 });
+  const bin = join(root, 'octocode-mcp');
+  writeFileSync(bin, '#!/bin/sh\necho "octocode-mcp 1.2.3"\n', { mode: 0o755 });
   verifyBinaryRuns(bin, '1.2.3');
-  assert.throws(() => verifyBinaryRuns(bin, '1.3.0'), /reports 'octocode 1\.2\.3', expected 'octocode 1\.3\.0'/);
+  assert.throws(() => verifyBinaryRuns(bin, '1.3.0'), /reports 'octocode-mcp 1\.2\.3', expected 'octocode-mcp 1\.3\.0'/);
 });
 
 test('verifyBinaryRuns accepts the contract fingerprint suffix and rejects other suffixes', { skip: process.platform === 'win32' }, t => {
@@ -254,9 +281,11 @@ test('verifyBinaryRuns accepts the contract fingerprint suffix and rejects other
     writeFileSync(bin, `#!/bin/sh\necho "${output}"\n`, { mode: 0o755 });
     return bin;
   };
-  verifyBinaryRuns(reporting('fingerprint', 'octocode 1.2.3+01a553b7'), '1.2.3');
-  assert.throws(() => verifyBinaryRuns(reporting('wrong', 'octocode 1.3.0+01a553b7'), '1.2.3'), /expected 'octocode 1\.2\.3'/);
-  assert.throws(() => verifyBinaryRuns(reporting('suffix', 'octocode 1.2.3+nothex'), '1.2.3'), /expected 'octocode 1\.2\.3'/);
+  verifyBinaryRuns(reporting('fingerprint', 'octocode-mcp 1.2.3+01a553b7'), '1.2.3');
+  assert.throws(() => verifyBinaryRuns(reporting('wrong', 'octocode-mcp 1.3.0+01a553b7'), '1.2.3'), /expected 'octocode-mcp 1\.2\.3'/);
+  assert.throws(() => verifyBinaryRuns(reporting('suffix', 'octocode-mcp 1.2.3+nothex'), '1.2.3'), /expected 'octocode-mcp 1\.2\.3'/);
+  // Another program name is not this binary, whatever version it reports.
+  assert.throws(() => verifyBinaryRuns(reporting('other', 'octocode 1.2.3+01a553b7'), '1.2.3'), /expected 'octocode-mcp 1\.2\.3'/);
 });
 
 test('runForwardingSignals passes exit codes through and maps signal deaths to 128+N', async () => {
@@ -286,6 +315,6 @@ test('each platform package ships exactly the staged binary', () => {
   const { PLATFORMS, executableName } = require('../bin/platform.cjs');
   for (const [platform, { os }] of Object.entries(PLATFORMS)) {
     const files = json(join(__dirname, '..', 'npm', platform, 'package.json')).files;
-    assert.deepEqual([...files].sort(), [executableName('octocode', os), 'README.md'].sort(), platform);
+    assert.deepEqual([...files].sort(), [executableName(os), 'README.md'].sort(), platform);
   }
 });

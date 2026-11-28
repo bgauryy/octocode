@@ -86,14 +86,21 @@ async fn the_window_runs_clean_and_leaves_nothing_behind_when_closed() {
 
     let missing = directory.path().join("absent");
     let url = "http://127.0.0.1:1/#one-use-credential";
-    let window = IsolatedWindow::open_first(vec![missing, browser], url)
+    let mut window = IsolatedWindow::open_first(vec![missing, browser], url)
         .expect("the next browser starts when one is missing");
     let profile = window.profile.path().to_owned();
     assert!(profile.is_dir());
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    // The stand-in writes its record, then waits: it either records or exits
+    // without one, so its own exit ends the wait, never a clock. Under load the
+    // first exec of this freshly written script waits seconds on the system's
+    // assessment of a new executable (macOS), which a fixed wait mistook for
+    // a browser that never ran.
     while !record.exists() {
-        assert!(std::time::Instant::now() < deadline, "browser did not run");
+        if let Some(status) = window.child.try_wait().expect("browser status") {
+            assert!(record.exists(), "browser did not run: it exited {status}");
+            break;
+        }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     let recorded = std::fs::read_to_string(&record).expect("record");

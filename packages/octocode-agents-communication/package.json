@@ -7,10 +7,10 @@
   "bin": "./bin/octocode-agents-communication.mjs",
   "devDependencies": {
     "@octocodeai/config": "workspace:*",
+    "@octocodeai/mcp-to-cli": "workspace:*",
     "@types/node": "^24.19.2",
     "esbuild": "^0.28.2",
     "json-schema-to-typescript": "16.0.0",
-    "octocode-mcp-cli": "workspace:*",
     "typescript": "^6.0.3",
     "zod": "^4.6.7"
   },
@@ -38,7 +38,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": "^24.15.0"
+    "node": ">=24.15.0"
   },
   "publishConfig": {
     "access": "public"

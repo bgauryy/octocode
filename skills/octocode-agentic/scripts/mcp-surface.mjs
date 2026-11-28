@@ -24,10 +24,14 @@ capture  Starts the stdio server with sh -c and detects which handshake it speak
          and so does silence for --probe-wait ms (default 2000), with the probe still accepted if
          it answers before initialize does. --protocol asks for one revision: an earlier one skips
          the probe and sends initialize with it; a stateless one is the probe's version.
-         Follows every tools/list nextCursor until none. Writes {command, handshake, protocolVersion
-         (the version sent), capturedAt, discover | initialize (the result), toolsList:[{cursor,
-         result}]} to --out (refuses an existing file) and prints {ok, out, handshake,
-         protocolVersion (the version served), serverInfo, pages, tools}. Answers server pings;
+         Follows every tools/list nextCursor until none; when the handshake result declares the
+         resources capability, pages resources/list and resources/templates/list the same way.
+         Writes {command, handshake, protocolVersion (the version sent), capturedAt, discover |
+         initialize (the result), toolsList, resourcesList, resourceTemplatesList (each
+         [{cursor, result}]; the two resource lists only when declared)} to --out (refuses an
+         existing file) and prints {ok, out, handshake, protocolVersion (the version served),
+         serverInfo, pages (tools/list pages), tools, resources, resourceTemplates (counts; null
+         when resources are not declared)}. Answers server pings;
          refuses other server requests. Stops the server after the capture. --timeout bounds the
          whole capture; omit it to wait for the server.
 size, diff read captures of both handshakes; a file without handshake is an initialize capture.
@@ -277,8 +281,6 @@ export function captureServer({ cmd, cwd, protocol, timeout, probeWait = DEFAULT
   return new Promise((resolve, reject) => {
     const child = spawn('sh', ['-c', cmd], { cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     const pending = new Map();
-    const pages = [];
-    const seenCursors = new Set();
     let stderr = '';
     let buffer = '';
     let nextId = 1;
@@ -390,18 +392,30 @@ export function captureServer({ cmd, cwd, protocol, timeout, probeWait = DEFAULT
     (async () => {
       const served = await handshake();
       const listParams = served.handshake === 'discover' ? { _meta: meta(served.version) } : {};
-      let cursor;
-      do {
-        if (cursor !== undefined) {
-          if (seenCursors.has(cursor)) throw Object.assign(new Error(`tools/list repeated cursor ${JSON.stringify(cursor)}`), { code: 'cursorLoop' });
-          seenCursors.add(cursor);
-        }
-        const result = await request('tools/list', cursor === undefined ? listParams : { ...listParams, cursor });
-        pages.push({ cursor: cursor ?? null, result });
-        cursor = result?.nextCursor ?? undefined;
-      } while (cursor !== undefined);
-      finish(null, { command: cmd, handshake: served.handshake, protocolVersion: served.version, capturedAt: new Date().toISOString(),
-        [served.handshake]: served.result, toolsList: pages });
+      /** Every page of a list method, following nextCursor until none: [{cursor, result}]. */
+      const pageAll = async (method) => {
+        const pages = [];
+        const seenCursors = new Set();
+        let cursor;
+        do {
+          if (cursor !== undefined) {
+            if (seenCursors.has(cursor)) throw Object.assign(new Error(`${method} repeated cursor ${JSON.stringify(cursor)}`), { code: 'cursorLoop' });
+            seenCursors.add(cursor);
+          }
+          const result = await request(method, cursor === undefined ? listParams : { ...listParams, cursor });
+          pages.push({ cursor: cursor ?? null, result });
+          cursor = result?.nextCursor ?? undefined;
+        } while (cursor !== undefined);
+        return pages;
+      };
+      const capture = { command: cmd, handshake: served.handshake, protocolVersion: served.version, capturedAt: new Date().toISOString(),
+        [served.handshake]: served.result, toolsList: await pageAll('tools/list') };
+      // Resources reach the client only from a server that declares the capability; others are not asked.
+      if (isObject(served.result?.capabilities?.resources)) {
+        capture.resourcesList = await pageAll('resources/list');
+        capture.resourceTemplatesList = await pageAll('resources/templates/list');
+      }
+      finish(null, capture);
     })().catch((error) => finish(error));
   });
 }
@@ -447,9 +461,11 @@ async function main(argv) {
     }
     try { writeFileSync(options.out, `${JSON.stringify(capture, null, 2)}\n`, { flag: 'wx' }); }
     catch (error) { fail(error.code === 'EEXIST' ? 'outputExists' : 'writeFailed', errorMessage(error), 2); }
-    const tools = capture.toolsList.reduce((total, page) => total + (page.result?.tools?.length ?? 0), 0);
+    const count = (pages, key) => (pages ? pages.reduce((total, page) => total + (page.result?.[key]?.length ?? 0), 0) : null);
     const { handshake, protocolVersion, serverInfo } = surfaceOf(capture);
-    console.log(JSON.stringify({ ok: true, out: options.out, handshake, protocolVersion, serverInfo, pages: capture.toolsList.length, tools }));
+    console.log(JSON.stringify({ ok: true, out: options.out, handshake, protocolVersion, serverInfo, pages: capture.toolsList.length,
+      tools: count(capture.toolsList, 'tools'), resources: count(capture.resourcesList, 'resources'),
+      resourceTemplates: count(capture.resourceTemplatesList, 'resourceTemplates') }));
     return;
   }
   if (command === 'size') {

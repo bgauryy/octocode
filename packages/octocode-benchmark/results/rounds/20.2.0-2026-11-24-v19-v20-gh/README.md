@@ -1,6 +1,6 @@
 # v19 vs v20 vs `gh`: 60 research questions
 
-The upgrade guide with these results is [19.1.0 to 20.2.0](../../../../../docs/V19_V20.md). This page keeps the
+The upgrade guide with these results is [Octocode 20](../../../../../docs/V20.md#results). This page keeps the
 per-question numbers.
 
 ## Setup

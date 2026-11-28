@@ -39,7 +39,7 @@
 //! names, [`once::skipped_line`]) and `related[]` leads are the stderr
 //! notes; a note's nested value prints in the outline layout, one `# ` line
 //! each.
-//! Calls print as `octocode <tool> '<json>'` commands. They are read from
+//! Calls print as `octocode-mcp <tool> '<json>'` commands. They are read from
 //! the structured result only, never from rendered text, so fetched content
 //! that looks like a call is never rewritten.
 //!

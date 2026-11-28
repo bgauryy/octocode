@@ -1,15 +1,15 @@
 # Classify files and search results
 
-Use `clasify` to answer a question about a file, image or web page, or to filter results by meaning. For example, search for “test”, then keep only passages that give a runnable test command.
+Use `clasify` to answer a question about a file, image or web page, or to filter results by meaning. For example, search for "test", then keep only passages that give a runnable test command.
 
 ## Quick start
 
-Save your provider key with `octocode config set OCTOCODE_TYPESAFE_KEY --stdin` and restart your MCP client. Run `octocode schema clasify --view variants` to see the available operations. Discovery is free. [Key setup](AUTHENTICATION.md#classification-key-clasify) · [Change the provider](CONFIGURATION.md#change-the-classification-host)
-
-From a project containing a README, ask one question with a budget of one provider request.
+1. Save your provider key with `octocode-mcp config set OCTOCODE_TYPESAFE_KEY --stdin`, then restart your MCP client. [Key setup](AUTHENTICATION.md#classification-key-clasify) · [Change the provider](CONFIGURATION.md#change-the-classification-host)
+2. Check the key without billing: `octocode-mcp clasify '{"queries":[{"operation":"models"}]}'` lists the provider's models. Run `octocode-mcp schema clasify --view variants` for every operation; discovery is free.
+3. From a project containing a README, ask one question with a budget of one provider request. The reply gives the `tests` answer a `noul` probability and reports the billed input tokens in `usage`.
 
 ```bash
-octocode clasify '{
+octocode-mcp clasify '{
   "queries": [{
     "operation": "evaluate", "maxRequests": 1,
     "source": {"tool": "localFetch", "query": {"path": "README.md"}},
@@ -26,7 +26,7 @@ octocode clasify '{
 |---|---|
 | A known file or image | Use a `localFetch` or `ghGetFileContent` query as `source`. Pin GitHub reads with `ref`. Use ranges for text and the whole file for PNG or JPEG. |
 | A public web page | Set `source` to `{"url":"https://example.org/guide"}`. A fragment selects one HTML section. |
-| Search or listing results | Pass one supported tool's query row as `source.query`. Run `octocode schema clasify --view query` for the source types. |
+| Search or listing results | Pass one supported tool's query row as `source.query`. Run `octocode-mcp schema clasify --view query` for the source types. |
 | Text that refers to an image | Put the image in `assets` and name its key in the text. |
 
 A fresh evaluation sends your questions and selected evidence to the configured provider. A `noul` answer estimates the probability of yes. Use `next.read` when offered to open the source lines behind the answer. For an image, the provider receives its pixels. [Privacy and provider settings](SECURITY.md#classification-egress)
@@ -34,7 +34,7 @@ A fresh evaluation sends your questions and selected evidence to the configured 
 ## Filter search hits
 
 ```bash
-octocode clasify '{
+octocode-mcp clasify '{
   "queries": [{
     "operation": "evaluate", "maxRequests": 1,
     "source": {"tool": "localSearch", "query": {
@@ -47,7 +47,7 @@ octocode clasify '{
 }'
 ```
 
-Search-hit scores appear under `files[path][line]`. The keys `p1`, `p2` and so on follow the order of your predicates. A low score can help you prioritize reading. Other row-based sources, such as a list of paths, return answers under `units`. Hits from several files share provider requests, each question naming its path and line, so a page of hits costs about one request per window of evidence, not one per file.
+Search-hit scores appear under `files[path][line]`. Key `p1` answers your first predicate, `p2` the second. A low score can help you prioritize reading. Other row-based sources, such as a list of paths, return answers under `units`. Hits from several files share provider requests, each question naming its path and line, so a page of hits costs about one request per window of evidence, not one per file.
 
 ## Patterns
 
@@ -71,7 +71,7 @@ Read a `noul` above 0.7 as yes and below 0.3 as no; between them the evidence do
 Use `sections` when you need to see where an answer occurs across a set of files. Each section has source lines. Check `coverage` for sections still unread and use the returned continuation to reach them.
 
 ```bash
-octocode clasify '{
+octocode-mcp clasify '{
   "queries": [{
     "operation": "sections",
     "resources": {"guides": {"tool": "localFetch", "query": {"path": "docs/*.md"}}},
@@ -88,7 +88,7 @@ octocode clasify '{
 ## From a pipe (CLI)
 
 ```bash
-git log -5 --oneline | octocode clasify --content - '{"queries":[{"operation":"evaluate","maxRequests":1,"questions":{"docs":{"type":"noul","instructions":"Does any commit mention documentation?"}}}]}'
+git log -5 --oneline | octocode-mcp clasify --content - '{"queries":[{"operation":"evaluate","maxRequests":1,"questions":{"docs":{"type":"noul","instructions":"Does any commit mention documentation?"}}}]}'
 ```
 
 Use one query and let stdin supply its content. Save longer output in a workspace file and use it as a source when you need to revisit the underlying lines.
@@ -97,10 +97,12 @@ Use one query and let stdin supply its content. Save longer output in a workspac
 
 The provider bills input tokens (`usage.inputTokens`); output tokens are free. Each request bills its evidence once and every question it asks, so questions that share evidence belong in one row. [Provider pricing](https://docs.typesafe.ai/models.md)
 
-Fresh evaluations can bill, including repeats. Reading saved answers with `next.details` or `next.quiet` makes no new provider requests. A continuation that reaches new source material can bill. A replay marked `replayed: true` can show historical usage.
+Every fresh evaluation can bill, including a repeat of an earlier question. Reading saved answers with `next.details` or `next.quiet` sends no provider request. A continuation that reaches unread source material can bill. A replay marked `replayed: true` shows the usage of the original call; nothing is billed again.
 
 ### Budget (`maxRequests`)
 
-Set `maxRequests` on a query to limit provider requests. A search or listing carries the remaining allowance across its issued cursors. `usage.calls` counts requests for a page and `usage.walkCalls` gives the running count for that walk. Separate fresh calls have separate allowances. For a `sections` plan the cap applies per page.
+Set `maxRequests` on a query to cap its provider requests. A search or listing carries the remaining allowance across the cursors it issues; for a `sections` plan the cap applies per page. Separate fresh calls have separate allowances. `usage.calls` counts the requests of one page and `usage.walkCalls` the running total for the walk.
 
-Without `maxRequests`, a row may send one request per source, resource or item it names, or more requests while their input tokens fit what those named requests could cost (one provider window each). Until this process has sent a request to the model, nothing bounds the provider's own prompt, so such a row first spends one of its named requests on a request with no evidence that measures it, then is priced again; `usage` counts that request and a warning says so. If a page needs more requests than remain, inspect `classificationOverBudget`. Narrow the source or use `next.confirm` if you want to pay for the larger request. [Read paged results](TOOL_DATA_CONTRACT.md#executable-continuations)
+When a page's first round needs more requests than remain, the row returns a `classificationOverBudget` error and sends nothing. Narrow the source, or run `next.confirm` to pay for the larger request. [Read paged results](TOOL_DATA_CONTRACT.md#executable-continuations)
+
+Without `maxRequests`, a row sends one request per source, resource or item it names, or more while their input tokens fit what those requests can cost (one provider window each). Before this process has sent its first request to a model, the size of the provider's own prompt is unknown. In that case such a row first spends one of its requests, with no evidence, to measure the prompt; `usage` counts that request and a warning says so.

@@ -22,7 +22,7 @@ test('native Octocode can search the capture files and fetch exact evidence', ()
   fixture(async work => {
     const octo = resolve(
       import.meta.dirname,
-      '../../../octocode/out/octocode.js'
+      '../../../octocode-mcp/dist/index.js'
     );
     const file = join(work, 'response.json');
     writeFileSync(

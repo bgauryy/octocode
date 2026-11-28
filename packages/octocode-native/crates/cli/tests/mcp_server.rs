@@ -1,4 +1,4 @@
-//! `octocode mcp` over real stdio, one process per protocol era: the
+//! `octocode-mcp mcp` over real stdio, one process per protocol era: the
 //! handshake, the listing, a tool call, the protocol error of an unlisted
 //! tool, and the exit on stdin close; `prewarm` covers the language-server
 //! prewarm after `initialize`, `progress` a rate-limit wait's progress
@@ -11,7 +11,8 @@ use server::{Server, assert_cli_json_parity, local_search, tool_names};
 use support::Workspace;
 
 mod cancel;
-mod graph_parity;
+mod entry;
+mod graph_tools;
 mod identity;
 #[cfg(unix)]
 mod prewarm;

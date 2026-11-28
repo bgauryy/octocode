@@ -13,11 +13,15 @@ test('the generated Homebrew smoke query executes against the built CLI', () => 
   const formula = renderFormula({ macos: { arm: artifact, intel: artifact }, linux: { arm: artifact, intel: artifact } });
   const query = /query = '([^']+)'/.exec(formula)?.[1];
   assert.ok(query, 'the formula emits its executable smoke request');
+  // Formula, class and installed command carry the binary's name.
+  assert.match(formula, /^class OctocodeMcp < Formula$/m);
+  assert.match(formula, /^    bin\.install "octocode-mcp"$/m);
+  assert.match(formula, /shell_output\("#\{bin\}\/octocode-mcp --version"\)/);
   const directory = mkdtempSync(path.join(tmpdir(), 'octocode-brew-test-'));
   const env = hermeticEnv(process.env, 'brew-formula');
   try {
     writeFileSync(path.join(directory, 'notes.txt'), 'alpha\nneedle beta\n');
-    const result = spawnSync(process.execPath, [path.join(ROOT, 'packages/octocode/out/octocode.js'), 'localSearch', query, '--json'], {
+    const result = spawnSync(process.execPath, [path.join(ROOT, 'packages/octocode-mcp/dist/index.js'), 'localSearch', query, '--json'], {
       cwd: directory, env: { ...env, OCTOCODE_ENABLE_LOCAL: 'true' }, encoding: 'utf8', timeout: 30_000,
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -34,7 +38,7 @@ test('checkBinaryVersion accepts the version with a hex fingerprint suffix and r
   const tarballWith = reported => {
     const root = path.join(directory, reported.replace(/\W/g, '_'));
     mkdirSync(path.join(root, 'package'), { recursive: true });
-    writeFileSync(path.join(root, 'package', 'octocode'), `#!/bin/sh\necho "${reported}"\n`, { mode: 0o755 });
+    writeFileSync(path.join(root, 'package', 'octocode-mcp'), `#!/bin/sh\necho "${reported}"\n`, { mode: 0o755 });
     const archive = path.join(root, 'pkg.tgz');
     execFileSync('tar', ['-czf', archive, 'package'], { cwd: root });
     return readFileSync(archive);
@@ -42,10 +46,11 @@ test('checkBinaryVersion accepts the version with a hex fingerprint suffix and r
   const log = console.log;
   console.log = () => {};
   try {
-    checkBinaryVersion(tarballWith('octocode 1.2.3'), 'linux-x64-gnu', '1.2.3');
-    checkBinaryVersion(tarballWith('octocode 1.2.3+01a553b7'), 'linux-x64-gnu', '1.2.3');
-    assert.throws(() => checkBinaryVersion(tarballWith('octocode 1.3.0+01a553b7'), 'linux-x64-gnu', '1.2.3'), /reports/);
-    assert.throws(() => checkBinaryVersion(tarballWith('octocode 1.2.3+nothex'), 'linux-x64-gnu', '1.2.3'), /reports/);
+    checkBinaryVersion(tarballWith('octocode-mcp 1.2.3'), 'linux-x64-gnu', '1.2.3');
+    checkBinaryVersion(tarballWith('octocode-mcp 1.2.3+01a553b7'), 'linux-x64-gnu', '1.2.3');
+    assert.throws(() => checkBinaryVersion(tarballWith('octocode-mcp 1.3.0+01a553b7'), 'linux-x64-gnu', '1.2.3'), /reports/);
+    assert.throws(() => checkBinaryVersion(tarballWith('octocode-mcp 1.2.3+nothex'), 'linux-x64-gnu', '1.2.3'), /reports/);
+    assert.throws(() => checkBinaryVersion(tarballWith('octocode 1.2.3'), 'linux-x64-gnu', '1.2.3'), /reports/);
   } finally {
     console.log = log;
     rmSync(directory, { recursive: true, force: true });

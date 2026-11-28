@@ -17,9 +17,9 @@ pub(crate) use persistent_cli::PersistentCli;
 /// Direct test-binary runs fall back to Cargo's compiled path.
 /// See <https://nexte.st/docs/ci-features/archiving/#making-tests-relocatable>.
 fn cli_executable() -> PathBuf {
-    std::env::var_os("CARGO_BIN_EXE_octocode")
+    std::env::var_os("CARGO_BIN_EXE_octocode-mcp")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_octocode")))
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_octocode-mcp")))
 }
 
 impl Workspace {

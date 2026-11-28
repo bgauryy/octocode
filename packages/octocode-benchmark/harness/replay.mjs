@@ -13,9 +13,9 @@ import {
 
 const HELP = `Usage: node packages/octocode-benchmark/harness/replay.mjs <round manifest> --base <pin> --cand <pin> [options]
 
-<pin> is a pin name of the manifest or a path to an octocode binary. Every distinct Octocode call in the round's
+<pin> is a pin name of the manifest or a path to an octocode-mcp binary. Every distinct Octocode call in the round's
 stored transcripts (calls that only carry a cursor are continuations and are reached by walking) runs through
-  NODE_ENV=development OCTOCODE_NATIVE_BIN=<pin> node packages/octocode/out/octocode.js <tool> '<json>' --json
+  NODE_ENV=development OCTOCODE_NATIVE_BIN=<pin> node packages/octocode-mcp/dist/index.js <tool> '<json>' --json
 on the base and then the candidate, each walked to its last top-level next. The rebuilt rows are reduced to
 evidence items (file path + line number + text, match path + line, patch lines, every other value by field
 path; the reply envelope is left out) and compared twice:

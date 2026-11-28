@@ -186,7 +186,7 @@ fn every_timeout_names_its_next_step() {
     let lsp = tool_error_result("lspSearch", &timeout());
     assert!(lsp.text.starts_with("Tool call timed out."), "{}", lsp.text);
     assert!(
-        lsp.text.contains("still working") && lsp.text.contains("localSearch + localFetch"),
+        lsp.text.contains("still working") && lsp.text.contains("localSearch, then localFetch"),
         "{}",
         lsp.text
     );

@@ -34,6 +34,25 @@ fn still_loading_notice() -> String {
 #[cfg(test)]
 mod still_loading_tests;
 
+/// What an answer from a server that loaded its fetched checkout light says.
+pub(super) const LIGHT_LOAD_NOTICE: &str = "This fetched checkout was loaded without its dependencies; names defined in other packages may have no location.";
+
+/// Say that the answering server loaded its workspace light
+/// ([`LspLanguageServerConfig::light_load`]).
+///
+/// [`LspLanguageServerConfig::light_load`]: octocode_engine::lsp::types::LspLanguageServerConfig::light_load
+pub(super) fn flag_light_load(
+    result: &mut Value,
+    config: &octocode_engine::lsp::types::LspLanguageServerConfig,
+) {
+    if config.light_load && result.get("status") != Some(&"error".into()) {
+        octocode_runtime_base::response::paging::push_notice(result, LIGHT_LOAD_NOTICE);
+    }
+}
+
+#[cfg(test)]
+mod light_load_tests;
+
 /// Incoming relation answers depend on the scope as well as the anchor.
 pub(super) const SCOPED_OPERATIONS: [Op; 3] = [Op::References, Op::Callers, Op::Callees];
 
@@ -194,6 +213,7 @@ pub(super) fn annotate(
     stopped: &dyn Fn() -> bool,
 ) {
     flag_still_loading(result, query, session.open_readiness);
+    flag_light_load(result, &session.config);
     server_coverage::flag_server_health(
         result,
         query,
@@ -216,6 +236,31 @@ pub(super) fn annotate(
             [super::session::disclose_pool_overflow(resident, budget)],
         );
     }
+    annotate_target(
+        result,
+        query,
+        target,
+        &session.config,
+        scope,
+        resolved_symbol,
+        stopped,
+    );
+}
+
+/// What [`annotate`] discloses from the target and the configuration of the
+/// server that answered (`config`), not from its live session: the
+/// inferred-project and compile database context and the answering provider.
+/// A saved answer, which no session served, discloses these too
+/// ([`super::symbol_cache`]).
+pub(super) fn annotate_target(
+    result: &mut Value,
+    query: &LspSearchQuery,
+    target: &Target,
+    config: &octocode_engine::lsp::types::LspLanguageServerConfig,
+    scope: &scope::Scope,
+    resolved_symbol: Option<Value>,
+    stopped: &dyn Fn() -> bool,
+) {
     let language_id = target.config.language_id.as_deref();
     inferred_project::annotate(result, query, language_id, &target.path, scope);
     inferred_project::compile_database::annotate_compile_database(
@@ -225,7 +270,7 @@ pub(super) fn annotate(
         &target.path,
         scope,
     );
-    let rust = receipt::RustAnalysis::of(&session.config);
+    let rust = receipt::RustAnalysis::of(config);
     failure::annotate_empty_includes(result, query, rust, scope.anchor_resolved(), stopped);
     server_coverage::annotate(
         result,
@@ -239,7 +284,7 @@ pub(super) fn annotate(
         rust,
         stopped,
     );
-    receipt::attach_provider_context(result, query, &target.uri, resolved_symbol, &session.config);
+    receipt::attach_provider_context(result, query, &target.uri, resolved_symbol, config);
 }
 
 /// Tell a server that registered for `workspace/didChangeWatchedFiles`

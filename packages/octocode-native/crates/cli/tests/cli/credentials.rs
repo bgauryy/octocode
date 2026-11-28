@@ -234,7 +234,7 @@ fn config_shows_files_and_keys_but_never_values() {
     assert!(text.contains("\nconfig\n  global "), "{text}");
     assert!(text.contains("\n.env\n  global "), "{text}");
     // No value is shown; the note names the commands that print them.
-    for command in ["octocode config get", "octocode config list"] {
+    for command in ["octocode-mcp config get", "octocode-mcp config list"] {
         assert!(text.contains(command), "{command}: {text}");
     }
 }

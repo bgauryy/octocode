@@ -294,7 +294,7 @@ test('--provider: reranks the best rows by the provider answer; with no provider
   assert.deepEqual(calls, [], 'not requested: no call');
   assert.equal(plain.stats.provider, undefined);
   const refused = await withProvider(asked, async () => {
-    throw new Error('octocode clasify --json: {"error":"Tool clasify is off: it needs classification.api","errorCode":"missingConfiguration"}');
+    throw new Error('octocode-mcp clasify --json: {"error":"Tool clasify is off: it needs classification.api","errorCode":"missingConfiguration"}');
   });
   assert.deepEqual(refused.rows, asked.rows);
   assert.equal(refused.stats.provider, 'not configured');

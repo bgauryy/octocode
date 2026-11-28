@@ -101,7 +101,7 @@ fn a_tool_without_a_line_format_prints_every_field_as_text() {
             "  Title 1 two words",
             "# pagination: lines 1-3",
             "# hints: Read on with next.nextPage.",
-            "# next.nextPage: octocode localFetch '{\"cursor\":\"issued-page\"}'",
+            "# next.nextPage: octocode-mcp localFetch '{\"cursor\":\"issued-page\"}'",
         ]
         .join("\n")
     );
@@ -199,12 +199,12 @@ fn a_batch_prints_each_row_under_its_heading_in_its_line_format() {
         [
             "## results[0]",
             "a.rs:3:fn a()",
-            "# results[0] next.nextPage: octocode localSearch '{\"cursor\":\"cursor-row\"}'",
+            "# results[0] next.nextPage: octocode-mcp localSearch '{\"cursor\":\"cursor-row\"}'",
             "## results[1]",
             "errorCode: notFound",
             "error: No such path",
             "# results[1] status: error",
-            "# next: octocode localSearch '{\"cursor\":\"cursor-envelope\"}'",
+            "# next: octocode-mcp localSearch '{\"cursor\":\"cursor-envelope\"}'",
         ]
         .join("\n")
     );

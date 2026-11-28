@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Build helpers shared by the published Node packages (`octocode`,
-// `octocode-mcp`): the launcher bundle options, the bundle's externals, the
+// Build helpers of the published Node package (`octocode-mcp`, the MCP server
+// and the CLI): the launcher bundle options, the bundle's externals, the
 // build-time check that every external runtime import is a declared
 // dependency, and the shared docs copy.
 //
@@ -8,7 +8,7 @@
 //   node package-build.mjs stage <outDir>   also stage repo skills/ into <cwd>/skills (prepack)
 import { isMainModule } from './lib/entrypoint.mjs';
 import { ROOT } from './lib/workspaces.mjs';
-import { stageSkills } from '../../../packages/octocode/scripts/stage-skills.mjs';
+import { stageSkills } from '../../../packages/octocode-mcp/scripts/stage-skills.mjs';
 import { cpSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -28,7 +28,7 @@ function packageExternals(pkg) {
 }
 
 /**
- * The esbuild options both Node launchers share. The target is the oldest Node
+ * The esbuild options of the Node launcher bundles. The target is the oldest Node
  * `engines.node` admits, so the bundle runs on every Node the manifest allows.
  * `__OCTOCODE_NATIVE_VERSION__` is the pinned platform package version the
  * launcher fetches when npm skipped it. The bundled native scripts are
@@ -162,7 +162,7 @@ if (isMainModule(import.meta.url)) {
   const [command, outDir] = process.argv.slice(2);
   const usage = 'Usage: node package-build.mjs docs <outDir>\n       node package-build.mjs stage <outDir>';
   if (command === '--help' || command === '-h') {
-    console.log(`${usage}\ndocs copies the repository docs/ into <cwd>/<outDir>/docs (the octocode and octocode-mcp builds run it). stage also stages the repository skills/ into <cwd>/skills (their prepack runs it). Exit 0 on success, 2 on invalid input.`);
+    console.log(`${usage}\ndocs copies the repository docs/ into <cwd>/<outDir>/docs (the octocode-mcp build runs it). stage also stages the repository skills/ into <cwd>/skills (its prepack runs it). Exit 0 on success, 2 on invalid input.`);
     process.exit(0);
   }
   if (!['docs', 'stage'].includes(command) || !outDir) {

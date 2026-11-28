@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { definePluginPackageTests } from '../../../test-utils/plugin-package-tests.ts';
-import { readJson } from '../../octocode/scripts/build-plugin.mjs';
+import { readJson } from '../../octocode-mcp/scripts/build-plugin.mjs';
 import { build, packageRoot, repoRoot } from '../scripts/build.ts';
 
 definePluginPackageTests({
@@ -14,7 +14,7 @@ definePluginPackageTests({
   manifest: 'plugin.json',
   mcp: 'mcp.json',
   marketplace: '.agents/plugins/marketplace.json',
-  archiveRequired: ['plugin.json', 'mcp.json', 'assets/logo.png'],
+  archiveRequired: ['plugin.json', 'mcp.json', 'assets/icon.png'],
 });
 
 test('manifests conform to upstream Agent Plugins schemas', () => {

@@ -116,8 +116,8 @@ matches. Omit `-m` and `head` when checking the complete evidence set. See the
   `ast-grep scan --inline-rules '…'` for `has` and `inside` rules. The plain text form `rg -n 'NAME\('`
   also returns definitions, comments and strings: count those as its errors.
 - **Better means:** the same match set (agreement is the correctness gate), only the shape asked
-  for, then characters and time. An empty bare pattern should say how many receiver calls exist
-  and offer the rule; ast-grep says nothing.
+  for, then characters and time. A better reply to an empty bare pattern also reports how many
+  receiver calls exist and offers the rule; ast-grep says nothing.
 - **Result (2026-10-20, raw evidence no longer stored):** agreement on all 41 shared and 17 edge cases.
 
 ### lspSearch
@@ -178,7 +178,7 @@ without clustering, on a frozen JavaScript fixture and pinned `pallets/itsdanger
 The earlier 2026-10-28 source-only comparison does not describe this measured round.
 
 - **Questions both can answer:** the most imported files (dependents), callers of a function,
-  the shortest path between two symbols, what may be affected by a change (graphify's
+  the shortest path between two symbols, what a change can affect (graphify's
   "affected"), the most connected nodes (graphify's "god nodes" against `hubs`).
 - **Shared evidence:** both tools resolved the tested aliases and re-exports and recovered the
   same selected caller sets. Both provide source evidence. In the real-source case, Octocode
@@ -323,6 +323,6 @@ See the [GitHub CLI API manual](https://cli.github.com/manual/gh_api).
 ### Version against version
 
 - **Question:** is the new build at least as correct, leaner and faster than the last release?
-- **Competitor:** the previous release, through `npx -y octocode@<version>`.
+- **Competitor:** the previous release, through `npx -y octocode-mcp@<version>`.
 - **Better means:** correctness, characters, and time warm (session server running) and cold
   (nothing running), on the same machine, interleaved. Time release builds only.

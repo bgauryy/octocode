@@ -33,7 +33,7 @@ fn a_hoisted_platform_package_is_found_from_any_ancestor() {
     let root = TmpDir::new();
     let tsgo = root.join("node_modules/@typescript/native-preview-linux-x64/lib/tsgo");
     write_executable(&tsgo);
-    let anchor = root.join("node_modules/@octocodeai/octocode-native-linux-x64/octocode");
+    let anchor = root.join("node_modules/@octocodeai/octocode-native-linux-x64/octocode-mcp");
     let found = bundled_tsgo_for(&anchor, "linux-x64").expect("found");
     assert_eq!(found, std::fs::canonicalize(&tsgo).expect("canonical"));
     assert_eq!(bundled_tsgo_for(&anchor, "linux-arm64"), None);
@@ -44,7 +44,7 @@ fn a_windows_package_resolves_the_exe_file() {
     let root = TmpDir::new();
     let exe = root.join("node_modules/@typescript/native-preview-win32-x64/lib/tsgo.exe");
     write_executable(&exe);
-    let anchor = root.join("node_modules/octocode/out/octocode.exe");
+    let anchor = root.join("node_modules/octocode-mcp/out/octocode-mcp.exe");
     assert_eq!(
         bundled_tsgo_for(&anchor, "win32-x64"),
         Some(std::fs::canonicalize(&exe).expect("canonical"))

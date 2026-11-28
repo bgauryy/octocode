@@ -11,7 +11,7 @@ const skillsBuild = path.join(ROOT, 'skills', 'common', 'build.mjs');
 export const SKILL_COLLECTIONS = fs.existsSync(skillsBuild) ? (await import(pathToFileURL(skillsBuild).href)).COLLECTIONS : [];
 // Skills a package owns beside its tool (staged with the public ones, never bundled with shared assets):
 // linted and doc-checked like a collection, but outside the shared-asset build.
-const stageSkills = path.join(ROOT, 'packages', 'octocode', 'scripts', 'stage-skills.mjs');
+const stageSkills = path.join(ROOT, 'packages', 'octocode-mcp', 'scripts', 'stage-skills.mjs');
 export const PACKAGE_SKILL_COLLECTIONS = fs.existsSync(stageSkills) ? [...(await import(pathToFileURL(stageSkills).href)).PACKAGE_SKILLS, 'packages/octocode-graph/skills'].filter(dir => fs.existsSync(path.join(ROOT, dir))) : [];
 export const SKILL_ROOTS = [...SKILL_COLLECTIONS, ...PACKAGE_SKILL_COLLECTIONS];
 
@@ -29,14 +29,13 @@ export const OWN_SCRIPTS = { lint: 'lint:own', verify: 'verify:own' };
 //   contract/, which config's build regenerates.
 const BUILD_INPUTS = {
   // Staging copies every skill, including the bundles a skill workspace builds into its scripts/.
-  octocode: ['@octocodeai/skills-common', '@octocodeai/skill-brainstorming', '@octocodeai/skill-scraping'],
+  'octocode-mcp': ['@octocodeai/skills-common', '@octocodeai/skill-brainstorming', '@octocodeai/skill-scraping'],
   '@octocodeai/octocode-native': ['@octocodeai/config'],
-  '@octocodeai/codex-plugin': ['octocode'],
-  '@octocodeai/claude-plugin': ['octocode'],
+  '@octocodeai/codex-plugin': ['octocode-mcp'],
+  '@octocodeai/claude-plugin': ['octocode-mcp'],
 };
 const BUILD_OUTPUTS = {
-  'packages/octocode-mcp': ['dist/index.js'],
-  'packages/octocode': ['out/octocode.js', 'out/native.js'],
+  'packages/octocode-mcp': ['dist/index.js', 'dist/native.js', 'dist/install.js', 'out/octocode-mcp'],
   'packages/octocode-vscode': ['out/extension.js'],
   'packages/octocode-claude-plugin': ['.claude-plugin/plugin.json', '.mcp.json', 'skills/octocode-get-started/SKILL.md'],
   'packages/octocode-codex-plugin': ['plugin.json', 'mcp.json', 'skills/octocode-get-started/SKILL.md'],

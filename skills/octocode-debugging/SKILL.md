@@ -23,6 +23,7 @@ In reference commands, `$skill` is this skill's absolute folder, `$out` an exist
 | What you’re investigating | Where to look |
 |---|---|
 | A wrong value, exception, hang or crash | [Debugger techniques, dumps, replay](references/debugger-techniques.md) · [Experiments, reproductions, bisecting](references/experiments.md) |
+| A flaky or load-only failure | List every wall-clock bound (timeouts, deadlines, sleeps), shared or global state and first-run or I/O cost (cold caches, process start, disk) on the failing path; then replay N times under induced load (parallel copies, CPU or I/O stress) and count failures, before and after the fix. [Experiments](references/experiments.md) |
 | CPU, I/O, waits or latency | [Profiling loop](references/profiling.md#the-profiling-loop), [comparable runs](references/profiling-runs.md) (`compare-runs.mjs` compares builds), [reading a measurement](references/profiling-readings.md), [platform, JVM and .NET captures](references/profiling-platforms.md) or [trace a full-stack request](references/experiments.md#follow-a-full-stack-request) |
 | Growing memory or host load | [Allocation versus retention](references/memory-profiling.md) or [the process using the machine](references/host-usage.md) (`host-usage.mjs`), then [one process](references/host-process.md) |
 | Browser frames or GPU stalls | [Browser and GPU timelines](references/gpu.md) |

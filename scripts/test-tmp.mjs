@@ -47,7 +47,7 @@ export function socketSuffixes(uid) {
   return [
     // packages/octocode-native/crates/cli/src/cli/serve/unix/sockets.rs: <tmp>/octocode-<uid>/serve-<16 hex>.sock
     {
-      owner: 'octocode serve',
+      owner: 'octocode-mcp serve',
       suffix: `/octocode-${uid}/serve-${'0'.repeat(16)}.sock`,
     },
     // Chrome's process singleton, as measured on macOS: <MAC_CHROMIUM_TMPDIR>/com.google.Chrome.XXXXXX/SingletonSocket

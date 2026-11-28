@@ -137,12 +137,12 @@ function sources(dir) {
 
 test('units counts what cargo rebuilt from its JSON messages, ignoring other lines', () => {
   const lines = [
-    JSON.stringify({ reason: 'compiler-artifact', package_id: 'path+file:///w/crates/cli#octocode-cli@20.2.0', target: { kind: ['bin'], name: 'octocode' }, profile: { test: false }, fresh: false }),
+    JSON.stringify({ reason: 'compiler-artifact', package_id: 'path+file:///w/crates/cli#octocode-cli@20.2.0', target: { kind: ['bin'], name: 'octocode-mcp' }, profile: { test: false }, fresh: false }),
     JSON.stringify({ reason: 'compiler-artifact', package_id: 'registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0', target: { kind: ['lib'], name: 'serde' }, profile: { test: false }, fresh: true }),
     JSON.stringify({ reason: 'build-finished', success: true }),
     'not json',
   ].join('\n');
-  assert.deepEqual(countUnits(lines), { units: 2, fresh: 1, rebuilt: 1, rebuiltUnits: ['octocode-cli bin octocode'] });
+  assert.deepEqual(countUnits(lines), { units: 2, fresh: 1, rebuilt: 1, rebuiltUnits: ['octocode-cli bin octocode-mcp'] });
 });
 
 test('unit-diff names the units one graph has and the other lacks', () => {

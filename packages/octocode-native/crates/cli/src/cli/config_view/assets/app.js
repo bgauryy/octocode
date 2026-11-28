@@ -220,7 +220,7 @@ for (const event of ['input', 'click']) {
 }
 
 try {
-  if (!state.credential) throw new Error('Run octocode config to start a session.');
+  if (!state.credential) throw new Error('Run octocode-mcp config to start a session.');
   const result = await call('/api/session', {});
   state.credential = result.token;
   await refresh();

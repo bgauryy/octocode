@@ -1,6 +1,8 @@
 # DXT packaging exclusions: everything in this package that is not the
 # server bundle (dist/), its runtime dependencies, or the manifest assets.
+# The extension runs dist/index.js with node, never the npm bin stub in out/.
 .octocode/
+out/
 src/
 tests/
 scripts/

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Builds and stages the native `octocode` binary (CLI and MCP server).
+ * Builds and stages the native `octocode-mcp` binary (CLI and MCP server).
  *
  * Usage:
  *   build-native.cjs [--release]
@@ -9,7 +9,7 @@
  *   build-native.cjs --check [--target <platform>... | --all] [--jobs N]
  *
  * No --target builds for the host and stages the binary into npm/<host>/,
- * where the launchers (`octocode`, `octocode-mcp`) find it. A --target build
+ * where the launcher (`octocode-mcp`) finds it. A --target build
  * stages it into npm/<platform>/. Cross targets use cargo-zigbuild (Linux)
  * or cargo-xwin (Windows).
  *
@@ -22,13 +22,13 @@
 'use strict';
 
 const { spawn } = require('child_process');
-const { mkdirSync, rmSync } = require('fs');
+const { mkdirSync, readFileSync, rmSync, statSync } = require('fs');
 const { availableParallelism, homedir, totalmem } = require('os');
 const { parseArgs } = require('util');
 const { join, relative } = require('path');
-const { PLATFORMS, executableName, getPlatformSuffix } = require('../bin/platform.cjs');
+const { NATIVE_BINARY, PLATFORMS, executableName, getPlatformSuffix } = require('../bin/platform.cjs');
 const { slotCount, withSlot } = require('./build-slot.cjs');
-const { expectedFingerprint, stageFile, verifyBinaryRuns } = require('./stage-binary.cjs');
+const { expectedFingerprint, isDebugBuild, stageFile, verifyBinaryRuns } = require('./stage-binary.cjs');
 const { finishCargoRun, isCargoProgress, parseCargoLine } = require('./target-hygiene.cjs');
 
 const ROOT = join(__dirname, '..');
@@ -212,13 +212,13 @@ function stageBinary(platform, explicitTarget, release, dir, packageDir = join(R
   const profile = release ? 'release' : 'debug';
   const built = explicitTarget ? join(dir, PLATFORMS[platform].triple, profile) : join(dir, profile);
   mkdirSync(packageDir, { recursive: true });
-  const file = executableName('octocode', PLATFORMS[platform].os);
+  const file = executableName(PLATFORMS[platform].os);
   const source = join(built, file);
   const destination = join(packageDir, file);
   let verify;
   if (platform === hostPlatform) {
     const { version } = require(join(packageDir, 'package.json'));
-    const expected = `octocode ${version}+${expectedFingerprint().slice(0, 8)}`;
+    const expected = `${NATIVE_BINARY} ${version}+${expectedFingerprint().slice(0, 8)}`;
     verify = candidate => {
       const reported = verifyBinaryRuns(candidate, version);
       if (reported !== expected) {
@@ -226,7 +226,12 @@ function stageBinary(platform, explicitTarget, release, dir, packageDir = join(R
       }
     };
   }
+  // The launchers run the staged binary, so a dev build must replace it; say so when it was a release.
+  const replacesRelease = !release && statSync(destination, { throwIfNoEntry: false })?.isFile() && !isDebugBuild(readFileSync(destination));
   stageFile(source, destination, { executable: true, verify });
+  if (replacesRelease) {
+    console.warn(`WARNING: ${destination} was a release binary; this dev build replaced it. Rebuild it (build:publish) before packing a release: check-outputs --all and pack-release refuse a debug build.`);
+  }
   return [destination];
 }
 

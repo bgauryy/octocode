@@ -70,6 +70,17 @@ pub async fn with_caller_deadline<F: Future>(deadline: Option<Instant>, work: F)
     CALLER_DEADLINE.scope(deadline, work).await
 }
 
+/// When the waits of work running inside [`with_caller_deadline`] end: the
+/// caller's deadline less [`DEADLINE_RESERVE`]. `None` for a caller with no
+/// deadline, and for work outside every caller's scope.
+pub fn caller_wait_deadline() -> Option<Instant> {
+    CALLER_DEADLINE
+        .try_with(|deadline| *deadline)
+        .ok()
+        .flatten()
+        .map(|deadline| deadline.checked_sub(DEADLINE_RESERVE).unwrap_or(deadline))
+}
+
 /// What one request, retries included, may wait: `base` per attempt unless
 /// the server shows progress, and no attempt past `ceiling` (see the module
 /// docs). `Copy`, so the attempts of one request carry the same budget.

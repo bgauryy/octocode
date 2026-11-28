@@ -13,7 +13,7 @@
  * prefix), while `/private/tmp/octocode-rust-test-XXXXXX` (38 bytes) makes it 90.
  *
  * Removing the root first stops every process whose working directory is still inside it:
- * the run started it (an `octocode serve` daemon a test spawned and never stopped), and it
+ * the run started it (an `octocode-mcp serve` daemon a test spawned and never stopped), and it
  * would otherwise outlive the run with its sockets gone. Each is stopped by its pid, with
  * SIGTERM and then SIGKILL after a short grace.
  */

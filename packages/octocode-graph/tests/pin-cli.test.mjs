@@ -16,7 +16,7 @@ const setTime = (path, ms) => utimesSync(path, ms / 1000, ms / 1000);
 
 test('an image unused for longer than the retention period is removed with its records; recent and returned ones stay', async () => {
   const folder = tempDir('graph-pin-prune-');
-  const source = join(folder, 'octocode');
+  const source = join(folder, 'octocode-mcp');
   const cache = join(folder, 'cache');
   writeFileSync(source, 'first');
   const first = await freezeExecutable(source, cache, { now: T0, alive: nobody });
@@ -41,7 +41,7 @@ test('an image unused for longer than the retention period is removed with its r
 
 test('an image a live process pinned is never removed, whatever its age', async () => {
   const folder = tempDir('graph-pin-live-');
-  const source = join(folder, 'octocode');
+  const source = join(folder, 'octocode-mcp');
   const cache = join(folder, 'cache');
   writeFileSync(source, 'held');
   const held = await freezeExecutable(source, cache, { now: T0, alive: nobody });
@@ -56,7 +56,7 @@ test('an image a live process pinned is never removed, whatever its age', async 
 
 test('stale staging copies and images without use records go by age; a live copy stays', async () => {
   const folder = tempDir('graph-pin-staging-');
-  const source = join(folder, 'octocode');
+  const source = join(folder, 'octocode-mcp');
   const cache = join(folder, 'cache');
   writeFileSync(source, 'current');
   const current = await freezeExecutable(source, cache, { now: T0, alive: nobody });

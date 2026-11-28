@@ -54,7 +54,7 @@ one-line reason and its evidence. A cell is "–" when the round gave no evidenc
 | 1 | Description | The served description (`--help`): accurate, short, says when to use the tool and when not |
 | 2 | Schema | Input fields: clear names, minimal required set, smart defaults, enums, validation and repair messages |
 | 3 | Workflow | Which tools hand off to it and which it hands off to (`in: … → tool → out: …`); are the handoffs right and executable unchanged? |
-| 4 | Clarity | Output readable and unambiguous; field meanings found in `octocode schema <tool> --view output` |
+| 4 | Clarity | Output readable and unambiguous; field meanings found in `octocode-mcp schema <tool> --view output` |
 | 5 | Time | Measured cold and warm latency |
 | 6 | Token efficiency | Characters returned against evidence gained; duplication or metadata that carries no evidence |
 | 7 | Pagination | Every page and `next.*` call reachable; walking them rebuilds the evidence exactly once; cursors resume |

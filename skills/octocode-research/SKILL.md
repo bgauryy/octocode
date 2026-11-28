@@ -29,7 +29,7 @@ Frame the question, corpus/revision and evidence that would settle it. Read a kn
 
 | Need | Read |
 |---|---|
-| Pick the tool for where the evidence is | [Tool flow: routes](references/tool-flow.md) |
+| Pick the tool for where the evidence is | [Tool flow: routes](references/tool-flow.md); skip it when the Octocode server instructions (their §1 Route list) are already in context: it repeats them |
 | Ask for the least that answers, or scout unread material with `clasify` | [Tool flow: shape and scout](references/tool-flow-shape.md) |
 | Carry evidence between local code, packages and GitHub; version, CVE, ref or fetched-code conditions | [Tool flow: carry across sources](references/tool-flow-carry.md) |
 | Analysis spans, graph, history, docs or web; a failed call | [Tool flow: analysis, history and recovery](references/tool-flow-recover.md) |

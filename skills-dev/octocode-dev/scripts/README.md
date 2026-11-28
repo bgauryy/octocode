@@ -11,7 +11,7 @@
 | [rust-quality.mjs](rust-quality.mjs) | `rust:tools`, `fuzz:smoke`, `fuzz`, `miri`, `llvm-lines` |
 | [workspace-health.mjs](workspace-health.mjs) | runs a workspace script in build order (`build`, `test`, `verify`, `health:*`, `check-outputs`) |
 | [docs-verify.mjs](docs-verify.mjs), [docs-pinned-links.mjs](docs-pinned-links.mjs), [check-vocabulary.mjs](check-vocabulary.mjs) | `docs:verify`; vocabulary exceptions in [vocabulary-exceptions.json](vocabulary-exceptions.json), and an entry that matches nothing fails |
-| [check-research-guidance.mjs](check-research-guidance.mjs) | validates `octocode` examples in docs and skills against live schemas (needs the built CLI); last step of `verify` |
+| [check-research-guidance.mjs](check-research-guidance.mjs) | validates `octocode-mcp` examples in docs and skills against live schemas (needs the built CLI); last step of `verify` |
 | [dev-setup.mjs](dev-setup.mjs), [dev-resolution-contract.mjs](dev-resolution-contract.mjs), [prepublish.mjs](prepublish.mjs) | `setup`, `prepublish` (`--package <name>` also fails while a public workspace dependency is not on npm) |
 | [dedupe-deps.mjs](dedupe-deps.mjs) | `deps:dedupe` |
 | [tool-inventory.mjs](tool-inventory.mjs) | `<tool> [--json]`: fields and their declared effects; `--schema-diff <old contract>` and `--sizes` ([tool audit](../docs/TOOL_QUALITY.md#audit-a-tool-end-to-end)) |
@@ -20,7 +20,7 @@
 | [bench.mjs](../../../packages/octocode-benchmark/harness/bench.mjs) | `dev bench <run\|judge\|analyze\|replay\|test> <round manifest>`: the [benchmark harness](../../../packages/octocode-benchmark/harness/README.md), which lives with the benchmark and has its tests beside it |
 | [artifact-freshness.mjs](artifact-freshness.mjs) | version and contract fingerprint of staged native artifacts |
 | [brew-formula.mjs](brew-formula.mjs), [lsp-lock.mjs](lsp-lock.mjs) | `brew:formula`, `lsp:lock` |
-| [package-build.mjs](package-build.mjs) | shared by the `octocode` and `octocode-mcp` builds: `node skills-dev/octocode-dev/scripts/package-build.mjs docs <outDir>`; prepack runs `stage <outDir>` (skills + docs) |
+| [package-build.mjs](package-build.mjs) | used by the `octocode-mcp` build: `node skills-dev/octocode-dev/scripts/package-build.mjs docs <outDir>`; prepack runs `stage <outDir>` (skills + docs) |
 | [profile/profile.py](profile/profile.py) | `profile` |
 | [providers/record.mjs](providers/record.mjs) | `answers:record`; cases in [recorded-plan.mjs](providers/recorded-plan.mjs) |
 

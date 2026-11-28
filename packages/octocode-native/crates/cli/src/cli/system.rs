@@ -8,7 +8,7 @@ use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::{
     AuthStatus, ErrorClass, LoginPlan, LoginTarget, ToolRuntime, Verification,
 };
-use octocode_runtime_base::providers::github::StoredCredentials;
+use octocode_runtime_base::providers::github::{GITHUB_LOGIN_COMMAND, StoredCredentials};
 use octocode_runtime_base::response::exit::ExitClass;
 use serde_json::json;
 
@@ -29,7 +29,7 @@ fn token_vars() -> String {
 
 /// The next step of a missing or unusable login.
 fn login_next_step() -> String {
-    format!("Run `octocode auth login`, or set {}.", token_vars())
+    format!("Run `{GITHUB_LOGIN_COMMAND}`, or set {}.", token_vars())
 }
 
 pub(super) async fn auth_status(runtime: &ToolRuntime, json_out: bool) -> u8 {
@@ -80,7 +80,7 @@ pub(super) async fn auth_status(runtime: &ToolRuntime, json_out: bool) -> u8 {
         Verification::Invalid => {
             eprintln!("invalid token (source: {source}): GitHub rejected it (HTTP 401)");
             eprintln!(
-                "Run `octocode auth login`, or fix or unset the token; an invalid env token overrides stored login."
+                "Run `{GITHUB_LOGIN_COMMAND}`, or fix or unset the token; an invalid env token overrides stored login."
             );
             unauthenticated
         }

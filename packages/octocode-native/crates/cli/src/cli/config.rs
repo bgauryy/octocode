@@ -79,7 +79,7 @@ impl From<&str> for ManageError {
     }
 }
 
-/// `octocode config`: where configuration lives and which keys are loaded,
+/// `octocode-mcp config`: where configuration lives and which keys are loaded,
 /// never their values (`config get KEY` prints one value on request).
 pub(super) fn show(runtime: &ToolRuntime, json_out: bool) -> u8 {
     let view = runtime.inspect_config();
@@ -164,7 +164,7 @@ pub(super) fn show(runtime: &ToolRuntime, json_out: bool) -> u8 {
         println!("{diagnostic}");
     }
     println!(
-        "Values are not shown here; `octocode config get KEY` prints one, `octocode config list` every setting."
+        "Values are not shown here; `octocode-mcp config get KEY` prints one, `octocode-mcp config list` every setting."
     );
     0
 }

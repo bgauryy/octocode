@@ -32,6 +32,7 @@ pub enum Directory {
     LspAnswers,
     GraphRows,
     ProviderAnswers,
+    LspSymbols,
 }
 impl Directory {
     /// Store directories a published release wrote and no code reads or
@@ -45,13 +46,14 @@ impl Directory {
         Self::RETIRED.into_iter().map(|name| home.join(name))
     }
 
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::ResponsePages,
         Self::Continuations,
         Self::SectionAssessments,
         Self::LspAnswers,
         Self::GraphRows,
         Self::ProviderAnswers,
+        Self::LspSymbols,
     ];
     pub fn path(self, home: &std::path::Path) -> PathBuf {
         match self {
@@ -63,6 +65,9 @@ impl Directory {
             // Outlives its session, so not under `tmp`. The name carries the
             // layout's version: a bump moves the old name to [`Self::RETIRED`].
             Self::ProviderAnswers => home.join("cache/provider-answers-v3"),
+            // Language-server outlines and workspace symbols, kept across
+            // restarts (`octocode_tool_lsp::lsp_search::SavedSymbols`).
+            Self::LspSymbols => home.join("cache/lsp-symbols-v1"),
         }
     }
 }

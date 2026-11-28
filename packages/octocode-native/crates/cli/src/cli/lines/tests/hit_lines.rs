@@ -31,8 +31,8 @@ fn hits_print_like_rg_and_lose_no_field() {
             "997:  let sb = SearcherBuilder::new();  [function build 992-1016]",
             "# rowPart: part 1 of 2",
             "# warnings: incomplete",
-            "# next: octocode localSearch '{\"cursor\":\"issued-response-page\"}'",
-            "# next.nextPage: octocode localSearch '{\"cursor\":\"issued-tool-page\"}'",
+            "# next: octocode-mcp localSearch '{\"cursor\":\"issued-response-page\"}'",
+            "# next.nextPage: octocode-mcp localSearch '{\"cursor\":\"issued-tool-page\"}'",
         ]
         .join("\n")
     );

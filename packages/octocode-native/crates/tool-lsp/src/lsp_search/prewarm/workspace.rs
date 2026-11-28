@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 /// The bounds keep that opt-in heuristic (`OCTOCODE_LSP_PREWARM=all`) from
 /// spending a large tree's full walk (874,144 entries, 3.5 s relaxed on this
 /// repository, 2026-11-02) at session start.
-const WALK_ENTRIES: usize = 20_000;
-const WALK_BUDGET: Duration = Duration::from_millis(500);
+pub(super) const WALK_ENTRIES: usize = 20_000;
+pub(super) const WALK_BUDGET: Duration = Duration::from_millis(500);
 /// Directory and extension groups planned (each plan resolves a workspace
 /// root and a server).
 const PLANNED_GROUPS: usize = 256;

@@ -24,7 +24,7 @@ Reuse an existing task ledger; otherwise keep `coverage.md` at `<workspace>/.oct
 
 - **Surface or scenario:** the resolved identity plus the bounded configuration/scenario identity, such as `src/api.ts:handle · empty query · default config`. Rows with the same name are duplicates.
 - **State:** `queued` (discovered), `verified` (current named check passed), `failed` (valid check contradicted acceptance), `unverified` (prerequisite blocked a valid check), or `stale` (earlier evidence no longer covers current conditions). A runtime `verified` row includes the identity guard.
-- **Depends on:** the dependency basis, `;`-separated: the rows and inputs its evidence relies on. Callers and consumers name the owning row; adapters and serialization checks name the generated contract; scenarios and comparisons name their configuration and fixtures. An empty cell claims the evidence relies on nothing that can change.
+- **Depends on:** the dependency basis, `;`-separated: the rows and inputs its evidence relies on. Callers and consumers name the owning row; adapters and serialization checks name the generated contract; scenarios and comparisons name their configuration and fixtures. An entry ending in `*` (`sanity · *`) covers every row whose name starts with the text before it. An empty cell claims the evidence relies on nothing that can change.
 
 After merging actor observations, and on resume, check the ledger with [ledger.mjs](../scripts/ledger.mjs): `node <skill-folder>/scripts/ledger.mjs <coverage.md>`. Exit 0: every state is valid, and `counts` holds the per-state totals for the report. Exit 1: correct each row in `invalidStates`. Exit 2: the error names the unreadable line, missing column or empty row name.
 

@@ -4,21 +4,22 @@
 > **Directory:** `packages/octocode-native/`
 
 The Rust engine behind every Octocode tool, shipped as one npm package per platform:
-the standalone `octocode` binary (no Node needed). It runs the CLI commands and the stdio
-MCP server (`octocode mcp`), which both protocol eras (2025-11-25 and 2026-07-28) reach
-from the same process.
+the standalone `octocode-mcp` binary (no Node needed). It runs the CLI commands
+(`octocode-mcp <command>`) and the stdio MCP server (bare with stdin not a terminal, as an MCP
+client starts it, or `octocode-mcp mcp`), which both protocol eras (2025-11-25 and 2026-07-28)
+reach from the same process. Bare in a terminal, it prints help.
 
 ```sh
-npx -y octocode --version
-npx -y octocode schema
-npx -y octocode schema localSearch --view variants
+npx -y octocode-mcp --version
+npx -y octocode-mcp schema
+npx -y octocode-mcp schema localSearch --view variants
 ```
 
 Every available tool is a command under its canonical name. CLI and MCP accept the
 same JSON envelope: `{ "queries": [...] }` with optional `responseChars`, or an
 issued `{ "cursor": "…" }`. Supply it directly or through `--input FILE|-`.
 The binary serves `schema` and each tool's `--help` from discovery content that
-`@octocodeai/config` projects from core at build time. The `octocode` npm launcher
+`@octocodeai/config` projects from core at build time. The `octocode-mcp` npm package
 delegates to it.
 
 ## Install
@@ -26,11 +27,11 @@ delegates to it.
 ### npm (recommended)
 
 ```sh
-npx octocode --version        # the CLI
-npx octocode-mcp              # the stdio MCP server
+npx -y octocode-mcp --version    # the CLI
+npx -y octocode-mcp mcp          # the stdio MCP server by hand; an MCP client runs it bare
 ```
 
-Both launchers pin one package per platform in `optionalDependencies`, and npm
+The `octocode-mcp` package pins one package per platform in `optionalDependencies`, and npm
 installs only the one whose `os`, `cpu` and `libc` match the machine:
 
 | Platform package | Target |
@@ -48,8 +49,8 @@ On Linux the launcher picks the musl package when `/usr/bin/ldd` names musl and
 the glibc one when it carries the GNU C Library header; only an `ldd` that names
 neither falls back to Node's glibc report and `ldd --version`.
 
-An installed `octocode` command is already the binary when its postinstall ran
-([launcher architecture](../octocode/ARCHITECTURE.md#runtime-boundary)). Other
+An installed `octocode-mcp` command is already the binary when its postinstall ran
+([launcher architecture](../octocode-mcp/ARCHITECTURE.md#the-installed-bin)). Other
 scripts that call the binary many times can skip the launcher's Node startup by
 running the binary it would start: `resolveNativeBinaryPath()` from
 `bin/resolve-binary.cjs` is the launcher's own resolver and returns that path
@@ -67,25 +68,26 @@ install scripts are disabled (pnpm 10, `--ignore-scripts`).
 
 `bin/platform.cjs` (`PLATFORMS`) is the one platform list.
 `node scripts/platform-packages.cjs` writes every `npm/<platform>/` manifest and
-README and both launchers' pins from it; `--check` (part of `test:scripts`)
+README and the launcher's pins from it; `--check` (part of `test:scripts`)
 fails when one drifts.
 
-### Homebrew (not available yet)
+### Homebrew
 
-The `bgauryy/octocode` tap still ships the old Node-based 2.0.0 formula, not this
-binary. Use npm until the native formula is published.
+The `bgauryy/octocode` tap ships the Node-based `octocode` 2.0.0 installer, not this
+binary; use npm. `node skills-dev/octocode-dev/scripts/dev.mjs brew:formula` renders
+the native `octocode-mcp` formula from the published platform packages.
 
 ### From source (requires Rust)
 
 ```sh
-yarn workspace @octocodeai/octocode-native build:dev   # host binary, staged into npm/<host>/
+yarn workspace @octocodeai/octocode-native build:dev   # host binary: target/debug/octocode-mcp, staged into npm/<host>/
 yarn workspace @octocodeai/octocode-native build       # the same, release profile
 ```
 
-`scripts/build-native.cjs` builds the binary in one Cargo invocation, then stages
-it atomically. A plain
-`cargo build --manifest-path packages/octocode-native/Cargo.toml` (default member
-`crates/cli`) writes `target/debug/octocode` without staging.
+`scripts/build-native.cjs` builds the binary in one Cargo invocation inside a
+machine-wide build slot, then stages it atomically. Run any other cargo command
+through `node packages/octocode-native/scripts/build-slot.cjs -- cargo …`
+([Rust builds](../../skills-dev/octocode-dev/docs/RUST_BUILDS.md)).
 
 ## Architecture
 
@@ -110,7 +112,7 @@ lists every Cargo dependency between them.
 | `crates/test-support` | Test fixtures no release build links: the wiremock mounts (`mock_http`) and the engine's conformance grammar; a dev-dependency only | `engine` |
 | `crates/tool-github` (`octocode-tool-github`) | The GitHub tools: `ghSearchCode`, `ghSearchRepo`, `ghSearchHistory`, `ghGetHistoryItem`, `ghGetFileContent`, `ghStructure`, `ghCloneRepo` (`gh_*`) | `io`, `contract-types`, `engine`, `github`, `runtime-base`, `tools-shared`, `test-support` |
 | `crates/runtime` (`octocode-native`) | `ToolRuntime`: admission, dispatch, the tool catalog and the build identity; the seam-crossing tests | `io`, `contract-types`, `engine`, `github`, `runtime-base`, `tools-shared`, `tool-ast`, `tool-clasify`, `tool-github`, `tool-graph`, `tool-local`, `tool-lsp`, `tool-packages` |
-| `crates/cli` | The `octocode` binary: its commands, its warm tool server and the stdio MCP server (`octocode mcp`) | `io`, `contract-types`, `engine`, `github`, `runtime-base`, `runtime` |
+| `crates/cli` (`octocode-cli`) | The `octocode-mcp` binary: its commands, its warm tool server and the stdio MCP server (bare on a pipe, or `octocode-mcp mcp`) | `io`, `contract-types`, `engine`, `github`, `runtime-base`, `runtime` |
 
 Design and invariants: [ARCHITECTURE.md](ARCHITECTURE.md). Languages and what
 each feature supports:
@@ -121,9 +123,9 @@ dependencies: [DEPENDENCY_AUDIT.md](docs/DEPENDENCY_AUDIT.md).
 
 ```
 packages/octocode-native/
-├─ crates/{engine,io,github,contract-base,contract-types,runtime-base,runtime,cli}/
-├─ bin/         platform map, binary resolver, registry fallback, signal-forwarding launcher (bundled into the launchers)
-├─ npm/<p>/     one package per platform: the `octocode` binary
+├─ crates/      the 17 crates in the table above
+├─ bin/         platform map, binary resolver, registry fallback, signal-forwarding launcher (bundled into `octocode-mcp`)
+├─ npm/<p>/     one package per platform: the `octocode-mcp` binary
 └─ scripts/     build-native.cjs (build + atomic staging), stage-binary.cjs, platform-packages.cjs (derived manifests),
                release: binary-identity.cjs, pack-release.cjs (docs/PUBLISHING.md)
 ```
@@ -133,25 +135,28 @@ publishing: [PUBLISHING.md](docs/PUBLISHING.md).
 
 ## Examples
 
+Inside this repository, `npx octocode-mcp` runs the workspace launcher and the binary
+`build:dev` staged; elsewhere it runs the published release.
+
 ```sh
 # availability and agent instructions, then one tool's query fields
-npx octocode schema
-npx octocode schema ghSearchHistory --view query --select operation=commit
+npx octocode-mcp schema
+npx octocode-mcp schema ghSearchHistory --view query --select operation=commit
 
 # local tools (paths relative to packages/octocode-native)
-npx octocode localFetch '{"queries":[{"path":"crates/cli/src/main.rs","ranges":[{"startLine":1,"endLine":50}]}]}'
-npx octocode localSearch '{"queries":[{"matchString":["ToolRuntime"],"path":"crates/","view":"content"}]}'
-npx octocode astSearch '{"queries":[{"operation":"match","path":"crates/","parser":"rust","rule":{"pattern":"async fn $NAME($$$ARGS) -> $T { $$$BODY }"}}]}'
-npx octocode localSearch '{"queries":[{"path":"crates/cli/src/cli.rs","matchString":["dispatch(command"]}]}'
+npx octocode-mcp localFetch '{"queries":[{"path":"crates/cli/src/main.rs","ranges":[{"startLine":1,"endLine":50}]}]}'
+npx octocode-mcp localSearch '{"queries":[{"matchString":["ToolRuntime"],"path":"crates/","view":"content"}]}'
+npx octocode-mcp astSearch '{"queries":[{"operation":"match","path":"crates/","parser":"rust","rule":{"pattern":"async fn $NAME($$$ARGS) -> $T { $$$BODY }"}}]}'
+npx octocode-mcp localSearch '{"queries":[{"path":"crates/cli/src/cli.rs","matchString":["dispatch(command"]}]}'
 # For a definition lookup, pass a returned path and line with symbolName "dispatch" to lspSearch.
 
 # GitHub and packages
-npx octocode ghGetFileContent '{"queries":[{"owner":"cli","repo":"cli","path":"README.md"}]}'
-npx octocode ghSearchHistory '{"queries":[{"operation":"pullRequest","owner":"bgauryy","repo":"octocode","keywords":["fix"]}]}'
-npx octocode artifactSearch '{"queries":[{"operation":"resolve","ecosystem":"crates","packageName":"clap"}]}'
+npx octocode-mcp ghGetFileContent '{"queries":[{"owner":"cli","repo":"cli","path":"README.md"}]}'
+npx octocode-mcp ghSearchHistory '{"queries":[{"operation":"pullRequest","owner":"bgauryy","repo":"octocode","keywords":["fix"]}]}'
+npx octocode-mcp artifactSearch '{"queries":[{"operation":"resolve","ecosystem":"crates","packageName":"clap"}]}'
 
 # a long query from a file or stdin
-npx octocode localSearch --input query.json
+npx octocode-mcp localSearch --input query.json
 ```
 
 A paged result exits `0`. Copy the `input` from its `next` call to the named tool.
@@ -168,7 +173,7 @@ stdout by its status, page state, warnings, hints and runnable continuation comm
 counters and `related[]` leads are `# ` notes on stderr (`crates/cli/src/cli/lines.rs`), and so is progress when
 stderr is a terminal. A call
 rejected before it runs prints on stdout as a failed row does. `--json`
-prints JSON, indented on a terminal. `octocode schema` lists the CLI tools available with the current configuration. Graph, clone and advisory tools are opt-ins on MCP. `clasify` requires a provider key on both interfaces. See the [availability matrix](../../docs/CONFIGURATION.md#tool-availability-cli-and-mcp).
+prints JSON, indented on a terminal. `octocode-mcp schema` lists the CLI tools available with the current configuration. On MCP the local tools, `ghCloneRepo` and `securityCheck` are opt-ins (`OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`), and `graphBuild` and `graphQuery` run through `@octocodeai/octocode-graph`. `clasify` requires a provider key on both interfaces. See the [availability matrix](../../docs/CONFIGURATION.md#tool-availability-cli-and-mcp).
 
 | Command | What it does |
 |---|---|
@@ -176,26 +181,28 @@ prints JSON, indented on a terminal. `octocode schema` lists the CLI tools avail
 | `config` | Open the local settings page on an interactive terminal with a display. Use `--json` for paths, loaded key names and warnings. Subcommands include `list`, `view`, `home`, `get KEY`, `set KEY VALUE` / `set KEY --stdin`, `unset KEY`, `check KEY` |
 | `cache clear` | Drain warm CLI servers and remove tool caches; [scope and MCP restart](../../docs/OCTOCODE_CLI.md#clear-tool-caches) |
 | `auth` | `status`, `login` (device flow; `--hostname`, `--force`, `--refresh`), `logout` |
-| `graphBuild`, `graphQuery` | Build and query a persisted code graph ([CODE_GRAPH.md](docs/engine/CODE_GRAPH.md)) |
-| `install` | Add the MCP server to an agent client: `--ide <id>` from `--list` |
+| `install` | Add the MCP server to an agent client: `--ide <id>` from `--list`; `--enable-local true` turns on the local tools |
+| `mcp` | Run the stdio MCP server by hand; an MCP client starts the binary bare, with stdin not a terminal |
+| `lsp-server` | `list`, `install`, `uninstall`, `clean` or `status` of the auto-downloadable language servers |
 | `skill list\|info\|install\|remove\|check` | Manage the embedded public skills without Node |
-| `help` | Help for the binary or a command |
+| `help` | Help for the binary or a command; the binary run bare in a terminal prints it too |
 
-Hidden maintenance commands: `cache clear`, `lsp-server <list|install|uninstall|clean|status>`, and `serve` (the warm
-tool server, started automatically). Exit codes are printed by
-`octocode --help` and documented in the
+Hidden commands: `serve` (the [warm tool server](#warm-tool-server), started
+automatically) and `__graph` (`graphBuild`, `graphQuery`, `schema` and `mcp` for the
+`@octocodeai/octocode-graph` launcher; [CODE_GRAPH.md](docs/engine/CODE_GRAPH.md)). Exit codes are printed by
+`octocode-mcp --help` and documented in the
 [CLI guide](../../docs/OCTOCODE_CLI.md#exit-codes).
 
 ### Warm tool server
 
 Every read-only tool call (all tools except `ghCloneRepo` and `graphBuild`, which write)
-runs on `octocode serve`, so a later page reuses what an earlier call computed,
+runs on `octocode-mcp serve`, so a later page reuses what an earlier call computed,
 as it does in one MCP session: issued pages, stored scans and continuation-selected symbol evidence, alongside
 live language servers. A fresh request reuses only what is keyed by the
 content it reads (outlines, parsed declarations); anything else it computes again. The first call of a workspace
 starts the server, detached, behind a socket in `<temp dir>/octocode-<uid>`
 (a 0700 directory only the owner can enter). Both interfaces reach it: CLI calls,
-and the read-only tools of an MCP session (`octocode mcp`), so a workspace has one
+and the read-only tools of an MCP session (`octocode-mcp`), so a workspace has one
 language-server pool, one memory budget and one set of warm indexes whichever
 client asks.
 
@@ -239,7 +246,7 @@ client asks.
   prerequisites (`tools.disabled`, `tools.enabled`) while the CLI ignores them, and
   answers as an MCP result: the same bytes the in-process MCP server sends.
 - **Credentials.** Each request reloads `gh` or stored credentials, so account
-  switching, logout and token rotation reach the next request. `octocode auth
+  switching, logout and token rotation reach the next request. `octocode-mcp auth
   login` and `logout` also stop every warm server.
 - **Same output.** Stdout, the exit code, and stderr (configuration warnings,
   and the warnings a call raises, such as an unusable credential store or
@@ -278,30 +285,26 @@ The named limits are constants in
 [`crates/io/src/http.rs`](crates/io/src/http.rs); the
 [`serve.rs`](crates/cli/src/cli/serve.rs) module documentation says how the server keeps these guarantees.
 
-`npx octocode` (the Node launcher) runs this binary with unchanged arguments and
+`npx octocode-mcp` (the Node launcher) runs this binary with unchanged arguments and
 inherited stdio.
 Native owns the interactive `install` picker, skill commands, and `config view`.
 
 ## Test
 
+Run from the repository root:
+
 ```sh
+node skills-dev/octocode-dev/scripts/dev.mjs test:dev --crate <crate> [-- <filter>]   # focused: reuses the test:rust build
 yarn workspace @octocodeai/octocode-native test:rust   # workspace Rust tests: libtest, and nextest for the child-process tests
 yarn workspace @octocodeai/octocode-native test        # script checks, Node tests, then test:rust
-yarn workspace @octocodeai/octocode-native verify      # fmt, oxlint + clippy, cargo deny, cargo shear, tsgo typecheck, tests, contract freshness
-cargo dev-test -- <filter>                             # the test:rust selection under libtest, reusing its build
+yarn workspace @octocodeai/octocode-native verify      # fmt check, clippy, cargo deny, cargo shear, typecheck, tests, contract freshness, oxlint
 ```
 
-`cargo dev-test` (an alias in `.cargo/config.toml`) is the local loop: it
-carries the `test:rust` packages and features, so it reuses that build instead
-of compiling another copy, and libtest runs each test binary in one process.
-`test:rust`, which every gate uses, runs the same selection under libtest
-except the tests that start real child processes (`PROCESS_TESTS`): nextest runs
-those beside it, one process per test, and kills one stuck past 3 minutes.
-`scripts/rust-tests.cjs` holds the selections and says why. Under libtest a stuck
-test shows as libtest's `has been running for over 60 seconds`, then
-`scripts/test-watchdog.cjs` fails the run by the test's name 10 minutes later
-(`OCTOCODE_TEST_STUCK_SECONDS`). `--test-threads=1` prints no such line, so nothing
-guards that run.
+`scripts/rust-tests.cjs` holds the test selections. nextest stops a child-process
+test after 3 minutes (`.config/nextest.toml`); `scripts/test-watchdog.cjs` fails a
+libtest test still running 10 minutes after libtest reports it slow
+(`OCTOCODE_TEST_STUCK_SECONDS` overrides the wait). Build slots, watchdogs and
+pruning: [Rust builds](../../skills-dev/octocode-dev/docs/RUST_BUILDS.md).
 
 ## Constraints
 

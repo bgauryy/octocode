@@ -186,3 +186,96 @@ async fn rejected_environment_token_fails_before_a_request_or_ambient_fallback()
         .unwrap();
     assert_eq!(other.token(), "stored-token");
 }
+
+#[test]
+fn the_anonymous_notice_links_the_token_guide() {
+    let notice = anonymous_notice("github.com");
+    assert!(
+        notice
+            .contains("Set GITHUB_TOKEN or run npx -y octocode-mcp auth login for a higher limit."),
+        "{notice}"
+    );
+    assert_eq!(notice.matches("auth login").count(), 1, "{notice}");
+    assert!(
+        notice.contains(crate::providers::github::GITHUB_TOKEN_GUIDE),
+        "{notice}"
+    );
+}
+
+/// Every anonymous call tells the agent, in that call's warnings, how the
+/// user adds a token, once however many rows it sends: a runtime the warm
+/// server shares between sessions, or a call whose notes were never stated,
+/// cannot use the warning up. Inspection (`auth status`) never says it.
+#[tokio::test]
+async fn every_anonymous_call_tells_the_agent_how_to_add_a_token() {
+    let mut backend = Backend::new(None);
+    backend.gh = None;
+    let auth = authentication(None);
+    for _ in 0..2 {
+        let notes = octocode_io::notice::ResultNotes::default();
+        let _entered = notes.enter();
+        for _ in 0..2 {
+            let selection = auth
+                .resolve_with("github.com", AuthMode::Request, &budget(), &backend)
+                .await
+                .unwrap();
+            assert!(selection.is_none());
+        }
+        let said = notes.take();
+        assert_eq!(said.len(), 1, "once per call: {said:?}");
+        assert!(
+            said[0].contains(
+                "Tell the user once: `npx -y octocode-mcp auth login`, or GITHUB_TOKEN in the MCP server's env, then restart."
+            ),
+            "{}",
+            said[0]
+        );
+        assert_eq!(said[0].matches("auth login").count(), 1, "{}", said[0]);
+        assert!(said[0].contains("GITHUB_TOKEN"), "{}", said[0]);
+        assert!(
+            said[0].contains(crate::providers::github::GITHUB_TOKEN_GUIDE),
+            "{}",
+            said[0]
+        );
+    }
+
+    backend.stored = Err(ProviderError::new(
+        ProviderErrorKind::CredentialStoreUnavailable,
+        "store unavailable",
+    ));
+    let notes = octocode_io::notice::ResultNotes::default();
+    let _entered = notes.enter();
+    let selection = authentication(None)
+        .resolve_with("github.com", AuthMode::Request, &budget(), &backend)
+        .await
+        .unwrap();
+    assert!(selection.is_none());
+    assert_eq!(notes.take().len(), 1, "a headless runtime says it too");
+
+    let _ = authentication(None)
+        .resolve_with(
+            "github.com",
+            AuthMode::Inspect,
+            &budget(),
+            &Backend {
+                gh: None,
+                ..Backend::new(None)
+            },
+        )
+        .await;
+    assert!(notes.take().is_empty(), "inspection says nothing");
+}
+
+/// A request with a token says nothing about tokens.
+#[tokio::test]
+async fn a_request_with_a_token_says_nothing_about_tokens() {
+    let notes = octocode_io::notice::ResultNotes::default();
+    let _entered = notes.enter();
+    let backend = Backend::new(None);
+    let selection = authentication(None)
+        .resolve_with("github.com", AuthMode::Request, &budget(), &backend)
+        .await
+        .unwrap();
+    assert!(selection.is_some(), "the gh token");
+    assert!(notes.take().is_empty());
+}

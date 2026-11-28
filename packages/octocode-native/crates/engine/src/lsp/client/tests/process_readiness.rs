@@ -77,6 +77,7 @@ fn first_open_waits_for_the_project_load_the_open_triggers() {
             env: None,
             max_memory_mb: None,
             source: Default::default(),
+            light_load: false,
         });
         client.start().await.expect("fake server starts");
         // No progress on initialized: the initial readiness wait only settles.

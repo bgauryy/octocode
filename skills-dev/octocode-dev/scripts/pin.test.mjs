@@ -12,9 +12,9 @@ const posix = process.platform !== 'win32';
 
 /** A stand-in binary that answers --version like the native one. */
 function fakeBinary(dir, version, body = '') {
-  const file = path.join(dir, `bin-${version}`, 'octocode');
+  const file = path.join(dir, `bin-${version}`, 'octocode-mcp');
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `#!/bin/sh\n# ${body}\necho "octocode ${version}"\n`, { mode: 0o755 });
+  fs.writeFileSync(file, `#!/bin/sh\n# ${body}\necho "octocode-mcp ${version}"\n`, { mode: 0o755 });
   return file;
 }
 
@@ -34,7 +34,7 @@ test('a pin is a runnable copy named by version and hash, with its record', { sk
   assert.notEqual(result.path, source);
   assert.equal(path.basename(path.dirname(result.path)), `20.2.0+abc123-${result.sha256.slice(0, 12)}`);
   assert.deepEqual(fs.readFileSync(result.path), fs.readFileSync(source));
-  assert.equal(spawnSync(result.path, ['--version'], { encoding: 'utf8' }).stdout.trim(), 'octocode 20.2.0+abc123');
+  assert.equal(spawnSync(result.path, ['--version'], { encoding: 'utf8' }).stdout.trim(), 'octocode-mcp 20.2.0+abc123');
   assert.equal(result.previous, null);
 });
 
@@ -68,8 +68,16 @@ test('no built binary is refused with noBinary and exit 1; a bad flag exits 2', 
 
 test('a binary whose copy cannot run is refused and leaves no pin', { skip: !posix }, t => {
   const dir = tempDir(t);
-  const source = path.join(dir, 'octocode');
+  const source = path.join(dir, 'octocode-mcp');
   fs.writeFileSync(source, '#!/bin/sh\nexit 3\n', { mode: 0o755 });
+  assert.throws(() => pin({ source, dir: path.join(dir, 'pins') }), { code: 'binaryFailed' });
+  assert.deepEqual(listPins(path.join(dir, 'pins')), []);
+});
+
+test('a binary whose --version names another program is refused and leaves no pin', { skip: !posix }, t => {
+  const dir = tempDir(t);
+  const source = path.join(dir, 'octocode-mcp');
+  fs.writeFileSync(source, '#!/bin/sh\necho "octocode 20.2.0+abc123"\n', { mode: 0o755 });
   assert.throws(() => pin({ source, dir: path.join(dir, 'pins') }), { code: 'binaryFailed' });
   assert.deepEqual(listPins(path.join(dir, 'pins')), []);
 });

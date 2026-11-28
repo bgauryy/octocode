@@ -52,7 +52,7 @@ test('only test executables are kept, once each, from their package directory', 
   const found = testExecutables([
     artifact('lib', true, '/t/deps/octocode_io-1'),
     artifact('lib', true, '/t/deps/octocode_io-1'),
-    artifact('bin', false, '/t/debug/octocode'),
+    artifact('bin', false, '/t/debug/octocode-mcp'),
     artifact('lib', true, null),
     { reason: 'build-finished', success: true },
   ]);

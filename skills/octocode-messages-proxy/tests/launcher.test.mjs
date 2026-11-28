@@ -166,7 +166,8 @@ test('a native proxy takes the worker vendor, and refuses without one', t => {
 test('detect names the nearest agent ancestor, ignoring helpers and the research CLI', t => {
   const result = launch(t, [], { command: 'detect', processes: { selfParent: 9001, rows: [
     [9001, 9002, '/usr/local/bin/claude', '/usr/local/bin/claude --chrome-native-host'],
-    [9002, 9003, '/repo/npm/darwin-arm64/octocode', '/repo/npm/darwin-arm64/octocode mcp'],
+    [9002, 9005, '/repo/npm/darwin-arm64/octocode-mcp', '/repo/npm/darwin-arm64/octocode-mcp mcp'],
+    [9005, 9003, 'octocode-mcp', 'octocode-mcp serve --socket /tmp/octocode.sock'],
     [9003, 9004, 'node', 'octocode-main-abcd1234'],
     [9004, 1, '/opt/homebrew/bin/codex', '/opt/homebrew/bin/codex'],
   ] } });

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { describe, expect, it } from 'vitest';
 import { MCP_INSTRUCTION_PARTS, MCP_INSTRUCTIONS, MCP_TOOL_INSTRUCTIONS, mcpInstructions } from '@octocodeai/octocode-core/mcp';
@@ -6,6 +7,7 @@ import {
   getPublicToolCatalog,
   operationRows,
   publishedInputSchema,
+  TOOL_NAMES,
   toolVariants,
 } from '@octocodeai/octocode-core/schema';
 import { at, presentation, tool, tools } from './cli-presentation-fixture.ts';
@@ -15,7 +17,7 @@ import { toolHelpSection } from '../scripts/tool-contract/presentation.ts';
 const ajv = new Ajv2020({ strict: false, validateFormats: false });
 
 function commands(help: string): Array<{ name: string; input: unknown }> {
-  return [...help.matchAll(/^ {2}(octocode(?:-graph)?) (\w+) ('(?:[^']|'\\'')*')/gm)].map(([, cli, name = '', quoted = '']) => {
+  return [...help.matchAll(/^ {2}(octocode-(?:mcp|graph)) (\w+) ('(?:[^']|'\\'')*')/gm)].map(([, cli, name = '', quoted = '']) => {
     expect(cli).toBe(toolPackage(name));
     return { name, input: JSON.parse(quoted.slice(1, -1).replaceAll("'\\''", "'")) };
   });
@@ -58,6 +60,18 @@ describe('canonical CLI and MCP discovery', () => {
       }
       expect(validate({ cursor: 'returned-token' })).toBe(true);
     }
+  });
+
+  // A package whose bin is one path installs it as the package's unscoped name.
+  it('names each tool by the command its package installs', () => {
+    const command = (dir: string): string => {
+      const { name, bin } = JSON.parse(readFileSync(new URL(`../../${dir}/package.json`, import.meta.url), 'utf8'));
+      expect(typeof bin, dir).toBe('string');
+      return String(name).replace(/^@[^/]+\//, '');
+    };
+    expect(toolPackage(TOOL_NAMES.LOCAL_SEARCH)).toBe(command('octocode-mcp'));
+    expect(toolPackage(TOOL_NAMES.GRAPH_QUERY)).toBe(command('octocode-graph'));
+    expect(toolPackage(TOOL_NAMES.GRAPH_BUILD)).toBe(command('octocode-graph'));
   });
 
   it('makes every help example an executable canonical JSON request', () => {

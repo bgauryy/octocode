@@ -33,7 +33,7 @@ Still open: the benchmark that decides whether the new default costs quality (T1
 - **F4:** `OCTOCODE_ENABLE_SECURITY=true` lists `securityCheck`.
 - **F5:** `clasify` is listed exactly when its key is set (unchanged).
 - **F6:** the tool catalog names each tool's section and the setting that turns it on.
-- **F7:** the graph MCP server and `octocode mcp install` still give local tools to a user who asks for them.
+- **F7:** the graph MCP server and `octocode-mcp install` still give local tools to a user who asks for them.
 - **F8:** the user docs describe sections, the new default and how to turn local tools on.
 
 The choice of what the plugins do (Q1) is the owner's and decides whether plugin users keep local tools
@@ -139,7 +139,7 @@ or renamed in one step with regeneration and the native change.
 | `tools.enableClone` | Extra opt-in of `ghCloneRepo` | `sections.ts`, `OCTOCODE_ENABLE_CLONE` | read |
 | `classification.api` | The key that turns the clasify section on, on both surfaces | `sections.ts`, `OCTOCODE_TYPESAFE_KEY` | read |
 | `ToolFamily` | Execution and policy scope | core `names.ts`, `id.rs` | read |
-| Catalog row | One tool in `octocode schema` | native CLI | changed: gains `section` |
+| Catalog row | One tool in `octocode-mcp schema` | native CLI | changed: gains `section` |
 
 Current flow, MCP surface:
 
@@ -181,12 +181,12 @@ which is why the measured instructions shrink with the tool list.
 | ID | Consumer | Before → after | Example | Accepted by |
 |---|---|---|---|---|
 | F1 | MCP host with no Octocode settings | lists 12 tools → lists the 7 external tools | `tools/list` with an empty home | V1 |
-| F2 | User who wants local tools on MCP | on without acting → on after `OCTOCODE_ENABLE_LOCAL=true` in the server entry, or `octocode config set local.enabled true` | `tools/list` then names `localSearch`, `localFetch`, `structureSearch`, `astSearch`, `lspSearch` | V2, V3 |
+| F2 | User who wants local tools on MCP | on without acting → on after `OCTOCODE_ENABLE_LOCAL=true` in the server entry, or `octocode-mcp config set local.enabled true` | `tools/list` then names `localSearch`, `localFetch`, `structureSearch`, `astSearch`, `lspSearch` | V2, V3 |
 | F3 | Agent on MCP | `ghCloneRepo` listed with cloning on even when nothing can read the checkout → listed only when the local section is on too | `OCTOCODE_ENABLE_CLONE=true` alone: `ghCloneRepo` absent | V4 |
 | F4 | User who wants advisory checks on MCP | `OCTOCODE_SECURITY_CHECKS=true` → `OCTOCODE_ENABLE_SECURITY=true` | `tools/list` names `securityCheck` | V5 |
 | F5 | User with a classification key | `clasify` listed when the key is set → the same | `OCTOCODE_TYPESAFE_KEY=<key>` lists `clasify` | V6 |
-| F6 | Agent or user reading the catalog | a tool that is off states the setting it needs → every tool also states its section | `octocode schema` rows carry `"section":"local"` | V7 |
-| F7 | Graph MCP user; user running `octocode mcp install` | graph tools listed because local tools default on → the graph launcher turns the local section on itself; the installer says local tools are off and how to turn them on | `octocode mcp install --enable-local true` writes the variable | V9, V10 |
+| F6 | Agent or user reading the catalog | a tool that is off states the setting it needs → every tool also states its section | `octocode-mcp schema` rows carry `"section":"local"` | V7 |
+| F7 | Graph MCP user; user running `octocode-mcp install` | graph tools listed because local tools default on → the graph launcher turns the local section on itself; the installer says local tools are off and how to turn them on | `octocode-mcp install --enable-local true` writes the variable | V9, V10 |
 | F8 | Reader of the docs | docs say local tools are on by default → docs describe the four sections and the new default | [CONFIGURATION.md](../CONFIGURATION.md#tool-availability-cli-and-mcp) | V11 |
 
 CLI callers observe one change only: the `section` field in the catalog (F6). Every tool the CLI offers today
@@ -240,14 +240,14 @@ hidden tool's `unavailableReason` reads "it needs local.enabled (OCTOCODE_ENABLE
 | `classification.api` | `OCTOCODE_TYPESAFE_KEY` | unset | none |
 
 `local.enabled` keeps `workspaceNarrowsTo: 'false'`. With a `false` default this makes it home-only in
-effect: the MCP server entry's environment, the home `.env` or `octocode config set local.enabled true` turn
+effect: the MCP server entry's environment, the home `.env` or `octocode-mcp config set local.enabled true` turn
 it on; a repository's `.octocoderc` cannot. That is the same trust rule the security and clone switches
 already have, and it is the reason not to loosen it.
 
 ### The configuration and Node layers
 
 The Node MCP launcher holds no tool or configuration logic today
-([index.ts](../../packages/octocode-mcp/src/index.ts) only starts `octocode mcp`), and it stays that way.
+([index.ts](../../packages/octocode-mcp/src/index.ts) only starts the native binary with its arguments), and it stays that way.
 The cleanups are in what surrounds it:
 
 - `@octocodeai/config` stays the only declaration of a setting. No launcher, plugin or script reads
@@ -262,7 +262,7 @@ The cleanups are in what surrounds it:
 - The graph launcher ([mcp-server.ts](../../packages/octocode-graph/src/runtime/mcp-server.ts)) sets
   `OCTOCODE_ENABLE_LOCAL: 'true'` beside `OCTOCODE_BETA: 'true'`, before `...process.env`, so a user's own
   `false` still wins.
-- `octocode mcp install` keeps `--enable-local <bool>` and `--pass-env`
+- `octocode-mcp install` keeps `--enable-local <bool>` and `--pass-env`
   ([mcp_install.rs](../../packages/octocode-native/crates/cli/src/cli/mcp_install.rs)). Without the flag it
   writes no variable, and its result states that local tools are off and gives the flag.
 
@@ -270,7 +270,7 @@ The cleanups are in what surrounds it:
 
 | Who | Effect | What they do |
 |---|---|---|
-| MCP user relying on default local tools | five tools disappear after upgrade | set `OCTOCODE_ENABLE_LOCAL=true` in the server entry, or run `octocode config set local.enabled true` once |
+| MCP user relying on default local tools | five tools disappear after upgrade | set `OCTOCODE_ENABLE_LOCAL=true` in the server entry, or run `octocode-mcp config set local.enabled true` once |
 | MCP user with `OCTOCODE_ENABLE_LOCAL=true` already set (the benchmark manifests) | none | nothing |
 | MCP user with `OCTOCODE_SECURITY_CHECKS=true` | `securityCheck` disappears until renamed | rename the variable |
 | MCP user with `OCTOCODE_ENABLE_CLONE=true` and local off | `ghCloneRepo` disappears | turn local on |
@@ -354,7 +354,7 @@ exists to gate). Reverses if: a GitHub tool learns to read a checkout by path.
 **D3: Sections gate MCP only; the CLI keeps every tool.** Evidence: `resolve` returns early for the CLI by
 design ("a CLI call is the user's own request"), and a CLI call adds nothing to a model's prompt. Reasoning:
 the cost being cut is the definitions a host loads; the CLI has none. Rejected: gate both surfaces (breaks
-skills and scripts that call `octocode localSearch`, for no saving). Reverses if: the owner wants one switch
+skills and scripts that call `octocode-mcp localSearch`, for no saving). Reverses if: the owner wants one switch
 to remove local access from a machine entirely.
 
 **D4: Flip the default instead of documenting the profile.** Evidence: 12 → 7 tools and 41,392 → 21,563
@@ -398,7 +398,7 @@ tool nowhere else. Rejected: the hedge alone (the agent cannot tell whether "ava
 
 | Risk | Detection or prevention |
 |---|---|
-| Users lose local tools silently on upgrade | release notes and the [upgrade guide](../V20.md) lead with it; `octocode mcp install` and `octocode config --json` state that local tools are off and the variable to set |
+| Users lose local tools silently on upgrade | release notes and the [upgrade guide](../V20.md) lead with it; `octocode-mcp install` and `octocode-mcp config --json` state that local tools are off and the variable to set |
 | Agents answer GitHub questions worse without clone-and-search | V8 measures it before the default ships; D4 reverses on a loss |
 | An old `OCTOCODE_SECURITY_CHECKS=true` is ignored silently | the rename table in the upgrade guide; whether config diagnostics flag an unknown `OCTOCODE_*` variable is unverified (Q3) |
 | Tests that assumed local-on-MCP by default fail | 21 Rust files reference the setting; each MCP-surface test sets it explicitly (T4) |
@@ -410,11 +410,11 @@ tool nowhere else. Rejected: the hedge alone (the agent cannot tell whether "ava
 | ID | What to make | Where | Serves | Depends on | Done when | State |
 |---|---|---|---|---|---|---|
 | T1 | `ToolSection`, required `ToolPolicy.section`, a value per tool, `section` in the catalog row type; core tests | `../octocode-mcp-host/packages/octocode-core/src/toolContract/names.ts`, `catalog.ts` | F6, P1 | P1, P2 | core tests pass; every tool has a section | done: core tests 2,032 pass, `toolSections.test.ts` added |
-| T2 | Regenerate the contract; generate `ToolSection` and `ToolId::section()` | `packages/octocode-config/contract/` (generated), `crates/runtime-base/build/tool_gen.rs`, `crates/runtime-base/src/id.rs` | F6 | T1 | `$DEV contracts:regen` then `$DEV build:dev` pass; `octocode schema` rows carry `section` | done: contract regenerated, `octocode schema` rows carry `section` |
+| T2 | Regenerate the contract; generate `ToolSection` and `ToolId::section()` | `packages/octocode-config/contract/` (generated), `crates/runtime-base/build/tool_gen.rs`, `crates/runtime-base/src/id.rs` | F6 | T1 | `$DEV contracts:regen` then `$DEV build:dev` pass; `octocode-mcp schema` rows carry `section` | done: contract regenerated, `octocode-mcp schema` rows carry `section` |
 | T3 | `section_setting`; `prerequisites` reads it; remove `id.is_local()` from the gate and the `securityCheck` arm of `mcp_opt_in`; tests that assert each section's gate from the table | `crates/runtime-base/src/execution/availability.rs`, `availability/tests.rs` | F3, F5 | T2 | `$DEV test:dev --crate octocode-runtime-base -- availability` passes; no behavior change yet except `ghCloneRepo` | done: `availability/tests.rs`, 3 new tests |
 | T4 | `local.enabled` default `false`, new description; regenerate; set the variable explicitly in every MCP-surface test that needs local tools | `packages/octocode-config/scripts/config-contract/declaration/sections.ts`, the 21 Rust test files, `packages/octocode-config/tests/config.test.ts` | F1, F2 | T3 | `$DEV gates` green; V1–V3 hold | done: Rust suite 9,611 pass |
 | T5 | Rename that switch to `enableSecurity` (under `tools`), `OCTOCODE_SECURITY_CHECKS` → `OCTOCODE_ENABLE_SECURITY`, with every reader and test in one step | `sections.ts`, `availability.rs`, `docs-verify.mjs`, `skills/octocode-research/references/tool-flow-carry.md` | F4 | T3 | no match for the old names outside the upgrade guide; V5 holds | done: `OCTOCODE_ENABLE_SECURITY` and `tools.enableSecurity`; the earlier variable and file key are read as aliases (D7) |
-| T6 | Graph launcher sets `OCTOCODE_ENABLE_LOCAL`; `octocode mcp install` result states the local state; `server.json` lists the variable | `packages/octocode-graph/src/runtime/mcp-server.ts`, `crates/cli/src/cli/mcp_install.rs`, `packages/octocode-mcp/server.json` | F7 | T4 | V9 and V10 hold | done: launcher, `server.json`, and the installer names the flag when the entry leaves local tools off |
+| T6 | Graph launcher sets `OCTOCODE_ENABLE_LOCAL`; `octocode-mcp install` result states the local state; `server.json` lists the variable | `packages/octocode-graph/src/runtime/mcp-server.ts`, `crates/cli/src/cli/mcp_install.rs`, `packages/octocode-mcp/server.json` | F7 | T4 | V9 and V10 hold | done: launcher, `server.json`, and the installer names the flag when the entry leaves local tools off |
 | T7 | `docs-verify` computes the default MCP list from the contract and checks the manifest's conditional notes | `skills-dev/octocode-dev/scripts/docs-verify.mjs`, `packages/octocode-mcp/manifest.json` | F8 | T4 | `$DEV gates` docs row green; the script names no tool | done: `docs-verify` and `sync-manifest.mjs` read the section from the contract |
 | T8 | User docs: sections table, new default, local profile in place of the remote profile, settings table, rename table, tool counts | `docs/CONFIGURATION.md`, `docs/OCTOCODE_MCP.md`, `docs/OCTOCODE_TOOLS.md`, `docs/OCTOCODE_CLI.md`, `docs/V20.md`, `README.md`, `packages/octocode-mcp/README.md`, `packages/octocode-benchmark/TESTING_ENV.md` | F8 | T4, T5 | V11 holds | done |
 | T9 | Plugin and extension launch configs per Q1; audit public skills for local-tool assumptions | `packages/octocode-claude-plugin/.mcp.json`, `packages/octocode-codex-plugin/`, `packages/octocode-vscode/`, `skills/` | F7, P3 | T4, P3 | `$DEV skills:check` passes; each plugin's `tools/list` matches the Q1 answer | done for the launch configs (the plugins and the VS Code extension turn local tools on; the owner may reverse it); the setup skill passes `--enable-local true` |
@@ -447,15 +447,15 @@ core publishes first.
 - **V2 (F2):** given `OCTOCODE_ENABLE_LOCAL=true`, when the client calls `tools/list`, then the five local
   tools are added and the instructions contain their route lines.
 - **V3 (F2):** given a workspace `.octocoderc` with `{"local":{"enabled":true}}` and nothing else, when the
-  client calls `tools/list`, then no local tool is listed and `octocode config --json` reports the narrowing.
+  client calls `tools/list`, then no local tool is listed and `octocode-mcp config --json` reports the narrowing.
 - **V4 (F3):** given `OCTOCODE_ENABLE_CLONE=true` alone, when the client calls `tools/list`, then
-  `ghCloneRepo` is absent and `octocode schema` gives its reason as `local.enabled`; with
+  `ghCloneRepo` is absent and `octocode-mcp schema` gives its reason as `local.enabled`; with
   `OCTOCODE_ENABLE_LOCAL=true` added it is listed.
 - **V5 (F4):** given `OCTOCODE_ENABLE_SECURITY=true`, when the client calls `tools/list`, then
   `securityCheck` is listed; given only `OCTOCODE_SECURITY_CHECKS=true`, it is not.
 - **V6 (F5):** given a nonblank `OCTOCODE_TYPESAFE_KEY`, when the client calls `tools/list`, then
   `clasify` is listed; given a blank value, it is not, on both surfaces.
-- **V7 (F6):** given any configuration, when a user runs `octocode schema`, then every row has a `section`
+- **V7 (F6):** given any configuration, when a user runs `octocode-mcp schema`, then every row has a `section`
   that equals the core policy, and the CLI's tool set is the same as before the change.
 - **V8 (F1):** given the 30 GitHub questions, three interleaved passes and the harness in
   [METHOD.md](../../packages/octocode-benchmark/METHOD.md), when an arm with local tools off is compared with
@@ -464,7 +464,7 @@ core publishes first.
   bound above 1.00 reverses D4.
 - **V9 (F7):** given the graph MCP server with no settings, when a client calls `tools/list`, then
   `graphBuild` and `graphQuery` are listed; given `OCTOCODE_ENABLE_LOCAL=false`, they are not.
-- **V10 (F7):** given `octocode mcp install --enable-local true`, when the client config is read, then the
+- **V10 (F7):** given `octocode-mcp install --enable-local true`, when the client config is read, then the
   server entry holds `OCTOCODE_ENABLE_LOCAL=true`; without the flag the entry holds no such variable and the
   command's output names the flag.
 - **V11 (F8):** given the built docs, when `$DEV gates` runs, then `docs-verify` passes with "MCP starts

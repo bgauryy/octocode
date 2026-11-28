@@ -1,7 +1,7 @@
-//! What a person sees and changes through `octocode config`: `.octocoderc`
+//! What a person sees and changes through `octocode-mcp config`: `.octocoderc`
 //! layering, `get`, `check`, `list` and `set`. Providers: `provider_host`.
 use super::*;
-use octocode_runtime_base::config::{CONFIG_FIELDS, KNOWN_ENV};
+use octocode_runtime_base::config::{CONFIG_FIELDS, KNOWN_ENV, UNKNOWN_CONFIG_CODE};
 use std::process::Output;
 
 pub(super) const HOST_ENV: &str = "OCTOCODE_TYPESAFE_HOST";
@@ -249,6 +249,42 @@ fn list_prints_one_line_per_setting_with_its_default() {
     assert!(line.contains("off"), "{line}");
     assert!(line.contains("targeted"), "{line}");
     assert!(line.contains("home"), "{line}");
+}
+
+/// A v19 key left in `.octocoderc` is an unknown key: `config list`, where an
+/// upgrader checks settings, reports it as `config --json` does.
+#[test]
+fn list_reports_the_diagnostics_config_reports_in_text_and_json() {
+    let workspace = Workspace::new();
+    home_rc(
+        &workspace,
+        r#"{"local":{"enableClone":true},"lsp":{"prewarm":"off"}}"#,
+    );
+    let shown = json_of(&config(&workspace, &["--json"]))["diagnostics"].clone();
+    let items = shown.as_array().expect("diagnostics");
+    assert!(
+        items.iter().any(|item| item["code"] == UNKNOWN_CONFIG_CODE
+            && item["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("local.enableClone"))),
+        "{shown}"
+    );
+    let listed = config(&workspace, &["list", "--json"]);
+    assert_eq!(listed.status.code(), Some(0), "{}", errors(&listed));
+    assert_eq!(json_of(&listed)["diagnostics"], shown);
+    let output = config(&workspace, &["list"]);
+    assert_eq!(output.status.code(), Some(0), "{}", errors(&output));
+    let body = text(&output);
+    for item in items {
+        let (message, code) = (item["message"].as_str().unwrap(), &item["code"]);
+        let path = item["source_path"].as_str().unwrap();
+        assert!(
+            body.lines().any(|line| line.contains(path)
+                && line.contains(message)
+                && line.contains(&format!("[{}]", code.as_str().unwrap()))),
+            "{item} missing from:\n{body}"
+        );
+    }
 }
 
 // ─── `.octocoderc` format and layering ─────────────────────────────────

@@ -210,6 +210,18 @@ test('formatResult lists every row with its location, and candidates to re-run',
   assert.match(formatResult(runQuery(D, 'impact util.mjs')), /candidates \(re-run one\):\n {2}impact b\/util\.mjs/);
 });
 
+test('formatResult lists file records by location; their folder group is not a --group fold', () => {
+  const data = fixture();
+  for (const f of data.files) f.group = f.id.split('/')[0]; // an exported file node names its folder group
+  const r = runQuery(data, 'files a/x.mjs:11 b/p.mjs');
+  const text = formatResult(r);
+  assert.doesNotMatch(text, /undefined/);
+  assert.deepEqual(text.split('\n').slice(1), r.rows.map(x => `  ${x.loc.path}:${x.loc.line}`));
+  const folded = runQuery(data, 'files a/x.mjs b/p.mjs --group dir');
+  assert.deepEqual(formatResult(folded).split('\n').slice(1), folded.rows.map(x => `  ${x.id}  ${x.count} row`));
+  assert.deepEqual(folded.rows.map(x => x.count), [1, 1]);
+});
+
 test('walks follow strong edges by default; --weak adds edges backed only by name-bound medium/low calls', () => {
   const files = ['a.ts', 'b.ts', 'c.ts'].map((id) => ({ id, chunk: 'x' }));
   const data = { files, imports: [{ source: 'b.ts', target: 'a.ts' }], calls: [{ source: 'c.ts#f', target: 'a.ts#g', count: 3, confidence: 'medium', via: 'graph' }], symbols: [], declarations: [] };
@@ -485,7 +497,7 @@ test('callers state what they cannot see: other chunks need LSP, Rust macros nee
   assert.match(r.warnings[0], /other chunks .*\(functions in hub files\)/);
   assert.deepEqual(r.next.confirm, { tool: 'lspSearch', input: { queries: [{ operation: 'callers', path: '/repo/b/p.mjs', symbolName: 'start', line: 40 }] } });
   assert.match(r.summary, /may be incomplete/);
-  assert.match(formatResult(r), /^confirm: octocode lspSearch/m);
+  assert.match(formatResult(r), /^confirm: octocode-mcp lspSearch/m);
   const rust = { ...D, files: [...D.files, file('r/lib.rs', 'r')], symbols: [...D.symbols, sym('r/lib.rs#go', 3)], calls: [...D.calls, call('a/x.mjs#main', 'r/lib.rs#go')] };
   assert.match(runQuery(rust, 'callers r/lib.rs#go').warnings.join(' '), /Rust macro/);
   assert.equal(runQuery(multi, 'about b/p.mjs#start').next.confirm.tool, 'lspSearch');
@@ -519,7 +531,7 @@ test('answers hand over the next Octocode call: read the best hit or the declara
   assert.deepEqual(about.next.read, { tool: 'localFetch', input: { queries: [{ path: '/repo/a/y.mjs', ranges: [{ startLine: 20, endLine: 20 }] }] } });
   assert.deepEqual(runQuery(D, 'about a/y.mjs').next.read.input.queries, [{ path: '/repo/a/y.mjs' }]);
   assert.equal(runQuery(D, 'search start').next.read.input.queries[0].path, '/repo/b/p.mjs');
-  assert.match(formatResult(about), /^read: octocode localFetch/m);
+  assert.match(formatResult(about), /^read: octocode-mcp localFetch/m);
 });
 
 test('cycle with no file lists every measured cycle, largest first, with all its members', () => {

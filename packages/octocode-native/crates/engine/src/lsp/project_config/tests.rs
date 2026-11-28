@@ -149,6 +149,7 @@ fn a_configured_database_directory_is_watched() {
         env: None,
         max_memory_mb: None,
         source: crate::lsp::types::ServerSource::Path,
+        light_load: false,
     };
     let mut watch = ProjectConfigWatch::new(NAMES)
         .with_files(crate::lsp::clangd_database::fixed_database_files(&config));
@@ -183,6 +184,7 @@ fn modifying_a_configured_database_is_a_change() {
         env: None,
         max_memory_mb: None,
         source: crate::lsp::types::ServerSource::Path,
+        light_load: false,
     };
     let mut watch = ProjectConfigWatch::new(NAMES)
         .with_files(crate::lsp::clangd_database::fixed_database_files(&config));

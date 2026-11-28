@@ -10,7 +10,7 @@ pub struct Output;
 /// request (a retry asks the same server the same thing); the rest works
 /// without the server. The one Timeout tip, on a row and on a request-level
 /// failure.
-pub(super) const TIMEOUT_TIP: &str = "Retry once if the error says the server was still working; if it was idle, a retry asks it again: use astSearch/localSearch + localFetch.";
+pub(super) const TIMEOUT_TIP: &str = "Retry once if the error says the server was still working (a retry continues its load); if it was idle, a retry only repeats the wait: use astSearch or localSearch, then localFetch, instead.";
 
 /// The query's `operation` and whether it names a `path`: the two facts the
 /// tips depend on.

@@ -12,7 +12,7 @@
       "interface": {
         "displayName": "Octocode",
         "shortDescription": "Research and understand code",
-        "longDescription": "Search local projects and GitHub repositories, trace code behavior, and use the public Octocode skills. Runs the MCP server on your computer. Authenticated GitHub access uses your locally configured credentials; GitHub CLI login is recommended. Node.js and npm are required. Some skills need additional tools or services, configured separately.",
+        "longDescription": "Search local projects and GitHub repositories, trace code behavior, and use the public Octocode skills. Runs the MCP server on your computer. Authenticated GitHub access uses your locally configured credentials: sign in once with `npx -y octocode-mcp auth login`, or use a GitHub CLI login. Node.js 24.15 or later and npm are required. Some skills need additional tools or services, configured separately.",
         "developerName": "Guy Bary",
         "category": "Developer Tools",
         "capabilities": [
@@ -24,8 +24,8 @@
         "supportURL": "https://github.com/bgauryy/octocode/issues",
         "privacyPolicyURL": "https://github.com/bgauryy/octocode/blob/main/PRIVACY.md",
         "termsOfServiceURL": "https://github.com/bgauryy/octocode/blob/main/TERMS.md",
-        "composerIcon": "./assets/logo.png",
-        "logo": "./assets/logo.png",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png",
         "defaultPrompt": [
           "Set up Octocode for this project.",
           "Trace how authentication works in this repository.",

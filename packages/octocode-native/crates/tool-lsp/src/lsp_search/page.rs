@@ -205,6 +205,7 @@ pub(super) async fn run_target(
     pool: &LspClientPool,
     paths: &PathPolicy,
     security: &octocode_runtime_base::security::ContentSecurity,
+    saved_symbols: &symbol_cache::SavedSymbols,
     response_window: Option<usize>,
 ) -> Result<Value, Exit> {
     // How long this page has waited, for a row that ends on a load.
@@ -239,6 +240,31 @@ pub(super) async fn run_target(
         (anchor.line, anchor.character),
         lsp_search_query::symbol_name(query).unwrap_or_default(),
     ));
+    // An outline or workspace-symbol answer the server gave for unchanged
+    // code answers at once while that server is not ready, and starts it
+    // (`symbol_cache`); a ready server answers live.
+    let mut saved =
+        symbol_cache::Lookup::start(saved_symbols, query, target, &scope, document.as_ref());
+    if let Some(lookup) = saved.as_mut()
+        && let Some(answer) = lookup
+            .saved(saved_symbols, pool, &target.config, cancel)
+            .await?
+    {
+        symbol_cache::warm(pool, target);
+        return symbol_cache::Hit {
+            query,
+            target,
+            scope: &scope,
+            document: document.as_deref(),
+            sources: &mut sources,
+            anchor,
+            budget: octocode_runtime_base::response::page_windows::page_budget(response_window),
+            started,
+            cancel,
+        }
+        .row(answer)
+        .await;
+    }
     let session = open_session(
         query,
         target,
@@ -278,6 +304,8 @@ pub(super) async fn run_target(
     // name it.
     let snippet_policy = snippet_policy(paths).shared_reads();
     let load_deadline = session.client.load_deadline();
+    // The raw answer the operation receives, for the saved answers.
+    let received = symbol_cache::Received::default();
     // Absence needs evidence: an empty answer stands only once the server
     // shows it has finished loading. A later page reads the first page's
     // answers, which were judged when they were asked.
@@ -301,7 +329,7 @@ pub(super) async fn run_target(
         };
         // A cold server may take most of a minute on its first question,
         // and the load an empty answer waits out as long: both say so.
-        let mut row = reporting(ASKING, &session.config, operation.run())
+        let mut row = reporting(ASKING, &session.config, received.scope(operation.run()))
             .await
             .map_err(|failure| session_failed(query, target, &session, failure))?;
         if lsp_search_query::snapshot(query).is_some() || !claims_absence(&row) {
@@ -415,6 +443,14 @@ pub(super) async fn run_target(
     }
     if let Some(key) = memo {
         key.keep(&row, &session.client, cancel);
+    }
+    // A complete first page of the target's own server is saved for a later
+    // request that finds the server not ready.
+    if let Some(lookup) = saved
+        && session.fell_back_from.is_none()
+        && lsp_search_query::snapshot(query).is_none()
+    {
+        lookup.keep(saved_symbols, &row, &received, cancel).await?;
     }
     Ok(row)
 }

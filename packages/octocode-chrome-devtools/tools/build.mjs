@@ -63,7 +63,7 @@ const runtime = await build({
   target: 'node24',
   minify: true,
   legalComments: 'eof',
-  alias: { 'octocode-mcp-cli': join(root, '../octocode-mcp-cli/src/index.ts') },
+  alias: { '@octocodeai/mcp-to-cli': join(root, '../mcp-to-cli/src/index.ts') },
   banner: {
     js: "import { createRequire as bundleRequire } from 'node:module'; const require = bundleRequire(import.meta.url);",
   },

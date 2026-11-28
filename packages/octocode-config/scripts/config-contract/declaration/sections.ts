@@ -141,7 +141,7 @@ export const sections: ContractInput['sections'] = {
         type: 'enum',
         values: ['prompt', 'off', 'auto'],
         description:
-          'Whether `octocode lsp-server install` may download a managed language server: prompt (ask), off, or auto.',
+          'Whether `octocode-mcp lsp-server install` may download a managed language server: prompt (ask), off, or auto.',
         env: {
           name: 'OCTOCODE_LSP_AUTO_INSTALL',
           dotenv: 'home',
@@ -175,7 +175,7 @@ export const sections: ContractInput['sections'] = {
         type: 'enum',
         values: ['targeted', 'all', 'off'],
         description:
-          "Language-server prewarm: targeted warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers; all also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. Only languages with a configured server start, and each start indexes a whole project: targeted avoids unrelated server starts, but a lookup before any read or search can take seconds.",
+          "Language-server prewarm: targeted warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. Only languages with a configured server start, and each start indexes a whole project: targeted avoids unrelated server starts, but a lookup before any read or search can take seconds.",
         env: {
           name: 'OCTOCODE_LSP_PREWARM',
           normalize: 'lower',

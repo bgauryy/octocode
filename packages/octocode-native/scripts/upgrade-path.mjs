@@ -1,25 +1,26 @@
 #!/usr/bin/env node
 // Upgrade-path check for one release line: installs the published (`--from`)
-// launchers, uses them and writes state, upgrades to the local tarballs in
-// `--packages`, checks the new launchers read that state, rolls back, and
-// covers global, npx and skipped-optional-dependency installs. Every install,
-// home, cache, npm prefix and temp dir lives under one temporary root.
+// `octocode-mcp`, uses it and writes state, upgrades to the local tarballs in
+// `--packages`, checks the new package (the MCP server and the CLI) reads that
+// state, rolls back, and covers global, npx and skipped-optional-dependency
+// installs. Every install, home, cache, npm prefix and temp dir lives under one
+// temporary root.
 //
 //   node packages/octocode-native/scripts/upgrade-path.mjs --packages <dir> \
-//     [--from octocode@20.1.0,octocode-mcp@19.1.0] --json <out.json> [--keep]
+//     [--from octocode-mcp@19.1.0] --json <out.json> [--keep]
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
-  callText, findTarballs, graphResultIds, graphVerdict, isolatedEnv, killTree, listDaemons, listFiles,
-  McpSession, packageDir, parseArgs, readJson, run, sameVersion, shim, USAGE,
+  binPath, callText, findTarballs, graphResultIds, graphVerdict, isolatedEnv, killTree, listDaemons, listFiles,
+  LAUNCHERS, McpSession, packageDir, parseArgs, readJson, run, sameVersion, shim, USAGE,
 } from './upgrade-path-lib.mjs';
 import { pathChecks } from './upgrade-path-steps.mjs';
 
 const require = createRequire(import.meta.url);
-const { getPlatformSuffix, platformPackageName } = require('../bin/platform.cjs');
+const { executableName, getPlatformSuffix, platformPackageName } = require('../bin/platform.cjs');
 
 const DUMMY_TOKEN = 'ghp_upgradePathDummyToken000000000000000';
 const NPM = shim('npm');
@@ -132,19 +133,22 @@ function newProject(name) {
   return dir;
 }
 
-/** Start an MCP session from an installed `octocode-mcp` (node + its `bin` entry, the file the shim runs). */
+/**
+ * Start an MCP session from an installed `octocode-mcp` as a client does: its
+ * command bare, through the shim npm wrote (the bin may be the native binary).
+ */
 function startMcp(installDir, kind, extraEnv = {}) {
-  const pkg = packageDir(installDir, 'octocode-mcp', kind);
-  const manifest = readJson(join(pkg, 'package.json'));
-  const entry = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin['octocode-mcp'];
-  return mcpCommand(process.execPath, [join(pkg, entry)], extraEnv);
+  return mcpCommand(binPath(installDir, 'octocode-mcp', kind), [], extraEnv);
 }
 
-/** An MCP client session; a dummy GitHub token keeps every credential lookup off the OS store. */
+/**
+ * An MCP client session; a dummy GitHub token keeps every credential lookup off the OS store. Local tools are on, as
+ * `install --enable-local true` writes them (v20 lists them only on request); a step's `extraEnv` can still override.
+ */
 function mcpCommand(command, args, extraEnv = {}) {
   const session = new McpSession(command, args, {
     cwd: workspace,
-    env: { ...env, GITHUB_TOKEN: DUMMY_TOKEN, ...extraEnv },
+    env: { ...env, GITHUB_TOKEN: DUMMY_TOKEN, OCTOCODE_ENABLE_LOCAL: 'true', ...extraEnv },
   });
   sessions.add(session);
   return session;
@@ -222,14 +226,24 @@ function artifactSearch(bin) {
   return result;
 }
 
-// The graph tools through their generated CLI commands, scoped to the workspace root.
+// The graph tools through their generated CLI commands, scoped to the workspace root: behind the graph
+// distribution's `__graph` selector (what `octocode-graph` runs), or top-level on a binary from before it.
+function graphTool(bin, name, input) {
+  const selector = exec(bin, ['__graph', 'schema', name]).status === 0 ? ['__graph'] : [];
+  return exec(bin, [...selector, name, '--json', JSON.stringify(input)], { cwd: workspace });
+}
+
+/** Whether `bin` serves the graph tools, behind `__graph` or top-level. */
+function hasGraph(bin) {
+  return exec(bin, ['__graph', 'schema', 'graphBuild']).status === 0 || exec(bin, ['schema', 'graphBuild']).status === 0;
+}
+
 function graphBuild(bin) {
-  return exec(bin, ['graphBuild', '--json', JSON.stringify({ queries: [{ path: '.' }] })], { cwd: workspace });
+  return graphTool(bin, 'graphBuild', { queries: [{ path: '.' }] });
 }
 
 function graphCallers(bin) {
-  const query = { operation: 'callers', path: '.', target: 'src/util.ts#helper' };
-  return exec(bin, ['graphQuery', '--json', JSON.stringify({ queries: [query] })], { cwd: workspace });
+  return graphTool(bin, 'graphQuery', { queries: [{ operation: 'callers', path: '.', target: 'src/util.ts#helper' }] });
 }
 
 function startOldDaemon(binary) {
@@ -242,19 +256,25 @@ function startOldDaemon(binary) {
   return { child, socket, exit };
 }
 
-/** The installed platform binary: hoisted, or nested under the package that depends on it. */
+/**
+ * The installed platform binary, hoisted or nested under the package that
+ * depends on it: the one file besides its README the installed manifest ships,
+ * so a published release is read as it was packed.
+ */
 function nativeBinary(dir, kind) {
   const name = platformPackageName(suffix);
-  const file = process.platform === 'win32' ? 'octocode.exe' : 'octocode';
   const candidates = [
     packageDir(dir, name, kind),
-    ...['octocode', 'octocode-mcp', '@octocodeai/octocode-native'].map(parent => join(packageDir(dir, parent, kind), 'node_modules', name)),
-  ].map(candidate => join(candidate, file));
-  return candidates.find(candidate => existsSync(candidate)) ?? candidates[0];
+    ...[...LAUNCHERS, '@octocodeai/octocode-native'].map(parent => join(packageDir(dir, parent, kind), 'node_modules', name)),
+  ];
+  const installed = candidates.find(candidate => existsSync(join(candidate, 'package.json')));
+  if (!installed) return join(candidates[0], executableName());
+  const file = readJson(join(installed, 'package.json')).files?.find(entry => entry !== 'README.md') ?? executableName();
+  return join(installed, file);
 }
 
 async function resolveFrom() {
-  for (const name of ['octocode', 'octocode-mcp']) {
+  for (const name of LAUNCHERS) {
     if (options.from[name]) {
       report.from[name] = options.from[name];
       continue;
@@ -279,7 +299,7 @@ async function cleanup() {
 }
 
 const context = {
-  DUMMY_TOKEN, NPX, artifactSearch, cliLocalSearch, dirs, env, exec, graphBuild, graphCallers, graphResultIds, graphVerdict, listDaemons,
+  DUMMY_TOKEN, NPX, artifactSearch, cliLocalSearch, dirs, env, exec, graphBuild, graphCallers, graphResultIds, graphVerdict, hasGraph, listDaemons,
   listFiles, mcpCheck, mcpCommand, mcpLocalSearch, nativeBinary, newProject, npm, report, root,
   startMcp, startOldDaemon, step, tarballs, tgz, workspace, suffix,
   get current() { return current; },
@@ -288,7 +308,7 @@ const context = {
 let exitCode = 0;
 try {
   await resolveFrom();
-  console.log(`upgrade-path: ${report.from.octocode} / octocode-mcp ${report.from['octocode-mcp']} → ${tarballs.version} on ${suffix}; root ${root}`);
+  console.log(`upgrade-path: octocode-mcp ${report.from['octocode-mcp']} → ${tarballs.version} on ${suffix}; root ${root}`);
   await pathChecks(context);
 } catch (error) {
   report.fatal = String(error.stack ?? error);

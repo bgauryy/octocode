@@ -21,7 +21,8 @@ plan.json, one entry per task from its task contract (unknown fields are kept bu
   reported: the worker says done, not yet verified; accepted: its acceptance check passed on current inputs;
   blocked: waiting on authority or input outside the plan. Only an accepted producer makes its output available.
 
---plan prints {"ok","counts","changed","cycles","missingProducers","writerConflicts","ready","waiting","neverReady","stale"}:
+--plan prints {"ok","counts","changed","cycles","missingProducers","writerConflicts","ready","waiting","failed","neverReady",
+"stale"}:
   cycles            [[task ids]]: tasks that wait on each other through inputs nobody can supply yet
   missingProducers  [{"task","input"}]: an input no task outputs and "available" does not list
   writerConflicts   [{"tasks":[a,b],"boundary","kind"}]: kind "output" (two producers of one artifact) or "scope"
@@ -29,6 +30,8 @@ plan.json, one entry per task from its task contract (unknown fields are kept bu
                     they are not both accepted (cancelled tasks never conflict)
   ready             pending tasks whose inputs are all available: dispatchable once their conflicts are resolved
   waiting           [{"id","on":[inputs],"blocked"}]: pending or blocked tasks that can still become ready
+  failed            [{"id","blocks":[ids]}]: each failed task and the waiting tasks that wait on it, directly or
+                    through other tasks; redo or reassign it to release them (not a defect: the exit code ignores it)
   neverReady        [{"id","cause","via"}]: cause cycle, missing-producer or cancelled-producer; via is the chain
   stale             with --changed: [{"id","status","via"}] downstream tasks whose evidence or running work used the
                     changed input (status running, reported, accepted or failed); tasks not listed keep their evidence.
@@ -193,6 +196,16 @@ export function analyzePlan({ tasks, available }, changed = []) {
     else waiting.push({ id: task.id, on, blocked: task.status === 'blocked' });
   }
 
+  // Failed: each failed task and the waiting tasks held by it, directly or through tasks that wait on it.
+  const waitedBy = new Map([...tasks.keys()].map(id => [id, []]));
+  for (const [id, sources] of waitsOn) for (const producer of sources) waitedBy.get(producer).push(id);
+  const failed = [...tasks.values()].filter(task => task.status === 'failed').map(task => {
+    const held = new Set();
+    const pending = [task.id];
+    while (pending.length) for (const next of waitedBy.get(pending.shift())) if (!held.has(next)) { held.add(next); pending.push(next); }
+    return { id: task.id, blocks: waiting.map(row => row.id).filter(id => held.has(id)) };
+  });
+
   // Writers: two producers of one artifact, or overlapping scope, with no dependency ordering them.
   const ancestors = new Map();
   const ancestorsOf = id => {
@@ -217,7 +230,7 @@ export function analyzePlan({ tasks, available }, changed = []) {
   }
 
   const staleRows = [...stale].map(([id, via]) => ({ id, status: tasks.get(id).status, via }));
-  const result = { cycles, missingProducers, writerConflicts, ready, waiting, neverReady, stale: staleRows };
+  const result = { cycles, missingProducers, writerConflicts, ready, waiting, failed, neverReady, stale: staleRows };
   const counts = Object.fromEntries(Object.entries(result).map(([key, value]) => [key, value.length]));
   const defects = cycles.length + missingProducers.length + writerConflicts.length + neverReady.length;
   return { ok: defects === 0, counts, changed, ...result };

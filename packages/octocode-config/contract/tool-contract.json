@@ -28393,7 +28393,7 @@
     "restart": "branch",
     "retry": "branch"
   },
-  "fingerprint": "9899141f96678239809f83ac6cd3d4fddee9926afe762815b79787cd893e9e5c",
+  "fingerprint": "668af7d0557501950d539f07d7b9a57ccf1e580f341f636abb54ee85274a009e",
   "limits": {
     "defaultReadContextLines": 0,
     "defaultResponseChars": 20000,
@@ -32197,7 +32197,7 @@
             "maxDepth": 2,
             "operation": "tree",
             "owner": "bgauryy",
-            "path": "packages/octocode",
+            "path": "packages/octocode-mcp",
             "repo": "octocode"
           },
           "fields": [
@@ -32498,7 +32498,7 @@
         {
           "example": {
             "owner": "bgauryy",
-            "path": "packages/octocode/src/index.ts",
+            "path": "packages/octocode-mcp/src/index.ts",
             "repo": "octocode"
           },
           "fields": [
@@ -32519,7 +32519,7 @@
         {
           "example": {
             "owner": "bgauryy",
-            "path": "packages/octocode/src/index.ts",
+            "path": "packages/octocode-mcp/src/index.ts",
             "ranges": [
               {
                 "endLine": 30,
@@ -32552,7 +32552,7 @@
               "function"
             ],
             "owner": "bgauryy",
-            "path": "packages/octocode/src/index.ts",
+            "path": "packages/octocode-mcp/src/index.ts",
             "repo": "octocode"
           },
           "fields": [
@@ -32580,7 +32580,7 @@
         {
           "example": {
             "owner": "bgauryy",
-            "path": "packages/octocode/src/index.ts",
+            "path": "packages/octocode-mcp/src/index.ts",
             "repo": "octocode",
             "view": "compact"
           },
@@ -32603,7 +32603,7 @@
         {
           "example": {
             "owner": "bgauryy",
-            "path": "packages/octocode/src/index.ts",
+            "path": "packages/octocode-mcp/src/index.ts",
             "ranges": [
               {
                 "endLine": 30,
@@ -32635,7 +32635,7 @@
         {
           "example": {
             "owner": "bgauryy",
-            "path": "packages/octocode/src/index.ts",
+            "path": "packages/octocode-mcp/src/index.ts",
             "repo": "octocode",
             "view": "symbols"
           },
@@ -33005,7 +33005,7 @@
           "example": {
             "operation": "commit",
             "owner": "bgauryy",
-            "path": "packages/octocode",
+            "path": "packages/octocode-mcp",
             "repo": "octocode"
           },
           "fields": [

@@ -492,7 +492,7 @@ fn a_rejected_call_names_an_accepted_example() {
             "{tool}: {lines:?}"
         );
         assert!(
-            !envelope.to_string().contains("octocode schema"),
+            !envelope.to_string().contains("octocode-mcp schema"),
             "{tool}: no CLI command in a transport-neutral answer: {envelope}"
         );
         assert!(

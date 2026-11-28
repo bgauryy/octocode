@@ -12,7 +12,7 @@ import { ROOT } from './lib/workspaces.mjs';
 
 const require = createRequire(import.meta.url);
 const NATIVE = path.join(ROOT, 'packages', 'octocode-native');
-const { executableName, getPlatformSuffix } = require(path.join(NATIVE, 'bin', 'platform.cjs'));
+const { NATIVE_BINARY, executableName, getPlatformSuffix } = require(path.join(NATIVE, 'bin', 'platform.cjs'));
 const { SMOKE_TIMEOUT_MS } = require(path.join(NATIVE, 'scripts', 'stage-binary.cjs'));
 
 export const PINS = path.join(ROOT, '.octocode', 'octocode-dev', 'pins');
@@ -22,13 +22,13 @@ const RECORD = 'pin.json';
 
 const HELP = `Usage: node skills-dev/octocode-dev/scripts/pin.mjs [--from <binary>] [--dir <pins dir>]
 
-Freezes the built native binary as the round's pin: copies it to <dir>/<version>-<sha12>/octocode (default dir
+Freezes the built native binary as the round's pin: copies it to <dir>/<version>-<sha12>/octocode-mcp (default dir
 .octocode/octocode-dev/pins/ under the repo, gitignored), runs the copy's --version, and prints
 {ok, path, sha256, version, source, reused, previous, removed}. Retests run "path" (the launchers take it as
 NODE_ENV=development OCTOCODE_NATIVE_BIN=<path>). Pinning bytes already pinned reuses that pin and makes it current.
 Keeps the current and previous pin and deletes older ones (listed in "removed").
 
-  --from <binary>   pin this binary instead of the host's staged one (packages/octocode-native/npm/<host>/octocode,
+  --from <binary>   pin this binary instead of the host's staged one (packages/octocode-native/npm/<host>/octocode-mcp,
                     which \`dev build:dev\` writes)
   --dir <dir>       the pins folder
 
@@ -48,7 +48,7 @@ class PinError extends Error {
 export function stagedBinary() {
   const suffix = getPlatformSuffix();
   if (!suffix) throw new PinError('noBinary', `no native platform package for ${process.platform}-${process.arch}`);
-  return path.join(NATIVE, 'npm', suffix, executableName('octocode'));
+  return path.join(NATIVE, 'npm', suffix, executableName());
 }
 
 function sha256(file) {
@@ -63,10 +63,12 @@ function sha256(file) {
   return hash.digest('hex');
 }
 
-/** `octocode 20.2.0+54a1f44b` → `20.2.0+54a1f44b`; the copy must run on this machine. */
+const VERSION_LINE = new RegExp(`^${NATIVE_BINARY} (\\S+)\\s*$`);
+
+/** `octocode-mcp 20.2.0+54a1f44b` → `20.2.0+54a1f44b`; the copy must run on this machine. */
 function versionOf(binary) {
   const ran = spawnSync(binary, ['--version'], { encoding: 'utf8', timeout: SMOKE_TIMEOUT_MS });
-  const version = /^octocode (\S+)\s*$/.exec(ran.stdout ?? '')?.[1];
+  const version = VERSION_LINE.exec(ran.stdout ?? '')?.[1];
   if (ran.status !== 0 || !version) {
     const why = ran.error?.message ?? (`${ran.stderr ?? ''}${ran.stdout ?? ''}`.trim() || `exit ${ran.status}`);
     throw new PinError('binaryFailed', `${binary} --version failed: ${why}`);

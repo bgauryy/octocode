@@ -1,6 +1,7 @@
 //! One tool command: its JSON input, where it runs, and what an interrupt does.
 use super::commands::{self, ToolArgs};
 use super::output::Printed;
+use super::tool_package::ToolPackage;
 use super::{OutputMode, cli_host, serve, start_failed};
 use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::{Channel, HostOptions, RuntimeError, ToolRuntime};
@@ -77,9 +78,10 @@ pub(in crate::cli) fn stderr_is_terminal() -> bool {
 /// The JSON input of a tool command, supplied inline or through --input;
 /// with `--content -`, stdin is its one row's `content`.
 pub(super) fn tool_input(tool: &str, args: &ToolArgs) -> Result<Value, String> {
+    let cli = ToolPackage::for_name(tool).cli();
     if args.input.is_some() && !args.args.is_empty() {
         return Err(format!(
-            "--input reads the query; drop the other arguments. Usage: octocode {tool} --help"
+            "--input reads the query; drop the other arguments. Usage: {cli} {tool} --help"
         ));
     }
     if args.content_stdin
@@ -89,7 +91,7 @@ pub(super) fn tool_input(tool: &str, args: &ToolArgs) -> Result<Value, String> {
             .is_some_and(|path| path.as_os_str() == "-")
     {
         return Err(format!(
-            "--content - and --input - both read stdin: pass the JSON as an argument or with --input FILE. Usage: octocode {tool} --content - '<json>'"
+            "--content - and --input - both read stdin: pass the JSON as an argument or with --input FILE. Usage: {cli} {tool} --content - '<json>'"
         ));
     }
     let query = parse_json_query(tool, args.query_text()?)?;
@@ -118,7 +120,8 @@ fn content_too_large() -> String {
 /// `query` with `content` as its one row's `content`. The row must leave the
 /// input to stdin: a row judges one of `content`, `source` or `resources`.
 pub(super) fn with_content(tool: &str, mut query: Value, content: String) -> Result<Value, String> {
-    let usage = format!("Usage: octocode {tool} --content - '{{\"queries\":[{{…}}]}}'");
+    let cli = ToolPackage::for_name(tool).cli();
+    let usage = format!("Usage: {cli} {tool} --content - '{{\"queries\":[{{…}}]}}'");
     let rows = query
         .get_mut("queries")
         .and_then(Value::as_array_mut)
@@ -153,7 +156,8 @@ pub(super) fn with_content(tool: &str, mut query: Value, content: String) -> Res
 /// The JSON form's query text, parsed.
 fn parse_json_query(tool: &str, json: Option<String>) -> Result<Value, String> {
     let query_text = json.ok_or_else(|| {
-        format!("Missing query. Usage: octocode {tool} '<json>' or --input FILE|-")
+        let cli = ToolPackage::for_name(tool).cli();
+        format!("Missing query. Usage: {cli} {tool} '<json>' or --input FILE|-")
     })?;
     serde_json::from_str::<Value>(&query_text)
         .map_err(|parse_error| format!("Invalid JSON query: {parse_error}"))

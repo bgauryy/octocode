@@ -14,7 +14,7 @@ The Zod declaration in `scripts/config-contract/declaration/` (`sections.ts`, `e
 - the TypeScript generator writes `src/config/contract.generated.ts` and the settings table between the markers in `<repo>/docs/CONFIGURATION.md`;
 - `crates/runtime-base/build.rs` writes `$OUT_DIR/config_contract.rs` (structs, defaults, field metadata, env policy) by manifest-relative path, so a native-only build needs no TypeScript step; its renderer fails closed on missing or mistyped fields. The generic Rust resolver and validator are the only resolver.
 
-Never edit generated files, add a setting to the Rust config structs, `resolver.rs` or `validation.rs`, or copy a default or range into docs. Set `displayDefault` on a setting whose `null` default means something. TypeScript surfaces never resolve settings: the native runtime does, and `octocode config` shows the result. The package's `.` entry uses only Node builtins; `src/home.ts`, `src/dotenv.ts` and `src/config` never import core (the `./schema` and `./mcp` subpaths re-export it).
+Never edit generated files, add a setting to the Rust config structs, `resolver.rs` or `validation.rs`, or copy a default or range into docs. Set `displayDefault` on a setting whose `null` default means something. TypeScript surfaces never resolve settings: the native runtime does, and `octocode-mcp config` shows the result. The package's `.` entry uses only Node builtins; `src/home.ts`, `src/dotenv.ts` and `src/config` never import core (the `./schema` and `./mcp` subpaths re-export it).
 
 ## What is a setting
 
@@ -38,4 +38,4 @@ yarn workspace @octocodeai/config test
 node skills-dev/octocode-dev/scripts/dev.mjs test:dev --crate runtime-base -- config::
 ```
 
-A compile-only check misses CLI and MCP loading, redaction and interface wiring: exercise `octocode config --json` and one MCP session per setting.
+A compile-only check misses CLI and MCP loading, redaction and interface wiring: exercise `octocode-mcp config --json` and one MCP session per setting.

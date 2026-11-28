@@ -38,9 +38,10 @@ function usage(code = 2) {
   corpus-run.mjs --session-dir <dir> --script <file.mjs> [--script-arg key=value]
 
 --script runs a trusted module that exports async function run(ctx); ctx = { root, roots, files [{rel, abs, root}],
-read(relOrAbs) -> text, write(rel, text) -> abs path (creates folders under the session), sessionDir, artifactDir,
-args (from --script-arg), matches }. Its return value is saved under indexes/script-results/ and printed as
-script.result (inline when at most 4000 bytes; otherwise follow script.result.next.continue); {ok:false} exits 1.
+async read(relOrAbs) -> Promise<text>, async write(rel, text) -> Promise<abs path> (creates folders under the
+session; await both: const text = await ctx.read(rel)), sessionDir, artifactDir, args (from --script-arg), matches }.
+Its return value is saved under indexes/script-results/ and printed as script.result (inline when at most 4000
+bytes; otherwise follow script.result.next.continue); {ok:false} exits 1.
 
 Default roots follow the documented search order; add raw to audit extraction. The sources root covers the top-level files
 (sources.jsonl, AGENT_INDEX.json, manifest.json, page-map.json, MAP.md).

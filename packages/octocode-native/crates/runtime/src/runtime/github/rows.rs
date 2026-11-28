@@ -6,8 +6,7 @@ use octocode_runtime_base::response::result::ToolData;
 use octocode_tools_shared::gh_shared::{GhFailure, provider_hint};
 use serde_json::{Value, json};
 
-const ANONYMOUS_RATE_LIMIT_HINT: &str =
-    "Wait for the rate-limit reset, or run octocode auth login for a higher quota.";
+use octocode_runtime_base::response::rows::ANONYMOUS_RATE_LIMIT_HINT;
 
 /// Every GitHub provider failure row: the shared provider row
 /// ([`DomainResult::provider`]) with the arm's own hint (a per-call fact

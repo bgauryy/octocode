@@ -38,6 +38,25 @@ pub fn rust_analyzer_headless_options() -> Value {
     })
 }
 
+/// rust-analyzer settings for a light first load of fetched code: no
+/// `cargo metadata` of the checkout's dependencies (nothing downloads), so it
+/// loads the workspace's own crates only (measured on rust-analyzer's own
+/// repository: 4.2 s instead of 12.8 s with an empty cargo cache) and a name
+/// defined in a dependency has no location.
+pub fn rust_analyzer_light_options() -> Value {
+    json!({ "cargo": { "noDeps": true } })
+}
+
+/// The light-load defaults of a server by its command: rust-analyzer's
+/// [`rust_analyzer_light_options`]; none for another server, whose light
+/// load is what its `lsp-servers.json` entry declares.
+pub(super) fn light_load_defaults(config: &LspLanguageServerConfig) -> Option<Value> {
+    match server_stem(&config.command).as_deref() {
+        Some("rust-analyzer") => Some(rust_analyzer_light_options()),
+        _ => None,
+    }
+}
+
 /// clangd flags that keep it read-only and quiet: no background index unless a
 /// mirrored database keeps it out of the repository (`clangd_database`), no
 /// clang-tidy, errors-only logging, and precompiled preambles in memory rather
@@ -351,6 +370,16 @@ pub(super) fn merge_default_options(config: &mut LspLanguageServerConfig, defaul
         None | Some(Value::Null) => defaults,
         Some(user @ Value::Object(_)) => merge_under(defaults, user),
         Some(other) => other,
+    });
+}
+
+/// Deep-merge `overlay` over the configuration's options: the overlay's keys
+/// win (an entry's `fetchedInitializationOptions` over its
+/// `initializationOptions`).
+pub(super) fn merge_over_options(config: &mut LspLanguageServerConfig, overlay: Value) {
+    config.initialization_options = Some(match config.initialization_options.take() {
+        None | Some(Value::Null) => overlay,
+        Some(base) => merge_under(base, overlay),
     });
 }
 

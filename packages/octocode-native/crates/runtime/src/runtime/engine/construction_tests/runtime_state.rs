@@ -244,3 +244,30 @@ async fn clasify_is_offered_only_with_a_key_and_the_tool() {
         assert_eq!(runtime.dispatcher().clasify_available, expected, "{env:?}");
     }
 }
+
+/// Saved language-server outlines and workspace symbols are kept on disk only
+/// under persistent storage that saves local results: memory storage and
+/// `security.credentialFiles: allow` keep none, so nothing is read or written.
+#[test]
+fn saved_lsp_symbols_follow_persistent_storage() {
+    let home = tempfile::tempdir().expect("home");
+    let directory = |env: &[(&str, &str)]| {
+        runtime(home.path(), env)
+            .lsp_execution_config()
+            .saved_symbols
+            .directory()
+            .map(std::path::Path::to_path_buf)
+    };
+    assert_eq!(
+        directory(&[("OCTOCODE_STORAGE_MODE", "persistent")]),
+        Some(octocode_runtime_base::cache::Directory::LspSymbols.path(home.path()))
+    );
+    assert_eq!(directory(&[("OCTOCODE_STORAGE_MODE", "memory")]), None);
+    assert_eq!(
+        directory(&[
+            ("OCTOCODE_STORAGE_MODE", "persistent"),
+            ("OCTOCODE_CREDENTIAL_FILES", "allow"),
+        ]),
+        None
+    );
+}

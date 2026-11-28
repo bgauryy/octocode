@@ -1,4 +1,4 @@
-import { delegateToNative, resolveNativeBin } from 'octocode/native';
+import { delegateToNative, resolveNativeBin } from 'octocode-mcp/native';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { graphCli, shellArg } from './runtime/invocation.ts';
@@ -14,6 +14,7 @@ const COMMANDS = {
     'Update a saved graph after edits (only changed chunks rebuild); keeps previous.json',
   diff: 'Compare two saved graphs, or a refresh with the graph it replaced: review findings first',
   serve: 'Build or replay a graph in the live browser viewer',
+  mcp: 'Run the MCP server over stdio, as an agent client launches it: the saved-graph tools',
   channel:
     'The mcp server plus the live viewer, its chat and wiki tools, as a Claude Code channel',
   reply:
@@ -57,12 +58,9 @@ Option of ${graphCli('graphQuery')}:
                         warnings. Starts from {"queries":[…]}, not a cursor; exit codes as above
 `;
 
-// `mcp` runs this package's MCP server (saved-graph tools beside the engine's graph tools); the engine's help
-// already lists it, so the help below does not repeat it.
-const runtimeCommands = new Set([
-  ...Object.keys(COMMANDS).filter(name => !Object.hasOwn(usage, name)),
-  'mcp',
-]);
+const runtimeCommands = new Set(
+  Object.keys(COMMANDS).filter(name => !Object.hasOwn(usage, name))
+);
 
 export async function runGraphCli(args: readonly string[]): Promise<number> {
   const topic = args[0] === 'help' ? args[1] : args[0];

@@ -5,7 +5,7 @@ import { headingSlug } from './lib/heading-slug.mjs';
 test('heading slugs drop links, tags, code marks and punctuation, and turn spaces into hyphens', () => {
   for (const [heading, slug] of [
     ['Install the CLI', 'install-the-cli'],
-    ['`octocode schema` and **bold** __x__', 'octocode-schema-and-bold-x'],
+    ['`octocode-mcp schema` and **bold** __x__', 'octocode-mcp-schema-and-bold-x'],
     ['See [docs](docs/README.md) now', 'see-docs-now'],
     ['<a id="x"></a>Anchored heading', 'anchored-heading'],
     ['Use Vec<Option<T>> here', 'use-vec-here'],

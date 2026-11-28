@@ -17,6 +17,7 @@ fn server(args: &[&str], source: ServerSource) -> LspLanguageServerConfig {
         env: None,
         max_memory_mb: None,
         source,
+        light_load: false,
     }
 }
 

@@ -7,8 +7,9 @@ Load when checking or saving search keys, or when `search.mjs` reports an error 
 [search.mjs](../scripts/search.mjs) and [verify-claims.mjs](../scripts/verify-claims.mjs) read keys only through `getKey` in [keys.mjs](../scripts/keys.mjs). The first place that sets a key wins, in the [API key order](configuration.md#where-a-value-can-live): process environment, then the home `.env` (`OCTOCODE_HOME`, default `~/.octocode`), then the workspace `.octocode/.env` (the current directory).
 
 ```bash
-node <skill-folder>/scripts/keys.mjs get TAVILY_API_KEY EXA_API_KEY SERPER_API_KEY DEEPSEEK_API_KEY   # set/missing, source; exit 1 if one is missing
-node <skill-folder>/scripts/keys.mjs list                                                             # every declared Octocode key
+node <skill-folder>/scripts/keys.mjs list TAVILY_API_KEY EXA_API_KEY SERPER_API_KEY DEEPSEEK_API_KEY  # the optional search keys: set/missing, source; exit 0
+node <skill-folder>/scripts/keys.mjs get NAME...                                                       # the same, exit 1 if one is missing
+node <skill-folder>/scripts/keys.mjs list                                                              # every declared Octocode key
 node <skill-folder>/scripts/keys.mjs set TAVILY_API_KEY --stdin [--workspace]                         # paste or pipe; saves to the home .env
 ```
 

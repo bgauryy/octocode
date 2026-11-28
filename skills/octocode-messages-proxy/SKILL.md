@@ -20,6 +20,7 @@ python3 "$RELAY" detect --workspace "$REPO"
 | Octocode → Octocode | No proxy: the host's `agent` type `message`. |
 | Same vendor (Claude or Codex), one message, no reply | `python3 "$RELAY" send --workspace "$REPO" --to claude:SESSION_ID` (or `codex:THREAD_UUID`) `--file msg.txt` |
 | Any live peer in the shared Octocode store, reply needed | Step 3: `ask`. |
+| Same, with no proxy model | `send --session BINDING --to VENDOR:ID --reply-required --file msg.txt` (your binding; any store vendor), then `wait --session BINDING --receipt ID` (the receipt's `id`): it prints `reply` and `outcome`, exit 0 only for `completed`. |
 | Cursor, Grok or Pi with no store binding | [Bind it from its own host](references/routes.md#bind-a-missing-worker), then `ask`. |
 | Ongoing relay by hand | [Managed relay](references/managed-relay.md). |
 | Native proxy, A2A cards, Claude cloud, cross-vendor send without a reply | [Other routes](references/routes.md#native-a2a-and-cloud). |

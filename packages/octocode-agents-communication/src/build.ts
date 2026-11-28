@@ -33,7 +33,7 @@ await stageAndPublish(join(root, 'dist'), async staging => {
     outdir: staging, chunkNames: 'chunk-[hash]', bundle: true, splitting: true, platform: 'node', format: 'esm', target: 'node24',
     banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" },
     loader: { '.sql': 'text', '.md': 'text', '.html': 'text', '.css': 'text' },
-    alias: { 'octocode-mcp-cli': join(root, '../octocode-mcp-cli/src/index.ts') },
+    alias: { '@octocodeai/mcp-to-cli': join(root, '../mcp-to-cli/src/index.ts') },
   });
   await emitCatalogTypes();
   emitDeclarations(staging);

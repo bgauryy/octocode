@@ -38,7 +38,7 @@ as links or prose.
   headings         headingIssues: missing-h1, multiple-h1, skipped-level, end-punctuation, sentence-case
                    (a capitalized word inside a heading that no scanned file capitalizes mid-sentence)
   words            wordListHits: terms of assets/google-word-list.tsv in prose, skipping words a style rule
-                   already reports; wordGuidance maps each hit term to its guidance
+                   already reports and words inside double quotes; wordGuidance maps each hit term to its guidance
   style            styleIssues: word-choice (with its replacement), filler, should-may, curly-quote,
                    date-format, time-format, vague-link-text, placeholder-prefix (MY_ placeholders), example-name
                    (foo or bar in code); styleGuidance maps each hit rule to its fix
@@ -46,7 +46,8 @@ as links or prose.
                    found neither beside the file, in its skill folder, in a package folder above it, at its git
                    root, in a workspace the root package.json declares nor in the working directory
                    (missing-file); or an npm, pnpm or yarn script absent from all those package.json files
-                   (missing-script). Reads fenced shell blocks and inline code that starts with a runner.
+                   (missing-script). Reads fenced shell blocks and inline code that starts with a runner;
+                   counts.commands is how many script calls were looked up (0: none was checked).
                    <skill-folder> means the nearest folder above the file that holds SKILL.md
 --renamed <old>=<new>
                    A renamed file or folder (docs/old.md=docs/new.md), heading (docs/a.md#Old title=New title)
@@ -59,7 +60,8 @@ as links or prose.
 --root <dir>       Folder that site-absolute links (/docs/a.md) resolve against (default: the file's git root).
 --verdicts <list>  Word-list verdicts to report: dont-use,avoid (default), caution, usage, or all.
 --senses           Also report terms whose guidance bans one usage only (its first sentence says to refer to,
-                   as a verb, for a range, generically, unless and similar); such hits carry scope sense.
+                   as a verb, for a range, generically, unless, in timeless documentation and similar); such
+                   hits carry scope sense.
 --lookup <word>... Print the word-list entries that name each word or phrase; the arguments are words.
 
 Output: JSON on stdout, one finding per line. A check prints ok, checks, counts and the lists of the selected
@@ -553,15 +555,18 @@ export function titleCaseWords(text, names = new Set()) {
 // ---------- Word list ----------
 
 export function variantsOf(term) {
-  return term
+  const variants = term
     .replace(/\([^)]*\)/g, ' ')
     .split(',')
     .map((variant) => variant.trim().replace(/^or\s+/, '').replace(/\s*(?:\.\.\.|…)$/, '').replace(/\s+/g, ' ').trim())
     .filter((variant) => /[\p{L}\p{N}&+]/u.test(variant));
+  // An inverted entry puts the head word first ("reservation, off the"): a part that ends in an article leads it.
+  const leads = variants.slice(1).filter((variant) => /(?:^|\s)(?:the|a|an)$/i.test(variant));
+  return leads.length ? leads.map((lead) => `${lead} ${variants[0]}`) : variants;
 }
 
 // A first guidance sentence like these bans one usage of the word, not the word: a reader must judge each hit.
-const ONE_SENSE = /\b(?:to refer to|to mean|to describe|to indicate|to address|as an? (?:verb|noun|adjective|synonym|standalone|compound|transitive|intransitive)|as short for|for a range|generically|in isolation|alone|in (?:Android|Compute Engine)|unless|instead of|when (?:describing|expressing))\b|^(?:Use with caution|Use only|OK to use)\b/i;
+const ONE_SENSE = /\b(?:to refer to|to mean|to describe|to indicate|to address|as an? (?:verb|noun|adjective|synonym|standalone|compound|transitive|intransitive)|as short for|for a range|generically|in isolation|alone|in (?:Android|Compute Engine|timeless documentation)|unless|instead of|when (?:describing|expressing))\b|^(?:Use with caution|Use only|OK to use)\b/i;
 
 /** Whether the list bans the word itself ("word") or one usage of it ("sense"). */
 export function scopeOf(term, guidance) {
@@ -644,6 +649,9 @@ function wordMatcher(entries, verdicts, senses) {
     return hits.sort((left, right) => left.offset - right.offset);
   };
 }
+
+// A double-quoted span on one line ("x" or “x”) mentions, labels or quotes a word: the writer chose it.
+const QUOTED = /"[^"\n]*"|“[^”\n]*”/g;
 
 export function lookupWords(words, path = WORD_LIST) {
   const entries = loadWordList(path);
@@ -839,7 +847,7 @@ function workspaceDirs(root) {
   return dirs.filter((dir) => existsSync(join(dir, 'package.json')));
 }
 
-function missingCommandsOf(ctx, file, doc, rel) {
+function missingCommandsOf(ctx, file, doc, rel, counts) {
   const missing = [];
   const fileDir = dirname(file);
   const git = ctx.gitRoot(fileDir);
@@ -877,11 +885,13 @@ function missingCommandsOf(ctx, file, doc, rel) {
           path = path.replace('<skill-folder>', folder);
         }
         if (TEMPLATED_COMMAND.test(path)) continue;
+        counts.commands++;
         const found = isAbsolute(path) ? existsSync(path) : from.some((base) => existsSync(resolve(base, path)));
         if (!found) missing.push({ file: rel, line, command, missing: call.path, reason: 'missing-file' });
         continue;
       }
       if (!packages.length) continue;
+      counts.commands++;
       const present = packages.some((dir) => Object.hasOwn(scriptsOf(dir), call.name)
         || (call.binary && existsSync(join(dir, 'node_modules', '.bin', call.name))));
       if (!present) missing.push({ file: rel, line, command, missing: call.name, reason: 'missing-script', packageJson: packages.map((dir) => ctx.display(join(dir, 'package.json'))) });
@@ -943,7 +953,7 @@ export function checkDocs({ paths, renamed = [], write = false, root = null, che
   const stale = [];
   const wordGuidance = {};
   const styleGuidance = {};
-  const counts = { files: files.length, links: 0, externalLinks: 0, skippedLinks: 0 };
+  const counts = { files: files.length, links: 0, externalLinks: 0, skippedLinks: 0, ...(on.has('commands') ? { commands: 0 } : {}) };
   for (const { file, rel, doc } of docs) {
     if (on.has('links') || on.has('anchors') || renames.length) checkLinks(ctx, file, doc, renames, on, found, stale, counts);
     if (names) found.headingIssues.push(...headingIssuesOf(doc, rel, names));
@@ -951,13 +961,14 @@ export function checkDocs({ paths, renamed = [], write = false, root = null, che
     const taken = new Set();
     if (on.has('style')) found.styleIssues.push(...styleIssuesOf(doc, rel, styleGuidance, taken));
     if (scanWords) {
+      const quoted = [...doc.words.matchAll(QUOTED)].map((match) => [match.index, match.index + match[0].length]);
       for (const { offset, word, entry } of scanWords(doc.words)) {
-        if (taken.has(offset)) continue;
+        if (taken.has(offset) || quoted.some(([start, end]) => offset > start && offset < end)) continue;
         found.wordListHits.push({ file: rel, line: lineOf(doc.starts, offset), word, term: entry.term, rule: entry.verdict, ...(entry.scope === 'sense' ? { scope: 'sense' } : {}) });
         wordGuidance[entry.term] = entry.guidance;
       }
     }
-    if (on.has('commands')) found.missingCommands.push(...missingCommandsOf(ctx, file, doc, rel));
+    if (on.has('commands')) found.missingCommands.push(...missingCommandsOf(ctx, file, doc, rel, counts));
   }
   const written = write ? writeStale(stale) : null;
   const lists = {

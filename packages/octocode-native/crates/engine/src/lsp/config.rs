@@ -4,6 +4,7 @@ mod directory;
 pub(crate) mod identity;
 mod invocation;
 mod kept;
+mod manifest;
 mod probe;
 mod route;
 mod types;
@@ -28,6 +29,7 @@ pub use directory::{
 pub(crate) use identity::launch_identity;
 pub(super) use invocation::current_node_command;
 pub(crate) use invocation::{is_generic_interpreter_command, is_rust_analyzer_command};
+pub use manifest::ProjectManifests;
 pub(crate) use probe::{PROBE_POLL, ProbeError, probe_command_stdout, run_command_quiet};
 pub use probe::{is_command_available, repository_toolchain_refusal, server_command_resolves};
 pub use types::{FETCHED_CODE_REFUSAL, LspDiscoveryOptions};
@@ -36,7 +38,8 @@ pub use user_config::{
     workspace_root_for_file,
 };
 pub use workspace_root::{
-    representative_source_for, workspace_root_languages, workspace_root_marker_names,
+    representative_skipped_dirs, representative_source_for, workspace_root_languages,
+    workspace_root_marker_names,
 };
 
 #[cfg(test)]

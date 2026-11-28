@@ -16,14 +16,14 @@
     "x64"
   ],
   "files": [
-    "octocode",
+    "octocode-mcp",
     "README.md"
   ],
   "preferUnplugged": true,
   "publishConfig": {
     "access": "public",
     "executableFiles": [
-      "octocode"
+      "octocode-mcp"
     ]
   }
 }

@@ -1,4 +1,4 @@
-//! `octocode mcp`: the MCP server over stdio. One native process serves
+//! `octocode-mcp mcp`: the MCP server over stdio. One native process serves
 //! both protocol eras (a 2025-era client opens with `initialize`, a
 //! 2026-07-28 client with `server/discover`) from the contract embedded in
 //! this binary, so there is no second artifact to drift from the runtime.
@@ -81,7 +81,10 @@ async fn termination() {
 /// Serve until the client closes stdin or the process is told to stop, then
 /// cancel what is in flight and close the runtime, waiting at most the
 /// grace period for it to unwind.
-pub(super) async fn run(package: super::ToolPackage) -> ! {
+pub(super) async fn run() -> ! {
+    // Only `octocode-mcp` serves MCP: the graph distribution's selector
+    // has no `mcp` command, so its graph tools are never listed.
+    let package = super::ToolPackage::Research;
     octocode_engine::memory::MEMORY.sweep_expired_while_running();
     let runtime = match ToolRuntime::from_host(mcp_host()) {
         Ok(runtime) => Arc::new(runtime),
@@ -105,9 +108,7 @@ pub(super) async fn run(package: super::ToolPackage) -> ! {
                 );
                 Ok(listing)
             })
-            .and_then(|listing| {
-                Handler::new(Arc::clone(&runtime), Arc::clone(&warm), listing, package)
-            });
+            .and_then(|listing| Handler::new(Arc::clone(&runtime), Arc::clone(&warm), listing));
     let handler = match handler {
         Ok(handler) => handler,
         Err(message) => fail_startup(&format!("Server initialization failed: {message}")).await,
@@ -120,13 +121,23 @@ pub(super) async fn run(package: super::ToolPackage) -> ! {
             std::process::exit(1)
         }
     };
+    // GitHub tools still answer without a token, anonymously: the user's log
+    // says so once the client is connected (the lookup reads the keychain and
+    // may run `gh`, so it never delays `initialize`), and every anonymous
+    // GitHub reply tells the agent.
+    let check = Arc::clone(&runtime);
+    tokio::spawn(async move {
+        if check.github_token_found().await == Some(false) {
+            for line in super::token_notice::startup_notice() {
+                eprintln!("[octocode-mcp] {line}");
+            }
+        }
+    });
     // `serve` returns once `initialize` is answered (rmcp sends the reply
     // first): warm the workspace's language servers in the background for
     // the session's first lspSearch.
     let prewarm = Arc::clone(&runtime);
-    if package == super::ToolPackage::Research {
-        tokio::spawn(async move { warm.prewarm(&prewarm).await });
-    }
+    tokio::spawn(async move { warm.prewarm(&prewarm).await });
     let stop = service.cancellation_token();
     tokio::spawn(async move {
         termination().await;

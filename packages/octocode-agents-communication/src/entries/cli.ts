@@ -1,4 +1,4 @@
-import { defineCli, defineCommand, commandToken, parseCommandInput, runCli, type CliCommand, type CliIo, type CliSpec, type JsonSchema } from 'octocode-mcp-cli';
+import { defineCli, defineCommand, commandToken, parseCommandInput, runCli, type CliCommand, type CliIo, type CliSpec, type JsonSchema } from '@octocodeai/mcp-to-cli';
 import { catalog as runtimeCatalog, definition } from '../runtime/catalog.js';
 import { asObject, isObject, type JsonObject } from '../runtime/validation.js';
 import { capture, stream } from '../runtime/cli.js';

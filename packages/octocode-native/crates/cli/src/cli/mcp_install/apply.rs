@@ -1,10 +1,13 @@
-use super::super::mcp_clients::{ClientSpec, EntryShape};
+use super::super::config_view::on_path;
+use super::super::mcp_clients::{ClientSpec, ConfigFormat, EntryShape};
 use super::super::mcp_manage::{self, Method, Target};
+use super::super::tool_package::ToolPackage;
 use super::{
-    Existing, InstallArgs, already_installed, command_line, dry_run_text, local_enabled_env,
-    server_spec,
+    Existing, InstallArgs, already_installed, command_line, dry_run_report, dry_run_text,
+    local_enabled_env, server_spec,
 };
 use serde_json::{Value, json};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub(super) fn rollback_destination(backup: &Path) -> PathBuf {
@@ -32,7 +35,7 @@ pub(super) fn install(target: &Target, args: &InstallArgs) -> Result<u8, String>
         .map_err(|error| format!("Cannot safely read agent configuration: {error}"))?;
     let root = mcp_manage::parse_document(client.format, original.as_deref().unwrap_or(""))?;
     if args.check {
-        return report_check(target, &root, args);
+        return report_check(target, &root, args, std::env::var_os("PATH").as_deref());
     }
     if args.remove {
         return remove(target, original.as_deref(), &root, args);
@@ -43,8 +46,14 @@ pub(super) fn install(target: &Target, args: &InstallArgs) -> Result<u8, String>
     let local_tools = local_enabled_env()
         .and_then(|key| spec.env.get(key))
         .is_some_and(|value| value == "true");
-    let server = mcp_manage::server_entry(client.shape, &spec);
-    let existing = Existing::of(mcp_manage::entry_at(client, &root, keys), &server);
+    let current = mcp_manage::entry_at(client, &root, keys);
+    let server = with_kept_env(
+        client.shape,
+        mcp_manage::server_entry(client.shape, &spec),
+        current,
+    );
+    let github_token = args.github_token || entry_has_token(client.shape, &server);
+    let existing = Existing::of(current, &server);
     if existing != Existing::Absent && !args.force && !args.dry_run {
         return already_installed(config_path, args, existing);
     }
@@ -55,11 +64,15 @@ pub(super) fn install(target: &Target, args: &InstallArgs) -> Result<u8, String>
         Some(&server),
     )?;
     if args.dry_run {
-        let preview = json!({"success":true,"dryRun":true,"ide":client.id,"scope":target.scope,"configPath":config_path,"entry":mcp_manage::projection(client,Some(&server))});
         if args.json {
-            return Ok(super::super::write_json(&preview));
+            return Ok(super::super::write_json(&dry_run_report(
+                target, &server, existing, args.force,
+            )));
         }
-        println!("{}", dry_run_text(client, config_path, &server, &existing));
+        println!(
+            "{}",
+            dry_run_text(client, config_path, &server, existing, args.force)
+        );
         return Ok(0);
     }
     // An existing agent file keeps its previous content in the rolling backup.
@@ -72,7 +85,7 @@ pub(super) fn install(target: &Target, args: &InstallArgs) -> Result<u8, String>
     .map_err(|error| error.to_string())?;
     if args.json {
         return Ok(super::super::write_json(
-            &json!({"success":true,"ide":client.id,"scope":target.scope,"configPath":config_path,"backupPath":backed_up,"localTools":local_tools}),
+            &json!({"success":true,"ide":client.id,"scope":target.scope,"configPath":config_path,"backupPath":backed_up,"localTools":local_tools,"githubToken":github_token}),
         ));
     }
     println!(
@@ -80,17 +93,64 @@ pub(super) fn install(target: &Target, args: &InstallArgs) -> Result<u8, String>
         client.id,
         config_path.display()
     );
-    if !local_tools {
-        println!(
-            "This entry lists the GitHub and package tools. To also search and read code on this machine, run `octocode install --ide {} --enable-local true --force`, or `octocode config set local.enabled true` for every client.",
-            client.id
-        );
+    for line in next_steps(client.id, local_tools, github_token) {
+        println!("{line}");
     }
-    println!(
-        "Next: restart {} so it loads the server; check GitHub access with `octocode auth status`.",
-        client.id
-    );
     Ok(0)
+}
+
+/// `server` with each env variable of the entry it replaces that it does not
+/// set itself: a token or allowed path the user added survives a reinstall,
+/// `--force` included, while what this install sets wins.
+fn with_kept_env(shape: EntryShape, mut server: Value, current: Option<&Value>) -> Value {
+    let key = shape.env_key();
+    let kept = current
+        .and_then(|entry| entry.get(key))
+        .and_then(Value::as_object)
+        .filter(|kept| !kept.is_empty());
+    if let (Some(kept), Some(entry)) = (kept, server.as_object_mut()) {
+        let env = entry.entry(key).or_insert_with(|| json!({}));
+        if let Some(env) = env.as_object_mut() {
+            for (name, value) in kept {
+                env.entry(name.clone()).or_insert_with(|| value.clone());
+            }
+        }
+    }
+    server
+}
+
+/// Whether `entry` carries a GitHub token in its env, as the server it
+/// starts would read one.
+pub(super) fn entry_has_token(shape: EntryShape, entry: &Value) -> bool {
+    octocode_runtime_base::config::ENV_TOKEN_VARS
+        .iter()
+        .any(|name| {
+            entry
+                .get(shape.env_key())
+                .and_then(|env| env.get(*name))
+                .and_then(Value::as_str)
+                .is_some_and(|token| !token.trim().is_empty())
+        })
+}
+
+/// What a written entry for `client` leaves to do: turn on the local tools
+/// if the entry does not, then restart the client, first adding a GitHub
+/// token when none is found.
+pub(super) fn next_steps(client: &str, local_tools: bool, github_token: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !local_tools {
+        lines.push(format!(
+            "This entry lists the GitHub and package tools. To also search and read code on this machine, run `octocode-mcp install --ide {client} --enable-local true --force`, or `octocode-mcp config set local.enabled true` for every client."
+        ));
+    }
+    if github_token {
+        lines.push(format!(
+            "Next: restart {client} so it loads the server; check GitHub access with `octocode-mcp auth status`."
+        ));
+    } else {
+        lines.extend(crate::cli::token_notice::install_notice(client));
+    }
+    lines
 }
 
 /// `install --remove`: delete the Octocode entry, keeping the previous file
@@ -159,7 +219,7 @@ pub(super) fn remove(
         config_path.display()
     );
     if let Some(backup) = backed_up {
-        println!("Undo: octocode install --rollback {}", backup.display());
+        println!("Undo: octocode-mcp install --rollback {}", backup.display());
     }
     println!("Next: restart {} so it unloads the server.", client.id);
     Ok(0)
@@ -181,6 +241,9 @@ pub(in super::super) fn valid_server(client: &ClientSpec, root: &Value, keys: &[
     let Some((command, args)) = command_line(client.shape, server) else {
         return false;
     };
+    if is_native(command, args) {
+        return true;
+    }
     let Some(method) = Method::of_command(command) else {
         return false;
     };
@@ -192,27 +255,125 @@ pub(in super::super) fn valid_server(client: &ClientSpec, root: &Value, keys: &[
         && (method != Method::Pnpm || args.first().and_then(Value::as_str) == Some("dlx"))
 }
 
+/// The native entry the MCP guide documents and the launcher warning
+/// suggests: the `octocode-mcp` binary (by name or path), bare (the entry
+/// rule serves MCP to a client) or with `mcp` first.
+fn is_native(command: &str, args: &[Value]) -> bool {
+    Path::new(command).file_stem().and_then(OsStr::to_str) == Some(ToolPackage::Research.cli())
+        && (args.is_empty() || args.first().and_then(Value::as_str) == Some("mcp"))
+        && args.iter().all(Value::is_string)
+}
+
+/// The `--check` warning for a native entry whose `octocode-mcp` binary is
+/// not on `PATH`: how to install it, or the npx entry that needs only Node.js.
+fn missing_native(client: &ClientSpec, command: &str) -> String {
+    format!(
+        "Warning: this entry starts the server with `{command}`, which is not on this shell's PATH, so {id} cannot start it. Install it with `npm install -g {package}`, or run `{launch} install --ide {id} --force` for an entry that needs only Node.js 22 or later.",
+        id = client.id,
+        package = ToolPackage::Research.cli(),
+        launch = ToolPackage::Research.launch(),
+    )
+}
+
+/// Each name a launcher can have in a `PATH` directory: on Windows a bare
+/// `npx` also starts its `npx.cmd` shim, as [`Method::of_command`] reads it.
+const LAUNCHER_SUFFIXES: &[&str] = if cfg!(windows) {
+    &["", ".cmd", ".exe"]
+} else {
+    &[""]
+};
+
+/// Whether the launcher an entry names (`npx`, `npx.cmd`, a path to one) is
+/// there to start: a path as itself, a bare name in an absolute directory of
+/// `path`, a `PATH` value the client is taken to share.
+fn launcher_found(command: &str, path: Option<&OsStr>) -> bool {
+    let named = Path::new(command);
+    if named.components().count() > 1 {
+        return named.is_file();
+    }
+    path.is_some_and(|path| {
+        LAUNCHER_SUFFIXES
+            .iter()
+            .any(|suffix| on_path(&format!("{command}{suffix}"), path).is_some())
+    })
+}
+
+/// The `--check` warning for an entry whose launcher `command` is not on
+/// `PATH`: the client cannot start the server, so it says what provides the
+/// launcher, or the bare native entry that needs none (the entry rule serves
+/// MCP to a client), in the client's format.
+fn missing_launcher(client: &ClientSpec, command: &str, method: Method) -> String {
+    let provider = match method {
+        Method::Npx => "Node.js 24.15 or later (it provides npx)",
+        Method::Bunx => "Bun (it provides bunx)",
+        Method::Pnpm => "pnpm on Node.js 24.15 or later",
+    };
+    let cli = ToolPackage::Research.cli();
+    let native = match (client.format, client.shape) {
+        (ConfigFormat::Toml, _) => format!(r#"command = "{cli}" and remove args"#),
+        (ConfigFormat::Json, EntryShape::Opencode) => format!(r#""command": ["{cli}"]"#),
+        (ConfigFormat::Json, EntryShape::Stdio | EntryShape::Untyped) => {
+            format!(r#""command": "{cli}" and remove "args""#)
+        }
+    };
+    format!(
+        "Warning: this entry starts the server with `{command}`, which is not on this shell's PATH, so {} cannot start it. Install {provider}, or use the native binary with `{cli}` on PATH: set {native}.",
+        client.id
+    )
+}
+
+/// What `install --check` found: the report `--json` prints and, for an
+/// entry install wrote whose launcher `path` cannot start, the warning. The
+/// entry stays valid either way: the check reads the config, not the client.
+pub(super) fn check_report(
+    target: &Target,
+    root: &Value,
+    path: Option<&OsStr>,
+) -> (Value, Option<String>) {
+    let client = target.client;
+    let valid = valid_server(client, root, &target.keys);
+    let launcher = mcp_manage::entry_at(client, root, &target.keys)
+        .filter(|_| valid)
+        .and_then(|server| command_line(client.shape, server))
+        .map(|(command, _)| command);
+    let on_path = launcher.map(|command| launcher_found(command, path));
+    let warning =
+        launcher.filter(|_| on_path == Some(false)).map(|command| {
+            match Method::of_command(command) {
+                Some(method) => missing_launcher(client, command, method),
+                None => missing_native(client, command),
+            }
+        });
+    let mut report = json!({"success": valid, "check": true, "ide": client.id, "scope": target.scope, "configPath": target.path, "installed": valid, "launcher": launcher, "launcherOnPath": on_path});
+    if let Some(warning) = &warning {
+        report["warnings"] = json!([warning]);
+    }
+    (report, warning)
+}
+
+/// `install --check`: exit 0 for an entry install wrote, 1 otherwise; a
+/// launcher `path` lacks only adds the warning.
 pub(super) fn report_check(
     target: &Target,
     root: &Value,
     args: &InstallArgs,
+    path: Option<&OsStr>,
 ) -> Result<u8, String> {
-    let (ide, path) = (target.client.id, target.path.as_path());
-    let valid = valid_server(target.client, root, &target.keys);
+    let (report, warning) = check_report(target, root, path);
+    let valid = report["installed"] == true;
     let exit = if valid { 0 } else { 1 };
     if args.json {
-        let written = super::super::write_json(
-            &json!({"success": valid, "check": true, "ide": ide, "scope": target.scope, "configPath": path, "installed": valid}),
-        );
+        let written = super::super::write_json(&report);
         return Ok(if written == 0 { exit } else { written });
     }
+    let (ide, config_path) = (target.client.id, target.path.display());
     if valid {
-        println!("Octocode MCP is configured for {ide} at {}", path.display());
+        println!("Octocode MCP is configured for {ide} at {config_path}");
     } else {
-        eprintln!(
-            "No valid Octocode MCP entry for {ide} at {}",
-            path.display()
-        );
+        eprintln!("No valid Octocode MCP entry for {ide} at {config_path}");
+    }
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
     }
     Ok(exit)
 }

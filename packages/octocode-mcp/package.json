@@ -1,9 +1,9 @@
 {
   "name": "octocode-mcp",
-  "description": "Model Context Protocol (MCP) server for code research across GitHub, npm, local files and LSP. A launcher for the native Octocode binary's MCP server.",
+  "description": "Octocode MCP server and CLI for code research across GitHub, npm, local files and LSP. Run bare by an MCP client it serves MCP; `octocode-mcp <command>` runs a CLI command. A launcher for the native Octocode binary.",
   "version": "20.2.0",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
-  "bin": "dist/index.js",
+  "bin": "./out/octocode-mcp",
   "bugs": "https://github.com/bgauryy/octocode/issues",
   "dependencies": {
     "@typescript/native-preview": "7.0.0-dev.20260707.2"
@@ -11,22 +11,26 @@
   "devDependencies": {
     "@octocodeai/config": "workspace:*",
     "@types/node": "^24.19.2",
-    "@vitest/coverage-v8": "^5.0.4",
+    "@vitest/coverage-v8": "^5.1.2",
     "esbuild": "^0.28.2",
     "prettier": "^3.9.10",
     "typescript": "^6.0.3",
     "typescript-language-server": "^6.0.2",
     "vite": "^8.3.4",
-    "vitest": "^5.0.4",
+    "vitest": "^5.1.2",
     "zod": "^4.6.7"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=24.15.0"
   },
   "files": [
     "dist/index.js",
-    "scripts/check-entrypoints.mjs",
+    "dist/native.js",
+    "dist/install.js",
     "dist/docs/**",
+    "out/octocode-mcp",
+    "scripts/postinstall.mjs",
+    "scripts/check-entrypoints.mjs",
     "skills/**",
     "assets/logo.png",
     "manifest.json",
@@ -39,11 +43,14 @@
     "ai-tools",
     "anthropic",
     "claude",
+    "claude-code",
+    "cli",
     "cli-tool",
     "code-analysis",
     "code-discovery",
     "code-search",
     "codebase-exploration",
+    "cursor",
     "developer-tools",
     "github",
     "github-api",
@@ -72,20 +79,21 @@
     "directory": "packages/octocode-mcp"
   },
   "scripts": {
-    "prepack": "node scripts/check-entrypoints.mjs && node ../../skills-dev/octocode-dev/scripts/package-build.mjs stage dist",
     "build": "yarn check:manifest && yarn clean && node build.mjs && node ../../skills-dev/octocode-dev/scripts/package-build.mjs docs dist",
     "build:dev": "node build.mjs",
     "check:manifest": "node scripts/sync-manifest.mjs --check",
-    "clean": "rm -rf dist/ coverage/",
+    "clean": "rm -rf dist/ out/ coverage/",
     "format": "prettier --write src tests",
+    "lint": "yarn lint:own && yarn lint:oxlint",
     "lint:own": "yarn check:manifest && prettier --check src tests",
     "lint:oxlint": "yarn run -T oxlint -c ../../.oxlintrc.json .",
-    "lint": "yarn lint:own && yarn lint:oxlint",
+    "postinstall": "node scripts/postinstall.mjs",
+    "prepack": "node scripts/check-entrypoints.mjs && node ../../skills-dev/octocode-dev/scripts/package-build.mjs stage dist",
     "test": "node ../../scripts/test-tmp.mjs vitest run",
     "test:coverage": "node ../../scripts/test-tmp.mjs vitest run --coverage",
     "typecheck": "yarn run -T tsgo --noEmit -p tsconfig.json",
-    "verify:own": "yarn lint:own && yarn typecheck && yarn test:coverage",
-    "verify": "yarn verify:own && yarn lint:oxlint"
+    "verify": "yarn verify:own && yarn lint:oxlint",
+    "verify:own": "yarn lint:own && yarn typecheck && yarn test:coverage"
   },
   "type": "module",
   "optionalDependencies": {
@@ -97,5 +105,8 @@
     "@octocodeai/octocode-native-linux-x64-musl": "20.2.0",
     "@octocodeai/octocode-native-win32-arm64-msvc": "20.2.0",
     "@octocodeai/octocode-native-win32-x64-msvc": "20.2.0"
+  },
+  "exports": {
+    "./native": "./dist/native.js"
   }
 }

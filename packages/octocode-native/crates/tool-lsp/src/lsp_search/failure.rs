@@ -26,7 +26,7 @@ use rows::attach_text_search;
 pub(super) use rows::same_query_rerun;
 pub(super) use rows::{
     annotate_empty_includes, empty, mark_anchor_line_errors, mark_diagnostics_unpublished,
-    no_answer, partial_with_related_rerun, stamp_coverage, still_indexing,
+    no_answer, partial_with_related_rerun, stamp_coverage, still_indexing, still_working,
 };
 
 /// A request-level failure `execute` could not render as a row. The
@@ -93,6 +93,22 @@ impl LspFailure {
                 Some(message) => format!("{}. The server reports {level}: {message}", self.message),
                 None => format!("{}. The server reports {level}.", self.message),
             };
+        }
+        self
+    }
+
+    /// A timeout of a server that reports work open (a load under way) names
+    /// that work ([`still_working`]): the server is busy, not stuck, and a
+    /// retry finds it further on. Any other failure, or a server with no
+    /// work open, keeps its message.
+    pub(super) fn with_open_work(
+        mut self,
+        server: &str,
+        work: &[octocode_engine::lsp::client::OpenWork],
+    ) -> Self {
+        if self.code == ErrorCode::Timeout && !work.is_empty() {
+            let named = still_working(server, work, std::time::Duration::ZERO);
+            self.message = format!("{}. {named}", self.message.trim_end_matches('.'));
         }
         self
     }

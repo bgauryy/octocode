@@ -57,7 +57,7 @@ clangd, jdtls, and Metals also start headless, on every launch path, with user a
 
 TypeScript and JavaScript routing is documented once, in [TypeScript backends](../../../../docs/OCTOCODE_TOOLS.md#typescript-backends). Engine specifics:
 
-- The install tree that supplies the bundled `tsgo` (`@typescript/native-preview`, a dependency of `octocode-mcp` and `octocode`, pinned exactly because it is a nightly prerelease) and any `typescript-language-server` installed there (it is not a runtime dependency, so installs usually take it from `PATH`) is found from the running native executable (`lsp/module_path.rs`, `current_exe()`) for both CLI and MCP.
+- The install tree that supplies the bundled `tsgo` (`@typescript/native-preview`, a dependency of `octocode-mcp`, pinned exactly because it is a nightly prerelease) and any `typescript-language-server` installed there (it is not a runtime dependency, so installs usually take it from `PATH`) is found from the running native executable (`lsp/module_path.rs`, `current_exe()`) for both CLI and MCP.
 - A workspace's own `tsgo` is used only with `lsp.trustProjectConfig`. Its `typescript-language-server` is also used when the workspace is the directory Octocode started in, or inside it; a start directory that is `/` or the home directory trusts nothing under it. An untrusted checkout (a clone, say) never supplies either.
 - When the chosen `tsgo` fails to start, the request falls back to `typescript-language-server` and the answer says so; an `lsp-servers.json` entry gets no substitute.
 - tsgo answers independent requests in parallel, so importer verification sends up to 8 files at once to it; `typescript-language-server` gets one request at a time.
@@ -72,11 +72,11 @@ Octocode bundles no other language server. A known route does not mean the serve
 The native CLI owns a pinned managed manifest for `rust-analyzer` and `clangd`:
 
 ```bash
-npx octocode lsp-server list
-npx octocode lsp-server status path/to/file.ts
-npx octocode lsp-server install rust-analyzer clangd   # --all for every server
-npx octocode lsp-server uninstall clangd
-npx octocode lsp-server clean --yes                     # without --yes: a dry run
+npx octocode-mcp lsp-server list
+npx octocode-mcp lsp-server status path/to/file.ts
+npx octocode-mcp lsp-server install rust-analyzer clangd   # --all for every server
+npx octocode-mcp lsp-server uninstall clangd
+npx octocode-mcp lsp-server clean --yes                     # without --yes: a dry run
 ```
 
 Installation is explicit: `lspSearch` never downloads an executable. `lsp.autoInstall` decides whether an install command may download without asking (`install --force` skips that policy for one run; an installed server is never re-downloaded: `uninstall` it first). Installs live in `<octocode home>/lsp`.
@@ -99,7 +99,7 @@ A configuration maps file extensions to launch specs:
 }
 ```
 
-`command` and `languageId` are required. `args` defaults to an empty array and `initializationOptions` is passed to `initialize`. The example adds a route for a language with no built-in route; it does not add a grammar. A custom entry overrides built-in routing for that extension and the language's other spellings (`.c` also routes `.h` and `.cpp`, `.py` also `.pyi`, `.scala` also `.sc` and `.sbt`, within TypeScript and within JavaScript), but does not bypass executable validation. A wrong entry costs only itself: `npx octocode lsp-server status` lists each problem (invalid JSON, an unknown field, a rejected launch, a command that does not resolve, a `--compile-commands-dir` that holds no database, a project file nothing trusts) and exits 1, and `lspSearch` repeats those that change a route as row warnings. `--live` starts a server with its effective arguments and completes `initialize`, which proves the flags and options start that installed version; with no file it does so for every route that resolves, in an empty directory.
+`command` and `languageId` are required. `args` defaults to an empty array and `initializationOptions` is passed to `initialize`. The example adds a route for a language with no built-in route; it does not add a grammar. A custom entry overrides built-in routing for that extension and the language's other spellings (`.c` also routes `.h` and `.cpp`, `.py` also `.pyi`, `.scala` also `.sc` and `.sbt`, within TypeScript and within JavaScript), but does not bypass executable validation. A wrong entry costs only itself: `npx octocode-mcp lsp-server status` lists each problem (invalid JSON, an unknown field, a rejected launch, a command that does not resolve, a `--compile-commands-dir` that holds no database, a project file nothing trusts) and exits 1, and `lspSearch` repeats those that change a route as row warnings. `--live` starts a server with its effective arguments and completes `initialize`, which proves the flags and options start that installed version; with no file it does so for every route that resolves, in an empty directory.
 
 ## Pool ownership
 
@@ -116,7 +116,7 @@ A configuration maps file extensions to launch specs:
 - A server that registers for `workspace/didChangeWatchedFiles` (`client/registerCapability`) gets file events without a watcher: before each request the client walks the scope (family and project files, ignored files included, bounded) and sends the created, changed and deleted files since the previous request of the same process; the first request records the snapshot only. rust-analyzer watches the workspace itself (`files.watcher: "server"`). Open documents are re-synced from disk before every request.
 - Runtime shutdown stops every client and joins owned work.
 
-Long-lived MCP sessions reuse warm servers. The CLI shares them through the [warm tool server](../../README.md#warm-tool-server) (`octocode serve`): one server per workspace and configuration, whose runtimes (one per working directory and environment) share one pool, so later calls reach servers already loaded.
+Long-lived MCP sessions reuse warm servers. The CLI shares them through the [warm tool server](../../README.md#warm-tool-server) (`octocode-mcp serve`): one server per workspace and configuration, whose runtimes (one per working directory and environment) share one pool, so later calls reach servers already loaded.
 
 ## Resource containment
 

@@ -1,6 +1,6 @@
 {
   "name": "@octocodeai/octocode-chrome-devtools",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "license": "MIT",
   "description": "Control Chrome over MCP or CLI. Inspect pages, run browser plans, and save screenshots, network captures, and traces.",
   "type": "module",
@@ -19,7 +19,7 @@
     "args": []
   },
   "engines": {
-    "node": "^24.15.0"
+    "node": ">=24.15.0"
   },
   "publishConfig": {
     "access": "public"
@@ -27,9 +27,9 @@
   "devDependencies": {
     "@modelcontextprotocol/server": "^2.3.1",
     "@octocodeai/config": "workspace:*",
+    "@octocodeai/mcp-to-cli": "workspace:*",
     "@types/node": "^24.19.2",
     "esbuild": "^0.28.2",
-    "octocode-mcp-cli": "workspace:*",
     "prettier": "^3.9.10",
     "ws": "^8.22.0",
     "zod": "^4.6.7"

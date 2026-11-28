@@ -57,7 +57,7 @@
     "test:e2e": "yarn build && node scripts/e2e.mjs"
   },
   "dependencies": {
-    "octocode": "20.2.0"
+    "octocode-mcp": "20.2.0"
   },
   "publishConfig": {
     "access": "public"

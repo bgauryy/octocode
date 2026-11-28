@@ -68,7 +68,7 @@ use scan::scan_text;
 pub(super) use text::imports_in_code;
 
 /// Project files whose edits change what a language server answers.
-const PROJECT_FILES: [&str; 20] = [
+pub(super) const PROJECT_FILES: [&str; 20] = [
     "package.json",
     "package-lock.json",
     "pnpm-lock.yaml",

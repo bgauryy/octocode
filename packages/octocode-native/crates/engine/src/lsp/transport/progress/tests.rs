@@ -11,6 +11,7 @@ fn progress_tracker_caps_active_begin_tokens() {
             tracker.on_begin(format!("token-{index}")).await;
         }
         assert_eq!(*tracker.count_rx.borrow(), MAX_ACTIVE_PROGRESS_TOKENS);
+        assert_eq!(tracker.snapshot().len(), MAX_ACTIVE_PROGRESS_TOKENS);
     });
 }
 
@@ -85,9 +86,9 @@ fn server_status_not_quiescent_holds_readiness_until_quiescent() {
         let status = Arc::clone(&tracker);
         let task_clock = clock.clone();
         tokio::spawn(async move {
-            status.on_server_status(false).await;
+            status.on_server_status(false, None).await;
             task_clock.sleep(Duration::from_millis(500)).await;
-            status.on_server_status(true).await;
+            status.on_server_status(true, None).await;
         });
         let started = clock.now();
         assert_eq!(
@@ -98,10 +99,10 @@ fn server_status_not_quiescent_holds_readiness_until_quiescent() {
 
         // Quiescent with nothing open is not activity, and never goes negative.
         let tracker = ProgressTracker::new(clock.lsp());
-        tracker.on_server_status(true).await;
+        tracker.on_server_status(true, None).await;
         assert_eq!(*tracker.count_rx.borrow(), 0);
-        tracker.on_server_status(false).await;
-        tracker.on_server_status(false).await;
+        tracker.on_server_status(false, None).await;
+        tracker.on_server_status(false, None).await;
         assert_eq!(
             *tracker.count_rx.borrow(),
             1,
@@ -215,7 +216,7 @@ fn a_wait_owed_nothing_returns_at_once_without_confirming() {
 fn cache_priming_alone_is_not_work_that_blocks_an_answer() {
     paused(|clock| async move {
         let tracker = ProgressTracker::new(clock.lsp());
-        tracker.on_server_status(false).await;
+        tracker.on_server_status(false, None).await;
         assert!(tracker.has_active(), "loading, no priming: busy");
         tracker.on_begin(CACHE_PRIMING_TOKEN.to_owned()).await;
         assert!(!tracker.has_active(), "only priming is open");
@@ -230,10 +231,130 @@ fn cache_priming_alone_is_not_work_that_blocks_an_answer() {
             tracker.has_active(),
             "status still not quiescent without priming"
         );
-        tracker.on_server_status(true).await;
+        tracker.on_server_status(true, None).await;
         assert!(!tracker.has_active());
         // Priming on a server that sends no status is no work either.
         tracker.on_begin(CACHE_PRIMING_TOKEN.to_owned()).await;
         assert!(!tracker.has_active());
+    });
+}
+
+/// What the server says about each piece of open work stays with it: the
+/// `begin` title, the latest `report` message and percentage, and how long it
+/// has been open, oldest first. A report without a message keeps the last
+/// one; an ended token, or a report for one that never began, names nothing.
+#[test]
+fn snapshot_names_each_open_work_with_its_latest_report() {
+    paused(|clock| async move {
+        let tracker = ProgressTracker::new(clock.lsp());
+        let notice = |value: serde_json::Value| value;
+        tracker
+            .on_progress(
+                "index".to_owned(),
+                &notice(serde_json::json!({"kind": "begin", "title": "Indexing", "percentage": 0})),
+            )
+            .await;
+        clock.sleep(Duration::from_secs(5)).await;
+        tracker
+            .on_progress(
+                "roots".to_owned(),
+                &notice(serde_json::json!({"kind": "begin", "title": "Roots Scanned", "message": "0/3"})),
+            )
+            .await;
+        tracker
+            .on_progress(
+                "index".to_owned(),
+                &notice(serde_json::json!({"kind": "report", "message": "340/812\n(core)", "percentage": 41.6})),
+            )
+            .await;
+        tracker
+            .on_progress(
+                "roots".to_owned(),
+                &notice(serde_json::json!({"kind": "report", "percentage": 50})),
+            )
+            .await;
+        tracker
+            .on_progress(
+                "ghost".to_owned(),
+                &notice(serde_json::json!({"kind": "report", "message": "never began"})),
+            )
+            .await;
+        clock.sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            tracker.snapshot(),
+            vec![
+                OpenWork {
+                    title: "Indexing".to_owned(),
+                    message: Some("340/812 (core)".to_owned()),
+                    percentage: Some(42),
+                    elapsed: Duration::from_secs(7),
+                },
+                OpenWork {
+                    title: "Roots Scanned".to_owned(),
+                    message: Some("0/3".to_owned()),
+                    percentage: Some(50),
+                    elapsed: Duration::from_secs(2),
+                },
+            ]
+        );
+        tracker
+            .on_progress(
+                "index".to_owned(),
+                &notice(serde_json::json!({"kind": "end"})),
+            )
+            .await;
+        let open = tracker.snapshot();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].title, "Roots Scanned");
+        assert!(tracker.has_active());
+    });
+}
+
+/// rust-analyzer's `quiescent:false` status is open work like a token: it
+/// shows as [`NOT_QUIESCENT`] with the status message, keeps the time it
+/// began across repeated statuses, and leaves at `quiescent:true`.
+#[test]
+fn a_not_quiescent_status_is_open_work_named_by_its_message() {
+    paused(|clock| async move {
+        let tracker = ProgressTracker::new(clock.lsp());
+        tracker
+            .on_server_status(false, Some("Loading workspace"))
+            .await;
+        clock.sleep(Duration::from_secs(3)).await;
+        tracker.on_server_status(false, Some("Fetching")).await;
+        clock.sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            tracker.snapshot(),
+            vec![OpenWork {
+                title: NOT_QUIESCENT.to_owned(),
+                message: Some("Fetching".to_owned()),
+                percentage: None,
+                elapsed: Duration::from_secs(4),
+            }]
+        );
+        tracker.on_server_status(true, None).await;
+        assert!(tracker.snapshot().is_empty());
+    });
+}
+
+/// A server's text is bounded: each title and message keeps at most
+/// [`MAX_WORK_TEXT_CHARS`] characters, however long the server sends it.
+#[test]
+fn open_work_text_is_bounded() {
+    paused(|clock| async move {
+        let tracker = ProgressTracker::new(clock.lsp());
+        let long = "x".repeat(MAX_WORK_TEXT_CHARS * 4);
+        tracker
+            .on_progress(
+                "load".to_owned(),
+                &serde_json::json!({"kind": "begin", "title": long, "message": long}),
+            )
+            .await;
+        let open = tracker.snapshot();
+        assert_eq!(open[0].title.chars().count(), MAX_WORK_TEXT_CHARS);
+        assert_eq!(
+            open[0].message.as_deref().map(|text| text.chars().count()),
+            Some(MAX_WORK_TEXT_CHARS)
+        );
     });
 }

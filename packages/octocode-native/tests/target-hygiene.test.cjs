@@ -36,8 +36,8 @@ function fakeTree(t) {
   write(`target/debug/build/c-sys-${OLD}/out/lib.a`);
   write('target/debug/deps/rustcAbC123/temp.o');
   write('target/debug/deps/notes.txt');
-  write('target/debug/octocode');
-  write('target/debug/octocode.d');
+  write('target/debug/octocode-mcp');
+  write('target/debug/octocode-mcp.d');
   write('target/debug/bw-diag');
   write('target/debug/bw-diag.d');
   write('target/debug/.cargo-lock');
@@ -46,11 +46,11 @@ function fakeTree(t) {
   write('target/rust-lint/tmp/y');
   write('target/rust-lint/clippy.toml');
   write(`target/platforms/linux-x64/release/deps/libcore_crate-${OLD}.rlib`);
-  write('npm/darwin-arm64/octocode');
+  write('npm/darwin-arm64/octocode-mcp');
   const messages = [
     { reason: 'compiler-artifact', fresh: true, filenames: [path.join(debug, 'deps', `libcore_crate-${LIVE}.rlib`)], executable: null },
     { reason: 'build-script-executed', out_dir: path.join(debug, 'build', `c-sys-${BUILD_RUN}`, 'out') },
-    { reason: 'compiler-artifact', fresh: true, filenames: [path.join(debug, 'octocode')], executable: path.join(debug, 'octocode') },
+    { reason: 'compiler-artifact', fresh: true, filenames: [path.join(debug, 'octocode-mcp')], executable: path.join(debug, 'octocode-mcp') },
     { reason: 'build-finished', success: true },
   ];
   return { root, target, debug, messages };
@@ -91,14 +91,14 @@ test('prune removes only the stems no recent keep record lists, and copies Cargo
   assert.ok(!exists(root, `target/debug/build/c-sys-${OLD}`));
   assert.ok(!exists(root, 'target/debug/deps/rustcAbC123'), 'rustc temp dirs go');
   assert.ok(exists(root, 'target/debug/deps/notes.txt'), 'an entry with no stem is not judged');
-  assert.ok(exists(root, 'target/debug/octocode') && exists(root, 'target/debug/octocode.d'), 'uplifted outputs stay');
+  assert.ok(exists(root, 'target/debug/octocode-mcp') && exists(root, 'target/debug/octocode-mcp.d'), 'uplifted outputs stay');
   assert.ok(!exists(root, 'target/debug/bw-diag') && !exists(root, 'target/debug/bw-diag.d'), 'copied binaries go');
   assert.ok(exists(root, 'target/debug/.cargo-lock'));
   assert.ok(!exists(root, 'target/debug/incremental'));
   assert.ok(!exists(root, 'target/rust-lint/debug') && !exists(root, 'target/rust-lint/tmp'));
   assert.ok(exists(root, 'target/rust-lint/clippy.toml'));
   assert.ok(exists(root, `target/platforms/linux-x64/release/deps/libcore_crate-${OLD}.rlib`), 'a profile dir no record names is left as is');
-  assert.ok(exists(root, 'npm/darwin-arm64/octocode'), 'staged binaries outside target/ stay');
+  assert.ok(exists(root, 'npm/darwin-arm64/octocode-mcp'), 'staged binaries outside target/ stay');
   const removedDeps = result.removed.find(entry => entry.dir === path.join(debug, 'deps'));
   assert.ok(removedDeps.count >= 7 && removedDeps.bytes > 0);
 });

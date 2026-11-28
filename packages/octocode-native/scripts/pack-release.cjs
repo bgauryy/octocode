@@ -2,7 +2,7 @@
 /**
  * Packs the release line's npm tarballs, the bytes an owner publishes: one per
  * `bin/platform.cjs` platform package (`npm/<platform>`), then the
- * `octocode-mcp` and `octocode` launchers (build them first).
+ * `octocode-mcp` launcher, the MCP server and the CLI (build it first).
  *
  *   pack-release.cjs --out DIR
  *
@@ -52,7 +52,7 @@ function packPlatform(platform, out) {
   const files = packed.files.map(file => file.path).toSorted(byName).join(', ');
   const expected = [...manifest.files, 'package.json'].toSorted(byName).join(', ');
   if (files !== expected) throw new Error(`${platform}: tarball holds [${files}], want [${expected}]`);
-  const binary = packed.files.find(file => file.path === executableName('octocode', PLATFORMS[platform].os));
+  const binary = packed.files.find(file => file.path === executableName(PLATFORMS[platform].os));
   if (PLATFORMS[platform].os !== 'win32' && !(binary.mode & 0o111)) {
     throw new Error(`${platform}: ${binary.path} is packed with mode ${binary.mode.toString(8)}; chmod 755 it first`);
   }

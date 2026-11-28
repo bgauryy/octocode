@@ -1,3 +1,4 @@
+import { existsSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { ConfigKey } from './mcpConfig';
@@ -6,6 +7,8 @@ export type McpClientDef = {
   name: string;
   getConfigPath: () => string;
   configKey: ConfigKey;
+  /** Whether the client is installed; a bulk install skips one that is not. Absent: always installed. */
+  isPresent?: () => boolean;
 };
 
 export type EditorInfo = {
@@ -19,6 +22,20 @@ type PlatformOptions = {
   homeDir?: string;
   platform?: NodeJS.Platform;
 };
+
+type ClientOptions = PlatformOptions & {
+  /**
+   * The running editor's `User/globalStorage` folder, which holds each
+   * extension's settings (Cursor, Windsurf and VS Code Insiders each have
+   * their own). Absent: VS Code's.
+   */
+  globalStorage?: string;
+  /** Whether this editor has the extension with that id installed. */
+  hasExtension?: (id: string) => boolean;
+};
+
+const CLINE_ID = 'saoudrizwan.claude-dev';
+const ROO_CODE_ID = 'rooveterinaryinc.roo-cline';
 
 function resolvePlatformOptions(
   options: PlatformOptions = {}
@@ -45,42 +62,45 @@ export function getPlatformConfigBase(options: PlatformOptions = {}): string {
 }
 
 export function createMcpClients(
-  options: PlatformOptions = {}
+  options: ClientOptions = {}
 ): Record<string, McpClientDef> {
+  const globalStorage = () =>
+    options.globalStorage ??
+    path.join(getPlatformConfigBase(options), 'Code', 'User', 'globalStorage');
+  const installed = (id: string) => () => options.hasExtension?.(id) ?? true;
   return {
     cline: {
       name: 'Cline',
       getConfigPath: () =>
         path.join(
-          getPlatformConfigBase(options),
-          'Code',
-          'User',
-          'globalStorage',
-          'saoudrizwan.claude-dev',
+          globalStorage(),
+          CLINE_ID,
           'settings',
           'cline_mcp_settings.json'
         ),
       configKey: 'mcpServers',
+      isPresent: installed(CLINE_ID),
     },
     rooCode: {
       name: 'Roo Code',
       getConfigPath: () =>
         path.join(
-          getPlatformConfigBase(options),
-          'Code',
-          'User',
-          'globalStorage',
-          'rooveterinaryinc.roo-cline',
+          globalStorage(),
+          ROO_CODE_ID,
           'settings',
           'mcp_settings.json'
         ),
       configKey: 'mcpServers',
+      isPresent: installed(ROO_CODE_ID),
     },
     trae: {
       name: 'Trae',
       getConfigPath: () =>
         path.join(getPlatformConfigBase(options), 'Trae', 'mcp.json'),
       configKey: 'mcpServers',
+      // Trae is its own editor: present when its configuration folder exists.
+      isPresent: () =>
+        existsSync(path.join(getPlatformConfigBase(options), 'Trae')),
     },
   };
 }

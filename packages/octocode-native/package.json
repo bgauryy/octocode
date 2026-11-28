@@ -7,7 +7,7 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": "^24.15.0"
+    "node": ">=24.15.0"
   },
   "repository": {
     "type": "git",
@@ -17,7 +17,7 @@
   "devDependencies": {
     "@types/node": "^24.19.2",
     "vite": "^8.3.4",
-    "vitest": "^5.0.4"
+    "vitest": "^5.1.2"
   },
   "scripts": {
     "build": "node scripts/build-native.cjs --release",
@@ -26,7 +26,7 @@
     "check:target": "node scripts/build-native.cjs --check --target",
     "build:all": "yarn clean:binaries && node scripts/build-native.cjs --release --all",
     "clean": "cargo clean && yarn clean:binaries",
-    "clean:binaries": "find npm -type f \\( -name 'octocode' -o -name 'octocode.exe' \\) -delete",
+    "clean:binaries": "node -e \"const {PLATFORMS, executableName} = require('./bin/platform.cjs'); for (const [suffix, {os}] of Object.entries(PLATFORMS)) require('fs').rmSync('npm/' + suffix + '/' + executableName(os), {force: true})\"",
     "clean:cache": "cargo clean --workspace --profile dev",
     "test": "yarn test:scripts && yarn test:node && yarn test:rust",
     "test:node": "node ../../scripts/test-tmp.mjs vitest run",

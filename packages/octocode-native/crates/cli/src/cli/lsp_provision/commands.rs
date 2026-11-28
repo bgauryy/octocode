@@ -15,7 +15,7 @@ pub(super) fn discovery(runtime: &ToolRuntime) -> LspDiscoveryOptions {
     runtime.lsp_execution_config().discovery()
 }
 
-/// `octocode lsp-server`: the managed (auto-downloadable) language servers.
+/// `octocode-mcp lsp-server`: the managed (auto-downloadable) language servers.
 #[derive(clap::Subcommand)]
 pub(in super::super) enum LspServerCommand {
     /// List the auto-downloadable servers and whether each is installed.

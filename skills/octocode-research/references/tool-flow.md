@@ -4,7 +4,7 @@ Live schemas own fields; [evidence](evidence.md) owns proof.
 
 ## Route: where the evidence is
 
-The routes the server instructions serve, generated from core (`node skills/common/tool-flow.mjs`); a route is served only while every tool it names is listed. CLI: `octocode schema --view full`, field `instructions`.
+The routes the server instructions serve, generated from core (`node skills/common/tool-flow.mjs`); a route is served only while every tool it names is listed. CLI: `octocode-mcp schema --view full`, field `instructions`.
 
 | Route (server instructions §1) | Served when listed |
 |---|---|
@@ -23,6 +23,6 @@ The routes the server instructions serve, generated from core (`node skills/comm
 | keep only hits meaning X (cause, kind, intent) → clasify source:{tool, query} predicates | `clasify` |
 | offload reading: too many hits, unread files, threads, logs or PNG/JPEG images → clasify → next.read | `clasify` |
 | web page or URL → clasify source.url → next.read | `clasify` |
-| an uncited quick check (a known spelling, line range or count), commands, git state → shell (rg, sed -n, git); a write or one small GitHub item → gh | always |
+| an uncited quick check (a known spelling, line range or count), commands, git state → the host's shell, if any (rg, sed -n, git); a write or one small GitHub item → gh | always |
 
 Prefer the local checkout for code and GitHub for discussion. Trace `entry → transformations → state → output → consumers`; change tools when the next claim needs different evidence. Batch independent queries, wait for dependent results, and reuse observed paths, lines and refs.

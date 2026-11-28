@@ -141,7 +141,7 @@ fn workspace_typescript_server_requires_a_trusted_workspace() {
     // octocode's own install tree wins over the workspace.
     let install = base.join("octocode-install");
     let managed_cli = write_cli(&install);
-    let exe = install.join("bin").join("octocode");
+    let exe = install.join("bin").join("octocode-mcp");
     let managed = crate::lsp::config::invocation::TypeScriptServerSearch {
         managed_start: Some(&exe),
         ..trusted

@@ -212,11 +212,11 @@ Every direct dependency of the native crates and the job it owns. A passing unus
 - `octocode-contract-base`: the `serde` derives of the generated wire types the crates below `octocode-contract-types` name.
 - `octocode-contract-types`: the generated wire types' `serde`/`serde_json` derives, `regress` (their ECMAScript patterns), and `octocode-contract-base`, whose types it re-exports.
 - `octocode-io`: `reqwest` client policy, `getrandom`, `hex`, `libc`, and `tokio`. Development: `tempfile`.
-- `octocode-cli`:
+- `octocode-cli` (the `octocode-mcp` binary):
   - `clap` for arguments.
   - `flate2`, `zip`, `reqwest`, `futures-util` and `url` for managed language-server downloads and installs.
-  - `hyper`, `hyper-util`, `http-body-util`, `bytes`, `tokio-util`, `getrandom`, `base64` and `subtle` for the private loopback server of `octocode config view`: one-time tokens, compared in constant time.
-  - `rmcp` (`server`, `transport-io`) for `octocode mcp`, the stdio MCP server: protocol framing and both protocol eras; tool listing and execution stay in this crate and the runtime.
+  - `hyper`, `hyper-util`, `http-body-util`, `bytes`, `tokio-util`, `getrandom`, `base64` and `subtle` for the private loopback server of `octocode-mcp config view`: one-time tokens, compared in constant time.
+  - `rmcp` (`server`, `transport-io`) for `octocode-mcp mcp`, the stdio MCP server: protocol framing and both protocol eras; tool listing and execution stay in this crate and the runtime.
   - `serde`, `serde_json` and `toml` for MCP client configs and skill bundles.
   - `tempfile` to stage a skill install beside its destination, so a failed replace rolls back.
   - `junction` (Windows) for skill directory links; `libc` (Unix) for the warm server: detaching its session, its owner check, and file timestamps.

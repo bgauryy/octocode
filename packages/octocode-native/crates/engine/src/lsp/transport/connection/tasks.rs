@@ -239,7 +239,8 @@ async fn dispatch(
                     progress.on_server_health(level, message);
                 }
                 if let Some(quiescent) = field("quiescent").and_then(Value::as_bool) {
-                    progress.on_server_status(quiescent).await;
+                    let message = field("message").and_then(Value::as_str);
+                    progress.on_server_status(quiescent, message).await;
                 }
             }
             (None, "language/eventNotification" | "language/status") => {
@@ -297,15 +298,8 @@ async fn handle_progress(mut params: Value, shared: &Shared, progress: &Progress
         }
         return;
     }
-    match params
-        .get("value")
-        .and_then(|value| value.get("kind"))
-        .and_then(Value::as_str)
-    {
-        Some("begin") => progress.on_begin(token).await,
-        Some("end") => progress.on_end(&token).await,
-        Some("report") => progress.on_report(),
-        _ => {}
+    if let Some(value) = params.get("value") {
+        progress.on_progress(token, value).await;
     }
 }
 

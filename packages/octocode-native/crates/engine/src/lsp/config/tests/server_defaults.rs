@@ -79,6 +79,7 @@ fn tsgo_starts_without_network_typing_acquisition() {
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     crate::lsp::config::apply_server_default_options(&mut config, None, None);
     let options = config.initialization_options.expect("options");
@@ -101,6 +102,7 @@ fn server_defaults_touch_only_rust_analyzer_and_are_idempotent() {
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     crate::lsp::config::apply_server_default_options(&mut config, None, None);
     assert!(config.initialization_options.is_none());
@@ -191,6 +193,7 @@ fn clangd_jdtls_and_metals_routes_start_headless() {
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     crate::lsp::config::apply_server_default_options(&mut config, None, None);
     crate::lsp::config::apply_server_default_options(&mut config, None, None);
@@ -288,6 +291,7 @@ fn typescript_server_gets_headless_options_sized_to_the_cap() {
             env: None,
             max_memory_mb,
             source: Default::default(),
+            light_load: false,
         };
         crate::lsp::config::apply_server_default_options(&mut config, None, None);
         config
@@ -323,6 +327,7 @@ fn typescript_server_gets_headless_options_sized_to_the_cap() {
         env: None,
         max_memory_mb: Some(8192),
         source: Default::default(),
+        light_load: false,
     };
     crate::lsp::config::apply_server_default_options(&mut config, None, None);
     let init = config.initialization_options.expect("init");

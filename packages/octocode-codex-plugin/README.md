@@ -1,57 +1,64 @@
 # Octocode for Codex
 
-Install Octocode's local MCP server and all public Octocode skills as one Codex plugin. The plugin adds an onboarding skill for project setup and GitHub sign-in.
+This plugin adds Octocode's local MCP server and every public Octocode skill to Codex, plus an onboarding skill that sets up your project and GitHub sign-in.
 
 ## Install
 
-The marketplace entry requires a published `@octocodeai/codex-plugin` release and the runtime versions pinned by that release. Until those packages are published, use the local development procedure in the repository's `ARCHITECTURE.md` for this package.
+Prerequisites: a Codex client that supports plugins, and Node.js 24.15 or later with `npx` on your `PATH`.
 
-1. Install Node.js compatible with the pinned Octocode CLI and MCP releases, npm, and a Codex client that supports plugins. The npm launchers in this release require Node.js 22 or later.
-2. Add the marketplace:
+1. Add the marketplace:
 
    ```sh
    codex plugin marketplace add bgauryy/octocode
    ```
 
-3. Install **Octocode** from that marketplace in the desktop Plugins Directory. Codex CLI versions with `plugin add` also support:
+2. Install **Octocode** from that marketplace in the Plugins Directory, or from the command line:
 
    ```sh
    codex plugin add octocode@octocode
    ```
 
-4. Open your project and start a new chat with Octocode enabled. Ask: **Set up Octocode for this project.**
+3. Open your project, start a chat with Octocode enabled, and ask: **Set up Octocode for this project.** The onboarding skill checks the MCP server with a real local read, signs you in to GitHub, and reports each result.
 
-## Connect GitHub
-
-Local code research works without GitHub sign-in. For authenticated GitHub access, install [GitHub CLI](https://cli.github.com/) and sign in on the computer running the MCP server:
+The marketplace installs the `@octocodeai/codex-plugin` package from npm. If the install reports that the package is not found, it is not published yet. Until it is, add the same server and skills without the plugin:
 
 ```sh
-gh auth login --hostname github.com --web
-gh auth status --active --hostname github.com
+npx -y octocode-mcp install --ide codex --enable-local true
+npx -y octocode-mcp skill install --all --platform codex --global
 ```
 
-GitHub CLI manages the local credential. Octocode's local process reads it internally to call GitHub; the plugin adds no hosted credential service or credential store. Never paste a token into chat or the plugin files. GitHub CLI can fall back to a local plaintext file when the OS credential store is unavailable; see [GitHub's login documentation](https://cli.github.com/manual/gh_auth_login).
+## Sign in to GitHub
 
-Existing environment credentials and Octocode logins take precedence over GitHub CLI. Onboarding reports the active source without displaying the token. See [Octocode authentication](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md) for account selection and Enterprise configuration.
+Local code research works without signing in. GitHub code search and private repositories need a login on the computer that runs the MCP server. In your own terminal, run Octocode's device login, which onboarding also uses:
+
+```sh
+npx -y octocode-mcp auth login
+```
+
+Never paste a token into chat or the plugin files. [Sign-in steps, token sources and GitHub Enterprise](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md)
 
 ## Use the skills
 
-The bundle includes every public skill from the release's `skills/` collection, with its references and helpers. Research, architecture, code review, documentation, evaluation, and other workflows activate according to their skill descriptions. Some workflows require separately configured language servers, browser tools, local model services, or provider credentials. Read the selected skill's prerequisites when using it.
+The plugin includes every public skill with its references and helpers. Research, architecture, code review, documentation, evaluation and other workflows start when a request matches a skill's description. The MCP server runs an exact `octocode-mcp` version through `npx`, with the local tools turned on (`OCTOCODE_ENABLE_LOCAL=true`). Some workflows need language servers, browser tools, local model services or provider credentials that you set up separately; each skill lists its prerequisites.
 
-If you already installed Octocode skills individually, choose one installation to avoid duplicate skill entries. Installing this plugin does not remove your existing skills or enable workflow-specific hooks.
+If you already installed Octocode skills individually, remove one of the installations to avoid duplicate skill entries. If you also added the server with `octocode-mcp install --ide codex`, remove that entry with `codex mcp remove octocode` so Codex does not list every Octocode tool twice. Installing the plugin does not remove your existing skills or add hooks.
 
 ## Troubleshoot
 
-- **MCP does not start:** check Node.js/npm availability in the Codex process environment and the availability of the pinned runtime release. Review the MCP startup error before retrying.
-- **Project access denied:** confirm Codex opened the intended project. Set `WORKSPACE_ROOT` in the MCP configuration for that project if needed. Do not point it at the plugin cache or widen access to the entire filesystem.
-- **GitHub account differs:** inspect the credential source through onboarding; an environment token or existing Octocode login can override GitHub CLI.
-- **Private repository denied:** confirm the selected account has access and satisfies the organization's authorization requirements.
-- **Optional tool missing:** complete the prerequisites for that skill. Other workflows remain available.
+- **MCP does not start:** check that `node` and `npx` run in the environment Codex starts from, then read the MCP startup error before retrying.
+- **Project access denied:** confirm Codex opened the intended project; if needed, set `WORKSPACE_ROOT` to the project's absolute path in the MCP configuration. Do not point it at the plugin cache or widen access to the whole filesystem.
+- **Wrong GitHub account:** run `npx -y octocode-mcp auth status --json`; an environment token or an Octocode login overrides GitHub CLI.
+- **Private repository denied:** confirm the account has access and meets the organization's authorization rules, such as SSO.
+- **Optional tool missing:** complete that skill's prerequisites. Other workflows keep working.
 
 ## Update or remove
 
-Refresh the marketplace and install the selected release through your Codex client. The catalog pins the plugin version; each plugin release pins its MCP version. Start a new chat after updating.
+Each plugin release pins its `octocode-mcp` version. To update, refresh the marketplace, install the updated release from the Plugins Directory, and start a new chat:
 
-Use the Plugins Directory to uninstall Octocode. On clients supporting CLI removal, consult `codex plugin remove --help`. Removing the plugin leaves your GitHub CLI login and Octocode user configuration under your control.
+```sh
+codex plugin marketplace upgrade octocode
+```
 
-The GitHub marketplace is separate from OpenAI's public directory. A public-directory listing for the local MCP package requires confirmation from OpenAI; this package does not claim that approval.
+To remove the plugin, use the Plugins Directory or `codex plugin remove octocode@octocode`. Removing it keeps your GitHub logins and Octocode settings.
+
+This GitHub marketplace is separate from OpenAI's public plugin directory. A listing there needs OpenAI's approval, which this package does not claim.

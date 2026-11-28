@@ -38,7 +38,7 @@ cargo test -p octocode-native --lib providers::github::
 cargo test -p octocode-native --lib config::
 cargo test -p octocode-cli --test integration auth_discovery::
 cargo test -p octocode-cli --test integration cli::auth_
-cargo test -p octocode-cli --bin octocode auth_tests
+cargo test -p octocode-cli --bin octocode-mcp auth_tests
 ```
 
 ## Packaged checks

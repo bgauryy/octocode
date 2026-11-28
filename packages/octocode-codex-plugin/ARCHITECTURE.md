@@ -1,17 +1,17 @@
 # Codex plugin package
 
-This package owns distribution metadata and assembly of public skills, including shared onboarding. Tool behavior, credential resolution, and path security remain in the existing native runtime. The MCP package remains the stdio adapter.
+This package owns distribution metadata and assembly of public skills, including shared onboarding. Tool behavior, credential resolution, and path security remain in the existing native runtime. The `octocode-mcp` package remains the stdio adapter.
 
 ## Build inputs
 
 - `src/plugin.json` owns plugin identity and presentation; `package.json` owns the release version.
 - Root `skills/octocode-get-started/` owns public onboarding for CLI and both plugins. It is staged unchanged with the other public skills.
-- `scripts/build.ts` runs `buildPlugin` from `packages/octocode/scripts/build-plugin.mjs`, the build both host plugins share (skills, onboarding, license); this package adds only the Codex manifest, `mcp.json` and the logo.
-- Root `skills/` owns all public workflows. `buildPlugin` stages them with `packages/octocode/scripts/stage-skills.mjs`, including per-skill file lists. Beta and repository development skills are outside this source collection.
+- `scripts/build.ts` runs `buildPlugin` from `packages/octocode-mcp/scripts/build-plugin.mjs`, the build both host plugins share (skills, onboarding, license); this package adds only the Codex manifest, `mcp.json` and the logo.
+- Root `skills/` owns all public workflows. `buildPlugin` stages them with `packages/octocode-mcp/scripts/stage-skills.mjs`, including per-skill file lists. Beta and repository development skills are outside this source collection.
 - The MCP package's version becomes an exact `npx -y octocode-mcp@VERSION` pin in generated `mcp.json`. No token variables or fixed working directory are embedded.
-- Root `assets/logo.png` and `LICENSE` supply existing branding and licensing.
+- Root `assets/icon.png` (the logo cropped square, for the composer icon and the plugin list) and `LICENSE` supply branding and licensing.
 
-Build prerequisites are the normal config and CLI builds. The workspace task runner orders this package after `octocode`. Generated plugin files, copied skills, and assets stay ignored; the npm archive contains their built contents at its root. Codex does not run npm lifecycle scripts when downloading a plugin.
+Build prerequisites are the normal config and CLI builds. The workspace task runner orders this package after `octocode-mcp`. Generated plugin files, copied skills, and assets stay ignored; the npm archive contains their built contents at its root. Codex does not run npm lifecycle scripts when downloading a plugin.
 
 ## Develop and verify
 
@@ -32,7 +32,7 @@ Before broad release, test the published pin on each supported operating system,
 
 1. Complete the repository release gates and publish compatible runtime packages in the order in `AGENTS.md` ("Release and environment").
 2. Set the plugin version in this package and the same exact version in `.agents/plugins/marketplace.json`.
-3. Build and verify this package (`yarn verify`), and confirm both pinned runtime packages exist on npm.
+3. Build and verify this package (`yarn verify`), and confirm that `octocode-mcp` at the version pinned in `mcp.json` exists on npm.
 4. From this package directory, run `npm pack` and inspect the archive. After owner approval, run `npm publish`.
 5. Make the catalog update available on GitHub after the package exists. Test the real marketplace installation against the published artifacts before announcing it.
 

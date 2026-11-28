@@ -1,4 +1,4 @@
-//! Warm CLI tool calls: `octocode serve`.
+//! Warm CLI tool calls: `octocode-mcp serve`.
 //!
 //! What a user sees (which calls run on a server, what keys it, the
 //! limits, the fallbacks) is the package README's "Warm tool server"
@@ -19,7 +19,7 @@
 //!   and `env_digest` (`MAX_RUNTIMES`, least recently used out), built off the
 //!   socket thread, one build per key, all on one language-server pool. A
 //!   runtime whose identity differs is rebuilt; a call that still cannot
-//!   match gets a `fallback` reply. `octocode auth login`/`logout` stop every
+//!   match gets a `fallback` reply. `octocode-mcp auth login`/`logout` stop every
 //!   server (`stop_all`).
 //! - Only [`runs_on_server`] tools are sent. The CLI's reply is the call as
 //!   printed in process ([`Printed`]) plus the notices raised in the call's
@@ -39,7 +39,7 @@
 //!   `READ_STALL` is gone, as one that closed.
 //! - No count cap on servers: a server leaves only on `IDLE_EXIT` without a
 //!   request (a connection that sends none does not count, nor keeps the
-//!   server running) or a `STOP` request (`octocode auth login`/`logout`,
+//!   server running) or a `STOP` request (`octocode-mcp auth login`/`logout`,
 //!   cache clear), which closes the connections that asked nothing and
 //!   drains the calls taken. A client waiting for the drain hears a
 //!   heartbeat frame while it runs; `stop_and_wait_in` gives up on a server
@@ -114,7 +114,7 @@ pub(super) fn stop_all() {}
 pub(super) async fn run(_socket: &std::path::Path) -> u8 {
     super::emit_error(
         octocode_contract_types::ErrorCode::ToolUnavailable,
-        "octocode serve needs Unix sockets.",
+        "octocode-mcp serve needs Unix sockets.",
         false,
     );
     2

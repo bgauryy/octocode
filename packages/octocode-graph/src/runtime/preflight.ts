@@ -13,13 +13,12 @@ const has = (cmd: string, args: string[]) => {
   }
 };
 const HINTS: Record<string, string> = {
-  cli: 'install `octocode` on PATH or set OCTOCODE_CLI to an installed executable',
-  graph:
-    'the octocode CLI lacks `graphBuild`/`graphQuery`: rebuild or update it',
+  cli: 'install `octocode-mcp` on PATH or set OCTOCODE_CLI to an installed executable',
+  graph: '`octocode-mcp` lacks `graphBuild`/`graphQuery`: rebuild or update it',
   structureSearch:
-    'check `octocode structureSearch` for this workspace (WORKSPACE_ROOT, allowed roots); a refused listing stops the run',
+    'check `octocode-mcp structureSearch` for this workspace (WORKSPACE_ROOT, allowed roots); a refused listing stops the run',
   astSearch:
-    'AST outlines in the viewer stay empty until `octocode astSearch` works here',
+    'AST outlines in the viewer stay empty until `octocode-mcp astSearch` works here',
   lspSearch: 'static calls are available without LSP confirmation',
   rsync:
     'install rsync: a tree that changes during ingest is graphed from a frozen copy',

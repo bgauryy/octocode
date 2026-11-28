@@ -1,4 +1,4 @@
-//! The server: `octocode serve --socket <path>` accepts connections,
+//! The server: `octocode-mcp serve --socket <path>` accepts connections,
 //! keeps a runtime per directory and environment, and answers each call.
 
 mod drain;
@@ -33,7 +33,7 @@ pub(super) const MAX_RUNTIMES: usize = 8;
 /// Pause after a failed accept (for example EMFILE) so the loop cannot spin.
 pub(super) const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// `octocode serve --socket <path>`: answer requests until idle.
+/// `octocode-mcp serve --socket <path>`: answer requests until idle.
 pub(in crate::cli) async fn run(socket: &Path) -> u8 {
     octocode_engine::memory::MEMORY.sweep_expired_while_running();
     tokio::task::LocalSet::new()

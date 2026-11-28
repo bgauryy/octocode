@@ -2,6 +2,13 @@
 // It may only shrink. Fix the code, then run the script with --write; never add an entry by hand.
 {
   "overrides": [
+    {"files":["packages/mcp-to-cli/src/from-mcp.ts"],"rules":{"no-underscore-dangle":"off"}},
+    {"files":["packages/mcp-to-cli/src/help.ts"],"rules":{"no-control-regex":"off","typescript/no-base-to-string":"off","unicorn/no-useless-fallback-in-spread":"off"}},
+    {"files":["packages/mcp-to-cli/src/run.ts"],"rules":{"typescript/no-base-to-string":"off","unicorn/no-useless-length-check":"off"}},
+    {"files":["packages/mcp-to-cli/src/spec.ts"],"rules":{"preserve-caught-error":"off","typescript/no-redundant-type-constituents":"off","typescript/no-unnecessary-type-assertion":"off"}},
+    {"files":["packages/mcp-to-cli/tests/from-mcp.test.ts"],"rules":{"no-underscore-dangle":"off","typescript/no-duplicate-type-constituents":"off"}},
+    {"files":["packages/mcp-to-cli/tests/run.test.ts"],"rules":{"typescript/no-unnecessary-type-assertion":"off"}},
+    {"files":["packages/mcp-to-cli/tests/to-mcp.test.ts"],"rules":{"typescript/no-unnecessary-type-assertion":"off"}},
     {"files":["packages/octocode-agents-communication/assets/dashboard/app.js"],"rules":{"typescript/no-floating-promises":"off"}},
     {"files":["packages/octocode-agents-communication/src/build.ts"],"rules":{"no-new":"off","no-unused-expressions":"off","preserve-caught-error":"off"}},
     {"files":["packages/octocode-agents-communication/src/catalog-types.ts"],"rules":{"typescript/no-unnecessary-type-assertion":"off"}},
@@ -113,13 +120,11 @@
     {"files":["packages/octocode-config/build.mjs"],"rules":{"no-underscore-dangle":"off","no-unused-vars":"off"}},
     {"files":["packages/octocode-config/tests/config.test.ts"],"rules":{"no-shadow":"off"}},
     {"files":["packages/octocode-config/tests/tool-contract-generation.test.ts"],"rules":{"typescript/no-explicit-any":"off","typescript/no-unnecessary-type-assertion":"off"}},
-    {"files":["packages/octocode-mcp-cli/src/from-mcp.ts"],"rules":{"no-underscore-dangle":"off"}},
-    {"files":["packages/octocode-mcp-cli/src/help.ts"],"rules":{"no-control-regex":"off","typescript/no-base-to-string":"off","unicorn/no-useless-fallback-in-spread":"off"}},
-    {"files":["packages/octocode-mcp-cli/src/run.ts"],"rules":{"typescript/no-base-to-string":"off","unicorn/no-useless-length-check":"off"}},
-    {"files":["packages/octocode-mcp-cli/src/spec.ts"],"rules":{"preserve-caught-error":"off","typescript/no-redundant-type-constituents":"off","typescript/no-unnecessary-type-assertion":"off"}},
-    {"files":["packages/octocode-mcp-cli/tests/from-mcp.test.ts"],"rules":{"no-underscore-dangle":"off","typescript/no-duplicate-type-constituents":"off"}},
-    {"files":["packages/octocode-mcp-cli/tests/run.test.ts"],"rules":{"typescript/no-unnecessary-type-assertion":"off"}},
-    {"files":["packages/octocode-mcp-cli/tests/to-mcp.test.ts"],"rules":{"typescript/no-unnecessary-type-assertion":"off"}},
+    {"files":["packages/octocode-mcp/build.mjs"],"rules":{"no-underscore-dangle":"off"}},
+    {"files":["packages/octocode-mcp/src/cli/native-delegate.ts"],"rules":{"no-underscore-dangle":"off","typescript/no-unnecessary-boolean-literal-compare":"off"}},
+    {"files":["packages/octocode-mcp/src/index.ts"],"rules":{"no-console":"off"}},
+    {"files":["packages/octocode-mcp/tests/cli/config-view-ui.test.ts"],"rules":{"typescript/no-unnecessary-type-assertion":"off"}},
+    {"files":["packages/octocode-mcp/tests/cli/index.test.ts"],"rules":{"typescript/consistent-type-imports":"off"}},
     {"files":["packages/octocode-mcp/tests/packageRelease.test.ts"],"rules":{"typescript/no-unnecessary-type-parameters":"off"}},
     {"files":["packages/octocode-native/bin/platform.cjs"],"rules":{"no-empty":"off"}},
     {"files":["packages/octocode-native/bin/resolve-binary.cjs"],"rules":{"no-useless-escape":"off"}},
@@ -127,11 +132,6 @@
     {"files":["packages/octocode-vscode/src/extension.ts"],"rules":{"no-console":"off","typescript/restrict-template-expressions":"off"}},
     {"files":["packages/octocode-vscode/tests/extension.test.ts"],"rules":{"typescript/consistent-type-imports":"off"}},
     {"files":["packages/octocode-vscode/tests/mcpConfig.test.ts"],"rules":{"typescript/consistent-type-imports":"off"}},
-    {"files":["packages/octocode-vscode/tests/mcpConfigSecurity.test.ts"],"rules":{"typescript/no-unnecessary-type-assertion":"off"}},
-    {"files":["packages/octocode/build.mjs"],"rules":{"no-underscore-dangle":"off"}},
-    {"files":["packages/octocode/src/cli/native-delegate.ts"],"rules":{"no-underscore-dangle":"off","typescript/no-unnecessary-boolean-literal-compare":"off"}},
-    {"files":["packages/octocode/src/index.ts"],"rules":{"no-console":"off"}},
-    {"files":["packages/octocode/tests/cli/config-view-ui.test.ts"],"rules":{"typescript/no-unnecessary-type-assertion":"off"}},
-    {"files":["packages/octocode/tests/cli/index.test.ts"],"rules":{"typescript/consistent-type-imports":"off"}}
+    {"files":["packages/octocode-vscode/tests/mcpConfigSecurity.test.ts"],"rules":{"typescript/no-unnecessary-type-assertion":"off"}}
   ]
 }

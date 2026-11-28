@@ -34,7 +34,7 @@ const sectionOf = name => TOOL_POLICIES[name].section;
 const CATALOG_TOOL_COUNT = PUBLIC_TOOL_NAMES.length;
 // CLI discovery lists every section but the one that needs a key.
 const CLI_DEFAULT_TOOL_NAMES = PUBLIC_TOOL_NAMES.filter(
-  name => sectionOf(name) !== 'clasify' && toolPackage(name) === 'octocode'
+  name => sectionOf(name) !== 'clasify' && toolPackage(name) === 'octocode-mcp'
 );
 const CLI_DEFAULT_TOOL_COUNT = CLI_DEFAULT_TOOL_NAMES.length;
 // Default MCP catalog: the sections on by default, less the tools with a gate of their own (clone, beta).

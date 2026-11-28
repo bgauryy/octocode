@@ -11,7 +11,9 @@ function shellKind(command) {
     .split(/&&|\|\||;|\|/)
     .map((part) => part.trim().replace(/^(cd\s+\S+|export\s+\S+|[A-Z_]+=\S+\s+)*/, "").trim())
     .find((part) => part && !/^(cd|export|set|source|true|echo)\b/.test(part)) ?? "";
-  if (/octocode\.c?js\b|(^|[\s;&|(])(npx\s+)?octocode(-mcp)?(?=\s|$)/.test(command)) return "octocode CLI";
+  // The `octocode-mcp` command, bare (an MCP server) or with a CLI command: installed, by path, through
+  // npx (`@<version>` allowed) or the workspace build `packages/octocode-mcp/dist/index.js`.
+  if (/octocode-mcp\/dist\/index\.js\b|(^|[\s;&|(/])octocode-mcp(@\S+)?(?=\s|$)/.test(command)) return "octocode CLI";
   const word = first.split(/\s+/)[0]?.replace(/^.*\//, "") ?? "";
   if (["grep", "rg", "ag", "ack"].includes(word)) return "text search (grep/rg)";
   if (["find", "ls", "tree", "fd", "du", "wc"].includes(word)) return "file discovery (find/ls)";

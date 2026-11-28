@@ -47,7 +47,7 @@ fn enabled(machine: &Value, name: &str) -> bool {
 
 /// The one spelling of the per-tool query-schema command, in every catalog view.
 const QUERY_COMMAND: &str =
-    "octocode schema <tool> --view query [--select operation=VALUE[,FIELD=VALUE]]";
+    "octocode-mcp schema <tool> --view query [--select operation=VALUE[,FIELD=VALUE]]";
 
 /// The CLI's own notes, after the shared instructions in the full catalog:
 /// core's text (`agentText.cliNotes` in the embedded presentation).
@@ -66,7 +66,7 @@ pub(super) fn instructions(presentation: &Value, available: impl Fn(&str) -> boo
 }
 
 /// What prints the tool-flow guide: the CLI's reader of the MCP resource.
-const TOOL_FLOW_COMMAND: &str = "octocode schema --view flow";
+const TOOL_FLOW_COMMAND: &str = "octocode-mcp schema --view flow";
 
 /// Enabled tools and discovery commands; the full view adds instructions,
 /// the grammar inventory, setup routes and field summaries.
@@ -104,14 +104,17 @@ pub(super) fn catalog(machine: &Value, view: Option<&str>) -> Result<Value, Sche
         "version": 1,
         "toolCount": listed.len(),
         "commands": {
-            "run": "octocode <tool> '<json>' (or --input FILE|-)",
+            "run": "octocode-mcp <tool> '<json>' (or --input FILE|-)",
             "query": QUERY_COMMAND,
-            "variants": "octocode schema <tool> --view variants",
+            "variants": "octocode-mcp schema <tool> --view variants",
             // First-run setup an agent cannot discover from the tool list.
             "setup": {
-                "auth": "octocode auth status (login: octocode auth login)",
-                "mcp": "octocode install --ide <id> (ids: octocode install --list)",
-                "skills": "octocode skill install --all --platform <claude|codex|cursor|...> --global",
+                "auth": format!(
+                    "octocode-mcp auth status (login: {})",
+                    octocode_runtime_base::providers::github::GITHUB_LOGIN_COMMAND
+                ),
+                "mcp": "octocode-mcp install --ide <id> (ids: octocode-mcp install --list)",
+                "skills": "octocode-mcp skill install --all --platform <claude|codex|cursor|...> --global",
             },
         },
         "instructions": format!(
@@ -144,9 +147,9 @@ pub(super) fn catalog(machine: &Value, view: Option<&str>) -> Result<Value, Sche
             catalog.remove("instructions");
         }
         value["commands"] = json!({
-            "run": "octocode <tool> '<json>' (or --input FILE|-)",
+            "run": "octocode-mcp <tool> '<json>' (or --input FILE|-)",
             "query": QUERY_COMMAND,
-            "full": "octocode schema --view full",
+            "full": "octocode-mcp schema --view full",
             "flow": TOOL_FLOW_COMMAND
         });
     }
@@ -288,7 +291,7 @@ pub(super) fn unknown_tool(machine: &Value, package: ToolPackage, name: &str) ->
     ))
 }
 
-/// `octocode schema <tool> [--view] [--select]`.
+/// `octocode-mcp schema <tool> [--view] [--select]`.
 pub(super) fn tool_view(
     machine: &Value,
     name: &str,
@@ -309,7 +312,7 @@ pub(super) fn tool_view(
     let view = view.unwrap_or("query");
     if configured["views"].get(view).is_none() {
         return Err(usage(
-            "A tool's views: query (default), variants or output; full and flow: `octocode schema --view full|flow` without a tool.",
+            "A tool's views: query (default), variants or output; full and flow: `octocode-mcp schema --view full|flow` without a tool.",
         ));
     }
     let mut value = match select {

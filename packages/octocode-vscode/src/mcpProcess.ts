@@ -1,5 +1,10 @@
 import { spawn, type ChildProcess } from 'child_process';
-import { MCP_ARGS, MCP_COMMAND, MCP_TOKEN_ENV } from './mcpConfig';
+import {
+  defaultLocalTools,
+  MCP_ARGS,
+  MCP_COMMAND,
+  MCP_TOKEN_ENV,
+} from './mcpConfig';
 
 type ProcessEvents = {
   getToken(): Promise<string | undefined>;
@@ -28,6 +33,7 @@ export class McpProcess {
       if (generation !== this.generation) return 'cancelled';
       const env = { ...process.env };
       if (token) env[MCP_TOKEN_ENV] = token;
+      defaultLocalTools(env);
       const child = spawn(MCP_COMMAND, [...MCP_ARGS], {
         env,
         stdio: ['pipe', 'pipe', 'pipe'],

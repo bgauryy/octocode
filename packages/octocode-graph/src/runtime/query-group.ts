@@ -41,6 +41,15 @@ function keyOf(I: QueryIndex, row: Row, by: string) {
   return dirs.slice(0, n).join('/') || '.';
 }
 
+/**
+ * A row `grouped` folded (`--group`): no location, the group key and a file count. A file record's own `group` (the
+ * folder its node names, on `files` rows) does not make it one.
+ */
+export const isGroupRow = (row: Row) =>
+  row.loc === null &&
+  typeof row.group === 'string' &&
+  typeof row.count === 'number';
+
 /** The answer with its rows counted (`--count`) or folded into groups (`--group`); unchanged without either. */
 export function grouped(I: QueryIndex, r: OpResult, q: QueryArgs): OpResult {
   if (!q.count && !q.group) return r;

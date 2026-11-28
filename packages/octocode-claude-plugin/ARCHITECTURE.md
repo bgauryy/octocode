@@ -4,7 +4,7 @@
 
 ## Build inputs and outputs
 
-`scripts/build.ts` runs `buildPlugin` from `packages/octocode/scripts/build-plugin.mjs`, the build both host plugins share: it stages canonical `skills/` with the CLI's `stageSkills` helper. Root `skills/octocode-get-started/` owns onboarding; it is staged unchanged with the other public skills. This package adds only the Claude manifest and `.mcp.json`. It emits `.claude-plugin/plugin.json`, `.mcp.json`, `skills/`, and `LICENSE` in this package. Generated copies are ignored by Git and included explicitly in the npm archive. Do not edit them directly.
+`scripts/build.ts` runs `buildPlugin` from `packages/octocode-mcp/scripts/build-plugin.mjs`, the build both host plugins share: it stages canonical `skills/` with the `stageSkills` helper from `octocode-mcp`. Root `skills/octocode-get-started/` owns onboarding; it is staged unchanged with the other public skills. This package adds only the Claude manifest, its icon and `.mcp.json`. It emits `.claude-plugin/plugin.json`, `.claude-plugin/icon.png` (root `assets/icon.png`, the square logo the plugin directory shows), `.mcp.json`, `skills/`, and `LICENSE` in this package. Generated copies are ignored by Git and included explicitly in the npm archive. Do not edit them directly.
 
 `package.json` owns the plugin version. `src/plugin.json` owns Claude metadata. The build pins the current `octocode-mcp` version exactly; it leaves credentials and working directory out of the manifest. MCP inherits the user's active project context and uses native credential discovery. No install lifecycle script is required on a user's machine.
 
@@ -15,7 +15,6 @@ The repository's `.claude-plugin/marketplace.json` is a GitHub-hosted catalog po
 From the monorepo root:
 
 ```sh
-yarn workspace octocode build:dev
 yarn workspace octocode-mcp build:dev
 yarn workspace @octocodeai/claude-plugin verify
 yarn workspace @octocodeai/claude-plugin validate
@@ -28,8 +27,8 @@ Install behavior is an agent check, not a script: the plugins item of [tool chec
 
 ## Publish the npm package and marketplace
 
-1. Follow the order in `<repo>/AGENTS.md` ("Release and environment") to publish compatible native, MCP, and CLI packages first. Do not change runtime pins to an older version without compatibility testing.
-2. Set the next plugin version in `package.json` and the catalog's npm source. Run the checks above (`yarn verify && yarn validate`) and confirm both pinned runtime packages exist on npm.
+1. Follow the order in `<repo>/AGENTS.md` ("Release and environment") to publish the compatible native platform packages and `octocode-mcp` first. Do not change runtime pins to an older version without compatibility testing.
+2. Set the next plugin version in `package.json` and the catalog's npm source. Run the checks above (`yarn verify && yarn validate`) and confirm that `octocode-mcp` at the version pinned in `.mcp.json` exists on npm.
 3. Inspect the archive with `npm pack --dry-run` in this package. From this package directory, run `npm publish --access public`.
 4. After npm publication succeeds, publish the matching catalog to the default branch of `bgauryy/octocode`. Do not expose a catalog version before its package exists.
 5. In a clean user profile, add the GitHub marketplace, install the plugin, run `/octocode:octocode-get-started`, and verify local reads plus a permitted GitHub read using `gh` login. Confirm the actual registry-pinned MCP starts. Repeat on supported operating systems before claiming support.

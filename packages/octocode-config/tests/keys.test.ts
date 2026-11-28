@@ -1,7 +1,7 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { API_KEYS, HOME_TRUSTED_ENV_KEYS, PROTECTED_KEY_NAMES, type ApiKeySpec } from '../src/config/contract.generated.js';
 import { getKey, listKeys, runKeysCli, setKey } from '../src/index.js';
 
@@ -95,5 +95,26 @@ describe('getKey, listKeys, setKey and the keys CLI', () => {
     expect(runKeysCli(['set', name], options).exitCode).toBe(2);
     expect(runKeysCli(['nope'], options).exitCode).toBe(2);
     expect(runKeysCli(['--help'], options)).toMatchObject({ exitCode: 0, output: expect.stringMatching(/^Usage: keys\.mjs/) });
+  });
+
+  it('the CLI refuses unknown options and a value setKey refuses, and reads stdin by default', () => {
+    const name = API_KEYS.find(key => key.dotenv === 'all')!.name;
+    const options = { env: {}, home, cwd };
+    const refused = { exitCode: 2, output: { ok: false, error: { code: 'invalidArguments' } } };
+    expect(runKeysCli(['list', '--all'], options)).toMatchObject(refused);
+    expect(runKeysCli(['get'], options)).toMatchObject(refused);
+    expect(runKeysCli(['set', name, '--stdin', '--force'], options)).toMatchObject(refused);
+    expect(runKeysCli(['set', name, '--stdin'], { ...options, readStdin: () => 'a\nb' })).toMatchObject({
+      exitCode: 2,
+      output: { ok: false, error: { code: 'invalidKey', message: expect.stringMatching(/one line/) } },
+    });
+    const stdin = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => 'stdin-secret\n');
+    try {
+      expect(runKeysCli(['set', name, '--stdin'], options)).toMatchObject({ exitCode: 0, output: { ok: true, scope: 'home' } });
+      expect(stdin).toHaveBeenCalledWith(0, 'utf8');
+    } finally {
+      stdin.mockRestore();
+    }
+    expect(readFileSync(homeEnv(), 'utf8')).toBe(`${name}=stdin-secret\n`);
   });
 });

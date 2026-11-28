@@ -5,7 +5,7 @@ import {
   buildPlugin,
   isMainModule,
   writeJson,
-} from '../../octocode/scripts/build-plugin.mjs';
+} from '../../octocode-mcp/scripts/build-plugin.mjs';
 
 export const packageRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -27,9 +27,10 @@ export function build() {
         mcpServers: { octocode: mcpServer },
       });
       mkdirSync(join(packageRoot, 'assets'), { recursive: true });
+      // Square: the composer and the plugin list draw it in a square slot.
       cpSync(
-        join(repoRoot, 'assets/logo.png'),
-        join(packageRoot, 'assets/logo.png')
+        join(repoRoot, 'assets/icon.png'),
+        join(packageRoot, 'assets/icon.png')
       );
     },
   });

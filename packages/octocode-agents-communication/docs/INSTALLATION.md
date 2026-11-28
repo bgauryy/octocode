@@ -11,12 +11,12 @@ npx -y @octocodeai/octocode-agents-communication --help        # MCP server
 npx -y @octocodeai/octocode-agents-communication /cli --help   # standalone operations
 ```
 
-Requirements: Node.js 24.15+ (24.x). The runtime uses Node's built-in `node:sqlite`, which ships SQLite with FTS5, so there is no interpreter, native module, pip package or API key to install, and nothing is read from `.env` files. Route choice and lifecycle: [entry points](INTERFACES.md).
+Requirements: Node.js 24.15 or later. The runtime uses Node's built-in `node:sqlite`, which ships SQLite with FTS5, so there is no interpreter, native module, pip package or API key to install, and nothing is read from `.env` files. Route choice and lifecycle: [entry points](INTERFACES.md).
 
-The optional `octocode-agentic` skill ships in the `octocode` package. Its coordination setup reference covers installation and hook setup, and its coordination reference covers ongoing use:
+The optional `octocode-agentic` skill ships in the `octocode-mcp` package. Its coordination setup reference covers installation and hook setup, and its coordination reference covers ongoing use:
 
 ```sh
-npx -y octocode skill install octocode-agentic --platform claude,codex --global --dry-run
+npx -y octocode-mcp skill install octocode-agentic --platform claude,codex --global --dry-run
 ```
 
 Inspect the destination plan, then repeat without `--dry-run` and reload skill discovery.

@@ -6,7 +6,7 @@ import {
   cliView,
   registerOn,
   mcpServerOptions,
-} from 'octocode-mcp-cli';
+} from '@octocodeai/mcp-to-cli';
 import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import {
@@ -20,7 +20,7 @@ import {
 } from '@octocodeai/config/chrome';
 import manifest from '../package.json' with { type: 'json' };
 import { invoke, stopEngine } from './invocation.js';
-export { connectStdio, cliFromMcp, runCli } from 'octocode-mcp-cli';
+export { connectStdio, cliFromMcp, runCli } from '@octocodeai/mcp-to-cli';
 export { call, chrome, closeChrome } from './functions.js';
 export type { ChromeCommandName, CallOptions } from './functions.js';
 /**

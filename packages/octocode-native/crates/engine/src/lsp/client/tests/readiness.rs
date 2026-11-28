@@ -123,7 +123,7 @@ fn readiness_timeout_client_waits_again_without_restarting() {
             (reader, writer)
         });
         let started = clock.now();
-        client.resume_timed_out_readiness(2_000).await;
+        client.resume_timed_out_readiness(2_000, None).await;
         assert_eq!(
             clock.elapsed(started),
             Duration::from_millis(1_200),
@@ -141,7 +141,7 @@ fn readiness_timeout_client_waits_again_without_restarting() {
             .expect("resumed client answers");
         let (_reader, _writer) = server.await.expect("mock server");
         let started = clock.now();
-        client.resume_timed_out_readiness(2_000).await;
+        client.resume_timed_out_readiness(2_000, None).await;
         assert_eq!(
             clock.elapsed(started),
             Duration::ZERO,
@@ -347,5 +347,96 @@ fn a_cache_priming_restart_is_no_work_an_empty_answer_waits_for() {
             EmptyAnswer::Stands,
             "a priming restart is no new work: the empty answer stands"
         );
+    });
+}
+
+/// The caller's deadline ends a readiness wait before the language's budget:
+/// a load still open then reads `Timeout`, as at the budget. With no
+/// deadline the wait runs its whole budget (a re-wait's, here).
+#[test]
+fn a_readiness_wait_ends_at_the_callers_deadline() {
+    paused(|clock| async move {
+        let (client, _reader, mut writer) =
+            client_with_fake_server_using(client_on(&clock, ts_config()), 64 * 1024).await;
+        let mut active = client.inner.progress.subscribe();
+        progress(&mut writer, "begin").await;
+        active
+            .wait_for(|count| *count == 1)
+            .await
+            .expect("indexing began");
+        let started = clock.now();
+        let deadline = started + Duration::from_secs(3);
+        assert!(
+            client.wait_for_project_readiness(Some(deadline)).await,
+            "an open load is a known readiness"
+        );
+        assert_eq!(clock.now(), deadline);
+        assert_eq!(client.readiness(), Some(Readiness::Timeout));
+        let started = clock.now();
+        assert!(client.wait_for_project_readiness(None).await);
+        assert_eq!(
+            clock.elapsed(started),
+            Duration::from_millis(u64::from(super::super::status::RESUME_REWAIT_MS))
+        );
+    });
+}
+
+/// A deadline inside the startup settle, before any progress, says nothing
+/// of the server: its readiness stays unknown, never `SilentServer` (which
+/// would spare every later call the settle), and the wait says it did not
+/// settle. A later wait with no deadline pays the whole settle.
+#[test]
+fn a_deadline_inside_the_settle_leaves_readiness_unknown() {
+    paused(|clock| async move {
+        let mut config = ts_config();
+        config.language_id = Some("go".into());
+        let (client, _reader, _writer) =
+            client_with_fake_server_using(client_on(&clock, config), 64 * 1024).await;
+        let started = clock.now();
+        assert!(
+            !client
+                .wait_for_project_readiness(Some(started + Duration::from_millis(500)))
+                .await
+        );
+        assert_eq!(clock.elapsed(started), Duration::from_millis(500));
+        assert_eq!(client.readiness(), None);
+        let started = clock.now();
+        assert!(client.wait_for_project_readiness(None).await);
+        assert_eq!(
+            clock.elapsed(started),
+            Duration::from_millis(crate::lsp::transport::STARTUP_SETTLE_MS)
+        );
+        assert_eq!(client.readiness(), Some(Readiness::SilentServer));
+    });
+}
+
+/// A call queued behind another call's readiness wait stops queueing at its
+/// deadline: no readiness is known yet, and the wait says so.
+#[test]
+fn the_queue_for_another_readiness_wait_ends_at_the_deadline() {
+    paused(|clock| async move {
+        let (client, _reader, mut writer) =
+            client_with_fake_server_using(client_on(&clock, ts_config()), 64 * 1024).await;
+        let mut active = client.inner.progress.subscribe();
+        progress(&mut writer, "begin").await;
+        active
+            .wait_for(|count| *count == 1)
+            .await
+            .expect("indexing began");
+        let first = tokio::spawn({
+            let client = client.clone();
+            async move { client.wait_for_project_readiness(None).await }
+        });
+        clock.sleep(Duration::from_millis(1)).await;
+        let started = clock.now();
+        assert!(
+            !client
+                .wait_for_project_readiness(Some(started + Duration::from_secs(3)))
+                .await
+        );
+        assert_eq!(clock.elapsed(started), Duration::from_secs(3));
+        assert_eq!(client.readiness(), None, "the first wait is still running");
+        assert!(first.await.expect("first wait"));
+        assert_eq!(client.readiness(), Some(Readiness::Timeout));
     });
 }

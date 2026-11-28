@@ -201,11 +201,13 @@ fn an_outline_lease_leaves_project_readiness_for_the_semantic_request() {
             client: FAKE_SERVER_CLIENT,
             ..Default::default()
         });
-        let (outline, _outline_lease) = pool
-            .acquire_initialized(config.clone())
+        let octocode_engine::lsp::pool::Acquired::Leased(outline, _outline_lease) = pool
+            .acquire_initialized(config.clone(), None)
             .await
             .expect("handshake")
-            .expect("client");
+        else {
+            panic!("a client: the acquire has no deadline");
+        };
         assert!(outline.is_alive().await);
         assert!(outline.readiness().is_none());
         let (semantic, _semantic_lease) = pool

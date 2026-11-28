@@ -1,5 +1,5 @@
 use super::output::Printed;
-use super::parse::parse_args_from;
+use super::parse::{Terminals, parse_args_from, parse_args_on};
 use super::{Command, OutputMode, dispatch, lsp_provision, start_failed};
 use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::RuntimeError;
@@ -37,7 +37,13 @@ fn json_is_indented_for_a_terminal_and_compact_for_a_pipe() {
 fn clap_errors_keep_every_line_in_json() {
     use clap::CommandFactory;
     let error = super::Args::command()
-        .try_get_matches_from(["octocode", "schema", "localSearch", "--view", "notAView"])
+        .try_get_matches_from([
+            "octocode-mcp",
+            "schema",
+            "localSearch",
+            "--view",
+            "notAView",
+        ])
         .expect_err("invalid view");
     let envelope = super::parse::clap_error_envelope(&error);
     assert_eq!(envelope["errorCode"], "invalidInput");
@@ -252,9 +258,9 @@ fn every_contract_tool_parses_as_a_tool_command() {
     let contract = octocode_runtime_base::contracts::parsed_contract().expect("contract");
     for tool in contract["tools"].as_array().expect("tools") {
         let name = tool["name"].as_str().expect("name");
-        let mut argv = vec!["octocode"];
+        let mut argv = vec!["octocode-mcp"];
         if super::ToolPackage::Graph.owns(name) {
-            assert!(parse_args_from(["octocode", name, "{}"]).is_err());
+            assert!(parse_args_from(["octocode-mcp", name, "{}"]).is_err());
             argv.push("__graph");
         }
         argv.extend([name, "{}", "--json"]);
@@ -274,30 +280,101 @@ fn every_contract_tool_parses_as_a_tool_command() {
 #[test]
 fn json_is_one_global_flag() {
     for argv in [
-        vec!["octocode", "--json", "config", "home"],
-        vec!["octocode", "config", "get", "K", "--json"],
-        vec!["octocode", "config", "--json"],
-        vec!["octocode", "auth", "status", "--json"],
-        vec!["octocode", "auth", "logout", "--json"],
-        vec!["octocode", "install", "--list", "--json"],
-        vec!["octocode", "__graph", "graphQuery", "--json", "{}"],
-        vec!["octocode", "lsp-server", "list", "--json"],
+        vec!["octocode-mcp", "--json", "config", "home"],
+        vec!["octocode-mcp", "config", "get", "K", "--json"],
+        vec!["octocode-mcp", "config", "--json"],
+        vec!["octocode-mcp", "auth", "status", "--json"],
+        vec!["octocode-mcp", "auth", "logout", "--json"],
+        vec!["octocode-mcp", "install", "--list", "--json"],
+        vec!["octocode-mcp", "__graph", "graphQuery", "--json", "{}"],
+        vec!["octocode-mcp", "lsp-server", "list", "--json"],
     ] {
         let args = parse_args_from(argv.clone()).expect("parses");
         assert!(args.json, "{argv:?}");
     }
 }
 
+/// The entry rule: run bare by an MCP client (stdin not a terminal), the
+/// binary is the MCP server; bare in a terminal it prints the root help and
+/// exits 0; `mcp` serves whatever stdin is. stdout never decides.
+#[test]
+fn a_bare_call_serves_mcp_on_a_pipe_and_prints_help_in_a_terminal() {
+    let program = super::ToolPackage::Research.cli();
+    for stdout in [false, true] {
+        let piped = Terminals {
+            stdin: false,
+            stdout,
+        };
+        let terminal = Terminals {
+            stdin: true,
+            stdout,
+        };
+        let served = parse_args_on([program], piped).expect("bare on a pipe parses");
+        assert!(
+            matches!(served.command, Command::Mcp),
+            "stdout terminal: {stdout}"
+        );
+        assert_eq!(
+            parse_args_on([program], terminal).err(),
+            Some(0),
+            "stdout terminal: {stdout}"
+        );
+        for stdin in [piped, terminal] {
+            let explicit = parse_args_on([program, "mcp"], stdin).expect("mcp parses");
+            assert!(matches!(explicit.command, Command::Mcp));
+        }
+    }
+}
+
+/// The graph distribution's private selector keeps its bare answers: the
+/// schema on a pipe (its MCP server is `octocode-graph mcp`, not the engine's).
+#[test]
+fn a_bare_graph_selector_answers_a_pipe_with_the_schema() {
+    let piped = Terminals {
+        stdin: false,
+        stdout: false,
+    };
+    let args = parse_args_on([super::ToolPackage::Research.cli(), "__graph"], piped)
+        .expect("bare graph selector");
+    assert!(matches!(args.command, Command::Schema { .. }));
+}
+
+/// Graph tools are CLI commands of the graph distribution, never MCP tools:
+/// its private selector serves no MCP server, so no client can list
+/// graphBuild or graphQuery (`octocode-graph mcp` serves the graph package's
+/// own saved-graph tools).
+#[test]
+fn the_graph_selector_serves_no_mcp_server() {
+    for stdin in [false, true] {
+        let terminals = Terminals {
+            stdin,
+            stdout: false,
+        };
+        assert_eq!(
+            parse_args_on(
+                [super::ToolPackage::Research.cli(), "__graph", "mcp"],
+                terminals
+            )
+            .err(),
+            Some(2),
+            "stdin terminal: {stdin}"
+        );
+    }
+}
+
 #[test]
 fn argument_errors_exit_two_in_either_output_mode() {
     assert_eq!(
-        parse_args_from(["octocode", "notACommand", "--json"]).err(),
+        parse_args_from(["octocode-mcp", "notACommand", "--json"]).err(),
         Some(2)
     );
-    assert_eq!(parse_args_from(["octocode", "notACommand"]).err(), Some(2));
-    assert!(parse_args_from(["octocode", "schema", "localSearch", "--view", "query"]).is_ok());
     assert_eq!(
-        parse_args_from(["octocode", "install", "--method", "yarn"]).err(),
+        parse_args_from(["octocode-mcp", "notACommand"]).err(),
+        Some(2)
+    );
+    assert!(parse_args_from(["octocode-mcp", "schema", "localSearch", "--view", "query"]).is_ok());
+    assert_eq!(
+        parse_args_from(["octocode-mcp", "install", "--method", "yarn"]).err(),
         Some(2)
     );
 }
@@ -305,15 +382,15 @@ fn argument_errors_exit_two_in_either_output_mode() {
 #[test]
 fn removed_aliases_do_not_parse() {
     for argv in [
-        vec!["octocode", "scheme"],
-        vec!["octocode", "showConfig"],
-        vec!["octocode", "catalog"],
-        vec!["octocode", "--json-errors", "schema"],
-        vec!["octocode", "--redact-emails", "schema"],
-        vec!["octocode", "--no-color", "schema"],
-        vec!["octocode", "localSearch", "{}", "--pretty"],
-        vec!["octocode", "config", "--add", "K", "V"],
-        vec!["octocode", "auth", "--json"],
+        vec!["octocode-mcp", "scheme"],
+        vec!["octocode-mcp", "showConfig"],
+        vec!["octocode-mcp", "catalog"],
+        vec!["octocode-mcp", "--json-errors", "schema"],
+        vec!["octocode-mcp", "--redact-emails", "schema"],
+        vec!["octocode-mcp", "--no-color", "schema"],
+        vec!["octocode-mcp", "localSearch", "{}", "--pretty"],
+        vec!["octocode-mcp", "config", "--add", "K", "V"],
+        vec!["octocode-mcp", "auth", "--json"],
     ] {
         assert_eq!(parse_args_from(argv.clone()).err(), Some(2), "{argv:?}");
     }
@@ -354,6 +431,28 @@ fn tool_input_reads_a_file_and_rejects_bad_json() {
         super::tool_call::tool_input("localSearch", &missing)
             .is_err_and(|e| e.starts_with("Missing query"))
     );
+}
+
+/// A usage line names the command that serves the tool: `octocode-mcp` for
+/// the research tools, `octocode-graph` for the graph tools.
+#[test]
+fn a_missing_query_names_the_cli_that_serves_the_tool() {
+    let missing = super::commands::ToolArgs {
+        args: Vec::new(),
+        input: None,
+        content_stdin: false,
+        all_pages: false,
+    };
+    for (tool, cli) in [
+        ("localSearch", "octocode-mcp"),
+        ("graphQuery", "octocode-graph"),
+    ] {
+        let error = super::tool_call::tool_input(tool, &missing).expect_err("no query");
+        assert!(
+            error.contains(&format!("Usage: {cli} {tool} '<json>'")),
+            "{error}"
+        );
+    }
 }
 
 /// `clasify --content -`: stdin becomes the one row's `content`, byte for
@@ -421,14 +520,24 @@ fn only_clasify_takes_content_from_stdin() {
     use clap::CommandFactory;
     let parse = |argv: &[&str]| super::Args::command().try_get_matches_from(argv);
     let json = r#"{"queries":[{}]}"#;
-    assert!(parse(&["octocode", "clasify", "--content", "-", json]).is_ok());
-    assert!(parse(&["octocode", "clasify", "--content", "-", "--input", "q.json"]).is_ok());
-    assert!(parse(&["octocode", "clasify", "--content", "file.txt", json]).is_err());
-    assert!(parse(&["octocode", "localSearch", "--content", "-", json]).is_err());
+    assert!(parse(&["octocode-mcp", "clasify", "--content", "-", json]).is_ok());
+    assert!(
+        parse(&[
+            "octocode-mcp",
+            "clasify",
+            "--content",
+            "-",
+            "--input",
+            "q.json"
+        ])
+        .is_ok()
+    );
+    assert!(parse(&["octocode-mcp", "clasify", "--content", "file.txt", json]).is_err());
+    assert!(parse(&["octocode-mcp", "localSearch", "--content", "-", json]).is_err());
     let Ok(super::Args {
         command: Command::Tool(tool),
         ..
-    }) = parse_args_from(["octocode", "clasify", "--content", "-", json])
+    }) = parse_args_from(["octocode-mcp", "clasify", "--content", "-", json])
     else {
         panic!("clasify call");
     };
@@ -436,7 +545,7 @@ fn only_clasify_takes_content_from_stdin() {
     let Ok(super::Args {
         command: Command::Tool(tool),
         ..
-    }) = parse_args_from(["octocode", "clasify", json])
+    }) = parse_args_from(["octocode-mcp", "clasify", json])
     else {
         panic!("clasify call");
     };

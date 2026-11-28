@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MCP_LOCAL_TOOLS_ENV } from '../src/mcpConfig';
 import { McpProcess } from '../src/mcpProcess';
 
 const spawn = vi.hoisted(() => vi.fn());
@@ -43,6 +44,27 @@ describe('MCP process lifecycle', () => {
     current.emit('close', 1);
     expect(process.running).toBe(false);
     expect(events.state).toHaveBeenLastCalledWith(false);
+  });
+
+  it('lists the local tools like the entries the extension writes', async () => {
+    spawn.mockReturnValue(child());
+    await process.start();
+    expect(spawn.mock.calls[0][2].env).toMatchObject({
+      [MCP_LOCAL_TOOLS_ENV]: 'true',
+    });
+  });
+
+  it('keeps a local-tools value the user already set', async () => {
+    vi.stubEnv(MCP_LOCAL_TOOLS_ENV, 'false');
+    try {
+      spawn.mockReturnValue(child());
+      await process.start();
+      expect(spawn.mock.calls[0][2].env).toMatchObject({
+        [MCP_LOCAL_TOOLS_ENV]: 'false',
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('cancels a pending start when stopped', async () => {

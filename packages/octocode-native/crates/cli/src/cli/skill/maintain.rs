@@ -105,7 +105,9 @@ pub(super) fn check(
     };
     let success = count("broken") == 0 && count("stale") == 0 && failures.is_empty();
     if !success {
-        text.push_str("Repair existing managed installations with octocode skill check --fix.\n");
+        text.push_str(
+            "Repair existing managed installations with octocode-mcp skill check --fix.\n",
+        );
     }
     if args.dry_run {
         text.push_str("Dry run: no files changed.\n");

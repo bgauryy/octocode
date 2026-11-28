@@ -169,8 +169,9 @@ const queries = [
   'search rnQry',
   'find wiki',
   'about src/runtime/query-api.ts',
-  'about runQuery',
-  'callers of runQuery',
+  // Qualified: scripts/search-eval.mjs also declares a runQuery (the bare name is ambiguous, checked below).
+  'about src/runtime/query-api.ts#runQuery',
+  'callers of src/runtime/query-api.ts#runQuery',
   'impact src/runtime/query-index.ts depth 2',
   'deps src/runtime/pipeline.ts',
   'path src/cli.ts src/runtime/query-index.ts',
@@ -189,10 +190,14 @@ for (const q of queries)
     return r.summary;
   });
 await check('query next calls', () => {
-  const about = json(graph(['query', RUN, 'about runQuery', '--json']).stdout);
+  const about = json(
+    graph(['query', RUN, 'about src/runtime/query-api.ts#runQuery', '--json'])
+      .stdout
+  );
   assert(about.next?.read?.tool === 'localFetch', 'about has no next.read');
   const callers = json(
-    graph(['query', RUN, 'callers runQuery', '--json']).stdout
+    graph(['query', RUN, 'callers src/runtime/query-api.ts#runQuery', '--json'])
+      .stdout
   );
   assert(
     callers.next?.confirm?.tool === 'lspSearch',
@@ -226,8 +231,13 @@ await check('link add', () => {
     readFileSync(join(root, file), 'utf8')
       .split('\n')
       .findIndex(l => l.includes(quote)) + 1;
-  const readme =
-    "import { buildGraph, openGraph, refreshGraph } from '@octocodeai/octocode-graph';";
+  // The README's library import line, read from the README so the quote cannot drift from it.
+  const readme = readFileSync(join(root, 'README.md'), 'utf8')
+    .split('\n')
+    .find(l =>
+      /^import \{ buildGraph\b.*'@octocodeai\/octocode-graph';$/.test(l)
+    );
+  assert(readme, 'README shows no buildGraph import line');
   const code = 'export async function buildGraph(';
   const link = {
     relation: 'documents',
@@ -345,25 +355,17 @@ await check('serve replay', async () => {
   }
 });
 
-// 6. MCP: the native graph tools, and the saved-graph loop.
-await check('mcp: saved-graph tools beside the engine tools', async () => {
+// 6. MCP: the saved-graph tools only (graphBuild and graphQuery are CLI commands), and the saved-graph loop.
+await check('mcp: the saved-graph tools, no engine tools', async () => {
   const s = mcp('mcp');
   try {
     await s.start();
     const list = (await s.call('tools/list', {})).result.tools.map(t => t.name);
-    for (const name of [
-      'graphQuery',
-      'graphBuild',
-      'build_graph',
-      'query_graph',
-      'link_graph',
-    ])
+    for (const name of ['build_graph', 'query_graph', 'link_graph'])
       assert(list.includes(name), `tools: ${list}`);
-    assert(!list.includes('open_graph'), 'a viewer tool without a viewer');
+    for (const name of ['graphQuery', 'graphBuild', 'open_graph'])
+      assert(!list.includes(name), `${name} listed: ${list}`);
     await s.tool('query_graph', { result: RUN, query: 'links' });
-    await s.tool('graphQuery', {
-      queries: [{ path: values.target, operation: 'stats' }],
-    });
     return list.join(',');
   } finally {
     s.close();

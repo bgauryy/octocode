@@ -27,10 +27,33 @@ export function stripTags(html) {
     .trim();
 }
 
-/** HTML → line-structured text: block tags become line breaks, headings become `#` lines. */
+// A <pre> language: lang="x", a language-x or lang-x class on it or its <code>, or GitHub's highlight-source-x wrapper.
+function preLanguage(wrapper, preAttrs, inner) {
+  const code = /^\s*<code\b([^>]*)>/i.exec(inner)?.[1] || '';
+  for (const source of [preAttrs, code]) {
+    const found = /\blang\s*=\s*["']?([\w+#.-]+)/i.exec(source)?.[1] || /\bclass\s*=\s*["'][^"']*?\b(?:language|lang)-([\w+#.-]+)/i.exec(source)?.[1];
+    if (found) return found;
+  }
+  return wrapper || '';
+}
+
+/** A <pre> as a Markdown fence: its text keeps every space and line, the fence outruns any backtick run inside. */
+function preFence(wrapper, preAttrs, inner) {
+  const code = decodeEntities(inner.replace(/<[^>]+>/g, '')).replace(/^\r?\n/, '').replace(/\s+$/, '');
+  const fence = '`'.repeat(Math.max(3, ...[...code.matchAll(/`+/g)].map((run) => run[0].length + 1)));
+  return `${fence}${preLanguage(wrapper, preAttrs, inner)}\n${code}\n${fence}`;
+}
+
+/** HTML → line-structured text: block tags become line breaks, headings become `#` lines, <pre> becomes a fence. */
 export function htmlToText(html) {
+  const blocks = [];
   const text = (html || '')
+    .replace(/[\uE000\uE001]/g, '')
     .replace(/<(script|style|noscript|svg|template)\b[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/(?:<div\b[^>]*\bclass\s*=\s*["'][^"']*?\bhighlight-(?:source|text)-([\w+#.-]+)[^>]*>\s*)?<pre\b([^>]*)>([\s\S]*?)<\/pre>/gi, (_, wrapper, preAttrs, inner) => {
+      blocks.push(preFence(wrapper, preAttrs, inner));
+      return `\n\n\uE000${blocks.length - 1}\uE001\n\n`;
+    })
     .replace(/<h([1-6])\b[^>]*>/gi, (_, n) => `\n\n${'#'.repeat(Number(n))} `)
     .replace(/<li\b[^>]*>/gi, '\n- ')
     .replace(/<br\s*\/?>/gi, '\n')
@@ -41,7 +64,8 @@ export function htmlToText(html) {
     .map((line) => line.replace(/[ \t\f\v\u00a0]+/g, ' ').trim())
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    .trim()
+    .replace(/\uE000(\d+)\uE001/g, (_, index) => blocks[Number(index)]);
 }
 
 export function titleFromHtml(text) {

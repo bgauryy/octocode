@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { PLATFORMS, executableName, getPlatformSuffix } from '../../../packages/octocode-native/bin/platform.cjs';
+import { DEBUG_BUILD_MARKER } from '../../../packages/octocode-native/scripts/stage-binary.cjs';
 
 const WORKSPACE_HEALTH_LIB = ['lib/workspaces.mjs', 'lib/workspace-checks.mjs', 'lib/workspace-run.mjs'];
 
@@ -15,9 +17,12 @@ function copyWorkspaceHealth(root) {
   for (const name of ['workspace-health.mjs', 'artifact-freshness.mjs', ...WORKSPACE_HEALTH_LIB]) {
     fs.copyFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), path.join(scripts, name));
   }
-  const platform = 'packages/octocode-native/bin/platform.cjs';
-  fs.mkdirSync(path.dirname(path.join(root, platform)), { recursive: true });
-  fs.copyFileSync(fileURLToPath(new URL(`../../../${platform}`, import.meta.url)), path.join(root, platform));
+  // artifact-freshness.mjs reads the native build scripts' platform list and debug-build marker.
+  for (const native of ['bin/platform.cjs', 'bin/fetch-binary.cjs', 'scripts/stage-binary.cjs']) {
+    const file = path.join(root, 'packages/octocode-native', native);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.copyFileSync(fileURLToPath(new URL(`../../../packages/octocode-native/${native}`, import.meta.url)), file);
+  }
   return scripts;
 }
 
@@ -62,7 +67,7 @@ test('repo verify runs each workspace\'s oxlint-free gate and propagates its fai
   assert.equal(failing.status, 17, failing.stderr);
 });
 
-test('check enforces the config/native layering, keeps mcp-cli standalone and private packages off npm', t => {
+test('check enforces the config/native layering, keeps mcp-to-cli standalone and private packages off npm', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'octocode-layering-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const scripts = copyWorkspaceHealth(root);
@@ -74,7 +79,7 @@ test('check enforces the config/native layering, keeps mcp-cli standalone and pr
   };
   write('native', { name: '@octocodeai/octocode-native' });
   write('config', { name: '@octocodeai/config', private: true });
-  write('mcp-cli', { name: 'octocode-mcp-cli', private: true });
+  write('mcp-to-cli', { name: '@octocodeai/mcp-to-cli', private: true });
   write('mcp', {
     name: 'octocode-mcp',
     dependencies: { '@octocodeai/octocode-native': '1.0.0' },
@@ -89,12 +94,12 @@ test('check enforces the config/native layering, keeps mcp-cli standalone and pr
   assert.match(withoutOwn.stderr, /packages\/config has "verify" but not "verify:own"/);
   write('config', { name: '@octocodeai/config', private: true });
 
-  write('mcp-cli', { name: 'octocode-mcp-cli', private: true, devDependencies: { '@octocodeai/config': 'workspace:*' } });
+  write('mcp-to-cli', { name: '@octocodeai/mcp-to-cli', private: true, devDependencies: { '@octocodeai/config': 'workspace:*' } });
   const cliCoupled = check();
   assert.equal(cliCoupled.status, 1);
-  assert.match(cliCoupled.stderr, /octocode-mcp-cli must not depend on @octocodeai\/config/);
+  assert.match(cliCoupled.stderr, /@octocodeai\/mcp-to-cli must not depend on @octocodeai\/config/);
 
-  write('mcp-cli', { name: 'octocode-mcp-cli', private: true });
+  write('mcp-to-cli', { name: '@octocodeai/mcp-to-cli', private: true });
   write('mcp', {
     name: 'octocode-mcp',
     dependencies: { '@octocodeai/octocode-native': '1.0.0', '@octocodeai/config': 'workspace:*' },
@@ -105,10 +110,10 @@ test('check enforces the config/native layering, keeps mcp-cli standalone and pr
 
   // Any published workspace, not only the layered ones, keeps private packages out of what npm installs.
   write('mcp', { name: 'octocode-mcp', dependencies: { '@octocodeai/octocode-native': '1.0.0' }, devDependencies: { '@octocodeai/config': 'workspace:*' } });
-  write('plugin', { name: 'some-plugin', peerDependencies: { 'octocode-mcp-cli': 'workspace:*' } });
+  write('plugin', { name: 'some-plugin', peerDependencies: { '@octocodeai/mcp-to-cli': 'workspace:*' } });
   const plugin = check();
   assert.equal(plugin.status, 1);
-  assert.match(plugin.stderr, /some-plugin is published but its peerDependencies names private octocode-mcp-cli/);
+  assert.match(plugin.stderr, /some-plugin is published but its peerDependencies names private @octocodeai\/mcp-to-cli/);
 });
 
 test('run lint:own runs each oxlint-free lint, so repo-wide lint never reaches oxlint', t => {
@@ -133,4 +138,37 @@ test('run lint:own runs each oxlint-free lint, so repo-wide lint never reaches o
   assert.deepEqual(fs.readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse), [
     ['workspace', 'no-oxlint', 'run', 'lint'], ['workspace', 'with-own', 'run', 'lint:own'],
   ]);
+});
+
+test('check-outputs --all refuses a staged debug build; the host check keeps the one build:dev stages', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'octocode-check-outputs-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const scripts = copyWorkspaceHealth(root);
+  const fingerprint = 'f'.repeat(64);
+  const version = '9.8.7';
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }));
+  fs.writeFileSync(path.join(root, 'packages/octocode-native/package.json'), JSON.stringify({ name: '@octocodeai/octocode-native', version, private: true }));
+  fs.mkdirSync(path.join(root, 'packages/octocode-config/contract'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'packages/octocode-config/contract/provenance.json'), JSON.stringify({ contractFingerprint: fingerprint }));
+  const stage = (platform, debug) => {
+    const file = path.join(root, 'packages/octocode-native/npm', platform, executableName(PLATFORMS[platform].os));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${fingerprint} ${version}${debug ? ` ${DEBUG_BUILD_MARKER}` : ''}`);
+    return path.relative(root, file);
+  };
+  const host = getPlatformSuffix();
+  const hostBinary = stage(host, true);
+  stage(Object.keys(PLATFORMS).find(platform => platform !== host), false);
+  const checkOutputs = (...args) => spawnSync(process.execPath, [path.join(scripts, 'workspace-health.mjs'), 'check-outputs', ...args], { cwd: root, encoding: 'utf8', timeout: 30_000 });
+
+  const local = checkOutputs();
+  assert.equal(local.status, 0, local.stderr);
+  const release = checkOutputs('--all');
+  assert.equal(release.status, 1, release.stdout);
+  assert.ok(release.stderr.includes(`${hostBinary} is a debug build`), release.stderr);
+  assert.doesNotMatch(release.stdout, /Build outputs verified/);
+
+  stage(host, false);
+  const rebuilt = checkOutputs('--all');
+  assert.equal(rebuilt.status, 0, rebuilt.stderr);
 });

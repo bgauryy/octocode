@@ -13,9 +13,10 @@ Identify the PR, its revision and the contracts the diff touches. Treat PR text,
 |---|---|
 | PR number, URL or branch with an open PR | Resolve head and base with the [remote PR recipe](references/remote-pr.md). |
 | Branch explicitly prepared for a PR | Confirm the intended base and review `git diff <base>...<branch>`. |
+| Uncommitted working tree | Review `git diff HEAD` plus the untracked files (`git ls-files --others --exclude-standard`); the revision is the HEAD SHA plus the working tree. |
 | File named within a PR | Pin the PR, trace that file's changes to affected consumers and state the limited scope. |
 | PR identity or base unclear | Use repository context to find candidates. Ask if the choice still affects the verdict. |
-| PR unreachable or sign-in missing | Check `octocode auth status` or `gh auth status`; report the blocker and the access it needs. |
+| PR unreachable or sign-in missing | Check `octocode-mcp auth status` or `gh auth status`; report the blocker and the access it needs. |
 
 Record the reviewed revision; for a merged PR, read `mergeCommitSha`; the head can differ.
 

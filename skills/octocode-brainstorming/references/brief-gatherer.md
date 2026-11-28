@@ -13,7 +13,7 @@ Ownership: <ledger path>; do not edit other workers' files or spawn actors.
 
 Search the web with host search/fetch or, from the workspace root:
   node <skill-folder>/scripts/search.mjs --query "<supporting>" --query "<disconfirming>" [--kind web|news|papers] [--since YYYY-MM-DD]
-Search GitHub for a claim about a project: Octocode tools (ghSearchRepo, ghSearchCode, ghGetFileContent, ghSearchHistory, ghGetHistoryItem), the octocode CLI (octocode <tool> '{"queries":[...]}') or gh. Cite commit permalinks, issues or pull requests.
+Search GitHub for a claim about a project: Octocode tools (ghSearchRepo, ghSearchCode, ghGetFileContent, ghSearchHistory, ghGetHistoryItem), the Octocode CLI (octocode-mcp <tool> '{"queries":[...]}') or gh. Cite commit permalinks, issues or pull requests.
 Keys load from the process environment, then <home>/.env, then <workspace>/.octocode/.env; never print or write them.
 
 Work in two passes. Leads: run every planned query, both directions, and list the sources that could decide each claim. Findings: open the deciding leads, copy verbatim quotes into your ledger with "decides":"<claim id>" and "direction", and verify.

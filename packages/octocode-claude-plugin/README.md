@@ -1,50 +1,61 @@
 # Octocode for Claude Code
 
-Octocode brings local and GitHub code research to Claude Code through a local MCP server and all public Octocode skills. Use it to trace an implementation, investigate a regression, compare repositories, review architecture, or follow a documented research workflow. The package includes setup guidance at `/octocode:octocode-get-started`.
+This plugin adds Octocode's local MCP server and every public Octocode skill to Claude Code. Use it to trace an implementation, investigate a regression, compare repositories, review architecture, or follow a documented research workflow.
 
 ## Install
 
-These commands work after the npm package and marketplace catalog have been published:
+Prerequisites: a local Claude Code session, and Node.js 24.15 or later with `npx` on your `PATH`.
 
 ```sh
 claude plugin marketplace add bgauryy/octocode
 claude plugin install octocode@octocode
 ```
 
-Restart your Claude Code session, then run `/octocode:octocode-get-started`. The marketplace fetches `@octocodeai/claude-plugin` from npm. Installing that package with `npm install` alone does not enable a Claude plugin.
+Restart Claude Code, then run `/octocode:octocode-get-started`. The setup skill checks the MCP server with a real local read, signs you in to GitHub, and reports each result.
 
-Use a current Claude Code release, Node.js compatible with the pinned Octocode runtime, and npm on your PATH. The setup skill reports the exact Node.js requirement. Sign in for GitHub code search or private repositories. Onboarding uses GitHub CLI (`gh`). This distribution targets local Claude Code sessions; local MCP support on other Claude surfaces is not verified.
-
-## GitHub sign-in
-
-Complete browser sign-in in your own terminal:
+The marketplace installs the `@octocodeai/claude-plugin` package from npm; installing that package with `npm install` alone does not enable a plugin. If the install reports that the package is not found, it is not published yet. Until it is, add the same server and skills without the plugin:
 
 ```sh
-gh auth login --hostname github.com --web
-gh auth status --active --hostname github.com
+npx -y octocode-mcp install --ide claude-code --enable-local true
+npx -y octocode-mcp skill install --all --platform claude --global
 ```
 
-GitHub CLI owns credential storage. The local Octocode process reads that login internally and sends authenticated requests directly to GitHub. The plugin adds no credential backend or token store. Do not paste tokens into chat or configuration files. GitHub CLI uses the system credential store when available and may fall back to a local file.
+## Sign in to GitHub
 
-Existing environment credentials or an Octocode login take precedence over GitHub CLI. Onboarding checks the effective source without displaying credentials. See [Octocode authentication](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md) for the precedence and enterprise-host configuration.
+Local code research works without signing in. GitHub code search and private repositories need a login on this computer. In your own terminal, run Octocode's device login, which the setup skill also uses:
+
+```sh
+npx -y octocode-mcp auth login
+```
+
+Never paste a token into chat or a configuration file. [Sign-in steps, token sources and GitHub Enterprise](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md)
 
 ## Use
 
-Open Claude Code from your project directory. Ask it to research code with Octocode, or invoke `/octocode:octocode-research`. All public skills are included; their scripts and references travel with the plugin. Optional browser tooling, language servers, local model services, and classification services are set up only when their workflows need them. Repository development and beta skills are excluded.
+Open Claude Code in your project directory, then ask it to research code with Octocode or run `/octocode:octocode-research`.
 
-The plugin launches an exact version of `octocode-mcp` with `npx`. npm downloads that runtime and its dependencies when needed. Local tools read the active project; GitHub tools contact GitHub or your configured enterprise host. Selected workflows may fetch repositories, package registries, or public web pages, automate your browser, write requested artifacts, or use a model/classification service you configure. Tool results become part of your Claude conversation. Review each skill's prerequisites before connecting an optional service. No hooks or extra remote MCP services are activated by this package.
+- **Server:** the plugin starts an exact `octocode-mcp` version with `npx`, with the local tools turned on (`OCTOCODE_ENABLE_LOCAL=true`). npm downloads that version on first use.
+- **Data:** local tools read the open project; GitHub tools contact GitHub or your configured Enterprise host. Some skills fetch package registries or web pages, drive your browser, or call a model or classification service you configure. Tool results become part of your conversation.
+- **Skills:** every public skill is included with its scripts and references. Optional language servers, browser tools and services are set up only when a workflow needs them. Repository development skills are not included.
+- **Scope:** the plugin adds no hooks, remote MCP servers or credential store. It targets local Claude Code sessions; other Claude surfaces are not tested.
 
-## Troubleshooting and updates
+## Troubleshoot
 
-- If tools are missing, check `/mcp`, Node.js/npm availability, and the runtime download error, then restart the session.
-- If local reads are denied, open the intended project and check its workspace configuration. Do not point the workspace at the plugin cache or allow the whole filesystem.
-- If GitHub access fails, check the active account and repository permissions with `gh auth status`. Do not display the token.
-- If you installed the same skills separately, choose which installation to keep to avoid duplicate triggers.
+- Tools missing: run `/mcp`, check that `node` and `npx` run in the shell Claude Code starts from, read the server's start error, then restart the session.
+- Local reads denied: open Claude Code in the intended project and check its workspace configuration. Do not point the workspace at the plugin cache or allow the whole filesystem.
+- GitHub access fails: run `npx -y octocode-mcp auth status --json` to see the account and token source, and check that the account can read the repository.
+- Duplicate skills: if you also installed Octocode skills separately, remove one of the installations.
+- Tools listed twice: if you also added the server with `octocode-mcp install`, the agent sees two Octocode servers. Keep the plugin's and remove the other with `claude mcp remove octocode`, then restart.
+
+## Update or remove
+
+Claude Code does not update plugins from third-party marketplaces automatically by default. Refresh the marketplace, then update the plugin:
 
 ```sh
+claude plugin marketplace update octocode
 claude plugin update octocode@octocode
-claude plugin disable octocode@octocode
-claude plugin uninstall octocode@octocode
+claude plugin disable octocode@octocode     # turn it off
+claude plugin uninstall octocode@octocode   # remove it
 ```
 
-Updates from a third-party marketplace are not automatically enabled by default. Uninstalling this plugin does not sign you out of GitHub CLI. Report issues at [Octocode issues](https://github.com/bgauryy/octocode/issues). Packaging and publication instructions are in the repository's [architecture guide](https://github.com/bgauryy/octocode/blob/main/packages/octocode-claude-plugin/ARCHITECTURE.md).
+Uninstalling the plugin keeps your GitHub logins. Report issues at [Octocode issues](https://github.com/bgauryy/octocode/issues). Packaging and publication: [architecture guide](https://github.com/bgauryy/octocode/blob/main/packages/octocode-claude-plugin/ARCHITECTURE.md).

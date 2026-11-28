@@ -35,6 +35,7 @@ mod importers;
 mod legacy_text;
 mod lifecycle;
 mod receipts;
+mod saved_symbols;
 mod server_text;
 mod warm_repeat;
 mod workspace_symbols;
@@ -114,6 +115,7 @@ fn config(root: &Path, script: &Path, pids: Option<&Path>) -> LspLanguageServerC
         ),
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     }
 }
 

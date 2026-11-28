@@ -45,35 +45,42 @@ export class McpInstaller {
     }
   }
 
-  async syncToken(token: string | undefined): Promise<void> {
+  /**
+   * The running editor's config, then each client's, once per config file. A
+   * client whose path cannot be resolved has no target.
+   */
+  private targets(): { name: string; target?: InstallTarget }[] {
     const editorInfo = this.events.editorInfo();
-    const targets: InstallTarget[] = [];
-    const failures: string[] = [];
-
+    const slots: { name: string; target?: InstallTarget }[] = [];
+    const seen = new Set<string>();
+    const add = (target: InstallTarget) => {
+      if (seen.has(target.path)) return;
+      seen.add(target.path);
+      slots.push({ name: target.name, target });
+    };
     if (editorInfo.mcpConfigPath) {
-      targets.push({
+      add({
         name: editorInfo.name,
         path: editorInfo.mcpConfigPath,
         configKey: editorInfo.configKey,
       });
     }
-
     for (const client of Object.values(this.events.clients)) {
       const clientPath = this.configPath(client);
-      if (clientPath === undefined) {
-        failures.push(client.name);
-        continue;
-      }
-      targets.push(clientTarget(client, clientPath));
+      if (clientPath === undefined) slots.push({ name: client.name });
+      else add(clientTarget(client, clientPath));
     }
+    return slots;
+  }
 
-    const seen = new Set<string>();
-    for (const { name, path: configPath, configKey } of targets) {
-      if (seen.has(configPath)) continue;
-      seen.add(configPath);
+  async syncToken(token: string | undefined): Promise<void> {
+    const slots = this.targets();
+    const failures = slots.filter(slot => !slot.target).map(slot => slot.name);
+    for (const { name, target } of slots) {
+      if (!target) continue;
       try {
-        await updateMcpConfigToken(configPath, token, configKey);
-        this.events.output(`Updated token in ${name} config: ${configPath}`);
+        await updateMcpConfigToken(target.path, token, target.configKey);
+        this.events.output(`Updated token in ${name} config: ${target.path}`);
       } catch (err) {
         this.events.output(`Failed to update ${name} config: ${String(err)}`);
         failures.push(name);
@@ -148,21 +155,36 @@ export class McpInstaller {
     }
   }
 
+  /** Installs into the running editor's config and every installed client's. */
   async installForAll(): Promise<void> {
     const results: string[] = [];
-    for (const client of Object.values(this.events.clients)) {
-      const configPath = this.configPath(client);
-      const installed =
-        configPath === undefined
-          ? 'failed'
-          : await this.install(clientTarget(client, configPath), false);
+    // A check that cannot run (no home directory) counts as present, so the
+    // install below reports why that client failed.
+    const isAbsent = (client: McpClientDef) => {
+      try {
+        return client.isPresent?.() === false;
+      } catch {
+        return false;
+      }
+    };
+    const absent = new Set(
+      Object.values(this.events.clients)
+        .filter(isAbsent)
+        .map(client => client.name)
+    );
+    for (const { name, target } of this.targets()) {
+      if (absent.has(name)) {
+        results.push(`⏭️ ${name} (not installed)`);
+        continue;
+      }
+      const installed = target ? await this.install(target, false) : 'failed';
       if (installed === 'installed') {
-        results.push(`✅ ${client.name}`);
+        results.push(`✅ ${name}`);
       } else {
         results.push(
           installed === 'unchanged'
-            ? `⏭️ ${client.name} (already configured)`
-            : `❌ ${client.name} (failed)`
+            ? `⏭️ ${name} (already configured)`
+            : `❌ ${name} (failed)`
         );
       }
     }

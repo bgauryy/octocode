@@ -97,3 +97,26 @@ print(json.dumps(output))
   assert.deepEqual(receipt.parts, [{ text }]);
   assert.deepEqual([receipt.to, receipt.contextId, receipt.replyRequired, receipt.key], ['worker', 'topic', true, 'request-1']);
 });
+
+test('the store route reaches a peer of any vendor; a native send still needs claude or codex', t => {
+  const dir = workspace(t);
+  writeFileSync(path.join(dir, 'octocode-agents-communication'), `#!/usr/bin/env python3
+import json, sys
+op = sys.argv[2]
+if op == 'binding':
+    output = {'id': 'sender', 'vendor': 'claude', 'active': True}
+elif op == 'peers':
+    output = {'items': [{'id':'worker','vendor':'cursor','vendorSession':'chat-1'}]}
+elif op == 'send_message':
+    output = json.load(sys.stdin)
+else:
+    sys.exit('unexpected command ' + op)
+print(json.dumps(output))
+`, { mode: 0o700 });
+  const stored = send(dir, ['--session', 'sender', '--to', 'cursor:chat-1']);
+  assert.equal(stored.status, 0, stored.stderr);
+  assert.deepEqual([JSON.parse(stored.stdout).to, JSON.parse(stored.stdout).receipt.parts], ['worker', [{ text }]]);
+  const native = send(dir, ['--from', 'cursor', '--to', 'cursor:chat-1']);
+  assert.notEqual(native.status, 0);
+  assert.match(native.stderr, /claude:ID or codex:ID/);
+});

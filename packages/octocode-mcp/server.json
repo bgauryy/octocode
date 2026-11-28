@@ -20,7 +20,7 @@
       "environmentVariables": [
         {
           "name": "GITHUB_TOKEN",
-          "description": "GitHub Personal Access Token. Optional - authenticate via GitHub CLI (gh auth login) for automatic token management, or set this token manually for CI/CD environments.",
+          "description": "GitHub token. Optional: sign in once with `npx -y octocode-mcp auth login` (or `gh auth login`) and the server uses that login; set this only to pass a token directly, as in CI. Without any token, GitHub tools run anonymously: 60 requests an hour, public repositories, no code search.",
           "isRequired": false,
           "isSecret": true
         },

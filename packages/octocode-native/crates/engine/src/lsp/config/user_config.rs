@@ -20,6 +20,12 @@ struct UserServerSpec {
     language_id: String,
     #[serde(rename = "initializationOptions")]
     initialization_options: Option<Value>,
+    /// Options merged over `initializationOptions` when the workspace is code
+    /// Octocode fetched and the user trusts (`lsp.trustFetchedCode`): the
+    /// server's light first load (no dependencies), as rust-analyzer's
+    /// `cargo.noDeps` is the built-in one's.
+    #[serde(rename = "fetchedInitializationOptions")]
+    fetched_initialization_options: Option<Value>,
     /// Resident-memory cap for this server's process tree, in MiB; unset
     /// takes the host-derived default. `0` disables the cap.
     #[serde(rename = "maxMemoryMb")]
@@ -40,6 +46,7 @@ impl UserServerSpec {
         self.command == other.command
             && self.args == other.args
             && self.initialization_options == other.initialization_options
+            && self.fetched_initialization_options == other.fetched_initialization_options
             && self.max_memory_mb == other.max_memory_mb
             && self.env == other.env
     }
@@ -52,11 +59,12 @@ impl UserServerSpec {
 }
 
 /// The fields of one entry; any other is reported, never fatal.
-const ENTRY_FIELDS: [&str; 7] = [
+const ENTRY_FIELDS: [&str; 8] = [
     "command",
     "args",
     "languageId",
     "initializationOptions",
+    "fetchedInitializationOptions",
     "maxMemoryMb",
     "env",
     "rootMarkers",
@@ -293,6 +301,8 @@ pub fn route_problems(
 pub(super) struct UserServer {
     pub(super) config: LspLanguageServerConfig,
     pub(super) command: String,
+    /// The entry's `fetchedInitializationOptions`.
+    pub(super) fetched_options: Option<Value>,
 }
 
 pub(super) fn user_server_for_extension(
@@ -333,9 +343,46 @@ pub(super) fn user_server_for_extension(
             env: server.env.clone(),
             max_memory_mb: server.max_memory_mb,
             source,
+            light_load: false,
         },
         command: server.command.clone(),
+        fetched_options: server.fetched_initialization_options.clone(),
     })
+}
+
+/// Each `rootMarkers` name of the entries in the `lsp-servers.json` files a
+/// lookup in `workspace_root` consults, with the source extensions (without
+/// the dot) its entry routes: its own and its language family's.
+pub(super) fn user_root_marker_sources(
+    workspace_root: &str,
+    options: &LspDiscoveryOptions,
+) -> Vec<(String, Vec<String>)> {
+    let mut found = Vec::new();
+    for (path, _) in user_config_paths(workspace_root, options) {
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let mut servers = parse_user_config(&content)
+            .servers
+            .into_iter()
+            .collect::<Vec<_>>();
+        servers.sort_by(|(a, _), (b, _)| a.cmp(b));
+        for (extension, server) in servers {
+            let mut sources = Vec::<String>::new();
+            for routed in std::iter::once(extension.as_str())
+                .chain(family_siblings(&extension).iter().copied())
+                .filter_map(|routed| routed.strip_prefix('.'))
+            {
+                if !sources.iter().any(|known| known == routed) {
+                    sources.push(routed.to_owned());
+                }
+            }
+            for marker in server.root_markers {
+                found.push((marker, sources.clone()));
+            }
+        }
+    }
+    found
 }
 
 /// The `rootMarkers` of the user entry that routes `extension` from

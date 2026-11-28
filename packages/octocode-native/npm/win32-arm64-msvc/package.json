@@ -16,7 +16,7 @@
     "arm64"
   ],
   "files": [
-    "octocode.exe",
+    "octocode-mcp.exe",
     "README.md"
   ],
   "preferUnplugged": true,

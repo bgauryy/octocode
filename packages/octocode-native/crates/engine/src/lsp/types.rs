@@ -25,6 +25,14 @@ pub struct LspLanguageServerConfig {
     /// the pool key: one launch has one source.
     #[serde(default)]
     pub source: ServerSource,
+    /// The launch loads its workspace light: the workspace is fetched code
+    /// (`LspDiscoveryOptions::light_load_roots`) and its server's light
+    /// options (rust-analyzer's `cargo.noDeps`, an entry's
+    /// `fetchedInitializationOptions`) changed the launch, so a name defined
+    /// in another package may have no location. Not part of the pool key: the
+    /// options it stands for are.
+    #[serde(default)]
+    pub light_load: bool,
 }
 
 impl LspLanguageServerConfig {

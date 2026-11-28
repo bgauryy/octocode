@@ -177,4 +177,29 @@ describe('McpInstaller commands', () => {
       'Octocode MCP installation complete:\n⏭️ Done (already configured)\n✅ Fresh\n❌ Lost (failed)'
     );
   });
+
+  it('skips a client that is not installed in a bulk install, and writes nothing for it', async () => {
+    const absent: McpClientDef = { ...client('Ghost'), isPresent: () => false };
+    await installer({ ghost: absent, fresh: client('Fresh') }).installForAll();
+    expect(info).toHaveBeenLastCalledWith(
+      'Octocode MCP installation complete:\n⏭️ Ghost (not installed)\n✅ Fresh'
+    );
+    await expect(fs.access(file('Ghost'))).rejects.toThrow();
+  });
+
+  it('includes the running editor in a bulk install, once per config file', async () => {
+    const shared = file('shared');
+    const editor: EditorInfo = { name: 'Code', configKey: 'servers', mcpConfigPath: file('code') };
+    await installer({ cline: client('Cline'), same: client('Same', shared) }, editor).installForAll();
+    expect((await readServer(file('code'), 'servers')).command).toBe('npx');
+    expect(info).toHaveBeenLastCalledWith(
+      'Octocode MCP installation complete:\n✅ Code\n✅ Cline\n✅ Same'
+    );
+
+    const trae: EditorInfo = { name: 'Trae', configKey: 'mcpServers', mcpConfigPath: shared };
+    await installer({ trae: client('Trae', shared) }, trae).installForAll();
+    expect(info).toHaveBeenLastCalledWith(
+      'Octocode MCP installation complete:\n⏭️ Trae (already configured)'
+    );
+  });
 });

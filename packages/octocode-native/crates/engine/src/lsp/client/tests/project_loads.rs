@@ -367,7 +367,7 @@ fn a_resumed_client_does_not_report_a_stale_timeout() {
             progress(&mut writer, "startup", "end").await;
             writer
         });
-        client.resume_timed_out_readiness(2_000).await;
+        client.resume_timed_out_readiness(2_000, None).await;
         assert_eq!(client.readiness(), Some(Readiness::ProgressIdle));
         let path = file(&dirs[0], "a.ts");
         let readiness = client

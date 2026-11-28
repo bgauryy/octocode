@@ -25,9 +25,9 @@ Landed this round, checks passed: core `mcp-host` removes its runtime root on cl
 report checks; the graph test root, chat test cleanup and frozen-image pruning (24 h retention, never an image a
 live process uses); benchmark docs name `.octocode/tmp/<task>/` (`skills:check`, `docs:verify`, 366 graph tests).
 
-Also landed: JS/TS test scripts of config, mcp, mcp-cli, octocode, vscode, both plugins, chrome-devtools and
+Also landed: JS/TS test scripts of config, mcp, mcp-to-cli, cli, vscode, both plugins, chrome-devtools and
 native's `test:scripts`/`test:node` run through `scripts/test-tmp.mjs` (`.octocode/tmp/t/<package>-<pid>/`,
-removed on pass, fail and SIGINT/SIGTERM; 11 tests); `octocode-mcp-cli` `connectStdio` passes the parent's temp
+removed on pass, fail and SIGINT/SIGTERM; 11 tests); `@octocodeai/mcp-to-cli` `connectStdio` passes the parent's temp
 location to the server it starts, so Chrome in chrome-devtools tests no longer writes to the user temp dir.
 
 - [ ] **`packages/octocode-agents-communication` is not wired to the wrapper.** `src/runtime/workspace.ts:32`
@@ -57,7 +57,7 @@ location to the server it starts, so Chrome in chrome-devtools tests no longer w
   `test:dev` run a private `/tmp/octocode-rust-test-*` root and removes it at the end. It cannot move into the repo
   yet: the serve tests put a socket about 52 bytes below `TMPDIR`, macOS allows 104 bytes, and
   `<repo>/.octocode/tmp/` is already 42 bytes (worktrees are longer). Options: a socket-dir setting for
-  `octocode serve` so tests can keep sockets short and data in the repo, or a short per-run root. Bare `cargo test`
+  `octocode-mcp serve` so tests can keep sockets short and data in the repo, or a short per-run root. Bare `cargo test`
   bypasses the runner and leaks (`octocode-engine-test-*`, `octocode-tool-test-*`); route it through the runner or
   give `test_support` the same root. Done when a full `test:rust` adds nothing to the user temp dir.
 - [ ] **`packages/octocode-agents-communication/src/runtime/proxy.ts:64`.** The vendor worker's private cwd
@@ -76,7 +76,7 @@ stay private per user and clean up after itself.
 
 | Where | What | Why it stays |
 |---|---|---|
-| `crates/cli/src/cli/serve/unix/sockets.rs:16` | `octocode serve` sockets under `<temp>/octocode-<uid>/` | socket path limit; clients find the server through `TMPDIR`; stale sockets are swept |
+| `crates/cli/src/cli/serve/unix/sockets.rs:16` | `octocode-mcp serve` sockets under `<temp>/octocode-<uid>/` | socket path limit; clients find the server through `TMPDIR`; stale sockets are swept |
 | `src/runtime/owner-lock.ts:35` (agents-communication) | owner-lock socket under `/tmp` | socket path limit |
 | `scripts/build-slot.cjs:48` (native) | `octocode-build-slots` | shared on purpose by every checkout and worktree on the machine |
 | `crates/cli/src/cli/config_view/browser.rs:161` | kiosk browser profile | installed CLI; removed on drop |
@@ -105,7 +105,7 @@ Prefixes seen in the user temp dir that come from sibling repos; tell their owne
 - [ ] **Large benchmark clones were deleted** (`local/repos/huge-*`). `questions/local-core` Q17, Q24 and Q25 need
   them: re-clone per `packages/octocode-benchmark/local/README.md` before a local-core round.
 - [ ] **A CLI call once failed `ghCloneRepo` with "git is not installed or not on PATH"**; the next identical call
-  cloned. Not reproduced. Suspected, unverified: the CLI reached a warm `octocode serve` another session started
+  cloned. Not reproduced. Suspected, unverified: the CLI reached a warm `octocode-mcp serve` another session started
   with a different environment.
 - [ ] **Instruction room for a `limit` clause** ([RFC P7](docs/rfcs/context-efficiency.md)): the instructions are at
   4,078 of 4,096 characters with every tool on.

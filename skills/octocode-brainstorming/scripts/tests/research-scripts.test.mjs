@@ -135,6 +135,30 @@ test('keys.mjs reports each key with its source in process, home, workspace orde
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("step 1's key check reports the optional search keys without failing when some are missing", async () => {
+  const skill = readFileSync(new URL('../../SKILL.md', import.meta.url), 'utf8');
+  const command = /`node <skill-folder>\/scripts\/keys\.mjs ([^`]+)`/.exec(skill.split('\n').find((line) => line.startsWith('1. ')) ?? '');
+  assert.ok(command, 'step 1 runs keys.mjs');
+  const args = command[1].split(/\s+/);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'bs-step1-')));
+  try {
+    writeFileSync(join(root, '.env'), 'TAVILY_API_KEY=home-secret\n');
+    const r = await new Promise((resolve) => {
+      const child = spawn(process.execPath, [join(scripts, 'keys.mjs'), ...args], { cwd: root, env: { PATH: process.env.PATH, HOME: root, OCTOCODE_HOME: root } });
+      let stdout = '';
+      child.stdout.on('data', (d) => { stdout += d; });
+      child.on('close', (status) => resolve({ status, stdout, json: JSON.parse(stdout) }));
+    });
+    assert.equal(r.status, 0, r.stdout);
+    assert.equal(r.json.ok, true);
+    assert.doesNotMatch(r.stdout, /secret/, 'a key value leaked');
+    const states = Object.fromEntries(r.json.keys.map((k) => [k.name, k.key]));
+    assert.deepEqual(Object.keys(states).sort(), args.slice(1).sort(), 'every optional key gets a row');
+    assert.equal(states.TAVILY_API_KEY, 'set');
+    assert.ok(Object.values(states).includes('missing'), 'a missing key is reported, not fatal');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('search reads a key from the workspace .env when home and process have none', async () => {
   const seen = [];
   const { server, base } = await serve(async (req, res) => {

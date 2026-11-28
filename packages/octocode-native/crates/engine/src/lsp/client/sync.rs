@@ -56,7 +56,8 @@ impl NativeLspClient {
     /// ~100 ms later); querying immediately races that load and returns
     /// incomplete references. `settle_ms` bounds how long to wait for such a
     /// wave to start (default [`OPEN_SETTLE_MS`]) and `timeout_ms` bounds the
-    /// whole wait (default [`OPEN_READY_TIMEOUT_MS`]).
+    /// whole wait (default [`OPEN_READY_TIMEOUT_MS`]), as does the caller's
+    /// deadline ([`Self::load_deadline`]).
     ///
     /// The settle is owed once per project (see `project_loads.rs`): not
     /// for a later file of a project whose first open already waited, and
@@ -104,6 +105,10 @@ impl NativeLspClient {
             self.settle_ms(u64::from(settle_ms.unwrap_or(OPEN_SETTLE_MS)))
         };
         let timeout_ms = u64::from(timeout_ms.unwrap_or(OPEN_READY_TIMEOUT_MS));
+        let timeout_ms = self.load_deadline().map_or(timeout_ms, |deadline| {
+            let left = deadline.saturating_duration_since(self.inner.clock.now());
+            timeout_ms.min(u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
+        });
         let readiness = self
             .inner
             .progress

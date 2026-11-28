@@ -189,7 +189,7 @@ fn announce(url: &str, idle_timeout: Duration, json_out: bool, isolated: bool, n
         );
         if !no_open {
             eprintln!(
-                "octocode: no Chrome, Edge, Brave or Chromium found, so this opens in your default browser, where installed extensions can read what you type. Consider `octocode config set KEY --stdin` for secrets."
+                "octocode: no Chrome, Edge, Brave or Chromium found, so this opens in your default browser, where installed extensions can read what you type. Consider `octocode-mcp config set KEY --stdin` for secrets."
             );
         }
     }

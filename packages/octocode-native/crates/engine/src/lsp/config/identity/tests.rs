@@ -19,6 +19,7 @@ fn config(
         env: Some(env),
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     }
 }
 

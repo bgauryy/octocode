@@ -1,5 +1,5 @@
 //! The warm tool server end to end: the one integration test whose tool
-//! calls compare `octocode serve` with in-process execution.
+//! calls compare `octocode-mcp serve` with in-process execution.
 use crate::support::Workspace;
 
 /// When the server under `sockets` was last asked a call: a server marks

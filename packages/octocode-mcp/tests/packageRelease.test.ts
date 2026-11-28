@@ -13,11 +13,13 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 interface PackageManifest {
+  name: string;
   version: string;
   bin: string;
   main?: unknown;
   files: string[];
-  scripts: { prepack: string };
+  exports: Record<string, string>;
+  scripts: { prepack: string; postinstall: string };
   dependencies: Record<string, string>;
   optionalDependencies: Record<string, string>;
 }
@@ -25,6 +27,7 @@ interface PackageManifest {
 interface DxtManifest {
   version: string;
   icon: string;
+  server: { entry_point: string; mcp_config: { args: string[] } };
   tools: Array<{ name: string; description: string }>;
 }
 
@@ -109,35 +112,66 @@ describe('published package release contract', () => {
 describe('published launcher package', () => {
   const packageJson = readJson<PackageManifest>('package.json');
 
-  it('refuses to pack a missing launcher', () => {
+  it('refuses to pack a missing launcher entry', () => {
+    const dxt = readJson<DxtManifest>('manifest.json');
+    const entries = [
+      packageJson.bin,
+      packageJson.exports['./native']!,
+      dxt.server.entry_point,
+      'dist/install.js',
+    ];
     const dir = mkdtempSync(resolve(tmpdir(), 'mcp-prepack-'));
     try {
-      cpSync(
-        resolve(packageRoot, 'package.json'),
-        resolve(dir, 'package.json')
-      );
+      for (const file of ['package.json', 'manifest.json']) {
+        cpSync(resolve(packageRoot, file), resolve(dir, file));
+      }
       cpSync(resolve(packageRoot, 'scripts'), resolve(dir, 'scripts'), {
         recursive: true,
       });
-      mkdirSync(resolve(dir, 'dist'));
       const [node, script] = packageJson.scripts.prepack.split(' ');
       expect(node).toBe('node');
       const run = () =>
         spawnSync(process.execPath, [script!], { cwd: dir, encoding: 'utf8' });
-      const missing = run();
-      expect(missing.status).toBe(1);
-      expect(missing.stderr).toContain(`missing ${packageJson.bin}`);
-      writeFileSync(resolve(dir, packageJson.bin), '');
+      for (const [index, entry] of entries.entries()) {
+        const missing = run();
+        expect(missing.status, entry).toBe(1);
+        expect(missing.stderr).toContain(
+          `missing ${entries.slice(index).join(', ')}`
+        );
+        mkdirSync(resolve(dir, entry, '..'), { recursive: true });
+        writeFileSync(resolve(dir, entry), '');
+      }
       expect(run().status).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it('ships the research launcher backed by platform packages', () => {
-    expect(packageJson.bin).toBe('dist/index.js');
+  it('ships one command: the bin stub, the Node entry of the desktop extension, the native export', () => {
+    const dxt = readJson<DxtManifest>('manifest.json');
+    // A string bin installs the command under the package name.
+    expect(packageJson.name).toBe('octocode-mcp');
+    expect(packageJson.bin).toBe('./out/octocode-mcp');
     expect(packageJson.main).toBeUndefined();
-    expect(packageJson.files).toContain(packageJson.bin);
+    expect(packageJson.scripts.postinstall).toBe(
+      'node scripts/postinstall.mjs'
+    );
+    // The postinstall may replace the bin with the native binary; the desktop
+    // extension runs the Node entry with node, so the two are different files.
+    expect(dxt.server.entry_point).toBe('dist/index.js');
+    expect(dxt.server.mcp_config.args).toEqual(['${__dirname}/dist/index.js']);
+    expect(packageJson.bin).not.toContain(dxt.server.entry_point);
+    for (const entry of [
+      'out/octocode-mcp',
+      dxt.server.entry_point,
+      'dist/native.js',
+      'dist/install.js',
+      'scripts/postinstall.mjs',
+    ]) {
+      expect(packageJson.files, entry).toContain(entry);
+    }
+    // One command (the bin) and one import, the engine locator the graph package uses: no internal file is public.
+    expect(packageJson.exports).toEqual({ './native': './dist/native.js' });
     expect(Object.keys(packageJson.dependencies)).toEqual([
       '@typescript/native-preview',
     ]);

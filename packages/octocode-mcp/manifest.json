@@ -115,7 +115,7 @@
       "linux"
     ],
     "runtimes": {
-      "node": ">=22.0.0"
+      "node": ">=24.15.0"
     }
   },
   "user_config": {

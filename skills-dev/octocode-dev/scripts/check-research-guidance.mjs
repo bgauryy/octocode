@@ -13,8 +13,8 @@ if (args.includes('--help')) {
     'Checks documented JSON tool examples in every skill, docs/ and package doc against live input schemas. No tool execution or writes.',
     'Prose field paths are checked offline by check-vocabulary.mjs.',
     '--examples  validate examples (the default; combine with --self-test to run both)',
-    '            against the complete live input schema from `octocode schema <tool> --view query`.',
-    '            CLI lookup: $OCTOCODE_CLI (a .js file or binary), the monorepo build, then `octocode` on PATH.',
+    '            against the complete live input schema from `octocode-mcp schema <tool> --view query`.',
+    '            CLI lookup: $OCTOCODE_CLI (a .js file or binary), the monorepo build, then `octocode-mcp` on PATH.',
     '            A failing selected CLI is reported without switching to a different installed version.',
     '            An unavailable CLI is reported as an incomplete check and exits nonzero.',
   ].join('\n'));
@@ -83,7 +83,16 @@ function validateSchema(schema, value, root, path = '$', errors = []) {
   return errors;
 }
 
-/** Tool-call examples: fenced JSON `{tool,query}` items (array, object, or one per line) and CLI `octocode <tool> '<json>'` lines. */
+/**
+ * One documented CLI call on a line, as [match, tool, json]: `octocode-mcp <tool> '<json>'`, also run as
+ * `npx -y octocode-mcp…` or the workspace build `node packages/octocode-mcp/dist/index.js`. A longer
+ * name such as `octocode-mcp-vscode` (the VS Code extension) is a different package.
+ */
+function cliExample(line) {
+  return line.match(/(?<![\w-])octocode-mcp(?:@[\w.-]+|\/dist\/index\.js)?\s+([a-z][A-Za-z]+)\s+'(\{.*\})'/);
+}
+
+/** Tool-call examples: fenced JSON `{tool,query}` items (array, object, or one per line) and CLI `<command> <tool> '<json>'` lines. */
 function extractExamples() {
   const examples = [];
   for (const file of guidanceFiles(root)) {
@@ -99,7 +108,7 @@ function extractExamples() {
       }
     }
     for (const [i, lineText] of text.split('\n').entries()) {
-      const cli = lineText.match(/octocode(?:\.js)?\s+([a-z][A-Za-z]+)\s+'(\{.*\})'/);
+      const cli = cliExample(lineText);
       if (!cli) continue;
       try { examples.push({ tool: cli[1], query: JSON.parse(cli[2]), file, line: i + 1 }); }
       catch { examples.push({ tool: cli[1], query: undefined, file, line: i + 1, parseError: true }); }
@@ -111,10 +120,10 @@ function extractExamples() {
 function resolveCli() {
   let cli = process.env.OCTOCODE_CLI;
   for (let dir = root; !cli && dirname(dir) !== dir; dir = dirname(dir)) {
-    const built = join(dir, 'packages/octocode/out/octocode.js');
+    const built = join(dir, 'packages/octocode-mcp/dist/index.js');
     if (existsSync(built)) cli = built;
   }
-  cli ||= 'octocode';
+  cli ||= 'octocode-mcp';
   const [cmd, pre] = cli.endsWith('.js') ? [process.execPath, [cli]] : [cli, []];
   try {
     execFileSync(cmd, [...pre, 'schema'], { stdio: 'pipe', timeout: 20000 });
@@ -155,8 +164,8 @@ if (!args.includes('--self-test') || args.includes('--examples')) {
   if (!schemaFor) {
     checks.push({ name: 'live schema available', pass: false });
     exampleNote = resolveCli.lastError
-      ? `INCOMPLETE examples: octocode CLI unusable (${resolveCli.lastError}); schema validation not run.`
-      : 'INCOMPLETE examples: no octocode CLI found (set OCTOCODE_CLI, build packages/octocode, or put `octocode` on PATH); schema validation not run.';
+      ? `INCOMPLETE examples: octocode-mcp unusable (${resolveCli.lastError}); schema validation not run.`
+      : 'INCOMPLETE examples: no octocode-mcp found (set OCTOCODE_CLI, build packages/octocode-mcp, or put `octocode-mcp` on PATH); schema validation not run.';
   } else {
     const schemas = new Map();
     const examples = extractExamples();
@@ -188,6 +197,13 @@ if (args.includes('--self-test')) {
     ['bad enum via $ref rejected', { path: '/x', mode: 'c' }, false],
     ['below minimum rejected', { path: '/x', n: 0 }, false],
   ]) selfChecks.push({ name: `example validator: ${name}`, pass: (validateSchema(schema, value, schema).length === 0) === ok });
+  for (const [name, line, tool] of [
+    ['installed command', `octocode-mcp localSearch '{"queries":[]}'`, 'localSearch'],
+    ['npx command', `npx -y octocode-mcp ghSearchCode '{"queries":[]}'`, 'ghSearchCode'],
+    ['workspace build', `node packages/octocode-mcp/dist/index.js lspSearch '{"queries":[]}'`, 'lspSearch'],
+    ['a longer octocode-mcp-* name is not the command', `octocode-mcp-vscode localSearch '{"queries":[]}'`, undefined],
+    ['a template slot is not a request', `octocode-mcp <tool> '{"cursor":"..."}'`, undefined],
+  ]) selfChecks.push({ name: `CLI example line: ${name}`, pass: cliExample(line)?.[1] === tool });
   selfChecks.push({ name: 'CLI failure preserves structured stdout with empty stderr',
     pass: commandFailure({ stderr: Buffer.from(''), stdout: Buffer.from('{"error":"contract drift"}') }) === '{"error":"contract drift"}' });
   selfChecks.push({ name: 'CLI failure preserves both output streams',

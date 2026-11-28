@@ -11,7 +11,7 @@ import { CONFIG_FIELDS } from '@octocodeai/config';
 export const HARNESS = path.dirname(fileURLToPath(import.meta.url));
 export const BENCH = path.resolve(HARNESS, '..');
 export const REPO = path.resolve(BENCH, '..', '..');
-export const CLI = path.join(REPO, 'packages', 'octocode', 'out', 'octocode.js');
+export const CLI = path.join(REPO, 'packages', 'octocode-mcp', 'dist', 'index.js');
 
 export class HarnessError extends Error {}
 

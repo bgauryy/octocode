@@ -9,6 +9,7 @@
   "devDependencies": [
     "typescript",
     "vitest",
+    "vite",
     "@vitest/coverage-v8",
     "@types/node"
   ],

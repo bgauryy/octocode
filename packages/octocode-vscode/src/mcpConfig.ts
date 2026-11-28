@@ -48,14 +48,20 @@ function setToken(server: JsonObject, token: string | undefined) {
 /**
  * The setting that lists the local tools (`local.enabled`). The server lists
  * the GitHub and package tools only by default; the extension runs in an
- * editor with a project open, so a new entry turns the local tools on. A
- * value the user already set stays.
+ * editor with a project open, so it turns the local tools on in every entry it
+ * installs, new or already present, and in the Start Server process. A value
+ * the user already set (in the entry, or in the editor's environment for Start
+ * Server) stays.
  */
 export const MCP_LOCAL_TOOLS_ENV = 'OCTOCODE_ENABLE_LOCAL';
 
+export function defaultLocalTools(env: Record<string, unknown>): void {
+  env[MCP_LOCAL_TOOLS_ENV] ??= 'true';
+}
+
 function setLocalTools(server: JsonObject) {
   const env = { ...(server.env as JsonObject | undefined) };
-  env[MCP_LOCAL_TOOLS_ENV] ??= 'true';
+  defaultLocalTools(env);
   server.env = env;
 }
 

@@ -66,6 +66,7 @@ fn canonical_key_normalizes_root_and_all_effective_config() {
         env: Some(env_a),
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     let second = LspLanguageServerConfig {
         workspace_root: root.join("workspace").to_string_lossy().into_owned(),
@@ -106,6 +107,7 @@ fn canonical_key_separates_custom_document_language_ids() {
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     let mut custom = config.clone();
     custom
@@ -152,6 +154,7 @@ fn canonical_key_follows_workspace_symlinks() {
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     let direct = canonical_lsp_key(&config(&real)).expect("direct key");
     let via_link = canonical_lsp_key(&config(&link)).expect("symlink key");
@@ -174,6 +177,7 @@ fn family_key_ignores_options_and_splits_on_workspace_binary_and_language() {
         env: None,
         max_memory_mb: None,
         source: Default::default(),
+        light_load: false,
     };
     let family = |config: &LspLanguageServerConfig| canonical_lsp_family(config).expect("family");
     let reconfigured = LspLanguageServerConfig {
@@ -228,6 +232,7 @@ mod one_server_per_resolution {
             env: Some(tc.env(path, extra)),
             max_memory_mb: None,
             source: Default::default(),
+            light_load: false,
         }
     }
 

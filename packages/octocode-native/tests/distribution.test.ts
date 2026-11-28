@@ -40,7 +40,7 @@ describe('native distribution', () => {
       expect(platformManifest.exports).toBeUndefined();
       expect(platformManifest.preferUnplugged).toBe(true);
       if (!platformManifest.os.includes('win32')) {
-        expect(platformManifest.publishConfig.executableFiles).toContain('octocode');
+        expect(platformManifest.publishConfig.executableFiles).toContain('octocode-mcp');
       }
       expect(platformManifest.files.some(file => file.endsWith('.node'))).toBe(false);
     }
@@ -49,9 +49,9 @@ describe('native distribution', () => {
   it('stages a host binary that serves MCP', () => {
     const { getPlatformSuffix, executableName } = require(resolve(packageRoot, 'bin/platform.cjs')) as {
       getPlatformSuffix(): string;
-      executableName(binary: string): string;
+      executableName(): string;
     };
-    const binary = resolve(packageRoot, 'npm', getPlatformSuffix(), executableName('octocode'));
+    const binary = resolve(packageRoot, 'npm', getPlatformSuffix(), executableName());
 
     expect(existsSync(binary)).toBe(true);
     expect(execFileSync(binary, ['mcp', '--help'], { encoding: 'utf8' })).toContain('MCP server');

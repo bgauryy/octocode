@@ -15,7 +15,7 @@ Structured AST and graph evidence can identify both the text an analyzer saw and
 
 A source occurrence includes its canonical location as well as content. Equal bytes in different repositories do not identify the same occurrence. Representations and units also include their producer or adapter identities. These IDs identify analysis evidence, not semantic language-server symbols.
 
-Source decoding admits UTF-8, including a UTF-8 BOM, and BOM-marked UTF-16 little- or big-endian input. Malformed Unicode and binary input are refused; decoding never substitutes replacement characters. UTF-8 representation offsets exclude a stripped BOM and differ from raw UTF-16 offsets. Inspect `sourceDecoding` in `octocode schema --view full` for the running build's contract.
+Source decoding admits UTF-8, including a UTF-8 BOM, and BOM-marked UTF-16 little- or big-endian input. Malformed Unicode and binary input are refused; decoding never substitutes replacement characters. UTF-8 representation offsets exclude a stripped BOM and differ from raw UTF-16 offsets. Inspect `sourceDecoding` in `octocode-mcp schema --view full` for the running build's contract.
 
 ## Read every branch
 

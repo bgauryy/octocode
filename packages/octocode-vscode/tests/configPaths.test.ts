@@ -1,3 +1,5 @@
+import * as fs from 'fs/promises';
+import * as os from 'os';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 
@@ -99,5 +101,32 @@ describe('createMcpClients', () => {
     expect(clients.trae.getConfigPath()).toBe(
       '/Users/tester/Library/Application Support/Trae/mcp.json'
     );
+  });
+
+  it("puts Cline and Roo Code under the running editor's global storage", () => {
+    // Cursor, Windsurf and VS Code Insiders keep each extension's settings under their own User folder.
+    const globalStorage = '/Users/tester/Library/Application Support/Cursor/User/globalStorage';
+    const clients = createMcpClients({ homeDir: '/Users/tester', platform: 'darwin', globalStorage });
+    expect(clients.cline.getConfigPath()).toBe(
+      path.join(globalStorage, 'saoudrizwan.claude-dev', 'settings', 'cline_mcp_settings.json')
+    );
+    expect(clients.rooCode.getConfigPath()).toBe(
+      path.join(globalStorage, 'rooveterinaryinc.roo-cline', 'settings', 'mcp_settings.json')
+    );
+  });
+
+  it('reports a client present when its extension is installed or its editor folder exists', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'octocode-clients-'));
+    try {
+      const installed = new Set(['saoudrizwan.claude-dev']);
+      const clients = createMcpClients({ homeDir, platform: 'linux', hasExtension: id => installed.has(id) });
+      expect(clients.cline.isPresent?.()).toBe(true);
+      expect(clients.rooCode.isPresent?.()).toBe(false);
+      expect(clients.trae.isPresent?.()).toBe(false);
+      await fs.mkdir(path.join(homeDir, '.config', 'Trae'), { recursive: true });
+      expect(clients.trae.isPresent?.()).toBe(true);
+    } finally {
+      await fs.rm(homeDir, { recursive: true, force: true });
+    }
   });
 });

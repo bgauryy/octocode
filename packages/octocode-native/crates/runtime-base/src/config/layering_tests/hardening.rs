@@ -114,6 +114,43 @@ fn unknown_tool_names_warn_with_the_nearest_valid_name() {
     assert!(clean.diagnostics.is_empty(), "{:?}", clean.diagnostics);
 }
 
+/// A v19 tool name stays unknown (no alias: ignored and never listed), but its
+/// warning names the v20 tools that took its work instead of the nearest
+/// spelling (`ghSearch` and `npmSearch` used to get `astSearch`), in either
+/// tool list.
+#[test]
+fn a_v19_tool_name_warns_with_its_v20_successors() {
+    use crate::config::resolver::V19_SUCCESSORS;
+    use crate::id::ToolId;
+    for (name, successors) in V19_SUCCESSORS {
+        assert!(ToolId::from_name(name).is_none(), "{name} is no alias");
+        for (env, path) in [
+            ("TOOLS_TO_RUN", "tools.enabled"),
+            ("DISABLE_TOOLS", "tools.disabled"),
+        ] {
+            let out = resolve(Layers {
+                env: &[(env, name)],
+                ..NONE
+            });
+            let warning = out
+                .diagnostics
+                .iter()
+                .find(|d| d.code == "unknown_tool_name" && d.field_path.as_deref() == Some(path))
+                .unwrap_or_else(|| panic!("{name} in {env}: {:?}", out.diagnostics));
+            let message = &warning.message;
+            assert!(message.contains(&format!("\"{name}\"")), "{message}");
+            assert!(!message.contains("did you mean"), "{message}");
+            for id in ToolId::ALL {
+                assert_eq!(
+                    message.contains(&format!("\"{}\"", id.as_str())),
+                    successors.contains(&id),
+                    "{name} names exactly its successors: {message}"
+                );
+            }
+        }
+    }
+}
+
 /// The classification API root from the environment is validated with the
 /// configuration: an invalid value is reported and ignored (the file value,
 /// if any, applies), never left for the first provider call to discover.

@@ -1,4 +1,4 @@
-//! `octocode lsp-server status`: check the language-server configuration, every
+//! `octocode-mcp lsp-server status`: check the language-server configuration, every
 //! route with its effective arguments, and with `--live` the servers themselves.
 use octocode_engine::lsp::config::{
     LspDiscoveryOptions, ROUTED_EXTENSIONS, default_server_for_file, detect_language_id,

@@ -1,5 +1,5 @@
-//! `octocode mcp` on the workspace's warm server, over real stdio: the
-//! read-only tools of a persistent-storage session run on `octocode serve`
+//! `octocode-mcp mcp` on the workspace's warm server, over real stdio: the
+//! read-only tools of a persistent-storage session run on `octocode-mcp serve`
 //! (one server, one language-server pool for MCP and CLI alike), answer the
 //! bytes the in-process server answers, keep MCP's tool policy, relay
 //! progress and cancellation, and fall back in process when the server dies.

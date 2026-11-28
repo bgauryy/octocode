@@ -16,6 +16,21 @@ use std::{
     time::SystemTime,
 };
 
+/// The result-note kind of [`ANONYMOUS_WARNING`].
+const TOKEN_MISSING: &str = "github-token-missing";
+
+/// What every anonymous call tells the agent, in its reply's `warnings`:
+/// the user can add a token, and how. Each call says it, so a runtime the
+/// warm server shares between sessions cannot use it up.
+const ANONYMOUS_WARNING: &str = concat!(
+    "No GitHub token: this ran anonymously (60 requests an hour, public repositories, no code search). ",
+    "Tell the user once: `",
+    crate::response::rows::github_login_command!(),
+    "`, or GITHUB_TOKEN in the MCP server's env, then restart. ",
+    "Guide: ",
+    crate::response::rows::github_token_guide!()
+);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AuthMode {
     Inspect,
@@ -109,9 +124,15 @@ impl Authentication {
         budget: &RequestBudget,
         backend: &impl AuthBackend,
     ) -> Result<String, ProviderError> {
-        let selection = self
+        let selection = match self
             .resolve_with(host, AuthMode::Inspect, budget, backend)
-            .await?;
+            .await
+        {
+            // No usable store: a request selected nothing and ran anonymously
+            // (see `resolve_stored`), so what it saved resumes as anonymous.
+            Err(error) if error.kind == ProviderErrorKind::CredentialStoreUnavailable => None,
+            selection => selection?,
+        };
         self.selection_identity(host, selection.as_ref())
     }
 
@@ -241,21 +262,27 @@ impl Authentication {
                 if mode == AuthMode::Request
                     && error.kind == ProviderErrorKind::CredentialStoreUnavailable =>
             {
-                let notice = anonymous_notice(&host);
                 octocode_io::notice::raise(
                     octocode_io::notice::kind::GITHUB_ANONYMOUS,
-                    notice.clone(),
+                    anonymous_notice(&host),
                 );
-                Ok(None)
             }
-            Some(error) => Err(error),
-            None => Ok(None),
+            Some(error) => return Err(error),
+            None => {}
         }
+        if mode == AuthMode::Request {
+            // Said once per call however many rows it sends: notes keep the
+            // first of each kind.
+            octocode_io::notice::raise_in_result(TOKEN_MISSING, ANONYMOUS_WARNING);
+        }
+        Ok(None)
     }
 }
 fn anonymous_notice(host: &str) -> String {
     format!(
-        "[octocode] warning: no GitHub credential for {host} and the secure credential store is unavailable; GitHub tools run unauthenticated (60 requests/hour). Set GITHUB_TOKEN or run octocode auth login for a higher limit."
+        "[octocode] warning: no GitHub credential for {host} and the secure credential store is unavailable; GitHub tools run unauthenticated (60 requests/hour). Set GITHUB_TOKEN or run {} for a higher limit. Guide: {}",
+        super::super::GITHUB_LOGIN_COMMAND,
+        super::super::GITHUB_TOKEN_GUIDE
     )
 }
 fn stored_selection(stored: StoredCredentials, source: CredentialSource) -> AuthSelection {

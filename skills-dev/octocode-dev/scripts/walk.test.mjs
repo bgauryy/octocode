@@ -123,7 +123,7 @@ test('--max-pages stops a walk that has not ended and names the pending call', (
 test('the command exits 2 on a refused first call or bad arguments and 1 on a violation', { skip: process.platform === 'win32' }, t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octocode-walk-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const bin = path.join(dir, 'octocode');
+  const bin = path.join(dir, 'octocode-mcp');
   // Refuses any request whose matchString is "bad"; otherwise loops on one cursor.
   fs.writeFileSync(bin, `#!/usr/bin/env node
 const [tool, input] = process.argv.slice(2);

@@ -15,7 +15,8 @@ Load when choosing replication, partitioning, consistency, distributed transacti
 | Hybrid logical clocks | Logical ordering with a physical-time component | Stays close to wall clock; still depends on bounded skew |
 | Quorum reads and writes | Configurable replication consistency | R + W > N makes read and write sets overlap; overlap alone is not linearizability (sloppy quorums, concurrent writes) |
 | Merkle trees | Compare and reconcile replicated datasets | Finds differing ranges with O(log n) hash comparisons each |
-| Consistent hashing | Partitioning with limited key movement | See [caching](data-systems-caching.md#eviction-and-admission) |
+| Consistent hashing | Partitioning with limited key movement | A node change moves about 1/N of the keys; load is uneven without virtual nodes |
+| Rendezvous hashing | Stable node assignment by highest hash(key, node) | O(N) scoring per lookup; minimal movement without virtual nodes |
 | Range partitioning | Ordered partition scans | Monotonic keys (timestamps) create a hot partition |
 | Hash partitioning | Distribute keys evenly | Range scans touch every partition |
 | Two-phase commit | Coordinate distributed transactions | Participants block if the coordinator fails after prepare |

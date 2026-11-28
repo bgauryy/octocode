@@ -2,20 +2,20 @@
 // and expected build outputs (including staged native artifact freshness).
 import fs from 'node:fs';
 import path from 'node:path';
-import { stagedNativeArtifacts, staleArtifacts } from '../artifact-freshness.mjs';
+import { debugArtifacts, stagedNativeArtifacts, staleArtifacts } from '../artifact-freshness.mjs';
 import { OWN_SCRIPTS, ROOT, collectInternalDependencies, getWorkspaceMap, readJson } from './workspaces.mjs';
 
-// The core layering: interfaces (mcp, cli) sit on config (bundled at build time) and native
-// (loaded at runtime); config and native depend on no workspace package; mcp-cli is a standalone
-// library. A workspace listed here may depend on exactly the packages it maps to.
+// The core layering: the interface (octocode-mcp, the MCP server and the CLI) sits on config
+// (bundled at build time) and native (loaded at runtime); config and native depend on no workspace
+// package; mcp-to-cli is a standalone library. A workspace listed here may depend on exactly the
+// packages it maps to.
 const CORE_LAYERING = {
-  'octocode-mcp-cli': [],
+  '@octocodeai/mcp-to-cli': [],
   '@octocodeai/config': [],
   '@octocodeai/octocode-native': [],
+  // It bundles native's launcher scripts and installs only the binary of its
+  // platform (`optionalDependencies` on the per-platform packages).
   'octocode-mcp': ['@octocodeai/config', '@octocodeai/octocode-native'],
-  // The CLI bundles native's launcher scripts and installs only the binary
-  // of its platform (`optionalDependencies` on the per-platform packages).
-  octocode: ['@octocodeai/config'],
 };
 // Fields npm installs for a consumer; a private workspace never reaches npm.
 const RUNTIME_DEPENDENCY_FIELDS = ['dependencies', 'peerDependencies', 'optionalDependencies'];
@@ -145,15 +145,22 @@ export function checkRequiredScripts(workspaces) {
   checkDeclaredInternalImports(workspaces);
 }
 
-/** Staged native artifacts built for another version or contract. */
-function staleNativeFailures(options) {
+/**
+ * Staged native artifacts built for another version or contract; with `all` (the release check),
+ * also debug builds, which `build:dev` stages for the host and the local check accepts.
+ */
+function nativeArtifactFailures(options) {
   const artifacts = stagedNativeArtifacts(path.join(ROOT, 'packages/octocode-native/npm'), options);
   if (artifacts.length === 0) return options.all ? [] : ['Host native binary is missing; run build:dev.'];
   const { contractFingerprint } = readJson(path.join(ROOT, 'packages/octocode-config/contract/provenance.json'));
   const { version } = readJson(path.join(ROOT, 'packages/octocode-native/package.json'));
-  return staleArtifacts(artifacts, contractFingerprint, version).map(
+  const stale = staleArtifacts(artifacts, contractFingerprint, version).map(
     file => `${path.relative(ROOT, file)} is stale for ${version} / contract ${contractFingerprint.slice(0, 12)}; rebuild with ${options.all ? 'build:publish before publishing' : 'build:dev'}`
   );
+  const debug = options.all ? debugArtifacts(artifacts).map(
+    file => `${path.relative(ROOT, file)} is a debug build (build:dev stages one); rebuild with build:publish before publishing`
+  ) : [];
+  return [...stale, ...debug];
 }
 
 export function checkBuildOutputs(workspaces, options = {}) {
@@ -170,7 +177,7 @@ export function checkBuildOutputs(workspaces, options = {}) {
     }
   }
   if (workspaces.some(workspace => workspace.name === '@octocodeai/octocode-native')) {
-    failures.push(...staleNativeFailures(options));
+    failures.push(...nativeArtifactFailures(options));
   }
 
   if (failures.length > 0) {

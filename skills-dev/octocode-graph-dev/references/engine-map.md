@@ -20,7 +20,7 @@ Paths are under `packages/octocode-native/crates/`. `ast_graph/` is `tool-graph/
 | `issues` detectors, cycles, dead code | `store/detect/`; `algorithms.rs` (the one cycle engine) | `store/tests/detectors.rs`, `store/tests/detectors/`, `link_tests/dead_code.rs` |
 | `impact`, `drift` | `store/impact/`, `store/impact.rs`, `store/drift.rs` | `store/tests/impact.rs`, `store/tests/impact_since.rs` |
 | CLI: the `__graph` selector, flags, text, help | `cli/src/cli/parse.rs`, `cli/src/cli/tool_call.rs`, `cli/src/cli/lines.rs`, `cli/src/cli.rs`, `cli/src/cli/schema.rs` | `cli/tests/cli_output/terminal.rs` |
-| MCP pages and snapshot selection | `store/tools.rs` | `cli/tests/mcp_server/graph_parity.rs` |
+| Tool pages and snapshot selection | `store/tools.rs` | `cli/tests/mcp_server/graph_tools.rs` (CLI walk; no MCP serves graph tools) |
 
 ## Cache versions
 

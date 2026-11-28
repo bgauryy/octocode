@@ -34,6 +34,11 @@ pub struct LspDiscoveryOptions {
     /// repository it opens, and nobody chose to trust this code, so discovery
     /// finds no server for a file or workspace root resolving inside one.
     pub fetched_code_roots: Vec<PathBuf>,
+    /// Where Octocode keeps code it fetched itself, kept when the user trusts
+    /// it: a server rooted inside one loads light (see
+    /// [`Self::loads_light`]), since nobody asked for the checkout's
+    /// dependencies.
+    pub light_load_roots: Vec<PathBuf>,
     /// Whether a server may keep an index under the home (`storage.mode`).
     pub index_on_disk: bool,
     /// What one request has resolved ([`Self::for_one_request`]).
@@ -141,6 +146,18 @@ impl LspDiscoveryOptions {
                 || workspace_root.starts_with(root)
                 || (root.starts_with(&workspace_root) && holds_anything(root))
         })
+    }
+
+    /// Whether a server rooted at `workspace_root` loads light: the root
+    /// resolves inside one of [`Self::light_load_roots`].
+    pub fn loads_light(&self, workspace_root: &str) -> bool {
+        if self.light_load_roots.is_empty() {
+            return false;
+        }
+        let root = self.one_request.resolved(Path::new(workspace_root));
+        self.light_load_roots
+            .iter()
+            .any(|light| root.starts_with(self.one_request.resolved(light)))
     }
 
     /// The host's resolved `lsp.trustProjectConfig` (or a trusted project).

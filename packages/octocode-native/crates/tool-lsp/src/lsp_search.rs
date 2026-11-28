@@ -66,6 +66,8 @@ mod server_coverage;
 mod server_text;
 mod session;
 pub mod source;
+mod symbol_cache;
+pub use symbol_cache::SavedSymbols;
 mod syntax;
 mod test_scope;
 mod unanswered;
@@ -159,10 +161,15 @@ pub struct LspExecutionConfig {
     pub index_on_disk: bool,
     /// See [`LspDiscoveryOptions::fetched_code_roots`].
     pub fetched_code_roots: Vec<std::path::PathBuf>,
+    /// See [`LspDiscoveryOptions::light_load_roots`].
+    pub light_load_roots: Vec<std::path::PathBuf>,
     /// The scanner that redacts the sources a response windows: the runtime's
     /// one content policy.
     pub security: octocode_runtime_base::security::ContentSecurity,
     pub prewarm_state: std::sync::Arc<std::sync::Mutex<prewarm::WarmState>>,
+    /// Outlines and workspace symbols servers gave for unchanged code, kept
+    /// on disk under persistent storage ([`SavedSymbols`]).
+    pub saved_symbols: SavedSymbols,
 }
 
 #[cfg(test)]
@@ -192,6 +199,7 @@ impl LspExecutionConfig {
             invocation_dir: self.invocation_dir.clone(),
             index_on_disk: self.index_on_disk,
             fetched_code_roots: self.fetched_code_roots.clone(),
+            light_load_roots: self.light_load_roots.clone(),
             ..LspDiscoveryOptions::default()
         }
     }

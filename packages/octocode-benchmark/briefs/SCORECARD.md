@@ -12,7 +12,7 @@ leaving a cell empty, and never carry a rating over from an earlier round. How t
 
 | Round | Value |
 |---|---|
-| Version | `octocode --version` output |
+| Version | `octocode-mcp --version` output |
 | Binary | path and SHA-256 of the native binary checked |
 | Source | commit, and whether the tree was dirty |
 | Previous version compared | version, and the round or baseline it came from |

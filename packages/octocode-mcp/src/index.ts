@@ -1,23 +1,19 @@
-// `octocode-mcp` only starts the native binary's MCP server (`octocode mcp`):
-// the binary owns the protocol, the tools and the configuration. Resolution
-// and signal-forwarding are the CLI launcher's (one source for both packages).
-import {
-  delegateToNative,
-  errorMessage,
-  resolveNativeBin,
-} from '../../octocode/src/cli/native-delegate.js';
-import { failStartup } from './startup-failure.js';
+// `octocode-mcp`, the MCP server and the CLI: starts the native binary with its
+// arguments unchanged. The binary applies the entry rule (bare on a pipe: the
+// MCP server; bare in a terminal: help; `mcp`: the server; anything else: a
+// CLI command) and owns the protocol, the tools and the configuration. When
+// the binary cannot start, an MCP client gets the reason as the answer to its
+// first request; a person or a script gets it on stderr, exit 5.
+import { runCLI } from './cli/index.js';
+import { errorMessage } from './cli/native-delegate.js';
+import { failStartup, servesMcp } from './startup-failure.js';
 
-const resolved = await resolveNativeBin();
-if ('error' in resolved) {
-  failStartup(`Server initialization failed: ${resolved.error}`);
-} else {
-  delegateToNative(resolved.bin, ['mcp', ...process.argv.slice(2)]).then(
-    code => {
-      process.exitCode = code;
-    },
-    (error: unknown) => {
-      failStartup(`Server initialization failed: ${errorMessage(error)}`);
-    }
-  );
-}
+const argv = process.argv.slice(2);
+runCLI(argv).catch((error: unknown) => {
+  if (servesMcp(argv, process.stdin.isTTY)) {
+    failStartup(`Server initialization failed: ${errorMessage(error)}`);
+  } else {
+    console.error(errorMessage(error));
+    process.exitCode = 5;
+  }
+});

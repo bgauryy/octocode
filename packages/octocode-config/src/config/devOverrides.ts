@@ -1,6 +1,6 @@
 /**
- * Development-only override gate shared by the launchers that start the native
- * binary (`octocode`, `octocode-mcp`). One rule, so they cannot drift apart.
+ * Development-only override gate of the launcher that starts the native binary
+ * (`octocode-mcp`, and `octocode-graph` through its `./native` export).
  */
 
 export interface DevOverrideOptions {

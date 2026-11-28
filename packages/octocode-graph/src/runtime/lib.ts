@@ -1,4 +1,4 @@
-// Shared helpers: flag parsing, async octocode CLI calls with a tool-call hook, a small worker pool.
+// Shared helpers: flag parsing, async octocode-mcp calls with a tool-call hook, a small worker pool.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, execFileSync } from 'node:child_process';
 import type { ExecFileException } from 'node:child_process';
@@ -75,7 +75,7 @@ async function selectedCli() {
 async function resolveCli() {
   const override = process.env.OCTOCODE_CLI;
   if (override) return existsSync(override) ? [override] : override.split(' ');
-  const { resolveNativeBin } = await import('octocode/native');
+  const { resolveNativeBin } = await import('octocode-mcp/native');
   const result = await resolveNativeBin();
   if (result.error) throw new Error(result.error);
   return [realpathSync(result.bin)];
@@ -100,7 +100,7 @@ interface SchemaNode {
   maxItems?: unknown;
 }
 
-/** The parts of an `octocode schema` answer a graph run reads; each one is checked where it is read. */
+/** The parts of an `octocode-mcp schema` answer a graph run reads; each one is checked where it is read. */
 interface SchemaAnswer {
   error?: string;
   executable?: unknown;
@@ -359,7 +359,7 @@ interface CallOutput {
   saved: string | undefined;
 }
 
-// `octocode` exits 1 on an empty result but still prints one JSON object, and a batch exits with a rejected or
+// `octocode-mcp` exits 1 on an empty result but still prints one JSON object, and a batch exits with a rejected or
 // failed row's code (1 only when every row is empty) while stdout still carries every row: both are answers. `partial: true` callers (graph pages among them) follow
 // their own continuations; every other caller gets only complete evidence. No wall-clock or output cap: the runtime owns its
 // deadlines. `timeout` (ms) is only for a caller that explicitly asks for one.
@@ -373,7 +373,7 @@ function settle(
   const where = saved ? `; evidence: ${saved}` : '';
   if (!value)
     return {
-      error: `octocode ${args.slice(0, 2).join(' ')}: ${stderr || stdout || err?.message || 'no output'}${where}`,
+      error: `octocode-mcp ${args.slice(0, 2).join(' ')}: ${stderr || stdout || err?.message || 'no output'}${where}`,
     };
   try {
     if (!partial) requireCompleteToolResponse(value);
@@ -464,7 +464,7 @@ export async function pool<T, R>(
   return out;
 }
 
-// True when `octocode <args>` exits 0 (help text is not JSON, so octocode() cannot be used for it).
+// True when `octocode-mcp <args>` exits 0 (help text is not JSON, so octocode() cannot be used for it).
 export async function cliOk(args: string[]) {
   try {
     const command = await selectedCli();

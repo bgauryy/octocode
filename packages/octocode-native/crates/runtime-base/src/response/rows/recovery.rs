@@ -17,8 +17,48 @@ pub(crate) fn attach_diagnostics(
     crate::response::result::add_hints(data, diagnostics.hints);
 }
 
+/// The guide's URL as a literal, so texts that embed it `concat!` the one
+/// spelling instead of copying it.
+macro_rules! github_token_guide {
+    () => {
+        "https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#github-token-for-mcp"
+    };
+}
+pub(crate) use github_token_guide;
+
+/// The sign-in command as a literal, for the same reason: it runs with or
+/// without a global install, so every notice and hint gives this one form.
+macro_rules! github_login_command {
+    () => {
+        "npx -y octocode-mcp auth login"
+    };
+}
+pub(crate) use github_login_command;
+
+/// The guide to giving Octocode a GitHub token: [`GITHUB_LOGIN_COMMAND`], or
+/// a token in the MCP server's `env`. Every notice and hint about a missing
+/// or refused token links it.
+pub const GITHUB_TOKEN_GUIDE: &str = github_token_guide!();
+
+/// How a user signs in to GitHub: every notice, hint and next step that
+/// tells someone to sign in names this command.
+pub const GITHUB_LOGIN_COMMAND: &str = github_login_command!();
+
 /// Authentication recovery shared by every GitHub tool.
-pub const GITHUB_AUTH_RECOVERY_HINT: &str = "Run octocode auth login or set GH_TOKEN/GITHUB_TOKEN; an invalid env token overrides stored login.";
+pub const GITHUB_AUTH_RECOVERY_HINT: &str = concat!(
+    "Run ",
+    github_login_command!(),
+    " or set GH_TOKEN/GITHUB_TOKEN (for MCP, in the server's env); an invalid env token overrides stored login. Guide: ",
+    github_token_guide!()
+);
+
+/// The recovery of an anonymous GitHub call that hit its quota.
+pub const ANONYMOUS_RATE_LIMIT_HINT: &str = concat!(
+    "Wait for the rate-limit reset, or run ",
+    github_login_command!(),
+    " for a higher quota. Guide: ",
+    github_token_guide!()
+);
 
 /// The one recovery for a cancelled call, on every tool and stage.
 pub const CANCELLED_HINT: &str = "Retry only if the result is still needed and what cancelled it changed; otherwise report the cancellation.";
@@ -162,7 +202,7 @@ pub fn error_code_hint(
             "Retry once; report a provider response incompatibility if it persists."
         }
         ErrorCode::Config => {
-            "Inspect octocode config --json and correct the setting named in the error before retrying."
+            "Inspect octocode-mcp config --json and correct the setting named in the error before retrying."
         }
         ErrorCode::CredentialStoreUnavailable => {
             "Restore access to the credential store or supply the provider token through its supported environment setting."

@@ -8,7 +8,7 @@
 //! so rust-analyzer keeps its no-build-scripts / no-proc-macros defaults),
 //! and the file is opened so a project load starts too. The later `lspSearch` then acquires the warm pooled client.
 //!
-//! Under `all`, a host that knows its workspace before any call (`octocode
+//! Under `all`, a host that knows its workspace before any call (`octocode-mcp
 //! mcp` after `initialize`) also warms the workspace's servers
 //! ([`workspace::schedule_workspace`]).
 //!
@@ -227,6 +227,7 @@ pub(super) async fn warm(
     warmed.await.is_some()
 }
 
+pub mod manifest;
 pub mod workspace;
 
 #[cfg(test)]

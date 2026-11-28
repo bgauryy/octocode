@@ -16,14 +16,20 @@ pub(in crate::lsp_search) fn disclose_pool_overflow(resident: u64, budget: u64) 
 }
 
 /// [`crashed`] for a failure of an operation `session` served: a timeout
-/// names what the server last said is wrong with it.
+/// names what the server last said is wrong with it and the work it reports
+/// open.
 pub(in crate::lsp_search) fn session_failed(
     query: &LspSearchQuery,
     target: &Target,
     session: &Session,
     failure: LspFailure,
 ) -> Exit {
-    let failure = failure.with_server_health(session.client.health());
+    let failure = failure
+        .with_server_health(session.client.health())
+        .with_open_work(
+            &session.config.display_name(),
+            &session.client.work_snapshot(),
+        );
     crashed(query, &target.uri, &session.config, failure)
 }
 

@@ -1,0 +1,9 @@
+bc97f650afa91700c095b6a1306a0d630356bfd27a522066ad48ab396c7ed47d  octocode-mcp-20.2.0.tgz
+0df487ab778883fc64aa0832b278ef12f26c698837ec3259b87189e3f8efef21  octocodeai-octocode-native-darwin-arm64-20.2.0.tgz
+85da5812e16a67feb7c05eb2093a521c66f8c03c29e1eef071c1005914eda3a0  octocodeai-octocode-native-darwin-x64-20.2.0.tgz
+5fe6199b78b6a2cf8d7fe36dad5485ce339133136b3dd4880a767d678631fe12  octocodeai-octocode-native-linux-arm64-gnu-20.2.0.tgz
+f35264c4f6fad8a66325034b7e4f3c7042739dd3f310bf83903569da675c64c5  octocodeai-octocode-native-linux-arm64-musl-20.2.0.tgz
+95f6fe5af2c45c38cc3f0f4afda7ed4eeb3cd43cdb1d8945db472c44a3d53ad4  octocodeai-octocode-native-linux-x64-gnu-20.2.0.tgz
+dd5fc4b9e976a01f5172f8341d842a3daa475ba986ee08ea52486e6552c6ca1d  octocodeai-octocode-native-linux-x64-musl-20.2.0.tgz
+02fababd24f909687525b22aa33ebf14584cc364ef2a69df898d8ae80b9d787d  octocodeai-octocode-native-win32-arm64-msvc-20.2.0.tgz
+af6e2c837c6e26c1d3cde879d4ec9ffb298e0d2cbe0c9661923b19d0afc2b6f9  octocodeai-octocode-native-win32-x64-msvc-20.2.0.tgz

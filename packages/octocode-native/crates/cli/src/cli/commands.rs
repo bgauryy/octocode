@@ -227,7 +227,7 @@ pub(super) enum Command {
         #[command(subcommand)]
         command: AuthCommand,
     },
-    /// Install, remove, or check bundled Octocode skills (`octocode skill --help`).
+    /// Install, remove, or check bundled Octocode skills (`octocode-mcp skill --help`).
     #[command(disable_help_subcommand = true)]
     Skill {
         #[command(subcommand)]
@@ -257,16 +257,16 @@ pub(super) enum Command {
 const SCHEMA_HELP: &str =
     "Discover tools and query fields: a tool's query view is the whole row it takes.
 
-  octocode schema                         enabled tools and purposes
-  octocode schema <tool>                  compact query schema
-  octocode schema <tool> --select operation=symbols
-                                          one operation's query schema
-  octocode schema <tool> --select operation=match,view=content
-                                          one form of that operation
-  octocode schema <tool> --view variants  required fields and examples
-  octocode schema <tool> --view output    what output fields and reasons mean
-  octocode schema --view full             fields, instructions and grammars
-  octocode schema --view flow             which tool, how little to ask for, recovery
+  octocode-mcp schema                         enabled tools and purposes
+  octocode-mcp schema <tool>                  compact query schema
+  octocode-mcp schema <tool> --select operation=symbols
+                                              one operation's query schema
+  octocode-mcp schema <tool> --select operation=match,view=content
+                                              one form of that operation
+  octocode-mcp schema <tool> --view variants  required fields and examples
+  octocode-mcp schema <tool> --view output    what output fields and reasons mean
+  octocode-mcp schema --view full             fields, instructions and grammars
+  octocode-mcp schema --view flow             which tool, how little to ask for, recovery
 
 JSON: indented on a terminal, one line on a pipe.";
 

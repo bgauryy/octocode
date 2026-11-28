@@ -46,3 +46,25 @@ pub(crate) fn age_disk_entries(dir: &Path, seconds: u64) {
         fs::write(&file, rewritten).unwrap();
     }
 }
+
+/// Saved language-server symbol answers outlive the session that read them:
+/// their store is in the inventory maintenance prunes and `cache clear`
+/// removes, under the home but not under `tmp`, and shares its directory
+/// with no other store, live or retired.
+#[test]
+fn saved_lsp_symbols_are_a_lasting_store_of_the_inventory() {
+    let home = Path::new("/home");
+    let symbols = Directory::LspSymbols.path(home);
+    assert!(
+        Directory::ALL
+            .iter()
+            .any(|directory| directory.path(home) == symbols)
+    );
+    assert!(symbols.starts_with(home) && !symbols.starts_with(home.join("tmp")));
+    let distinct: std::collections::BTreeSet<_> = Directory::ALL
+        .iter()
+        .map(|directory| directory.path(home))
+        .collect();
+    assert_eq!(distinct.len(), Directory::ALL.len());
+    assert!(Directory::retired(home).all(|retired| retired != symbols));
+}

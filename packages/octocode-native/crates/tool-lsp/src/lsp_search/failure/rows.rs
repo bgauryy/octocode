@@ -68,6 +68,51 @@ pub(in super::super) fn still_indexing(
     row
 }
 
+/// The most open work items [`still_working`] names; the rest are counted.
+pub(in super::super) const NAMED_WORK: usize = 3;
+
+/// The warning of a reply that ends on a server still starting or loading:
+/// `server` (its command's file name) and the work it reports open, oldest
+/// first, each with how far it is (at most [`NAMED_WORK`]), or that it has
+/// reported none yet; the seconds so far are the longer of the call's wait
+/// (`waited`) and the oldest work's age; and that a retry finds the work
+/// further on.
+pub(in super::super) fn still_working(
+    server: &str,
+    work: &[octocode_engine::lsp::client::OpenWork],
+    waited: std::time::Duration,
+) -> String {
+    const RETRY: &str = "The work continues in the background; retry this call.";
+    let so_far = work
+        .iter()
+        .map(|work| work.elapsed)
+        .fold(waited, std::time::Duration::max)
+        .as_secs();
+    if work.is_empty() {
+        return format!("{server} has not reported its work yet; {so_far} s so far. {RETRY}");
+    }
+    let mut named = work
+        .iter()
+        .take(NAMED_WORK)
+        .map(|work| {
+            let progress = match (work.percentage, work.message.as_deref()) {
+                (Some(percentage), Some(message)) => format!(" ({percentage}%: {message})"),
+                (Some(percentage), None) => format!(" ({percentage}%)"),
+                (None, Some(message)) => format!(" ({message})"),
+                (None, None) => String::new(),
+            };
+            format!("{}{progress}", work.title)
+        })
+        .collect::<Vec<_>>();
+    if work.len() > NAMED_WORK {
+        named.push(format!("and {} more", work.len() - NAMED_WORK));
+    }
+    format!(
+        "{server} is still working: {}; {so_far} s so far. {RETRY}",
+        named.join(", ")
+    )
+}
+
 /// The empty row of a language server that answered nothing about the
 /// query's file: `category` with `reason`, unless the file lies outside the
 /// project its server needs ([`without_project`]). The server then analyzes

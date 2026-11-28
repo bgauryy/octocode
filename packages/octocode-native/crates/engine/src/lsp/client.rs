@@ -30,7 +30,7 @@ mod sync;
 mod tests;
 mod watched;
 
-pub use crate::lsp::transport::{HealthLevel, Readiness, ServerHealth};
+pub use crate::lsp::transport::{HealthLevel, NOT_QUIESCENT, OpenWork, Readiness, ServerHealth};
 pub use absence::{AskedAt, EmptyAnswer};
 use open_documents::{MAX_OPEN_DOCUMENTS, OpenDocuments};
 pub use requests::LocationRequest;

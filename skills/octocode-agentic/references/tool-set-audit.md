@@ -17,6 +17,7 @@ Load when auditing a whole tool set for overlap and drift, or laying out skill d
    - Phantom output key (a result key the tool never emits or spells differently) → name the emitted key.
    - Silent failure (disagree on what empty proves) → state it once in server instructions.
    - Authority drift (description implies a forbidden mutation) → server instructions win.
+   - Annotation drift (a variant writes while the tool claims `readOnlyHint: true`) → correct the annotation or split the family ([rule](mcp-context.md#choose-a-small-coherent-tool-set)).
 
 Saved audit: one [Findings](report-sections.md#findings) row per tool, with the job and overlaps in Finding, the drift class in Layer and the repair in Fix; then shared fields with whether one definition owns them, and contradictions needing an owner decision. An unexamined tool is a gap.
 

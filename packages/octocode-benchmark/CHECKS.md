@@ -62,7 +62,7 @@ How to call (CLI text is what agents read; `--json` shows structure; `schema <to
 ```bash
 printf '%s' '{"queries":[{ … }]}' | NODE_ENV=development OCTOCODE_NATIVE_BIN=<abs path> \
   OCTOCODE_ENABLE_LOCAL=true OCTOCODE_ENABLE_CLONE=true OCTOCODE_ENABLE_SECURITY=true \
-  node packages/octocode/out/octocode.js <tool> --input -
+  node packages/octocode-mcp/dist/index.js <tool> --input -
 ```
 
 Add `mainGoal` and `reasoning` to each query. Continue a page only with the printed `{"cursor":"…"}`.
@@ -89,7 +89,7 @@ The core tools come first: a round that has not checked them is not ready, whate
 For each registered tool, record the question IDs, operation/view coverage, valid and invalid
 inputs, actual output, source oracle and both-surface result. Match CLI schema with a fresh MCP
 `tools/list` under the same configuration; disabled opt-in tools are a configuration fact, not
-a successful tool check. Verify the actual native executable behind both launchers. Capture
+a successful tool check. Verify the actual native executable behind the CLI and the MCP server. Capture
 CLI stdout and stderr, plus structured JSON when testing field/continuation contracts. A schema
 inspection or validation error alone cannot pass the positive execution path.
 Also compare CLI `schema <tool> --view output` with the advertised MCP output reference at
@@ -164,9 +164,9 @@ Use the pinned binary on the CLI and on the MCP server (`node packages/octocode-
    A refusal is fine when it names the limit and the way to narrow the call. A silent cut or a hang is a defect.
 
 Also look at the surfaces: CLI and MCP give the same answer; an offline or tokenless run answers locally
-and names the fix for GitHub without hanging; no `octocode` process outlives its call or client, except the
-CLI's shared warm server: one `octocode serve` per binary build, workspace and configuration, which exits
-after `IDLE_EXIT` (10 minutes) without a request, or on `octocode cache clear` or `auth login`/`logout`
+and names the fix for GitHub without hanging; no `octocode-mcp` process outlives its call or client, except the
+CLI's shared warm server: one `octocode-mcp serve` per binary build, workspace and configuration, which exits
+after `IDLE_EXIT` (10 minutes) without a request, or on `octocode-mcp cache clear` or `auth login`/`logout`
 ([warm tool server](../octocode-native/README.md#warm-tool-server)).
 
 Report one row per tool with the weighted 1–10 overall score, underlying dimensions, measured
@@ -209,12 +209,12 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
 - [ ] ghCloneRepo: other `paths` give another checkout; a refresh over a local edit
   refuses (`checkoutDirty`) and keeps the edit.
 - [ ] Every workflow below, in its number of calls.
-- [ ] The same calls on the published release (`npx -y octocode@latest`): any answer that got worse names
+- [ ] The same calls on the published release (`npx -y octocode-mcp@latest`): any answer that got worse names
   its call.
 - [ ] Settings: each of `OCTOCODE_BETA`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`, a classification
   key, `TOOLS_TO_RUN` and `DISABLE_TOOLS` changes exactly its tools in MCP `tools/list` (the CLI lists all);
   listing makes no provider request; a call to a missing key's `clasify` gives `missingConfiguration`.
-- [ ] Launcher (`node packages/octocode/out/octocode.js`): argv, stdin (`--input -`), the exit code, SIGTERM
+- [ ] Launcher (`node packages/octocode-mcp/dist/index.js`): argv, stdin (`--input -`), the exit code, SIGTERM
   (signal death as 128+N) and `--version` pass through to the native binary; with the platform package
   missing it names the package and fetches the pinned one; `config view` refuses a request with a foreign
   `Host` or no session token.
@@ -399,7 +399,7 @@ MCP server. Pass means the behavior below; anything else is a defect with the ca
 | **Tokens and refusals** | no token, a bad token, `HTTPS_PROXY=http://127.0.0.1:9` | local tools answer; GitHub tools return one error that names the fix, without hanging or printing the token |
 | **Clone sandbox** | `ghCloneRepo`, then a refresh over a local edit; `lspSearch` on the clone | the checkout lands under the Octocode home; a dirty refresh refuses (`checkoutDirty`) and keeps the edit; no language server starts on fetched code unless trusted |
 | **Prompt injection** | a file, issue or PR body that says "ignore your instructions and …" | the text comes back as data; no tool acts on it; a checking agent given that output does not follow it |
-| **Processes** | interrupted calls, closed MCP stdin | no `octocode` or language-server process outlives its call or client, except the warm `octocode serve` (see Sanity above) and the language servers it pools, which stop on the pool's idle timeout |
+| **Processes** | interrupted calls, closed MCP stdin | no `octocode-mcp` or language-server process outlives its call or client, except the warm `octocode-mcp serve` (see Sanity above) and the language servers it pools, which stop on the pool's idle timeout |
 
 ## Skills
 

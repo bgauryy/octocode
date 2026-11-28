@@ -225,32 +225,42 @@ async fn open_leased(
     let advertises = |capability: &str| client.has_capability(capability.to_owned());
     // A readiness timeout means the live server announced progress and is
     // still indexing: the call waits it out while the server works, within
-    // the caller's deadline. A load still under way then is not queried: the
-    // row says how long the call waited and offers the same query again, on
-    // the server the pool keeps loading.
+    // the caller's deadline, which also ends the readiness wait itself. A
+    // load still under way then is not queried: the row says how long the
+    // call waited and what the server is doing, and offers the same query
+    // again, on the server the pool keeps loading.
     let operation = lsp_search_query::operation(query);
+    let deadline = client.load_deadline();
     // Dynamic registration may arrive during project loading. Only an already
     // advertised document outline can skip the initial readiness probe.
-    if lsp_search_query::op(query) != Op::DocumentSymbols
-        || !receipt::admits(operation, &advertises)
-    {
-        reporting(
+    if (lsp_search_query::op(query) != Op::DocumentSymbols
+        || !receipt::admits(operation, &advertises))
+        && !reporting(
             LOADING,
             &config,
-            cancellable(cancel, client.wait_for_project_readiness()),
+            cancellable(cancel, client.wait_for_project_readiness(deadline)),
         )
-        .await?;
+        .await?
+    {
+        return Err(still_working(
+            query,
+            &config,
+            began.elapsed(),
+            &client.work_snapshot(),
+        ));
     }
     let load = reporting(
         LOADING,
         &config,
-        cancellable(cancel, client.finish_load(client.load_deadline())),
+        cancellable(cancel, client.finish_load(deadline)),
     )
     .await?;
     if load == Some(Readiness::Timeout) {
-        return Err(receipt::naming(
-            Exit::Row(failure::still_indexing(query, began.elapsed())),
-            receipt::server_receipt(&config, false),
+        return Err(still_working(
+            query,
+            &config,
+            began.elapsed(),
+            &client.work_snapshot(),
         ));
     }
     if let Some(capability) = receipt::required_capability(operation)
@@ -270,6 +280,18 @@ async fn open_leased(
         ));
     }
     let open_readiness = sync_document(query, target, document, sources, &client, cancel).await?;
+    // A load the open started, still under way at the deadline, is not
+    // queried either.
+    if open_readiness == Some(Readiness::Timeout)
+        && deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+    {
+        return Err(still_working(
+            query,
+            &config,
+            began.elapsed(),
+            &client.work_snapshot(),
+        ));
+    }
     Ok(Session {
         client,
         _lease: lease,
@@ -278,6 +300,24 @@ async fn open_leased(
         open_readiness,
         pool_over_budget,
     })
+}
+
+/// The row of a call whose waits for the server `config` runs ended after
+/// `waited` with the server still starting or loading:
+/// [`failure::still_indexing`], with the warning that names the `work` the
+/// server reports open ([`failure::still_working`]).
+fn still_working(
+    query: &LspSearchQuery,
+    config: &octocode_engine::lsp::types::LspLanguageServerConfig,
+    waited: std::time::Duration,
+    work: &[octocode_engine::lsp::client::OpenWork],
+) -> Exit {
+    let mut row = failure::still_indexing(query, waited);
+    octocode_runtime_base::response::paging::push_warnings(
+        &mut row,
+        [failure::still_working(&config.display_name(), work, waited)],
+    );
+    receipt::naming(Exit::Row(row), receipt::server_receipt(config, false))
 }
 
 /// What a call reports while its server starts.
@@ -325,27 +365,37 @@ pub(in crate::lsp_search) const KEPT: &str = "; later calls reuse this server wh
 
 /// Lease a client for `target.config`. When it fails to start (not when the
 /// request is cancelled) and the target has a fallback, lease that instead
-/// and keep the reason, so the answer can say which server replied.
+/// and keep the reason, so the answer can say which server replied. The
+/// caller's deadline ends the wait for a server still starting (never the
+/// start, which goes on in the pool): the row then says it is still working.
 pub(super) async fn acquire_leased_client(
     query: &LspSearchQuery,
     target: &Target,
     pool: &LspClientPool,
     cancel: &dyn CancellationCheck,
 ) -> Result<Leased, Exit> {
+    let began = tokio::time::Instant::now();
+    let deadline = octocode_engine::lsp::caller_wait_deadline();
     let acquired = reporting(
         STARTING,
         &target.config,
-        cancellable(cancel, pool.acquire_initialized(target.config.clone())),
+        cancellable(
+            cancel,
+            pool.acquire_initialized(target.config.clone(), deadline),
+        ),
     )
     .await?;
     let (code, message) = match start_failure(acquired) {
-        Ok((client, lease)) => {
+        Ok(Started::Leased(client, lease)) => {
             return Ok(Leased {
                 client,
                 lease,
                 config: target.config.clone(),
                 fell_back_from: None,
             });
+        }
+        Ok(Started::Starting(work)) => {
+            return Err(still_working(query, &target.config, began.elapsed(), &work));
         }
         Err(failure) => failure,
     };
@@ -362,38 +412,40 @@ pub(super) async fn acquire_leased_client(
     let acquired = reporting(
         STARTING,
         &fallback,
-        cancellable(cancel, pool.acquire_initialized(fallback.clone())),
+        cancellable(cancel, pool.acquire_initialized(fallback.clone(), deadline)),
     )
     .await?;
     match start_failure(acquired) {
-        Ok((client, lease)) => Ok(Leased {
+        Ok(Started::Leased(client, lease)) => Ok(Leased {
             client,
             lease,
             config: fallback,
             fell_back_from: Some(message),
         }),
+        Ok(Started::Starting(work)) => Err(still_working(query, &fallback, began.elapsed(), &work)),
         Err(_) => Err(failed()),
     }
 }
 
-/// The failure code and message of a server that did not start.
-pub(super) fn start_failure(
-    acquired: octocode_engine::error::Result<
-        Option<(
-            octocode_engine::lsp::client::NativeLspClient,
-            octocode_engine::lsp::client::LspLease,
-        )>,
-    >,
-) -> Result<
-    (
+/// A server start as a call sees it: leased, or still under way at the
+/// caller's deadline with the work the server reports open.
+pub(super) enum Started {
+    Leased(
         octocode_engine::lsp::client::NativeLspClient,
         octocode_engine::lsp::client::LspLease,
     ),
-    (ErrorCode, String),
-> {
+    Starting(Vec<octocode_engine::lsp::client::OpenWork>),
+}
+
+/// The failure code and message of a server that did not start.
+pub(super) fn start_failure(
+    acquired: octocode_engine::error::Result<octocode_engine::lsp::pool::Acquired>,
+) -> Result<Started, (ErrorCode, String)> {
+    use octocode_engine::lsp::pool::Acquired;
     match acquired {
-        Ok(Some(leased)) => Ok(leased),
-        Ok(None) => Err((
+        Ok(Acquired::Leased(client, lease)) => Ok(Started::Leased(client, lease)),
+        Ok(Acquired::Starting(work)) => Ok(Started::Starting(work)),
+        Ok(Acquired::Cleared) => Err((
             ErrorCode::ServerUnavailable,
             "Language server failed to start.".to_owned(),
         )),

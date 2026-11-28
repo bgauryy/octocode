@@ -16,7 +16,8 @@ Scans files for literal cleanup signals and prints one candidate per hit. Paths 
 inside a git work tree only tracked and untracked-but-not-ignored files are read (git ls-files), elsewhere the walk
 skips dot folders, node_modules, dist, build, out, target, coverage and vendor. Binary files are skipped. Fixture,
 testdata and snapshot folders are scanned only for credentials. Signals scoped to tests read test files only;
-signals scoped to source skip them.
+signals scoped to source skip them. debug-print skips prints (not debugger stops) in a CLI program: a file that
+starts with a shebang or names process.argv, sys.argv, __main__, fn main, func main or a clippy::print_ lint.
   --diff <base>      only lines added since <base> (git diff <base>, plus untracked files); file-name signals only
                      for files new since <base>
   --signal <names>   comma-separated signal names to keep; --category <names> keeps whole categories
@@ -50,13 +51,19 @@ const PACKAGE_JSON = /^package\.json$/;
 // A rule's own scope narrows its signal's scope for that rule.
 export const SIGNALS = [
   // Residue
-  { signal: 'debug-print', category: 'residue', scope: 'any', description: 'debug print or debugger statement', rules: [
-    { ext: JS, re: /\bconsole\.(?:log|debug|trace|dir|table)\s*\(|^[ \t]*debugger\s*;?[ \t]*$/gm },
-    { ext: PY, re: /^[ \t]*(?:print\s*\(|breakpoint\s*\(\s*\)|import pdb\b|pdb\.set_trace\s*\()/gm },
-    { ext: RS, re: /\b(?:dbg|println|eprintln|print|eprint)!\s*\(/g },
-    { ext: GO, re: /\bfmt\.Print(?:ln|f)?\s*\(/g },
-    { ext: JVM, re: /\bSystem\.(?:out|err)\.print(?:ln|f)?\s*\(|\.printStackTrace\s*\(\s*\)/g },
-    { ext: ['rb'], re: /\bbinding\.pry\b|^[ \t]*(?:puts|pp)\b/gm },
+  // A print rule (output: true) skips a program that prints on purpose (see printsOnPurpose); debugger stops do not.
+  { signal: 'debug-print', category: 'residue', scope: 'any', description: 'debug print or debugger statement (prints skipped in a CLI program)', rules: [
+    { ext: JS, output: true, re: /\bconsole\.(?:log|debug|trace|dir|table)\s*\(/g },
+    { ext: JS, re: /^[ \t]*debugger\s*;?[ \t]*$/gm },
+    { ext: PY, output: true, re: /^[ \t]*print\s*\(/gm },
+    { ext: PY, re: /^[ \t]*(?:breakpoint\s*\(\s*\)|import pdb\b|pdb\.set_trace\s*\()/gm },
+    { ext: RS, output: true, re: /\b(?:println|eprintln|print|eprint)!\s*\(/g },
+    { ext: RS, re: /\bdbg!\s*\(/g },
+    { ext: GO, output: true, re: /\bfmt\.Print(?:ln|f)?\s*\(/g },
+    { ext: JVM, output: true, re: /\bSystem\.(?:out|err)\.print(?:ln|f)?\s*\(/g },
+    { ext: JVM, re: /\.printStackTrace\s*\(\s*\)/g },
+    { ext: ['rb'], output: true, re: /^[ \t]*(?:puts|pp)\b/gm },
+    { ext: ['rb'], re: /\bbinding\.pry\b/g },
   ] },
   { signal: 'todo-marker', category: 'residue', scope: 'any', description: 'TODO, FIXME, HACK or XXX marker', rules: [
     { re: /\b(?:TODO|FIXME|HACK|XXX)\b/g },
@@ -233,6 +240,10 @@ const scoped = (entry, facts) => (facts.fixture ? entry.fixtures === true : true
 
 const redact = text => `${text.slice(0, 4)}…(${text.length} chars)`;
 
+// A CLI program prints on purpose: a shebang, argv parsing, a main function, or a print lint it expects or allows.
+const PROGRAM_MARK = /\bprocess\.argv\b|\bsys\.argv\b|\b__name__\s*==\s*['"]__main__['"]|\bfn\s+main\s*\(|\bfunc\s+main\s*\(|#!?\[(?:expect|allow)\([^\]]*\bclippy::print_/;
+const printsOnPurpose = text => /^#!(?!\[)/.test(text) || PROGRAM_MARK.test(text);
+
 function lineStarts(text) {
   const starts = [0];
   for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
@@ -259,6 +270,7 @@ export function scanText(file, text, { signals = SIGNALS, added = null, isNew = 
   const rows = [];
   const seen = new Set();
   const starts = lineStarts(text);
+  const program = printsOnPurpose(text);
   for (const entry of signals) {
     if (!scoped(entry, facts)) continue;
     for (const rule of entry.rules) {
@@ -266,7 +278,7 @@ export function scanText(file, text, { signals = SIGNALS, added = null, isNew = 
         if (isNew && rule.path(file, facts)) rows.push({ file, line: null, signal: entry.signal, category: entry.category, match: basename(file) });
         continue;
       }
-      if (!appliesTo(rule, file) || (rule.scope && !scoped({ ...entry, scope: rule.scope }, facts))) continue;
+      if (!appliesTo(rule, file) || (rule.scope && !scoped({ ...entry, scope: rule.scope }, facts)) || (rule.output && program)) continue;
       for (const found of text.matchAll(rule.re)) {
         const raw = found[0];
         const offset = found.index + (raw.length - raw.trimStart().length);

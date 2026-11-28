@@ -1,4 +1,4 @@
-//! Private, one-session loopback server for `octocode config view`.
+//! Private, one-session loopback server for `octocode-mcp config view`.
 //!
 //! The browser is deliberately a dumb view: all inspection and edits go back
 //! through the native config and MCP-management owners.  The fragment token is
@@ -7,7 +7,7 @@ mod backend;
 mod browser;
 mod lifecycle;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-pub(super) use browser::can_show_window;
+pub(super) use browser::{can_show_window, on_path};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;

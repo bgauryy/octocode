@@ -28,7 +28,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const SERVER_INFO_META_KEY: &str = "io.modelcontextprotocol/serverInfo";
 
 pub(super) struct Handler {
-    package: ToolPackage,
     runtime: Arc<ToolRuntime>,
     warm: Arc<Warm>,
     tools: Vec<Tool>,
@@ -41,7 +40,6 @@ impl Handler {
         runtime: Arc<ToolRuntime>,
         warm: Arc<Warm>,
         listing: Listing,
-        package: ToolPackage,
     ) -> Result<Self, String> {
         let instructions = listing.instructions;
         let tools = listing
@@ -63,17 +61,13 @@ impl Handler {
         if let Some(tools) = capabilities.tools.as_mut() {
             tools.list_changed = Some(false);
         }
-        let (name, title) = match package {
-            ToolPackage::Research => ("octocode-mcp", "Octocode MCP"),
-            ToolPackage::Graph => ("octocode-graph", "Octocode Graph"),
-        };
+        let (name, title) = ("octocode-mcp", "Octocode MCP");
         let config = ServerConfig::new(capabilities)
             .with_server_info(
                 Implementation::new(name, crate::cli::build_version()).with_title(title),
             )
             .with_instructions(instructions);
         Ok(Self {
-            package,
             runtime,
             warm,
             tools,
@@ -234,7 +228,7 @@ impl ServerHandler for Handler {
         // but does not list (gated by a setting or a tool list) goes to the
         // runtime's admission, which refuses it with an error naming the
         // setting to change: "not found" would read as a connection fault.
-        if !self.package.owns(&request.name) {
+        if !ToolPackage::Research.owns(&request.name) {
             return Err(ErrorData::invalid_params(
                 format!("Tool {} not found", request.name),
                 None,

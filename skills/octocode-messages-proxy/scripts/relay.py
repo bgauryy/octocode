@@ -208,8 +208,11 @@ def native_command(host, model, prompt):
 
 def send(args, cli):
     vendor, sep, address = args.to.partition(":")
-    if not sep or vendor not in HOSTS or not address:
-        cli.error("--to needs claude:ID or codex:ID")
+    if not sep or not vendor or not address:
+        cli.error("--to needs VENDOR:ID")
+    # The store route reaches a live peer of any vendor; only a native send is limited to the CLIs it can drive.
+    if not args.session and vendor not in HOSTS:
+        cli.error("A native send needs --to claude:ID or codex:ID; reach another vendor's peer with --session.")
     if not args.session and (args.source or operator_of(args)["vendor"]) != vendor:
         cli.error("Cross-vendor delivery requires --session with your Octocode binding. For a native send, specify its matching --from vendor.")
     if not args.session and (args.database or args.key or args.context or args.reply_required):
@@ -433,7 +436,9 @@ def main():
     found = commands.add_parser("detect", help="show the operator's host, running agent CLIs and proxy candidates without starting a model")
     found.add_argument("--workspace", default=os.getcwd())
     direct = commands.add_parser("send", help="deliver one message to an existing peer")
-    direct.add_argument("--to", required=True, metavar="VENDOR:ID")
+    direct.add_argument("--to", required=True, metavar="VENDOR:ID",
+                        help="recipient: with --session, a live store peer of any vendor by its store or native ID; "
+                        "without it, claude:ID or codex:ID")
     direct.add_argument("--from", dest="source", choices=hosts.AGENTS,
                         help="sender vendor (default: detected host); checked against a shared binding")
     direct.add_argument("--session", help="sender's own Octocode binding for durable delivery")
@@ -443,7 +448,11 @@ def main():
     direct.add_argument("--reply-required", action="store_true")
     direct.add_argument("--key", help="stable Octocode key for unchanged input")
     direct.add_argument("--context", help="Octocode conversation context")
-    start = commands.add_parser("start")
+    start = commands.add_parser(
+        "start", help="start a small-model relay proxy: managed (shared store, default), --native, --cloud or A2A --card",
+        description="Starts one proxy CLI with the relay prompt and the operator's --task (or A2A --deliver), then "
+        "replaces this process with it. --dry-run prints JSON {operator, vendor, model, route, workspace, argv} "
+        "without starting a model.")
     start.add_argument("--vendor", choices=("auto", *HOSTS), default="auto",
                        help="proxy CLI; auto tries the operator's host, then the worker's, then Claude and Codex")
     start.add_argument("--model", help="explicit small model ID for the chosen provider")

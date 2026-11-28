@@ -89,7 +89,7 @@ fn tool_without_query_exits_two_with_schema_hint() {
     let message = error["error"].as_str().unwrap_or_default();
     assert!(
         message.contains("Missing query")
-            && message.contains("octocode astSearch")
+            && message.contains("octocode-mcp astSearch")
             && message.contains("--input"),
         "expected invocation guidance: {message}"
     );

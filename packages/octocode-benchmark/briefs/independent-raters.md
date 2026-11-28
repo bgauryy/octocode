@@ -17,13 +17,13 @@ flowchart LR
 
 ## Before the round
 
-1. **Pin the build.** Record `octocode --version`, the binary's SHA-256 and the commit, and whether the tree is
-   dirty. Raters call that binary directly: `octocode <tool> '{"queries":[…]}' --json`, and continuations with
+1. **Pin the build.** Record `octocode-mcp --version`, the binary's SHA-256 and the commit, and whether the tree is
+   dirty. Raters call that binary directly: `octocode-mcp <tool> '{"queries":[…]}' --json`, and continuations with
    `{"cursor":"…"}`. An MCP server already running in the coordinator's session may serve an older build, so
    raters do not use it.
-2. **Save the served instructions.** Write the `instructions` from the `octocode mcp` initialize result to a file;
+2. **Save the served instructions.** Write the `instructions` from the `octocode-mcp mcp` initialize result to a file;
    the end-to-end lane uses only that file and each tool's `--help` and `schema`.
-3. **Note the running `octocode serve` processes.** Raters' CLI calls start more of them; afterwards the
+3. **Note the running `octocode-mcp serve` processes.** Raters' CLI calls start more of them; afterwards the
    coordinator stops only the new ones, by PID.
 
 The CLI and the MCP server run the same tools, fields and runtime; the CLI is the surface raters use. Cover MCP in
@@ -92,5 +92,5 @@ calls, characters, wall time, wrong turns, and which leads helped or misled. It 
 4. **Record** the round in `results/rounds/<version>-<date>/SCORECARD.md`, freeze every finding with an id in the
    same folder, add the round to the [results index](../results/README.md), and copy the findings into the fix
    list.
-5. **Clean up:** stop the `octocode serve` processes the round started (by PID), and confirm no rater file or
+5. **Clean up:** stop the `octocode-mcp serve` processes the round started (by PID), and confirm no rater file or
    graph snapshot is left in the repository.

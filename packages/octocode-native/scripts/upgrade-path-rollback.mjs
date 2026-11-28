@@ -3,7 +3,7 @@
 // install without the optional platform package.
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { binPath, excerpt, fallbackVerdict, packageDir, reportsVersion, sameVersion } from './upgrade-path-lib.mjs';
+import { binPath, excerpt, fallbackVerdict, packageDir, readJson, reportsVersion, sameVersion } from './upgrade-path-lib.mjs';
 
 const POSIX = process.platform !== 'win32';
 const CALLER = 'src/main.ts#main';
@@ -75,7 +75,7 @@ async function listTools(ctx, mcp, extraEnv) {
   return { names, stderr: session.stderr };
 }
 
-export async function rollbackChecks(ctx, { cli, mcp, bin, from, fromMcp, to, platformName, oldGraph, daemonDelta }) {
+export async function rollbackChecks(ctx, { cli, mcp, bin, from, to, platformName, oldGraph, daemonDelta }) {
   const { step, npm, exec, tgz, dirs } = ctx;
   await step('state.new.write', `${to} writes a setting and a graph for the rollback`, () => {
     const set = exec(bin, ['config', 'set', 'OCTOCODE_REDACT_EMAILS', 'false']);
@@ -87,34 +87,37 @@ export async function rollbackChecks(ctx, { cli, mcp, bin, from, fromMcp, to, pl
     running = ctx.startMcp(mcp, 'project');
     await running.initialize();
   }
-  await step('rollback.mcp.install', `npm uninstall ${platformName}; npm install octocode-mcp@${fromMcp} over ${to}${running ? ', new server running' : ''}`, () => {
+  await step('rollback.mcp.install', `npm uninstall ${platformName}; npm install octocode-mcp@${from} over ${to}${running ? ', new server running' : ''}`, () => {
     const remove = npm(['uninstall', platformName], mcp);
-    const install = npm(['install', `octocode-mcp@${fromMcp}`], mcp);
+    const install = npm(['install', `octocode-mcp@${from}`], mcp);
     return { ok: remove.status === 0 && install.status === 0 };
   });
   await step('rollback.mcp.survives', `the running octocode-mcp ${to} answers after npm replaced its binary, or fails clearly`, () => (
     running ? survives(ctx, running) : { skip: true, note: 'Windows: npm cannot replace files of a running server' }
   ));
-  await step('rollback.mcp.session', `octocode-mcp@${fromMcp} after rollback: initialize, tools/list, tools/call`, async () => {
+  await step('rollback.mcp.session', `octocode-mcp@${from} after rollback: initialize, tools/list, tools/call`, async () => {
     const session = ctx.startMcp(mcp, 'project');
     const result = await ctx.mcpCheck(session);
     await session.close();
     return result;
   });
-  await step('rollback.cli.install', `npm uninstall ${platformName}; npm install octocode@${from} over ${to}`, () => {
+  await step('rollback.cli.install', `npm uninstall ${platformName}; npm install octocode-mcp@${from} over ${to}`, () => {
     const remove = npm(['uninstall', platformName], cli);
-    const install = npm(['install', `octocode@${from}`], cli);
-    const version = exec(bin, ['--version']);
+    const install = npm(['install', `octocode-mcp@${from}`], cli);
+    const installed = readJson(join(packageDir(cli, 'octocode-mcp', 'project'), 'package.json')).version;
     return {
-      ok: remove.status === 0 && install.status === 0 && version.status === 0 && !reportsVersion(version.stdout, to),
-      note: `--version '${version.stdout.trim()}'`,
+      ok: remove.status === 0 && install.status === 0 && installed === from,
+      note: `installed octocode-mcp ${installed}`,
     };
   });
-  await step('rollback.cli.state', `octocode@${from} reads the state ${to} wrote`, () => {
-    const setting = exec(bin, ['config', 'get', 'OCTOCODE_REDACT_EMAILS']);
-    const token = exec(bin, ['config', 'check', 'GH_TOKEN']);
-    const search = ctx.cliLocalSearch(bin);
-    const query = oldGraph.status === 'PASS' ? ctx.graphCallers(bin) : null;
+  await step('rollback.cli.state', `octocode-mcp@${from} reads the state ${to} wrote`, () => {
+    // A release without a native binary has no CLI to read it with.
+    const old = ctx.nativeBinary(cli, 'project');
+    if (!existsSync(old)) return { skip: true, note: `octocode-mcp@${from} ships no native CLI` };
+    const setting = exec(old, ['config', 'get', 'OCTOCODE_REDACT_EMAILS']);
+    const token = exec(old, ['config', 'check', 'GH_TOKEN']);
+    const search = ctx.cliLocalSearch(old);
+    const query = oldGraph.status === 'PASS' ? ctx.graphCallers(old) : null;
     const graph = query ? ctx.graphVerdict(query, [CALLER]) : null;
     return {
       ok: setting.stdout.trim().endsWith('false') && token.status === 0 && search.ok && (!graph || graph.ok),
@@ -123,7 +126,7 @@ export async function rollbackChecks(ctx, { cli, mcp, bin, from, fromMcp, to, pl
     };
   });
   await step('daemon.reupgrade', `re-upgrade to ${to}: same bytes, same path, new mtime; earlier ${to} daemons are not reused`, () => {
-    const install = npm(['install', tgz('cli'), tgz('platform')], cli);
+    const install = npm(['install', tgz('mcp'), tgz('platform')], cli);
     if (!POSIX) return { ok: install.status === 0, skip: install.status === 0, note: 'the warm server is unix-only; reinstall only' };
     const before = ctx.listDaemons(dirs.tmp);
     const search = ctx.cliLocalSearch(bin);
@@ -137,22 +140,22 @@ export async function rollbackChecks(ctx, { cli, mcp, bin, from, fromMcp, to, pl
 
 export async function omitChecks(ctx, { to, platformName }) {
   const { step, npm, exec, tgz } = ctx;
-  await step('registry.cli', `npm install <octocode-${to}.tgz> alone: npm resolves its ${platformName}@${to} pin from the registry`, () => {
+  await step('registry.cli', `npm install <octocode-mcp-${to}.tgz> alone: npm resolves its ${platformName}@${to} pin from the registry`, () => {
     const dir = ctx.newProject('registry-cli');
-    const install = npm(['install', tgz('cli')], dir);
+    const install = npm(['install', tgz('mcp')], dir);
     const present = existsSync(packageDir(dir, platformName, 'project'));
-    const run = exec(binPath(dir, 'octocode', 'project'), ['--version'], { timeoutMs: 300_000 });
+    const run = exec(binPath(dir, 'octocode-mcp', 'project'), ['--version'], { timeoutMs: 300_000 });
     const verdict = present ? { ok: reportsVersion(run.stdout, to), kind: 'installed', note: `--version '${run.stdout.trim()}'` } : fallbackVerdict(run, to, platformName);
     return { ok: install.status === 0 && verdict.ok, note: `${present ? 'registry served the platform package' : 'npm skipped the unresolvable optional pin'}; ${verdict.kind}: ${verdict.note}` };
   });
-  await step('omit.cli', `npm install --omit=optional <octocode-${to}.tgz>, then octocode --version`, () => {
+  await step('omit.cli', `npm install --omit=optional <octocode-mcp-${to}.tgz>, then octocode-mcp --version`, () => {
     const dir = ctx.newProject('omit-cli');
-    const install = npm(['install', '--omit=optional', tgz('cli')], dir);
+    const install = npm(['install', '--omit=optional', tgz('mcp')], dir);
     const present = existsSync(packageDir(dir, platformName, 'project'));
-    const verdict = fallbackVerdict(exec(binPath(dir, 'octocode', 'project'), ['--version'], { timeoutMs: 300_000 }), to, platformName);
+    const verdict = fallbackVerdict(exec(binPath(dir, 'octocode-mcp', 'project'), ['--version'], { timeoutMs: 300_000 }), to, platformName);
     return { ok: install.status === 0 && !present && verdict.ok, note: `${present ? 'platform package installed anyway; ' : ''}${verdict.kind}: ${verdict.note}` };
   });
-  await step('omit.mcp', `npm install --omit=optional <octocode-mcp-${to}.tgz>, then MCP initialize`, async () => {
+  await step('omit.mcp', `npm install --omit=optional <octocode-mcp-${to}.tgz>, then MCP initialize (bare)`, async () => {
     const dir = ctx.newProject('omit-mcp');
     const install = npm(['install', '--omit=optional', tgz('mcp')], dir);
     const session = ctx.startMcp(dir, 'project');

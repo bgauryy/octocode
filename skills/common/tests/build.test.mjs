@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { build, COLLECTIONS, routeGraph, sharedAssets, sharedTargets } from '../build.mjs';
-import { stageSkills } from '../../../packages/octocode/scripts/stage-skills.mjs';
+import { stageSkills } from '../../../packages/octocode-mcp/scripts/stage-skills.mjs';
 
 const byText = (a, b) => a.localeCompare(b);
 

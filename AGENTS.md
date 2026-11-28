@@ -1,7 +1,8 @@
 # AGENTS.md — Octocode monorepo
 
 Octocode gives AI agents evidence-first code research over local code, GitHub and package registries. One
-Rust engine runs every tool; the MCP server and the `octocode` CLI expose it; editor and agent plugins install it.
+Rust engine runs every tool; one command, `octocode-mcp`, exposes it as the MCP server (bare) and the CLI
+(`octocode-mcp <command>`); editor and agent plugins install it.
 
 Before development work, load the [octocode-dev skill](skills-dev/octocode-dev/SKILL.md): it owns the task
 runner and the developer docs ([development](skills-dev/octocode-dev/docs/DEVELOPMENT.md),
@@ -22,28 +23,27 @@ flowchart LR
   config["@octocodeai/config: generates the tool contract"]
   native["octocode-native: embeds the contract; validates, runs, secures, shapes every tool"]
   core --> config --> native
-  native -- "octocode mcp" --> mcp["octocode-mcp launcher"]
-  native -- "octocode binary" --> cli["octocode CLI launcher"]
+  launcher["octocode-mcp (npm launcher)"] -- "argv unchanged" --> native
+  native -- "bare, stdin a pipe" --> mcp["MCP server"]
+  native -- "<command>" --> cli["CLI"]
 ```
 
-Launchers, plugins and the VS Code extension are thin adapters with no tool logic.
+The launcher, plugins and the VS Code extension are thin adapters with no tool logic.
 
 ## Packages
 
 | Path | npm name | What it is |
 |---|---|---|
-| `packages/octocode-native` | `@octocodeai/octocode-native` (private) | Rust engine and the `octocode` binary (CLI + stdio MCP server); platform binaries ship under `npm/<platform>` |
-| `packages/octocode-graph` | `@octocodeai/octocode-graph` | Graph MCP, CLI, tool functions and graph skill. Runs the shared engine through `octocode/native`. |
-| `packages/octocode-mcp` | `octocode-mcp` | `npx octocode-mcp`: runs `octocode mcp` over the same stdio |
-| `packages/octocode` | `octocode` | `npx octocode`: forwards arguments and stdio to the native binary |
+| `packages/octocode-native` | `@octocodeai/octocode-native` (private) | Rust engine and the `octocode-mcp` binary (CLI + stdio MCP server); platform binaries ship under `npm/<platform>` |
+| `packages/octocode-graph` | `@octocodeai/octocode-graph` | Graph MCP, CLI, tool functions and graph skill to build, query and serve stitched repository graphs. Runs the shared engine through `octocode-mcp/native`. |
+| `packages/octocode-mcp` | `octocode-mcp` | The one launcher: forwards arguments and stdio to the native binary (bare on a pipe: the MCP server; `octocode-mcp <command>`: the CLI); its postinstall makes the bin the binary; bundles the public skills and docs |
 | `packages/octocode-config` | `@octocodeai/config` (private) | The only tool-contract generator; config loading (home, `.env`, `.octocoderc`) |
 | `../octocode-mcp-host/packages/octocode-core` | `@octocodeai/octocode-core` | Sibling repo: owns every agent-facing sentence and schema (tools, instructions, limits) |
 | `packages/octocode-vscode` | `octocode-mcp-vscode` | VS Code extension: GitHub sign-in, token sync, MCP install; runs no tools |
 | `packages/octocode-claude-plugin`, `packages/octocode-codex-plugin` | `@octocodeai/claude-plugin`, `@octocodeai/codex-plugin` | Plugins: MCP launch config, public skills, onboarding |
 | `packages/octocode-agents-communication` | `@octocodeai/octocode-agents-communication` | MCP server + CLI for cross-agent messages, identity and path leases |
-| `packages/octocode-graph` | `@octocodeai/octocode-graph` | Graph skill and commands to build, query and serve stitched repository graphs using the engine supplied by `octocode-mcp` |
 | `packages/octocode-chrome-devtools` | `@octocodeai/octocode-chrome-devtools` | Chrome DevTools MCP server + CLI for live-browser work; owns its skill in `packages/octocode-chrome-devtools/skills/` (self-contained, staged with the public skills by `stage-skills.mjs`) |
-| `packages/octocode-mcp-cli` | `octocode-mcp-cli` (private) | Library mapping MCP tools and instructions to a Zod CLI and back |
+| `packages/mcp-to-cli` | `@octocodeai/mcp-to-cli` (private) | Library mapping MCP tools and instructions to a Zod CLI and back |
 | `packages/octocode-benchmark` | none (docs) | Checks and benchmarks as behavioral docs: tool, security and skill checks, comparisons, scorecards |
 
 Other folders: `skills/` public Agent Skills (a skill that reads API keys is a private workspace whose built `scripts/keys.mjs` carries `getKey` from `@octocodeai/config`: process → home `.env` → workspace `.env`); `skills-dev/` skills for this repo (`.agents/skills/` symlinks to
@@ -53,15 +53,15 @@ Package versions are independent.
 
 ## Work locally
 
-Prerequisites: Node `^24.15.0`, Yarn 4.9.1 (`corepack enable`), Rust 1.99.1 (`packages/octocode-native/rust-toolchain.toml`).
+Prerequisites: Node `>=24.15.0`, Yarn 4.9.1 (`corepack enable`), Rust 1.99.1 (`packages/octocode-native/rust-toolchain.toml`).
 Contract changes also need `../octocode-mcp-host` and `cargo install cargo-typify --version 0.8.0 --locked`.
 
 ```bash
 DEV='node skills-dev/octocode-dev/scripts/dev.mjs'   # repo tasks: $DEV --help
-OCTO='node packages/octocode/out/octocode.js'        # local CLI
+OCTO='node packages/octocode-mcp/dist/index.js'      # local CLI (bare on a pipe: the MCP server)
 corepack enable && yarn install        # workspace packages + configured core
 $DEV build:dev                                       # this machine's native target only
-$OCTO auth status                                    # GitHub tools need `auth login` or `gh auth login`
+$OCTO auth status                                    # GitHub tools need `npx -y octocode-mcp auth login`
 $OCTO schema [<tool> --view query]; $OCTO <tool> '{"queries":[…]}'
 $DEV test:dev --crate <crate> [-- <filter>]          # focused Rust tests
 $DEV lint:rust; $DEV verify                          # clippy ratchet; full verify
@@ -69,7 +69,7 @@ $DEV gates                                           # every release gate in one
 ```
 
 - Build only the host target (`build:dev`); `--all`, `build:all`, `build:publish` are for requested release work.
-- Local MCP server: `node packages/octocode-mcp/dist/index.js` (stdio). Restart it after a native rebuild: it
+- Local MCP server: `$OCTO mcp` (stdio; an MCP client can run `$OCTO` bare). Restart it after a native rebuild: it
   serves the contract it started with.
 - For local core development, `$DEV setup --install` resolves the sibling package via a relative `file:` override. `$DEV setup --reset --install` restores the published pin in `packages/octocode-config/package.json`.
 - Full checks without native: `$DEV lint:ci`, `$DEV typecheck:ci`, `$DEV test:ci`; run `$DEV skills:check` after
@@ -174,7 +174,7 @@ guess as a fact. For handoffs and delegation use the
 
 ## Release and environment
 
-Publishing is owner-triggered, never from CI or an agent. One release line ships the native platform packages,
-`octocode-mcp` and `octocode` at one version; core publishes first; plugins, Homebrew and the VS Code extension
+Publishing is owner-triggered, never from CI or an agent. One release line ships the native platform packages
+and `octocode-mcp` at one version; core publishes first; plugins, Homebrew and the VS Code extension
 follow; agents-communication and Chrome DevTools have their own cadence. Use `npx -y`; bound slow calls (`gtimeout`, or
 `perl -e 'alarm N; exec @ARGV' -- cmd` on macOS).

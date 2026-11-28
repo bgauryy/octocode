@@ -54,7 +54,7 @@ dev-test = "test --locked -p octocode-native -p octocode-runtime-base -p octocod
 AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
 
 # ── Windows: static MSVC runtime ──────────────────────────────────────────────
-# Link the C runtime into octocode.exe so it starts on a clean Windows without
+# Link the C runtime into octocode-mcp.exe so it starts on a clean Windows without
 # the Visual C++ Redistributable (vcruntime140.dll). Release builds append their
 # path remaps to these flags (scripts/build-native.cjs); a RUSTFLAGS or
 # CARGO_ENCODED_RUSTFLAGS environment variable replaces them all.
