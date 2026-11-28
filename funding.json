@@ -5,8 +5,8 @@
     "type": "individual",
     "role": "maintainer",
     "name": "Guy Bary",
-    "email": "bgauryy@gmail.com",
-    "description": "I'm Guy Bary, creator and sole maintainer of Octocode, an MIT-licensed code research platform for AI agents and developers. LinkedIn: https://www.linkedin.com/in/bgauryy\n\nNote: I'm using an AI assistant to help me with outreach and drafting. I review everything that goes out under my name.",
+    "email": "bgauryy@octocodeai.com",
+    "description": "I'm Guy Bary, creator and sole maintainer of Octocode, an MIT-licensed code research platform for AI agents and developers. LinkedIn: https://www.linkedin.com/in/bgauryy",
     "webpageUrl": {
       "url": "https://github.com/bgauryy"
     }
@@ -15,7 +15,7 @@
     {
       "guid": "octocode",
       "name": "Octocode",
-      "description": "Octocode is an MIT-licensed code research platform for AI agents and developers. Available as an MCP server and CLI backed by a Rust engine, it researches local code, GitHub and npm with exact, citable context and fewer tokens. The main package gets about 5,000 npm downloads a week.",
+      "description": "Octocode is an MIT-licensed code research platform for AI agents and developers. It is available as an MCP server and a CLI backed by a Rust engine, and researches local code, GitHub and npm with exact, citable context in a token-efficient way. The main package, octocode-mcp, had 2,019 npm downloads in the week of 21-27 Nov 2026.",
       "webpageUrl": {
         "url": "https://github.com/bgauryy/octocode"
       },
@@ -44,11 +44,11 @@
       {
         "guid": "maintenance-yearly",
         "status": "active",
-        "name": "Full-time maintenance and the next major release",
+        "name": "Octocode maintenance and development",
         "amount": 10000,
         "currency": "USD",
         "frequency": "yearly",
-        "description": "Sustains solo maintenance of Octocode (about 5,000 weekly npm downloads of the main package): releases, issue and PR triage, and the token cost of AI-assisted review, testing and benchmarking.",
+        "description": "Supports solo maintenance of Octocode: releases, issue and PR triage, and the token cost of AI-assisted review, testing and benchmarking.",
         "channels": [
           "github-sponsors"
         ]
