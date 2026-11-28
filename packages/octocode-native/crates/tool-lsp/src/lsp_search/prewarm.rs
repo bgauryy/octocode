@@ -116,6 +116,13 @@ impl WarmState {
         true
     }
 
+    /// Whether `key` is warming or was warmed within the cooldown: the
+    /// bounds every start goes through.
+    #[cfg(test)]
+    pub(crate) fn tracks(&self, key: &str) -> bool {
+        self.in_flight.contains(key) || self.recent.iter().any(|(recent, _)| recent == key)
+    }
+
     fn finish(&mut self, key: &str, success: bool) {
         self.in_flight.remove(key);
         if success {
@@ -160,14 +167,37 @@ pub fn schedule(
     execution: &LspExecutionConfig,
     file: &Path,
 ) -> bool {
-    plan(paths, execution, file).is_some_and(|planned| start(handle, pool, execution, planned))
+    plan(paths, execution, file)
+        .is_some_and(|planned| start(handle, pool.shared(), execution, planned))
+}
+
+/// Start `config`'s server for `file`, already resolved by a request, under
+/// the same bounds as every prewarm. Returns whether a start was scheduled.
+pub(super) fn start_resolved(
+    pool: &LspClientPool,
+    execution: &LspExecutionConfig,
+    config: &LspLanguageServerConfig,
+    file: &str,
+) -> bool {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return false;
+    };
+    let Ok(key) = canonical_lsp_key(config) else {
+        return false;
+    };
+    let planned = Planned {
+        file: file.to_owned(),
+        key,
+        config: config.clone(),
+    };
+    start(&handle, pool.shared(), execution, planned)
 }
 
 /// Start a planned server unless its key is warm or in flight, or the
 /// runtime already runs [`MAX_PREWARM_KEYS`] starts.
 fn start(
     handle: &tokio::runtime::Handle,
-    pool: &Arc<LspClientPool>,
+    pool: LspClientPool,
     execution: &LspExecutionConfig,
     Planned { file, key, config }: Planned,
 ) -> bool {
@@ -180,7 +210,6 @@ fn start(
             return false;
         }
     }
-    let pool = pool.clone();
     let state = execution.prewarm_state.clone();
     handle.spawn(async move {
         let success = warm(&pool, config, file).await;

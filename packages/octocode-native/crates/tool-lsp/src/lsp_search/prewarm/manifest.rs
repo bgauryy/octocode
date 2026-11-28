@@ -50,7 +50,7 @@ pub fn schedule_manifests(
     );
     drop(handle.spawn_blocking(move || {
         for planned in manifest_plans(&paths, &execution, &named) {
-            start(&runner, &pool, &execution, planned);
+            start(&runner, pool.shared(), &execution, planned);
         }
     }));
 }

@@ -124,6 +124,7 @@
       "crates/runtime/src/runtime/maintenance.rs": 2
     },
     "runtime-base": {
+      "crates/runtime-base/src/cache.rs": 1,
       "crates/runtime-base/src/cache/disk.rs": 3,
       "crates/runtime-base/src/cache/disk/capacity.rs": 1,
       "crates/runtime-base/src/config/edit.rs": 1,
@@ -136,8 +137,7 @@
       "crates/runtime-base/src/providers/github/login.rs": 2,
       "crates/runtime-base/src/providers/github/login/device.rs": 1,
       "crates/runtime-base/src/providers/github/login/http.rs": 1,
-      "crates/runtime-base/src/providers/github/login/refresh.rs": 1,
-      "crates/runtime-base/src/providers/saved_answers.rs": 1
+      "crates/runtime-base/src/providers/github/login/refresh.rs": 1
     },
     "tool-clasify": {
       "crates/tool-clasify/src/clasify/sections/store.rs": 1
@@ -177,7 +177,6 @@
       "crates/cli/src/cli/skill.rs": 1
     },
     "engine": {
-      "crates/engine/src/lsp/config/user_config.rs": 3,
       "crates/engine/src/lsp/config/workspace_root.rs": 2,
       "crates/engine/src/lsp/managed.rs": 1,
       "crates/engine/src/lsp/workspace.rs": 4,

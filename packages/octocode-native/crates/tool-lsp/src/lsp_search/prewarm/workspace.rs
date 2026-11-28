@@ -52,7 +52,7 @@ pub fn schedule_workspace(
     );
     drop(handle.spawn_blocking(move || {
         for planned in workspace_plans(&root, &paths, &execution, starts) {
-            start(&runner, &pool, &execution, planned);
+            start(&runner, pool.shared(), &execution, planned);
         }
     }));
 }

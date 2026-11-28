@@ -1,5 +1,6 @@
 use super::*;
 use octocode_test_support::json_fixture;
+use std::time::Duration;
 
 fn saved(body: &str) -> SavedAnswer {
     SavedAnswer {

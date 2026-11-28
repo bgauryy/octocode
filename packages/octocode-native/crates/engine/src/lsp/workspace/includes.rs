@@ -69,6 +69,9 @@ static SCANS: Memo<PathBuf, KeptScan> = Memo::new(&crate::memory::MEMORY);
 /// ignored files are not its sources) until `stopped`. `None` when it stopped.
 fn scan_package(package: &Path, stopped: &dyn Fn() -> bool) -> Option<(PackageScan, Proof)> {
     let root = package.to_path_buf();
+    // A raw walker, not the shared prune policy: a package's sources are
+    // whatever its build compiles, so only the repository's ignore files and
+    // nested packages leave entries out, never a default directory-name list.
     let walker = ignore::WalkBuilder::new(package)
         // A package's sources are what its build compiles: the repository's
         // own ignore files apply, a user's global ignore file does not.

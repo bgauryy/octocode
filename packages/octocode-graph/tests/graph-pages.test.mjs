@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
@@ -168,8 +168,7 @@ test('the brief leads with communities ranked by summed PageRank, before any fil
   assert.match(lines[at], /^COMMUNITIES by summed PageRank: b\b.*top b\//);
 });
 
-test('a frozen snapshot retains large source files inside the result workspace', t => {
-  if (spawnSync('rsync', ['--version']).status !== 0) { t.skip('rsync is required by the frozen-copy fallback'); return; }
+test('a frozen snapshot retains large source files inside the result workspace', () => {
   const folder = tempDir('graph-frozen-');
   const source = '🙂'.repeat(300_000);
   writeFileSync(join(folder, 'large.ts'), source);
@@ -274,4 +273,30 @@ test('a graph outside the workspace keeps its answer paths: the engine already a
   assert.equal(inside.rows[0].path, 'src/a.ts', 'inside the workspace, workspace-relative paths are re-rooted');
   const outside = scopePaths({ graph: { root: '/tmp/clone' }, rows: [{ id: 'src/a.ts#f', path: 'src/a.ts' }] }, undefined, '/ws');
   assert.equal(outside.rows[0].path, 'src/a.ts');
+});
+
+test('the frozen copy skips the directories a build never reads and copies the rest, symlinks and a single file included', async () => {
+  const { freeze } = await import(new URL('../src/runtime/section.ts', import.meta.url).href);
+  const { SKIPPED_DIRS } = await import(new URL('../src/runtime/lib.ts', import.meta.url).href);
+  const folder = tempDir('graph-freeze-');
+  const src = join(folder, 'build');
+  mkdirSync(join(src, 'pkg', 'nested'), { recursive: true });
+  writeFileSync(join(src, 'a.ts'), 'a');
+  writeFileSync(join(src, 'pkg', 'nested', 'b.ts'), 'b');
+  for (const d of SKIPPED_DIRS) {
+    mkdirSync(join(src, d), { recursive: true });
+    writeFileSync(join(src, d, 'x.ts'), 'x');
+    mkdirSync(join(src, 'pkg', d), { recursive: true });
+    writeFileSync(join(src, 'pkg', d, 'x.ts'), 'x');
+  }
+  symlinkSync('a.ts', join(src, 'link.ts'));
+  const out = join(folder, 'out');
+  const copy = freeze(src, out);
+  assert.ok(copy.startsWith(join(out, 'tmp', 'frozen-')));
+  assert.deepEqual(readdirSync(copy).sort(), ['a.ts', 'link.ts', 'pkg']);
+  assert.deepEqual(readdirSync(join(copy, 'pkg')).sort(), ['nested']);
+  assert.equal(readFileSync(join(copy, 'pkg', 'nested', 'b.ts'), 'utf8'), 'b');
+  assert.equal(readlinkSync(join(copy, 'link.ts')), 'a.ts');
+  const file = freeze(join(src, 'a.ts'), out);
+  assert.equal(readFileSync(file, 'utf8'), 'a');
 });

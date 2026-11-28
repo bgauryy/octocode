@@ -204,10 +204,11 @@ pub(super) async fn run_target(
     cancel: &dyn CancellationCheck,
     pool: &LspClientPool,
     paths: &PathPolicy,
-    security: &octocode_runtime_base::security::ContentSecurity,
-    saved_symbols: &symbol_cache::SavedSymbols,
+    execution_config: &LspExecutionConfig,
     response_window: Option<usize>,
 ) -> Result<Value, Exit> {
+    let security = &execution_config.security;
+    let saved_symbols = &execution_config.saved_symbols;
     // How long this page has waited, for a row that ends on a load.
     let called = tokio::time::Instant::now();
     // Before any read of the request's sources: a file written after it
@@ -243,14 +244,19 @@ pub(super) async fn run_target(
     // An outline or workspace-symbol answer the server gave for unchanged
     // code answers at once while that server is not ready, and starts it
     // (`symbol_cache`); a ready server answers live.
-    let mut saved =
-        symbol_cache::Lookup::start(saved_symbols, query, target, &scope, document.as_ref());
+    // Only a first page is answered from or saved to the store.
+    let mut saved = lsp_search_query::snapshot(query)
+        .is_none()
+        .then(|| {
+            symbol_cache::Lookup::start(saved_symbols, query, target, &scope, document.as_ref())
+        })
+        .flatten();
     if let Some(lookup) = saved.as_mut()
         && let Some(answer) = lookup
             .saved(saved_symbols, pool, &target.config, cancel)
             .await?
     {
-        symbol_cache::warm(pool, target);
+        super::prewarm::start_resolved(pool, execution_config, &target.config, &target.path);
         return symbol_cache::Hit {
             query,
             target,
@@ -347,19 +353,27 @@ pub(super) async fn run_target(
         {
             EmptyAnswer::Stands => break row,
             EmptyAnswer::AskAgain => {}
-            // The declarations it can see stay: partial, they claim nothing.
-            EmptyAnswer::StillLoading
-                if row.get("status").and_then(Value::as_str) != Some("empty") =>
-            {
-                failure::partial_with_related_rerun(
-                    &mut row,
-                    query,
-                    octocode_runtime_base::response::paging::PartialReason::LanguageServerIndexing,
-                    &[],
+            EmptyAnswer::StillLoading => {
+                // Either row names the work the server still has open.
+                let working = failure::still_working(
+                    &session.config.display_name(),
+                    &session.client.work_snapshot(),
+                    called.elapsed(),
                 );
+                // The declarations it can see stay: partial, they claim nothing.
+                if row.get("status").and_then(Value::as_str) != Some("empty") {
+                    failure::partial_with_related_rerun(
+                        &mut row,
+                        query,
+                        octocode_runtime_base::response::paging::PartialReason::LanguageServerIndexing,
+                        &[working],
+                    );
+                    break row;
+                }
+                let mut row = failure::still_indexing(query, called.elapsed());
+                octocode_runtime_base::response::paging::push_warnings(&mut row, [working]);
                 break row;
             }
-            EmptyAnswer::StillLoading => break failure::still_indexing(query, called.elapsed()),
         }
     };
     // Positions count the decoded text of a file that is not UTF-8.
@@ -448,9 +462,10 @@ pub(super) async fn run_target(
     // request that finds the server not ready.
     if let Some(lookup) = saved
         && session.fell_back_from.is_none()
-        && lsp_search_query::snapshot(query).is_none()
     {
-        lookup.keep(saved_symbols, &row, &received, cancel).await?;
+        lookup
+            .keep(saved_symbols, &row, &session.client, &received, cancel)
+            .await?;
     }
     Ok(row)
 }

@@ -73,7 +73,10 @@ impl<'a> WalkLog<'a> {
         // withholds them or they are links (the walk follows none).
         // A dot entry out of view (no `hidden`) is neither walked nor
         // disclosed, as structureSearch tree does.
-        let in_view = self.include_hidden || !super::super::super::is_dot_entry(path);
+        let in_view = self.include_hidden
+            || !path
+                .file_name()
+                .is_some_and(octocode_engine::search::walk::is_hidden_name);
         if met && scope.language.is_some() && self.admission.permits(path, file_type) {
             octocode_tools_shared::ast_rule::count_present(
                 &mut self.present.lock().unwrap_or_else(PoisonError::into_inner),

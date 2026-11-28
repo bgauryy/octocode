@@ -23,6 +23,14 @@ pub const CONTINUATION_RETENTION: CacheClass = CacheClass::Idle {
     ttl: CONTINUATION_IDLE,
 };
 
+/// Saved answers (provider answers, language-server outlines) unused this long
+/// are dropped: a later request reads them again. It bounds how long private
+/// bytes sit on disk, on top of each store's byte budget and `cache clear`;
+/// it says nothing about freshness.
+pub const UNUSED_ANSWER_RETENTION: CacheClass = CacheClass::Idle {
+    ttl: Duration::from_secs(7 * 24 * 60 * 60),
+};
+
 /// Persistent store directories: construction and maintenance share this inventory.
 #[derive(Clone, Copy)]
 pub enum Directory {

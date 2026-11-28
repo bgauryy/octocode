@@ -64,9 +64,13 @@ Find a symbol's definition, references or callers. Start with its file and name.
 
 A language-server result can resolve symbol identity. A syntax fallback gives candidate locations to check in source. [Language servers and custom configuration](OCTOCODE_CLI.md#language-servers)
 
+#### First call on a cold workspace
+
+A language server loads the whole project before it answers, which can take most of a minute on a large or freshly cloned workspace. An MCP call returns by its reply budget: when the server is still loading, the row is `languageServerIndexing` and a warning names its open work, such as `Indexing (42%)`. Retry the same call: the server keeps loading in the background. Meanwhile, an outline (`documentSymbols`) of an unchanged file or a `workspaceSymbol` search of an unchanged workspace answers from the copy saved by an earlier call, with a warning that says so. With `lsp.prewarm` `targeted` (the default), a local tool row that names a project manifest such as `Cargo.toml` or `package.json` starts that project's server early.
+
 #### Fetched code
 
-Language servers are off by default for cloned repositories, materialized files and URL captures. You can still search their text and syntax. [Trust for project code](SECURITY.md#trust-for-project-code)
+Language servers are off by default for cloned repositories, materialized files and URL captures. You can still search their text and syntax. [Trust for project code](SECURITY.md#trust-for-project-code) With `lsp.trustFetchedCode` on, a server starts there without loading dependencies (rust-analyzer's `cargo.noDeps`; a custom server's `fetchedInitializationOptions`), so names defined in other packages may have no location; each answer says so.
 
 ## GitHub tools reference
 

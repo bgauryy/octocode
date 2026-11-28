@@ -7,6 +7,11 @@
 //! are real text and syntax, and they are dot directories, so the walk
 //! reaches them only with `includeHidden`, in every tool alike.
 //!
+//! Two engine walks deliberately keep their own rules, because their results
+//! key caches and must not vary with a request: `lsp/scip_run.rs` (a fixed
+//! `SKIPPED_DIRS` list of Cargo inputs) and `lsp/workspace/includes.rs` (a raw
+//! walk of one package honoring only the repository's ignore files).
+//!
 //! A caller `exclude` glob skips more paths; it never replaces the defaults.
 //! The engine walkers carry no default list of their own: they prune exactly
 //! the names [`directories`] hands them, and report each pruned

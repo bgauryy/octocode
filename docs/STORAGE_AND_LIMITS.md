@@ -11,6 +11,7 @@ The default home is `~/.octocode` on macOS and Linux or `%USERPROFILE%\.octocode
 | User settings | `.octocoderc` and `.env` in the Octocode home. Project settings come from `.octocode/` under the launch directory. [Settings precedence](CONFIGURATION.md#where-every-value-comes-from) |
 | Saved GitHub login | `credentials.json` and the `.key` file that decrypts it, in the home. Use `octocode-mcp auth logout` to clear the saved login. |
 | A cloned or downloaded file | The `location.path` that `ghCloneRepo` returns for a checkout, or the materialized paths returned by `ghStructure`. |
+| Saved language-server outlines | `cache/lsp-symbols-v1` in the home: `documentSymbols` and `workspaceSymbol` answers that `lspSearch` reuses for unchanged code while its server loads. Unused entries expire after 7 days; `octocode-mcp cache clear` removes them. |
 | Code graphs | Engine snapshots in `.octocode/graph/` in the workspace, or the directory configured with `local.graphHome`. The graph package saves its graphs in `.octocode/octocode-graph/` and shares a cache in `graph-cache` in the home. |
 
 <a id="materialize-git-store"></a>

@@ -260,3 +260,8 @@ test('V4: check --since refreshes only the changed chunk over the base graph and
   assert.deepEqual([...verbs].filter((v) => !['rev-parse', 'merge-base', 'diff', 'ls-files'].includes(v)), [], 'git is only read');
   assert.equal(spawnSync(process.execPath, [join(commands, 'check.ts'), r.out, '--since', 'nope'], { encoding: 'utf8', cwd: r.root, env: r.env }).status, 2);
 });
+
+test('check --since refuses a revision that git would read as an option', async () => {
+  const { changedSince } = await import(new URL('../src/runtime/check.ts', import.meta.url).href);
+  await assert.rejects(changedSince(process.cwd(), '--output=x'), /not a git revision/);
+});

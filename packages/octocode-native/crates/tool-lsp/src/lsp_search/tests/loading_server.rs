@@ -354,7 +354,8 @@ fn an_empty_answer_from_a_loaded_busy_server_stands() {
 }
 
 /// A load that outlasts the language's readiness budget ends the wait: the
-/// row says the server is still loading and offers the same query again.
+/// row says the server is still loading, names the work it has open, and
+/// offers the same query again.
 #[test]
 fn a_load_that_outlasts_the_budget_is_not_read_as_absence() {
     if !octocode_runtime_base::test_support::require_node() {
@@ -368,6 +369,7 @@ fn a_load_that_outlasts_the_budget_is_not_read_as_absence() {
         row["partialReasons"],
         json_fixture(r#"["languageServerIndexing"]"#)
     );
+    crate::lsp_search::tests::assert_still_working(&row, "fake-lsp.js is still working: Loading; ");
     let rerun = super::super::failure::same_query_rerun(&server.query());
     assert!(
         row["related"]
@@ -603,7 +605,8 @@ fn a_declaration_only_answer_during_a_load_is_asked_again_after_it() {
 }
 
 /// A load that outlasts the budget leaves the declaration on the row, partial:
-/// the evidence stays, and it is no claim that nothing uses the name.
+/// the evidence stays, it is no claim that nothing uses the name, and the row
+/// names the work the server has open.
 #[test]
 fn a_declaration_only_answer_past_the_budget_stays_partial_with_its_evidence() {
     if !octocode_runtime_base::test_support::require_node() {
@@ -625,6 +628,7 @@ fn a_declaration_only_answer_past_the_budget_stays_partial_with_its_evidence() {
         warnings.contains("a.ts:2") && warnings.contains("unverified"),
         "{row}"
     );
+    crate::lsp_search::tests::assert_still_working(&row, "fake-lsp.js is still working: Loading; ");
 }
 
 /// An idle server's declaration-only answer stands: it is asked once, not

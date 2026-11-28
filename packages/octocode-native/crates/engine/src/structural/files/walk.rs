@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::Admit;
 use crate::error::{Error, Result};
 use crate::search::glob::Globs;
-use crate::search::text_search::walk_rule::{EntryRule, Skipped};
-use crate::search::walk::{GlobalIgnore, Probe, RootedPrune, Stop, walk_builder};
+use crate::search::walk::{
+    EntryRule, GlobalIgnore, Probe, RootedPrune, Skipped, Stop, walk_builder,
+};
 use crate::structural::types::{WalkErrors, WalkSkipped};
 use crate::types::IgnorePolicy;
 

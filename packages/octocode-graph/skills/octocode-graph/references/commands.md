@@ -2,7 +2,7 @@ Load when choosing a command or its flags: preflight, serve, build, query, diff,
 
 # Commands
 
-Requires Node 24.15+ and a browser for the viewer; `rsync` supports the frozen-copy fallback. The viewer serves its bundled renderer locally. `octocode-graph preflight` reports available layers.
+Requires Node 24.15+ and a browser for the viewer. The viewer serves its bundled renderer locally. `octocode-graph preflight` reports available layers.
 
 Every command below also runs in the npx form [SKILL.md](../SKILL.md) gives. The CLI's own hints, usage lines and `brief.txt` name `octocode-graph` only when the first `octocode-graph` on the shell's PATH runs this package (a package runner's `node_modules/.bin` does not count), and the npx form otherwise.
 

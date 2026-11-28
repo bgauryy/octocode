@@ -124,7 +124,10 @@ pub(super) fn walk_directory(
             // none). The outline walk hides dot entries unless
             // `includeHidden`: one out of view is not disclosed.
             let admitted = admission.admit(path, file_type, |is_dir| {
-                (q.include_hidden == Some(true) || !crate::ast_search::is_dot_entry(path))
+                (q.include_hidden == Some(true)
+                    || !path
+                        .file_name()
+                        .is_some_and(octocode_engine::search::walk::is_hidden_name))
                     && (is_dir || is_outlinable())
             }) && scoped.is_none_or(|scoped| {
                 // Only an outlinable file is one the scope leaves unread.

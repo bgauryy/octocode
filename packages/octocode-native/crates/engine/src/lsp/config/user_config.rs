@@ -207,7 +207,7 @@ pub fn user_config_reports(
                 );
                 return report;
             }
-            let Ok(content) = std::fs::read_to_string(&path) else {
+            let Some(content) = read_user_config(&path) else {
                 report.state = "unreadable";
                 report
                     .problems
@@ -240,7 +240,7 @@ pub fn user_config_problems_for(
 ) -> Vec<String> {
     let mut problems = Vec::new();
     for (path, _) in user_config_paths(workspace_root, options) {
-        let Ok(content) = std::fs::read_to_string(&path) else {
+        let Some(content) = read_user_config(&path) else {
             continue;
         };
         let name = path.to_string_lossy();
@@ -359,7 +359,7 @@ pub(super) fn user_root_marker_sources(
 ) -> Vec<(String, Vec<String>)> {
     let mut found = Vec::new();
     for (path, _) in user_config_paths(workspace_root, options) {
-        let Ok(content) = std::fs::read_to_string(&path) else {
+        let Some(content) = read_user_config(&path) else {
             continue;
         };
         let mut servers = parse_user_config(&content)
@@ -435,7 +435,7 @@ fn user_entry_for_extension(
     options: &LspDiscoveryOptions,
 ) -> Option<UserEntry> {
     for (config_path, source) in user_config_paths(workspace_root, options) {
-        let Ok(content) = std::fs::read_to_string(config_path) else {
+        let Some(content) = read_user_config(&config_path) else {
             continue;
         };
         let parsed = parse_user_config(&content);
@@ -495,6 +495,15 @@ fn family_siblings(extension: &str) -> &'static [&'static str] {
 
 /// A project's own `lsp-servers.json`, relative to its root.
 const PROJECT_CONFIG: &str = ".octocode/lsp-servers.json";
+
+/// An `lsp-servers.json` file's text, read up to the engine's language-server
+/// read bound ([`crate::lsp::MAX_LSP_SOURCE_BYTES`]); `None` when it is
+/// missing, unreadable, larger than the bound or not UTF-8.
+fn read_user_config(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let bytes = octocode_io::read::read_limited(file, crate::lsp::MAX_LSP_SOURCE_BYTES).ok()??;
+    String::from_utf8(bytes).ok()
+}
 
 /// The `lsp-servers.json` files consulted, in order, each with the source
 /// its entries report.

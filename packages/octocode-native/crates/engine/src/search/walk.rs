@@ -11,7 +11,7 @@
 //! Where an entry is decided: localSearch and astSearch build
 //! [`walk_builder`] with [`IgnorePolicy::ALL`], so the walker itself drops
 //! nothing for ignore or dot rules, and decide each entry in their entry
-//! filter: `EntryRule::skips` (`text_search/walk_rule.rs`) asks
+//! filter: `EntryRule::skips` (`walk/entry_rule.rs`) asks
 //! [`IgnoreRules`] (`walk/ignore_rules.rs`) which rule leaves it out, and the
 //! walk records it as skipped instead of losing it. structureSearch's own
 //! walk (`fs_query`) asks [`IgnoreRules`] the same way. Only
@@ -26,11 +26,14 @@ use std::sync::{Arc, PoisonError};
 
 use ignore::WalkBuilder;
 
+mod entry_rule;
 mod global_ignore;
 mod ignore_rules;
 pub(crate) mod ordered;
 pub(crate) mod read_ahead;
 
+pub use entry_rule::is_hidden_name;
+pub(crate) use entry_rule::{EntryRule, Skipped};
 pub use global_ignore::{GlobalIgnore, PerRepository};
 #[cfg(test)]
 pub(crate) use ignore_rules::LEVELS_STATED;
@@ -47,7 +50,7 @@ pub type Stop<'a> = dyn Fn() -> bool + Sync + 'a;
 /// `max_depth` is in `ignore` terms: the root is depth 0, its entries depth 1.
 /// Callers add overrides, file types, ordering, and pruning. A search passes
 /// [`IgnorePolicy::ALL`] and decides ignore and dot rules per entry itself
-/// (`EntryRule::skips` in `text_search/walk_rule.rs`; see the module docs).
+/// (`EntryRule::skips` in `walk/entry_rule.rs`; see the module docs).
 pub fn walk_builder(root: &Path, policy: IgnorePolicy, max_depth: Option<usize>) -> WalkBuilder {
     builder(root, policy, max_depth)
 }

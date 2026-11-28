@@ -152,7 +152,9 @@ pub fn scip_plan(root: &Path, options: &LspDiscoveryOptions) -> Result<ScipPlan,
     })
 }
 
-/// Directories no input lives in.
+/// Directories no input lives in. A fixed list, not the walk prune policy:
+/// this walk lists the Cargo inputs that key a SCIP index, which no
+/// per-request `exclude` or default prune list may change.
 const SKIPPED_DIRS: &[&str] = &["target", ".git", ".octocode", "node_modules"];
 
 fn is_input(name: &str) -> bool {

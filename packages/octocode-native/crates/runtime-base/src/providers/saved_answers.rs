@@ -25,14 +25,9 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::Duration;
 
-/// An answer unused this long is dropped: a later request reads it again. This
-/// bounds how long private bytes sit on disk, on top of the store's byte budget
-/// and `cache clear`; it says nothing about freshness.
-const UNUSED_RETENTION: CacheClass = CacheClass::Idle {
-    ttl: Duration::from_secs(7 * 24 * 60 * 60),
-};
+/// An answer unused this long is dropped ([`crate::cache::UNUSED_ANSWER_RETENTION`]).
+const UNUSED_RETENTION: CacheClass = crate::cache::UNUSED_ANSWER_RETENTION;
 
 const NAMESPACE: &str = "provider-answers";
 /// Where each credential scope's revocation time is kept.

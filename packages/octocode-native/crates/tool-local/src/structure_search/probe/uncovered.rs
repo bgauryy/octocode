@@ -37,7 +37,7 @@ impl Uncovered {
                 .trim_end_matches('/')
                 .rsplit('/')
                 .next()
-                .is_some_and(|name| name.starts_with('.'))
+                .is_some_and(|name| octocode_engine::search::walk::is_hidden_name(name.as_ref()))
         });
         walk.skipping()
             .into_iter()

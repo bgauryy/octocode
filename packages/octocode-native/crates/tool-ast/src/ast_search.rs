@@ -254,10 +254,3 @@ fn run_ast(
 pub use matches::execute_match;
 pub use output::Output;
 pub(crate) use symbols::execute_symbols;
-
-/// A dot-named entry (`.git`, `.env`): out of view of a walk without
-/// `hidden`.
-pub(super) fn is_dot_entry(path: &std::path::Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
-}

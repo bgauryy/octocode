@@ -64,8 +64,17 @@ impl Work {
             self.message = Some(message);
         }
         if let Some(percentage) = notice.get("percentage").and_then(Value::as_f64) {
-            // `as` saturates; the clamp keeps a server's 140 % at 100.
-            self.percentage = Some(percentage.round().clamp(0.0, 100.0) as u32);
+            // The clamp keeps a server's 140 % at 100.
+            #[cfg_attr(
+                octocode_clippy_ratchet,
+                expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "rounded and clamped to 0..=100 first, so the cast is exact"
+                )
+            )]
+            let whole = percentage.round().clamp(0.0, 100.0) as u32;
+            self.percentage = Some(whole);
         }
     }
 }
@@ -266,16 +275,13 @@ impl ProgressTracker {
         }
         let work = token != CACHE_PRIMING_TOKEN
             && !(token == SERVER_STATUS_TOKEN && active.contains_key(CACHE_PRIMING_TOKEN));
-        if !active.contains_key(&token) {
-            active.insert(
-                token,
-                Work {
-                    title: None,
-                    message: None,
-                    percentage: None,
-                    began: self.clock.now(),
-                },
-            );
+        if let std::collections::hash_map::Entry::Vacant(slot) = active.entry(token) {
+            slot.insert(Work {
+                title: None,
+                message: None,
+                percentage: None,
+                began: self.clock.now(),
+            });
             self.begins.fetch_add(1, Ordering::AcqRel);
             if work {
                 self.work_begins.fetch_add(1, Ordering::AcqRel);

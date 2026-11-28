@@ -3,13 +3,12 @@
 //! to the search, and when it must stop. They are the rules the `ignore`
 //! walker applied together with the search's own: the walker's globs and
 //! `language` type drop an entry first ([`Selection`](super::walk_rule::Selection)), then the ignore and
-//! dot rules ([`EntryRule`](super::walk_rule::EntryRule)), then the path filter.
+//! dot rules ([`EntryRule`](crate::search::walk::EntryRule)), then the path filter.
 
 use super::TextSearchPathFilter;
 use super::state::CollectState;
 use super::visit::{WalkScope, report_left_out};
-use super::walk_rule::Skipped;
-use crate::search::walk::{DirRules, Judge, ListedRules, Probe, Step};
+use crate::search::walk::{DirRules, Judge, ListedRules, Probe, Skipped, Step};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

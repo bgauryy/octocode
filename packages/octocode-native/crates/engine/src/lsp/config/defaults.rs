@@ -43,7 +43,7 @@ pub fn rust_analyzer_headless_options() -> Value {
 /// loads the workspace's own crates only (measured on rust-analyzer's own
 /// repository: 4.2 s instead of 12.8 s with an empty cargo cache) and a name
 /// defined in a dependency has no location.
-pub fn rust_analyzer_light_options() -> Value {
+pub(super) fn rust_analyzer_light_options() -> Value {
     json!({ "cargo": { "noDeps": true } })
 }
 

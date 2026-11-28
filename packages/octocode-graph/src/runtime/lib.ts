@@ -2,10 +2,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, execFileSync } from 'node:child_process';
 import type { ExecFileException } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { existsSync, realpathSync } from 'node:fs';
 import { freezeExecutable } from './lib/pin-cli.ts';
-import { basename, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, isAbsolute, resolve, sep } from 'node:path';
 
 // Directories a graph build never reads; the frozen copy skips the same ones.
 export const SKIPPED_DIRS = [
@@ -291,12 +290,6 @@ function nativeArgs(args: string[]) {
     : args;
 }
 
-let evidenceRoot: string | undefined;
-export function captureEvidence(directory: string) {
-  mkdirSync(directory, { recursive: true });
-  evidenceRoot = directory;
-}
-
 /** One CLI call as the tool hook sees it: at its start, then when it is done with its answer or error. */
 export interface ToolCallEvent {
   id: number;
@@ -356,7 +349,6 @@ interface CallOutput {
   err: ExecFileException | null;
   stdout: string;
   stderr: string;
-  saved: string | undefined;
 }
 
 // `octocode-mcp` exits 1 on an empty result but still prints one JSON object, and a batch exits with a rejected or
@@ -367,18 +359,17 @@ interface CallOutput {
 function settle(
   args: string[],
   partial: boolean,
-  { err, stdout, stderr, saved }: CallOutput
+  { err, stdout, stderr }: CallOutput
 ): { value?: unknown; error?: string } {
   const value = answered(err, stdout) ? parseOutput(stdout) : undefined;
-  const where = saved ? `; evidence: ${saved}` : '';
   if (!value)
     return {
-      error: `octocode-mcp ${args.slice(0, 2).join(' ')}: ${stderr || stdout || err?.message || 'no output'}${where}`,
+      error: `octocode-mcp ${args.slice(0, 2).join(' ')}: ${stderr || stdout || err?.message || 'no output'}`,
     };
   try {
     if (!partial) requireCompleteToolResponse(value);
   } catch (error) {
-    return { error: `${errorMessage(error)}${where}` };
+    return { error: `${errorMessage(error)}` };
   }
   return { value };
 }
@@ -414,14 +405,7 @@ export async function octocode(
         }),
       },
       (err, stdout, stderr) => {
-        const saved =
-          evidenceRoot && join(evidenceRoot, `${randomUUID()}.json`);
-        if (saved)
-          writeFileSync(
-            saved,
-            JSON.stringify({ args, stdout, stderr, exitCode: err?.code ?? 0 })
-          );
-        const r = settle(args, partial, { err, stdout, stderr, saved });
+        const r = settle(args, partial, { err, stdout, stderr });
         toolHook?.({
           id,
           state: 'done',

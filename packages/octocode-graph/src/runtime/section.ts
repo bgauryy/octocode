@@ -1,7 +1,6 @@
 // One section (a chunk or the whole root) -> data.json: every file, import, call and declaration of its
 // graph snapshot. Each graph page is handed to `emit` as it arrives, so a viewer grows while paging runs.
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, statSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, mkdtempSync, statSync } from 'node:fs';
 import { appendFile, rename, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -127,20 +126,30 @@ const STREAMED: Record<string, string> = {
 const group = topGroup;
 
 // graphBuild refuses a tree that changes while it runs; the frozen copy lives under the result directory.
-function freeze(dir: string, out: string) {
+export function freeze(dir: string, out: string) {
   mkdirSync(join(out, 'tmp'), { recursive: true });
   const dst = mkdtempSync(join(out, 'tmp', 'frozen-'));
+  const copy = (from: string, to: string, filter?: (src: string) => boolean) =>
+    cpSync(from, to, {
+      recursive: true,
+      verbatimSymlinks: true,
+      filter,
+    });
   if (statSync(dir).isFile()) {
-    execFileSync('rsync', ['-a', '--', resolve(dir), dst]);
+    copy(resolve(dir), join(dst, basename(dir)));
     return join(dst, basename(dir));
   }
-  execFileSync('rsync', [
-    '-a',
-    '--delete',
-    ...SKIPPED_DIRS.flatMap(d => ['--exclude', d]),
-    `${resolve(dir)}/`,
-    `${dst}/`,
-  ]);
+  const skipped = new Set(SKIPPED_DIRS);
+  // Entry by entry: fs.cp refuses a destination inside the source before it applies a filter, and the result
+  // directory (holding the frozen copy) may sit inside the tree under a skipped directory.
+  const root = resolve(dir);
+  for (const name of readdirSync(root))
+    if (!skipped.has(name))
+      copy(
+        join(root, name),
+        join(dst, name),
+        src => !skipped.has(basename(src))
+      );
   return dst;
 }
 

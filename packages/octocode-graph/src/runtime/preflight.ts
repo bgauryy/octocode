@@ -20,8 +20,6 @@ const HINTS: Record<string, string> = {
   astSearch:
     'AST outlines in the viewer stay empty until `octocode-mcp astSearch` works here',
   lspSearch: 'static calls are available without LSP confirmation',
-  rsync:
-    'install rsync: a tree that changes during ingest is graphed from a frozen copy',
   opener: 'open the printed URL by hand (no `open`/`xdg-open`)',
 };
 
@@ -45,7 +43,6 @@ export interface Layers {
   structureSearch?: string;
   astSearch?: string;
   lspSearch?: string;
-  rsync?: string;
   opener?: string;
 }
 
@@ -72,7 +69,6 @@ export async function preflight() {
   r.lspSearch = (await cliOk(['schema', 'lspSearch']))
     ? 'ok (tool advertised; confirmation depends on the language server)'
     : 'missing';
-  r.rsync = has('rsync', ['--version']) ? 'ok' : 'missing';
   r.opener =
     process.platform === 'darwin' ||
     process.platform === 'win32' ||

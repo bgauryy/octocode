@@ -2,8 +2,9 @@
 //! (`symbol_cache`): an unchanged file's outline, or an unchanged
 //! workspace's symbols, come from disk at once on a fresh pool whose server
 //! takes seconds to initialize; a change misses and waits for the server; a
-//! dependency's file, memory storage and an answer naming a dependency save
-//! nothing.
+//! dependency's file, memory storage, an answer naming a dependency and an
+//! answer from a server with work open save nothing; repeated saved answers
+//! start the server once.
 
 use super::*;
 use crate::lsp_search::SavedSymbols;
@@ -18,7 +19,9 @@ const SLOW: Duration = Duration::from_secs(4);
 /// holds, and whose workspace symbols are one per `.ts` file under `src`
 /// (named by its first line), plus one in `node_modules` once `with-deps`
 /// exists beside it. Each start is logged in `spawns.txt`; it answers
-/// `initialize` after the milliseconds `slow` holds, when it exists.
+/// `initialize` after the milliseconds `slow` holds, when it exists, and,
+/// once `busy` exists beside it, keeps a `$/progress` load open from
+/// `initialized` on.
 const SYMBOL_SERVER: &str = r#"#!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
@@ -53,6 +56,11 @@ function handle(msg) {
   if (msg.method === 'initialize') {
     setTimeout(() => send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: {
       documentSymbolProvider: true, workspaceSymbolProvider: true, textDocumentSync: 1 } } }), slow);
+  } else if (msg.method === 'initialized') {
+    if (fs.existsSync(__dirname + '/busy')) {
+      send({ jsonrpc: '2.0', id: 'busy', method: 'window/workDoneProgress/create', params: { token: 'load' } });
+      send({ jsonrpc: '2.0', method: '$/progress', params: { token: 'load', value: { kind: 'begin', title: 'Indexing' } } });
+    }
   } else if (msg.method === 'textDocument/didOpen') {
     texts.set(p.textDocument.uri, p.textDocument.text);
   } else if (msg.method === 'textDocument/didChange') {
@@ -285,6 +293,89 @@ fn an_unchanged_outline_answers_from_disk_while_its_server_starts() {
         2,
         "the edited file's outline is saved too"
     );
+}
+
+/// Several saved answers on a cold pool start its server once, as a
+/// prewarm: under the runtime's prewarm bounds (one start in flight per
+/// server, a cooldown after it), which track the server's key.
+#[test]
+fn repeated_saved_answers_start_their_server_once() {
+    if !require_node() {
+        return;
+    }
+    let workspace = Workspace::new(&[("src/a.ts", "alpha\n")]);
+    let execution = workspace.execution(Some(workspace.store.clone()));
+    let query = serde_json::json!({
+        "operation": "documentSymbols",
+        "path": workspace.root.join("src/a.ts").to_string_lossy(),
+    });
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let live_pool = fake_server_pool();
+    let _ = timed(&runtime, &live_pool, &workspace, &execution, &query);
+    runtime.block_on(live_pool.clear_all());
+    assert_eq!(workspace.saved(), 1);
+
+    workspace.slow_start(true);
+    let cold = fake_server_pool();
+    let spawned = workspace.spawns();
+    for _ in 0..3 {
+        let (saved, _) = timed(&runtime, &cold, &workspace, &execution, &query);
+        assert!(warns(&saved, OUTLINE_SAVED), "{saved}");
+    }
+    let paths = octocode_runtime_base::test_support::workspace_policy(&workspace.root);
+    let file = workspace
+        .root
+        .join("src/a.ts")
+        .to_string_lossy()
+        .into_owned();
+    let Ok(target) = crate::lsp_search::discover_server(
+        &serde_json::from_value(query.clone()).expect("query"),
+        file,
+        &paths,
+        &execution,
+    ) else {
+        panic!("the file has a server");
+    };
+    let key = octocode_engine::lsp::pool::canonical_lsp_key(&target.config).expect("key");
+    assert!(
+        execution
+            .prewarm_state
+            .lock()
+            .expect("prewarm state")
+            .tracks(&key),
+        "the background start went through the prewarm bounds"
+    );
+    wait_started(&cold);
+    let (ready, _) = timed(&runtime, &cold, &workspace, &execution, &query);
+    assert!(!warns(&ready, OUTLINE_SAVED), "{ready}");
+    assert_eq!(
+        workspace.spawns(),
+        spawned + 1,
+        "one background start for three saved answers"
+    );
+    runtime.block_on(cold.clear_all());
+}
+
+/// A server with work open may answer with part of its project: its answer
+/// is returned but not saved.
+#[test]
+fn an_answer_from_a_server_with_work_open_is_not_saved() {
+    if !require_node() {
+        return;
+    }
+    let workspace = Workspace::new(&[("src/a.ts", "alpha\n")]);
+    std::fs::write(workspace.root.join("busy"), "").expect("busy");
+    let execution = workspace.execution(Some(workspace.store.clone()));
+    let query = serde_json::json!({
+        "operation": "documentSymbols",
+        "path": workspace.root.join("src/a.ts").to_string_lossy(),
+    });
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let pool = fake_server_pool();
+    let (busy, _) = timed(&runtime, &pool, &workspace, &execution, &query);
+    runtime.block_on(pool.clear_all());
+    assert!(busy.to_string().contains("alpha"), "answered: {busy}");
+    assert_eq!(workspace.saved(), 0, "nothing saved: {busy}");
 }
 
 /// Memory storage keeps no outline, so a fresh pool waits for its server;

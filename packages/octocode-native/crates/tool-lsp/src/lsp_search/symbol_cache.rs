@@ -12,7 +12,8 @@
 //! The key never names a language, so every server, built in or from
 //! `lsp-servers.json`, is served alike:
 //!
-//! - the server ([`server_identity`]): its pool key ([`canonical_lsp_key`]:
+//! - the server ([`server_identity`]): its pool key
+//!   ([`canonical_lsp_key`](octocode_engine::lsp::pool::canonical_lsp_key):
 //!   workspace root, arguments, initialization options, the launch it
 //!   resolves to), with the size and modification time of its program and of
 //!   each argument naming a file (a script it runs): a new build or option
@@ -34,7 +35,6 @@
 //! keeps local results off disk (`security.credentialFiles: allow`), no
 //! directory, so nothing is read or written.
 use super::*;
-use octocode_engine::lsp::pool::canonical_lsp_key;
 use octocode_engine::lsp::types::LspLanguageServerConfig;
 use octocode_engine::search::walk::GlobalIgnore;
 use octocode_runtime_base::cache::{CacheClass, CacheConfig, CacheKey, Store};
@@ -50,31 +50,13 @@ const NAMESPACE: &str = "lsp-symbols-v1";
 
 /// An entry unused this long is dropped by maintenance: a later live answer
 /// saves it again. The store's byte budget bounds it too.
-const UNUSED_RETENTION: CacheClass = CacheClass::Idle {
-    ttl: Duration::from_secs(7 * 24 * 60 * 60),
-};
+const UNUSED_RETENTION: CacheClass = octocode_runtime_base::cache::UNUSED_ANSWER_RETENTION;
 
 /// The warning of an outline answered from the store.
 pub(super) const OUTLINE_SAVED: &str = "Answered from the outline saved for this unchanged file; the language server is still loading.";
 
 /// The warning of workspace symbols answered from the store.
 pub(super) const WORKSPACE_SAVED: &str = "Answered from the workspace symbols saved for this unchanged workspace; the language server is still loading.";
-
-/// How far the workspace fingerprint walks: past either bound the workspace
-/// has no fingerprint, and its symbol answers are neither read nor saved.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Bound {
-    /// Files the fingerprint covers.
-    pub(super) files: usize,
-    /// The walk's time.
-    pub(super) time: Duration,
-}
-
-/// The fingerprint walk's bound.
-pub(super) const WALK_BOUND: Bound = Bound {
-    files: 20_000,
-    time: Duration::from_millis(500),
-};
 
 /// The store of saved symbol answers. The default keeps nothing.
 #[derive(Clone, Default)]
@@ -135,258 +117,6 @@ pub(super) struct Saved {
     /// answer reached it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) capped_at: Option<(usize, String)>,
-}
-
-/// An entry's identity in the store.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Key(CacheKey);
-
-/// The identity of `config`'s server: its pool key with the stamp of its
-/// program and of each argument that names a file. `None` when the program
-/// is not found: no answer is read or saved for it.
-pub(super) fn server_identity(config: &LspLanguageServerConfig) -> Option<String> {
-    let pool = canonical_lsp_key(config).ok()?;
-    let program = file_stamp(&program_path(config)?)?;
-    let files = config
-        .args
-        .iter()
-        .flatten()
-        .map(Path::new)
-        .filter(|arg| arg.is_absolute())
-        .filter_map(file_stamp)
-        .collect::<Vec<_>>();
-    Some(digest(&json!({
-        "pool": pool,
-        "program": program,
-        "files": files,
-    })))
-}
-
-/// The key of `path`'s outline from the server `identity` names, for `text`,
-/// the text the server is sent.
-pub(super) fn outline_key(
-    identity: &str,
-    config: &LspLanguageServerConfig,
-    path: &str,
-    text: &str,
-) -> Key {
-    keyed(
-        identity,
-        &json!([
-            Op::DocumentSymbols.name(),
-            config.workspace_root,
-            path,
-            octocode_engine::digest::sha256(text.as_bytes()),
-        ]),
-    )
-}
-
-/// The key of the workspace symbols `query` finds on the server `identity`
-/// names, over the workspace `fingerprint` digests.
-pub(super) fn workspace_key(
-    identity: &str,
-    config: &LspLanguageServerConfig,
-    query: &str,
-    fingerprint: &str,
-) -> Key {
-    keyed(
-        identity,
-        &json!([
-            Op::WorkspaceSymbol.name(),
-            config.workspace_root,
-            query,
-            fingerprint
-        ]),
-    )
-}
-
-fn keyed(identity: &str, resource: &Value) -> Key {
-    Key(CacheKey {
-        namespace: NAMESPACE.to_owned(),
-        scope: identity.to_owned(),
-        resource: digest(resource),
-    })
-}
-
-fn digest(value: &Value) -> String {
-    octocode_engine::digest::sha256(value.to_string().as_bytes())
-}
-
-/// A file's path, size and modification time.
-fn file_stamp(path: &Path) -> Option<(String, u64, u64)> {
-    let meta = std::fs::metadata(path)
-        .ok()
-        .filter(std::fs::Metadata::is_file)?;
-    let stamp = octocode_engine::stamp::SourceStamp::of(&meta)?;
-    Some((
-        path.to_string_lossy().into_owned(),
-        stamp.size,
-        stamp.modified_ns,
-    ))
-}
-
-/// The file `config.command` runs: the command itself when it names a path
-/// (relative to the workspace root), else its first match on the call's
-/// `PATH`.
-fn program_path(config: &LspLanguageServerConfig) -> Option<PathBuf> {
-    let command = Path::new(&config.command);
-    if command.is_absolute() {
-        return Some(command.to_path_buf());
-    }
-    if command.components().count() > 1 {
-        return Some(Path::new(&config.workspace_root).join(command));
-    }
-    let search = config
-        .env
-        .as_ref()
-        .and_then(|env| env.get("PATH"))
-        .map(std::ffi::OsString::from)
-        .or_else(|| std::env::var_os("PATH"))?;
-    let suffixes: &[&str] = if cfg!(windows) {
-        &["", ".exe", ".cmd", ".bat"]
-    } else {
-        &[""]
-    };
-    std::env::split_paths(&search).find_map(|dir| {
-        suffixes
-            .iter()
-            .map(|suffix| dir.join(format!("{}{suffix}", config.command)))
-            .find(|candidate| candidate.is_file())
-    })
-}
-
-/// What the workspace fingerprint covers.
-pub(super) struct Fingerprint {
-    pub(super) digest: String,
-    /// The files of the server's extensions it covers: a workspace answer
-    /// naming any other file is not saved.
-    pub(super) covered: HashSet<PathBuf>,
-}
-
-/// The digest over (relative path, size, modification time) of every file
-/// under `root` with an extension of `include` (every file when it is empty)
-/// and of every project file, walked as the scope walk walks: ignore rules,
-/// hidden entries, and the default prune of dependency, build-output and
-/// VCS directories; generated and minified files are left out. `None` past
-/// `bound`, when `stopped` says so, when an entry cannot be read, and when a
-/// covered file was written within [`scope::FRESH_MTIME`] of the walk: a
-/// same-tick edit could keep its stamp.
-pub(super) fn workspace_fingerprint(
-    root: &Path,
-    include: &[String],
-    global: GlobalIgnore,
-    bound: Bound,
-    stopped: &dyn Fn() -> bool,
-) -> Option<Fingerprint> {
-    let began = Instant::now();
-    let now = SystemTime::now();
-    let extensions = include
-        .iter()
-        .filter_map(|glob| glob.strip_prefix("*."))
-        .collect::<Vec<_>>();
-    let mut lines = Vec::new();
-    let mut covered = HashSet::new();
-    let walk = octocode_tools_shared::pruned_walk_under(
-        root,
-        true,
-        [],
-        (octocode_engine::types::IgnorePolicy::default(), global),
-    )
-    .build();
-    for entry in walk {
-        if stopped() || began.elapsed() > bound.time {
-            return None;
-        }
-        let entry = entry.ok()?;
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
-        let path = entry.path();
-        let name = path.file_name()?.to_string_lossy();
-        if octocode_runtime_base::policy::discovery::generated_file_pattern(&name).is_some() {
-            continue;
-        }
-        let family = extensions.is_empty()
-            || path.extension().is_some_and(|extension| {
-                extensions.contains(&extension.to_string_lossy().as_ref())
-            });
-        if !family && !scope::PROJECT_FILES.contains(&name.as_ref()) {
-            continue;
-        }
-        if lines.len() >= bound.files {
-            return None;
-        }
-        let meta = entry.metadata().ok()?;
-        let written = meta.modified().ok()?;
-        if !now
-            .duration_since(written)
-            .is_ok_and(|age| age >= scope::FRESH_MTIME)
-        {
-            return None;
-        }
-        let stamp = octocode_engine::stamp::SourceStamp::of(&meta)?;
-        let relative = path.strip_prefix(root).unwrap_or(path);
-        lines.push(format!(
-            "{}\u{0}{}\u{0}{}",
-            relative.to_string_lossy(),
-            stamp.size,
-            stamp.modified_ns
-        ));
-        if family {
-            covered.insert(path.to_path_buf());
-        }
-    }
-    lines.sort_unstable();
-    Some(Fingerprint {
-        digest: octocode_engine::digest::sha256(lines.join("\n").as_bytes()),
-        covered,
-    })
-}
-
-/// Whether an answer about `file` may be saved: it is under one of `roots`,
-/// no directory between such a root and it is one the scope walk's default
-/// prune drops (dependencies, build output, VCS metadata), and its name is
-/// not a generated or minified file's.
-pub(super) fn savable_file(file: &Path, roots: &[&Path], global: GlobalIgnore) -> bool {
-    file.file_name().is_some_and(|name| {
-        octocode_runtime_base::policy::discovery::generated_file_pattern(&name.to_string_lossy())
-            .is_none()
-    }) && file
-        .parent()
-        .is_some_and(|parent| savable_dir(parent, roots, global))
-}
-
-/// Whether `dir` is, or lies below, one of `roots` without passing through a
-/// directory the default prune drops below that root.
-fn savable_dir(dir: &Path, roots: &[&Path], global: GlobalIgnore) -> bool {
-    let mut held = false;
-    for root in roots {
-        let Ok(relative) = dir.strip_prefix(root) else {
-            continue;
-        };
-        held = true;
-        let walk =
-            octocode_runtime_base::policy::prune::OwnWalk::with_defaults(root, true, [], global);
-        let mut below = root.to_path_buf();
-        for component in relative.components() {
-            below.push(component);
-            if walk.prunes(&below, true) {
-                return false;
-            }
-        }
-    }
-    held
-}
-
-/// Whether every symbol of a `workspace/symbol` `answer` lies in a file of
-/// `covered`.
-fn names_only(answer: &Value, covered: &HashSet<PathBuf>) -> bool {
-    render::items(answer).iter().all(|symbol| {
-        symbol
-            .pointer("/location/uri")
-            .and_then(Value::as_str)
-            .is_some_and(|uri| covered.contains(Path::new(&render::uri_to_path(uri))))
-    })
 }
 
 /// Whether `row` is a complete answer: not partial, not an error.
@@ -544,15 +274,18 @@ impl Lookup {
     }
 
     /// Keep the answer `received` holds when `row`, its live row, is
-    /// complete and every file it names is one the key covers.
+    /// complete, `client` had no work open when it answered (a server still
+    /// loading may answer with part of the project), and every file it names
+    /// is one the key covers.
     pub(super) async fn keep(
         mut self,
         store: &SavedSymbols,
         row: &Value,
+        client: &octocode_engine::lsp::client::NativeLspClient,
         received: &Received,
         cancel: &dyn CancellationCheck,
     ) -> Result<(), LspFailure> {
-        if !complete(row) {
+        if !complete(row) || client.answer_state().is_none() {
             return Ok(());
         }
         let Some(saved) = received.take() else {
@@ -583,16 +316,6 @@ async fn server_ready(pool: &LspClientPool, config: &LspLanguageServerConfig) ->
     client.is_alive().await
         && client.readiness() != Some(Readiness::Timeout)
         && client.answer_state().is_some()
-}
-
-/// Start `target`'s server in `pool` in the background and open its file,
-/// as a prewarm does, so a later request finds it ready.
-pub(super) fn warm(pool: &LspClientPool, target: &Target) {
-    let pool = pool.shared();
-    let (config, file) = (target.config.clone(), target.path.clone());
-    tokio::spawn(async move {
-        super::prewarm::warm(&pool, config, file).await;
-    });
 }
 
 /// What a saved answer's row is built from: the request's own state, as
@@ -686,6 +409,12 @@ impl Hit<'_, '_> {
         Ok(row)
     }
 }
+
+mod fingerprint;
+mod key;
+
+use fingerprint::{WALK_BOUND, names_only, savable_dir, savable_file, workspace_fingerprint};
+use key::{Key, outline_key, server_identity, workspace_key};
 
 #[cfg(test)]
 mod tests;

@@ -1,4 +1,5 @@
 //! The saved symbol answers' key, store and workspace fingerprint.
+use super::fingerprint::{Bound, Fingerprint};
 use super::*;
 use octocode_runtime_base::test_support::Fixture;
 

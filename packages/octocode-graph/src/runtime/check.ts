@@ -398,6 +398,10 @@ const nulList = (text: string) => text.split('\0').filter(Boolean);
 
 /** The files changed since the merge base of `rev` and HEAD, uncommitted and untracked ones too (root-relative). */
 export async function changedSince(root: string, rev: string) {
+  if (rev.startsWith('-'))
+    throw new CheckError(
+      `--since ${rev} is not a git revision (a revision never starts with '-')`
+    );
   const commit = (
     await git(root, [
       'rev-parse',

@@ -426,3 +426,11 @@ test('the settings digest covers every variable the config contract binds to a s
   assert.ok(bound.length > 0);
   assert.deepEqual([...SETTING_ENV].toSorted(), bound.toSorted());
 });
+
+// registry.ts spells the home resolution itself (the package ships without @octocodeai/config); it must agree.
+test('the registry home resolves OCTOCODE_HOME as the config contract does', async () => {
+  const { registryHome } = await import(new URL('../src/runtime/registry.ts', import.meta.url).href);
+  const { getOctocodeHome } = await import('@octocodeai/config');
+  const cases = [{ OCTOCODE_HOME: '/tmp/oh' }, { OCTOCODE_HOME: '  /tmp/oh  ' }, { OCTOCODE_HOME: '' }, { OCTOCODE_HOME: '   ' }, {}];
+  for (const env of cases) assert.equal(registryHome(env), join(getOctocodeHome(env), 'graph-registry'), JSON.stringify(env));
+});

@@ -122,7 +122,7 @@ pub(super) fn sibling_projects(
     };
     let mut found = entries
         .filter_map(Result::ok)
-        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .filter(|entry| !octocode_engine::search::walk::is_hidden_name(&entry.file_name()))
         .map(|entry| entry.path())
         .filter(|path| path != root && path.is_dir())
         .filter(|path| {

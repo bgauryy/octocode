@@ -92,8 +92,7 @@ async fn run_server(
         cancel,
         pool,
         paths,
-        &execution_config.security,
-        &execution_config.saved_symbols,
+        execution_config,
         response_window,
     )
     .await;

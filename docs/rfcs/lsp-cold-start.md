@@ -71,7 +71,7 @@ Compatibility: no tool contract change; one config contract change (the `lsp.pre
 
 ## Decisions and reasoning
 
-**D1: bound waits by the call deadline, not by a new setting.** Evidence: the MCP reply budget (50 s) already exists and sits under the clients' 60 s limits; the readiness wait is the only part that ignores it. Reasoning: one budget for the whole call keeps the rule simple and the CLI unchanged. Rejected: an `lsp.firstCallWait` setting (the config contract has no numeric type; an enum adds surface no measurement asked for). Reverses if: a client with no limit (Claude Code) shows agents that do better waiting past 50 s than retrying.
+**D1: bound waits by the call deadline, not by a new setting.** Evidence: the MCP reply budget (50 s) already exists and sits under the clients' 60 s limits; the readiness wait is the only part that ignores it. Reasoning: one budget for the whole call keeps the rule simple and the CLI unchanged. Rejected: an `lsp` setting for the first call's wait (the config contract has no numeric type; an enum adds surface no measurement asked for). Reverses if: a client with no limit (Claude Code) shows agents that do better waiting past 50 s than retrying.
 
 **D2: keep waiting for the real load; do not answer early.** Evidence: empty default answers before the workspace loads ([dispatch.rs][radispatch]); measured early answers empty; answering after the crate graph gained 0.1–2 s and once returned `ContentModified`. Rejected: phase-aware early answering.
 
@@ -92,13 +92,13 @@ Compatibility: no tool contract change; one config contract change (the `lsp.pre
 
 | T | What | Where | Serves | Depends on | Done when | State |
 |---|---|---|---|---|---|---|
-| T1 | Progress tracker keeps title, message, percentage and begin time per open token; `snapshot()` | `engine/src/lsp/transport/progress.rs`, `connection/tasks.rs` | F1 | — | V1 tracker tests pass | todo |
-| T2 | Call deadline caps the `initialize` wait and `wait_for_project_readiness` | `engine/src/lsp/client/status.rs`, `engine/src/lsp/pool.rs`, `tool-lsp/src/lsp_search/session.rs` | F1 | — | V2 | todo |
-| T3 | `still_indexing` and timeout replies name the open work | `tool-lsp/src/lsp_search/failure/rows.rs`, `failure.rs` | F1 | T1, T2 | V1 | todo |
-| T4 | `cache/lsp-symbols-v1` store, identity and fingerprint; read before the session waits, write after complete live answers | `runtime-base/src/cache.rs`, `tool-lsp/src/lsp_search/symbol_cache.rs`, `page.rs`, `runtime/src/runtime/engine/construction.rs` | F2 | — | V3, V4 | todo |
-| T5 | Manifest rows warm their project's server in `targeted` | `tool-lsp/src/lsp_search/prewarm.rs`, `runtime/src/runtime/domain_dispatch.rs`, config contract description | F3 | — | V5 | todo |
-| T6 | Fetched-code roots known when trusted; rust-analyzer `noDeps`; `fetchedInitializationOptions`; answer warning | `engine/src/lsp/config/*`, `runtime/src/runtime/engine/construction.rs`, `tool-lsp` rows | F4 | — | V6 | todo |
-| T7 | User docs and architecture notes | `docs/CONFIGURATION.md`, `docs/OCTOCODE_TOOLS.md`, `packages/octocode-native` architecture docs | F1–F5 | T1–T6 | `docs:verify` passes | todo |
+| T1 | Progress tracker keeps title, message, percentage and begin time per open token; `snapshot()` | `engine/src/lsp/transport/progress.rs`, `connection/tasks.rs` | F1 | — | V1 tracker tests pass | done |
+| T2 | Call deadline caps the `initialize` wait and `wait_for_project_readiness` | `engine/src/lsp/client/status.rs`, `engine/src/lsp/pool.rs`, `tool-lsp/src/lsp_search/session.rs` | F1 | — | V2 | done |
+| T3 | `still_indexing` and timeout replies name the open work | `tool-lsp/src/lsp_search/failure/rows.rs`, `failure.rs` | F1 | T1, T2 | V1 | done |
+| T4 | `cache/lsp-symbols-v1` store, identity and fingerprint; read before the session waits, write after complete live answers | `runtime-base/src/cache.rs`, `tool-lsp/src/lsp_search/symbol_cache.rs`, `page.rs`, `runtime/src/runtime/engine/construction.rs` | F2 | — | V3, V4 | done |
+| T5 | Manifest rows warm their project's server in `targeted` | `tool-lsp/src/lsp_search/prewarm.rs`, `runtime/src/runtime/domain_dispatch.rs`, config contract description | F3 | — | V5 | done |
+| T6 | Fetched-code roots known when trusted; rust-analyzer `noDeps`; `fetchedInitializationOptions`; answer warning | `engine/src/lsp/config/*`, `runtime/src/runtime/engine/construction.rs`, `tool-lsp` rows | F4 | — | V6 | done |
+| T7 | User docs and architecture notes | `docs/CONFIGURATION.md`, `docs/OCTOCODE_TOOLS.md`, `packages/octocode-native` architecture docs | F1–F5 | T1–T6 | `docs:verify` passes | done |
 | T8 | Release build of every platform and the live checks below | `$DEV build:publish` | F1–F5 | T1–T7 | V1–V7 on the release binary | todo |
 
 Rollout ships with the next release. Rollback: revert; the cache directory is versioned (`-v1`) and pruned by maintenance, so an old binary ignores it.

@@ -58,16 +58,15 @@ impl Layout {
             ..LspDiscoveryOptions::default()
         }
     }
+}
 
-    /// The route of `file` under the project at `root`.
-    fn route(
-        &self,
-        root: &Path,
-        file: &str,
-        options: &LspDiscoveryOptions,
-    ) -> Option<crate::lsp::types::LspLanguageServerConfig> {
-        default_server_for_file(&text(&root.join(file)), &text(root), options)
-    }
+/// The route of `file` under the project at `root`.
+fn route(
+    root: &Path,
+    file: &str,
+    options: &LspDiscoveryOptions,
+) -> Option<crate::lsp::types::LspLanguageServerConfig> {
+    default_server_for_file(&text(&root.join(file)), &text(root), options)
 }
 
 /// Built-in rust-analyzer adds `cargo.noDeps` over its headless options for
@@ -77,9 +76,7 @@ impl Layout {
 fn built_in_rust_analyzer_loads_a_trusted_clone_without_dependencies() {
     let at = layout(None);
     let options = at.trusted();
-    let light = at
-        .route(&at.clone_root(), "src/lib.rs", &options)
-        .expect("clone route");
+    let light = route(&at.clone_root(), "src/lib.rs", &options).expect("clone route");
     let light_options = light.initialization_options.clone().expect("options");
     assert_eq!(light_options.pointer("/cargo/noDeps"), Some(&json!(true)));
     assert_eq!(
@@ -88,9 +85,7 @@ fn built_in_rust_analyzer_loads_a_trusted_clone_without_dependencies() {
         "the headless defaults stay"
     );
     assert!(light.light_load);
-    let own = at
-        .route(&at.work, "src/lib.rs", &options)
-        .expect("own route");
+    let own = route(&at.work, "src/lib.rs", &options).expect("own route");
     let own_options = own.initialization_options.expect("options");
     assert_eq!(own_options.pointer("/cargo/noDeps"), None);
     assert!(!own.light_load);
@@ -106,11 +101,8 @@ fn untrusted_fetched_code_still_starts_no_server() {
         fetched_code_roots: vec![at.clones.clone()],
         ..at.trusted()
     };
-    assert!(
-        at.route(&at.clone_root(), "src/lib.rs", &refusing)
-            .is_none()
-    );
-    assert!(at.route(&at.work, "src/lib.rs", &refusing).is_some());
+    assert!(route(&at.clone_root(), "src/lib.rs", &refusing).is_none());
+    assert!(route(&at.work, "src/lib.rs", &refusing).is_some());
 }
 
 /// A user entry's `fetchedInitializationOptions` merge over its
@@ -132,26 +124,20 @@ fn an_entrys_fetched_options_merge_only_under_a_light_load_root() {
         user_config_problems_for(".foo", &text(&at.work), &options).is_empty(),
         "fetchedInitializationOptions is an entry field"
     );
-    let light = at
-        .route(&at.clone_root(), "src/a.foo", &options)
-        .expect("clone route");
+    let light = route(&at.clone_root(), "src/a.foo", &options).expect("clone route");
     assert_eq!(
         light.initialization_options,
         Some(json!({"index": "workspace", "nested": {"keep": 1, "deps": false}}))
     );
     assert!(light.light_load);
-    let own = at
-        .route(&at.work, "src/a.foo", &options)
-        .expect("own route");
+    let own = route(&at.work, "src/a.foo", &options).expect("own route");
     assert_eq!(
         own.initialization_options,
         Some(json!({"index": "full", "nested": {"keep": 1}}))
     );
     assert!(!own.light_load);
     std::fs::write(at.clone_root().join("src/b.bar"), "b\n").expect("bar");
-    let plain = at
-        .route(&at.clone_root(), "src/b.bar", &options)
-        .expect("bar route");
+    let plain = route(&at.clone_root(), "src/b.bar", &options).expect("bar route");
     assert!(!plain.light_load, "nothing made this launch light");
 }
 
@@ -167,17 +153,13 @@ fn a_users_rust_analyzer_choice_wins_over_the_light_default() {
         }}})
     };
     let at = layout(Some(entry(json!({"cargo": {"features": "all"}}))));
-    let light = at
-        .route(&at.clone_root(), "src/lib.rs", &at.trusted())
-        .expect("route");
+    let light = route(&at.clone_root(), "src/lib.rs", &at.trusted()).expect("route");
     let options = light.initialization_options.clone().expect("options");
     assert_eq!(options.pointer("/cargo/noDeps"), Some(&json!(true)));
     assert_eq!(options.pointer("/cargo/features"), Some(&json!("all")));
     assert!(light.light_load);
     let at = layout(Some(entry(json!({"cargo": {"noDeps": false}}))));
-    let chosen = at
-        .route(&at.clone_root(), "src/lib.rs", &at.trusted())
-        .expect("route");
+    let chosen = route(&at.clone_root(), "src/lib.rs", &at.trusted()).expect("route");
     assert_eq!(
         chosen
             .initialization_options
