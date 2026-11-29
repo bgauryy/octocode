@@ -33,13 +33,6 @@ export const sections: ContractInput['sections'] = {
           workspaceNarrowsTo: 'false',
         },
       },
-      beta: {
-        type: 'boolean',
-        default: false,
-        description:
-          'Enable tools marked beta on their owning MCP server. This setting does not expose graphBuild or graphQuery through MCP; run them with the octocode-graph CLI. The octocode-graph MCP server exposes saved-graph tools independently. Restart the server after changing its environment.',
-        env: { name: 'OCTOCODE_BETA', dotenv: 'home' },
-      },
       allowedPaths: {
         type: 'stringArray',
         default: [],
@@ -75,6 +68,20 @@ export const sections: ContractInput['sections'] = {
   tools: {
     title: 'Tool availability',
     fields: {
+      preset: {
+        type: 'enum',
+        typeName: 'ToolPreset',
+        values: ['default', 'full', 'local', 'github'],
+        description:
+          'Which tools the octocode-mcp MCP server lists. default: the other tool settings decide, as without a preset. full: every released tool that can run here (clasify needs its key, ghCloneRepo persistent storage). local: the local filesystem tools only (localSearch, structureSearch, astSearch, localFetch, lspSearch), so nothing leaves the machine. github: the GitHub readers only (ghSearchRepo, ghSearchCode, ghStructure, ghGetFileContent, ghSearchHistory, ghGetHistoryItem). Any preset but default ignores tools.enabled, tools.disabled, local.enabled, tools.enableClone and tools.enableSecurity, with a warning for each one set. The CLI ignores this setting. Restart MCP after changing it.',
+        notes:
+          'Home-only, so a repository cannot choose a preset.',
+        env: {
+          name: 'OCTOCODE_TOOLS_PRESET',
+          dotenv: 'home',
+          normalize: 'lower',
+        },
+      },
       enabled: {
         type: 'stringArray',
         default: null,

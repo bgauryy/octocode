@@ -71,8 +71,8 @@ fn the_server_key_covers_the_build_the_workspace_and_the_process_environment() {
         ("token source", vec![("GH_TOKEN", "t1")]),
         ("no token", vec![]),
         (
-            "OCTOCODE_BETA",
-            vec![("GITHUB_TOKEN", "t1"), ("OCTOCODE_BETA", "true")],
+            "OCTOCODE_ENABLE_LOCAL",
+            vec![("GITHUB_TOKEN", "t1"), ("OCTOCODE_ENABLE_LOCAL", "true")],
         ),
         (
             "OCTOCODE_HOME",
@@ -146,8 +146,8 @@ fn configuration_keys_the_runtime_and_not_the_server() {
         ("token source", vec![("GH_TOKEN", "t1")]),
         ("no token", vec![]),
         (
-            "OCTOCODE_BETA",
-            vec![("GITHUB_TOKEN", "t1"), ("OCTOCODE_BETA", "true")],
+            "OCTOCODE_ENABLE_LOCAL",
+            vec![("GITHUB_TOKEN", "t1"), ("OCTOCODE_ENABLE_LOCAL", "true")],
         ),
         (
             "OCTOCODE_HOME",

@@ -12,7 +12,6 @@ pub fn provider_env<'a>(
     extra: &[(&'a str, String)],
 ) -> Vec<(&'a str, String)> {
     let mut env = vec![
-        ("OCTOCODE_BETA", "true".to_owned()),
         ("OCTOCODE_TYPESAFE_KEY", "secret".to_owned()),
         ("OCTOCODE_TYPESAFE_HOST", server.uri()),
     ];

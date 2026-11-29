@@ -1,6 +1,7 @@
 // Renders the settings table inside docs/CONFIGURATION.md.
 import { type FlatField, flattenFields, ownDefault } from './model.ts';
 import type { Contract } from './schema.ts';
+import { readTools, releasedTools } from './tool-presets.ts';
 
 function markdownDefault(field: FlatField): string {
   if (field.displayDefault) return `\`${field.displayDefault}\``;
@@ -40,11 +41,63 @@ const SETTINGS_START =
   '<!-- settings-table:start (generated from the config contract; do not edit) -->';
 const SETTINGS_END = '<!-- settings-table:end -->';
 
-/** `page` with its generated settings table replaced by the contract's current one. */
+const PRESETS_START =
+  '<!-- tool-presets-table:start (generated from the config and tool contracts; do not edit) -->';
+const PRESETS_END = '<!-- tool-presets-table:end -->';
+
+const DEFAULT_PRESET_TOOLS =
+  'The external section, plus each section its own setting turns on ([table above](#tool-availability-cli-and-mcp))';
+
+/** The preset table: the default row's range runs from the external section to every released tool. */
+function renderPresetsTable(contract: Contract): string {
+  const released = releasedTools(readTools());
+  const external = released.filter(tool => tool.section === 'external').length;
+  const rows = Object.entries(contract.toolPresets).map(([name, preset]) => {
+    const everyTool = preset.tools.length === released.length;
+    const tools = everyTool
+      ? 'Every released tool'
+      : preset.tools.map(code).join(', ');
+    return `| ${code(name)} | ${tools} | ${preset.tools.length} |`;
+  });
+  return [
+    '| Preset | MCP tools | Count |',
+    '|---|---|---:|',
+    `| ${code('default')} | ${DEFAULT_PRESET_TOOLS} | ${external}–${released.length} |`,
+    ...rows,
+  ].join('\n');
+}
+
+/** `text` with the region between `start` and `end` replaced by `body`. */
+function replaceRegion(
+  text: string,
+  start: string,
+  end: string,
+  body: string,
+  label: string
+): string {
+  const from = text.indexOf(start);
+  const to = text.indexOf(end);
+  if (from < 0 || to < from)
+    throw new Error(`docs/CONFIGURATION.md lost its ${label} markers.`);
+  return `${text.slice(0, from)}${start}\n${body}\n${text.slice(to)}`;
+}
+
+/** `page` with its generated settings and preset tables replaced by the contract's current ones. */
 export function renderConfigurationPage(
   contract: Contract,
   page: string
 ): string {
+  const withPresets = replaceRegion(
+    page,
+    PRESETS_START,
+    PRESETS_END,
+    renderPresetsTable(contract),
+    'tool-presets-table'
+  );
+  return renderSettingsTable(contract, withPresets);
+}
+
+function renderSettingsTable(contract: Contract, page: string): string {
   const start = page.indexOf(SETTINGS_START);
   const end = page.indexOf(SETTINGS_END);
   if (start < 0 || end < start)

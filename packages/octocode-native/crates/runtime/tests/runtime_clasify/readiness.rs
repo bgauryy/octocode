@@ -44,7 +44,6 @@ async fn clasify_provider_errors_only_on_requested_models_invocation() {
             &server,
             &[
                 ("OCTOCODE_TYPESAFE_KEY", key.clone()),
-                ("OCTOCODE_BETA", "false".into()),
             ],
         ));
         assert!(runtime.is_available("clasify"));

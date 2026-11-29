@@ -15,6 +15,9 @@ use apply::{install, rollback_destination};
 use clients::{client_status, list_clients, select_client, unknown_client_message};
 use dry_run::{Existing, already_installed, command_line, dry_run_report, dry_run_text};
 use octocode_contract_types::ErrorCode;
+use octocode_runtime_base::config::ToolPreset;
+use octocode_runtime_base::execution::availability::preset_lists;
+use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::exit::ExitClass;
 use serde_json::json;
 use std::io::{self, IsTerminal};
@@ -25,6 +28,41 @@ pub(super) fn local_enabled_env() -> Option<&'static str> {
     octocode_runtime_base::config::field::LOCAL_ENABLED.env_name()
 }
 
+/// The env name bound to the `tools.preset` config key (`OCTOCODE_TOOLS_PRESET`).
+pub(super) fn tools_preset_env() -> Option<&'static str> {
+    octocode_runtime_base::config::field::TOOLS_PRESET.env_name()
+}
+
+/// `--preset` takes the contract's `tools.preset` values, and only those.
+fn preset_values() -> clap::builder::PossibleValuesParser {
+    clap::builder::PossibleValuesParser::new(
+        octocode_runtime_base::config::field::TOOLS_PRESET
+            .values
+            .iter()
+            .copied(),
+    )
+}
+
+/// The preset an entry's env names, when it is one other than `default`.
+pub(super) fn entry_preset<'a>(env: impl Fn(&str) -> Option<&'a str>) -> Option<ToolPreset> {
+    tools_preset_env()
+        .and_then(env)
+        .and_then(|value| {
+            serde_json::from_value::<ToolPreset>(serde_json::Value::String(value.to_lowercase()))
+                .ok()
+        })
+        .filter(|preset| *preset != ToolPreset::Default)
+}
+
+/// Whether an entry's own env turns the local tools on: a preset other than
+/// `default` decides alone, as the server applies it; otherwise
+/// `OCTOCODE_ENABLE_LOCAL`.
+pub(super) fn entry_lists_local_tools<'a>(env: impl Fn(&str) -> Option<&'a str> + Copy) -> bool {
+    entry_preset(env)
+        .and_then(|preset| preset_lists(preset, ToolId::LocalSearch))
+        .unwrap_or_else(|| local_enabled_env().and_then(env) == Some("true"))
+}
+
 /// The GitHub token env var `--pass-env` forwards; one of the config
 /// contract's `ENV_TOKEN_VARS` (a unit test pins that).
 const PASS_ENV_TOKEN: &str = octocode_runtime_base::config::environment::GITHUB_TOKEN;
@@ -32,7 +70,11 @@ const PASS_ENV_TOKEN: &str = octocode_runtime_base::config::environment::GITHUB_
 fn server_spec(args: &InstallArgs) -> ServerSpec {
     let mut spec = ServerSpec::new(args.method);
     if args.pass_env {
-        for key in local_enabled_env().into_iter().chain([PASS_ENV_TOKEN]) {
+        for key in local_enabled_env()
+            .into_iter()
+            .chain(tools_preset_env())
+            .chain([PASS_ENV_TOKEN])
+        {
             if let Ok(value) = std::env::var(key)
                 && !value.is_empty()
             {
@@ -45,6 +87,9 @@ fn server_spec(args: &InstallArgs) -> ServerSpec {
             key.to_owned(),
             if enabled { "true" } else { "false" }.to_owned(),
         );
+    }
+    if let (Some(preset), Some(key)) = (&args.preset, tools_preset_env()) {
+        spec.env.insert(key.to_owned(), preset.clone());
     }
     spec
 }
@@ -81,7 +126,7 @@ pub(super) struct InstallArgs {
     #[arg(long, value_enum, default_value_t)]
     pub scope: Scope,
     /// Remove the Octocode entry; an entry install did not write needs --force.
-    #[arg(long, conflicts_with_all = ["check", "enable_local", "pass_env", "method"])]
+    #[arg(long, conflicts_with_all = ["check", "enable_local", "preset", "pass_env", "method"])]
     pub remove: bool,
     /// Overwrite (or, with --remove, delete) an entry that differs from the one install writes.
     #[arg(long)]
@@ -106,8 +151,12 @@ pub(super) struct InstallArgs {
     /// Override whether local (filesystem) tools are enabled in the MCP server.
     #[arg(long)]
     pub enable_local: Option<bool>,
-    /// Copy GITHUB_TOKEN and OCTOCODE_ENABLE_LOCAL from this shell into the entry's env;
-    /// the client config then stores the token in plain text.
+    /// The tool set the MCP server lists (`tools.preset`): default leaves it to the
+    /// other settings; full, local and github override them.
+    #[arg(long, value_name = "PRESET", value_parser = preset_values())]
+    pub preset: Option<String>,
+    /// Copy GITHUB_TOKEN, OCTOCODE_ENABLE_LOCAL and OCTOCODE_TOOLS_PRESET from this shell into
+    /// the entry's env; the client config then stores the token in plain text.
     #[arg(long)]
     pub pass_env: bool,
     /// Installation runner.

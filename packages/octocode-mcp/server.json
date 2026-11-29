@@ -29,6 +29,20 @@
           "description": "Set to true to list the local tools (localSearch, localFetch, structureSearch, astSearch, lspSearch). Off by default: the server then lists the GitHub and package tools only.",
           "isRequired": false,
           "isSecret": false
+        },
+        {
+          "name": "OCTOCODE_TOOLS_PRESET",
+          "description": "The MCP tool set in one choice. default: the GitHub and package tools, plus any section turned on by its own setting. full: every released tool. local: the local tools only, nothing leaves the machine. github: the GitHub tools only. Any preset but default overrides the other tool settings.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string",
+          "default": "default",
+          "choices": [
+            "default",
+            "full",
+            "local",
+            "github"
+          ]
         }
       ]
     }

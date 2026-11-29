@@ -28,7 +28,7 @@ export type {
   KeyStatus,
   KeysCliResult,
 } from './keys.js';
-export { API_KEYS } from './config/contract.generated.js';
+export { API_KEYS, TOOL_PRESETS } from './config/contract.generated.js';
 export type { ApiKeySpec } from './config/contract.generated.js';
 
 /** Every setting's generated default (the native resolver's base layer). */

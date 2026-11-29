@@ -206,6 +206,8 @@ export const launchValues = [
   '--config',
   '--allow-origin',
   '--emulation',
+  '--group',
+  '--cookies',
 ];
 /** Boolean `open` flags; --allow-origin takes a comma list. */
 export const launchBooleans = [
@@ -214,6 +216,8 @@ export const launchBooleans = [
   '--attach',
   '--acknowledge',
   '--no-sandbox',
+  '--no-group',
+  '--default-browser',
 ];
 export const planInputs = {
   run: ['--plan', '--json'],

@@ -69,6 +69,103 @@ fn clone_exposure_requires_trusted_opt_in_and_workspace_can_only_narrow_it() {
     }
 }
 
+/// The preset turns on what only the home may turn on, so a workspace layer
+/// cannot choose one: every home layer can.
+#[test]
+fn only_home_layers_choose_the_tool_preset() {
+    for layers in [
+        Layers {
+            project_env: Some("OCTOCODE_TOOLS_PRESET=full"),
+            ..NONE
+        },
+        Layers {
+            project_rc: Some(r#"{"tools":{"preset":"full"}}"#),
+            ..NONE
+        },
+    ] {
+        assert_eq!(
+            value_of(&resolve(layers), "tools.preset"),
+            serde_json::json!("default")
+        );
+    }
+    for layers in [
+        Layers {
+            env: &[("OCTOCODE_TOOLS_PRESET", "GitHub")],
+            ..NONE
+        },
+        Layers {
+            global_env: Some("OCTOCODE_TOOLS_PRESET=github"),
+            ..NONE
+        },
+        Layers {
+            global_rc: Some(r#"{"tools":{"preset":"github"}}"#),
+            ..NONE
+        },
+    ] {
+        assert_eq!(
+            value_of(&resolve(layers), "tools.preset"),
+            serde_json::json!("github")
+        );
+    }
+}
+
+/// A preset other than `default` warns once per tool setting it overrides
+/// that some layer sets, naming the setting; `default` and unset settings
+/// warn about nothing.
+#[test]
+fn a_preset_warns_for_each_tool_setting_it_overrides() {
+    let overridden = [
+        ("TOOLS_TO_RUN", "localFetch", "tools.enabled"),
+        ("DISABLE_TOOLS", "ghSearchCode", "tools.disabled"),
+        ("OCTOCODE_ENABLE_LOCAL", "true", "local.enabled"),
+        ("OCTOCODE_ENABLE_CLONE", "true", "tools.enableClone"),
+        ("OCTOCODE_ENABLE_SECURITY", "false", "tools.enableSecurity"),
+    ];
+    let settings: Vec<_> = overridden
+        .iter()
+        .map(|(env, value, _)| (*env, *value))
+        .collect();
+    let warned = |preset: &str, env: &[(&str, &str)]| -> Vec<String> {
+        let mut env = env.to_vec();
+        env.push(("OCTOCODE_TOOLS_PRESET", preset));
+        resolve(Layers { env: &env, ..NONE })
+            .diagnostics
+            .into_iter()
+            .filter(|d| d.code == PRESET_OVERRIDE_CODE)
+            .filter_map(|d| d.field_path)
+            .collect()
+    };
+    for preset in ["full", "local", "github"] {
+        let mut paths = warned(preset, &settings);
+        paths.sort();
+        let mut expected: Vec<_> = overridden
+            .iter()
+            .map(|(_, _, path)| (*path).to_owned())
+            .collect();
+        expected.sort();
+        assert_eq!(paths, expected, "{preset}");
+        assert!(warned(preset, &[]).is_empty(), "{preset}");
+    }
+    assert!(warned("default", &settings).is_empty());
+    let rc = resolve(Layers {
+        env: &[("OCTOCODE_TOOLS_PRESET", "local")],
+        global_rc: Some(r#"{"tools":{"enableSecurity":true}}"#),
+        ..NONE
+    });
+    let warning = rc
+        .diagnostics
+        .iter()
+        .find(|d| d.code == PRESET_OVERRIDE_CODE)
+        .expect("a home-file setting is overridden too");
+    assert_eq!(warning.field_path.as_deref(), Some("tools.enableSecurity"));
+    assert!(
+        warning.message.contains("tools.preset=local"),
+        "{}",
+        warning.message
+    );
+    assert!(warning.source_path.is_some());
+}
+
 /// A tool name no tool has is reported (non-fatal), naming the entry and the
 /// nearest valid name; known names report nothing.
 #[test]

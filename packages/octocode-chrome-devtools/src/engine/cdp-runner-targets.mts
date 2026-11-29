@@ -24,6 +24,7 @@ import { navigationEvents } from './navigation-events.mjs';
 type ChromeTarget = {
   id: string;
   type: string;
+  subtype?: string;
   url: string;
   title: string;
   webSocketDebuggerUrl?: string;
@@ -198,7 +199,9 @@ async function targetByUrl(
   targetUrl: string,
   note: Log
 ): Promise<Selection> {
-  const targets = await chrome.targets();
+  const targets = (await chrome.targets()).filter(
+    t => t.subtype !== 'prerender'
+  );
   const pool = sel.targetType
     ? targets.filter(t => t.type === sel.targetType)
     : targets;
@@ -242,7 +245,9 @@ async function firstPage(
   sel: TargetFlags,
   note: Log
 ): Promise<Selection> {
-  const pages = (await chrome.targets()).filter(t => t.type === 'page');
+  const pages = (await chrome.targets()).filter(
+    t => t.type === 'page' && t.subtype !== 'prerender'
+  );
   const selected = pages.find(t => t.id === sel.preferredId);
   if (selected) {
     note(`[CDP_RUNNER] Using the tab open selected: ${selected.url}`);

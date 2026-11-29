@@ -45,7 +45,6 @@ const CANONICAL = [
   'OCTOCODE_STORAGE_MODE',
   'OCTOCODE_CARGO',
   'GITHUB_API_URL',
-  'OCTOCODE_BETA',
   'OCTOCODE_ENABLE_CLONE',
   'OCTOCODE_ENABLE_SECURITY',
   'ALLOWED_PATHS',
@@ -84,6 +83,8 @@ const CANONICAL = [
   'OCTOCODE_CREDENTIAL_FILES',
   // The form of every MCP reply: a repository must not change what a client parses.
   'OCTOCODE_MCP_RESULT',
+  // Chooses the MCP tool set, local and security tools included: a repository cannot choose it.
+  'OCTOCODE_TOOLS_PRESET',
 ];
 
 describe('PROTECTED_KEYS', () => {

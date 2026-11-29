@@ -21,7 +21,7 @@ Run `octocode-mcp config home` to locate your user settings. The Windows default
 | Scope | Example |
 |---|---|
 | One command (POSIX shell) | `OCTOCODE_STORAGE_MODE=memory octocode-mcp config get storage.mode` |
-| One MCP server | Put `"env": {"OCTOCODE_ENABLE_LOCAL":"true"}` in its server entry. Restart MCP after changing its configuration. |
+| One MCP server | Put `"env": {"OCTOCODE_ENABLE_LOCAL":"true"}` (or a [tool preset](#tool-presets) such as `"OCTOCODE_TOOLS_PRESET":"full"`) in its server entry. Restart MCP after changing its configuration. |
 | All your projects | `octocode-mcp config set local.enabled true` writes to the user `.env`. Undo with `octocode-mcp config unset local.enabled`. |
 | One project | Put `{"tools":{"disabled":["ghSearchHistory"]}}` in the workspace `.octocoderc`. Use `KEY=VALUE` in `.env`. |
 
@@ -41,21 +41,57 @@ Use `octocode-mcp config set classification.apiHost https://gateway.example.com`
 
 The CLI has 14 tools by default. MCP starts with 7: the external section.
 
+Choose the MCP tools in one of two ways:
+
+- **Name a set (recommended)**: set `OCTOCODE_TOOLS_PRESET` to `full`, `local` or `github`. It is the only rule then. [Tool presets](#tool-presets)
+- **Build the set** (`default`): start from the external section and turn sections on, as the table below shows.
+
 The tools fall into four sections. MCP always lists the external section and turns on each of the others with its own setting:
 
 | Section | MCP tools | Availability |
 |---|---|---|
 | External (GitHub and packages) | `ghSearchRepo`, `ghSearchCode`, `ghStructure`, `ghGetFileContent`, `ghSearchHistory`, `ghGetHistoryItem`, `artifactSearch` | Always on. |
-| Local | `structureSearch`, `localSearch`, `localFetch`, `astSearch`, `lspSearch` | Off by default. Set `local.enabled=true` (`OCTOCODE_ENABLE_LOCAL=true`). [Turn local tools on](#local-profile) |
+| Local | `structureSearch`, `localSearch`, `localFetch`, `astSearch`, `lspSearch` | Off by default. Set `local.enabled=true` (`OCTOCODE_ENABLE_LOCAL=true`). [Turn local tools on](#turn-local-tools-on) |
 | Local | `ghCloneRepo` | Set `tools.enableClone=true` with the local tools on: they are the only readers of a checkout. Clones require persistent storage on either interface. |
 | Security | `securityCheck` | Off by default. Set `tools.enableSecurity=true` (`OCTOCODE_ENABLE_SECURITY=true`). [What advisory checks send](SECURITY.md#advisory-egress) |
-| Clasify | `clasify` | On whenever a nonblank `OCTOCODE_TYPESAFE_KEY` is set, on both interfaces. |
+| Clasify | `clasify` | On whenever a nonblank `OCTOCODE_TYPESAFE_KEY` is set, on both interfaces; leave it out with `tools.disabled` or the `local` and `github` presets. |
 
 MCP applies `tools.enabled` as an allowlist and gives `tools.disabled` priority. Allowlisted tools still need their opt-ins. The CLI includes clone and advisory commands by default and ignores both MCP lists; the graph commands `graphBuild` and `graphQuery` run through the separate graph CLI (`npx -y @octocodeai/octocode-graph graphBuild '<json>'`) and are never MCP tools; [Octocode Graph](../packages/octocode-graph/README.md#connect-an-mcp-client) has its own MCP server for saved graphs. [Tool examples](OCTOCODE_TOOLS.md)
 
-Each tool's section is declared in the tool contract, and `octocode-mcp schema` prints it per tool. [Design and reasoning](rfcs/tool-sections.md)
+Each tool's section is declared in the tool contract, and `octocode-mcp schema` prints it per tool.
 
-### Local profile
+### Tool presets
+
+A preset is the simplest way to choose the MCP tools: one setting, `tools.preset` (`OCTOCODE_TOOLS_PRESET`), names the whole set.
+
+<!-- tool-presets-table:start (generated from the config and tool contracts; do not edit) -->
+| Preset | MCP tools | Count |
+|---|---|---:|
+| `default` | The external section, plus each section its own setting turns on ([table above](#tool-availability-cli-and-mcp)) | 7–15 |
+| `full` | Every released tool | 15 |
+| `local` | `localSearch`, `structureSearch`, `astSearch`, `localFetch`, `lspSearch` | 5 |
+| `github` | `ghSearchRepo`, `ghSearchCode`, `ghStructure`, `ghGetFileContent`, `ghSearchHistory`, `ghGetHistoryItem` | 6 |
+<!-- tool-presets-table:end -->
+
+```json
+"env": {"OCTOCODE_TOOLS_PRESET": "full"}
+```
+
+- `default` is the 7 external tools, and the section settings above add to it. Use it to fine-tune the set; use another preset to name it whole.
+- Any preset but `default` is the only rule. MCP then ignores `tools.enabled`, `tools.disabled`, `local.enabled`, `tools.enableClone` and `tools.enableSecurity`, and reports each one that is set as a warning in `octocode-mcp config --json` and on server startup (the MCP client's server log).
+- Under `full`, two tools still need what they cannot run without: `clasify` a nonblank `OCTOCODE_TYPESAFE_KEY` (14 tools without it), and `ghCloneRepo` persistent storage.
+- Only the home can choose a preset: the MCP entry's environment, `~/.octocode/.env` or the home `.octocoderc`. A repository's `.env` or `.octocoderc` cannot set it.
+- The CLI ignores presets and keeps every tool.
+- `octocode-mcp install --ide <id> --preset <preset>` writes the variable into a client's entry; `octocode-mcp config set tools.preset <preset>` applies it to every MCP server on this machine. Restart MCP afterwards.
+
+Why the sets are drawn this way:
+
+- `local` sends nothing off the machine, so it leaves out `ghCloneRepo` (it fetches) and `clasify` (it sends evidence to a model).
+- `github` keeps the GitHub readers only: `artifactSearch` reads package registries, and a `ghCloneRepo` checkout is read only by local tools.
+- Each set follows the section and family the tool contract declares for every tool, so a new tool joins the presets it fits without a settings change. Beta tools join none.
+- A repository cannot choose a preset, because `full` turns on the local and security tools.
+
+### Turn local tools on
 
 An MCP session starts with the GitHub and package tools only. To search and read code on this machine, turn the local section on in the MCP server entry:
 
@@ -119,10 +155,10 @@ Set proxy and TLS variables in the shell, CI or MCP process environment. `SSL_CE
 |---|---|---|---|---|---|---|
 | `github.apiUrl` | `GITHUB_API_URL` | url | `https://api.github.com` | no | no | GitHub REST API root. GitHub Enterprise commonly uses /api/v3. |
 | `local.enabled` | `OCTOCODE_ENABLE_LOCAL` | boolean | `false` | no | only `false` | Expose the local section through the octocode-mcp MCP server: the local filesystem tools and ghCloneRepo (with tools.enableClone). Off, that server lists the GitHub and package tools only. Native graph tools run through the octocode-graph CLI; its saved-graph MCP tools use a separate server. CLI tools remain available; path and content security apply on both surfaces. Restart MCP after changing this setting. Home-only, so a repository can turn it off for MCP but cannot turn it on. |
-| `local.beta` | `OCTOCODE_BETA` | boolean | `false` | no | no | Enable tools marked beta on their owning MCP server. This setting does not expose graphBuild or graphQuery through MCP; run them with the octocode-graph CLI. The octocode-graph MCP server exposes saved-graph tools independently. Restart the server after changing its environment. |
 | `local.allowedPaths` | `ALLOWED_PATHS` | list | `[]` | no | no | Extra absolute or home-relative roots added to the allowed roots (workspace root and OCTOCODE_HOME). The environment value is a comma-separated list. |
 | `local.workspaceRoot` | `WORKSPACE_ROOT` | path | `the working directory` | no | no | Optional absolute or home-relative workspace root. |
 | `local.graphHome` | `OCTOCODE_GRAPH_HOME` | path | `<workspace>/.octocode/graph` | no | no | Directory in which graphBuild keeps its snapshots, in place of the workspace's .octocode/graph, shared by every workspace: a build then writes nothing in the repository and may scan any allowed directory, such as a ghCloneRepo checkout. Octocode creates the directory if needed and writes only in its own octocode-graph folder there, never reading or removing anything else; the setting grants local tools no read access to it. A build of a path that contains it is refused. Home-only, so a repository cannot choose where Octocode writes. |
+| `tools.preset` | `OCTOCODE_TOOLS_PRESET` | default \| full \| local \| github | `default` | no | no | Which tools the octocode-mcp MCP server lists. default: the other tool settings decide, as without a preset. full: every released tool that can run here (clasify needs its key, ghCloneRepo persistent storage). local: the local filesystem tools only (localSearch, structureSearch, astSearch, localFetch, lspSearch), so nothing leaves the machine. github: the GitHub readers only (ghSearchRepo, ghSearchCode, ghStructure, ghGetFileContent, ghSearchHistory, ghGetHistoryItem). Any preset but default ignores tools.enabled, tools.disabled, local.enabled, tools.enableClone and tools.enableSecurity, with a warning for each one set. The CLI ignores this setting. Restart MCP after changing it. Home-only, so a repository cannot choose a preset. |
 | `tools.enabled` | `TOOLS_TO_RUN` | list | `unset (every tool)` | no | yes | Strict MCP tool allowlist; other MCP prerequisites still apply. The CLI ignores this list. |
 | `tools.disabled` | `DISABLE_TOOLS` | list | `unset (none)` | no | yes | Tools removed from MCP discovery and admission. The CLI ignores this list. |
 | `tools.enableClone` | `OCTOCODE_ENABLE_CLONE` | boolean | `false` | no | only `false` | Expose ghCloneRepo through MCP, with the local tools that read its checkout (local.enabled). CLI remains available. Clone execution requires persistent storage on both surfaces. Restart MCP after changing this setting. |

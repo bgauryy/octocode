@@ -37,7 +37,7 @@ const CLI_DEFAULT_TOOL_NAMES = PUBLIC_TOOL_NAMES.filter(
   name => sectionOf(name) !== 'clasify' && toolPackage(name) === 'octocode-mcp'
 );
 const CLI_DEFAULT_TOOL_COUNT = CLI_DEFAULT_TOOL_NAMES.length;
-// Default MCP catalog: the sections on by default, less the tools with a gate of their own (clone, beta).
+// Default MCP catalog: the sections on by default, less the clone (its own gate) and beta tools (never on MCP).
 const DEFAULT_TOOL_COUNT = CLI_DEFAULT_TOOL_NAMES.filter(name => {
   if (!SECTION_ON_BY_DEFAULT[sectionOf(name)]) return false;
   if (
@@ -45,7 +45,7 @@ const DEFAULT_TOOL_COUNT = CLI_DEFAULT_TOOL_NAMES.filter(name => {
     !DEFAULT_CONFIG.tools.enableClone
   )
     return false;
-  return !(isBetaTool(name) && !DEFAULT_CONFIG.local.beta);
+  return !isBetaTool(name);
 }).length;
 const DOC_ROOTS = [
   path.join(ROOT, 'docs'),

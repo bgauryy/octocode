@@ -82,6 +82,46 @@
         "additionalProperties": false
       }
     },
+    "toolPresets": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "select": {
+            "type": "object",
+            "properties": {
+              "section": {
+                "type": "string",
+                "minLength": 1
+              },
+              "family": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          "tools": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "select",
+          "tools"
+        ],
+        "additionalProperties": false
+      }
+    },
     "sections": {
       "type": "object",
       "propertyNames": {
@@ -429,6 +469,7 @@
     "$schema",
     "config",
     "environment",
+    "toolPresets",
     "sections"
   ],
   "additionalProperties": false

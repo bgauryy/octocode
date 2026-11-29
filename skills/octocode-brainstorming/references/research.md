@@ -1,4 +1,4 @@
-Load when choosing a search vendor or `--kind`, wording queries, or picking surfaces for trends, papers, products, releases or advisories. Keys and search errors: [search keys](research-keys.md); GitHub research and combining it with the web: [GitHub](research-github.md).
+Load when choosing a search vendor or `--kind`, wording queries, or picking surfaces for trends, papers, products, releases or advisories. Keys and search errors: [search keys](research-keys.md); each vendor's endpoint, settings and request fields: [search APIs](search-apis.md); GitHub research and combining it with the web: [GitHub](research-github.md).
 
 # Research surfaces
 

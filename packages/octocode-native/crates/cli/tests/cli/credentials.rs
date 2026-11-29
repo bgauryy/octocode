@@ -19,7 +19,6 @@ fn clasify_missing_key_is_actionable() {
     );
     let output = workspace
         .cli()
-        .env("OCTOCODE_BETA", "false")
         .args(["clasify", &query.to_string(), "--json"])
         .output()
         .expect("missing-key execution");
@@ -32,21 +31,19 @@ fn clasify_missing_key_is_actionable() {
         "{output}"
     );
 
-    let beta_off = workspace
+    let unreachable = workspace
         .cli()
-        .env("OCTOCODE_BETA", "false")
         .env("OCTOCODE_TYPESAFE_KEY", "fixture-key")
         .env("OCTOCODE_TYPESAFE_HOST", "http://127.0.0.1:9")
         .args(["clasify", &query.to_string(), "--json"])
         .output()
         .expect("unreachable-provider execution");
-    assert_eq!(exit_code(&beta_off), Some(7));
-    let beta_off = stdout(&beta_off);
+    assert_eq!(exit_code(&unreachable), Some(7));
+    let unreachable = stdout(&unreachable);
     assert!(
-        beta_off.contains("classificationProviderUnavailable"),
-        "{beta_off}"
+        unreachable.contains("classificationProviderUnavailable"),
+        "{unreachable}"
     );
-    assert!(!beta_off.contains("OCTOCODE_BETA"), "{beta_off}");
 }
 
 #[test]
@@ -59,7 +56,6 @@ fn clasify_with_unreachable_provider_exits_by_failure_class() {
         }]});
         workspace
             .cli()
-            .env("OCTOCODE_BETA", "false")
             .env("OCTOCODE_TYPESAFE_KEY", "dummy")
             .env("OCTOCODE_TYPESAFE_HOST", "http://127.0.0.1:9")
             .args(["clasify", &query.to_string()])
@@ -92,7 +88,6 @@ async fn clasify_rejects_removed_question_types_without_provider_requests() {
     command
         .env("OCTOCODE_TYPESAFE_KEY", "dummy")
         .env("OCTOCODE_TYPESAFE_HOST", server.uri())
-        .env("OCTOCODE_BETA", "false")
         .args(["clasify", &query.to_string(), "--json"]);
     let output = tokio::task::spawn_blocking(move || command.output().expect("clasify"))
         .await

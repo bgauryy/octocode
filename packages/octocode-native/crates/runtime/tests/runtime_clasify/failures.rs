@@ -10,7 +10,6 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 async fn a_failed_github_source_keeps_its_transport_error_and_fresh_read() {
     let workspace = Workspace::new();
     let runtime = workspace.runtime(&[
-        ("OCTOCODE_BETA", "true".into()),
         ("OCTOCODE_TYPESAFE_KEY", "fixture-only".into()),
         (
             "OCTOCODE_TYPESAFE_HOST",

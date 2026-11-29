@@ -181,6 +181,50 @@ fn unknown_tool_entry(name: &str) -> String {
 /// The tool-list settings: each names tools by their wire name.
 const TOOL_LIST_FIELDS: [&ConfigFieldSpec; 2] = [field::TOOLS_ENABLED, field::TOOLS_DISABLED];
 
+/// The tool settings a preset other than `default` overrides on MCP
+/// (`execution::availability::preset_lists`).
+const PRESET_OVERRIDES: [&ConfigFieldSpec; 5] = [
+    field::TOOLS_ENABLED,
+    field::TOOLS_DISABLED,
+    field::LOCAL_ENABLED,
+    field::TOOLS_ENABLE_CLONE,
+    field::TOOLS_ENABLE_SECURITY,
+];
+
+/// One warning per overridden setting a layer sets, so a preset never
+/// silences a setting without saying so.
+fn preset_overrides(
+    resolved: &ResolvedConfig,
+    sources: &HashMap<&'static str, SettingSource>,
+    source_of: &dyn Fn(&ConfigFieldSpec) -> Option<PathBuf>,
+) -> Vec<ConfigDiagnostic> {
+    if resolved.tools.preset == ToolPreset::Default {
+        return Vec::new();
+    }
+    let preset = get_config_value(resolved, field::TOOLS_PRESET.path)
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    PRESET_OVERRIDES
+        .iter()
+        .filter(|field| {
+            sources
+                .get(field.path)
+                .is_some_and(|source| !matches!(source, SettingSource::Default))
+        })
+        .map(|field| ConfigDiagnostic {
+            severity: Severity::Warning,
+            code: PRESET_OVERRIDE_CODE.into(),
+            field_path: Some(field.path.into()),
+            message: format!(
+                "{} is ignored on MCP: {}={preset} chooses the MCP tools alone",
+                field.display_name(),
+                field::TOOLS_PRESET.path
+            ),
+            source_path: source_of(field),
+        })
+        .collect()
+}
+
 /// A warning per tool-list setting that names a tool no tool has. Non-fatal:
 /// the name is ignored, but a typo in an allowlist would otherwise leave no
 /// tools without a word.
@@ -311,6 +355,7 @@ pub fn resolve_config(input: &ConfigInput) -> ConfigOutput {
         }
     };
     diagnostics.extend(unknown_tool_names(&resolved, &source_path));
+    diagnostics.extend(preset_overrides(&resolved, &setting_sources, &source_path));
     // Diagnostics are data returned to tools and printed before an output
     // envelope exists. Scrub once here for both JSON and startup stderr;
     // source_path remains the exact filesystem locator.

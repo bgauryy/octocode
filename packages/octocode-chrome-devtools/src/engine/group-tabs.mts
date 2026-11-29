@@ -19,6 +19,8 @@ import {
   readSessionMeta,
   updateSessionMeta,
 } from './session-meta.mjs';
+import { stateDirFor } from './session-registry.mjs';
+import { syncVisualTabGroup } from './visual-tab-group.mjs';
 
 type Note = (line: string) => void;
 type Browser = Awaited<ReturnType<typeof connectCDP>>;
@@ -149,13 +151,55 @@ export async function openGroup(
     browser.close();
   }
   const latest = readSessionMeta(port);
+  const tabIds = tabs.map(tab => tab.targetId);
   updateSessionMeta(port, {
-    groups: { ...latest.groups, [name]: tabs.map(tab => tab.targetId) },
+    groups: { ...latest.groups, [name]: tabIds },
     contexts: contextId
       ? { ...latest.contexts, [name]: contextId }
       : latest.contexts,
   });
-  return { group: name, private: Boolean(contextId), tabs };
+  const visual =
+    !contextId && tabIds.length
+      ? await syncVisualTabGroup(port, tabIds, name, stateDirFor(process.cwd()))
+      : null;
+  return {
+    group: name,
+    private: Boolean(contextId),
+    tabs,
+    ...(visual ? { visualTabGroup: visual } : {}),
+  };
+}
+
+/**
+ * Registers existing default-context tab targetIds under `name` (creating or extending the group)
+ * and synchronizes Chrome's visual tab group pill in the tab bar.
+ */
+export async function registerTabsInGroup(
+  port: number | string,
+  name: string,
+  targetIds: readonly string[],
+  workspace = process.cwd()
+) {
+  const latest = readSessionMeta(port, workspace);
+  if (latest.contexts?.[name])
+    throw new Error(
+      `Group "${name}" on port ${port} is a private context; use group add to open tabs inside its isolated context.`
+    );
+  const prior = latest.groups?.[name] ?? [];
+  const merged = [...new Set([...prior, ...targetIds.filter(Boolean)])];
+  updateSessionMeta(
+    port,
+    { groups: { ...latest.groups, [name]: merged } },
+    workspace
+  );
+  const visual = merged.length
+    ? await syncVisualTabGroup(port, merged, name, stateDirFor(workspace))
+    : null;
+  return {
+    group: name,
+    tabs: merged,
+    ...(visual ? { visualTabGroup: visual } : {}),
+  };
 }
 
 /** Appends tabs to an existing group, in its context and under the same origin policy. */
@@ -205,7 +249,22 @@ export async function addToGroup(
         });
     }
   }
-  return { group: request.name, private: Boolean(contextId), tabs };
+  const visual =
+    !contextId && tabs.length
+      ? await syncVisualTabGroup(
+          port,
+          readSessionMeta(port).groups?.[request.name] ??
+            tabs.map(tab => tab.targetId),
+          request.name,
+          stateDirFor(process.cwd())
+        )
+      : null;
+  return {
+    group: request.name,
+    private: Boolean(contextId),
+    tabs,
+    ...(visual ? { visualTabGroup: visual } : {}),
+  };
 }
 
 /** Page targets Chrome currently lists, by id. */

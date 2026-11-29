@@ -42,7 +42,6 @@ async fn section_fixture(
     let runtime = runtime(
         home,
         &[
-            ("OCTOCODE_BETA", "true"),
             ("OCTOCODE_TYPESAFE_KEY", "secret"),
             ("OCTOCODE_TYPESAFE_HOST", &server.uri()),
             ("OCTOCODE_STORAGE_MODE", mode),

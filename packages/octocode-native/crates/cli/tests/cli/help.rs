@@ -7,7 +7,6 @@ fn root_help_lists_tools_independent_of_mcp_filters_and_clasify_only_with_a_key(
         let output = workspace
             .cli()
             .env("OCTOCODE_ENABLE_LOCAL", "false")
-            .env("OCTOCODE_BETA", "false")
             .env("OCTOCODE_ENABLE_CLONE", "false")
             .env("OCTOCODE_TYPESAFE_KEY", key)
             .env("TOOLS_TO_RUN", "localFetch")

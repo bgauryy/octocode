@@ -211,9 +211,12 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
 - [ ] Every workflow below, in its number of calls.
 - [ ] The same calls on the published release (`npx -y octocode-mcp@latest`): any answer that got worse names
   its call.
-- [ ] Settings: each of `OCTOCODE_BETA`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`, a classification
+- [ ] Settings: each of `OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`, a classification
   key, `TOOLS_TO_RUN` and `DISABLE_TOOLS` changes exactly its tools in MCP `tools/list` (the CLI lists all);
   listing makes no provider request; a call to a missing key's `clasify` gives `missingConfiguration`.
+- [ ] Presets: `OCTOCODE_TOOLS_PRESET` `full`, `local` and `github` list exactly the sets in
+  [tool presets](../../docs/CONFIGURATION.md#tool-presets) whatever the other tool settings say, and warn once
+  per overridden setting; a preset in a repository's `.octocode/.env` or `.octocoderc` is ignored and reported.
 - [ ] Launcher (`node packages/octocode-mcp/dist/index.js`): argv, stdin (`--input -`), the exit code, SIGTERM
   (signal death as 128+N) and `--version` pass through to the native binary; with the platform package
   missing it names the package and fetches the pinned one; `config view` refuses a request with a foreign

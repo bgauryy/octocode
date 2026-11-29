@@ -105,7 +105,6 @@ async fn host_options_environment_controls_embedded_tool_availability() {
         // The fixture home, so the user's ~/.octocode is never read or written.
         env: Some(BTreeMap::from([
             ("OCTOCODE_ENABLE_LOCAL".into(), "true".into()),
-            ("OCTOCODE_BETA".into(), "true".into()),
             (
                 "OCTOCODE_HOME".into(),
                 workspace.home.to_string_lossy().into_owned(),
@@ -115,7 +114,6 @@ async fn host_options_environment_controls_embedded_tool_availability() {
         ..HostOptions::default()
     })
     .expect("embedded runtime with explicit environment");
-    // Beta does not opt MCP into cloning.
     assert!(runtime.is_available("astSearch"));
     let catalog = runtime.catalog();
     {
@@ -212,57 +210,61 @@ async fn runtime_catalog_lists_available_tools() {
     runtime.close().await;
 }
 
+/// A beta tool runs on the CLI surface and is refused, without a trace on
+/// disk, through MCP admission on either surface.
 #[tokio::test]
-async fn graph_mcp_gate_covers_discovery_calls_and_cli_host_embedding() {
+async fn beta_graph_tools_run_on_the_cli_surface_and_never_through_mcp() {
     for surface in [RuntimeSurface::Cli, RuntimeSurface::Mcp] {
-        for beta in ["false", "true"] {
-            let workspace = Workspace::new();
-            workspace.write("entry.ts", "export function entry() { return 1; }\n");
-            let runtime = ToolRuntime::from_host(HostOptions {
-                cwd: Some(workspace.workspace.clone()),
-                env: Some(BTreeMap::from([
-                    ("OCTOCODE_ENABLE_LOCAL".into(), "true".into()),
-                    ("OCTOCODE_BETA".into(), beta.into()),
-                    (
-                        "OCTOCODE_HOME".into(),
-                        workspace.home.to_string_lossy().into_owned(),
-                    ),
-                ])),
-                surface,
-                ..HostOptions::default()
-            })
-            .expect("runtime");
-            for name in ["graphBuild", "graphQuery"] {
-                assert_eq!(
-                    runtime.is_available(name),
-                    surface == RuntimeSurface::Cli || beta == "true"
-                );
-                let query = if name == "graphBuild" {
-                    json!({"path": workspace.workspace})
-                } else {
-                    json!({"operation": "stats", "path": workspace.workspace})
-                };
+        let workspace = Workspace::new();
+        workspace.write("entry.ts", "export function entry() { return 1; }\n");
+        let runtime = ToolRuntime::from_host(HostOptions {
+            cwd: Some(workspace.workspace.clone()),
+            env: Some(BTreeMap::from([
+                ("OCTOCODE_ENABLE_LOCAL".into(), "true".into()),
+                (
+                    "OCTOCODE_HOME".into(),
+                    workspace.home.to_string_lossy().into_owned(),
+                ),
+            ])),
+            surface,
+            ..HostOptions::default()
+        })
+        .expect("runtime");
+        for name in ["graphBuild", "graphQuery"] {
+            assert_eq!(
+                runtime.is_available(name),
+                surface == RuntimeSurface::Cli,
+                "{name} {surface:?}"
+            );
+            let query = if name == "graphBuild" {
+                json!({"path": workspace.workspace})
+            } else {
+                json!({"operation": "stats", "path": workspace.workspace})
+            };
+            let rows = json!({"queries": [query]});
+            let refused = runtime
+                .run_mcp(format!("{name}-mcp"), name.into(), rows.clone())
+                .await
+                .expect("MCP response");
+            let payload = crate::support::mcp_payload(&refused);
+            assert_eq!(payload["errorCode"], "toolUnavailable", "{refused}");
+            assert!(payload.to_string().contains("beta tool"), "{refused}");
+            if surface == RuntimeSurface::Mcp {
+                assert!(!workspace.workspace.join(".octocode/graph").exists());
+            }
+            if surface == RuntimeSurface::Cli {
                 let result = runtime
-                    .run_mcp(
-                        format!("{name}-{beta}"),
-                        name.into(),
-                        json!({"queries": [query]}),
-                    )
+                    .run(format!("{name}-cli"), name.into(), rows)
                     .await
-                    .expect("MCP response");
-                let payload = crate::support::mcp_payload(&result);
-                if beta == "false" {
-                    assert_eq!(payload["errorCode"], "toolUnavailable", "{result}");
-                    assert!(payload.to_string().contains("OCTOCODE_BETA"), "{result}");
-                    assert!(!workspace.workspace.join(".octocode/graph").exists());
-                } else {
-                    assert_ne!(result["isError"], true, "{result}");
-                    let data = &payload["results"][0]["data"];
-                    assert!(data.get("errorCode").is_none(), "{result}");
+                    .expect("CLI response");
+                let result = &result.structured_content;
+                let data = &result["results"][0]["data"];
+                assert!(data.get("errorCode").is_none(), "{result}");
+                if name == "graphQuery" {
                     assert_eq!(data["counts"]["nodesByKind"]["symbol"], 1, "{result}");
                 }
             }
-            runtime.close().await;
         }
+        runtime.close().await;
     }
 }

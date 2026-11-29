@@ -1,16 +1,13 @@
 use super::*;
 use crate::config::{ConfigInput, FileInput};
-use crate::id::ToolSection;
+use crate::id::{ToolFamily, ToolSection};
 use std::collections::BTreeMap;
 
 #[test]
 fn cli_catalog_ignores_mcp_settings_and_follows_only_the_classification_key() {
     for env in [
         vec![],
-        vec![
-            ("OCTOCODE_ENABLE_LOCAL", "false"),
-            ("OCTOCODE_BETA", "false"),
-        ],
+        vec![("OCTOCODE_ENABLE_LOCAL", "false")],
         vec![
             ("TOOLS_TO_RUN", "localFetch"),
             ("DISABLE_TOOLS", "localFetch,clasify"),
@@ -61,35 +58,32 @@ fn clasify_needs_the_same_key_on_every_surface() {
 }
 
 #[test]
-fn mcp_clone_opt_in_is_independent_of_beta_and_key_with_persistent_storage() {
+fn mcp_clone_opt_in_is_independent_of_the_key_with_persistent_storage() {
     for enabled in ["false", "true"] {
-        for beta in ["false", "true"] {
-            let tools = availability(
-                &[
-                    ("OCTOCODE_ENABLE_LOCAL", "true"),
-                    ("OCTOCODE_ENABLE_CLONE", enabled),
-                    ("OCTOCODE_BETA", beta),
-                    ("OCTOCODE_STORAGE_MODE", "persistent"),
-                    ("OCTOCODE_TYPESAFE_KEY", "fixture-key"),
-                ],
-                RuntimeSurface::Mcp,
-            );
+        let tools = availability(
+            &[
+                ("OCTOCODE_ENABLE_LOCAL", "true"),
+                ("OCTOCODE_ENABLE_CLONE", enabled),
+                ("OCTOCODE_STORAGE_MODE", "persistent"),
+                ("OCTOCODE_TYPESAFE_KEY", "fixture-key"),
+            ],
+            RuntimeSurface::Mcp,
+        );
+        assert_eq!(tools.is_available("ghCloneRepo"), enabled == "true");
+        if enabled == "false" {
             assert_eq!(
-                tools.is_available("ghCloneRepo"),
-                enabled == "true",
-                "{enabled} {beta}"
+                tools.get("ghCloneRepo").unwrap().env_vars(),
+                ["OCTOCODE_ENABLE_CLONE"]
             );
-            if enabled == "false" {
-                assert_eq!(
-                    tools.get("ghCloneRepo").unwrap().env_vars(),
-                    ["OCTOCODE_ENABLE_CLONE"]
-                );
-            }
         }
     }
 }
 
 fn availability(env: &[(&str, &str)], surface: RuntimeSurface) -> ToolAvailability {
+    ToolAvailability::resolve(&config_output(env, surface), surface)
+}
+
+fn config_output(env: &[(&str, &str)], surface: RuntimeSurface) -> ConfigOutput {
     let home = std::path::PathBuf::from("/synthetic/home");
     let mut vars: BTreeMap<String, String> = env
         .iter()
@@ -114,7 +108,7 @@ fn availability(env: &[(&str, &str)], surface: RuntimeSurface) -> ToolAvailabili
         },
         runtime_surface: surface,
     };
-    ToolAvailability::resolve(&crate::config::resolve_config(&input), surface)
+    crate::config::resolve_config(&input)
 }
 
 #[test]
@@ -201,58 +195,44 @@ fn clone_is_unavailable_under_memory_storage_on_every_surface() {
 
 #[test]
 fn a_blank_classification_key_opts_out() {
-    let blank = availability(
-        &[("OCTOCODE_BETA", "true"), ("OCTOCODE_TYPESAFE_KEY", "  ")],
-        RuntimeSurface::Mcp,
-    );
+    let blank = availability(&[("OCTOCODE_TYPESAFE_KEY", "  ")], RuntimeSurface::Mcp);
     assert!(!blank.is_available("clasify"));
-    let set = availability(
-        &[("OCTOCODE_BETA", "false"), ("OCTOCODE_TYPESAFE_KEY", "k")],
-        RuntimeSurface::Mcp,
-    );
+    let set = availability(&[("OCTOCODE_TYPESAFE_KEY", "k")], RuntimeSurface::Mcp);
     assert!(set.is_available("clasify"));
 }
 
+/// A beta tool runs through its own CLI: always on the CLI surface, never on
+/// MCP, whatever the gates, lists and presets say, and its refusal names no
+/// setting to change.
 #[test]
-fn beta_graph_tools_preserve_cli_access_and_require_opt_in_on_mcp() {
-    for beta in ["false", "true"] {
-        for surface in [RuntimeSurface::Cli, RuntimeSurface::Mcp] {
-            let tools = availability(
-                &[("OCTOCODE_ENABLE_LOCAL", "true"), ("OCTOCODE_BETA", beta)],
-                surface,
-            );
-            for name in ["graphBuild", "graphQuery"] {
-                let expected = surface == RuntimeSurface::Cli || beta == "true";
+fn beta_tools_are_on_the_cli_and_never_on_mcp() {
+    let beta: Vec<ToolId> = ToolId::ALL.into_iter().filter(|id| id.is_beta()).collect();
+    assert!(!beta.is_empty());
+    for env in gate_permutations() {
+        for preset in [
+            None,
+            Some("default"),
+            Some("full"),
+            Some("local"),
+            Some("github"),
+        ] {
+            let env = preset.map_or_else(|| env.clone(), |preset| with_preset(&env, preset));
+            let cli = availability(&env, RuntimeSurface::Cli);
+            let mcp = availability(&env, RuntimeSurface::Mcp);
+            for id in &beta {
+                let name = id.as_str();
+                assert!(cli.is_available(name), "{name} {env:?}");
+                assert!(!mcp.is_available(name), "{name} {env:?}");
+                let reason = mcp.get(name).expect("known beta tool");
+                assert_eq!(*reason, Availability::NotOnMcp, "{name} {env:?}");
+                assert_eq!(reason.reason_code(), Some("toolsList"));
+                assert!(reason.env_vars().is_empty(), "{name}");
                 assert_eq!(
-                    tools.is_available(name),
-                    expected,
-                    "{name} {surface:?} {beta}"
+                    mcp_restriction(&config_output(&env, RuntimeSurface::Mcp), *id),
+                    Some(Availability::NotOnMcp),
+                    "{name} {env:?}"
                 );
-                if !expected {
-                    let reason = tools.get(name).expect("known graph tool");
-                    assert_eq!(reason.env_vars(), vec!["OCTOCODE_BETA"]);
-                    assert_eq!(reason.reason_code(), Some("missingConfiguration"));
-                }
             }
-        }
-    }
-    for env in [
-        vec![
-            ("OCTOCODE_BETA", "true"),
-            ("OCTOCODE_ENABLE_LOCAL", "false"),
-        ],
-        vec![("OCTOCODE_BETA", "true"), ("TOOLS_TO_RUN", "localFetch")],
-    ] {
-        for surface in [RuntimeSurface::Cli, RuntimeSurface::Mcp] {
-            let tools = availability(&env, surface);
-            assert_eq!(
-                tools.is_available("graphBuild"),
-                surface == RuntimeSurface::Cli
-            );
-            assert_eq!(
-                tools.is_available("graphQuery"),
-                surface == RuntimeSurface::Cli
-            );
         }
     }
 }
@@ -301,8 +281,7 @@ fn an_unconfigured_mcp_host_lists_the_external_section_only() {
 }
 
 /// One setting turns a whole section on: with it set, an MCP host lacks a
-/// section's tool only for that tool's own extra (the clone opt-in, the beta
-/// gate), never for the section.
+/// section's tool only for that tool's own extra (the clone opt-in, its own extra), never for the section.
 #[test]
 fn one_setting_turns_each_section_on() {
     for (section, env) in [
@@ -335,6 +314,127 @@ fn one_setting_turns_each_section_on() {
                 off.is_available(id.as_str()),
                 "{id} follows its own section"
             );
+        }
+    }
+}
+
+/// Every tool gate (local, clone, security, key, memory storage) in all
+/// 32 combinations, each with no list, an allowlist and a denylist.
+fn gate_permutations() -> Vec<Vec<(&'static str, &'static str)>> {
+    const GATES: [(&str, &str); 5] = [
+        ("OCTOCODE_ENABLE_LOCAL", "true"),
+        ("OCTOCODE_ENABLE_CLONE", "true"),
+        ("OCTOCODE_ENABLE_SECURITY", "true"),
+        ("OCTOCODE_TYPESAFE_KEY", "fixture-key"),
+        ("OCTOCODE_STORAGE_MODE", "memory"),
+    ];
+    const LISTS: [&[(&str, &str)]; 3] = [
+        &[],
+        &[("TOOLS_TO_RUN", "localFetch")],
+        &[("DISABLE_TOOLS", "ghSearchCode,localSearch,clasify")],
+    ];
+    let mut permutations = Vec::new();
+    for bits in 0..1_u32 << GATES.len() {
+        for list in LISTS {
+            let mut env: Vec<_> = GATES
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| bits & (1 << index) != 0)
+                .map(|(_, gate)| *gate)
+                .collect();
+            env.extend_from_slice(list);
+            permutations.push(env);
+        }
+    }
+    permutations
+}
+
+fn with_preset<'a>(env: &[(&'a str, &'a str)], preset: &'a str) -> Vec<(&'a str, &'a str)> {
+    let mut env = env.to_vec();
+    env.push(("OCTOCODE_TOOLS_PRESET", preset));
+    env
+}
+
+/// Each preset lists exactly its set on MCP under every gate and list
+/// permutation; only the two run requirements (the key for clasify,
+/// persistent storage for the clone) still apply.
+#[test]
+fn each_preset_lists_its_set_under_every_permutation() {
+    let permutations = gate_permutations();
+    assert_eq!(permutations.len(), 32 * 3);
+    for env in &permutations {
+        let has = |name: &str| env.iter().any(|(key, _)| *key == name);
+        let runnable = |id: ToolId| match id {
+            ToolId::Clasify => has("OCTOCODE_TYPESAFE_KEY"),
+            ToolId::GhCloneRepo => !has("OCTOCODE_STORAGE_MODE"),
+            _ => true,
+        };
+        // The selectors the declaration states, over the tool contract.
+        type Selector = fn(ToolId) -> bool;
+        let selectors: [(&str, Selector); 3] = [
+            ("full", |_| true),
+            ("local", |id| id.family() == ToolFamily::Local),
+            ("github", |id| {
+                id.section() == ToolSection::External && id.family() == ToolFamily::GitHub
+            }),
+        ];
+        for (preset, selects) in selectors {
+            let tools = availability(&with_preset(env, preset), RuntimeSurface::Mcp);
+            for id in ToolId::ALL {
+                // A beta tool joins no preset, `full` included.
+                let listed = !id.is_beta() && selects(id);
+                assert_eq!(
+                    tools.is_available(id.as_str()),
+                    listed && runnable(id),
+                    "{preset} {id}: {env:?}"
+                );
+                let reason = tools.get(id.as_str()).expect("known");
+                if id.is_beta() {
+                    assert_eq!(*reason, Availability::NotOnMcp, "{preset} {id}");
+                } else if !listed {
+                    assert_eq!(reason.reason_code(), Some("toolsList"), "{preset} {id}");
+                    assert_eq!(
+                        reason.env_vars(),
+                        ["OCTOCODE_TOOLS_PRESET"],
+                        "{preset} {id}"
+                    );
+                    assert!(
+                        reason.reason_text().contains("tools.preset"),
+                        "{preset} {id}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `default` is the absence of a preset: every permutation resolves as it
+/// does with no preset, and the CLI ignores every preset.
+#[test]
+fn the_default_preset_changes_nothing_and_the_cli_ignores_presets() {
+    for env in gate_permutations() {
+        let unset = availability(&env, RuntimeSurface::Mcp);
+        let default = availability(&with_preset(&env, "default"), RuntimeSurface::Mcp);
+        let cli = availability(&env, RuntimeSurface::Cli);
+        let cli_presets = ["default", "full", "local", "github"].map(|preset| {
+            (
+                preset,
+                availability(&with_preset(&env, preset), RuntimeSurface::Cli),
+            )
+        });
+        for id in ToolId::ALL {
+            assert_eq!(
+                default.get(id.as_str()),
+                unset.get(id.as_str()),
+                "{id}: {env:?}"
+            );
+            for (preset, tools) in &cli_presets {
+                assert_eq!(
+                    tools.get(id.as_str()),
+                    cli.get(id.as_str()),
+                    "{preset} {id}: {env:?}"
+                );
+            }
         }
     }
 }

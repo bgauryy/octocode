@@ -69,7 +69,6 @@ fn the_graph_selector_serves_no_mcp_server() {
     let output = workspace
         .cli()
         .args(["__graph", "mcp"])
-        .env("OCTOCODE_BETA", "true")
         .env("OCTOCODE_ENABLE_LOCAL", "true")
         .stdin(std::process::Stdio::null())
         .output()
@@ -79,9 +78,23 @@ fn the_graph_selector_serves_no_mcp_server() {
 }
 
 #[test]
-fn research_mcp_cannot_enable_graph_with_beta_or_direct_calls() {
+fn research_mcp_cannot_enable_graph_by_setting_or_direct_call() {
+    for env in [
+        &[("OCTOCODE_ENABLE_LOCAL", "true")][..],
+        &[("OCTOCODE_TOOLS_PRESET", "full")][..],
+        &[("OCTOCODE_TOOLS_PRESET", "local")][..],
+        &[
+            ("OCTOCODE_ENABLE_LOCAL", "true"),
+            ("TOOLS_TO_RUN", "localSearch,graphBuild,graphQuery"),
+        ][..],
+    ] {
+        research_mcp_serves_no_graph_tool(env);
+    }
+}
+
+fn research_mcp_serves_no_graph_tool(env: &[(&str, &str)]) {
     let workspace = Workspace::new();
-    let mut server = Server::start_with(&workspace, &[("OCTOCODE_BETA", "true")]);
+    let mut server = Server::start_with(&workspace, env);
     server.request("initialize", json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}));
     server.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let list = server.request("tools/list", json!({}));

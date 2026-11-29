@@ -142,10 +142,54 @@ fn render(contract: &Value) -> Result<String, Box<dyn Error>> {
         writeln!(output, "    ({name:?}, {value:?}),")?;
     }
     writeln!(output, "];\n")?;
+    render_tool_presets(&mut output, root, &all_fields)?;
     render_field_metadata(&mut output, &all_fields)?;
     render_enums(&mut output, &all_fields)?;
     render_structs(&mut output, contract, &all_fields)?;
     Ok(output)
+}
+
+/// `TOOL_PRESETS`: the tools each non-default `tools.preset` value lists, as
+/// the contract resolved them. Fails closed unless the declared presets are
+/// exactly the setting's values after the default.
+fn render_tool_presets(
+    output: &mut String,
+    root: &serde_json::Map<String, Value>,
+    all_fields: &[Field<'_>],
+) -> Result<(), Box<dyn Error>> {
+    let presets = object(
+        root.get("toolPresets")
+            .ok_or_else(|| invalid("contract.toolPresets is required"))?,
+        "contract.toolPresets",
+    )?;
+    let setting = all_fields
+        .iter()
+        .find(|field| field.path == "tools.preset")
+        .ok_or_else(|| invalid("contract has no tools.preset"))?;
+    let values = enum_values(setting)?;
+    let named = values.get(1..).unwrap_or_default();
+    if named.len() != presets.len() || !named.iter().all(|name| presets.contains_key(*name)) {
+        return Err(invalid(
+            "contract.toolPresets must name every tools.preset value after the default",
+        ));
+    }
+    writeln!(
+        output,
+        "/// The tools each non-default `tools.preset` lists on MCP, in contract order.\npub const TOOL_PRESETS: &[(&str, &[&str])] = &["
+    )?;
+    for name in named {
+        let tools = presets
+            .get(*name)
+            .and_then(|preset| preset.get("tools"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid(format!("toolPresets.{name}.tools must be an array")))?
+            .iter()
+            .map(|tool| string(tool, "toolPresets tool"))
+            .collect::<Result<Vec<_>, _>>()?;
+        writeln!(output, "    ({name:?}, &{tools:?}),")?;
+    }
+    writeln!(output, "];\n")?;
+    Ok(())
 }
 
 pub(super) fn generate_config_contract() -> Result<(), Box<dyn Error>> {

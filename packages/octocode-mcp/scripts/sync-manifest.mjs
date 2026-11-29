@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 /**
  * Derived, never authored: the DXT manifest's `tools` list (every tool the
- * public catalog exposes over MCP, with core's short description and the gate
- * env var from the config contract) and the release version of manifest.json
- * and server.json, which is package.json's.
+ * public catalog exposes over MCP, with core's short description, the gate
+ * env var from the config contract and the tool presets that list it) and the
+ * release version of manifest.json and server.json, which is package.json's.
  *
  *   node scripts/sync-manifest.mjs          rewrite manifest.json and server.json
  *   node scripts/sync-manifest.mjs --check  fail when either is stale
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { configFieldEnvName } from '@octocodeai/config';
+import { configFieldEnvName, TOOL_PRESETS } from '@octocodeai/config';
 import {
   getPublicToolCatalog,
   TOOL_NAMES,
@@ -26,7 +26,7 @@ function gateEnv(fieldPath) {
   return name;
 }
 
-const betaEnv = gateEnv('local.beta');
+const presetEnv = gateEnv('tools.preset');
 // The variable that turns each section on for MCP, as native's `section_setting` states it; the external section needs none.
 const sectionEnv = {
   local: gateEnv('local.enabled'),
@@ -41,10 +41,18 @@ function describe(tool) {
   const section = sectionEnv[TOOL_POLICIES[tool.name].section];
   if (section) requiredEnv.push(section);
   if (tool.name === TOOL_NAMES.GITHUB_CLONE_REPO) requiredEnv.push(cloneEnv);
-  if (tool.beta) requiredEnv.push(betaEnv);
   if (!requiredEnv.length) return text;
-  const gate = tool.beta ? 'beta' : 'conditional';
-  return `${text} (${gate}: requires ${requiredEnv.join(' and ')})`;
+  // A preset stands in for the section switches, never for a credential: clasify still needs its key.
+  const presets =
+    TOOL_POLICIES[tool.name].section === 'clasify'
+      ? []
+      : Object.entries(TOOL_PRESETS)
+          .filter(([, tools]) => tools.includes(tool.name))
+          .map(([preset]) => preset);
+  const alternative = presets.length
+    ? `, or ${presetEnv}=${presets.join(' or ')}`
+    : '';
+  return `${text} (conditional: requires ${requiredEnv.join(' and ')}${alternative})`;
 }
 
 function manifestTools() {

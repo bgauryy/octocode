@@ -6,7 +6,7 @@ The package requires Node.js 24.15 or later and runs the native Octocode binary 
 
 ## Connect a client
 
-1. In a terminal, run `npx -y octocode-mcp install --enable-local true` and choose a client. `--enable-local true` adds the tools that search and read code on this machine; without it, the server lists only the GitHub and package tools.
+1. In a terminal, run `npx -y octocode-mcp install --enable-local true` and choose a client. `--enable-local true` adds the tools that search and read code on this machine; without it, the server lists only the GitHub and package tools. `--preset full`, `--preset local` or `--preset github` picks a whole tool set instead (every tool, local tools only, GitHub tools only) and overrides the other tool settings. [Tool presets](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#tool-presets)
 2. Sign in to GitHub: `npx -y octocode-mcp auth login`. Without a token, GitHub tools run anonymously, with no code search or private repositories. [Sign-in steps](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md#oauth-device-login)
 3. Restart the client. In a project with a README, ask your agent to read the first line of `README.md` with Octocode. The answer quotes that line.
 

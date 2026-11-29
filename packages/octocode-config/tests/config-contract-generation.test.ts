@@ -111,7 +111,7 @@ describe('generated config contract', () => {
       sections: {},
       environment: { OCTOCODE_EXAMPLE: { type: 'string' as const, description } },
     };
-    const markers = '<!-- settings-table:start (generated from the config contract; do not edit) -->\n<!-- settings-table:end -->';
+    const markers = '<!-- tool-presets-table:start (generated from the config and tool contracts; do not edit) -->\n<!-- tool-presets-table:end -->\n<!-- settings-table:start (generated from the config contract; do not edit) -->\n<!-- settings-table:end -->';
     const row = renderConfigurationPage(contract, markers)
       .split('\n')
       .find(line => line.includes('OCTOCODE_EXAMPLE'));

@@ -56,15 +56,24 @@ export function cookieArgs(input: ChromeInvocation): string[] {
   // The schema validated the source shapes before this runs.
   const from = (input.from ?? {}) as Record<
     string,
-    string | number | undefined
+    string | number | boolean | undefined
   >;
   return [
     ...(input.acknowledgeSecrets ? ['--i-understand-secrets'] : []),
+    ...(from.default === true ? ['--from-default'] : []),
     ...flags({
-      fromPort: from.port,
-      fromProfile: from.profile,
-      sourcePort: from.sourcePort,
-      fromStorageState: from.storageState,
+      fromPort:
+        typeof from.port === 'number' || typeof from.port === 'string'
+          ? from.port
+          : undefined,
+      fromProfile: typeof from.profile === 'string' ? from.profile : undefined,
+      sourcePort:
+        typeof from.sourcePort === 'number' ||
+        typeof from.sourcePort === 'string'
+          ? from.sourcePort
+          : undefined,
+      fromStorageState:
+        typeof from.storageState === 'string' ? from.storageState : undefined,
       toPort: input.to?.port,
       confirmDomains: input.confirmDomains?.join(','),
       urls: input.urls?.join(','),
@@ -212,10 +221,14 @@ function targetPortKeys(input: ChromeInvocation): string[] {
     argPortIndex >= 0 && argPortIndex + 1 < (input.args?.length ?? 0)
       ? input.args?.[argPortIndex + 1]
       : undefined;
+  const openCookiePort = (
+    input.cookies as { from?: { port?: number } } | undefined
+  )?.from?.port;
   const explicit = [
     input.port,
     input.connection?.port,
     fromPort,
+    openCookiePort,
     input.to?.port,
     argPort,
   ]
@@ -311,6 +324,13 @@ const openEntryFlags = (key: string, value: unknown): string[] => {
     return Object.entries(value as Record<string, string>).flatMap(
       ([name, text]) => [proxyFlagNames[name], text]
     );
+  if (key === 'group')
+    return value === false || value === 'false'
+      ? ['--no-group']
+      : [
+          '--group',
+          value === true || value === 'true' ? 'Octocode🐙' : String(value),
+        ];
   const flag =
     launchFlagNames[key] ??
     `--${(listFlagNames[key] ?? key).replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`;
@@ -420,7 +440,8 @@ export function engineArgs(command: string, input: ChromeInvocation) {
     // `open.launch` flattens to the same engine flags the fields once had.
     const { launch, ...typed } = input;
     const entries = Object.entries({ ...typed, ...launch }).filter(
-      ([, value]) => value !== undefined && value !== false
+      ([key, value]) =>
+        value !== undefined && (value !== false || key === 'group')
     );
     args.push(...entries.flatMap(([key, value]) => openEntryFlags(key, value)));
   }
@@ -862,10 +883,19 @@ export const invoke = async (
   if (prepared.command === 'open' && !input.dryRun) {
     const data = (
       result as {
-        data?: { isolated?: boolean; reused?: boolean; port?: string | number };
+        data?: {
+          isolated?: boolean;
+          defaultBrowser?: boolean;
+          reused?: boolean;
+          port?: string | number;
+        };
       }
     )?.data;
-    if (data?.isolated === true && data?.reused === false && data?.port) {
+    if (
+      (data?.isolated === true || data?.defaultBrowser === true) &&
+      data?.reused === false &&
+      data?.port
+    ) {
       const port = String(data.port);
       ownedIsolatedBrowsers.set(`${cwd}:${port}`, { cwd, port });
     }

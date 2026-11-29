@@ -305,7 +305,7 @@ pub(super) enum ConfigCommand {
     },
     /// Remove every assignment of a key from the global .env, or a dotted key no setting declares from each .octocoderc that holds it.
     Unset {
-        /// Environment key or setting path to remove, e.g. `OCTOCODE_BETA`.
+        /// Environment key or setting path to remove, e.g. `OCTOCODE_ENABLE_CLONE`.
         key: String,
     },
     /// Exit 0 when a key is set in the environment, a .env file or an .octocoderc, 1 when unset; never prints the value.

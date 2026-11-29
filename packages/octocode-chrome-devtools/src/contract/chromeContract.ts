@@ -215,6 +215,13 @@ const portOnly = { connection: portConnection.optional() };
 const cookieSource = z
   .union([
     z.strictObject({
+      default: z
+        .literal(true)
+        .describe(
+          'Auto-resolve default cookies: workspace .octocode/storage-state.json, Chrome DevToolsActivePort, or unlocked Default profile.'
+        ),
+    }),
+    z.strictObject({
       port: positive.max(65535).describe('Live Chrome port to read from.'),
     }),
     z.strictObject({
@@ -244,8 +251,28 @@ const cookieSource = z
     }),
   ])
   .describe(
-    'Exactly one cookie source: port, profile or storageState. Prefer storageState, then port.'
+    'Exactly one cookie source: default, port, profile or storageState.'
   );
+const groupNamePattern =
+  /^(?:[\p{L}\p{N}\p{Extended_Pictographic}])(?:[\p{L}\p{N}\p{Extended_Pictographic}._-]|\uFE0F|\u200D| (?=[\p{L}\p{N}\p{Extended_Pictographic}])){0,63}$/u;
+const groupName = z
+  .string()
+  .regex(
+    groupNamePattern,
+    '1-64 chars (letters, digits, emoji, . _ -, or single internal spaces)'
+  );
+const openCookiesSchema = z.strictObject({
+  domains: z
+    .array(listItem)
+    .min(1)
+    .optional()
+    .describe('Confirmed registrable domains, e.g. ["github.com"].'),
+  from: z
+    .union([z.literal('default'), cookieSource])
+    .optional()
+    .describe('Cookie source; defaults to "default".'),
+  urls: z.array(listItem).optional(),
+});
 /**
  * The plan as advertised: ordered steps that each need an `op`, plus the
  * plan-level options. The contract validates the plan against the strict
@@ -288,40 +315,53 @@ export const chromeShapes = {
       .describe('Debugging port; default 9222.'),
     url: z.string().min(1).optional().describe('Page to open first.'),
     headless: z.boolean().optional().describe('No visible window.'),
+    group: groupName
+      .optional()
+      .describe(
+        "Group name (e.g. 'Octocode🐙', default on cookies/profile; 'false' disables)."
+      ),
+    cookies: z
+      .looseObject({})
+      .optional()
+      .describe(
+        'Import approved cookies ({domains, from?}); needs acknowledge: true.'
+      ),
     allowOrigins: z
       .array(origin)
       .min(1)
       .optional()
       .describe(
-        'Origins plans on this port may navigate to, such as https://app.example.com. A mistake guard, not a security boundary.'
+        'Allowed navigation origins, e.g. https://app.example.com (mistake guard).'
       ),
     attach: z
       .boolean()
       .optional()
       .describe(
-        'Connect to a browser already on port; never launches. Needs port and acknowledge; excludes url, headless, noSandbox, launch.'
+        'Attach to Chrome on port (never launches); needs port + acknowledge.'
       ),
+    defaultBrowser: z
+      .boolean()
+      .optional()
+      .describe("Connect to user's default Chrome; needs acknowledge: true."),
     acknowledge: z
       .literal(true)
       .optional()
       .describe(
-        "User's explicit consent; required by attach (exposes logged-in pages, cookies) and emulation.geolocation."
+        'Explicit user consent for attach, defaultBrowser, cookies or geolocation.'
       ),
     noSandbox: z
       .boolean()
       .optional()
-      .describe("Launch without Chrome's sandbox; opt-in for non-root Linux."),
+      .describe('Disable Chrome sandbox (opt-in for non-root Linux).'),
     launch: z
       .record(z.string(), z.unknown())
       .optional()
-      .describe(
-        'Advanced launch options; schema --command open lists the fields.'
-      ),
+      .describe('Advanced launch options; see schema --command open.'),
     emulation: z
       .looseObject({})
       .optional()
       .describe(
-        'Emulation kept for this browser until reset: viewport, colorScheme, userAgent, timezone, locale, geolocation, cpuThrottle, touch; {reset:true} clears. schema --command open for fields.'
+        'Persistent viewport, colorScheme, userAgent, timezone, locale, geolocation, cpuThrottle, touch; {reset:true} clears.'
       ),
   },
   group: {
@@ -330,11 +370,9 @@ export const chromeShapes = {
       .describe(
         'open creates a group; add opens more tabs in it; list shows groups; close ends one tab or the group.'
       ),
-    name: z
-      .string()
-      .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, 'Letters, digits, . _ -')
+    name: groupName
       .optional()
-      .describe('Group name; required by add and close; open generates one.'),
+      .describe("Group name (e.g. 'Octocode🐙'); required by add and close."),
     urls: z
       .array(openUrl)
       .min(1)
@@ -797,9 +835,46 @@ const refineOpenInput = (input: RefineInput, ctx: RefineCtx) => {
         ['acknowledge'],
         "attach requires acknowledge: true, only after the user explicitly agrees to expose the browser's logged-in pages and cookies"
       );
-    for (const key of ['url', 'headless', 'noSandbox'])
+    for (const key of ['url', 'headless', 'noSandbox', 'cookies'])
       if (isSet(input[key]))
         issue(ctx, [key], `attach cannot combine with ${key}`);
+  }
+  if (input.defaultBrowser === true) {
+    if (input.acknowledge !== true)
+      issue(
+        ctx,
+        ['acknowledge'],
+        "defaultBrowser requires acknowledge: true, only after the user explicitly agrees to expose their default browser's logged-in pages and cookies"
+      );
+    for (const key of ['headless', 'attach', 'noSandbox', 'cookies'])
+      if (isSet(input[key]))
+        issue(ctx, [key], `defaultBrowser cannot combine with ${key}`);
+  }
+  if (input.cookies !== undefined) {
+    if (input.acknowledge !== true)
+      issue(
+        ctx,
+        ['acknowledge'],
+        'cookies on open requires acknowledge: true, only after the user explicitly approves copying cookies for the named domains'
+      );
+    const parsedCookies = openCookiesSchema.safeParse(input.cookies);
+    if (!parsedCookies.success) {
+      for (const found of parsedCookies.error.issues)
+        issue(ctx, ['cookies', ...found.path.map(String)], found.message);
+    } else {
+      const fromVal = parsedCookies.data.from;
+      const isStorageState =
+        typeof fromVal === 'object' &&
+        fromVal !== null &&
+        'storageState' in fromVal;
+      if (!isStorageState && !(parsedCookies.data.domains?.length ?? 0)) {
+        issue(
+          ctx,
+          ['cookies', 'domains'],
+          'cookies.domains needs at least one domain unless from.storageState is set'
+        );
+      }
+    }
   }
   refineEmulation(input, ctx);
   const launch = z.record(z.string(), z.unknown()).safeParse(input.launch);
@@ -1000,7 +1075,7 @@ const refineCookies = (input: RefineInput, ctx: RefineCtx) => {
     issue(
       ctx,
       ['confirmDomains'],
-      'confirmDomains needs at least one domain for from.port and from.profile'
+      'confirmDomains needs at least one domain for from.default, from.port and from.profile'
     );
   if (
     from.success &&

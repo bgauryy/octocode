@@ -123,6 +123,7 @@ pub enum Severity {
 pub const UNKNOWN_CONFIG_CODE: &str = "unknown_or_future_config";
 /// Diagnostic code of a tool-list entry no tool has.
 pub(crate) const UNKNOWN_TOOL_NAME_CODE: &str = "unknown_tool_name";
+pub(crate) const PRESET_OVERRIDE_CODE: &str = "preset_overrides_setting";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ConfigDiagnostic {

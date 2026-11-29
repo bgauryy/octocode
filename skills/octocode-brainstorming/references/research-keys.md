@@ -16,7 +16,7 @@ node <skill-folder>/scripts/keys.mjs set TAVILY_API_KEY --stdin [--workspace]   
 - No command prints a value; `files` names the home and workspace files read. A missing key carries its `fix`.
 - Run from the workspace root. From a subfolder, `<workspace>` is that subfolder, so a key only in the repository's `.octocode/.env` is missed; the `workspace` path under `files` in the output shows which file was read.
 - A workspace `.env` only fills a key you have not set globally. `TAVILY_BASE_URL`, `EXA_BASE_URL`, `SERPER_BASE_URL` and `DEEPSEEK_BASE_URL` come only from the process environment or the home `.env`, so a repository cannot send your key to its own host.
-- Keep keys out of briefs, ledgers, reports and logs. Other settings: [shared configuration](configuration.md).
+- Keep keys out of briefs, ledgers, reports and logs. Each vendor's endpoint, base URL and request fields: [search APIs](search-apis.md). Other settings: [shared configuration](configuration.md).
 
 | Search output | Meaning | Action |
 |---|---|---|

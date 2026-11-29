@@ -22,7 +22,16 @@ import { connectCDP } from './cdp-connection.mjs';
  */
 import { spawn } from 'child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { platform } from 'os';
 import { dirname, isAbsolute, join, relative, resolve } from 'path';
+import {
+  browserFamily,
+  browserMajorVersion,
+  dataDirInUse,
+  realProfileDataDir,
+  remoteDebuggingBlocked,
+} from './real-profile.mjs';
+import { findChrome } from './browser-process.mjs';
 import {
   cookieAttributeDifferences,
   cookieKey,
@@ -50,14 +59,13 @@ if (hasFlag('--help') || hasFlag('-h') || argv.length === 0) {
   (argv.length === 0
     ? console.error
     : console.log)(`Usage: node cookie-bridge.mjs --i-understand-secrets --to-port 9222 \\
-  (--from-port 9333 | --from-profile Default | --from-storage-state state.json) \\
-  [--confirm-domains example.com,auth.example.com  (required for --from-port/--from-profile)] \\
+  (--from-default | --from-port 9333 | --from-profile Default | --from-storage-state state.json) \\
+  [--confirm-domains example.com,auth.example.com  (required for --from-default/--from-port/--from-profile)] \\
   [--urls "https://example.com"] [--export-storage-state out.json] [--dry-run]
   [--source-port 9333] [--chromePath <browser for --from-profile>]
 
-Gate: --i-understand-secrets is required; reading a live browser also needs --confirm-domains naming each domain (no wildcards). Values are never printed.
-Prefer --from-port (existing CDP) or --from-storage-state. --from-profile needs the browser fully quit
-and fails on Google Chrome 136+, which refuses remote debugging on its real profile.`);
+Gate: --i-understand-secrets is required; reading a live or default browser also needs --confirm-domains naming each domain (no wildcards). Values are never printed.
+--from-default checks workspace .octocode/storage-state.json first, then Chrome's DevToolsActivePort (chrome://inspect/#remote-debugging), then an unlocked Default profile.`);
   process.exit(argv.length === 0 ? 1 : 0);
 }
 
@@ -74,10 +82,11 @@ validateFlags(
     '--urls',
     '--confirm-domains',
   ],
-  ['--help', '-h', '--i-understand-secrets', '--dry-run']
+  ['--help', '-h', '--i-understand-secrets', '--dry-run', '--from-default']
 );
 const ACK = hasFlag('--i-understand-secrets');
 const TO_PORT = getArg('--to-port', '');
+const FROM_DEFAULT = hasFlag('--from-default');
 const FROM_PORT = getArg('--from-port', '');
 const FROM_PROFILE = getArg('--from-profile', '');
 const FROM_STATE = getArg('--from-storage-state', '');
@@ -103,13 +112,18 @@ if (!ACK)
   );
 if (!TO_PORT && !EXPORT_STATE)
   fail('Need --to-port and/or --export-storage-state.');
-const sources = [FROM_PORT, FROM_PROFILE, FROM_STATE].filter(Boolean);
+const sources = [
+  FROM_DEFAULT && 'default',
+  FROM_PORT,
+  FROM_PROFILE,
+  FROM_STATE,
+].filter(Boolean);
 if (sources.length !== 1)
   fail(
-    'Pick exactly one of --from-port, --from-profile, --from-storage-state.'
+    'Pick exactly one of --from-default, --from-port, --from-profile, --from-storage-state.'
   );
 let CONFIRMED: string[] = [];
-if (FROM_PORT || FROM_PROFILE || CONFIRM_RAW) {
+if (FROM_DEFAULT || FROM_PORT || FROM_PROFILE || CONFIRM_RAW) {
   const parsed = parseConfirmDomains(CONFIRM_RAW);
   if ('error' in parsed) fail(parsed.error);
   else CONFIRMED = parsed.domains;
@@ -147,6 +161,111 @@ async function readCookiesFromPort(port: string): Promise<CookieRecord[]> {
   } finally {
     browser.close();
   }
+}
+
+async function readCookiesFromWsUrl(wsUrl: string): Promise<CookieRecord[]> {
+  const browser = await connectCDP(wsUrl, { timeoutMs: 4000 });
+  try {
+    return (await browser.send('Storage.getCookies', {})).cookies || [];
+  } finally {
+    browser.close();
+  }
+}
+
+async function readDefaultCookieSource(): Promise<{
+  cookies: CookieRecord[];
+  source: string;
+  launchedProfile: boolean;
+}> {
+  const stateCandidates = [
+    join(WORKSPACE_OUTPUT_BASE, 'storage-state.json'),
+    join(
+      WORKSPACE_OUTPUT_BASE,
+      'octocode-chrome-devtools',
+      'storage-state.json'
+    ),
+  ];
+  for (const stateFile of stateCandidates) {
+    if (existsSync(stateFile)) {
+      return {
+        cookies: readStorageStateCookies(
+          JSON.parse(readFileSync(stateFile, 'utf8'))
+        ),
+        source: `storage-state:${stateFile}`,
+        launchedProfile: false,
+      };
+    }
+  }
+
+  const os = platform();
+  const families = [
+    'chrome',
+    'chrome-canary',
+    'brave',
+    'chromium',
+    'chrome-for-testing',
+  ] as const;
+  const dataDirs = [
+    ...(process.env.OCTO_DEFAULT_COOKIE_DIR
+      ? [process.env.OCTO_DEFAULT_COOKIE_DIR]
+      : []),
+    ...families
+      .map(family => realProfileDataDir(family, os, process.env))
+      .filter((dir): dir is string => Boolean(dir)),
+  ];
+
+  for (const dir of dataDirs) {
+    const activePortFile = join(dir, 'DevToolsActivePort');
+    if (!existsSync(activePortFile)) continue;
+    try {
+      const [rawPort = '', rawPath = ''] = readFileSync(activePortFile, 'utf8')
+        .split(/\r?\n/)
+        .map(line => line.trim());
+      if (
+        !/^\d+$/.test(rawPort) ||
+        Number(rawPort) < 1 ||
+        Number(rawPort) > 65535 ||
+        rawPort === TO_PORT
+      )
+        continue;
+      const wsUrl = rawPath.startsWith('/')
+        ? `ws://127.0.0.1:${rawPort}${rawPath}`
+        : (await cdpHttp(rawPort, '/json/version')).webSocketDebuggerUrl;
+      if (!wsUrl) continue;
+      const cookies = await readCookiesFromWsUrl(wsUrl);
+      return {
+        cookies,
+        source: `default-browser-port:${rawPort}`,
+        launchedProfile: false,
+      };
+    } catch {
+      // Stale DevToolsActivePort file or closed socket; try next candidate.
+    }
+  }
+
+  const chromeBin = CHROME_PATH || findChrome();
+  if (chromeBin && TO_PORT !== SOURCE_PORT) {
+    const family = browserFamily(chromeBin);
+    const dir = family ? realProfileDataDir(family, os, process.env) : null;
+    if (
+      family &&
+      dir &&
+      existsSync(join(dir, 'Default', 'Preferences')) &&
+      !dataDirInUse(dir, os) &&
+      !remoteDebuggingBlocked(family, browserMajorVersion(chromeBin, os))
+    ) {
+      await launchProfileSource('Default', SOURCE_PORT);
+      return {
+        cookies: await readCookiesFromPort(SOURCE_PORT),
+        source: 'default-profile:Default',
+        launchedProfile: true,
+      };
+    }
+  }
+
+  throw new Error(
+    'No accessible default cookie source found. Enable remote debugging in Chrome (chrome://inspect/#remote-debugging), save .octocode/storage-state.json, or pass from.port / from.storageState.'
+  );
 }
 
 /**
@@ -294,7 +413,12 @@ async function main() {
   let cookies: CookieRecord[] = [];
 
   try {
-    if (FROM_STATE) {
+    if (FROM_DEFAULT) {
+      const resolved = await readDefaultCookieSource();
+      cookies = resolved.cookies;
+      launchedSource = resolved.launchedProfile;
+      console.log(`[METRIC] loaded from-default source=${resolved.source}`);
+    } else if (FROM_STATE) {
       if (!existsSync(FROM_STATE))
         throw new Error(`storage state not found: ${FROM_STATE}`);
       cookies = readStorageStateCookies(

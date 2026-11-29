@@ -49,8 +49,8 @@ octocode-graph graphQuery '{"queries":[{"operation":"stats","path":"."}]}' --jso
 octocode-graph schema graphQuery --view query
 ```
 
-Neither `octocode-mcp` nor any MCP server lists or accepts these native commands;
-`OCTOCODE_BETA=true` does not expose them. The graph launcher selects the native
+Neither `octocode-mcp` nor any MCP server lists or accepts these native commands,
+whatever the settings or tool preset. The graph launcher selects the native
 engine's internal `__graph` command group, which has no `mcp` command. For an MCP
 client, `octocode-graph mcp` serves `build_graph`, `query_graph`, `refresh_graph`,
 `diff_graph`, `check_graph` and `link_graph` over saved, stitched graphs. These use

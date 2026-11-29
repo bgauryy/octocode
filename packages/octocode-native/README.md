@@ -173,7 +173,7 @@ stdout by its status, page state, warnings, hints and runnable continuation comm
 counters and `related[]` leads are `# ` notes on stderr (`crates/cli/src/cli/lines.rs`), and so is progress when
 stderr is a terminal. A call
 rejected before it runs prints on stdout as a failed row does. `--json`
-prints JSON, indented on a terminal. `octocode-mcp schema` lists the CLI tools available with the current configuration. On MCP the local tools, `ghCloneRepo` and `securityCheck` are opt-ins (`OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`). Native `graphBuild` and `graphQuery` run only through the `octocode-graph` CLI; `octocode-graph mcp` serves the separate saved-graph tools, including `build_graph` and `query_graph`. `clasify` requires a provider key on both interfaces. See the [availability matrix](../../docs/CONFIGURATION.md#tool-availability-cli-and-mcp).
+prints JSON, indented on a terminal. `octocode-mcp schema` lists the CLI tools available with the current configuration. On MCP the local tools, `ghCloneRepo` and `securityCheck` are opt-ins (`OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`), unless `OCTOCODE_TOOLS_PRESET` (`full`, `local`, `github`) picks the set and overrides them. Native `graphBuild` and `graphQuery` run only through the `octocode-graph` CLI; `octocode-graph mcp` serves the separate saved-graph tools, including `build_graph` and `query_graph`. `clasify` requires a provider key on both interfaces. See the [availability matrix](../../docs/CONFIGURATION.md#tool-availability-cli-and-mcp).
 
 | Command | What it does |
 |---|---|
@@ -181,7 +181,7 @@ prints JSON, indented on a terminal. `octocode-mcp schema` lists the CLI tools a
 | `config` | Open the local settings page on an interactive terminal with a display. Use `--json` for paths, loaded key names and warnings. Subcommands include `list`, `view`, `home`, `get KEY`, `set KEY VALUE` / `set KEY --stdin`, `unset KEY`, `check KEY` |
 | `cache clear` | Drain warm CLI servers and remove tool caches; [scope and MCP restart](../../docs/OCTOCODE_CLI.md#clear-tool-caches) |
 | `auth` | `status`, `login` (device flow; `--hostname`, `--force`, `--refresh`), `logout` |
-| `install` | Add the MCP server to an agent client: `--ide <id>` from `--list`; `--enable-local true` turns on the local tools |
+| `install` | Add the MCP server to an agent client: `--ide <id>` from `--list`; `--enable-local true` turns on the local tools; `--preset full\|local\|github` picks a whole tool set |
 | `mcp` | Run the stdio MCP server by hand; an MCP client starts the binary bare, with stdin not a terminal |
 | `lsp-server` | `list`, `install`, `uninstall`, `clean` or `status` of the auto-downloadable language servers |
 | `skill list\|info\|install\|remove\|check` | Manage the embedded public skills without Node |

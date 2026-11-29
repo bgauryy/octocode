@@ -270,7 +270,7 @@ fn run_refuses_requests_it_cannot_act_on() {
 #[test]
 fn install_without_a_github_token_says_how_to_add_one() {
     use octocode_runtime_base::providers::github::GITHUB_TOKEN_GUIDE;
-    let missing = super::super::apply::next_steps("cursor", true, false).join("\n");
+    let missing = super::super::apply::next_steps("cursor", true, None, false).join("\n");
     assert!(missing.contains("No GitHub token found"), "{missing}");
     assert!(
         missing.contains("Sign in once:    npx -y octocode-mcp auth login"),
@@ -282,14 +282,89 @@ fn install_without_a_github_token_says_how_to_add_one() {
     );
     assert!(missing.contains(GITHUB_TOKEN_GUIDE), "{missing}");
     assert!(missing.contains("restart cursor"), "{missing}");
-    let found = super::super::apply::next_steps("cursor", true, true).join("\n");
+    let found = super::super::apply::next_steps("cursor", true, None, true).join("\n");
     assert!(!found.contains("No GitHub token"), "{found}");
     assert!(
         found.contains("restart cursor so it loads the server"),
         "{found}"
     );
-    let github_only = super::super::apply::next_steps("cursor", false, true).join("\n");
+    let github_only = super::super::apply::next_steps("cursor", false, None, true).join("\n");
     assert!(github_only.contains("--enable-local true"), "{github_only}");
+    // A preset overrides local.enabled, so its hint names a preset instead.
+    let preset = super::super::apply::next_steps(
+        "cursor",
+        false,
+        Some(octocode_runtime_base::config::ToolPreset::Github),
+        true,
+    )
+    .join("\n");
+    assert!(preset.contains("--preset full"), "{preset}");
+    assert!(!preset.contains("--enable-local"), "{preset}");
+}
+
+/// `--preset` writes its value into the entry; the entry's preset, kept
+/// from an earlier entry too, decides whether it lists local tools.
+#[test]
+fn install_preset_writes_the_entry_and_decides_its_local_tools() {
+    use super::super::{entry_lists_local_tools, tools_preset_env};
+    let key = tools_preset_env().expect("preset env");
+    let written_spec = super::super::server_spec(&InstallArgs {
+        preset: Some("local".into()),
+        enable_local: Some(false),
+        ..args(false)
+    });
+    assert_eq!(written_spec.env.get(key).map(String::as_str), Some("local"));
+    let lookup = |env: &'static [(&'static str, &'static str)]| {
+        move |name: &str| env.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
+    };
+    for (env, expected) in [
+        (
+            &[
+                ("OCTOCODE_TOOLS_PRESET", "local"),
+                ("OCTOCODE_ENABLE_LOCAL", "false"),
+            ][..],
+            true,
+        ),
+        (&[("OCTOCODE_TOOLS_PRESET", "full")][..], true),
+        (
+            &[
+                ("OCTOCODE_TOOLS_PRESET", "github"),
+                ("OCTOCODE_ENABLE_LOCAL", "true"),
+            ][..],
+            false,
+        ),
+        (
+            &[
+                ("OCTOCODE_TOOLS_PRESET", "default"),
+                ("OCTOCODE_ENABLE_LOCAL", "true"),
+            ][..],
+            true,
+        ),
+        (&[("OCTOCODE_TOOLS_PRESET", "default")][..], false),
+        (&[][..], false),
+    ] {
+        assert_eq!(entry_lists_local_tools(lookup(env)), expected, "{env:?}");
+    }
+    let (_dir, path) = config_in("mcp.json");
+    let target = home(spec("cursor"), &path);
+    std::fs::write(
+        &path,
+        r#"{"mcpServers":{"octocode":{"command":"npx","env":{"OCTOCODE_TOOLS_PRESET":"github"}}}}"#,
+    )
+    .expect("seed");
+    let force = InstallArgs {
+        force: true,
+        json: true,
+        enable_local: Some(true),
+        ..args(true)
+    };
+    assert_eq!(install(&target, &force).expect("force"), 0);
+    let written: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("written")).expect("json");
+    assert_eq!(
+        written["mcpServers"]["octocode"]["env"][key], "github",
+        "a preset the user set is kept"
+    );
 }
 
 /// A reinstall over an entry keeps the env variables the user added (a token,

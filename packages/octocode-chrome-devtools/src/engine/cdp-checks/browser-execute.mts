@@ -22,8 +22,18 @@ import {
   logQueryContinuation,
   protocolOps,
 } from './plan-protocol-ops.mjs';
-import type { Payload, Session } from '../cdp-connection.mjs';
-import { originViolation, readSessionMeta } from '../session-meta.mjs';
+import {
+  connectCDP,
+  type Handler,
+  type Payload,
+  type Session,
+} from '../cdp-connection.mjs';
+import { chromeEndpoint } from '../cdp-runner-targets.mjs';
+import {
+  originViolation,
+  readSessionMeta,
+  updateSessionMeta,
+} from '../session-meta.mjs';
 import { pageOwner } from '../target-owner.mjs';
 import { errorMessage } from '../error-message.mjs';
 import type { CheckSession } from '../cdp-runner-session.mjs';
@@ -76,13 +86,38 @@ const eventCoverage = (streams: Map<string, EventStream>) =>
     boundary: 'listener registration to flow completion',
   }));
 
+/** PII-redacted summary of a native browser FedCM sign-in chooser dialog observed during `run`. */
+type FedCmPromptSummary = {
+  dialogId: string;
+  dialogType: string;
+  title: string;
+  subtitle?: string;
+  accountCount: number;
+  open: boolean;
+};
+
 /** The run failure a step error records; a timeout leaves the step's outcome unknown. */
-function stepFailure(error: unknown, step: PlanStep, index: number): Failure {
+function stepFailure(
+  error: unknown,
+  step: PlanStep,
+  index: number,
+  openFedCm?: FedCmPromptSummary
+): Failure {
   const message = errorMessage(error);
   const uncertain =
     error instanceof Error &&
     'outcomeUncertain' in error &&
     error.outcomeUncertain === true;
+  const isTimeout =
+    /timed out|CDP timeout|step deadline|step budget exhausted/i.test(message);
+  if (openFedCm && isTimeout) {
+    return {
+      step: index + 1,
+      error: message,
+      outcomeUncertain: true,
+      instruction: `Native FedCM sign-in chooser is open (${JSON.stringify(openFedCm.title || openFedCm.dialogType)}, ${openFedCm.accountCount} account(s)); ask the user to complete or dismiss sign-in before retrying.`,
+    };
+  }
   return {
     step: index + 1,
     error: message,
@@ -98,6 +133,82 @@ function stepFailure(error: unknown, step: PlanStep, index: number): Failure {
             'Inspect state before any retry; an acknowledged outcome is unavailable.',
         }
       : {}),
+  };
+}
+
+/** Passively observes native FedCM sign-in dialogs without copying account emails or names. */
+function createFedCmObserver(isPage: boolean, emit: (line: string) => void) {
+  const prompts: FedCmPromptSummary[] = [];
+  let boundSession: Session | null = null;
+  const onShown = (params: Payload) => {
+    const dialogId =
+      typeof params?.dialogId === 'string' ? params.dialogId : '';
+    const dialogType =
+      typeof params?.dialogType === 'string'
+        ? params.dialogType
+        : 'AccountChooser';
+    const title = typeof params?.title === 'string' ? params.title : '';
+    const subtitle =
+      typeof params?.subtitle === 'string' && params.subtitle
+        ? params.subtitle
+        : undefined;
+    const accountCount = Array.isArray(params?.accounts)
+      ? params.accounts.length
+      : 0;
+    prompts.push({
+      dialogId,
+      dialogType,
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      accountCount,
+      open: true,
+    });
+    emit(
+      `[FEDCM] dialogShown type=${dialogType} title=${JSON.stringify(title)} accounts=${accountCount}`
+    );
+  };
+  const onClosed = (params: Payload) => {
+    const closedId =
+      typeof params?.dialogId === 'string' ? params.dialogId : '';
+    for (const item of prompts) {
+      if (!closedId || item.dialogId === closedId) item.open = false;
+    }
+  };
+  return {
+    async attach(session: Session) {
+      if (!isPage) return;
+      if (boundSession && boundSession !== session) {
+        boundSession.off('FedCm.dialogShown', onShown);
+        boundSession.off('FedCm.dialogClosed', onClosed);
+      }
+      boundSession = session;
+      session.on('FedCm.dialogShown', onShown);
+      session.on('FedCm.dialogClosed', onClosed);
+      await session
+        .send('FedCm.enable', { disableRejectionDelay: false })
+        .catch(() => {});
+    },
+    openPrompt(): FedCmPromptSummary | undefined {
+      return prompts.findLast(item => item.open);
+    },
+    summary() {
+      return prompts.map(
+        ({ dialogType, title, subtitle, accountCount, open }) => ({
+          dialogType,
+          title,
+          ...(subtitle ? { subtitle } : {}),
+          accountCount,
+          open,
+        })
+      );
+    },
+    async dispose() {
+      if (!boundSession) return;
+      boundSession.off('FedCm.dialogShown', onShown);
+      boundSession.off('FedCm.dialogClosed', onClosed);
+      await boundSession.send('FedCm.disable').catch(() => {});
+      boundSession = null;
+    },
   };
 }
 
@@ -260,40 +371,185 @@ export async function run(connection: CheckSession, input?: unknown) {
   const journal = (row: StepRow) =>
     appendFileSync(journalArtifact, `${JSON.stringify(row)}\n`);
   let stepDeadline: number | null = null;
-  const bindConnection = (transport: Session): CheckSession => ({
-    ...connection,
-    ...transport,
-    outputDir: connection.outputDir,
-    foreground() {
-      return this.send('Page.bringToFront');
-    },
-    send(method: string, params?: Payload, sessionId?: string) {
-      const remaining =
-        stepDeadline === null ? Infinity : stepDeadline - Date.now();
-      if (remaining <= 0)
-        return Promise.reject(
-          new Error(`Browser step deadline exceeded before ${method}`)
-        );
-      const commandMs = plan.commandMs ?? plan.waitMs ?? 8000;
-      const request = transport.send(method, params, sessionId, {
-        timeoutMs: Math.min(commandMs, remaining),
-      });
-      // The step budget, not the command limit, cut this request short.
-      return remaining < commandMs
-        ? request.catch((error: unknown) => {
-            throw errorMessage(error).startsWith('CDP timeout')
-              ? new Error(
-                  `Browser step budget exhausted during ${method} (${Math.round(remaining)}ms left); raise timeoutMs`,
-                  { cause: error }
-                )
-              : error;
-          })
-        : request;
-    },
-  });
+  const explicitPort = arg('--port');
+  let activeTransport: Session = connection;
+  const reboundTransports: Session[] = [];
+  const rootListeners = new Map<string, Set<Handler>>();
+  const knownPageIds = new Set<string>(
+    typeof connection.targetInfo.id === 'string' && connection.targetInfo.id
+      ? [connection.targetInfo.id]
+      : []
+  );
+  const scopes: FrameScopes = new Map();
+  const fedcmObserver = createFedCmObserver(
+    connection.targetInfo.type === 'page',
+    log
+  );
+  let rebindInFlight: Promise<boolean> | null = null;
+
+  const isSwapDisconnect = (msg: string) =>
+    /CDP connection closed|WebSocket is not open|Target closed|Session closed|Inspected target navigated or closed/i.test(
+      msg
+    );
+
+  const bindConnection = (transport: Session): CheckSession => {
+    const isRoot = transport === connection;
+    const currentTransport = () => (isRoot ? activeTransport : transport);
+    const wrapped: CheckSession = {
+      ...connection,
+      ...transport,
+      outputDir: connection.outputDir,
+      on(event: string, fn: Handler) {
+        if (isRoot) {
+          let set = rootListeners.get(event);
+          if (!set) rootListeners.set(event, (set = new Set()));
+          set.add(fn);
+        }
+        currentTransport().on(event, fn);
+      },
+      off(event: string, fn: Handler) {
+        if (isRoot) rootListeners.get(event)?.delete(fn);
+        currentTransport().off(event, fn);
+      },
+      foreground() {
+        return this.send('Page.bringToFront');
+      },
+      send(method: string, params?: Payload, sessionId?: string) {
+        const remaining =
+          stepDeadline === null ? Infinity : stepDeadline - Date.now();
+        if (remaining <= 0)
+          return Promise.reject(
+            new Error(`Browser step deadline exceeded before ${method}`)
+          );
+        const commandMs = plan.commandMs ?? plan.waitMs ?? 8000;
+        const timeoutMs = Math.min(commandMs, remaining);
+        const invoke = () =>
+          currentTransport().send(method, params, sessionId, { timeoutMs });
+        const request = invoke().catch(async (err: unknown) => {
+          if (
+            isRoot &&
+            sessionId === undefined &&
+            explicitPort &&
+            connection.targetInfo.type === 'page' &&
+            isSwapDisconnect(errorMessage(err)) &&
+            (await tryRebindPrerenderSwap())
+          ) {
+            if (method.startsWith('Input.')) return {};
+            const retryLeft =
+              stepDeadline === null
+                ? commandMs
+                : Math.max(250, stepDeadline - Date.now());
+            return currentTransport().send(method, params, undefined, {
+              timeoutMs: Math.min(commandMs, retryLeft),
+            });
+          }
+          throw err;
+        });
+        // The step budget, not the command limit, cut this request short.
+        return remaining < commandMs
+          ? request.catch((error: unknown) => {
+              throw errorMessage(error).startsWith('CDP timeout')
+                ? new Error(
+                    `Browser step budget exhausted during ${method} (${Math.round(remaining)}ms left); raise timeoutMs`,
+                    { cause: error }
+                  )
+                : error;
+            })
+          : request;
+      },
+    };
+    return wrapped;
+  };
   const cdp = bindConnection(connection);
+
+  async function tryRebindPrerenderSwap(): Promise<boolean> {
+    if (!explicitPort || connection.targetInfo.type !== 'page') return false;
+    if (rebindInFlight) return rebindInFlight;
+    rebindInFlight = (async () => {
+      const oldId =
+        typeof cdp.targetInfo.id === 'string' ? cdp.targetInfo.id : '';
+      for (let poll = 0; poll < 5; poll++) {
+        const all = await chromeEndpoint(explicitPort)
+          .targets()
+          .catch(() => []);
+        const livePages = all.filter(
+          t =>
+            t.type === 'page' &&
+            t.subtype !== 'prerender' &&
+            Boolean(t.webSocketDebuggerUrl)
+        );
+        if (oldId && livePages.some(t => t.id === oldId)) return false;
+        const freshPages = livePages.filter(t => !knownPageIds.has(t.id));
+        const promoted =
+          freshPages.length === 1
+            ? freshPages[0]
+            : freshPages.length === 0 && livePages.length === 1
+              ? livePages[0]
+              : undefined;
+        if (promoted?.webSocketDebuggerUrl) {
+          try {
+            const nextSession = await connectCDP(
+              promoted.webSocketDebuggerUrl,
+              {
+                targetInfo: promoted,
+              }
+            );
+            reboundTransports.push(nextSession);
+            for (const [event, handlers] of rootListeners) {
+              for (const fn of handlers) nextSession.on(event, fn);
+            }
+            activeTransport = nextSession;
+            knownPageIds.add(promoted.id);
+            cdp.targetInfo = {
+              ...cdp.targetInfo,
+              id: promoted.id,
+              url: promoted.url,
+              title: promoted.title,
+            };
+            for (const entry of scopes.values()) entry.scope.dispose();
+            scopes.clear();
+            await nextSession.send('Page.enable').catch(() => {});
+            await fedcmObserver.attach(nextSession);
+            if (oldId) {
+              try {
+                const meta = readSessionMeta(explicitPort);
+                if (meta.groups) {
+                  let changed = false;
+                  const nextGroups = Object.fromEntries(
+                    Object.entries(meta.groups).map(([name, ids]) => {
+                      const idx = ids.indexOf(oldId);
+                      if (idx < 0) return [name, ids];
+                      changed = true;
+                      const copy = [...ids];
+                      copy[idx] = promoted.id;
+                      return [name, copy];
+                    })
+                  );
+                  if (changed)
+                    updateSessionMeta(explicitPort, { groups: nextGroups });
+                }
+              } catch {
+                // Sandbox may forbid writing browser-state; in-memory rebind still holds.
+              }
+            }
+            log(
+              `[PROGRESS] BROWSER rebound prerender swap ${oldId || 'page'} -> ${promoted.id} (${promoted.url})`
+            );
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        await sleep(40);
+      }
+      return false;
+    })().finally(() => {
+      rebindInFlight = null;
+    });
+    return rebindInFlight;
+  }
+
   const results: StepRow[] = [],
-    scopes: FrameScopes = new Map(),
     sessionScopes = new Map<string, DisposableScope>(),
     streams = new Map<string, EventStream>(),
     artifacts = new Map<unknown, string>();
@@ -387,6 +643,16 @@ export async function run(connection: CheckSession, input?: unknown) {
     }
   };
   const execute = async () => {
+    if (explicitPort && connection.targetInfo.type === 'page') {
+      const initialPages = await chromeEndpoint(explicitPort)
+        .targets()
+        .catch(() => []);
+      for (const page of initialPages) {
+        if (page.type === 'page' && page.subtype !== 'prerender')
+          knownPageIds.add(page.id);
+      }
+    }
+    await fedcmObserver.attach(activeTransport);
     const originGuard = await attachOriginGuard(cdp, allowOrigins);
     try {
       await enablePlanDomains(state);
@@ -470,7 +736,12 @@ export async function run(connection: CheckSession, input?: unknown) {
             ).file;
           row.status = 'failed';
           row.error = errorMessage(error);
-          const failed = stepFailure(error, step, index);
+          const failed = stepFailure(
+            error,
+            step,
+            index,
+            fedcmObserver.openPrompt()
+          );
           if (!step.optional) {
             failure = failed;
             break;
@@ -540,6 +811,15 @@ export async function run(connection: CheckSession, input?: unknown) {
           .send('Target.detachFromTarget', { sessionId })
           .catch(() => {});
     }
+    const fedcmPrompts = fedcmObserver.summary();
+    await fedcmObserver.dispose();
+    for (const rebound of reboundTransports) {
+      try {
+        rebound.close();
+      } catch {
+        // Already closed.
+      }
+    }
     const result = {
       ok: !failure,
       failure,
@@ -550,6 +830,7 @@ export async function run(connection: CheckSession, input?: unknown) {
       completedSteps: results.filter(r => r.status === 'complete').length,
       failedOptionalSteps,
       steps: results,
+      ...(fedcmPrompts.length ? { fedcmPrompts } : {}),
       coverage: {
         executedSteps: results.length,
         unvisitedSteps: plan.steps.length - results.length,

@@ -8,7 +8,7 @@ use support::Workspace;
 async fn schema_availability_is_independent_of_invocation_prerequisites() {
     let server = wiremock::MockServer::start().await;
     let workspace = Workspace::new();
-    for (beta, key) in [(false, false), (false, true), (true, false), (true, true)] {
+    for key in [false, true] {
         let availability = async |tool: &str| {
             let mut command = workspace.cli();
             if matches!(tool, "graphBuild" | "graphQuery") {
@@ -22,7 +22,6 @@ async fn schema_availability_is_independent_of_invocation_prerequisites() {
                 .env("OCTOCODE_STORAGE_MODE", "persistent")
                 .env("TOOLS_TO_RUN", "localFetch")
                 .env("DISABLE_TOOLS", "localFetch,clasify")
-                .env("OCTOCODE_BETA", if beta { "true" } else { "false" })
                 .env(
                     "OCTOCODE_TYPESAFE_KEY",
                     if key { "fixture-key" } else { "" },

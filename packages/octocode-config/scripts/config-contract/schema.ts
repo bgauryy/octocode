@@ -83,6 +83,19 @@ const field = z.discriminatedUnion('type', [
   enumField,
 ]);
 
+// Which released tools a preset lists: each stated property must match; none keeps every one.
+const toolPresetSelector = z.strictObject({
+  section: z.string().min(1).optional(),
+  family: z.string().min(1).optional(),
+});
+export type ToolPresetSelector = z.input<typeof toolPresetSelector>;
+
+// A preset's declared selector and the tool names it resolves to, in tool-contract order.
+const toolPreset = z.strictObject({
+  select: toolPresetSelector,
+  tools: uniqueStrings(z.string().min(1)),
+});
+
 const section = z.strictObject({
   title: z.string().min(1),
   typeName: typeName.optional(),
@@ -96,6 +109,7 @@ export const contractSchema = z.strictObject({
     runtimeSurfaces: uniqueStrings(z.string().regex(/^[a-z][a-z0-9]*$/)),
   }),
   environment: z.record(envName, environmentOnly),
+  toolPresets: z.record(z.string().regex(/^[a-z][a-z0-9]*$/), toolPreset),
   sections: z.record(
     z.string().regex(/^(|[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)*)$/),
     section

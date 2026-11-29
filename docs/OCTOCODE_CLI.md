@@ -23,7 +23,7 @@ GitHub code search and private repositories need a GitHub sign-in: `npx -y octoc
 | Read what output fields mean | `octocode-mcp schema localSearch --view output` |
 | Run a saved request, or read one from stdin | `octocode-mcp localFetch --input request.json` or `octocode-mcp localFetch --input -` |
 | Judge piped command output with `clasify` | `<cmd> 2>&1 \| octocode-mcp clasify --content - '<json>'`. [Details](OCTOCODE_CLASIFY.md#from-a-pipe-cli) |
-| Connect an MCP client | `octocode-mcp install --ide <id> --enable-local true`. [Install options](OCTOCODE_MCP.md#install-options) |
+| Connect an MCP client | `octocode-mcp install --ide <id> --enable-local true`, or `--preset full\|local\|github` for a whole tool set. [Install options](OCTOCODE_MCP.md#install-options) · [Tool presets](CONFIGURATION.md#tool-presets) |
 | Start the MCP server by hand | `octocode-mcp mcp` (an MCP client runs `octocode-mcp` bare) |
 
 The CLI lists 14 tools by default, including clone and security tools. A classification key adds `clasify`. Each call takes a JSON envelope with `queries`, or an issued `cursor` alone. `octocode-mcp <tool> --help` shows examples for every form of that tool. [Tool reference](OCTOCODE_TOOLS.md) · [Availability and opt-ins](CONFIGURATION.md#tool-availability-cli-and-mcp)

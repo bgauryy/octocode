@@ -6,7 +6,7 @@ use octocode_test_support::json_fixture;
 use serde_json::json;
 
 fn beta_runtime(workspace: &Workspace) -> ToolRuntime {
-    workspace.runtime(&[("OCTOCODE_BETA", "true".into())])
+    workspace.runtime(&[])
 }
 
 // ---------- one count vocabulary ----------

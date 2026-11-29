@@ -360,4 +360,12 @@ fn a_catalog_with_no_available_tool_names_the_settings_to_check() {
     };
     assert!(error.contains("TOOLS_TO_RUN"), "{error}");
     assert!(error.contains("DISABLE_TOOLS"), "{error}");
+    assert!(
+        error.contains(
+            octocode_runtime_base::config::field::TOOLS_PRESET
+                .env_name()
+                .unwrap()
+        ),
+        "{error}"
+    );
 }

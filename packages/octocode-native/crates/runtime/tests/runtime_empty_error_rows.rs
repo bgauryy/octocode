@@ -107,7 +107,6 @@ async fn every_tool_empty_and_error_row_meets_the_row_contract() {
         &[
             ("GITHUB_API_URL", format!("{}/api/v3", server.uri())),
             ("OCTOCODE_ALLOW_PRIVATE_REGISTRY", "true".into()),
-            ("OCTOCODE_BETA", "true".into()),
             ("OCTOCODE_TYPESAFE_KEY", "b2-secret".into()),
             ("OCTOCODE_TYPESAFE_HOST", server.uri()),
         ],
@@ -234,7 +233,7 @@ async fn every_tool_empty_and_error_row_meets_the_row_contract() {
 async fn a_missing_path_gets_one_recovery_form_on_every_local_tool() {
     let workspace = Workspace::new();
     workspace.write("src/a.rs", "fn alpha() {}\n");
-    let runtime = workspace.runtime(&[("OCTOCODE_BETA", "true".into())]);
+    let runtime = workspace.runtime(&[]);
     for (tool, row) in [
         (
             "localSearch",

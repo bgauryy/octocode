@@ -258,7 +258,7 @@ function managedLaunchArgs(launch: LaunchOptions) {
     '--no-default-browser-check',
     '--disable-background-mode',
     ...(launch.isolated
-      ? []
+      ? ['--enable-unsafe-extension-debugging']
       : [`--profile-directory=${launch.profile}`, '--restore-last-session']),
     ...displayArgs(launch.headless, launch.os),
     ...sandboxArgs(launch.os, launch.noSandbox),

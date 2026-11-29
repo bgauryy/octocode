@@ -109,6 +109,7 @@ fn pass_env_copies_exactly_the_forwarded_variables_this_shell_sets() {
     });
     let forwarded = [
         super::super::local_enabled_env().expect("local env"),
+        super::super::tools_preset_env().expect("preset env"),
         super::super::PASS_ENV_TOKEN,
     ];
     for key in forwarded {

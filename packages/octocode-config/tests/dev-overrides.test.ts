@@ -28,7 +28,7 @@ describe('configFieldEnvName', () => {
     expect(configFieldEnvName('classification.api')).toBe(
       'OCTOCODE_TYPESAFE_KEY'
     );
-    expect(configFieldEnvName('local.beta')).toBe('OCTOCODE_BETA');
+    expect(configFieldEnvName('tools.preset')).toBe('OCTOCODE_TOOLS_PRESET');
   });
 
   it('is undefined for an unknown path', () => {

@@ -120,11 +120,9 @@ fn validation_covers_types_paths_and_warnings() {
 #[test]
 fn all_fields_and_source_quirk_resolve() {
     let env = BTreeMap::from([
-        ("OCTOCODE_BETA".into(), "true".into()),
         ("OCTOCODE_LSP_PREWARM".into(), "sometimes".into()),
     ]);
     let out = resolve_config(&input(env, None));
-    assert!(out.resolved.local.beta);
     // `sometimes` is not a prewarm mode: the setting keeps its default and says so.
     assert_eq!(out.resolved.lsp.prewarm, LspPrewarm::Targeted);
     assert!(

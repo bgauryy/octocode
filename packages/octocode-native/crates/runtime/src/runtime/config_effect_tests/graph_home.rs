@@ -40,8 +40,8 @@ async fn graph_home_keeps_the_workspace_untouched() {
     std::fs::write(cwd.path().join("a.ts"), "export const a = 1;\n").expect("source");
     let before = tree(cwd.path());
     let graphs = home.path().join("graphs");
-    let rc = json!({"local":{"beta":true,"graphHome":graphs}});
-    let tools = runtime(home.path(), cwd.path(), &rc);
+    let rc = json!({"local":{"graphHome":graphs}});
+    let tools = graph_runtime(home.path(), cwd.path(), &rc);
 
     let built = call(&tools, "graphBuild", json_fixture(r#"{"path": "."}"#)).await;
     assert!(data(&built).get("errorCode").is_none(), "{}", data(&built));
@@ -68,11 +68,7 @@ async fn graph_home_keeps_the_workspace_untouched() {
     );
 
     // Unset, the snapshot goes to the workspace as before.
-    let tools = runtime(
-        home.path(),
-        cwd.path(),
-        &json_fixture(r#"{"local": {"beta": true}}"#),
-    );
+    let tools = graph_runtime(home.path(), cwd.path(), &json_fixture(r#"{}"#));
     let built = call(&tools, "graphBuild", json_fixture(r#"{"path": "."}"#)).await;
     assert!(data(&built).get("errorCode").is_none(), "{}", data(&built));
     assert_eq!(snapshot_ids(&cwd.path().join(".octocode/graph")).len(), 1);
@@ -91,11 +87,7 @@ async fn graph_home_builds_a_checkout_outside_the_workspace() {
     std::fs::write(checkout.join("b.ts"), "export const b = 2;\n").expect("source");
     let path = checkout.to_string_lossy().into_owned();
 
-    let tools = runtime(
-        home.path(),
-        cwd.path(),
-        &json_fixture(r#"{"local": {"beta": true}}"#),
-    );
+    let tools = graph_runtime(home.path(), cwd.path(), &json_fixture(r#"{}"#));
     let refused = call(&tools, "graphBuild", json!({"path":path})).await;
     assert_eq!(
         data(&refused)["errorCode"],
@@ -110,8 +102,8 @@ async fn graph_home_builds_a_checkout_outside_the_workspace() {
     );
 
     let graphs = home.path().join("graphs");
-    let rc = json!({"local":{"beta":true,"graphHome":graphs}});
-    let tools = runtime(home.path(), cwd.path(), &rc);
+    let rc = json!({"local":{"graphHome":graphs}});
+    let tools = graph_runtime(home.path(), cwd.path(), &rc);
     let built = call(&tools, "graphBuild", json!({"path":path})).await;
     assert!(data(&built).get("errorCode").is_none(), "{}", data(&built));
     let stats = call(
@@ -133,8 +125,8 @@ async fn graph_home_inside_the_scanned_path_is_refused() {
     let cwd = tempfile::tempdir().expect("cwd");
     std::fs::write(cwd.path().join("a.ts"), "export const a = 1;\n").expect("source");
     let graphs = cwd.path().join("graphs");
-    let rc = json!({"local":{"beta":true,"graphHome":graphs}});
-    let tools = runtime(home.path(), cwd.path(), &rc);
+    let rc = json!({"local":{"graphHome":graphs}});
+    let tools = graph_runtime(home.path(), cwd.path(), &rc);
     let refused = call(&tools, "graphBuild", json_fixture(r#"{"path": "."}"#)).await;
     assert_eq!(
         data(&refused)["errorCode"],
@@ -165,8 +157,8 @@ async fn graph_home_keeps_what_the_user_has_there() {
         .expect("open")
         .set_times(std::fs::FileTimes::new().set_modified(aged))
         .expect("age");
-    let rc = json!({"local":{"beta":true,"graphHome":graphs}});
-    let tools = runtime(home.path(), cwd.path(), &rc);
+    let rc = json!({"local":{"graphHome":graphs}});
+    let tools = graph_runtime(home.path(), cwd.path(), &rc);
 
     for _ in 0..2 {
         let built = call(&tools, "graphBuild", json_fixture(r#"{"path": "."}"#)).await;
@@ -202,8 +194,8 @@ async fn graph_home_is_no_read_root_for_local_tools() {
     std::fs::create_dir_all(graphs.join("notes")).expect("notes");
     let diary = graphs.join("notes/diary.txt");
     std::fs::write(&diary, "private").expect("diary");
-    let rc = json!({"local":{"beta":true,"graphHome":graphs}});
-    let tools = runtime(home.path(), cwd.path(), &rc);
+    let rc = json!({"local":{"graphHome":graphs}});
+    let tools = graph_runtime(home.path(), cwd.path(), &rc);
 
     let built = call(&tools, "graphBuild", json_fixture(r#"{"path": "."}"#)).await;
     assert!(data(&built).get("errorCode").is_none(), "{}", data(&built));

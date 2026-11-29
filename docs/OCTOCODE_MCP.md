@@ -13,7 +13,7 @@ Both uses run the same native binary, tools and settings. The package needs Node
 ## Quick start
 
 1. Run `npx -y octocode-mcp install --list` to see supported clients and their configuration files.
-2. Run `npx -y octocode-mcp install --ide cursor --enable-local true`, replacing `cursor` with your client ID. `--enable-local true` adds the tools that search and read code on this machine; without it, the server lists only the GitHub and package tools. [Install options](#install-options)
+2. Run `npx -y octocode-mcp install --ide cursor --enable-local true`, replacing `cursor` with your client ID. `--enable-local true` adds the tools that search and read code on this machine; without it, the server lists only the GitHub and package tools. Or name the whole set with `--preset full`, `local` or `github` instead. [Tool presets](#choose-a-tool-preset) · [Install options](#install-options)
 3. Sign in to GitHub: `npx -y octocode-mcp auth login`. Without a token, GitHub tools run anonymously, with no code search or private repositories. [Sign-in steps](AUTHENTICATION.md#oauth-device-login) · [Other ways to add a token](CONFIGURATION.md#github-token-for-mcp)
 4. Restart the client. In a project with a README, ask **"Use Octocode to read the first line of README.md."** The answer quotes that line, read with `localFetch`.
 
@@ -37,11 +37,34 @@ After a global install, the entry can start the installed command instead: `"com
 
 Add `--dry-run` to preview the entry, and run `npx -y octocode-mcp install --ide <id> --check` to check an existing one. The default scope is `home`. Use `--scope workspace` for the project's configuration file, or `--scope local` for Claude Code's entry for the current directory. `--method bunx` or `--method pnpm` starts the server with that runner instead of `npx`. `--remove` deletes the entry. `--rollback <FILE>` restores a `.bak` file that an earlier install left. An entry that differs from the one Octocode writes needs `--force` to replace it.
 
-When no GitHub token is found, `install` prints how to add one; `--json` reports it as `githubToken`. `--check` also warns when the entry's launcher (`npx`, `bunx`, `pnpm` or a native `octocode-mcp`) is not on PATH (`launcherOnPath` in JSON), and `--dry-run` says when an entry that differs needs `--force` (`needsForce`). A reinstall, `--force` included, keeps the env variables you added to the entry. `--pass-env` copies `GITHUB_TOKEN` and `OCTOCODE_ENABLE_LOCAL` from your shell into the client's configuration file, which then stores the token in plain text. [GitHub token for MCP](CONFIGURATION.md#github-token-for-mcp)
+When no GitHub token is found, `install` prints how to add one; `--json` reports it as `githubToken`. `--check` also warns when the entry's launcher (`npx`, `bunx`, `pnpm` or a native `octocode-mcp`) is not on PATH (`launcherOnPath` in JSON), and `--dry-run` says when an entry that differs needs `--force` (`needsForce`). A reinstall, `--force` included, keeps the env variables you added to the entry. `--preset <default|full|local|github>` writes `OCTOCODE_TOOLS_PRESET` into the entry ([Choose a tool preset](#choose-a-tool-preset)). `--pass-env` copies `GITHUB_TOKEN`, `OCTOCODE_ENABLE_LOCAL` and `OCTOCODE_TOOLS_PRESET` from your shell into the client's configuration file, which then stores the token in plain text. [GitHub token for MCP](CONFIGURATION.md#github-token-for-mcp)
 
 ## Tools and opt-ins
 
-The contract has 17 tools. MCP exposes 7 by default: the GitHub and package tools. Local tools need `OCTOCODE_ENABLE_LOCAL=true`. Graph tools come from the separate [Octocode Graph](../packages/octocode-graph/README.md) MCP server. Cloning, advisory lookups and classification have their own opt-ins. Check your client's tool list after a restart. [Availability and opt-ins](CONFIGURATION.md#tool-availability-cli-and-mcp)
+The contract has 17 tools. MCP exposes 7 by default: the GitHub and package tools. Local tools need `OCTOCODE_ENABLE_LOCAL=true`, or a [tool preset](#choose-a-tool-preset) names the whole set. Graph tools come from the separate [Octocode Graph](../packages/octocode-graph/README.md) MCP server. Cloning, advisory lookups and classification have their own opt-ins. Check your client's tool list after a restart. [Availability and opt-ins](CONFIGURATION.md#tool-availability-cli-and-mcp)
+
+### Choose a tool preset
+
+`OCTOCODE_TOOLS_PRESET` picks the whole tool set in one variable, and when it is not `default` it overrides every other tool setting (`TOOLS_TO_RUN`, `DISABLE_TOOLS`, `OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`), with a startup warning for each one set.
+
+| Preset | Tools |
+|---|---|
+| `default` | The GitHub and package tools, plus each section its own setting turns on |
+| `full` | Every released tool |
+| `local` | The local tools only: nothing leaves the machine |
+| `github` | The GitHub tools only |
+
+The exact tools of each preset: [tool presets](CONFIGURATION.md#tool-presets).
+
+```json
+{
+  "env": {
+    "OCTOCODE_TOOLS_PRESET": "local"
+  }
+}
+```
+
+`npx -y octocode-mcp install --ide <id> --preset full` writes it for you. Only the home sets a preset: a repository's `.octocode/.env` or `.octocoderc` cannot. [Tool presets](CONFIGURATION.md#tool-presets)
 
 If the same workspace appears twice in your client, check whether both a plugin and a manual entry connect it. Keep one entry for that workspace and configuration.
 
@@ -57,7 +80,7 @@ Set `TOOLS_TO_RUN` to a comma-separated list in the existing server entry's `env
 }
 ```
 
-Keep the tools needed for follow-up reads as part of the list. For a project-level allowlist, set `tools.enabled` in `.octocode/.octocoderc` under the server's working directory. A tool still needs its opt-in, and `tools.disabled` takes precedence. Restart the MCP server after a change, then check `tools/list` again. [Configuration and opt-ins](CONFIGURATION.md#tool-availability-cli-and-mcp)
+Keep the tools needed for follow-up reads as part of the list. For a project-level allowlist, set `tools.enabled` in `.octocode/.octocoderc` under the server's working directory. A tool still needs its opt-in, `tools.disabled` takes precedence, and a preset other than `default` ignores both lists. Restart the MCP server after a change, then check `tools/list` again. [Configuration and opt-ins](CONFIGURATION.md#tool-availability-cli-and-mcp)
 
 ### Example: a localFetch call
 

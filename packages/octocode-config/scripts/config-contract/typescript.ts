@@ -193,6 +193,8 @@ export interface ApiKeySpec {
 }
 /** Every API key a person sets, in declaration order: credentials of type key, then credential settings. */
 export const API_KEYS: readonly ApiKeySpec[] = ${JSON.stringify(environment.apiKeys, null, 2)};
+/** The tools each non-default preset lists on MCP, in tool-contract order. */
+export const TOOL_PRESETS: Readonly<Record<${Object.keys(contract.toolPresets).map(name => JSON.stringify(name)).join(' | ')}, readonly string[]>> = ${JSON.stringify(Object.fromEntries(Object.entries(contract.toolPresets).map(([name, preset]) => [name, preset.tools])))};
 export const ENV_CREDENTIAL_VARS = ${JSON.stringify(environment.credentialNames)} as const;
 export const PROTECTED_KEY_NAMES = ${JSON.stringify(environment.protectedNames)} as const;
 export const HOME_TRUSTED_ENV_KEYS = ${JSON.stringify(environment.homeTrusted)} as const;

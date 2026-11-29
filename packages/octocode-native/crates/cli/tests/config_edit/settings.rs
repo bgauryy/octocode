@@ -157,15 +157,15 @@ fn get_of_an_undeclared_key_keeps_reading_the_environment_layers() {
 #[test]
 fn check_counts_a_setting_held_in_an_octocoderc() {
     let workspace = Workspace::new();
-    for key in ["local.beta", "OCTOCODE_BETA"] {
+    for key in ["tools.enableClone", "OCTOCODE_ENABLE_CLONE"] {
         assert_eq!(
             config(&workspace, &["check", key]).status.code(),
             Some(1),
             "{key}"
         );
     }
-    home_rc(&workspace, r#"{"local":{"beta":true}}"#);
-    for key in ["local.beta", "OCTOCODE_BETA"] {
+    home_rc(&workspace, r#"{"tools":{"enableClone":true}}"#);
+    for key in ["tools.enableClone", "OCTOCODE_ENABLE_CLONE"] {
         let output = config(&workspace, &["check", key]);
         assert_eq!(output.status.code(), Some(0), "{key}: {}", text(&output));
         assert!(text(&output).contains(": set"), "{}", text(&output));
@@ -209,8 +209,8 @@ fn list_reports_every_setting_with_value_source_and_default() {
     assert_eq!(row("lsp.prewarm")["value"], "off");
     assert_eq!(row("lsp.prewarm")["source"], "home");
     assert_eq!(row("lsp.prewarm")["default"], "targeted");
-    assert_eq!(row("local.beta")["source"], "default");
-    assert_eq!(row("local.beta")["value"], false);
+    assert_eq!(row("tools.enableClone")["source"], "default");
+    assert_eq!(row("tools.enableClone")["value"], false);
     assert_eq!(row(HOST_PATH)["workspace"], "no");
     assert!(
         row(HOST_PATH)["default"]

@@ -160,7 +160,6 @@ async fn saved_github_pages_check_current_home_credentials_before_any_provider_r
             ("OCTOCODE_STORAGE_MODE", "persistent".into()),
             ("GITHUB_TOKEN", "".into()),
             ("GITHUB_API_URL", format!("{}/api/v3", server.uri())),
-            ("OCTOCODE_BETA", "true".into()),
             ("OCTOCODE_TYPESAFE_KEY", "fixture".into()),
             ("OCTOCODE_TYPESAFE_HOST", server.uri()),
         ];

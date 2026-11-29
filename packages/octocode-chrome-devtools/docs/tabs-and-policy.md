@@ -6,14 +6,14 @@ allowlist are stored in `<workspace>/.octocode/octocode-chrome-devtools/tmp/brow
 
 ## Tab groups
 
-`group` `{action, name?, urls?, private?, background?, newWindow?, tab?, port}` manages named tab groups on one browser port. A **private** group (the default) is one isolated browser context (`Target.createBrowserContext`): its tabs share cookies and storage with each other and with nothing else, like incognito. `private: false` puts the tabs in the default context. Chrome's visual tab groups cannot be created over CDP (verified on Chrome 158); a group here is a named, ordered set of targets.
+`group` `{action, name?, urls?, private?, background?, newWindow?, tab?, port}` manages named tab groups on one browser port. Most flows need only a simple fresh isolated browser or tab (`open`); on `open`, `group` (`true` / `"Octocode🐙"`) applies **only** when opening a session with user credentials (`cookies`, `attach`, or `launch.profile`), where `"Octocode🐙"` separates agent tabs in a purple Chrome tab-strip group. A **private** group (`group` default) is one isolated browser context (`Target.createBrowserContext`): its tabs share cookies and storage with each other and with nothing else, like incognito. `private: false` (and credentialed `open` with `group`) puts the tabs in the default context and synchronizes a visual tab group pill in Chrome's tab strip (purple for `'Octocode🐙'`).
 
-| Action  | Fields                                                                                                                                  | Effect                                                                                                                                  |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `open`  | `name?` (letters, digits, `.` `_` `-`, at most 64; generated `g-xxxxxx` when omitted), `urls?`, `private?`, `background?`, `newWindow?` | Creates the group, its context when private, and one tab per URL (`http(s)` or `about:blank`). Refuses a name that exists               |
-| `add`   | `name`, `urls` (non-empty), `background?`                                                                                               | Appends tabs in the group's own context. An unknown name lists the known groups                                                         |
-| `list`  | none                                                                                                                                    | Every group: `name`, `private`, `tabCount`, tabs `{targetId, url, title?, alive}`                                                       |
-| `close` | `name`, `tab?`                                                                                                                          | With `tab` (a targetId of the group): closes that tab, the group stays. Without: closes every tab, disposes the context, frees the name |
+| Action  | Fields                                                                                                                                                           | Effect                                                                                                                                  |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `open`  | `name?` (letters, digits, emoji, `.` `_` `-`, single spaces, max 64; `'Octocode🐙'` for credentialed sessions), `urls?`, `private?`, `background?`, `newWindow?` | Creates the group, its context when private, and one tab per URL (`http(s)` or `about:blank`). Refuses a name that exists               |
+| `add`   | `name`, `urls` (non-empty), `background?`                                                                                                                        | Appends tabs in the group's own context. An unknown name lists the known groups                                                         |
+| `list`  | none                                                                                                                                                             | Every group: `name`, `private`, `tabCount`, tabs `{targetId, url, title?, alive}`                                                       |
+| `close` | `name`, `tab?`                                                                                                                                                   | With `tab` (a targetId of the group): closes that tab, the group stays. Without: closes every tab, disposes the context, frees the name |
 
 Examples (replies are JSON):
 
@@ -34,9 +34,19 @@ group close {name:"shop"}                                    -> {group, closed:t
 
 The raw argv is `group <action> [--name N] [--urls a,b] [--no-private] [--background] [--new-window] [--tab ID] --port N`.
 
-## Attach
+## Default user browser and attach
 
-`open --port N --attach --acknowledge` (typed `attach: true` and `acknowledge: true`) connects only to a Chrome already listening on that exact port. It never
+### Default browser (`defaultBrowser: true`)
+
+Google Chrome 136+ ignores external `--remote-debugging-port` on its default `User Data` directory, and Chrome 146+ Device Bound Session Credentials (DBSC) bind short-lived session refresh to the live browser's hardware key. To work inside the user's running default Chrome (with user permission):
+
+1. In Chrome, open `chrome://inspect/#remote-debugging` and enable **"Allow remote debugging for this browser instance"** (writes `DevToolsActivePort` as a WebSocket-only browser endpoint).
+2. Call `open` with `{ defaultBrowser: true, acknowledge: true, port: 9223, url: "https://app.example.com", allowOrigins: ["https://app.example.com"] }` (CLI: `open --port 9223 --default-browser true --acknowledge true --url https://app.example.com`).
+3. Click **Allow** once in Chrome. A persistent loopback bridge (`default-browser-bridge.mts`) holds a single upstream WebSocket so later `run`, `targets`, `group`, and `check` calls do not re-prompt, synthesizes `/json/*` and `/devtools/page/<id>`, defaults `group` to `'Octocode🐙'`, refuses `Browser.close`, and stops **only** the local bridge on `cleanup` (`userBrowserPreserved: true`). On Dock-launched Chrome without `--enable-unsafe-extension-debugging`, `'Octocode🐙'` tracks tabs logically by exact `targetId` without installing unpacked helpers.
+
+### Attach (`attach: true`)
+
+`open --port N --attach --acknowledge` (typed `attach: true` and `acknowledge: true`) connects only to a Chrome already listening with an HTTP+WS debugging port on that exact port. It never
 launches a browser and never scans other ports; with nothing listening it fails and says nothing
 was launched. The reply states `attached: true`, `browserVersion`, `profile` (`isolated`,
 `headless isolated` or `unknown`; a real profile cannot be told from a separate one over CDP, so it

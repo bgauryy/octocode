@@ -50,7 +50,7 @@ test('isolatedEnv replaces homes, caches, prefix and temp, and drops tokens and 
   const dirs = { home: '/r/home', tmp: '/r/t', npmCache: '/r/cache', globalPrefix: '/r/global' };
   const env = isolatedEnv({
     PATH: '/bin', HOME: '/Users/me', GITHUB_TOKEN: 'real', gh_token: 'real', OCTOCODE_HOME: '/Users/me/.octocode',
-    OCTOCODE_BETA: '1', npm_config_prefix: '/usr/local', NODE_OPTIONS: '--inspect', TOOLS_TO_RUN: 'x',
+    OCTOCODE_ENABLE_LOCAL: '1', npm_config_prefix: '/usr/local', NODE_OPTIONS: '--inspect', TOOLS_TO_RUN: 'x',
   }, dirs, 'linux');
   assert.equal(env.PATH, '/bin');
   assert.equal(env.HOME, '/r/home');
@@ -59,7 +59,7 @@ test('isolatedEnv replaces homes, caches, prefix and temp, and drops tokens and 
   assert.equal(env.TMPDIR, '/r/t');
   assert.equal(env.npm_config_prefix, '/r/global');
   assert.equal(env.npm_config_cache, '/r/cache');
-  for (const name of ['GITHUB_TOKEN', 'gh_token', 'OCTOCODE_BETA', 'NODE_OPTIONS', 'TOOLS_TO_RUN']) assert.equal(env[name], undefined, name);
+  for (const name of ['GITHUB_TOKEN', 'gh_token', 'OCTOCODE_ENABLE_LOCAL', 'NODE_OPTIONS', 'TOOLS_TO_RUN']) assert.equal(env[name], undefined, name);
   assert.equal(env.APPDATA, undefined);
   assert.equal(isolatedEnv({}, dirs, 'win32').LOCALAPPDATA, join('/r/home', 'AppData', 'Local'));
 });

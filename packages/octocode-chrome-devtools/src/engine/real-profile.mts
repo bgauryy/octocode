@@ -7,7 +7,7 @@ import { execFileSync } from 'child_process';
 import { existsSync, readdirSync, readlinkSync } from 'fs';
 import { basename, dirname, join } from 'path';
 
-type BrowserFamily =
+export type BrowserFamily =
   'chrome' | 'chrome-canary' | 'chrome-for-testing' | 'chromium' | 'brave';
 
 const FAMILY_PATTERNS: [BrowserFamily, RegExp][] = [

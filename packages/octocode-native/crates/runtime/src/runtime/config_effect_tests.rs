@@ -5,6 +5,7 @@
 //! fails here.
 use crate::runtime::{Channel, ToolRuntime};
 use octocode_runtime_base::execution::RuntimeLimits;
+use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::outcome::ToolOutcome;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -22,6 +23,21 @@ fn runtime(home: &Path, cwd: &Path, rc: &Value) -> ToolRuntime {
 
 /// [`runtime`] under the internal `limits` instead of the constants.
 fn runtime_with(home: &Path, cwd: &Path, rc: &Value, limits: RuntimeLimits) -> ToolRuntime {
+    runtime_on(RuntimeSurface::Mcp, home, cwd, rc, limits)
+}
+
+/// A runtime for the beta graph tools, which run on the CLI surface only.
+fn graph_runtime(home: &Path, cwd: &Path, rc: &Value) -> ToolRuntime {
+    runtime_on(RuntimeSurface::Cli, home, cwd, rc, RuntimeLimits::DEFAULT)
+}
+
+fn runtime_on(
+    surface: RuntimeSurface,
+    home: &Path,
+    cwd: &Path,
+    rc: &Value,
+    limits: RuntimeLimits,
+) -> ToolRuntime {
     // An MCP host lists the local tools only once it turns them on.
     let env = BTreeMap::from([
         (
@@ -48,7 +64,7 @@ fn runtime_with(home: &Path, cwd: &Path, rc: &Value, limits: RuntimeLimits) -> T
             project_config_file: FileInput::Missing {
                 path: cwd.join(".octocode/.octocoderc"),
             },
-            runtime_surface: RuntimeSurface::Mcp,
+            runtime_surface: surface,
         },
         limits,
     )
@@ -57,13 +73,14 @@ fn runtime_with(home: &Path, cwd: &Path, rc: &Value, limits: RuntimeLimits) -> T
 
 async fn call(runtime: &ToolRuntime, tool: &str, row: Value) -> ToolOutcome {
     let admission = runtime.admit("effect".into()).expect("admitted");
+    // A beta tool has no MCP channel.
+    let channel = if ToolId::from_name(tool).is_some_and(ToolId::is_beta) {
+        Channel::Cli
+    } else {
+        Channel::Mcp
+    };
     runtime
-        .execute(
-            admission,
-            tool.into(),
-            json!({"queries":[row]}),
-            Channel::Mcp,
-        )
+        .execute(admission, tool.into(), json!({"queries":[row]}), channel)
         .await
         .expect("call")
 }
@@ -402,7 +419,7 @@ async fn credential_files_setting_opens_local_reads_only() {
     .expect("env");
     std::fs::write(cwd.path().join("a.ts"), "export const a = 1;\n").expect("source");
     let run = |rc: Value| {
-        let runtime = runtime(home.path(), cwd.path(), &rc);
+        let runtime = graph_runtime(home.path(), cwd.path(), &rc);
         async move {
             let fetched = call(&runtime, "localFetch", json_fixture(r#"{"path": ".env"}"#)).await;
             let found = call(
@@ -425,7 +442,7 @@ async fn credential_files_setting_opens_local_reads_only() {
             )
         }
     };
-    let (fetched, found, _) = run(json_fixture(r#"{"local": {"beta": true}}"#)).await;
+    let (fetched, found, _) = run(json_fixture(r#"{}"#)).await;
     assert_eq!(
         fetched["data"]["errorCode"], "pathPolicyDenied",
         "{fetched}"
@@ -441,7 +458,6 @@ async fn credential_files_setting_opens_local_reads_only() {
 
     let (fetched, found, built) = run(json_fixture(
         r#"{
-            "local": {"beta": true},
             "security": {"credentialFiles": "allow"}
         }"#,
     ))

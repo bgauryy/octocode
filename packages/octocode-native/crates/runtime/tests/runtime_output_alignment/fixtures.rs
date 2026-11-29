@@ -351,7 +351,7 @@ fn merged(base: &Value, extra: &Value) -> Value {
 /// The local tools over the fixture workspace: no provider, no network.
 pub(super) fn local() -> World {
     let workspace = workspace();
-    let runtime = workspace.runtime(&[("OCTOCODE_BETA", "true".into())]);
+    let runtime = workspace.runtime(&[]);
     let mut cases = search_cases();
     cases.extend(code_cases());
     cases.extend(graph_cases());

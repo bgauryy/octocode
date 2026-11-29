@@ -88,6 +88,57 @@ async function rootBackendId(cdp: CheckSession, ROOT: string): Promise<number> {
   return (await cdp.send('DOM.describeNode', { nodeId })).node.backendNodeId;
 }
 
+/** Passively inspects registered Chrome 150+ WebMCP tools on top-level snapshots; silent when unsupported or empty. */
+async function probeWebMcpTools(cdp: CheckSession): Promise<
+  {
+    name: string;
+    frameId: string;
+    readOnly: boolean;
+    description?: string;
+  }[]
+> {
+  const discovered = new Map<
+    string,
+    {
+      name: string;
+      frameId: string;
+      readOnly: boolean;
+      description?: string;
+    }
+  >();
+  const onAdded = (payload: {
+    tools?: {
+      frameId?: string;
+      name?: string;
+      description?: string;
+      annotations?: { readOnly?: boolean };
+    }[];
+  }) => {
+    for (const tool of payload?.tools ?? []) {
+      if (typeof tool?.name !== 'string' || !tool.name) continue;
+      const frameId = typeof tool.frameId === 'string' ? tool.frameId : '';
+      discovered.set(`${frameId}::${tool.name}`, {
+        name: tool.name,
+        frameId,
+        readOnly: tool.annotations?.readOnly === true,
+        ...(typeof tool.description === 'string' && tool.description
+          ? { description: clip(tool.description, 120) }
+          : {}),
+      });
+    }
+  };
+  cdp.on('WebMCP.toolsAdded', onAdded);
+  try {
+    await cdp.send('WebMCP.enable');
+    await new Promise(r => setTimeout(r, 45));
+    await cdp.send('WebMCP.disable').catch(() => {});
+  } catch {
+    // Browser build or flags do not enable WebMCP; stay silent.
+  } finally {
+    cdp.off('WebMCP.toolsAdded', onAdded);
+  }
+  return [...discovered.values()];
+}
 // One page-side pass over the printed refs: inferred names for unnamed controls, link
 // targets, and the row/card text around each ref (list items, table rows, articles, cards).
 const ENRICH_FN = `function(...els) {
@@ -293,6 +344,15 @@ export async function run(cdp: CheckSession, env: Env = process.env) {
   console.log(
     `[METRIC] SNAPSHOT refs=${useful.length}${span}${OUTLINE ? '' : ` page=${PAGE}/${pages}`} totalAxNodes=${totalNodes}`
   );
+  if (!ROOT && PAGE === 1) {
+    const webmcpTools = await probeWebMcpTools(cdp);
+    if (webmcpTools.length > 0) {
+      snapshot.webmcpTools = webmcpTools;
+      console.log(
+        `[WEBMCP] tools=${webmcpTools.length} names=${webmcpTools.map(t => t.name).join(',')} — prefer check --recipe webmcp-tools`
+      );
+    }
+  }
 
   if (OUTLINE) {
     const items: { at: number; order: number; line: string }[] = [];

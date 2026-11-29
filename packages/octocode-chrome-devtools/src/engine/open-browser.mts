@@ -2,9 +2,10 @@
 
 import { stopProxyFor } from './cdp-proxy.mjs';
 import { connectCDP } from './cdp-connection.mjs';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { platform } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 import {
   closeSync,
   existsSync,
@@ -18,7 +19,17 @@ import { propagateOctocodeEnv } from './octocode-config.mjs';
 import { browserMajorVersion, planRealProfile } from './real-profile.mjs';
 import { flagArgs } from './cli-flags.mjs';
 import { openSelectedTab } from './open-tab.mjs';
-import { disposeAllGroupContexts } from './group-tabs.mjs';
+import { disposeAllGroupContexts, registerTabsInGroup } from './group-tabs.mjs';
+import {
+  DEFAULT_OCTOCODE_GROUP,
+  GROUP_NAME_PATTERN,
+} from './visual-tab-group.mjs';
+import {
+  bridgeStateFile,
+  discoverDefaultBrowser,
+  ensureDefaultBrowserBridge,
+  stopDefaultBrowserBridge,
+} from './default-browser-bridge.mjs';
 import {
   normalizeOrigin,
   originAndPath,
@@ -99,9 +110,25 @@ const PROXY_BYPASS_LIST = getArg('--proxyBypassList', '');
 const PROXY_PAC_URL = getArg('--proxyPacUrl', '');
 const CONFIG_PATH = getArg('--config', '');
 const ATTACH = hasFlag('--attach');
+const DEFAULT_BROWSER = hasFlag('--default-browser');
 const ACKNOWLEDGE = hasFlag('--acknowledge');
 const NO_SANDBOX = hasFlag('--no-sandbox');
 const ALLOW_ORIGIN_ARG = getArg('--allow-origin', '');
+const HAS_GROUP = hasFlag('--group');
+const NO_GROUP = hasFlag('--no-group');
+const RAW_GROUP = getArg('--group', DEFAULT_OCTOCODE_GROUP);
+const HAS_COOKIES = hasFlag('--cookies');
+const COOKIES_RAW = getArg('--cookies', '');
+const GROUP_NAME = NO_GROUP
+  ? ''
+  : HAS_GROUP
+    ? !RAW_GROUP || RAW_GROUP === 'true'
+      ? DEFAULT_OCTOCODE_GROUP
+      : RAW_GROUP
+    : HAS_COOKIES || REAL_PROFILE || DEFAULT_BROWSER
+      ? DEFAULT_OCTOCODE_GROUP
+      : '';
+const ENGINE_DIR = dirname(fileURLToPath(import.meta.url));
 
 function ok(payload: Record<string, unknown>) {
   console.log(JSON.stringify(payload));
@@ -168,8 +195,23 @@ async function disposeGroupContexts(): Promise<number> {
 async function cleanupSession() {
   // A proxy forwards to this browser; it must not outlive it. A dry run changes nothing.
   if (!DRY_RUN) await stopProxyFor(PORT, CHROME_STATE_DIR);
+  const stoppedBridge =
+    !DRY_RUN && (await stopDefaultBrowserBridge(PORT, CHROME_STATE_DIR));
   const disposedContexts = await disposeGroupContexts();
   let session = readSession(SESSION_FILE);
+  if (stoppedBridge && !session) {
+    clearMatchingActiveSession(CHROME_STATE_DIR, PORT);
+    removeSessionMeta(PORT, WORKSPACE);
+    ok({
+      status: 'CLEANED_UP',
+      port: PORT,
+      defaultBrowserBridgeStopped: true,
+      userBrowserPreserved: true,
+      disposedContexts,
+      workspace: WORKSPACE,
+    });
+    return;
+  }
   let sessionFile = SESSION_FILE;
   let owner: Record<string, unknown> = { workspace: WORKSPACE, sessionFile };
   if (!session) {
@@ -358,6 +400,120 @@ try {
 }
 if (hasFlag('--allow-origin') && !allowOrigins)
   err('--allow-origin needs a comma-separated list of origins');
+if (HAS_GROUP && NO_GROUP) err('Use one of --group and --no-group');
+if (GROUP_NAME && !GROUP_NAME_PATTERN.test(GROUP_NAME))
+  err(
+    'group name: 1-64 chars (letters, digits, emoji, . _ -, or single internal spaces)'
+  );
+
+type OpenCookiesSpec = {
+  domains?: string[];
+  from?:
+    | 'default'
+    | {
+        default?: boolean;
+        port?: number;
+        profile?: string;
+        sourcePort?: number;
+        chromePath?: string;
+        storageState?: string;
+      };
+  urls?: string[];
+};
+
+let openCookies: OpenCookiesSpec | undefined;
+if (HAS_COOKIES) {
+  if (!ACKNOWLEDGE)
+    err(
+      "--cookies needs --acknowledge (acknowledge: true): importing cookies reads session secrets; only with the user's explicit consent"
+    );
+  if (ATTACH)
+    err(
+      '--attach cannot combine with --cookies; an attached browser already holds its cookies'
+    );
+  try {
+    const parsed: unknown = JSON.parse(COOKIES_RAW);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      throw new Error('--cookies expects a JSON object');
+    openCookies = parsed;
+  } catch (e) {
+    err(`Invalid --cookies JSON: ${errorMessage(e)}`);
+  }
+  const fromObj =
+    openCookies.from && typeof openCookies.from === 'object'
+      ? openCookies.from
+      : undefined;
+  const needsDomains = !fromObj?.storageState;
+  if (
+    needsDomains &&
+    (!Array.isArray(openCookies.domains) || openCookies.domains.length === 0)
+  )
+    err('--cookies needs non-empty domains (for example ["example.com"])');
+}
+
+function runCookieImport(): { imported: true; domains?: string[] } {
+  if (!openCookies) return { imported: true };
+  const bridgeArgs = [
+    join(ENGINE_DIR, 'cookie-bridge.mjs'),
+    '--i-understand-secrets',
+    '--to-port',
+    PORT,
+  ];
+  const from = openCookies.from;
+  if (!from || from === 'default' || from.default === true) {
+    bridgeArgs.push('--from-default');
+  } else if (from.port !== undefined) {
+    bridgeArgs.push('--from-port', String(from.port));
+  } else if (from.storageState !== undefined) {
+    bridgeArgs.push('--from-storage-state', String(from.storageState));
+  } else if (from.profile !== undefined) {
+    bridgeArgs.push('--from-profile', String(from.profile));
+    if (from.sourcePort !== undefined)
+      bridgeArgs.push('--source-port', String(from.sourcePort));
+    if (from.chromePath !== undefined)
+      bridgeArgs.push('--chromePath', String(from.chromePath));
+  } else {
+    bridgeArgs.push('--from-default');
+  }
+  if (openCookies.domains?.length)
+    bridgeArgs.push('--confirm-domains', openCookies.domains.join(','));
+  if (openCookies.urls?.length)
+    bridgeArgs.push('--urls', openCookies.urls.join(','));
+
+  const res = spawnSync(process.execPath, bridgeArgs, {
+    cwd: WORKSPACE,
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  if (res.status !== 0) {
+    const detail =
+      `${res.stderr ?? ''}\n${res.stdout ?? ''}`
+        .split('\n')
+        .map(line => line.trim())
+        .find(line => /^\[(COOKIE_BRIDGE|EXCEPTION|FINDING)\]/.test(line)) ||
+      `cookie import exited with ${res.status ?? 'unknown'}`;
+    throw new Error(detail);
+  }
+  return {
+    imported: true,
+    ...(openCookies.domains?.length ? { domains: openCookies.domains } : {}),
+  };
+}
+
+if (DEFAULT_BROWSER) {
+  if (!ACKNOWLEDGE)
+    err(
+      "--default-browser needs --acknowledge (acknowledge: true): connecting to your default browser exposes logged-in pages and cookies; only with the user's explicit consent"
+    );
+  const disallowed = [
+    HEADLESS && '--headless',
+    ATTACH && '--attach',
+    HAS_COOKIES && '--cookies',
+    NO_SANDBOX && '--no-sandbox',
+  ].filter(Boolean);
+  if (disallowed.length)
+    err(`--default-browser cannot combine with ${disallowed.join(', ')}`);
+}
 if (ATTACH) {
   if (!hasFlag('--port')) err('--attach needs --port');
   if (!ACKNOWLEDGE)
@@ -494,6 +650,92 @@ async function attachedFacts(
   };
 }
 
+if (DEFAULT_BROWSER) {
+  const found = discoverDefaultBrowser();
+  if (found.kind === 'active-port') {
+    const ownBridgeExists = existsSync(bridgeStateFile(CHROME_STATE_DIR, PORT));
+    if (existing && !ownBridgeExists) {
+      err(
+        `Port ${PORT} is already in use by another browser session; pass a free --port (for example --port 9223) or run cleanup --port ${PORT} first.`
+      );
+    }
+    let bridge: Awaited<ReturnType<typeof ensureDefaultBrowserBridge>>;
+    try {
+      bridge = await ensureDefaultBrowserBridge({
+        listenPort: PORT,
+        upstreamWsUrl: found.upstreamWsUrl,
+        family: found.family,
+        stateDir: CHROME_STATE_DIR,
+      });
+    } catch (e) {
+      err(errorMessage(e));
+    }
+    if (allowOrigins || emulation) {
+      updateSessionMeta(
+        PORT,
+        { ...(allowOrigins ? { allowOrigins } : {}), ...emulationPatch },
+        WORKSPACE
+      );
+    }
+    let targetId = URL_ARG
+      ? await openTab(URL_ARG, effectiveOrigins)
+      : undefined;
+    let groupReport: Record<string, unknown> = {};
+    if (GROUP_NAME) {
+      targetId ??= await openTab('about:blank', effectiveOrigins);
+      try {
+        const grouped = await registerTabsInGroup(
+          PORT,
+          GROUP_NAME,
+          [targetId],
+          WORKSPACE
+        );
+        groupReport = {
+          group: grouped.group,
+          ...(grouped.visualTabGroup
+            ? { visualTabGroup: grouped.visualTabGroup }
+            : {}),
+        };
+      } catch (e) {
+        err(errorMessage(e));
+      }
+    }
+    recordActiveSession(CHROME_STATE_DIR, {
+      port: PORT,
+      wsUrl: bridge.wsUrl,
+      reused: bridge.reused,
+      ...(targetId ? { targetId } : {}),
+    });
+    ok({
+      status: 'BROWSER_READY',
+      defaultBrowser: true,
+      family: found.family,
+      wsUrl: bridge.wsUrl,
+      port: PORT,
+      reused: bridge.reused,
+      browser: bridge.browser,
+      isolated: false,
+      profileNote: `Connected to your default ${found.family} via local CDP bridge on port ${PORT}; cleanup stops only the bridge and leaves your browser open.`,
+      ...emulationReport,
+      ...groupReport,
+      ...(targetId ? { url: URL_ARG || 'about:blank', targetId } : {}),
+      ...(effectiveOrigins ? { allowOrigins: effectiveOrigins } : {}),
+    });
+    process.exit(0);
+  }
+  if (found.kind === 'running-locked') {
+    err(
+      `Default ${found.family} is running with remote debugging off. Enable chrome://inspect/#remote-debugging ("Allow remote debugging for this browser instance"), then retry open with defaultBrowser: true, acknowledge: true.`
+    );
+  }
+  if (found.kind === 'not-found') {
+    err(
+      'No default Chrome/Chromium/Brave profile directory found; call open without defaultBrowser to launch an isolated Chrome.'
+    );
+  }
+  // `kind === 'unlocked-profile'`: fall through to real-profile launch when allowed by browser version!
+}
+
 if (existing) {
   // Report which workspace's isolated session owns the reused browser, if any.
   const owner = await discoverListenerSession(existing, PORT);
@@ -517,11 +759,37 @@ if (existing) {
       { ...(allowOrigins ? { allowOrigins } : {}), ...emulationPatch },
       WORKSPACE
     );
+  let cookiesReport: { cookies?: { imported: true; domains?: string[] } } = {};
+  if (openCookies) {
+    try {
+      cookiesReport = { cookies: runCookieImport() };
+    } catch (e) {
+      err(errorMessage(e));
+    }
+  }
   // A reused browser keeps its tabs: the requested URL opens in a new tab that later commands
   // without a target use, and the result reports it.
-  const targetId = URL_ARG
-    ? await openTab(URL_ARG, effectiveOrigins)
-    : undefined;
+  let targetId = URL_ARG ? await openTab(URL_ARG, effectiveOrigins) : undefined;
+  let groupReport: Record<string, unknown> = {};
+  if (GROUP_NAME) {
+    targetId ??= await openTab('about:blank', effectiveOrigins);
+    try {
+      const grouped = await registerTabsInGroup(
+        PORT,
+        GROUP_NAME,
+        [targetId],
+        WORKSPACE
+      );
+      groupReport = {
+        group: grouped.group,
+        ...(grouped.visualTabGroup
+          ? { visualTabGroup: grouped.visualTabGroup }
+          : {}),
+      };
+    } catch (e) {
+      err(errorMessage(e));
+    }
+  }
   const selectedId = targetId;
   // Commands without a port use this browser next, unless another workspace owns it.
   if (!owner.workspace || owner.workspace === WORKSPACE)
@@ -543,7 +811,9 @@ if (existing) {
     reused: true,
     ...attachedReply,
     ...emulationReport,
-    ...(targetId ? { url: URL_ARG, targetId } : {}),
+    ...cookiesReport,
+    ...groupReport,
+    ...(targetId ? { url: URL_ARG || 'about:blank', targetId } : {}),
     browser: existing.Browser,
     ...(effectiveOrigins ? { allowOrigins: effectiveOrigins } : {}),
     ...(owner.session
@@ -577,7 +847,7 @@ let usingIsolatedProfile = false;
 
 mkdirSync(CHROME_STATE_DIR, { recursive: true, mode: 0o700 });
 
-if (REAL_PROFILE) {
+if (REAL_PROFILE || DEFAULT_BROWSER) {
   const plan = planRealProfile({
     chromePath,
     profile: PROFILE,
@@ -622,7 +892,7 @@ try {
     blinkFeatures: BLINK_FEATURES,
     chromeFlags: CHROME_FLAGS,
     proxy,
-    url: URL_ARG,
+    url: openCookies && URL_ARG ? 'about:blank' : URL_ARG,
     noSandbox: NO_SANDBOX,
   });
 } catch (e) {
@@ -688,12 +958,78 @@ while (attempts < 40) {
   if (info) {
     if (usingIsolatedProfile)
       writeSession(child.pid, info.webSocketDebuggerUrl);
+    let cookiesReport: { cookies?: { imported: true; domains?: string[] } } =
+      {};
+    if (openCookies) {
+      try {
+        cookiesReport = { cookies: runCookieImport() };
+      } catch (e) {
+        if (child.pid !== undefined) {
+          killChromeTree(child.pid, 'SIGKILL');
+          await waitForExit(child.pid, 2000);
+        }
+        if (usingIsolatedProfile) {
+          rmSync(HEADLESS_PROFILE_DIR, { recursive: true, force: true });
+          rmSync(SESSION_FILE, { force: true });
+          removeMachineSession(PORT);
+        }
+        rmSync(launchLog, { force: true });
+        err(errorMessage(e));
+      }
+    }
+    let initialTargetId: string | undefined;
+    if (openCookies && URL_ARG) {
+      const pages = (
+        await chromeEndpoint(PORT)
+          .targets()
+          .catch(() => [])
+      ).filter(t => t.type === 'page');
+      if (pages[0]?.webSocketDebuggerUrl) {
+        const navConn = await connectCDP(pages[0].webSocketDebuggerUrl, {
+          timeoutMs: 8000,
+        });
+        try {
+          await navConn.send('Page.enable');
+          await navConn.send('Page.navigate', { url: URL_ARG });
+          initialTargetId = pages[0].id;
+        } finally {
+          navConn.close();
+        }
+      } else {
+        initialTargetId = await openTab(URL_ARG, allowOrigins);
+      }
+    }
     if (URL_ARG && allowOrigins) await enforceLaunchUrlOrigin();
+    let groupReport: Record<string, unknown> = {};
+    if (GROUP_NAME) {
+      if (!initialTargetId) {
+        const pages = (
+          await chromeEndpoint(PORT)
+            .targets()
+            .catch(() => [])
+        ).filter(t => t.type === 'page');
+        initialTargetId =
+          pages[0]?.id ?? (await openTab('about:blank', allowOrigins));
+      }
+      const grouped = await registerTabsInGroup(
+        PORT,
+        GROUP_NAME,
+        [initialTargetId],
+        WORKSPACE
+      );
+      groupReport = {
+        group: grouped.group,
+        ...(grouped.visualTabGroup
+          ? { visualTabGroup: grouped.visualTabGroup }
+          : {}),
+      };
+    }
     recordActiveSession(CHROME_STATE_DIR, {
       port: PORT,
       pid: child.pid,
       wsUrl: info.webSocketDebuggerUrl,
       reused: false,
+      ...(initialTargetId ? { targetId: initialTargetId } : {}),
     });
     ok({
       status: 'BROWSER_READY',
@@ -713,6 +1049,9 @@ while (attempts < 40) {
       ...launchedFlags,
       ...(allowOrigins ? { allowOrigins } : {}),
       ...emulationReport,
+      ...cookiesReport,
+      ...groupReport,
+      ...(initialTargetId ? { targetId: initialTargetId } : {}),
     });
     rmSync(launchLog, { force: true });
     process.exit(0);

@@ -32,22 +32,12 @@ async fn retired_jev_vendor_key_does_not_enable_clasify() {
 }
 
 #[tokio::test]
-async fn public_clasify_requires_a_nonblank_key_regardless_of_beta() {
+async fn public_clasify_requires_a_nonblank_key() {
     let workspace = Workspace::new();
     for (env, missing) in [
+        (vec![], "OCTOCODE_TYPESAFE_KEY"),
         (
-            vec![("OCTOCODE_BETA", "false".into())],
-            "OCTOCODE_TYPESAFE_KEY",
-        ),
-        (
-            vec![("OCTOCODE_BETA", "true".into())],
-            "OCTOCODE_TYPESAFE_KEY",
-        ),
-        (
-            vec![
-                ("OCTOCODE_BETA", "true".into()),
-                ("OCTOCODE_TYPESAFE_KEY", "  ".into()),
-            ],
+            vec![("OCTOCODE_TYPESAFE_KEY", "  ".into())],
             "OCTOCODE_TYPESAFE_KEY",
         ),
     ] {

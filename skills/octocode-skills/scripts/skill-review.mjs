@@ -251,18 +251,20 @@ function checkScripts({ dir, files, texts, add }) {
 }
 
 // With --commands: every flag a documented command passes to a shipped script must appear in that script's
-// --help. Runs each script's --help once (no other arguments); a script that cannot answer is reported by
-// script-help-missing instead.
+// --help, or in `<script> <subcommand> --help` when the command names a subcommand first. Runs each --help once;
+// a script that cannot answer is reported by script-help-missing instead.
 function checkCommandFlags({ dir, files, texts, add }) {
   const scripts = new Set(files.filter((item) => /^scripts\/[^/]+\.(mjs|js|cjs|sh|py)$/.test(item)));
   const help = new Map();
-  const helpOf = (path) => {
-    if (!help.has(path)) {
+  const helpOf = (path, sub = null) => {
+    const key = sub ? `${path} ${sub}` : path;
+    if (!help.has(key)) {
       const runner = RUNNERS[path.split('.').pop()] || process.execPath;
-      const run = spawnSync(runner, [join(dir, path), '--help'], { cwd: dir, encoding: 'utf8', timeout: 15_000, env: { PATH: process.env.PATH, HOME: process.env.HOME } });
-      help.set(path, run.status === 0 ? `${run.stdout}\n${run.stderr}` : null);
+      const args = [join(dir, path), ...(sub ? [sub] : []), '--help'];
+      const run = spawnSync(runner, args, { cwd: dir, encoding: 'utf8', timeout: 15_000, env: { PATH: process.env.PATH, HOME: process.env.HOME } });
+      help.set(key, run.status === 0 ? `${run.stdout}\n${run.stderr}` : null);
     }
-    return help.get(path);
+    return help.get(key);
   };
   for (const [doc, raw] of texts) {
     // A shell command continued with a trailing backslash is one command.
@@ -276,7 +278,11 @@ function checkCommandFlags({ dir, files, texts, add }) {
       if (!flags.length) continue;
       const usage = helpOf(path);
       if (usage === null) continue;
-      for (const flag of flags) if (!new RegExp(`${flag}(?![\\w-])`).test(usage)) add('WARN', 'command-flag-unknown', `${doc} passes ${flag} to ${path}, which its --help does not list.`);
+      // A bare word right after the script, listed in its usage, is a subcommand with its own --help.
+      const sub = own.match(/^\s+([a-z][\w-]*)(?=\s|$)/)?.[1] ?? null;
+      const subUsage = sub && new RegExp(`\\b${sub}\\b`).test(usage) ? helpOf(path, sub) : null;
+      const lists = (text, flag) => text !== null && new RegExp(`${flag}(?![\\w-])`).test(text);
+      for (const flag of flags) if (!lists(usage, flag) && !lists(subUsage, flag)) add('WARN', 'command-flag-unknown', `${doc} passes ${flag} to ${path}${sub ? ` ${sub}` : ''}, which its --help does not list.`);
     }
   }
 }
@@ -568,6 +574,10 @@ function selfTestCommandFlags(skill) {
   const flagged = review(skill, { commands: true }).findings.filter((item) => item.code === 'command-flag-unknown');
   if (flagged.length !== 1 || !flagged[0].message.includes('--jsonl')) throw new Error(`an unknown documented flag was missed or a known one flagged: ${JSON.stringify(flagged)}`);
   if (review(skill).findings.some((item) => item.code === 'command-flag-unknown')) throw new Error('flags were checked without --commands');
+  writeFileSync(join(skill, 'scripts/count-rows.mjs'), "const [sub] = process.argv.slice(2); if (process.argv.includes('--help')) console.log(sub === 'peers' ? 'Usage: count-rows.mjs peers [--workspace <dir>]' : 'Usage: count-rows.mjs {peers,send}');\n");
+  writeFileSync(join(skill, 'SKILL.md'), `${source}\nList peers ([counter](scripts/count-rows.mjs)): \`node <skill-folder>/scripts/count-rows.mjs peers --workspace . --jsonl\`.\n`);
+  const subFlagged = review(skill, { commands: true }).findings.filter((item) => item.code === 'command-flag-unknown');
+  if (subFlagged.length !== 1 || !subFlagged[0].message.includes('--jsonl')) throw new Error(`a subcommand flag was not read from the subcommand's --help, or an unknown one was missed: ${JSON.stringify(subFlagged)}`);
   const { sizes } = review(skill, { sizes: true });
   if (!sizes || sizes.entry !== Buffer.byteLength(readFileSync(join(skill, 'SKILL.md'), 'utf8')) || !(sizes.description > 0)) throw new Error(`--sizes miscounted: ${JSON.stringify(sizes)}`);
   writeFileSync(join(skill, 'SKILL.md'), source);

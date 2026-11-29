@@ -141,7 +141,14 @@ test(
       const duplicate = group('open', '--name', 'alpha');
       assert.notEqual(duplicate.status, 0);
       assert.match(duplicate.stdout + duplicate.stderr, /already exists/);
-      for (const bad of ['has space', '../x', 'a/b', '', '-lead'])
+      for (const bad of [
+        '  leading',
+        'two  spaces',
+        '../x',
+        'a/b',
+        '',
+        '-lead',
+      ])
         assert.notEqual(
           group('open', '--name', bad).status,
           0,

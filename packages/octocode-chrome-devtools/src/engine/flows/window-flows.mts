@@ -235,10 +235,54 @@ const layerTree: FlowDefinition = {
   ],
 };
 
+const bfcacheAudit: FlowDefinition = {
+  name: 'bfcache-audit',
+  area: 'audits',
+  description:
+    'Navigate away and back to capture Back/Forward Cache restoration blockers (Page.backForwardCacheNotUsed).',
+  params: {
+    awayUrl: {
+      type: 'string',
+      default: 'about:blank',
+      pattern: '^(https?://|about:blank$)',
+      description:
+        'Temporary URL to navigate to before returning via history back',
+    },
+    ms: {
+      type: 'number',
+      default: 1500,
+      min: 1,
+      description:
+        'How long to observe Page.backForwardCacheNotUsed after history back, in milliseconds',
+    },
+  },
+  plan: {
+    observe: { afterMs: '{{ms}}' },
+    steps: [
+      { op: 'cdp', method: 'Page.enable' },
+      { op: 'listen', id: 'navigated', event: 'Page.frameNavigated' },
+      { op: 'listen', id: 'bfcache', event: 'Page.backForwardCacheNotUsed' },
+      { op: 'goto', url: '{{awayUrl}}' },
+      { op: 'history', direction: 'back' },
+      {
+        op: 'evaluate',
+        save: 'bfcache-navigation',
+        expression:
+          "(() => { const n = performance.getEntriesByType('navigation')[0]; return { url: location.href, navigationType: n ? n.type : null, notRestoredReasons: n && 'notRestoredReasons' in n ? n.notRestoredReasons : null }; })()",
+      },
+    ],
+  },
+  expects: [
+    'events-navigated.jsonl records Page.frameNavigated type ("BackForwardCacheRestore" on hit, "Navigation" on miss), events-bfcache.jsonl records Page.backForwardCacheNotUsed notRestoredExplanations when blocked, and saved/bfcache-navigation.json records navigationType and notRestoredReasons',
+    FRAGMENT,
+  ],
+};
+
 export const windowFlows: FlowDefinition[] = [
   grantPermission,
   handleDialog,
   auditsWindow,
+  bfcacheAudit,
   webauthn,
   animationTimeline,
   mediaEvents,

@@ -232,7 +232,11 @@ test(
         '-e',
         `require('node:http').createServer((req, res) => {
           res.setHeader('content-type', 'text/html');
-          res.end('<!doctype html><title>Warm Test</title><h1>Warm Ready</h1><button id="go">Go</button>');
+          if (req.url === '/inline') {
+            res.end('<!doctype html><input id="promo" aria-label="Promo" value="" /><button id="apply" onclick="document.getElementById(\\'msg\\').textContent=\\'PROMO:\\'+document.getElementById(\\x27promo\\x27).value">Apply</button><span id="msg">none</span>');
+            return;
+          }
+          res.end('<!doctype html><title>Warm Test</title><h1>Warm Ready</h1><iframe src="/inline"></iframe><button id="go" onclick="history.pushState({}, \\'\\', \\'/spa-done\\'); document.querySelector(\\'h1\\').textContent=\\'SPA Done\\';">Go</button>');
         }).listen(0, '127.0.0.1', function () { console.log(this.address().port); });`,
       ],
       { stdio: ['pipe', 'pipe', 'inherit'] }
@@ -329,17 +333,38 @@ test(
           `expected warm targets call under 60ms, got ${warmMedianMs.toFixed(1)}ms`
         );
 
-        // Exercise run, cdp, snapshot, and screenshot through the warm worker.
+        // Exercise run (including same-origin inline frame.url + SPA relative after.url), cdp, snapshot, and screenshot through the warm worker.
         const runReply = await chrome.run({
           connection: { port: portA },
           plan: {
             steps: [
               { op: 'wait', selector: '#go' },
+              {
+                op: 'act',
+                action: 'fill',
+                selector: '#promo',
+                value: 'VIP10',
+                frame: { url: '/inline' },
+              },
+              {
+                op: 'act',
+                action: 'click',
+                selector: '#apply',
+                frame: { url: '/inline' },
+                after: { text: 'PROMO:VIP10' },
+              },
+              {
+                op: 'act',
+                action: 'click',
+                selector: '#go',
+                after: { url: '/spa-done', text: 'SPA Done' },
+              },
               { op: 'extract', selector: 'h1', fields: ['text'] },
             ],
           },
         });
         assert.equal(runReply.ok, true);
+        assert.equal(runReply.flow.completedSteps, 5);
         const captureManifest = JSON.parse(
           readFileSync(runReply.evidence, 'utf8')
         );
@@ -507,7 +532,12 @@ test(
         assert.ok(chromePidC > 0 && alive(chromePidC));
 
         // Delete the ENTIRE scratch workspace while Chrome is still alive!
-        rmSync(scratchCwd, { recursive: true, force: true });
+        rmSync(scratchCwd, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 50,
+        });
         assert.ok(!existsSync(scratchCwd));
         assert.ok(alive(chromePidC));
 

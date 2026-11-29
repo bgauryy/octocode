@@ -41,7 +41,10 @@ The entry the extension writes looks like this:
 `OCTOCODE_ENABLE_LOCAL=true` lists the tools that search and read code on this
 machine (`localSearch`, `localFetch`, `lspSearch` and others); without it the
 server lists the GitHub and package tools only. To keep them off, set the value
-to `"false"`: the extension keeps a value you set. The configuration files are
+to `"false"`: the extension keeps a value you set. To name the whole tool set
+instead, add `"OCTOCODE_TOOLS_PRESET"`: `full`, `local` or `github`; it then
+overrides the other tool settings, this one included
+([tool presets](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#tool-presets)). The configuration files are
 written owner-only, and signing out removes `GH_TOKEN` from them.
 [Tool availability](../../docs/CONFIGURATION.md#tool-availability-cli-and-mcp)
 

@@ -12,10 +12,11 @@ import {
   listGroups,
   openGroup,
 } from './group-tabs.mjs';
+import { GROUP_NAME_PATTERN } from './visual-tab-group.mjs';
 
 export const groupActions = ['open', 'add', 'list', 'close'] as const;
 export type GroupAction = (typeof groupActions)[number];
-const namePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const namePattern = GROUP_NAME_PATTERN;
 const urlPattern = /^(https?:\/\/[^\s,]+|about:blank)$/;
 /** Which optional flags each action takes; anything else is refused. */
 const actionFlags: Record<GroupAction, readonly string[]> = {
@@ -67,7 +68,9 @@ export function parseGroupArgs(args: string[]): GroupRequest {
     fail('Use one of --private and --no-private');
   const name = optionValue(opts, '--name');
   if (name !== undefined && !namePattern.test(name))
-    fail('group name: letters, digits, . _ -; at most 64 characters');
+    fail(
+      'group name: 1-64 chars (letters, digits, emoji, . _ -, or single internal spaces)'
+    );
   if ((action === 'add' || action === 'close') && name === undefined)
     fail(`${action} needs --name`);
   const urlsText = optionValue(opts, '--urls');

@@ -28,7 +28,8 @@
       ],
       "env": {
         "NODE_ENV": "production",
-        "GITHUB_TOKEN": "${user_config.github_token}"
+        "GITHUB_TOKEN": "${user_config.github_token}",
+        "OCTOCODE_TOOLS_PRESET": "${user_config.tools_preset}"
       }
     }
   },
@@ -67,31 +68,31 @@
     },
     {
       "name": "ghCloneRepo",
-      "description": "GitHub Clone (conditional: requires OCTOCODE_ENABLE_LOCAL and OCTOCODE_ENABLE_CLONE)"
+      "description": "GitHub Clone (conditional: requires OCTOCODE_ENABLE_LOCAL and OCTOCODE_ENABLE_CLONE, or OCTOCODE_TOOLS_PRESET=full)"
     },
     {
       "name": "localSearch",
-      "description": "Local Search (conditional: requires OCTOCODE_ENABLE_LOCAL)"
+      "description": "Local Search (conditional: requires OCTOCODE_ENABLE_LOCAL, or OCTOCODE_TOOLS_PRESET=full or local)"
     },
     {
       "name": "structureSearch",
-      "description": "Structure Search (conditional: requires OCTOCODE_ENABLE_LOCAL)"
+      "description": "Structure Search (conditional: requires OCTOCODE_ENABLE_LOCAL, or OCTOCODE_TOOLS_PRESET=full or local)"
     },
     {
       "name": "astSearch",
-      "description": "AST Search (conditional: requires OCTOCODE_ENABLE_LOCAL)"
+      "description": "AST Search (conditional: requires OCTOCODE_ENABLE_LOCAL, or OCTOCODE_TOOLS_PRESET=full or local)"
     },
     {
       "name": "localFetch",
-      "description": "Local Fetch Content (conditional: requires OCTOCODE_ENABLE_LOCAL)"
+      "description": "Local Fetch Content (conditional: requires OCTOCODE_ENABLE_LOCAL, or OCTOCODE_TOOLS_PRESET=full or local)"
     },
     {
       "name": "lspSearch",
-      "description": "LSP Search (conditional: requires OCTOCODE_ENABLE_LOCAL)"
+      "description": "LSP Search (conditional: requires OCTOCODE_ENABLE_LOCAL, or OCTOCODE_TOOLS_PRESET=full or local)"
     },
     {
       "name": "securityCheck",
-      "description": "Security Check (conditional: requires OCTOCODE_ENABLE_SECURITY)"
+      "description": "Security Check (conditional: requires OCTOCODE_ENABLE_SECURITY, or OCTOCODE_TOOLS_PRESET=full)"
     }
   ],
   "keywords": [
@@ -124,6 +125,13 @@
       "title": "GitHub Token",
       "description": "Personal access token for GitHub API (optional, increases rate limits)",
       "sensitive": true,
+      "required": false
+    },
+    "tools_preset": {
+      "type": "string",
+      "title": "Tool preset",
+      "description": "Which tools to list: default (GitHub and package tools), full (every released tool), local (local tools only, nothing leaves the machine) or github (GitHub tools only).",
+      "default": "default",
       "required": false
     }
   }

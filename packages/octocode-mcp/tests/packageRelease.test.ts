@@ -64,31 +64,27 @@ describe('published package release contract', () => {
     );
   });
 
-  it('advertises the API prerequisite for clasify independently of beta', async () => {
-    const { configFieldEnvName } = await import('@octocodeai/config');
-    const { getPublicToolCatalog, TOOL_NAMES } =
-      await import('@octocodeai/config/schema');
+  it('advertises the API prerequisite for clasify and the presets that list each gated tool', async () => {
+    const { configFieldEnvName, TOOL_PRESETS } = await import('@octocodeai/config');
+    const { TOOL_NAMES } = await import('@octocodeai/config/schema');
     const descriptions = new Map(
       dxtManifest.tools.map(tool => [tool.name, tool.description])
     );
-    const betaGate = `beta: requires ${configFieldEnvName('local.beta')}`;
     const apiEnv = configFieldEnvName('classification.api');
+    const presetEnv = configFieldEnvName('tools.preset');
 
+    // A preset never stands in for the classification key.
     expect(descriptions.get(TOOL_NAMES.CLASIFY)).toContain(
       `(conditional: requires ${apiEnv})`
     );
-    expect(descriptions.get(TOOL_NAMES.CLASIFY)).not.toContain(
-      configFieldEnvName('local.beta')
-    );
-    for (const tool of getPublicToolCatalog().tools) {
-      if (
-        !tool.beta ||
-        typeof tool.name !== 'string' ||
-        !descriptions.has(tool.name) ||
-        tool.name === TOOL_NAMES.CLASIFY
-      )
+    for (const [name, description] of descriptions) {
+      if (name === TOOL_NAMES.CLASIFY || !description.includes('(conditional:'))
         continue;
-      expect(descriptions.get(tool.name)).toContain(`(${betaGate})`);
+      const presets = Object.entries(TOOL_PRESETS)
+        .filter(([, tools]) => tools.includes(name))
+        .map(([preset]) => preset);
+      expect(presets.length, name).toBeGreaterThan(0);
+      expect(description).toContain(`, or ${presetEnv}=${presets.join(' or ')})`);
     }
   });
 

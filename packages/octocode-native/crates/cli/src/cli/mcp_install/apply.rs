@@ -4,8 +4,9 @@ use super::super::mcp_manage::{self, Method, Target};
 use super::super::tool_package::ToolPackage;
 use super::{
     Existing, InstallArgs, already_installed, command_line, dry_run_report, dry_run_text,
-    local_enabled_env, server_spec,
+    entry_lists_local_tools, entry_preset, server_spec,
 };
+use octocode_runtime_base::config::ToolPreset;
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -41,17 +42,23 @@ pub(super) fn install(target: &Target, args: &InstallArgs) -> Result<u8, String>
         return remove(target, original.as_deref(), &root, args);
     }
     let spec = server_spec(args);
-    // Whether this entry itself turns the local section on; without it the
-    // server lists local tools only when the user's settings do.
-    let local_tools = local_enabled_env()
-        .and_then(|key| spec.env.get(key))
-        .is_some_and(|value| value == "true");
     let current = mcp_manage::entry_at(client, &root, keys);
     let server = with_kept_env(
         client.shape,
         mcp_manage::server_entry(client.shape, &spec),
         current,
     );
+    // Whether the written entry itself, kept variables included, turns the
+    // local tools on; without it the server lists them only when the user's
+    // settings do.
+    let entry_env = |key: &str| {
+        server
+            .get(client.shape.env_key())
+            .and_then(|env| env.get(key))
+            .and_then(Value::as_str)
+    };
+    let local_tools = entry_lists_local_tools(entry_env);
+    let preset = entry_preset(entry_env);
     let github_token = args.github_token || entry_has_token(client.shape, &server);
     let existing = Existing::of(current, &server);
     if existing != Existing::Absent && !args.force && !args.dry_run {
@@ -93,7 +100,7 @@ pub(super) fn install(target: &Target, args: &InstallArgs) -> Result<u8, String>
         client.id,
         config_path.display()
     );
-    for line in next_steps(client.id, local_tools, github_token) {
+    for line in next_steps(client.id, local_tools, preset, github_token) {
         println!("{line}");
     }
     Ok(0)
@@ -134,14 +141,24 @@ pub(super) fn entry_has_token(shape: EntryShape, entry: &Value) -> bool {
 }
 
 /// What a written entry for `client` leaves to do: turn on the local tools
-/// if the entry does not, then restart the client, first adding a GitHub
-/// token when none is found.
-pub(super) fn next_steps(client: &str, local_tools: bool, github_token: bool) -> Vec<String> {
+/// if the entry does not (through its preset when it names one, which
+/// overrides `local.enabled`), then restart the client, first adding a
+/// GitHub token when none is found.
+pub(super) fn next_steps(
+    client: &str,
+    local_tools: bool,
+    preset: Option<ToolPreset>,
+    github_token: bool,
+) -> Vec<String> {
     let mut lines = Vec::new();
-    if !local_tools {
-        lines.push(format!(
-            "This entry lists the GitHub and package tools. To also search and read code on this machine, run `octocode-mcp install --ide {client} --enable-local true --force`, or `octocode-mcp config set local.enabled true` for every client."
-        ));
+    match (local_tools, preset) {
+        (true, _) => {}
+        (false, Some(preset)) => lines.push(format!(
+            "This entry's tool preset ({preset}) lists no local tools. To search and read code on this machine, run `octocode-mcp install --ide {client} --preset full --force`, or `--preset local` for the local tools alone."
+        )),
+        (false, None) => lines.push(format!(
+            "This entry lists the GitHub and package tools. To also search and read code on this machine, run `octocode-mcp install --ide {client} --enable-local true --force` (or `--preset full` for every tool), or `octocode-mcp config set local.enabled true` for every client."
+        )),
     }
     if github_token {
         lines.push(format!(

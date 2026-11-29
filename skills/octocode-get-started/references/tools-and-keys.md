@@ -16,7 +16,7 @@ Load when choosing a first tool call, enabling an optional tool, or adding a pro
 
 | To enable | Command |
 |---|---|
-| Graphs in MCP | Add the separate graph server as its own stdio entry: `npx -y @octocodeai/octocode-graph mcp` (Node.js 24.15 or later). Its launcher turns on `graphBuild`, `graphQuery` and the local tools; `local.beta` on the `octocode` server lists no graph tool. |
+| Graphs in MCP | Add the separate graph server as its own stdio entry: `npx -y @octocodeai/octocode-graph mcp` (Node.js 24.15 or later). Its launcher turns on `graphBuild`, `graphQuery` and the local tools; no setting or preset of the `octocode` server lists a graph tool. |
 | Cloning in MCP | `npx -y octocode-mcp config set tools.enableClone true` with local tools enabled (requires Git and persistent storage) |
 | Advisory checks in MCP | `npx -y octocode-mcp config set tools.enableSecurity true` |
 | Classification in CLI and MCP | `npx -y octocode-mcp config set OCTOCODE_TYPESAFE_KEY --stdin` |

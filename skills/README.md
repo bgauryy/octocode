@@ -1,6 +1,6 @@
 # Octocode skills
 
-Choose a skill by the task you want your agent to complete. Run `npx -y octocode-mcp skill list` to see the bundled skills and which are installed.
+Choose a skill by the task you want your agent to complete. Run `npx -y octocode-mcp skill list` to see the bundled skills and which are installed. Each skill folder has a `README.md` for you: when to use it, requirements, every setting and how to set it, what it produces and where, and troubleshooting. Its `SKILL.md` holds the agent's instructions.
 
 | Skill | Use it to |
 |---|---|

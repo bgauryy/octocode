@@ -255,3 +255,71 @@ test('frame.url and frame.id resolve same-process inline frames via Page.getFram
       77
     );
   }));
+
+test('flowPage keeps inline child frame URLs isolated from subsequent top-level page source URLs', async () => {
+  const { flowPage } = await import('../../dist/engine/flow-page.mjs');
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'octo-flow-sources-'));
+  try {
+    const file = join(dir, 'browser-result.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ok: true,
+        requestedSteps: 3,
+        completedSteps: 3,
+        steps: [
+          {
+            index: 1,
+            op: 'snapshot',
+            status: 'complete',
+            targetId: 'PAGE_1',
+            source: {
+              selectedUrl: 'https://shop.example/checkout',
+              frameId: null,
+              capturedAt: '2026-01-01T00:00:00Z',
+            },
+          },
+          {
+            index: 2,
+            op: 'evaluate',
+            status: 'complete',
+            targetId: 'PAGE_1',
+            data: { result: 'APPLIED' },
+            source: {
+              selectedUrl: 'https://shop.example/inline-coupon',
+              url: 'https://shop.example/inline-coupon',
+              frameId: 'INLINE_FRAME_1',
+              capturedAt: '2026-01-01T00:00:01Z',
+            },
+          },
+          {
+            index: 3,
+            op: 'evaluate',
+            status: 'complete',
+            targetId: 'PAGE_1',
+            data: { result: 'TOP_OK' },
+            source: {
+              selectedUrl: 'https://shop.example/checkout',
+              frameId: null,
+              capturedAt: '2026-01-01T00:00:02Z',
+            },
+          },
+        ],
+      })
+    );
+    const page = await flowPage(
+      file,
+      f => ({ tool: 'query', query: { file: f } }),
+      join(import.meta.dirname, '../../dist/engine/artifact-query.mjs'),
+      dir
+    );
+    const step3Source = page.flow.sources[page.flow.steps[2].source];
+    assert.equal(step3Source.url, 'https://shop.example/checkout');
+    assert.equal(step3Source.frameId, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

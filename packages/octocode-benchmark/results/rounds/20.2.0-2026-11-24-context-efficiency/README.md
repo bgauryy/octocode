@@ -7,7 +7,7 @@ change in tool calls or output tokens. Answer correctness was not judged in this
 
 | | |
 |---|---|
-| Question | Does the published surface of the [context-efficiency RFC](../../../../../docs/rfcs/context-efficiency.md) cost less per answer than the one before it? |
+| Question | Does the published surface of the context-efficiency RFC cost less per answer than the one before it? |
 | Arms | **base**: the `tools/list` and instructions served before the round; **landed**: after P1, P2, P3, P4, P8 |
 | Binary | one frozen 20.2.0 build for both arms (SHA-256 `6ec8617b…3474`, `20.2.0+54a1f44b`, dirty tree on `ae3a84fc6`); each arm's surface is served by a pass-through proxy, so only the definitions differ |
 | Not measured | the native changes (P4 anchoring by name, P5 declaring-hit index, P6 glob hint): both arms ran on the same binary |

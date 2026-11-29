@@ -27,7 +27,7 @@ For each key separately, the first valid value in its column's order wins:
 | Home `.octocoderc` | `<home>/.octocoderc` | 5 | none |
 | The setting's default | [settings and defaults](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#all-settings-reference) | 6 | none |
 
-API keys are the credentials skill scripts and the CLI read (GitHub tokens, Tavily, Exa, Serper, DeepSeek, ScrapingAnt, classification). A workspace file cannot set a home-only value, such as `classification.apiHost` or `github.apiUrl`. Provider keys live in the `.env` files, not `.octocoderc`.
+API keys are the credentials skill scripts and the CLI read (GitHub tokens, Tavily, Exa, Serper, DeepSeek, ScrapingAnt). A workspace file cannot set a home-only value: the classification key `OCTOCODE_TYPESAFE_KEY`, `classification.apiHost`, `github.apiUrl` or a provider `*_BASE_URL`. Provider keys live in the `.env` files, not `.octocoderc`.
 
 ## Change a value
 

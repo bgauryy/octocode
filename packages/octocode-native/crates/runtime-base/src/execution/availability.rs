@@ -1,11 +1,14 @@
 //! Tool exposure by surface. CLI exposes every tool except one whose
 //! [`required_setting`] is unset; MCP adds its configuration gates: the
 //! setting that turns the tool's section on ([`section_setting`]) and the
-//! tool's own opt-in ([`mcp_opt_in`]). Provider readiness is checked by
-//! invocation, never by discovery. Execution still enforces credentials and
-//! security.
+//! tool's own opt-in ([`mcp_opt_in`]), or, under a preset other than
+//! `default`, the preset's set alone ([`preset_lists`]). Provider readiness
+//! is checked by invocation, never by discovery. Execution still enforces
+//! credentials and security.
 
-use crate::config::{ConfigFieldSpec, ConfigOutput, RuntimeSurface, field};
+use crate::config::{
+    ConfigFieldSpec, ConfigOutput, RuntimeSurface, TOOL_PRESETS, ToolPreset, field,
+};
 use crate::id::{ToolId, ToolSection};
 use std::sync::Arc;
 
@@ -13,8 +16,12 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Availability {
     Available,
-    /// `tools.disabled` lists it, or `tools.enabled` leaves it out.
+    /// `tools.disabled` lists it, or `tools.enabled` or `tools.preset`
+    /// leaves it out.
     ToolList(&'static ConfigFieldSpec),
+    /// A beta tool: it runs through its own package's CLI, never on the MCP
+    /// surface.
+    NotOnMcp,
     /// Settings it needs that are unset, in prerequisite order.
     MissingConfiguration(Vec<&'static ConfigFieldSpec>),
 }
@@ -30,7 +37,7 @@ impl Availability {
     pub fn reason_code(&self) -> Option<&'static str> {
         match self {
             Self::Available => None,
-            Self::ToolList(_) => Some("toolsList"),
+            Self::ToolList(_) | Self::NotOnMcp => Some("toolsList"),
             Self::MissingConfiguration(_) => Some("missingConfiguration"),
         }
     }
@@ -44,6 +51,9 @@ impl Availability {
                 format!("{} lists it.", setting.display_name())
             }
             Self::ToolList(setting) => format!("{} does not list it.", setting.display_name()),
+            Self::NotOnMcp => {
+                "it is a beta tool, run through its own CLI, never listed on MCP.".into()
+            }
             Self::MissingConfiguration(settings) => format!(
                 "it needs {}.",
                 settings
@@ -62,6 +72,7 @@ impl Availability {
         match self {
             Self::Available => Vec::new(),
             Self::ToolList(setting) => setting.env_name().into_iter().collect(),
+            Self::NotOnMcp => Vec::new(),
             Self::MissingConfiguration(settings) => settings
                 .iter()
                 .filter_map(|setting| setting.env_name())
@@ -183,7 +194,6 @@ fn is_met(config: &ConfigOutput, setting: &ConfigFieldSpec) -> bool {
     let resolved = &config.resolved;
     match setting.path {
         path if path == field::LOCAL_ENABLED.path => resolved.local.enabled,
-        path if path == field::LOCAL_BETA.path => resolved.local.beta,
         path if path == field::TOOLS_ENABLE_CLONE.path => resolved.tools.enable_clone,
         path if path == field::TOOLS_ENABLE_SECURITY.path => resolved.tools.enable_security,
         path if path == field::CLASSIFICATION_API.path => classification_key(config).is_some(),
@@ -194,8 +204,33 @@ fn is_met(config: &ConfigOutput, setting: &ConfigFieldSpec) -> bool {
     }
 }
 
+/// Whether a preset lists `id` on MCP; `None` for `default`, where the other
+/// tool settings decide. Each set is the list the config contract resolves
+/// from the preset's declared selector (`TOOL_PRESETS`), so a tool joins a
+/// preset where the contracts say.
+#[must_use]
+pub fn preset_lists(preset: ToolPreset, id: ToolId) -> Option<bool> {
+    if preset == ToolPreset::Default {
+        return None;
+    }
+    let listed = TOOL_PRESETS
+        .iter()
+        .find(|(name, _)| *name == preset.as_str())
+        .is_some_and(|(_, tools)| tools.contains(&id.as_str()));
+    Some(listed)
+}
+
+/// The setting `id` cannot run without, when it is unset.
+fn unmet_requirement(config: &ConfigOutput, id: ToolId) -> Availability {
+    required_setting(id)
+        .filter(|setting| !is_met(config, setting))
+        .map_or(Availability::Available, |setting| {
+            Availability::MissingConfiguration(vec![setting])
+        })
+}
+
 /// The MCP restriction, shared by discovery, admission and emitted leads. CLI
-/// callers retain access to beta tools without opting into MCP exposure.
+/// callers keep beta tools; MCP never lists, admits or suggests one.
 pub fn mcp_restriction(config: &ConfigOutput, id: ToolId) -> Option<Availability> {
     let availability = resolve(config, RuntimeSurface::Mcp, id);
     (!availability.is_available()).then_some(availability)
@@ -203,13 +238,17 @@ pub fn mcp_restriction(config: &ConfigOutput, id: ToolId) -> Option<Availability
 
 fn resolve(config: &ConfigOutput, surface: RuntimeSurface, id: ToolId) -> Availability {
     if surface == RuntimeSurface::Cli {
-        return required_setting(id)
-            .filter(|setting| !is_met(config, setting))
-            .map_or(Availability::Available, |setting| {
-                Availability::MissingConfiguration(vec![setting])
-            });
+        return unmet_requirement(config, id);
+    }
+    if id.is_beta() {
+        return Availability::NotOnMcp;
     }
     let tools = &config.resolved.tools;
+    match preset_lists(tools.preset, id) {
+        Some(true) => return unmet_requirement(config, id),
+        Some(false) => return Availability::ToolList(field::TOOLS_PRESET),
+        None => {}
+    }
     let listed = |names: &Option<Vec<String>>| {
         names
             .as_ref()
@@ -220,9 +259,6 @@ fn resolve(config: &ConfigOutput, surface: RuntimeSurface, id: ToolId) -> Availa
     }
     if listed(&tools.enabled) == Some(false) {
         return Availability::ToolList(field::TOOLS_ENABLED);
-    }
-    if id.is_beta() && !config.resolved.local.beta {
-        return Availability::MissingConfiguration(vec![field::LOCAL_BETA]);
     }
     let missing: Vec<_> = prerequisites(id)
         .filter(|setting| !is_met(config, setting))

@@ -18,7 +18,7 @@ For a client that accepts `mcpServers`, add the following entry and restart the 
 }
 ```
 
-`OCTOCODE_ENABLE_LOCAL` lists the tools that search and read code on this machine; leave it out for GitHub and package research only. After `npm install -g octocode-mcp`, the entry can run the command itself: `"command": "octocode-mcp"` with no `args`. If the client starts elsewhere, its server environment can set `WORKSPACE_ROOT` to the project’s absolute path for local reads. Project settings still come from the launch directory. [MCP setup and troubleshooting](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_MCP.md)
+`OCTOCODE_ENABLE_LOCAL` lists the tools that search and read code on this machine; leave it out for GitHub and package research only. `OCTOCODE_TOOLS_PRESET` picks a whole set instead (`full`: every tool; `local`: local tools only; `github`: GitHub tools only) and then overrides the other tool settings. After `npm install -g octocode-mcp`, the entry can run the command itself: `"command": "octocode-mcp"` with no `args`. If the client starts elsewhere, its server environment can set `WORKSPACE_ROOT` to the project’s absolute path for local reads. Project settings still come from the launch directory. [MCP setup and troubleshooting](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_MCP.md)
 
 ## Configuration and folders
 

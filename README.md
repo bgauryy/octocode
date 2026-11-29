@@ -21,7 +21,7 @@ One npm package, `octocode-mcp`, is both the MCP server and the CLI: an MCP clie
 
 ### Connect your agent over MCP
 
-1. Add Octocode to your client: run `npx -y octocode-mcp install --enable-local true` and choose a client, or name one, as in `npx -y octocode-mcp install --ide cursor --enable-local true`. Without `--enable-local true`, the server lists only the GitHub and package tools.
+1. Add Octocode to your client: run `npx -y octocode-mcp install --enable-local true` and choose a client, or name one, as in `npx -y octocode-mcp install --ide cursor --enable-local true`. Without `--enable-local true`, the server lists only the GitHub and package tools. To pick a whole tool set instead, add `--preset full` (every tool), `--preset local` (local tools only) or `--preset github` (GitHub tools only). [Tool presets](docs/CONFIGURATION.md#tool-presets)
 2. Sign in to GitHub: `npx -y octocode-mcp auth login`. Without a token, GitHub tools run anonymously, with no code search or private repositories. [Sign-in steps](docs/AUTHENTICATION.md#oauth-device-login) · [Other ways to add a token](docs/CONFIGURATION.md#github-token-for-mcp)
 3. Restart the client. In a project with a README, ask "Use Octocode to read the first line of README.md." The answer quotes that line.
 
@@ -54,7 +54,7 @@ The IDE buttons (Cursor, VS Code, VS Code Insiders, Windsurf, Kiro) add the loca
 
 ## Tools
 
-**17 tools.** With default settings you get 7 tools over MCP and 14 in the CLI. Set `OCTOCODE_ENABLE_LOCAL=true` in the MCP server entry to add the local tools. Both interfaces use the same tool names and JSON inputs.
+**17 tools.** With default settings you get 7 tools over MCP and 14 in the CLI. Set `OCTOCODE_ENABLE_LOCAL=true` in the MCP server entry to add the local tools, or choose a whole set with `OCTOCODE_TOOLS_PRESET` (`full`, `local`, `github`), which then overrides every other tool setting. [Tool presets](docs/CONFIGURATION.md#tool-presets) Both interfaces use the same tool names and JSON inputs.
 
 | Task | Tools | Availability |
 |---|---|---|

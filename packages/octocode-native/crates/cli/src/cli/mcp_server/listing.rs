@@ -66,7 +66,7 @@ fn entry(
 pub(super) fn build(presentation: &Value, catalog: &Value) -> Result<Listing, String> {
     let names = available(catalog);
     if names.is_empty() {
-        return Err("No tools are available: this server's settings turn every tool off; check TOOLS_TO_RUN and DISABLE_TOOLS.".into());
+        return Err("No tools are available: this server's settings turn every tool off; check TOOLS_TO_RUN and DISABLE_TOOLS, or choose a tool set with OCTOCODE_TOOLS_PRESET (full, local, github).".into());
     }
     let has_local = names
         .iter()

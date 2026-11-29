@@ -4,15 +4,15 @@ Use `run` for page interactions. For specialized captures, add `check` to your M
 
 ## Debug
 
-| Goal | Start here | Next evidence |
-|---|---|---|
-| A saved failed request or error | `query` by HAR status/URL, or Octocode `localSearch` on the returned artifact | Read the matching row/body/span; reuse existing evidence before recapturing. |
-| Browser error to local code change | `dev-check` or `console-log`, then selected script metadata and `source-map` | Verify the mapped source against the local checkout and LSP callers, change/test it, replay the browser failure. [Exact route](scripts-and-sourcemaps.md#from-a-browser-error-to-local-code) |
-| List scripts before source download | `run` with `listen Debugger.scriptParsed` | Query `/params/url`, then retrieve only the chosen source. [Metadata route](scripts-and-sourcemaps.md#list-before-fetching-source) |
-| List requests, inspect one in detail | `live-har-monitor`; bodies: `network-body-har-fetch-check`; WebSocket/SSE: `network-events` | Filter the inventory, then read the selected complete row/body/payload. [Scopes](storage-and-network.md#request-inventory-then-detail) |
-| Worker or service-worker behavior | `Target.getTargets` or `service-worker-state` | Use the observed target's own session; page capture does not imply worker capture. [Ownership](cdp-protocol.md#workers-and-connection-ownership) |
-| Stored data and cookies | `storage-dump` for the selected page | Inspect completeness/errors; choose requested records/values deliberately. [Inventory scopes](storage-and-network.md#storage-dump) |
-| Page health, performance, memory or coverage | Measurement recipes, trace or heap capture around the suspect action | Compare equivalent states; clear cache only for an intended cold-load measurement. |
+| Goal                                         | Start here                                                                                  | Next evidence                                                                                                                                                                                |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A saved failed request or error              | `query` by HAR status/URL, or Octocode `localSearch` on the returned artifact               | Read the matching row/body/span; reuse existing evidence before recapturing.                                                                                                                 |
+| Browser error to local code change           | `dev-check` or `console-log`, then selected script metadata and `source-map`                | Verify the mapped source against the local checkout and LSP callers, change/test it, replay the browser failure. [Exact route](scripts-and-sourcemaps.md#from-a-browser-error-to-local-code) |
+| List scripts before source download          | `run` with `listen Debugger.scriptParsed`                                                   | Query `/params/url`, then retrieve only the chosen source. [Metadata route](scripts-and-sourcemaps.md#list-before-fetching-source)                                                           |
+| List requests, inspect one in detail         | `live-har-monitor`; bodies: `network-body-har-fetch-check`; WebSocket/SSE: `network-events` | Filter the inventory, then read the selected complete row/body/payload. [Scopes](storage-and-network.md#request-inventory-then-detail)                                                       |
+| Worker or service-worker behavior            | `Target.getTargets` or `service-worker-state`                                               | Use the observed target's own session; page capture does not imply worker capture. [Ownership](cdp-protocol.md#workers-and-connection-ownership)                                             |
+| Stored data and cookies                      | `storage-dump` for the selected page                                                        | Inspect completeness/errors; choose requested records/values deliberately. [Inventory scopes](storage-and-network.md#storage-dump)                                                           |
+| Page health, performance, memory or coverage | Measurement recipes, trace or heap capture around the suspect action                        | Compare equivalent states; clear cache only for an intended cold-load measurement.                                                                                                           |
 
 ## Inspect
 
@@ -36,11 +36,16 @@ For many ambiguous saved records or images, load `clasify-screen`: exact fields 
 - **WebMCP**: every fresh `open` launch enables it on Chrome 150+; a reused browser keeps its own flags. Before DOM clicks, run `webmcp-tools` with `WEBMCP_ACTION=list`, then `invoke` a suitable tool with `WEBMCP_TOOL` and `WEBMCP_INPUT`. `WEBMCP_NO_TOOLS` is common; fall back to DOM. A fresh launch reports `WebMCP` in `enableFeaturesConfigured`; an unflagged reused browser reports `WEBMCP_NO_TOOLS` because its pages cannot register tools, so run `cleanup` or use another port. Mutating tools need the same authorization as DOM actions.
 - For an `octocode-scraping` corpus, CDP validates its graph actions and returns URLs/data to that corpus.
 
-## Auth
+## Auth and browser mode choice
 
-- **login / user-auth**: visible Chrome (`open --url <url>`); the user signs in. Never automate passwords or MFA unless approved. Confirm success from a deterministic post-login URL or cookie name.
-- **real profile** (`--profile`): warn that CDP can read cookies, tokens, and storage. Google Chrome 136+ refuses it (`launch-stealth.md`); Chromium and Chrome for Testing work.
-- **cookie bridge**, preferred source order: same visible port (no transfer) → `--from-storage-state <jar>` → `--from-port <cdp>` → `--from-profile` (browser fully quit, approved; not Google Chrome 136+; `--chromePath` picks the browser). Values are never printed. The transfer keeps domain/host-only scope, path, expiry, flags and partition keys, reads the target back, and exits nonzero with `COOKIE_REJECTED` / `COOKIE_NOT_STORED` names when a cookie did not land. `--urls` keeps cookies that domain-match those hosts. Exports use the Playwright storage-state shape (mode 0600).
+Pick the narrowest browser mode that satisfies authentication and visibility:
+
+- **Headless isolated (`open` `{ headless: true }`)**: unified Chrome headless for `dev-check`, public pages, responsive/a11y/coverage/trace audits, and virtual-authenticator passkeys (`webauthn-authenticator` flow). No tab group needed.
+- **Visible fresh isolated (`open` `{ url }`, default)**: clean profile per port until `cleanup`, zero access to personal Chrome, and ideal when watching UI transitions or letting the user sign in once inside a disposable window. Use `group` (`private: true`) only to isolate multiple accounts in separate `BrowserContext`s on one port.
+- **Cookie-seeded isolated + `'Octocode🐙'` (`open` `{ cookies: { domains, from: "default" }, acknowledge: true }`)**: ask the user first, copy **only** approved `domains` into a fresh isolated Chrome before initial navigation, and group tabs in Chrome's purple `'Octocode🐙'` pill. Best blast-radius isolation when standard/CHIPS cookies suffice. Does **not** carry hardware-bound Device Bound Session Credentials (DBSC, Chrome 146+) or browser extensions.
+- **Default user Chrome + `'Octocode🐙'` (`open` `{ defaultBrowser: true, acknowledge: true, allowOrigins }`)**: ask the user first. Bridges Chrome 144+'s `chrome://inspect/#remote-debugging` (`DevToolsActivePort`) onto a persistent single-WebSocket loopback endpoint so Chrome prompts **Allow** once, `Browser.close` is refused, and `cleanup` stops only the local bridge (`userBrowserPreserved: true`). Choose this when a site requires **DBSC hardware refresh**, hardware Passkeys/TouchID, SSO/corp extensions, or the user's live open session.
+- **Standalone cookie bridge (`cookies`)**, source order when moving cookies explicitly: same visible port (no transfer) → `from.default` (`.octocode/storage-state.json` → `DevToolsActivePort` → unlocked `Default` profile) → `from.storageState` → `from.port` → `from.profile` (browser quit, non-branded Chromium/Chrome for Testing). Values are never printed; transfer preserves domain/host-only scope, path, expiry, flags, and partition keys, verifies storage, and reports `COOKIE_REJECTED` / `COOKIE_NOT_STORED` by name.
+- **Plans vs flows vs checks**: use `run` for one-off UI sequences; use `flow` (`flows.md`) for intricate native gestures (`ime-input`, `drop-file`, `touch-*`, `wheel`, `select-options`), secret-scrubbed logins (`login-form`), composable CDP setups (`webauthn-authenticator`, `network-mock`, `emulate-*`), or saved project sequences (`flow save`); use `check` (`cdp-checks.md`) for HAR, coverage, trace, heap, storage, or closed-shadow HTML captures.
 
 ```bash
 octocode-chrome-devtools /raw cookies --i-understand-secrets --confirm-domains app.example.com --from-port 9333 --to-port 9222 --urls "https://app.example.com"
@@ -54,6 +59,7 @@ Typed MCP and `/cli` input for the same transfers (`acknowledgeSecrets: true` is
 {"from":{"port":9333},"confirmDomains":["app.example.com"],"exportStorageState":".octocode/octocode-chrome-devtools/tmp/auth.json","dryRun":true,"acknowledgeSecrets":true}
 {"from":{"storageState":".octocode/octocode-chrome-devtools/tmp/auth.json"},"to":{"port":9222},"acknowledgeSecrets":true}
 ```
+
 Attachment requires a Chrome instance already exposing a remote-debugging endpoint. An ordinary Chrome session must be relaunched with remote debugging before attachment. After injecting, run the smallest check on `--to-port` with `--keep-tab`.
 
 ## Environment

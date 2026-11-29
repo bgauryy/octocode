@@ -20,6 +20,8 @@ npx -y octocode-mcp install --ide claude-code --enable-local true
 npx -y octocode-mcp skill install --all --platform claude --global
 ```
 
+For a fixed tool set, replace `--enable-local true` with `--preset full`, `--preset local` or `--preset github`.
+
 ## Sign in to GitHub
 
 Local code research works without signing in. GitHub code search and private repositories need a login on this computer. In your own terminal, run Octocode's device login, which the setup skill also uses:
@@ -34,7 +36,7 @@ Never paste a token into chat or a configuration file. [Sign-in steps, token sou
 
 Open Claude Code in your project directory, then ask it to research code with Octocode or run `/octocode:octocode-research`.
 
-- **Server:** the plugin starts an exact `octocode-mcp` version with `npx`, with the local tools turned on (`OCTOCODE_ENABLE_LOCAL=true`). npm downloads that version on first use.
+- **Server:** the plugin starts an exact `octocode-mcp` version with `npx`, with the local tools turned on (`OCTOCODE_ENABLE_LOCAL=true`). npm downloads that version on first use. To choose a different tool set, set `OCTOCODE_TOOLS_PRESET` (`full`, `local` or `github`) in `~/.octocode/.env` or with `npx -y octocode-mcp config set tools.preset full`; it overrides the plugin's setting. [Tool presets](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#tool-presets)
 - **Data:** local tools read the open project; GitHub tools contact GitHub or your configured Enterprise host. Some skills fetch package registries or web pages, drive your browser, or call a model or classification service you configure. Tool results become part of your conversation.
 - **Skills:** every public skill is included with its scripts and references. Optional language servers, browser tools and services are set up only when a workflow needs them. Repository development skills are not included.
 - **Scope:** the plugin adds no hooks, remote MCP servers or credential store. It targets local Claude Code sessions; other Claude surfaces are not tested.

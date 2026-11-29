@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { waitCondition } from '../../dist/engine/cdp-checks/plan-condition.mjs';
 
 const page = value => ({
@@ -59,5 +60,52 @@ test('a condition timeout before any page read has no page state to name', async
       () => {}
     ),
     /^Error: Condition timed out: \{"text":"Done"\}$/
+  );
+});
+
+test('after.url matches exact full URLs and resolves relative paths, queries, and hashes on the same origin', async () => {
+  const domMock = href => ({
+    send: async (_method, { expression }) => ({
+      result: {
+        value: vm.runInNewContext(expression, {
+          URL,
+          location: { href },
+          document: {
+            readyState: 'complete',
+            title: 'Checkout',
+            body: { innerText: 'Ready' },
+            querySelectorAll: () => [],
+          },
+          getComputedStyle: () => ({}),
+        }),
+      },
+    }),
+  });
+
+  const relMatch = await waitCondition(
+    domMock('http://127.0.0.1:4321/step2/confirm'),
+    { url: '/step2/confirm' },
+    100,
+    () => {}
+  );
+  assert.equal(relMatch.matched, true);
+
+  const hashMatch = await waitCondition(
+    domMock('http://127.0.0.1:4321/step2#summary'),
+    { url: '#summary' },
+    100,
+    () => {}
+  );
+  assert.equal(hashMatch.matched, true);
+
+  // Full URLs stay exact and never match cross-origin or partial paths.
+  await assert.rejects(
+    waitCondition(
+      domMock('https://evil.example/?next=https://app.example/step2'),
+      { url: 'https://app.example/step2' },
+      80,
+      () => {}
+    ),
+    /Condition timed out/
   );
 });
