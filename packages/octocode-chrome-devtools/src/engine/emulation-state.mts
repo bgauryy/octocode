@@ -1,8 +1,11 @@
 // Browser emulation set by `open --emulation <json>`: parsed and checked here against the field
 // guide the contract publishes (names and kinds); the contract's own schema owns the ranges.
 // The validated object is stored in the port's session meta and re-sent by the runner on every connection.
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { chromeEmulationGuide } from './chrome-contract.mjs';
 import { readSessionMeta } from './session-meta.mjs';
+import { stateDirFor } from './session-registry.mjs';
 
 export type Emulation = Record<string, unknown>;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -163,12 +166,69 @@ export function emulationCalls(
  * Sends the port's stored emulation to the connected target. Costs nothing when none is stored.
  * A failed call is a [WARNING] line and never stops the run; a browser-level target gets a note.
  */
+export const localStorageStateFile = (
+  port: string | number,
+  workspace: string
+) => join(stateDirFor(workspace), `cdp-local-storage-${port}.json`);
+
+export function removeStoredLocalStorage(
+  port: string | number,
+  workspace: string
+) {
+  try {
+    rmSync(localStorageStateFile(port, workspace), { force: true });
+  } catch {
+    // Ignore missing file.
+  }
+}
+
+export async function applyStoredLocalStorage(
+  cdp: Sender,
+  port: string | number,
+  workspace: string
+): Promise<void> {
+  if (cdp.targetInfo?.type === 'browser') return;
+  const file = localStorageStateFile(port, workspace);
+  if (!existsSync(file)) return;
+  try {
+    const origins = JSON.parse(readFileSync(file, 'utf8')) as {
+      origin: string;
+      localStorage: { name: string; value: string }[];
+    }[];
+    if (!Array.isArray(origins) || !origins.length) return;
+    const source = `(() => {
+      try {
+        const entries = ${JSON.stringify(origins)};
+        for (const o of entries) {
+          if (location.origin === o.origin) {
+            for (const item of o.localStorage) {
+              if (localStorage.getItem(item.name) === null) {
+                localStorage.setItem(item.name, item.value);
+              }
+            }
+          }
+        }
+      } catch {}
+    })();`;
+    await cdp.send('Page.enable').catch(() => {});
+    await cdp
+      .send('Page.addScriptToEvaluateOnNewDocument', { source })
+      .catch(() => {});
+    await cdp
+      .send('Runtime.evaluate', { expression: source, returnByValue: true })
+      .catch(() => {});
+  } catch {
+    // Best effort.
+  }
+}
+
 export async function applyStoredEmulation(
   cdp: Sender,
   port: string | number,
   workspace: string,
   log: (line: string) => void = line => process.stderr.write(`${line}\n`)
 ): Promise<void> {
+  await applyStoredLocalStorage(cdp, port, workspace);
   const stored = readSessionMeta(port, workspace).emulation;
   if (!stored) return;
   if (cdp.targetInfo?.type === 'browser') {

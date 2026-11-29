@@ -50,7 +50,7 @@ const REASONS: Record<string, (details: StepDetails, step: DomStep) => string> =
     'not-focused': () =>
       'DOM_NOT_FOCUSED target did not acquire focus (nonfocusable control or focus trap); inspect the active element before another action',
     'not-file-input': d =>
-      `DOM_NOT_FILE_INPUT ${d.role} is not <input type=file>; target the file input (often hidden next to the styled button)`,
+      `DOM_NOT_FILE_INPUT ${d.role} is neither <input type=file> nor a button that opened a file chooser when clicked`,
     'no-files': () =>
       'DOM_NO_FILES upload needs DOM_VALUE=/abs/path[|/abs/path2]',
   };

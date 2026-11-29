@@ -16,7 +16,7 @@ import {
   writeTargetSnapshot,
 } from './cdp-runner-session.mjs';
 import { pageOwner } from './target-owner.mjs';
-import { readSessionMeta } from './session-meta.mjs';
+import { readSessionMeta, updateSessionMeta } from './session-meta.mjs';
 import { DEFAULT_PORT } from './session-registry.mjs';
 import { navigationEvents } from './navigation-events.mjs';
 
@@ -276,16 +276,46 @@ async function firstPage(
  * The target to attach to: { targetWsUrl, targetInfo, openedTabId?, pendingNavigate? }, or
  * { error } to print before exiting. An ambiguous match under sel.strict throws.
  */
-export function selectTarget(
+export async function selectTarget(
   chrome: ChromeEndpoint,
   sel: TargetFlags,
   note: Log
 ): Promise<Selection> {
+  const port = sel.port ?? DEFAULT_PORT;
+  const meta = readSessionMeta(port);
+  if (meta.defaultBrowser && sel.group && sel.group !== 'Octocode🐙') {
+    return {
+      error: `[CDP_RUNNER] Port ${port} is connected to your default browser: only the "Octocode🐙" group is permitted.`,
+    };
+  }
+  if (meta.defaultBrowser && sel.newTab) {
+    const opened = await newTabTarget(chrome, sel.newTab, note);
+    if (opened.openedTabId) {
+      try {
+        const latest = readSessionMeta(port);
+        const existingIds = latest.groups?.['Octocode🐙'] ?? [];
+        if (!existingIds.includes(opened.openedTabId)) {
+          updateSessionMeta(port, {
+            groups: {
+              ...latest.groups,
+              'Octocode🐙': [...existingIds, opened.openedTabId],
+            },
+          });
+        }
+      } catch {
+        // Read-only sandbox keeps in-memory selection.
+      }
+    }
+    return opened;
+  }
   if (sel.browser) return browserTarget(chrome, sel);
   if (sel.newTab) return newTabTarget(chrome, sel.newTab, note);
   if (sel.targetId) return targetById(chrome, sel.targetId);
   if (sel.group) return targetByGroup(chrome, { ...sel, group: sel.group });
   if (sel.targetUrl) return targetByUrl(chrome, sel, sel.targetUrl, note);
+  if (meta.defaultBrowser) {
+    return targetByGroup(chrome, { ...sel, group: 'Octocode🐙' });
+  }
   if (sel.targetType)
     return targetByType(chrome, sel.targetType, sel.strict, note);
   return firstPage(chrome, sel, note);

@@ -3,6 +3,10 @@ import { connectCDP, type Payload } from './cdp-connection.mjs';
 import { scriptRefusal } from './cdp-policy.mjs';
 import { errorMessage } from './error-message.mjs';
 import { applyStoredEmulation } from './emulation-state.mjs';
+import {
+  installOctocodeTabUx,
+  resolveVisualGroupForTab,
+} from './octocode-tab-ux.mjs';
 
 import { isAbsolute, join, relative, resolve } from 'path';
 import { existsSync } from 'fs';
@@ -219,6 +223,14 @@ async function main() {
     { sessionMetaDir, sessionMetaFile, targetSnapshotFile }
   );
   await applyStoredEmulation(cdp, PORT, process.cwd());
+  if (targetInfo.type === 'page') {
+    const visualGroup = resolveVisualGroupForTab(
+      PORT,
+      typeof targetInfo.id === 'string' ? targetInfo.id : undefined,
+      process.cwd()
+    );
+    if (visualGroup) await installOctocodeTabUx(cdp, visualGroup);
+  }
   if (openedTabId) await confirmTabLoaded(cdp, line => console.error(line));
 
   const outputDir = ENV_OUTPUT_DIR || createRunDir(OCTOCODE_OUTPUT_BASE);

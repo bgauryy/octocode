@@ -86,6 +86,36 @@ describe('attach consent, emulation, plan options, dialog, and cdp enable/scope'
       true
     );
     assert.equal(ok(openSchema, { port: 9222, headless: true }), true);
+    assert.equal(
+      ok(openSchema, { defaultBrowser: true, acknowledge: true }),
+      true
+    );
+    assert.equal(
+      ok(openSchema, {
+        defaultBrowser: true,
+        acknowledge: true,
+        group: 'Octocode🐙',
+      }),
+      true
+    );
+    for (const bad of [
+      { defaultBrowser: true },
+      { defaultBrowser: true, acknowledge: true, headless: true },
+      { defaultBrowser: true, acknowledge: true, group: false },
+      { defaultBrowser: true, acknowledge: true, group: 'false' },
+      { defaultBrowser: true, acknowledge: true, group: 'other-group' },
+    ]) {
+      assert.equal(ok(openSchema, bad), false, JSON.stringify(bad));
+    }
+    assert.ok(
+      messages(openSchema, {
+        defaultBrowser: true,
+        acknowledge: true,
+        group: 'other',
+      })
+        .join()
+        .includes('Octocode🐙')
+    );
   });
 
   test('open.emulation validates fields, geolocation consent, and reset exclusivity', () => {

@@ -65,7 +65,13 @@ export type Plan = {
   dialog?: 'accept' | 'dismiss';
   /** CDP domains to enable first. */
   enable?: string[];
-  observe?: { network?: boolean; afterMs?: number };
+  observe?: { network?: boolean; downloads?: boolean; afterMs?: number };
+  routeFromHar?: {
+    file: string;
+    urlPattern?: string;
+    notFound?: 'abort' | 'continue';
+    acknowledge: boolean;
+  };
   commandMs?: number;
 };
 

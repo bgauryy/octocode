@@ -119,7 +119,7 @@ test('shared leases preserve preparation and other domains, and enable existing 
   const stealth = await observeTargetEvents(cdp, [], async target => {
     prepared.push(target.sessionId);
   });
-  const wrapped = { ...cdp, on: cdp.on.bind(cdp), off: cdp.off.bind(cdp) };
+  const wrapped = Object.assign({}, cdp, { on: cdp.on.bind(cdp), off: cdp.off.bind(cdp) });
   const first = await observeTargetEvents(wrapped, ['Network', 'Runtime']);
   const second = await observeTargetEvents(wrapped, ['Network']);
   assert.deepEqual(prepared, ['worker']);
@@ -400,7 +400,7 @@ test('copied controller references cannot widen an inline-frame or generic sessi
     { type: 'session', sessionId: 'selected-child' },
   ]) {
     const child = await observeTargetEvents(
-      { ...cdp, on: cdp.on.bind(cdp), off: cdp.off.bind(cdp), targetInfo },
+      Object.assign({}, cdp, { on: cdp.on.bind(cdp), off: cdp.off.bind(cdp), targetInfo }),
       ['Network']
     );
     assert.equal(child.coverage().targets.length, 0);

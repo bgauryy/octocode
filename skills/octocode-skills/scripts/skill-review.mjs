@@ -257,7 +257,7 @@ function checkCommandFlags({ dir, files, texts, add }) {
   const scripts = new Set(files.filter((item) => /^scripts\/[^/]+\.(mjs|js|cjs|sh|py)$/.test(item)));
   const help = new Map();
   const helpOf = (path, sub = null) => {
-    const key = sub ? `${path} ${sub}` : path;
+    const key = [path, sub].filter(Boolean).join(' ');
     if (!help.has(key)) {
       const runner = RUNNERS[path.split('.').pop()] || process.execPath;
       const args = [join(dir, path), ...(sub ? [sub] : []), '--help'];
@@ -281,7 +281,7 @@ function checkCommandFlags({ dir, files, texts, add }) {
       // A bare word right after the script, listed in its usage, is a subcommand with its own --help.
       const sub = own.match(/^\s+([a-z][\w-]*)(?=\s|$)/)?.[1] ?? null;
       const subUsage = sub && new RegExp(`\\b${sub}\\b`).test(usage) ? helpOf(path, sub) : null;
-      const lists = (text, flag) => text !== null && new RegExp(`${flag}(?![\\w-])`).test(text);
+      const lists = (helpText, flag) => helpText !== null && new RegExp(`${flag}(?![\\w-])`).test(helpText);
       for (const flag of flags) if (!lists(usage, flag) && !lists(subUsage, flag)) add('WARN', 'command-flag-unknown', `${doc} passes ${flag} to ${path}${sub ? ` ${sub}` : ''}, which its --help does not list.`);
     }
   }

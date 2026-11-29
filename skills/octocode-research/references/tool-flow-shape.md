@@ -21,7 +21,7 @@ Views select evidence: files have no bodies, symbols no implementations, compact
 - `block:true` returns the whole enclosing declaration or Markdown section, and `blocks[]` states its `line`/`endLine`. One Markdown section with its subsections: `localFetch` `{"path":"<file>.md","matchString":["^## <Heading>$"],"regexEngine":"rust","block":true}` (escape regex characters in the heading); a literal `"## <Heading>"` also matches longer headings that contain it. Underline-style headings are content of the enclosing `#` section. For code, verify the declaration closes; follow its continuation or use the AST's `line`/`endLine`, never a guessed end.
 - On parser limits inspect `viewFallback` or `fileTooLarge`; use exact search rather than treating a missing outline as absence.
 - `localSearch` owners use `enclosing` indexes into `declarations`; a hit that declares a name points at its own row by `declaration`: read that row's line to end line instead of a guessed range. LSP locations group under `files[].path`. Read the returned span before citing it.
-- `workspaceSymbol` takes `symbolFuzzy`, not `symbolName`; confirm fuzzy candidates at a source anchor.
+- `workspaceSymbol` takes `symbolName` and may return fuzzy candidates; confirm each at a source anchor.
 
 ## Scout: judge what you have not read
 

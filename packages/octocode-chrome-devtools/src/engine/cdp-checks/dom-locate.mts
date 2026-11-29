@@ -79,6 +79,22 @@ async function selectorObject(
     nodeId: root.nodeId,
     selector: step.selector,
   });
+  if (!nodeIds.length) return { objectId: null };
+  if (step.nth !== undefined) {
+    if (step.nth >= nodeIds.length) {
+      return {
+        objectId: null,
+        details: {
+          found: false,
+          error: `Selector matched ${nodeIds.length} elements; nth=${step.nth} is out of range`,
+        },
+      };
+    }
+    const { object } = await cdp.send('DOM.resolveNode', {
+      nodeId: nodeIds[step.nth],
+    });
+    return { objectId: object?.objectId ?? null };
+  }
   if (nodeIds.length > 1 && step.action !== 'inspect')
     return {
       objectId: null,
@@ -88,7 +104,6 @@ async function selectorObject(
         error: `Ambiguous selector: ${nodeIds.length} matches`,
       },
     };
-  if (!nodeIds.length) return { objectId: null };
   const { object } = await cdp.send('DOM.resolveNode', { nodeId: nodeIds[0] });
   return { objectId: object?.objectId ?? null };
 }
@@ -116,17 +131,54 @@ async function locateBySelector(cdp: Session, step: DomStep, cfg: DomConfig) {
   return { label: `selector:${step.selector}`, details, objectId };
 }
 
-/** The unique snapshot-free entry for role + name, or the not-found result. */
+/** The unique snapshot-free entry for role + name (with optional `nth` and `exact: false` / unique substring fallback), or the not-found result. */
 async function entryByRoleName(
   cdp: Session,
   step: DomStep,
   label: string
 ): Promise<Miss | { miss?: undefined; entry: SnapshotRef }> {
-  const candidates = (await collectRefs(cdp, {})).useful.filter(
-    n =>
-      (!step.role || n.role === step.role) &&
-      (!step.name || n.fullName === step.name)
+  const rolePool = (await collectRefs(cdp, {})).useful.filter(
+    n => !step.role || n.role === step.role
   );
+  let candidates = rolePool;
+  if (step.name) {
+    if (step.exact === false) {
+      const needle = step.name.toLowerCase();
+      candidates = rolePool.filter(n =>
+        n.fullName.toLowerCase().includes(needle)
+      );
+    } else {
+      candidates = rolePool.filter(n => n.fullName === step.name);
+      if (!candidates.length && step.exact === undefined) {
+        const needle = step.name.toLowerCase();
+        const sub = rolePool.filter(n =>
+          n.fullName.toLowerCase().includes(needle)
+        );
+        if (sub.length === 1) candidates = sub;
+      }
+    }
+  }
+  if (step.nth !== undefined) {
+    if (step.nth >= candidates.length) {
+      return {
+        miss: {
+          label,
+          details: {
+            found: false,
+            error: `${candidates.length} elements match role/name; nth=${step.nth} is out of range`,
+            candidates: candidates.map(n => ({
+              role: n.role,
+              name: n.fullName,
+              backendDOMNodeId: n.backendDOMNodeId,
+            })),
+          },
+          objectId: null,
+        },
+      };
+    }
+    const chosen = candidates[step.nth];
+    return { entry: { ...chosen, name: chosen.fullName } };
+  }
   if (candidates.length !== 1)
     return {
       miss: {

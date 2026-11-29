@@ -37,11 +37,15 @@ import {
   cookieKey,
   cookieMeta,
   filterCookies,
+  filterStorageStateOrigins,
   readStorageStateCookies,
+  readStorageStateOrigins,
   toSetCookie,
   toStorageStateCookie,
   type CookieRecord,
+  type StorageStateOrigin,
 } from './cookie-jar.mjs';
+import { localStorageStateFile } from './emulation-state.mjs';
 import {
   cookieDomainConfirmed,
   parseConfirmDomains,
@@ -174,6 +178,7 @@ async function readCookiesFromWsUrl(wsUrl: string): Promise<CookieRecord[]> {
 
 async function readDefaultCookieSource(): Promise<{
   cookies: CookieRecord[];
+  origins?: StorageStateOrigin[];
   source: string;
   launchedProfile: boolean;
 }> {
@@ -187,10 +192,10 @@ async function readDefaultCookieSource(): Promise<{
   ];
   for (const stateFile of stateCandidates) {
     if (existsSync(stateFile)) {
+      const parsed = JSON.parse(readFileSync(stateFile, 'utf8'));
       return {
-        cookies: readStorageStateCookies(
-          JSON.parse(readFileSync(stateFile, 'utf8'))
-        ),
+        cookies: readStorageStateCookies(parsed),
+        origins: readStorageStateOrigins(parsed),
         source: `storage-state:${stateFile}`,
         launchedProfile: false,
       };
@@ -233,8 +238,10 @@ async function readDefaultCookieSource(): Promise<{
         : (await cdpHttp(rawPort, '/json/version')).webSocketDebuggerUrl;
       if (!wsUrl) continue;
       const cookies = await readCookiesFromWsUrl(wsUrl);
+      const origins = await readOriginsFromPort(rawPort).catch(() => []);
       return {
         cookies,
+        origins,
         source: `default-browser-port:${rawPort}`,
         launchedProfile: false,
       };
@@ -315,13 +322,123 @@ async function writeCookiesToPort(port: string, cookies: CookieRecord[]) {
   }
 }
 
-function writeStorageState(path: string, cookies: CookieRecord[]) {
+async function readOriginsFromPort(
+  port: string
+): Promise<StorageStateOrigin[]> {
+  let targets: {
+    type?: string;
+    url?: string;
+    webSocketDebuggerUrl?: string;
+  }[] = [];
+  try {
+    const list = await cdpHttp(port, '/json/list');
+    targets = Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+  const seenOrigins = new Set<string>();
+  const out: StorageStateOrigin[] = [];
+  for (const t of targets) {
+    if (t.type !== 'page' || !t.url || !t.webSocketDebuggerUrl) continue;
+    let origin = '';
+    try {
+      const u = new URL(t.url);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+      origin = u.origin;
+    } catch {
+      continue;
+    }
+    if (seenOrigins.has(origin)) continue;
+    seenOrigins.add(origin);
+    let pageCdp: Awaited<ReturnType<typeof connectCDP>> | undefined;
+    try {
+      pageCdp = await connectCDP(t.webSocketDebuggerUrl, { timeoutMs: 2500 });
+      await pageCdp.send('DOMStorage.enable');
+      const { entries } = (await pageCdp.send('DOMStorage.getDOMStorageItems', {
+        storageId: { securityOrigin: origin, isLocalStorage: true },
+      })) as { entries?: [string, string][] };
+      if (Array.isArray(entries) && entries.length) {
+        out.push({
+          origin,
+          localStorage: entries.map(([name, value]) => ({
+            name,
+            value,
+          })),
+        });
+      }
+    } catch {
+      // Page may have closed or lacked DOMStorage access.
+    } finally {
+      pageCdp?.close();
+    }
+  }
+  return out;
+}
+
+function writeStorageState(
+  path: string,
+  cookies: CookieRecord[],
+  origins: StorageStateOrigin[] = []
+) {
   mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
   writeFileSync(
     path,
-    `${JSON.stringify({ cookies: cookies.map(toStorageStateCookie) }, null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        cookies: cookies.map(toStorageStateCookie),
+        ...(origins.length ? { origins } : {}),
+      },
+      null,
+      2
+    )}\n`,
     { mode: 0o600 }
   );
+}
+
+async function writeOriginsToPort(port: string, origins: StorageStateOrigin[]) {
+  if (!origins.length) return;
+  const file = localStorageStateFile(port, process.cwd());
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(file, JSON.stringify(origins), { mode: 0o600 });
+  // Also seed any already-open page matching one of the origins immediately.
+  let targets: {
+    type?: string;
+    url?: string;
+    webSocketDebuggerUrl?: string;
+  }[] = [];
+  try {
+    const list = await cdpHttp(port, '/json/list');
+    targets = Array.isArray(list) ? list : [];
+  } catch {
+    return;
+  }
+  for (const t of targets) {
+    if (t.type !== 'page' || !t.webSocketDebuggerUrl) continue;
+    let pageCdp: Awaited<ReturnType<typeof connectCDP>> | undefined;
+    try {
+      pageCdp = await connectCDP(t.webSocketDebuggerUrl, { timeoutMs: 2500 });
+      const source = `(() => {
+        try {
+          for (const o of ${JSON.stringify(origins)}) {
+            if (location.origin === o.origin) {
+              for (const item of o.localStorage) localStorage.setItem(item.name, item.value);
+            }
+          }
+        } catch {}
+      })();`;
+      await pageCdp.send('Page.enable').catch(() => {});
+      await pageCdp
+        .send('Page.addScriptToEvaluateOnNewDocument', { source })
+        .catch(() => {});
+      await pageCdp
+        .send('Runtime.evaluate', { expression: source, returnByValue: true })
+        .catch(() => {});
+    } catch {
+      // Ignore closed target.
+    } finally {
+      pageCdp?.close();
+    }
+  }
 }
 
 /** Launches the real profile; refuses a reused or isolated browser on the source port. */
@@ -411,45 +528,58 @@ async function main() {
 
   let launchedSource = false;
   let cookies: CookieRecord[] = [];
+  let origins: StorageStateOrigin[] = [];
 
   try {
     if (FROM_DEFAULT) {
       const resolved = await readDefaultCookieSource();
       cookies = resolved.cookies;
+      origins = resolved.origins ?? [];
       launchedSource = resolved.launchedProfile;
       console.log(`[METRIC] loaded from-default source=${resolved.source}`);
     } else if (FROM_STATE) {
       if (!existsSync(FROM_STATE))
         throw new Error(`storage state not found: ${FROM_STATE}`);
-      cookies = readStorageStateCookies(
-        JSON.parse(readFileSync(FROM_STATE, 'utf8'))
-      );
+      const parsedState = JSON.parse(readFileSync(FROM_STATE, 'utf8'));
+      cookies = readStorageStateCookies(parsedState);
+      origins = readStorageStateOrigins(parsedState);
       console.log(`[METRIC] loaded storage-state path=${FROM_STATE}`);
     } else if (FROM_PORT) {
       cookies = await readCookiesFromPort(FROM_PORT);
+      origins = await readOriginsFromPort(FROM_PORT);
       console.log(`[METRIC] loaded from-port=${FROM_PORT}`);
     } else if (FROM_PROFILE) {
       await launchProfileSource(FROM_PROFILE, SOURCE_PORT);
       launchedSource = true;
       cookies = await readCookiesFromPort(SOURCE_PORT);
+      origins = await readOriginsFromPort(SOURCE_PORT);
       console.log(
         `[METRIC] loaded from-profile=${FROM_PROFILE} source-port=${SOURCE_PORT}`
       );
     }
 
     cookies = filterCookies(cookies, URLS);
+    origins = filterStorageStateOrigins(origins, URLS);
     if (CONFIRMED.length) {
       cookies = cookies.filter(c => cookieDomainConfirmed(c, CONFIRMED));
+      origins = origins.filter(o => {
+        try {
+          const host = new URL(o.origin).hostname;
+          return cookieDomainConfirmed({ domain: host }, CONFIRMED);
+        } catch {
+          return false;
+        }
+      });
       console.log(`[ACTION] confirmed-domains=${CONFIRMED.join(',')}`);
     }
     const metas = cookies.map(cookieMeta);
     console.log(
-      `[METRIC] cookies=${metas.length} domains=${new Set(metas.map(m => m.domain)).size} partitioned=${metas.filter(m => m.partitioned).length}`
+      `[METRIC] cookies=${metas.length} domains=${new Set(metas.map(m => m.domain)).size} partitioned=${metas.filter(m => m.partitioned).length} localStorageOrigins=${origins.length}`
     );
     console.log(`[FINDING] cookie-names=${metas.map(m => m.name).join(',')}`);
 
     if (EXPORT_STATE) {
-      writeStorageState(EXPORT_STATE, cookies);
+      writeStorageState(EXPORT_STATE, cookies, origins);
       console.log(
         `[ARTIFACT] storage-state ${resolve(EXPORT_STATE)} (mode=0600)`
       );
@@ -461,6 +591,7 @@ async function main() {
     }
 
     if (TO_PORT) {
+      await writeOriginsToPort(TO_PORT, origins);
       const { attempted, rejected, missing, mismatched } =
         await writeCookiesToPort(TO_PORT, cookies);
       const stored =

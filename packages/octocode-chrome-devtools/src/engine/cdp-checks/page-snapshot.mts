@@ -349,7 +349,7 @@ export async function run(cdp: CheckSession, env: Env = process.env) {
     if (webmcpTools.length > 0) {
       snapshot.webmcpTools = webmcpTools;
       console.log(
-        `[WEBMCP] tools=${webmcpTools.length} names=${webmcpTools.map(t => t.name).join(',')} — prefer check --recipe webmcp-tools`
+        `[WEBMCP] tools=${webmcpTools.length} names=${webmcpTools.map(t => t.name).join(',')} — prefer cdp WebMCP.invokeTool or check --recipe webmcp-tools`
       );
     }
   }

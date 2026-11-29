@@ -229,10 +229,74 @@ const emulateTimezoneLocale: FlowDefinition = {
   ],
 };
 
+const virtualClock: FlowDefinition = {
+  name: 'virtual-clock',
+  area: 'emulation',
+  description:
+    'Fast-forward page timers (setTimeout, setInterval, requestAnimationFrame) and Date.now() deterministically with Chromium virtual time.',
+  params: {
+    budget: {
+      type: 'number',
+      required: true,
+      min: 1,
+      description: 'Virtual milliseconds to advance before pausing',
+    },
+    policy: {
+      type: 'string',
+      default: 'pauseIfNetworkFetchesPending',
+      enum: ['advance', 'pauseIfNetworkFetchesPending'],
+      description:
+        'Advance virtual time immediately or pause while network fetches are pending',
+    },
+    initialVirtualTime: {
+      type: 'number',
+      min: 0,
+      description:
+        'Initial Unix epoch timestamp in seconds for Date.now() (optional)',
+    },
+    waitTimeoutMs: {
+      type: 'number',
+      default: 10000,
+      min: 100,
+      description:
+        'Wall-clock timeout in milliseconds while waiting for the virtual budget to expire',
+    },
+  },
+  plan: {
+    steps: [
+      {
+        op: 'listen',
+        id: 'vtExpired',
+        event: 'Emulation.virtualTimeBudgetExpired',
+      },
+      {
+        op: 'cdp',
+        method: 'Emulation.setVirtualTimePolicy',
+        params: {
+          policy: '{{policy}}',
+          budget: '{{budget}}',
+          initialVirtualTime: '{{initialVirtualTime}}',
+        },
+        save: 'virtual-time.json',
+      },
+      {
+        op: 'waitEvent',
+        listener: 'vtExpired',
+        timeoutMs: '{{waitTimeoutMs}}',
+      },
+    ],
+  },
+  expects: [
+    'Timers, animation frames and Date.now() advance by budget virtual milliseconds and pause once Emulation.virtualTimeBudgetExpired fires; saved/virtual-time.json records virtualTimeTicksBase',
+    FRAGMENT,
+  ],
+};
+
 export const emulationFlows: FlowDefinition[] = [
   emulateDevice,
   emulateMedia,
   cpuThrottle,
   emulateGeolocation,
   emulateTimezoneLocale,
+  virtualClock,
 ];

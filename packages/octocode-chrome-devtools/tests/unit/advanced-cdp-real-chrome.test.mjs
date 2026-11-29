@@ -36,8 +36,8 @@ const skipChrome = !chromeCandidates.some(existsSync) && 'no Chrome installed';
 test('V7 (F7): FedCm.dialogShown observer redacts account PII and explains FedCM chooser timeouts', async () => {
   assert.equal(
     builtinFlows.length,
-    40,
-    'expected 40 built-in flows including bfcache-audit'
+    41,
+    'expected 41 built-in flows including bfcache-audit and virtual-clock'
   );
   const outDir = mkdtempSync(join(tmpdir(), 'octo-fedcm-unit-'));
   const listeners = new Map();
@@ -199,6 +199,39 @@ test(
                 async execute() { return { status: 'shipped' }; }
               });
             }
+          </script>`);
+        return;
+      }
+      if (url.startsWith('/api/fail')) {
+        res.statusCode = 500;
+        res.setHeader('content-type', 'application/json');
+        res.end('{"error":"db_down"}');
+        return;
+      }
+      if (url === '/report.csv') {
+        res.setHeader('content-type', 'text/csv');
+        res.setHeader(
+          'content-disposition',
+          'attachment; filename="report.csv"'
+        );
+        res.end('id,amount\n1,42\n');
+        return;
+      }
+      if (url === '/parity') {
+        res.setHeader('content-type', 'text/html');
+        res.end(`<!doctype html>
+          <title>Parity Suite</title>
+          <h1 id="out">IDLE</h1>
+          <div id="ls-boot"></div>
+          <button onclick="document.getElementById('out').textContent='EDIT_0'">Edit</button>
+          <button onclick="document.getElementById('out').textContent='EDIT_1'">Edit</button>
+          <button onclick="document.getElementById('out').textContent='COMPLETED'">Complete Order →</button>
+          <input id="hidden-file" type="file" style="display:none" onchange="document.getElementById('out').textContent='UPLOADED:' + (this.files[0]?.name || 'NONE')" />
+          <button id="custom-pick" onclick="document.getElementById('hidden-file').click()">Upload Invoice</button>
+          <a id="dl-csv" href="/report.csv" download="report.csv">Export CSV</a>
+          <button id="boom" onclick="fetch('/api/fail?secret=never_leak'); setTimeout(() => { throw new Error('BoomOrderFailure'); }, 10);">Submit Broken</button>
+          <script>
+            document.getElementById('ls-boot').textContent = 'JWT:' + (localStorage.getItem('jwt_token') || 'NONE');
           </script>`);
         return;
       }
@@ -398,6 +431,290 @@ test(
         bfContent.includes('notRestoredExplanations'),
         `expected Cache-Control: no-store blocker in events-bfcache.jsonl; nav=${navContent} bf=${bfContent}`
       );
+
+      // 5. Playwright/CDP parity upgrades:
+      //    (a) `nth: 1` disambiguates multiple "Edit" buttons + unique substring `role+name` matches "Complete Order →"
+      //    (b) In-plan `{ op: 'pdf' }` writes `%PDF-` + `observe: { downloads: true }` captures `downloads/report.csv`
+      const parityRun = JSON.parse(
+        JSON.stringify(
+          await chrome.run({
+            connection: { port },
+            plan: {
+              observe: { downloads: true },
+              steps: [
+                {
+                  op: 'goto',
+                  url: `${origin}/parity`,
+                  after: { selector: '#out' },
+                },
+                {
+                  op: 'act',
+                  action: 'click',
+                  role: 'button',
+                  name: 'Edit',
+                  nth: 1,
+                  after: { text: 'EDIT_1' },
+                },
+                {
+                  op: 'act',
+                  action: 'click',
+                  role: 'button',
+                  name: 'Complete Order',
+                  after: { text: 'COMPLETED' },
+                },
+                {
+                  op: 'act',
+                  action: 'click',
+                  selector: '#dl-csv',
+                },
+                { op: 'pdf' },
+              ],
+            },
+          })
+        )
+      );
+      assert.equal(parityRun.ok, true);
+      const pdfFile = (parityRun.files ?? []).find(f => f.endsWith('page.pdf'));
+      assert.ok(pdfFile && existsSync(pdfFile), 'expected page.pdf artifact');
+      assert.equal(
+        readFileSync(pdfFile).subarray(0, 5).toString('utf8'),
+        '%PDF-'
+      );
+      const dlFile = (parityRun.files ?? []).find(f =>
+        f.endsWith('downloads/report.csv')
+      );
+      assert.ok(
+        dlFile && existsSync(dlFile),
+        `expected downloads/report.csv in ${JSON.stringify(parityRun.files)}`
+      );
+      assert.match(readFileSync(dlFile, 'utf8'), /1,42/);
+
+      //    (c) Auto step-failure diagnostics: clicking `#boom` triggers 500 `/api/fail?secret=never_leak` + `BoomOrderFailure`,
+      //        and failing `wait` surfaces both in `err.flow.failure.diagnostics` with query string stripped!
+      let caughtErr = null;
+      try {
+        await chrome.run({
+          connection: { port },
+          plan: {
+            steps: [
+              { op: 'act', action: 'click', selector: '#boom' },
+              {
+                op: 'wait',
+                after: { text: 'Order Confirmed' },
+                timeoutMs: 700,
+              },
+            ],
+          },
+        });
+      } catch (err) {
+        caughtErr = err;
+      }
+      assert.ok(caughtErr, 'expected step failure');
+      const errText =
+        caughtErr instanceof Error
+          ? caughtErr.message
+          : JSON.stringify(caughtErr);
+      assert.match(errText, /BoomOrderFailure/);
+      assert.match(errText, /\/api\/fail/);
+      assert.match(errText, /"status":500/);
+      assert.ok(
+        !errText.includes('never_leak'),
+        'query secrets must be stripped from failedRequests diagnostics'
+      );
+
+      //    (d) `storageState` `origins[].localStorage` seeds `jwt_token` BEFORE initial script execution!
+      const stateDir = join(workCwd, '.octocode');
+      mkdirSync(stateDir, { recursive: true });
+      const statePath = join(stateDir, 'storage-state.json');
+      writeFileSync(
+        statePath,
+        JSON.stringify({
+          cookies: [
+            {
+              name: 'sid',
+              value: 'c1',
+              domain: '127.0.0.1',
+              path: '/',
+            },
+          ],
+          origins: [
+            {
+              origin,
+              localStorage: [{ name: 'jwt_token', value: 'tok-99' }],
+            },
+          ],
+        }),
+        { mode: 0o600 }
+      );
+      const lsPort = await freePort();
+      try {
+        const lsOpened = await chrome.open({
+          port: lsPort,
+          headless: true,
+          url: `${origin}/parity`,
+          cookies: {
+            domains: ['127.0.0.1'],
+            from: { storageState: '.octocode/storage-state.json' },
+          },
+          acknowledge: true,
+        });
+        assert.equal(lsOpened.ok, true);
+        const lsRead = JSON.parse(
+          JSON.stringify(
+            await chrome.run({
+              connection: { port: lsPort },
+              plan: {
+                steps: [
+                  { op: 'extract', selector: '#ls-boot', fields: ['text'] },
+                ],
+              },
+            })
+          )
+        );
+        assert.equal(lsRead.ok, true);
+        assert.match(JSON.stringify(lsRead), /JWT:tok-99/);
+      } finally {
+        await chrome.cleanup({ port: lsPort }).catch(() => {});
+      }
+
+      //    (e) Custom non-<input> button upload via `Page.fileChooserOpened`!
+      const uploadSample = join(workCwd, 'invoice-2026.txt');
+      writeFileSync(uploadSample, 'INVOICE_BODY_42', { mode: 0o600 });
+      const chooserUpload = JSON.parse(
+        JSON.stringify(
+          await chrome.run({
+            connection: { port },
+            plan: {
+              steps: [
+                {
+                  op: 'goto',
+                  url: `${origin}/parity`,
+                  after: { selector: '#custom-pick' },
+                },
+                {
+                  op: 'act',
+                  action: 'upload',
+                  role: 'button',
+                  name: 'Upload Invoice',
+                  value: uploadSample,
+                  after: { text: 'UPLOADED:invoice-2026.txt' },
+                },
+                { op: 'extract', selector: '#out', fields: ['text'] },
+              ],
+            },
+          })
+        )
+      );
+      assert.equal(chooserUpload.ok, true);
+      assert.match(JSON.stringify(chooserUpload), /UPLOADED:invoice-2026\.txt/);
+
+      //    (f) Built-in `virtual-clock` flow fast-forwards a 60s timer in <5s wall time!
+      const armTimer = await chrome.run({
+        connection: { port },
+        plan: {
+          steps: [
+            {
+              op: 'evaluate',
+              expression:
+                "(() => { setTimeout(() => { document.getElementById('out').textContent = 'CLOCK_60S_DONE'; }, 60000); return true; })()",
+            },
+          ],
+        },
+      });
+      assert.equal(armTimer.ok, true);
+      const vtStart = Date.now();
+      const vtRes = await chrome.flow({
+        action: 'run',
+        name: 'virtual-clock',
+        params: { budget: 60500, policy: 'advance' },
+        connection: { port },
+      });
+      assert.equal(vtRes.ok, true);
+      assert.ok(
+        Date.now() - vtStart < 8000,
+        'virtual-clock should fast-forward 60.5s in well under 8s wall time'
+      );
+      const afterVt = JSON.parse(
+        JSON.stringify(
+          await chrome.run({
+            connection: { port },
+            plan: {
+              steps: [{ op: 'extract', selector: '#out', fields: ['text'] }],
+            },
+          })
+        )
+      );
+      assert.equal(afterVt.ok, true);
+      assert.match(JSON.stringify(afterVt), /CLOCK_60S_DONE/);
+
+      //    (g) `routeFromHar` offline HAR 1.2 replay serves a non-existent host with zero network!
+      const harDir = join(workCwd, 'fixtures');
+      mkdirSync(harDir, { recursive: true });
+      const harPath = join(harDir, 'offline.har');
+      writeFileSync(
+        harPath,
+        JSON.stringify({
+          log: {
+            version: '1.2',
+            entries: [
+              {
+                request: {
+                  method: 'GET',
+                  url: 'https://offline.invalid/app',
+                },
+                response: {
+                  status: 200,
+                  headers: [{ name: 'content-type', value: 'text/html' }],
+                  content: {
+                    mimeType: 'text/html',
+                    text: `<!doctype html><div id="har-out">PENDING</div><script>fetch('/api/data').then(r => r.json()).then(d => { document.getElementById('har-out').textContent = 'HAR:' + d.mode; });</script>`,
+                  },
+                },
+              },
+              {
+                request: {
+                  method: 'GET',
+                  url: 'https://offline.invalid/api/data',
+                },
+                response: {
+                  status: 200,
+                  headers: [
+                    { name: 'content-type', value: 'application/json' },
+                  ],
+                  content: {
+                    mimeType: 'application/json',
+                    text: JSON.stringify({ mode: 'OFFLINE_OK' }),
+                  },
+                },
+              },
+            ],
+          },
+        }),
+        { mode: 0o600 }
+      );
+      const harRun = JSON.parse(
+        JSON.stringify(
+          await chrome.run({
+            connection: { port },
+            plan: {
+              routeFromHar: {
+                file: 'fixtures/offline.har',
+                acknowledge: true,
+              },
+              steps: [
+                {
+                  op: 'goto',
+                  url: 'https://offline.invalid/app',
+                  after: { text: 'HAR:OFFLINE_OK' },
+                },
+                { op: 'extract', selector: '#har-out', fields: ['text'] },
+              ],
+            },
+          })
+        )
+      );
+      assert.equal(harRun.ok, true);
+      assert.match(JSON.stringify(harRun), /HAR:OFFLINE_OK/);
     } finally {
       for (const peer of wsPeers) peer.close(1001);
       await chrome.cleanup({ port }).catch(() => {});

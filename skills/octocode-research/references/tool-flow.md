@@ -8,21 +8,20 @@ The routes the server instructions serve, generated from core (`node skills/comm
 
 | Route (server instructions §1) | Served when listed |
 |---|---|
-| this checkout first: layout, names, sizes → structureSearch; text, spellings, counts → localSearch; then localFetch | `structureSearch`, `localSearch`, `localFetch` |
-| code shape: declarations, calls, nesting → astSearch → localFetch ranges | `astSearch`, `localFetch` |
-| definition, every caller or use → lspSearch at a search hit's line | `lspSearch` |
-| known file → localFetch | `localFetch` |
-| repo or library not in this checkout: owner/repo unknown → ghSearchRepo; tree or refs → ghStructure; text → ghSearchCode; read → ghGetFileContent | `ghSearchRepo`, `ghStructure`, `ghSearchCode`, `ghGetFileContent` |
-| why, when, who → ghSearchHistory → ghGetHistoryItem | `ghSearchHistory`, `ghGetHistoryItem` |
-| first release with a change → commit or PR, ghStructure refs, ghGetHistoryItem compare | `ghSearchHistory`, `ghStructure`, `ghGetHistoryItem` |
-| GitHub package version → artifactSearch → ghStructure → ghGetFileContent at its release ref; other hosts: use the source URL and ref | `artifactSearch`, `ghStructure`, `ghGetFileContent` |
-| before using a package, commit or repo: vulnerabilities → securityCheck | `securityCheck` |
-| importers, cycles, impact, dead code → graphBuild → graphQuery | `graphBuild`, `graphQuery` |
-| many searches over a few paths of another repo → ghStructure tree materialize:true → local tools | `ghStructure`, `localSearch` |
-| a whole repo, or paths you cannot name → ghCloneRepo → local tools | `ghCloneRepo` |
-| keep only hits meaning X (cause, kind, intent) → clasify source:{tool, query} predicates | `clasify` |
-| offload reading: too many hits, unread files, threads, logs or PNG/JPEG images → clasify → next.read | `clasify` |
-| web page or URL → clasify source.url → next.read | `clasify` |
-| an uncited quick check (a known spelling, line range or count), commands, git state → the host's shell, if any (rg, sed -n, git); a write or one small GitHub item → gh | always |
+| layout, names → structureSearch → localSearch text, counts → localFetch read | `structureSearch`, `localSearch`, `localFetch` |
+| code shape: declarations, calls, nesting → astSearch | `astSearch` |
+| definitions, callers, uses → lspSearch at a hit's line; "every caller" needs it | `lspSearch` |
+| a bare name: astSearch symbols with symbolFilter, or lspSearch workspaceSymbol | `astSearch`, `lspSearch` |
+| e.g. localSearch → hit path, line → lspSearch callers → localFetch matchString, block:true | `localSearch`, `lspSearch`, `localFetch` |
+| GitHub: ghSearchRepo find · ghStructure tree, refs · ghSearchCode text · ghGetFileContent read | `ghSearchRepo`, `ghStructure`, `ghSearchCode`, `ghGetFileContent` |
+| why, when, who → ghSearchHistory (path for one file) → ghGetHistoryItem | `ghSearchHistory`, `ghGetHistoryItem` |
+| first release with a change → ghSearchHistory commit → ghStructure refs → ghGetHistoryItem compare | `ghSearchHistory`, `ghStructure`, `ghGetHistoryItem` |
+| e.g. ghSearchCode → path, commitSha → ghGetFileContent ref:commitSha | `ghSearchCode`, `ghGetFileContent`, `ghSearchHistory` |
+| package: artifactSearch → ghStructure at its release ref → ghGetFileContent | `artifactSearch`, `ghStructure`, `ghGetFileContent` |
+| securityCheck before using or recommending a package, GitHub Action, commit or repo | `securityCheck` |
+| project-wide structure → graphBuild (writes .octocode/graph) → graphQuery dependents, cycles, impact, issues | `graphBuild`, `graphQuery` |
+| many reads in another repo → ghStructure materialize:true → local tools | `ghStructure`, `localSearch` |
+| a whole repo → ghCloneRepo → local tools | `ghCloneRepo` |
+| keep hits by meaning, or judge unread files, logs, images, URLs → clasify source:{tool, query} → next.read | `clasify` |
 
 Prefer the local checkout for code and GitHub for discussion. Trace `entry → transformations → state → output → consumers`; change tools when the next claim needs different evidence. Batch independent queries, wait for dependent results, and reuse observed paths, lines and refs.

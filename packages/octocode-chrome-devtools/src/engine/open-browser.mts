@@ -25,6 +25,7 @@ import {
   GROUP_NAME_PATTERN,
 } from './visual-tab-group.mjs';
 import {
+  activateDefaultBrowserApp,
   bridgeStateFile,
   discoverDefaultBrowser,
   ensureDefaultBrowserBridge,
@@ -41,8 +42,10 @@ import {
 import { chromeEndpoint } from './cdp-runner-targets.mjs';
 import { OPEN_BROWSER_HELP } from './open-browser-help.mjs';
 import {
+  applyStoredLocalStorage,
   emulationReply,
   parseEmulation,
+  removeStoredLocalStorage,
   type Emulation,
 } from './emulation-state.mjs';
 import { errorMessage } from './error-message.mjs';
@@ -91,8 +94,20 @@ if (hasFlag('--help') || hasFlag('-h')) {
 const PORT = getArg('--port', '9222');
 const PROFILE = getArg('--profile', 'Default');
 const URL_ARG = getArg('--url', '');
-const HEADLESS = hasFlag('--headless');
 const REAL_PROFILE = hasFlag('--profile');
+const DEFAULT_BROWSER = hasFlag('--default-browser');
+const EXPLICIT_VISIBLE =
+  hasFlag('--no-headless') ||
+  hasFlag('--visible') ||
+  (hasFlag('--headless') && getArg('--headless', 'true') === 'false');
+const EXPLICIT_HEADLESS =
+  hasFlag('--headless') && getArg('--headless', 'true') !== 'false';
+// Default is headless for isolated automation; defaultBrowser / real profile are always non-headless, and `--no-headless` / `headless: false` opens visible when asked.
+const HEADLESS = EXPLICIT_VISIBLE
+  ? false
+  : EXPLICIT_HEADLESS
+    ? true
+    : !(REAL_PROFILE || DEFAULT_BROWSER);
 const CLEANUP = hasFlag('--cleanup');
 const DRY_RUN = hasFlag('--dry-run');
 const CHROME_PATH = getArg('--chromePath', '');
@@ -110,7 +125,6 @@ const PROXY_BYPASS_LIST = getArg('--proxyBypassList', '');
 const PROXY_PAC_URL = getArg('--proxyPacUrl', '');
 const CONFIG_PATH = getArg('--config', '');
 const ATTACH = hasFlag('--attach');
-const DEFAULT_BROWSER = hasFlag('--default-browser');
 const ACKNOWLEDGE = hasFlag('--acknowledge');
 const NO_SANDBOX = hasFlag('--no-sandbox');
 const ALLOW_ORIGIN_ARG = getArg('--allow-origin', '');
@@ -336,6 +350,7 @@ async function cleanupSession() {
   removeMachineSession(PORT);
   clearMatchingActiveSession(CHROME_STATE_DIR, PORT);
   removeSessionMeta(PORT, WORKSPACE);
+  removeStoredLocalStorage(PORT, WORKSPACE);
   if (
     typeof owner.workspace === 'string' &&
     owner.workspace !== WORKSPACE &&
@@ -651,8 +666,31 @@ async function attachedFacts(
 }
 
 if (DEFAULT_BROWSER) {
+  if (HEADLESS) {
+    err(
+      '--default-browser cannot combine with --headless; defaultBrowser is always visible (non-headless).'
+    );
+  }
+  if (NO_GROUP || GROUP_NAME !== DEFAULT_OCTOCODE_GROUP) {
+    err(
+      `--default-browser always uses the '${DEFAULT_OCTOCODE_GROUP}' group so agent tabs never mix with your personal tabs.`
+    );
+  }
   const found = discoverDefaultBrowser();
-  if (found.kind === 'active-port') {
+  if (found.kind === 'permission-denied') {
+    err(
+      `macOS blocked reading ${found.userDataDir} (EPERM/EACCES). Grant your terminal or IDE access under System Settings > Privacy & Security > Files & Folders, then retry.`
+    );
+  }
+  if (
+    (found.kind === 'running-locked' || found.kind === 'unlocked-profile') &&
+    platform() === 'darwin' &&
+    (found.kind === 'running-locked' || found.family === 'chrome')
+  ) {
+    // Automated macOS personal Chrome bridge: launches/activates Chrome if needed and bridges
+    // tabs, Octocode🐙 window/tab groups, and navigation automatically (upgrading seamlessly if
+    // the Octocode🐙 Chrome Bridge extension or DevToolsActivePort connects).
+    activateDefaultBrowserApp(found.family);
     const ownBridgeExists = existsSync(bridgeStateFile(CHROME_STATE_DIR, PORT));
     if (existing && !ownBridgeExists) {
       err(
@@ -663,26 +701,41 @@ if (DEFAULT_BROWSER) {
     try {
       bridge = await ensureDefaultBrowserBridge({
         listenPort: PORT,
-        upstreamWsUrl: found.upstreamWsUrl,
+        upstreamWsUrl: `macos-jxa://${found.family}`,
         family: found.family,
         stateDir: CHROME_STATE_DIR,
       });
     } catch (e) {
       err(errorMessage(e));
     }
-    if (allowOrigins || emulation) {
-      updateSessionMeta(
-        PORT,
-        { ...(allowOrigins ? { allowOrigins } : {}), ...emulationPatch },
-        WORKSPACE
-      );
-    }
+    updateSessionMeta(
+      PORT,
+      {
+        defaultBrowser: true,
+        ...(allowOrigins ? { allowOrigins } : {}),
+        ...emulationPatch,
+      },
+      WORKSPACE
+    );
     let targetId = URL_ARG
       ? await openTab(URL_ARG, effectiveOrigins)
       : undefined;
     let groupReport: Record<string, unknown> = {};
     if (GROUP_NAME) {
-      targetId ??= await openTab('about:blank', effectiveOrigins);
+      if (!targetId) {
+        const liveIds = new Set(
+          (
+            await chromeEndpoint(PORT)
+              .targets()
+              .catch(() => [])
+          ).map(t => t.id)
+        );
+        const existingGroupTab = (
+          readSessionMeta(PORT, WORKSPACE).groups?.[GROUP_NAME] ?? []
+        ).find(id => liveIds.has(id));
+        targetId =
+          existingGroupTab ?? (await openTab('about:blank', effectiveOrigins));
+      }
       try {
         const grouped = await registerTabsInGroup(
           PORT,
@@ -715,6 +768,100 @@ if (DEFAULT_BROWSER) {
       reused: bridge.reused,
       browser: bridge.browser,
       isolated: false,
+      bridgeMode: 'macos-automation',
+      fullCdpTip:
+        'Enable chrome://inspect/#remote-debugging once in Chrome 144+ for full 59-domain CDP and automatic in-page purple-gradient UX with zero extensions or AppleScript toggles.',
+      profileNote: `Connected automatically to your default ${found.family} (non-headless) on port ${PORT}; cleanup stops only the local bridge and leaves your browser open.`,
+      ...emulationReport,
+      ...groupReport,
+      ...(targetId ? { url: URL_ARG || 'about:blank', targetId } : {}),
+      ...(effectiveOrigins ? { allowOrigins: effectiveOrigins } : {}),
+    });
+    process.exit(0);
+  }
+  if (found.kind === 'active-port') {
+    activateDefaultBrowserApp(found.family);
+    console.error(
+      `[BROWSER] Connecting to default ${found.family} (${found.upstreamWsUrl}); click "Allow" in Chrome if prompted...`
+    );
+    const ownBridgeExists = existsSync(bridgeStateFile(CHROME_STATE_DIR, PORT));
+    if (existing && !ownBridgeExists) {
+      err(
+        `Port ${PORT} is already in use by another browser session; pass a free --port (for example --port 9223) or run cleanup --port ${PORT} first.`
+      );
+    }
+    let bridge: Awaited<ReturnType<typeof ensureDefaultBrowserBridge>>;
+    try {
+      bridge = await ensureDefaultBrowserBridge({
+        listenPort: PORT,
+        upstreamWsUrl: found.upstreamWsUrl,
+        family: found.family,
+        stateDir: CHROME_STATE_DIR,
+      });
+    } catch (e) {
+      err(errorMessage(e));
+    }
+    updateSessionMeta(
+      PORT,
+      {
+        defaultBrowser: true,
+        ...(allowOrigins ? { allowOrigins } : {}),
+        ...emulationPatch,
+      },
+      WORKSPACE
+    );
+    let targetId = URL_ARG
+      ? await openTab(URL_ARG, effectiveOrigins)
+      : undefined;
+    let groupReport: Record<string, unknown> = {};
+    if (GROUP_NAME) {
+      if (!targetId) {
+        const liveIds = new Set(
+          (
+            await chromeEndpoint(PORT)
+              .targets()
+              .catch(() => [])
+          ).map(t => t.id)
+        );
+        const existingGroupTab = (
+          readSessionMeta(PORT, WORKSPACE).groups?.[GROUP_NAME] ?? []
+        ).find(id => liveIds.has(id));
+        targetId =
+          existingGroupTab ?? (await openTab('about:blank', effectiveOrigins));
+      }
+      try {
+        const grouped = await registerTabsInGroup(
+          PORT,
+          GROUP_NAME,
+          [targetId],
+          WORKSPACE
+        );
+        groupReport = {
+          group: grouped.group,
+          ...(grouped.visualTabGroup
+            ? { visualTabGroup: grouped.visualTabGroup }
+            : {}),
+        };
+      } catch (e) {
+        err(errorMessage(e));
+      }
+    }
+    recordActiveSession(CHROME_STATE_DIR, {
+      port: PORT,
+      wsUrl: bridge.wsUrl,
+      reused: bridge.reused,
+      ...(targetId ? { targetId } : {}),
+    });
+    ok({
+      status: 'BROWSER_READY',
+      defaultBrowser: true,
+      family: found.family,
+      wsUrl: bridge.wsUrl,
+      port: PORT,
+      reused: bridge.reused,
+      browser: bridge.browser,
+      isolated: false,
+      bridgeMode: 'devtools-active-port',
       profileNote: `Connected to your default ${found.family} via local CDP bridge on port ${PORT}; cleanup stops only the bridge and leaves your browser open.`,
       ...emulationReport,
       ...groupReport,
@@ -937,6 +1084,7 @@ const launchOutput = () => {
   }
 };
 // A fresh browser starts with this call's origin list and no groups from an earlier browser.
+removeStoredLocalStorage(PORT, WORKSPACE);
 updateSessionMeta(
   PORT,
   {
@@ -989,6 +1137,7 @@ while (attempts < 40) {
           timeoutMs: 8000,
         });
         try {
+          await applyStoredLocalStorage(navConn, PORT, WORKSPACE);
           await navConn.send('Page.enable');
           await navConn.send('Page.navigate', { url: URL_ARG });
           initialTargetId = pages[0].id;

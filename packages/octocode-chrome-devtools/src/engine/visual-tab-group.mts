@@ -74,10 +74,8 @@ function ensureHelperDir(stateDir: string): string {
   return dir;
 }
 
-export function visualGroupColorFor(title: string): string {
-  return title.toLowerCase().includes('octocode') || title.includes('🐙')
-    ? 'purple'
-    : 'blue';
+export function visualGroupColorFor(_title: string): string {
+  return 'purple';
 }
 
 /**
@@ -108,6 +106,23 @@ export async function syncVisualTabGroup(
       targetInfo: { type: 'browser' },
       timeoutMs: 5000,
     });
+    // 1. Fast path for Octocode defaultBrowser bridge (Extension `chrome.tabGroups` or macOS named window group).
+    try {
+      const bridged = (await cdp.send('Octocode.groupTabs', {
+        targetIds: [...targetIds],
+        title,
+        color,
+      })) as VisualTabGroupInfo | undefined;
+      if (
+        bridged &&
+        typeof bridged.grouped === 'number' &&
+        bridged.grouped > 0
+      ) {
+        return bridged;
+      }
+    } catch {
+      // Not an Octocode bridge or extension not loaded; fall through to unpacked helper on isolated Chrome.
+    }
     for (let loadTry = 0; loadTry < 16; loadTry++) {
       try {
         const loaded = await cdp.send('Extensions.loadUnpacked', {

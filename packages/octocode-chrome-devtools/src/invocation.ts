@@ -167,6 +167,11 @@ const failureNext = (result: FailedResult) =>
 export function failureSummary(result: FailedResult, withNext = true) {
   const cause = failureCause(result);
   const call = withNext ? failureNext(result) : undefined;
+  const diag = (
+    result.flow?.failure as
+      { diagnostics?: Record<string, unknown> } | undefined
+  )?.diagnostics;
+  const diagNote = diag ? `; diagnostics: ${JSON.stringify(diag)}` : '';
   const skipped = Array.isArray(result.flow?.failedOptionalSteps)
     ? result.flow.failedOptionalSteps
         .map(
@@ -175,7 +180,7 @@ export function failureSummary(result: FailedResult, withNext = true) {
         )
         .join('; ')
     : '';
-  return `Failed: ${cause}${skipped ? `; optional steps failed earlier: ${skipped}` : ''}${
+  return `Failed: ${cause}${diagNote}${skipped ? `; optional steps failed earlier: ${skipped}` : ''}${
     call?.tool ? `; next: ${call.tool} ${JSON.stringify(call.query)}` : ''
   }`;
 }
@@ -324,6 +329,10 @@ const openEntryFlags = (key: string, value: unknown): string[] => {
     return Object.entries(value as Record<string, string>).flatMap(
       ([name, text]) => [proxyFlagNames[name], text]
     );
+  if (key === 'headless')
+    return value === false || value === 'false'
+      ? ['--no-headless']
+      : ['--headless'];
   if (key === 'group')
     return value === false || value === 'false'
       ? ['--no-group']
@@ -441,7 +450,8 @@ export function engineArgs(command: string, input: ChromeInvocation) {
     const { launch, ...typed } = input;
     const entries = Object.entries({ ...typed, ...launch }).filter(
       ([key, value]) =>
-        value !== undefined && (value !== false || key === 'group')
+        value !== undefined &&
+        (value !== false || key === 'group' || key === 'headless')
     );
     args.push(...entries.flatMap(([key, value]) => openEntryFlags(key, value)));
   }
@@ -751,8 +761,14 @@ async function invokeEngine(
   if (shuttingDown) throw Error('Chrome adapter is shutting down');
   const { command, args, stdin } = prepared;
   const unstubbed = hasUnstubbedCli();
+  const hasRouteFromHar =
+    command === 'run' &&
+    Boolean(
+      (input.plan as { routeFromHar?: unknown } | undefined)?.routeFromHar
+    );
   if (
     !input.dryRun &&
+    !hasRouteFromHar &&
     unstubbed &&
     WARM_COMMANDS.has(command) &&
     process.env.OCTO_DISABLE_WARM_RUNNER !== '1' &&

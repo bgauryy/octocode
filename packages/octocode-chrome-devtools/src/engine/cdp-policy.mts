@@ -240,6 +240,7 @@ export const CDP_POLICY_TABLE: readonly PolicyEntry[] = [
     'DigitalCredentials.setVirtualWalletBehavior',
     'installs a virtual digital wallet that answers credential requests'
   ),
+  needsAck('WebMCP.invokeTool', 'invokes a page-declared WebMCP tool'),
   needsAck('WebAuthn.removeCredential', 'removes stored credentials'),
   needsAck('WebAuthn.clearCredentials', 'removes stored credentials'),
   needsAck(

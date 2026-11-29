@@ -307,14 +307,83 @@ async function enterText(
   return true;
 }
 
-async function upload(cdp: Session, step: DomStep, objectId: string | null) {
+async function upload(
+  cdp: Session,
+  step: DomStep,
+  details: StepDetails,
+  objectId: string | null,
+  deadlineAt: number
+) {
   const files = step.value
     .split('|')
     .map(f => f.trim())
     .filter(Boolean)
     .map(f => (isAbsolute(f) ? f : resolve(f)));
   if (!files.length) return 'no-files';
-  await cdp.send('DOM.setFileInputFiles', { files, objectId });
+  if (!details.fileChooserTrigger) {
+    await cdp.send('DOM.setFileInputFiles', { files, objectId });
+    return DONE.upload;
+  }
+  const target = objectId ? { objectId } : null;
+  let at = await centerOf(cdp, target, details.bbox);
+  at = await approach(cdp, at, { target, objectId, details, deadlineAt });
+  await cdp.send('Page.enable').catch(() => {});
+  let resolveChooser: ((ev: Payload | null) => void) | null = null;
+  const chooserWaitMs = Math.max(250, Math.min(2500, deadlineAt - Date.now()));
+  const chooserPromise = new Promise<Payload | null>(res => {
+    resolveChooser = res;
+    setTimeout(() => res(null), chooserWaitMs).unref();
+  });
+  const onChooser = (ev: Payload) => {
+    resolveChooser?.(ev ?? {});
+  };
+  cdp.on('Page.fileChooserOpened', onChooser);
+  await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true });
+  let opened: Payload | null = null;
+  try {
+    await click(cdp, at, 1);
+    opened = await chooserPromise;
+  } finally {
+    cdp.off('Page.fileChooserOpened', onChooser);
+    await cdp
+      .send('Page.setInterceptFileChooserDialog', { enabled: false })
+      .catch(() => {});
+  }
+  const backendNodeId =
+    typeof opened?.backendNodeId === 'number'
+      ? opened.backendNodeId
+      : undefined;
+  if (backendNodeId === undefined) {
+    if (opened) {
+      details.error =
+        'Control opened a File System Access picker without a DOM <input type="file"> backendNodeId';
+    }
+    return 'not-file-input';
+  }
+  await cdp.send('DOM.setFileInputFiles', { files, backendNodeId });
+  let inputObjId: string | undefined;
+  try {
+    const resolved = await cdp.send('DOM.resolveNode', { backendNodeId });
+    inputObjId = resolved.object?.objectId;
+    if (inputObjId) {
+      const read = await cdp.send('Runtime.callFunctionOn', {
+        objectId: inputObjId,
+        functionDeclaration:
+          "function() { return [...(this.files ?? [])].map(f => f.name).join(', '); }",
+        returnByValue: true,
+      });
+      if (typeof read.result?.value === 'string') {
+        details.chooserFiles = read.result.value;
+      }
+    }
+  } catch {
+    // Non-fatal; DOM.setFileInputFiles succeeded on backendNodeId.
+  } finally {
+    if (inputObjId)
+      await cdp
+        .send('Runtime.releaseObject', { objectId: inputObjId })
+        .catch(() => {});
+  }
   return DONE.upload;
 }
 
@@ -327,7 +396,8 @@ export async function performTrusted(
   deadlineAt: number
 ) {
   const action = step.action;
-  if (action === 'upload') return upload(cdp, step, objectId);
+  if (action === 'upload')
+    return upload(cdp, step, details, objectId, deadlineAt);
   if (action === 'focus' || action === 'press') {
     if (!objectId) return 'not-focused';
     await cdp.send('DOM.focus', { objectId });

@@ -9,6 +9,12 @@ import {
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { run as monitor } from './live-har-monitor.mjs';
+import {
+  startPlanDownloads,
+  type CapturedDownloadRow,
+} from './downloads-capture.mjs';
+import { startHarReplay, type HarReplaySummary } from './har-replay.mjs';
+import { createSourceMapResolver } from '../sourcemap-resolver.mjs';
 import { jsonPointer, validatePlan } from './plan-validate.mjs';
 import { frameScope, scopedSession } from './plan-scopes.mjs';
 import { historyOps } from './plan-history-ops.mjs';
@@ -30,6 +36,7 @@ import {
 } from '../cdp-connection.mjs';
 import { chromeEndpoint } from '../cdp-runner-targets.mjs';
 import {
+  originAndPath,
   originViolation,
   readSessionMeta,
   updateSessionMeta,
@@ -47,12 +54,24 @@ import type {
   StepRow,
 } from './plan-types.mjs';
 
+type FailureDiagnostics = {
+  exceptions?: { text: string; source?: string }[];
+  consoleErrors?: string[];
+  failedRequests?: {
+    status?: number;
+    method?: string;
+    url: string;
+    errorText?: string;
+  }[];
+};
+
 /** Why the plan stopped: the failed step, or a failure outside any step. */
 type Failure = {
   step?: number;
   error: string;
   outcomeUncertain?: boolean;
   instruction?: string;
+  diagnostics?: FailureDiagnostics;
 };
 
 export { DOM_ACTIONS } from './dom-config.mjs';
@@ -208,6 +227,228 @@ function createFedCmObserver(isPage: boolean, emit: (line: string) => void) {
       boundSession.off('FedCm.dialogClosed', onClosed);
       await boundSession.send('FedCm.disable').catch(() => {});
       boundSession = null;
+    },
+  };
+}
+
+const clipDiag = (s: string, max = 160) =>
+  s.length > max ? `${s.slice(0, max - 1)}…` : s;
+
+/**
+ * Passive ring buffer of uncaught exceptions, console/log errors, and 4xx/5xx/failed requests
+ * observed on the page target so failed `run` steps explain *why* an action/wait failed in 1 turn.
+ */
+function createDiagnosticsObserver(isPage: boolean, autoEnable: boolean) {
+  type RawExc = {
+    text: string;
+    scriptId?: string;
+    url?: string;
+    line?: number;
+    col?: number;
+  };
+  const exceptions: RawExc[] = [];
+  const consoleErrors: string[] = [];
+  const reqMethods = new Map<string, { method: string; url: string }>();
+  const failedRequests: NonNullable<FailureDiagnostics['failedRequests']> = [];
+  let bound: Session | null = null;
+
+  const pushBounded = <T,>(arr: T[], item: T, cap = 5) => {
+    if (arr.length >= cap) arr.shift();
+    arr.push(item);
+  };
+
+  const onException = (p: Payload) => {
+    const details = p?.exceptionDetails as Record<string, unknown> | undefined;
+    if (!details) return;
+    const excObj = details.exception as Record<string, unknown> | undefined;
+    const desc =
+      typeof excObj?.description === 'string'
+        ? excObj.description.split('\n')[0]
+        : typeof details.text === 'string'
+          ? details.text
+          : 'Uncaught exception';
+    const trace = details.stackTrace as
+      { callFrames?: Record<string, unknown>[] } | undefined;
+    const top = trace?.callFrames?.[0];
+    pushBounded(exceptions, {
+      text: clipDiag(desc),
+      scriptId:
+        typeof top?.scriptId === 'string'
+          ? top.scriptId
+          : typeof details.scriptId === 'string'
+            ? details.scriptId
+            : undefined,
+      url:
+        typeof top?.url === 'string' && top.url
+          ? originAndPath(top.url)
+          : typeof details.url === 'string' && details.url
+            ? originAndPath(details.url)
+            : undefined,
+      line:
+        typeof top?.lineNumber === 'number'
+          ? top.lineNumber
+          : typeof details.lineNumber === 'number'
+            ? details.lineNumber
+            : undefined,
+      col:
+        typeof top?.columnNumber === 'number'
+          ? top.columnNumber
+          : typeof details.columnNumber === 'number'
+            ? details.columnNumber
+            : undefined,
+    });
+  };
+
+  const onConsole = (p: Payload) => {
+    if (p?.type !== 'error') return;
+    const args = Array.isArray(p.args)
+      ? (p.args as Record<string, unknown>[])
+      : [];
+    const text = args
+      .map(a =>
+        typeof a.value === 'string' || typeof a.value === 'number'
+          ? String(a.value)
+          : typeof a.description === 'string'
+            ? a.description.split('\n')[0]
+            : ''
+      )
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+    if (text) pushBounded(consoleErrors, clipDiag(text));
+  };
+
+  const onLog = (p: Payload) => {
+    const entry = p?.entry as Record<string, unknown> | undefined;
+    if (entry?.level !== 'error' || typeof entry.text !== 'string') return;
+    // Skip browser-generated "Failed to load resource" lines when Network already records them.
+    if (/Failed to load resource/i.test(entry.text)) return;
+    pushBounded(consoleErrors, clipDiag(entry.text));
+  };
+
+  const onReq = (p: Payload) => {
+    const id = typeof p?.requestId === 'string' ? p.requestId : '';
+    const req = p?.request as Record<string, unknown> | undefined;
+    if (!id || !req || typeof req.url !== 'string') return;
+    if (reqMethods.size >= 200) {
+      const oldest = reqMethods.keys().next().value;
+      if (oldest !== undefined) reqMethods.delete(oldest);
+    }
+    reqMethods.set(id, {
+      method: typeof req.method === 'string' ? req.method : 'GET',
+      url: originAndPath(req.url),
+    });
+  };
+
+  const onResp = (p: Payload) => {
+    const resp = p?.response as Record<string, unknown> | undefined;
+    const status = typeof resp?.status === 'number' ? resp.status : 0;
+    if (status < 400) return;
+    const id = typeof p?.requestId === 'string' ? p.requestId : '';
+    const prior = reqMethods.get(id);
+    const rawUrl = typeof resp?.url === 'string' ? resp.url : '';
+    const url = rawUrl ? originAndPath(rawUrl) : (prior?.url ?? '');
+    if (!url || url.endsWith('/favicon.ico')) return;
+    pushBounded(failedRequests, {
+      status,
+      ...(prior?.method ? { method: prior.method } : {}),
+      url: clipDiag(url, 120),
+    });
+  };
+
+  const onFail = (p: Payload) => {
+    if (p?.canceled === true) return;
+    const id = typeof p?.requestId === 'string' ? p.requestId : '';
+    const prior = reqMethods.get(id);
+    if (!prior?.url || prior.url.endsWith('/favicon.ico')) return;
+    pushBounded(failedRequests, {
+      method: prior.method,
+      url: clipDiag(prior.url, 120),
+      ...(typeof p?.errorText === 'string' && p.errorText
+        ? { errorText: clipDiag(p.errorText, 80) }
+        : {}),
+    });
+  };
+
+  const detachFrom = (s: Session) => {
+    s.off('Runtime.exceptionThrown', onException);
+    s.off('Runtime.consoleAPICalled', onConsole);
+    s.off('Log.entryAdded', onLog);
+    s.off('Network.requestWillBeSent', onReq);
+    s.off('Network.responseReceived', onResp);
+    s.off('Network.loadingFailed', onFail);
+  };
+
+  return {
+    async attach(session: Session) {
+      if (!isPage) return;
+      if (bound && bound !== session) detachFrom(bound);
+      bound = session;
+      session.on('Runtime.exceptionThrown', onException);
+      session.on('Runtime.consoleAPICalled', onConsole);
+      session.on('Log.entryAdded', onLog);
+      session.on('Network.requestWillBeSent', onReq);
+      session.on('Network.responseReceived', onResp);
+      session.on('Network.loadingFailed', onFail);
+      if (autoEnable) {
+        await session.send('Runtime.enable').catch(() => {});
+        await session.send('Log.enable').catch(() => {});
+        await session
+          .send('Network.enable', { maxPostDataSize: 0 })
+          .catch(() => {});
+      }
+    },
+    resetStep() {
+      exceptions.length = 0;
+      consoleErrors.length = 0;
+      failedRequests.length = 0;
+    },
+    async collect(session: Session): Promise<FailureDiagnostics | undefined> {
+      if (
+        !exceptions.length &&
+        !consoleErrors.length &&
+        !failedRequests.length
+      ) {
+        return undefined;
+      }
+      let maps: Awaited<ReturnType<typeof createSourceMapResolver>> | null =
+        null;
+      if (exceptions.some(e => e.scriptId && e.line !== undefined)) {
+        try {
+          maps = await createSourceMapResolver(session);
+          await maps.settle(350);
+        } catch {
+          maps = null;
+        }
+      }
+      const resolvedExceptions = exceptions.map(e => {
+        const orig =
+          maps && e.scriptId && e.line !== undefined
+            ? maps.resolve(e.scriptId, e.line, e.col ?? 0)
+            : null;
+        const loc = orig?.source
+          ? `${orig.source}:${orig.line}:${orig.col}`
+          : e.url && e.line !== undefined
+            ? `${e.url}:${e.line + 1}`
+            : e.url;
+        return {
+          text: e.text,
+          ...(loc ? { source: clipDiag(loc, 120) } : {}),
+        };
+      });
+      return {
+        ...(resolvedExceptions.length
+          ? { exceptions: resolvedExceptions }
+          : {}),
+        ...(consoleErrors.length ? { consoleErrors: [...consoleErrors] } : {}),
+        ...(failedRequests.length
+          ? { failedRequests: [...failedRequests] }
+          : {}),
+      };
+    },
+    dispose() {
+      if (bound) detachFrom(bound);
+      bound = null;
     },
   };
 }
@@ -385,6 +626,15 @@ export async function run(connection: CheckSession, input?: unknown) {
     connection.targetInfo.type === 'page',
     log
   );
+  const diagObserver = createDiagnosticsObserver(
+    connection.targetInfo.type === 'page',
+    Boolean(connection.targetInfo.webSocketDebuggerUrl) &&
+      !plan.steps.some(
+        (s: { op?: string }) => s.op === 'listen' || s.op === 'cdp'
+      )
+  );
+  let capturedDownloads: CapturedDownloadRow[] = [];
+  let harReplaySummary: HarReplaySummary | null = null;
   let rebindInFlight: Promise<boolean> | null = null;
 
   const isSwapDisconnect = (msg: string) =>
@@ -510,6 +760,7 @@ export async function run(connection: CheckSession, input?: unknown) {
             scopes.clear();
             await nextSession.send('Page.enable').catch(() => {});
             await fedcmObserver.attach(nextSession);
+            await diagObserver.attach(nextSession);
             if (oldId) {
               try {
                 const meta = readSessionMeta(explicitPort);
@@ -653,6 +904,7 @@ export async function run(connection: CheckSession, input?: unknown) {
       }
     }
     await fedcmObserver.attach(activeTransport);
+    await diagObserver.attach(activeTransport);
     const originGuard = await attachOriginGuard(cdp, allowOrigins);
     try {
       await enablePlanDomains(state);
@@ -743,6 +995,11 @@ export async function run(connection: CheckSession, input?: unknown) {
             fedcmObserver.openPrompt()
           );
           if (!step.optional) {
+            const diagnostics = await diagObserver.collect(activeTransport);
+            if (diagnostics) {
+              failed.diagnostics = diagnostics;
+              console.log(`[DIAGNOSTICS] ${JSON.stringify(diagnostics)}`);
+            }
             failure = failed;
             break;
           }
@@ -772,6 +1029,12 @@ export async function run(connection: CheckSession, input?: unknown) {
       originGuard.dispose();
     }
   };
+  const downloadCapture = plan.observe?.downloads
+    ? await startPlanDownloads(cdp, cdp.outputDir, log)
+    : null;
+  const harReplay = plan.routeFromHar
+    ? await startHarReplay(cdp, plan.routeFromHar, cdp.outputDir, log)
+    : null;
   try {
     if (plan.observe?.network)
       await monitor(connection, {
@@ -790,6 +1053,12 @@ export async function run(connection: CheckSession, input?: unknown) {
   } catch (error) {
     failure ??= { error: errorMessage(error) };
   } finally {
+    if (harReplay) {
+      harReplaySummary = await harReplay.finish().catch(() => null);
+    }
+    if (downloadCapture) {
+      capturedDownloads = await downloadCapture.finish().catch(() => []);
+    }
     for (const listener of state.pendingListeners.splice(0)) {
       listener.row.status = 'incomplete';
       listener.row.note =
@@ -813,6 +1082,7 @@ export async function run(connection: CheckSession, input?: unknown) {
     }
     const fedcmPrompts = fedcmObserver.summary();
     await fedcmObserver.dispose();
+    diagObserver.dispose();
     for (const rebound of reboundTransports) {
       try {
         rebound.close();
@@ -831,6 +1101,8 @@ export async function run(connection: CheckSession, input?: unknown) {
       failedOptionalSteps,
       steps: results,
       ...(fedcmPrompts.length ? { fedcmPrompts } : {}),
+      ...(capturedDownloads.length ? { downloads: capturedDownloads } : {}),
+      ...(harReplaySummary ? { harReplay: harReplaySummary } : {}),
       coverage: {
         executedSteps: results.length,
         unvisitedSteps: plan.steps.length - results.length,

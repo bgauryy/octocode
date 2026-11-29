@@ -6,6 +6,7 @@ import { chromeRecipeOptionNames } from '../chrome-contract.mjs';
 export const CAPTURE_RECIPES: Record<string, string> = {
   snapshot: 'page-snapshot',
   screenshot: 'page-screenshot',
+  pdf: 'page-pdf',
 };
 
 export type RecipeEnv = Record<string, string>;
@@ -49,6 +50,11 @@ const KINDS: Record<string, Record<string, Kind>> = {
     SHOT_SCALE: number,
     SHOT_ANNOTATE: v =>
       flag(v) || (typeof v === 'string' && ANNOTATE_RANGE.test(v)),
+  },
+  'page-pdf': {
+    PDF_LANDSCAPE: flag,
+    PDF_PRINT_BACKGROUND: flag,
+    PDF_SCALE: number,
   },
 };
 

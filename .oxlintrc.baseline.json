@@ -97,7 +97,6 @@
     {"files":["packages/octocode-chrome-devtools/src/engine/cookie-jar.mts"],"rules":{"no-empty":"off","no-underscore-dangle":"off"}},
     {"files":["packages/octocode-chrome-devtools/src/engine/evidence-query.mts"],"rules":{"no-console":"off","no-shadow":"off"}},
     {"files":["packages/octocode-chrome-devtools/src/engine/flow-page.mts"],"rules":{"no-shadow":"off","typescript/no-explicit-any":"off"}},
-    {"files":["packages/octocode-chrome-devtools/src/engine/frame-events.mts"],"rules":{"no-console":"off","typescript/no-floating-promises":"off"}},
     {"files":["packages/octocode-chrome-devtools/src/engine/guide.mts"],"rules":{"no-console":"off"}},
     {"files":["packages/octocode-chrome-devtools/src/engine/mandatory-stealth.mts"],"rules":{"no-console":"off"}},
     {"files":["packages/octocode-chrome-devtools/src/engine/open-browser.mts"],"rules":{"no-console":"off","no-empty":"off","typescript/no-unnecessary-type-conversion":"off"}},

@@ -67,16 +67,17 @@ This skill has no API keys and no `keys.mjs`; it uses Octocode's [configuration]
 |---|---|---|
 | `--preset slim\|research\|full` | Tool set the MCP server loads. `slim` has 5 tools (`open`, `run`, `query`, `skill`, `cleanup`); `research` has 10 (adds `targets`, `group`, `protocol`, `cdp`, `schema`); `full` has 18 (adds `dev-check`, `check`, `flow`, `cookies`, `session`, `proxy`, `script`, `helper`). | `research` |
 | `--tools <list>` | Adds single tools or groups (`data`, `devtools`, `capture`, `flows`) to any preset. | None |
-| `open` `headless: true` | Launches headless instead of a visible isolated browser. | Visible |
-| `open` `group: true` | Puts tabs in the `Octocode🐙` tab group. Use it only for sessions that carry your credentials. | Off |
-| `open` `cookies: { domains: [...] }, acknowledge: true` | Imports your cookies for the domains you approve. | Signed out |
-| `open` `attach: true`, `launch.profile` | Attaches to your running browser or opens a real profile; needs your approval. | Fresh isolated browser |
+| `open` `headless: false` | Launches a visible isolated window instead of headless; `defaultBrowser: true` is always visible. | Headless (`true`) |
+| `open` `defaultBrowser: true, acknowledge: true` | Connects to your personal Chrome (always visible) and always isolates tabs in the purple `Octocode🐙` group. | Fresh isolated browser |
+| `open` `group: "Octocode🐙"` | Puts tabs in the purple `Octocode🐙` visual group + gradient frame (mandatory on `defaultBrowser`, default on `cookies`/profile). | Off on plain isolated `open` |
+| `open` `cookies: { domains: [...] }, acknowledge: true` | Imports your cookies and `localStorage` for the domains you approve. | Signed out |
+| `open` `attach: true`, `launch.profile` | Attaches to an external debugging port or opens an unlocked profile; needs your approval. | Fresh isolated browser |
 | Launch flags: `--port`, `--windowSize WxH`, `--userAgent`, `--chromePath`, `--proxyServer`, `--proxyBypassList`, `--proxyPacUrl`, `--config <proxy.json>`, `--enableFeatures <csv>` | Applied to a fresh browser process only; if output says `"reused": true`, clean up or change port. | Not set |
 | `--stealth` / `--no-stealth` | Opt-in CDP overrides that present the host browser as itself without headless markers. Combining both is an error. | Native browser settings |
 | `CDP_STEALTH_ALLOW_FAIL=1`, `CDP_SKIP_STEALTH_VERIFY=1` | Unsandboxed runner only: log stealth failures, or skip stealth verification. | Off |
 | Saved-capture folder | State and captures root. | `<workspace>/.octocode/octocode-chrome-devtools/tmp/` |
 
-The [launch and stealth guide](https://github.com/bgauryy/octocode/blob/main/packages/octocode-chrome-devtools/docs/launch-stealth.md) and [CLI inputs and MCP flags](https://github.com/bgauryy/octocode/blob/main/packages/octocode-chrome-devtools/docs/mcp-cli.md) own the full lists. Discover every input with `/cli schema --command <name>` or the live MCP schemas.
+Read `/cli skill --topic launch-stealth` and `/cli skill --topic mcp-cli` for the full lists. Discover every input with `/cli schema --command <name>` or the live MCP schemas.
 
 To use the preset or `--tools` in a client, add `"--mcp", "--preset", "slim"` or `"--mcp", "--tools", "dev-check,check"` to the `args` of the MCP entry above.
 
@@ -101,12 +102,12 @@ The skill ships no scripts; it drives the package's MCP tools and CLI. Run `npx 
 | Tool or command | Purpose |
 |---|---|
 | `open`, `cleanup` | Start an isolated browser or tab; stop what the process launched. |
-| `run` | Batch known steps (`goto`, `act`, `wait`, `extract`, `snapshot`, `screenshot`, `evaluate`, `cdp`) in one plan that stops at the first failing step. |
+| `run` | Batch known steps (`goto`, `act`, `wait`, `extract`, `snapshot`, `screenshot`, `pdf`, `evaluate`, `cdp`; `observe.network`, `observe.downloads`, `routeFromHar`) in one plan with auto failure diagnostics. |
 | `query` | Filter or window a saved capture, such as HAR entries with `status >= 400`. |
-| `targets`, `group` | List tabs; manage named tab groups. |
+| `targets`, `group` | List tabs; manage named tab groups (`Octocode🐙` or private contexts). |
 | `cdp`, `protocol`, `schema` | Call one CDP method; discover the installed Chrome's methods and types; show a command's inputs. |
-| `dev-check`, `check`, `flow` (full preset) | Load a URL and report console errors, exceptions and failed requests; run 28 recipes; run 39 built-in flows. |
-| `cookies`, `session`, `proxy`, `script`, `helper` (full preset) | Cookie transfer, durable sessions, proxy, script and source-map tools, helpers. |
+| `dev-check`, `check`, `flow` (full preset) | Load a URL and report console errors, exceptions and failed requests; run 28 recipes; run 41 built-in flows. |
+| `cookies`, `session`, `proxy`, `script`, `helper` (full preset) | Cookie and `localStorage` transfer, durable sessions, proxy, script and source-map tools, helpers. |
 | `skill` | Prints the guides: `/cli skill --topic <name> --json`. |
 
 ## Troubleshooting
@@ -115,15 +116,15 @@ The skill ships no scripts; it drives the package's MCP tools and CLI. Run `npx 
 |---|---|
 | `"reused": true` after `open` | Launch flags apply only to a fresh process. Run `cleanup` or change the port. |
 | `Chrome not found at --chromePath` | Fix the path, or omit `--chromePath` to auto-detect. |
-| A real-profile launch fails | The browser is running, or the profile folder does not exist (it is never created). Quit the browser and check the path; there is no isolated fallback. |
-| A step failed or timed out | Plans stop at the first failing non-`optional` step. Inspect saved state and read the [recovery guide](https://github.com/bgauryy/octocode/blob/main/packages/octocode-chrome-devtools/docs/recovery.md) before retrying. |
+| A real-profile launch fails | The browser is running, or the profile folder does not exist (it is never created). Use `defaultBrowser: true, acknowledge: true` for a running default Chrome, or quit the browser first. |
+| A step failed or timed out | Plans stop at the first failing non-`optional` step and attach `diagnostics`. Inspect saved state and run `/cli skill --topic recovery` before retrying. |
 | An `act` step shows only that input was dispatched | Read the outcome with a later `extract` or `evaluate` step. |
-| `STEALTH_WARN` or `STEALTH_RELOAD_SKIPPED` | A software WebGL renderer was found, or `--no-reload` kept the page state. See the launch and stealth guide. |
+| `STEALTH_WARN` or `STEALTH_RELOAD_SKIPPED` | A software WebGL renderer was found, or `--no-reload` kept the page state. Run `/cli skill --topic launch-stealth`. |
 
 ## Learn more
 
 - [SKILL.md](SKILL.md): the steps the agent follows.
 - [output.md](output.md): the answer format and saved reports.
 - [capture and cite](references/capture-evidence.md).
-- [Package README](https://github.com/bgauryy/octocode/blob/main/packages/octocode-chrome-devtools/README.md), [operating guide](https://github.com/bgauryy/octocode/blob/main/packages/octocode-chrome-devtools/docs/operating.md), [tabs and privacy](https://github.com/bgauryy/octocode/blob/main/packages/octocode-chrome-devtools/docs/tabs-and-policy.md).
+- Built-in package guides: `/cli skill --topic operating`, `/cli skill --topic tabs-and-policy`, `/cli skill --topic browser-execution`.
 - [Octocode documentation](https://github.com/bgauryy/octocode/blob/main/docs/README.md), [security](https://github.com/bgauryy/octocode/blob/main/docs/SECURITY.md).

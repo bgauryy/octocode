@@ -196,10 +196,11 @@ const CORE_BODY_TEMPLATE = `
       before: stateOf(element), mutationsBefore: globalThis.__octoMut.n,
       canOperate: false, operation: null, pending: false,
     };
-    const pointer = ['click', 'dblclick', 'check', 'uncheck', 'hover', 'fill', 'type', 'drag'].includes(action);
+    const isFileInput = element.localName === 'input' && element.type === 'file';
+    const pointer = ['click', 'dblclick', 'check', 'uncheck', 'hover', 'fill', 'type', 'drag'].includes(action) || (action === 'upload' && !isFileInput);
     const editing = action === 'fill' || action === 'type';
-    // File inputs are usually visually hidden behind a styled button; upload sets files directly.
-    details.canOperate = action === 'scroll' || (action === 'upload' ? !details.disabled : (details.visible && !details.disabled && (!editing || !details.readOnly) && (!pointer || (!details.covered && details.stable && style.pointerEvents !== 'none'))));
+    // File inputs are usually visually hidden behind a styled button; upload sets files directly on <input type="file"> or clicks a visible trigger control via Page.fileChooserOpened.
+    details.canOperate = action === 'scroll' || (action === 'upload' && isFileInput ? !details.disabled : (details.visible && !details.disabled && (!editing || !details.readOnly) && (!pointer || (!details.covered && details.stable && style.pointerEvents !== 'none'))));
     if (editing && details.readOnly) details.error = 'Target is read-only; wait for it to become editable before replacing text';
 
     if (action === 'inspect' || action === 'wait') {
@@ -207,9 +208,11 @@ const CORE_BODY_TEMPLATE = `
       details.waitTextMatches = !value || (element.innerText || '').includes(value);
     }
     else if (action === 'upload') {
-      if (element.localName !== 'input' || element.type !== 'file') details.operation = 'not-file-input';
-      else if (!details.canOperate) details.operation = 'blocked-by-actionability';
-      else details.pending = true;
+      if (!details.canOperate) details.operation = 'blocked-by-actionability';
+      else {
+        if (!isFileInput) details.fileChooserTrigger = true;
+        details.pending = true;
+      }
     }
     else if (!details.canOperate) details.operation = 'blocked-by-actionability';
     else if (editing && !isEditable(element)) details.operation = 'not-fillable';

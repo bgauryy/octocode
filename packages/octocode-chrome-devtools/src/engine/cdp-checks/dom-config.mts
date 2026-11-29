@@ -119,6 +119,8 @@ function normalizeStep(s: RawStep, i: number): DomStep {
     name: s.name || '',
     waitTarget: targeted,
     selector: s.selector || (targeted ? '' : DEFAULT_SELECTOR),
+    ...(typeof s.nth === 'number' ? { nth: s.nth } : {}),
+    ...(typeof s.exact === 'boolean' ? { exact: s.exact } : {}),
     action: s.action ?? 'inspect',
     value: s.value == null ? '' : String(s.value),
     key: s.key || 'Enter',

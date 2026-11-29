@@ -74,18 +74,18 @@ test(
     process.env.OCTO_DEFAULT_COOKIE_DIR = fakeDefaultChromeDir;
 
     try {
-      // Plain `open` launches a simple fresh isolated browser with no group.
+      // Plain `open` launches a simple fresh headless isolated browser by default, with no group.
       const sourceOpened = JSON.parse(
         JSON.stringify(
           await chrome.open({
             port: sourcePort,
-            headless: true,
             url: 'about:blank',
           })
         )
       );
       assert.equal(sourceOpened.ok, true);
       assert.equal(sourceOpened.data.group, undefined);
+      assert.match(sourceOpened.data.profileNote ?? '', /Headless/i);
 
       const sourceWs = new URL(sourceOpened.data.wsUrl);
       writeFileSync(
@@ -117,12 +117,12 @@ test(
         cdp.close();
       }
 
-      // 2. Credentialed `open` (`cookies` + `acknowledge: true`) automatically defaults to purple `'Octocode🐙'`!
+      // 2. Credentialed visible `open` (`headless: false` + `cookies` + `acknowledge: true`) creates purple `'Octocode🐙'`!
       const opened = JSON.parse(
         JSON.stringify(
           await chrome.open({
             port: targetPort,
-            headless: true,
+            headless: false,
             url: `${appOrigin}/dashboard`,
             cookies: { domains: ['localhost'], from: 'default' },
             acknowledge: true,
@@ -173,7 +173,8 @@ test(
       assert.equal(added.data.visualTabGroup?.title, 'Octocode🐙');
       assert.equal(added.data.visualTabGroup?.grouped, 2);
 
-      // 4. Drive tab #2 via `connection: { port, group: 'Octocode🐙', groupIndex: 1 }`.
+      // 4. Drive tab #2 via `connection: { port, group: 'Octocode🐙', groupIndex: 1 }` and verify
+      //    both the Octocode favicon + purple-gradient automated tab UX AND clean `snapshot` AX output!
       const extracted = JSON.parse(
         JSON.stringify(
           await chrome.run({
@@ -183,13 +184,25 @@ test(
               groupIndex: 1,
             },
             plan: {
-              steps: [{ op: 'extract', selector: 'h1', fields: ['text'] }],
+              steps: [
+                { op: 'snapshot' },
+                { op: 'extract', selector: 'h1', fields: ['text'] },
+                {
+                  op: 'evaluate',
+                  expression:
+                    '({ hasOverlay: Boolean(document.getElementById("__octocode_automated_ux__")), hasOctoFavicon: Boolean(document.querySelector("link[data-octocode-ui=\\"1\\"]")?.getAttribute("href")?.startsWith("data:image/png;base64,")) })',
+                },
+              ],
             },
           })
         )
       );
       assert.equal(extracted.ok, true);
       assert.match(JSON.stringify(extracted), /Auth:YES/);
+      assert.match(JSON.stringify(extracted), /"hasOverlay":true/);
+      assert.match(JSON.stringify(extracted), /"hasOctoFavicon":true/);
+      // `aria-hidden="true"` + `inert` keeps our visual automation badge out of agent `snapshot` refs!
+      assert.ok(!JSON.stringify(extracted).includes('Octocode🐙 · Automated'));
 
       // 5. Verify `group list` reports `'Octocode🐙'` cleanly, then close the group.
       const listed = JSON.parse(
@@ -208,12 +221,57 @@ test(
       assert.equal(closed.ok, true);
       assert.equal(closed.data.closed, true);
 
-      // 6. `defaultBrowser: true` bridges WebSocket-only `DevToolsActivePort`, creates `Octocode🐙`,
-      //    blocks `Browser.close`, and `cleanup` stops only the bridge while keeping user Chrome alive!
+      // 6. `defaultBrowser: true` is strictly non-headless, ALWAYS enforces `'Octocode🐙'`,
+      //    hides & protects personal tabs outside `'Octocode🐙'`, blocks `Browser.close`, and `cleanup` preserves user Chrome!
       await assert.rejects(
         () => chrome.open({ defaultBrowser: true, port: 9225 }),
         /acknowledge: true/
       );
+      await assert.rejects(
+        () =>
+          chrome.open({
+            defaultBrowser: true,
+            headless: true,
+            acknowledge: true,
+            port: 9225,
+          }),
+        /cannot combine with headless/
+      );
+      await assert.rejects(
+        () =>
+          chrome.open({
+            defaultBrowser: true,
+            group: 'false',
+            acknowledge: true,
+            port: 9225,
+          }),
+        /Octocode🐙/
+      );
+      await assert.rejects(
+        () =>
+          chrome.open({
+            defaultBrowser: true,
+            group: 'other-group',
+            acknowledge: true,
+            port: 9225,
+          }),
+        /Octocode🐙/
+      );
+
+      // Seed a simulated "personal" tab directly in `sourcePort` BEFORE opening `bridgePort`!
+      const personalTabCdp = await connectCDP(sourceOpened.data.wsUrl);
+      let personalTabId = '';
+      try {
+        const createdPersonal = await personalTabCdp.send(
+          'Target.createTarget',
+          { url: `${appOrigin}/personal-private-tab` }
+        );
+        personalTabId = createdPersonal.targetId;
+      } finally {
+        personalTabCdp.close();
+      }
+      assert.ok(personalTabId);
+
       const bridgePort = await freePort();
       const bridged = JSON.parse(
         JSON.stringify(
@@ -230,14 +288,60 @@ test(
       assert.equal(bridged.data.isolated, false);
       assert.equal(bridged.data.group, 'Octocode🐙');
 
-      // Drive a plan through the bridge (`run` + `extract`) — sees the source browser's `octo_sid=vip-42` cookie!
+      // Personal tabs outside `Octocode🐙` are NEVER exposed by `targets` or `/json/list`!
+      const bridgedTargets = JSON.parse(
+        JSON.stringify(
+          await chrome.targets({ connection: { port: bridgePort } })
+        )
+      );
+      assert.equal(bridgedTargets.ok, true);
+      assert.ok(
+        !JSON.stringify(bridgedTargets).includes('personal-private-tab'),
+        'personal tabs outside Octocode🐙 must never be exposed'
+      );
+      assert.ok(!JSON.stringify(bridgedTargets).includes(personalTabId));
+
+      // Creating a non-Octocode🐙 group on a defaultBrowser port is refused!
+      await assert.rejects(
+        () =>
+          chrome.group({
+            action: 'open',
+            name: 'other',
+            urls: [`${appOrigin}/other`],
+            port: bridgePort,
+          }),
+        /Octocode🐙/
+      );
+
+      // Add a second page to `Octocode🐙` through the defaultBrowser bridge and verify `group list`!
+      const bridgedAdd = JSON.parse(
+        JSON.stringify(
+          await chrome.group({
+            action: 'add',
+            name: 'Octocode🐙',
+            urls: [`${appOrigin}/bridged-second`],
+            port: bridgePort,
+          })
+        )
+      );
+      assert.equal(bridgedAdd.ok, true);
+      assert.equal(bridgedAdd.data.group, 'Octocode🐙');
+
+      const bridgedGroups = JSON.parse(
+        JSON.stringify(await chrome.group({ action: 'list', port: bridgePort }))
+      );
+      assert.equal(bridgedGroups.ok, true);
+      assert.equal(
+        bridgedGroups.data.groups.find(g => g.name === 'Octocode🐙')?.tabCount,
+        2
+      );
+
+      // Drive a plan through the bridge WITHOUT passing `connection.group` — automatically locks onto `Octocode🐙`!
       const bridgedRun = JSON.parse(
         JSON.stringify(
           await chrome.run({
             connection: {
               port: bridgePort,
-              group: 'Octocode🐙',
-              groupIndex: 0,
             },
             plan: {
               steps: [{ op: 'extract', selector: 'h1', fields: ['text'] }],
@@ -248,12 +352,17 @@ test(
       assert.equal(bridgedRun.ok, true);
       assert.match(JSON.stringify(bridgedRun), /Auth:YES/);
 
-      // Bridge refuses `Browser.close` so personal Chrome can never be quit through the bridge!
+      // Bridge refuses BOTH `Browser.close` AND `Target.closeTarget` on personal tabs outside `Octocode🐙`!
       const bridgeCdp = await connectCDP(bridged.data.wsUrl);
       try {
         await assert.rejects(
           () => bridgeCdp.send('Browser.close'),
           /Refusing Browser\.close/
+        );
+        await assert.rejects(
+          () =>
+            bridgeCdp.send('Target.closeTarget', { targetId: personalTabId }),
+          /Refusing to close a personal tab/
         );
       } finally {
         bridgeCdp.close();

@@ -65,7 +65,7 @@ printf '%s' '{"queries":[{ … }]}' | NODE_ENV=development OCTOCODE_NATIVE_BIN=<
   node packages/octocode-mcp/dist/index.js <tool> --input -
 ```
 
-Add `mainGoal` and `reasoning` to each query. Continue a page only with the printed `{"cursor":"…"}`.
+Add `mainGoal` to each `clasify` query. Continue a page only with the printed `{"cursor":"…"}`.
 
 ## Core tools
 
@@ -283,7 +283,7 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
 
 #### clasify
 - Calls: `evaluate` with a small `content` and 3 questions; `source` as a large file; `source` as another
-  tool's query (`{tool: "localSearch", query: {…}}`); `content` array with `perItem: true`; `sections` over a
+  tool's query (`{tool: "localSearch", query: {…}}`); `content` array with `each: true`; `sections` over a
   folder glob walked through the reply's `next`; an image with noul + choice + box; a choice question whose answer is in one
   section only.
 - Look for: one answer per question with the deciding `lines`; coverage counts; units keyed by path:line or

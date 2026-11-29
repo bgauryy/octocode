@@ -5,6 +5,10 @@
 import { connectCDP } from './cdp-connection.mjs';
 import { errorMessage } from './error-message.mjs';
 import { isAboutOrDataUrl } from './mandatory-stealth.mjs';
+import {
+  installOctocodeTabUx,
+  resolveVisualGroupForTab,
+} from './octocode-tab-ux.mjs';
 import { originViolation } from './session-meta.mjs';
 import {
   chromeEndpoint,
@@ -53,6 +57,8 @@ export async function openSelectedTab(
   let cdp;
   try {
     cdp = await connectCDP(tab.targetWsUrl, { targetInfo: tab.targetInfo });
+    const visualGroup = resolveVisualGroupForTab(port, id);
+    if (visualGroup) await installOctocodeTabUx(cdp, visualGroup);
     await confirmTabLoaded(cdp, note);
     await chrome.activate(id);
     const reached = await stealthThenNavigate(
@@ -63,6 +69,7 @@ export async function openSelectedTab(
         note,
       }
     );
+    if (visualGroup) await installOctocodeTabUx(cdp, visualGroup);
     // A redirect may have left the allowlist; the tab is closed below with this error.
     const violation = reached && originViolation(reached, allowOrigins);
     if (violation)
@@ -97,12 +104,14 @@ export async function loadGroupTab(
   id: string,
   url: string,
   note: Note,
-  allowOrigins?: readonly string[]
+  allowOrigins?: readonly string[],
+  visualGroupName?: string
 ): Promise<string> {
   const row = await waitForPageTarget(chrome, id);
   const cdp = await connectCDP(row.webSocketDebuggerUrl!, { targetInfo: row });
   let timedOut = false;
   try {
+    if (visualGroupName) await installOctocodeTabUx(cdp, visualGroupName);
     await confirmTabLoaded(cdp, note);
     const reached = await stealthThenNavigate(
       cdp,
@@ -115,6 +124,7 @@ export async function loadGroupTab(
         note,
       }
     );
+    if (visualGroupName) await installOctocodeTabUx(cdp, visualGroupName);
     const violation = reached && originViolation(reached, allowOrigins);
     if (violation) return `error: redirected to ${reached}. ${violation}`;
     return timedOut ? 'timeout' : 'loaded';

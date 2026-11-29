@@ -98,7 +98,7 @@ Which tool, how little to ask for: schema --view flow.
 
 Tools: one JSON envelope: {"queries":[…]}, optionally with "responseChars" (page
 size target; the rest pages, nothing dropped), or {"cursor":"…"} alone. A clasify
-query takes mainGoal (the task) and reasoning (why this query). --input FILE|-
+query takes mainGoal (the user's question), background optional. --input FILE|-
 reads the same JSON from a file or stdin; clasify --content - reads one row's text
 from stdin."#;
 

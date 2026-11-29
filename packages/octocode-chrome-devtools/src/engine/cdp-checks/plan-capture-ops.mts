@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { attachSaveArtifact } from '../cdp-runner-session.mjs';
 import { run as snapshot } from './page-snapshot.mjs';
 import { run as screenshot, tileFile } from './page-screenshot.mjs';
+import { run as pdf } from './page-pdf-check.mjs';
 import { CAPTURE_RECIPES, recipeEnv } from './recipe-options.mjs';
 import type { PlanOp, PlanScope, PlanState } from './plan-types.mjs';
 
@@ -33,20 +34,34 @@ function captureScope(
 // A recipe reports a failed wait or a missing element through the exit code; in a plan that fails the step.
 async function runRecipe(
   op: string,
-  recipe: typeof snapshot | typeof screenshot,
+  recipe: (
+    target: Parameters<typeof snapshot>[0],
+    env?: NodeJS.ProcessEnv
+  ) => Promise<void>,
   target: Parameters<typeof snapshot>[0],
   options: unknown
 ) {
-  const previous = process.exitCode;
+  const previous = process.exitCode,
+    prevEnv: Record<string, string | undefined> = {};
+  const mapped =
+    options === undefined ? {} : recipeEnv(CAPTURE_RECIPES[op], options);
+  for (const key of Object.keys(mapped)) {
+    prevEnv[key] = process.env[key];
+    process.env[key] = mapped[key];
+  }
   process.exitCode = undefined;
   try {
     await recipe(target, {
       ...process.env,
-      ...(options === undefined ? {} : recipeEnv(CAPTURE_RECIPES[op], options)),
+      ...mapped,
     });
     if (process.exitCode)
       throw new Error(`${op} did not finish: a wait or selector was not met`);
   } finally {
+    for (const [key, val] of Object.entries(prevEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
     process.exitCode = previous;
   }
 }
@@ -75,7 +90,14 @@ const screenshotStep: PlanOp = async (state, { step, index, row, target }) => {
   row.count = manifest.tiles?.length;
 };
 
+const pdfStep: PlanOp = async (state, { step, index, row, target }) => {
+  const scoped = captureScope(state, target, index, ['page.pdf']);
+  await runRecipe('pdf', pdf, scoped, step.options);
+  row.artifact = join(scoped.outputDir, 'page.pdf');
+};
+
 export const captureOps: Record<string, PlanOp> = {
   snapshot: snapshotStep,
   screenshot: screenshotStep,
+  pdf: pdfStep,
 };

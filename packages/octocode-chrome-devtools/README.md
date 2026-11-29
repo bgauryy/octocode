@@ -39,21 +39,20 @@ flowchart LR
   plan --> clean["Local Evidence on Disk (.octocode/) + Auto Chrome Cleanup"]
 ```
 
-1. **Simple fresh browser by default (most flows)** — Everyday tasks (`localhost`, public pages, UI checks, bug reproductions) open a clean, isolated Chrome window or tab right away with zero prompts or tab-group clutter (`headless: true` for background runs).
-2. **`Octocode🐙` tab group when using your credentials or default Chrome** — Only when a task needs your signed-in session, the agent asks your permission first and groups its tabs inside a purple **`Octocode🐙`** pill in Chrome's tab strip so agent tabs stay separate from yours:
-   - **Connect directly to your default Chrome** (`defaultBrowser: true, acknowledge: true`): bridges into your running Chrome when `chrome://inspect/#remote-debugging` is enabled (prompting Chrome's allow dialog only once, and leaving your browser open when `cleanup` stops the bridge).
-   - **Or import approved cookies into an isolated Chrome** (`cookies: { domains: [...] }, acknowledge: true`): copies cookies **only** for the domains you approve without ever printing cookie values into chat.
+1. **Headless fresh browser by default (most flows)** — Everyday tasks (`localhost`, public pages, UI checks, bug reproductions, audits) run quietly in a clean, headless isolated Chrome right away with zero window popups or tab-group clutter (pass `headless: false` whenever you want to watch a visible window).
+2. **Non-headless `Octocode🐙` session for your default Chrome or credentials** — When a task needs your signed-in browser, `defaultBrowser: true` is **always visible (non-headless)**, asks your permission first, and isolates agent tabs under **`Octocode🐙`**:
+   - **Open your default Chrome automatically** (`defaultBrowser: true, acknowledge: true`): connects to your personal Chrome automatically (through the bundled `extension/` bridge, `DevToolsActivePort`, or macOS Chrome Scripting), **always** places agent tabs inside the purple **`Octocode🐙`** tab-strip group, hides and protects your personal tabs outside **`Octocode🐙`**, and preserves your browser on `cleanup`.
+   - **Or import approved cookies into an isolated Chrome** (`cookies: { domains: [...] }, acknowledge: true`, plus `headless: false` when visible): copies cookies **only** for approved domains into a purple **`Octocode🐙`** tab-strip group without printing cookie values into chat.
 3. **Complete user journeys in one turn** — Instead of burning 8 chat turns clicking one element at a time, the agent batches navigation, form fills, same-origin and cross-origin `<iframe>` steps, SPA route changes, `back`/`forward` history, snapshots, and screenshots into one `run` call that stops immediately if a step fails.
 4. **Keeps large data out of your context window** — HAR traffic, DOM snapshots, source maps, and traces live on disk under `.octocode/octocode-chrome-devtools/tmp/` and are filtered on demand with `query`, keeping replies small and fast.
 5. **Smart CDP & zero-orphan Chrome lifecycle** — Every call opens a fresh, crash-aware CDP WebSocket inside a loopback-only `node --permission` warm sandbox (`~7–21 ms` warm dispatch) and closes it cleanly so listeners and overrides never leak across calls. Calling `cleanup` or disconnecting MCP automatically closes browsers and temporary profiles launched by the session.
 
-| Task shape                                                   | Recommended browser mode & tool                                                                                                                |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Local dev server, CI, public pages, or audits**            | **Headless isolated** (`open` `{ headless: true }`) + `dev-check`, `run`, or `check`                                                           |
-| **Interactive UI driving or watching visual bugs**           | **Visible fresh isolated** (`open` `{ url }` — default, no tab group clutter) + `run`                                                          |
-| **Signed-in app with strict domain isolation**               | **Cookie-seeded isolated** (`open` `{ cookies: { domains, from: "default" }, acknowledge: true }`) + purple **`Octocode🐙`** group             |
-| **Hardware Passkeys, DBSC sessions, or live user Chrome**    | **Default user Chrome** (`open` `{ defaultBrowser: true, acknowledge: true }` through `chrome://inspect/#remote-debugging`) + **`Octocode🐙`** |
-| **Touch/IME/drop gestures, secret forms, or repeated steps** | **Named `flow`** (40 built-ins + `flow save` workspace templates, or splice into `run`)                                                        |
+| Task shape                                                    | Recommended browser mode & tool                                                                                                   |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| **Everyday UI checks, `localhost`, CI, public pages, audits** | **Headless isolated** (`open` `{ url }` — default, quiet background, no tab group) + `dev-check`, `run`, or `check`               |
+| **Default user / admin signed-in Chrome (always visible)**    | **Default user Chrome** (`open` `{ url, defaultBrowser: true, acknowledge: true }` — non-headless) + **`Octocode🐙`**             |
+| **Watch live UI or sign in inside a clean visible window**    | **Visible isolated** (`open` `{ url, headless: false }`; add `cookies` + `acknowledge: true` for purple **`Octocode🐙`**) + `run` |
+| **Touch/IME/drop gestures, secret forms, or repeated steps**  | **Named `flow`** (41 built-ins + `flow save` workspace templates, or splice into `run`)                                           |
 
 ---
 
@@ -76,14 +75,14 @@ Use **Playwright** when you need cross-browser test suites across Firefox and We
 
 ## What your agent can do
 
-| When you want to...                            | How Octocode handles it                                                                                                                                        | Deep guide                                                                             |
-| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| **Walk through a multi-page or SPA flow**      | Navigates, interacts with verified controls across pages and iframes, checks postconditions, and captures before/after screenshots in one `run` plan.          | [Browser plans](docs/browser-execution.md)                                             |
-| **Debug a broken local or staging page**       | `dev-check` loads the URL, captures console errors, uncaught exceptions, failed/4xx/5xx requests, and a screenshot, and resolves original source lines.        | [Checks & recipes](docs/cdp-checks.md) · [Source maps](docs/scripts-and-sourcemaps.md) |
-| **Inspect network, APIs, WebSockets, or SSE**  | Records HAR logs across the page, iframes, and workers; captures live SSE/WebSocket frames; simulates offline/slow 3G or local API mocks.                      | [Storage & network](docs/storage-and-network.md)                                       |
-| **Audit performance, CSS/JS bloat, or memory** | Captures V8 JavaScript and Blink CSS unused-byte coverage, Chromium timeline traces, and heap snapshots without blowing up chat context.                       | [Coverage & traces](docs/coverage-trace-flags.md)                                      |
-| **Reuse proven interactions**                  | Ships with **40 built-in flows** (forms, keyboard/IME, touch/drag, BFCache, accessibility & performance audits, dark mode/mobile emulation) plus custom flows. | [Reusable flows](docs/flows.md)                                                        |
-| **Use brand-new Chrome capabilities**          | `protocol` discovers the installed Chrome's live CDP methods and types on the fly so the agent never guesses stale parameters.                                 | [CDP protocol](docs/cdp-protocol.md) · [Saved evidence](docs/evidence-files.md)        |
+| When you want to...                            | How Octocode handles it                                                                                                                                                           | Deep guide                                                                             |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| **Walk through a multi-page or SPA flow**      | Navigates, interacts with verified controls across pages and iframes, checks postconditions, and captures before/after screenshots in one `run` plan.                             | [Browser plans](docs/browser-execution.md)                                             |
+| **Debug a broken local or staging page**       | `dev-check` loads the URL, captures console errors, uncaught exceptions, failed/4xx/5xx requests, and a screenshot, and resolves original source lines.                           | [Checks & recipes](docs/cdp-checks.md) · [Source maps](docs/scripts-and-sourcemaps.md) |
+| **Inspect network, APIs, WebSockets, or SSE**  | Records HAR logs across the page, iframes, and workers; replays offline/hybrid HAR files (`routeFromHar`); captures SSE/WebSocket frames; simulates offline/slow 3G or API mocks. | [Storage & network](docs/storage-and-network.md)                                       |
+| **Audit performance, CSS/JS bloat, or memory** | Captures V8 JavaScript and Blink CSS unused-byte coverage, Chromium timeline traces, and heap snapshots without blowing up chat context.                                          | [Coverage & traces](docs/coverage-trace-flags.md)                                      |
+| **Reuse proven interactions**                  | Ships with **41 built-in flows** (forms, keyboard/IME, touch/drag, virtual clock, BFCache, accessibility & performance audits, dark mode/mobile emulation) plus custom flows.     | [Reusable flows](docs/flows.md)                                                        |
+| **Use brand-new Chrome capabilities**          | `protocol` discovers the installed Chrome's live CDP methods and types on the fly so the agent never guesses stale parameters.                                                    | [CDP protocol](docs/cdp-protocol.md) · [Saved evidence](docs/evidence-files.md)        |
 
 ---
 
@@ -95,7 +94,7 @@ Pick the preset that matches how much surface you want the model to load:
 | -------------------------- | ----: | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | **`slim`**                 |     5 | Fast everyday UI driving & reading (`~2.4k` tok)            | `open` (fresh browser by default; approved cookies + `Octocode🐙` group when signed in), `run`, `query`, `skill`, `cleanup` |
 | **`research`** _(default)_ |    10 | UI driving + multi-tab groups + live CDP (`~4.1k` tok)      | `slim` + `targets`, `group`, `protocol`, `cdp`, `schema`                                                                    |
-| **`full`**                 |    18 | Full DevTools suite, audits, flows & sessions (`~6.8k` tok) | `research` + `dev-check`, `check` (28 recipes), `flow` (40 flows), `cookies`, `session`, `proxy`, `script`, `helper`        |
+| **`full`**                 |    18 | Full DevTools suite, audits, flows & sessions (`~6.8k` tok) | `research` + `dev-check`, `check` (28 recipes), `flow` (41 flows), `cookies`, `session`, `proxy`, `script`, `helper`        |
 
 Switch presets by adding `"--mcp", "--preset", "slim"` (or `"full"`) to your MCP `args`, or add specific capabilities onto the default preset with `"--mcp", "--tools", "dev-check,check"`. [CLI inputs and MCP flags](docs/mcp-cli.md) · [Tabs, groups, and privacy](docs/tabs-and-policy.md)
 
@@ -128,7 +127,7 @@ import {
   closeChrome,
 } from '@octocodeai/octocode-chrome-devtools/runtime';
 
-await chrome.open({ url: 'https://example.org', headless: true });
+await chrome.open({ url: 'https://example.org' });
 // ... drive plans or run checks ...
 closeChrome(); // stops warm workers and closes any isolated Chrome this process launched
 ```

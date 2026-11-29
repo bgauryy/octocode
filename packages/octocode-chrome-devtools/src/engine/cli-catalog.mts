@@ -212,6 +212,8 @@ export const launchValues = [
 /** Boolean `open` flags; --allow-origin takes a comma list. */
 export const launchBooleans = [
   '--headless',
+  '--no-headless',
+  '--visible',
   '--dry-run',
   '--attach',
   '--acknowledge',

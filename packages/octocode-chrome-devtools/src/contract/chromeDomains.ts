@@ -60,6 +60,7 @@ export const chromeDomainFamilies: readonly ChromeDomainFamily[] = [
       d('ServiceWorker', 'E'),
       d('Fetch', 'E'),
       d('WebAuthn', 'E'),
+      d('WebMCP', 'E'),
     ],
   },
   {

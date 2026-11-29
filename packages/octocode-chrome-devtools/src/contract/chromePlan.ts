@@ -80,7 +80,22 @@ const target = {
   ref: text.optional().describe('eN ref from the latest snapshot.'),
   selector: text.optional().describe('CSS selector.'),
   role: text.optional().describe('Accessible role; pair with name.'),
-  name: text.optional().describe('Exact accessible name; pair with role.'),
+  name: text
+    .optional()
+    .describe(
+      'Accessible name; exact by default, with unique case-insensitive substring fallback unless exact is set.'
+    ),
+  nth: whole
+    .optional()
+    .describe(
+      '0-based index when multiple elements match selector or role+name.'
+    ),
+  exact: z
+    .boolean()
+    .optional()
+    .describe(
+      'Require exact accessible name match (false matches case-insensitive substring).'
+    ),
 };
 
 const goto = z.strictObject({
@@ -240,7 +255,9 @@ const readStream = z.strictObject({
  * ranges), so the plan step and the standalone recipe validate alike. Unknown
  * names are refused with the engine's wording.
  */
-const recipeStepOptions = (recipe: 'page-snapshot' | 'page-screenshot') => {
+const recipeStepOptions = (
+  recipe: 'page-snapshot' | 'page-screenshot' | 'page-pdf'
+) => {
   const shape = chromeRecipeOptions[recipe];
   const names = Object.keys(shape);
   return z
@@ -277,6 +294,15 @@ const screenshot = z
     optional,
   })
   .describe('Viewport screenshot artifact.');
+const pdf = z
+  .strictObject({
+    op: z.literal('pdf'),
+    options: recipeStepOptions('page-pdf'),
+    session,
+    timeoutMs,
+    optional,
+  })
+  .describe('Page PDF artifact (page.pdf).');
 
 export const chromePlanStep = z.discriminatedUnion('op', [
   goto,
@@ -293,6 +319,7 @@ export const chromePlanStep = z.discriminatedUnion('op', [
   readStream,
   snapshot,
   screenshot,
+  pdf,
 ]);
 
 export const chromePlan = z.strictObject({
@@ -318,7 +345,33 @@ export const chromePlan = z.strictObject({
   observe: z
     .strictObject({
       network: z.boolean().optional().describe('Subscribe before steps.'),
+      downloads: z
+        .boolean()
+        .optional()
+        .describe('Stage and capture files downloaded during steps.'),
       afterMs: whole.optional().describe('Observe after the last step.'),
     })
     .optional(),
+  routeFromHar: z
+    .strictObject({
+      file: text.describe(
+        'HAR 1.2 file inside the workspace or .octocode output directory.'
+      ),
+      urlPattern: text
+        .optional()
+        .describe('CDP Fetch URL pattern to intercept; default *.'),
+      notFound: z
+        .enum(['abort', 'continue'])
+        .optional()
+        .describe(
+          'How to handle requests missing from the HAR: abort (default) or continue.'
+        ),
+      acknowledge: z
+        .literal(true)
+        .describe('Must be true: confirms fulfilling requests from HAR.'),
+    })
+    .optional()
+    .describe(
+      'Replay recorded HAR responses during steps (offline or hybrid).'
+    ),
 });

@@ -7,7 +7,7 @@ import { connectCDP } from './cdp-connection.mjs';
 import { errorMessage } from './error-message.mjs';
 import { urlSchemeRefusal } from './cdp-policy.mjs';
 import { isAboutOrDataUrl } from './mandatory-stealth.mjs';
-import { chromeEndpoint } from './cdp-runner-targets.mjs';
+import { chromeEndpoint, confirmTabLoaded } from './cdp-runner-targets.mjs';
 import {
   loadGroupTab,
   withStdoutOnStderr,
@@ -20,7 +20,11 @@ import {
   updateSessionMeta,
 } from './session-meta.mjs';
 import { stateDirFor } from './session-registry.mjs';
-import { syncVisualTabGroup } from './visual-tab-group.mjs';
+import {
+  DEFAULT_OCTOCODE_GROUP,
+  syncVisualTabGroup,
+} from './visual-tab-group.mjs';
+import { installOctocodeTabUx } from './octocode-tab-ux.mjs';
 
 type Note = (line: string) => void;
 type Browser = Awaited<ReturnType<typeof connectCDP>>;
@@ -65,6 +69,35 @@ function checkOrigins(urls: readonly string[], port: number | string) {
   return allowOrigins;
 }
 
+/** Best-effort decoration of visual group tabs with the Octocode logo favicon and purple-gradient viewport frame. */
+async function decorateOctocodeTabs(
+  port: number | string,
+  targetIds: readonly string[],
+  groupName: string
+) {
+  if (!targetIds.length) return;
+  const chrome = chromeEndpoint(String(port));
+  const targets = await chrome.targets().catch(() => []);
+  for (const id of targetIds) {
+    const row = targets.find(t => t.id === id);
+    if (!row?.webSocketDebuggerUrl) continue;
+    let cdp: Browser | undefined;
+    try {
+      cdp = await connectCDP(row.webSocketDebuggerUrl, {
+        targetInfo: row,
+        timeoutMs: 2500,
+      });
+      await installOctocodeTabUx(cdp, groupName);
+      await confirmTabLoaded(cdp, () => {});
+      await installOctocodeTabUx(cdp, groupName);
+    } catch {
+      // Non-fatal on targets that do not expose Runtime/Page evaluation.
+    } finally {
+      cdp?.close();
+    }
+  }
+}
+
 /** One tab per url, in order, in `contextId` (the default context when unset); each reports its own load status. */
 async function createTabs(
   browser: Browser,
@@ -74,7 +107,8 @@ async function createTabs(
   options: TabOptions,
   allowOrigins: readonly string[] | undefined,
   note: Note,
-  made: GroupTab[]
+  made: GroupTab[],
+  visualGroupName?: string
 ) {
   const chrome = chromeEndpoint(String(port));
   await withStdoutOnStderr(async () => {
@@ -93,7 +127,8 @@ async function createTabs(
         targetId,
         url,
         note,
-        allowOrigins
+        allowOrigins,
+        visualGroupName
       ).catch(error => `error: ${errorMessage(error)}`);
     }
   });
@@ -111,11 +146,21 @@ export async function openGroup(
   },
   note: Note
 ) {
-  const name = request.name ?? generatedGroupName();
   const meta = readSessionMeta(port);
+  const name =
+    request.name ??
+    (meta.defaultBrowser ? DEFAULT_OCTOCODE_GROUP : generatedGroupName());
+  if (meta.defaultBrowser && name !== DEFAULT_OCTOCODE_GROUP)
+    throw new Error(
+      `Port ${port} is connected to your default browser: only the "${DEFAULT_OCTOCODE_GROUP}" group is permitted.`
+    );
+  if (meta.defaultBrowser && request.private)
+    throw new Error(
+      `Port ${port} is connected to your default browser: tabs run inside the "${DEFAULT_OCTOCODE_GROUP}" group rather than separate private contexts.`
+    );
   if (meta.groups && Object.hasOwn(meta.groups, name))
     throw new Error(
-      `Group "${name}" already exists on port ${port}; pick another name or group close it first.`
+      `Group "${name}" already exists on port ${port}; ${meta.defaultBrowser ? `use group add --name "${DEFAULT_OCTOCODE_GROUP}" to open more tabs inside it.` : 'pick another name or group close it first.'}`
     );
   const allowOrigins = checkOrigins(request.urls, port);
   const browser = await connectBrowser(port);
@@ -133,7 +178,8 @@ export async function openGroup(
       request,
       allowOrigins,
       note,
-      tabs
+      tabs,
+      !contextId ? name : undefined
     );
   } catch (error) {
     // A half-made group would leave unnamed tabs and a context nobody disposes.
@@ -192,6 +238,9 @@ export async function registerTabsInGroup(
     { groups: { ...latest.groups, [name]: merged } },
     workspace
   );
+  if (merged.length) {
+    await decorateOctocodeTabs(port, merged, name);
+  }
   const visual = merged.length
     ? await syncVisualTabGroup(port, merged, name, stateDirFor(workspace))
     : null;
@@ -212,7 +261,12 @@ export async function addToGroup(
   },
   note: Note
 ) {
-  const groups = readSessionMeta(port).groups ?? {};
+  const meta = readSessionMeta(port);
+  if (meta.defaultBrowser && request.name !== DEFAULT_OCTOCODE_GROUP)
+    throw new Error(
+      `Port ${port} is connected to your default browser: only the "${DEFAULT_OCTOCODE_GROUP}" group is permitted.`
+    );
+  const groups = meta.groups ?? {};
   if (!Object.hasOwn(groups, request.name))
     throw new Error(
       `Unknown group "${request.name}" on port ${port}. Groups: ${knownGroups(groups)}`
@@ -230,7 +284,8 @@ export async function addToGroup(
       { background: request.background },
       allowOrigins,
       note,
-      tabs
+      tabs,
+      !contextId ? request.name : undefined
     );
   } finally {
     browser.close();

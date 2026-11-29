@@ -158,11 +158,75 @@ export function filterCookies(cookies: CookieRecord[], urls: string[] = []) {
   return cookies.filter(c => hosts.some(host => cookieMatchesHost(c, host)));
 }
 
+export type StorageStateOrigin = {
+  origin: string;
+  localStorage: { name: string; value: string }[];
+};
+
 export function readStorageStateCookies(raw: unknown): CookieRecord[] {
   const list = Array.isArray(raw) ? raw : cookiesField(raw);
   if (!Array.isArray(list))
     throw new Error('storage state must be {cookies:[...]} or an array');
   return list;
+}
+
+export function readStorageStateOrigins(raw: unknown): StorageStateOrigin[] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  const origins = (raw as { origins?: unknown }).origins;
+  if (!Array.isArray(origins)) return [];
+  const out: StorageStateOrigin[] = [];
+  for (const entry of origins) {
+    if (!entry || typeof entry !== 'object') continue;
+    const origin = (entry as { origin?: unknown }).origin;
+    const ls = (entry as { localStorage?: unknown }).localStorage;
+    if (typeof origin !== 'string' || !origin || !Array.isArray(ls)) continue;
+    let parsedOrigin = '';
+    try {
+      parsedOrigin = new URL(origin).origin;
+    } catch {
+      continue;
+    }
+    const items = ls
+      .filter(
+        item =>
+          item &&
+          typeof item === 'object' &&
+          typeof (item as { name?: unknown }).name === 'string' &&
+          typeof (item as { value?: unknown }).value === 'string'
+      )
+      .map(item => ({
+        name: (item as { name: string }).name,
+        value: (item as { value: string }).value,
+      }));
+    if (items.length) out.push({ origin: parsedOrigin, localStorage: items });
+  }
+  return out;
+}
+
+export function filterStorageStateOrigins(
+  origins: StorageStateOrigin[],
+  urls: string[] = []
+): StorageStateOrigin[] {
+  if (!urls.length) return origins;
+  const hosts = urls.flatMap(u => {
+    try {
+      return [new URL(u).hostname];
+    } catch {
+      return [];
+    }
+  });
+  return origins.filter(entry => {
+    try {
+      const entryHost = new URL(entry.origin).hostname;
+      return hosts.some(
+        h =>
+          cookieMatchesHost({ name: '', domain: `.${h}` }, entryHost) ||
+          cookieMatchesHost({ name: '', domain: `.${entryHost}` }, h)
+      );
+    } catch {
+      return false;
+    }
+  });
 }
 
 function cookiesField(raw: unknown) {

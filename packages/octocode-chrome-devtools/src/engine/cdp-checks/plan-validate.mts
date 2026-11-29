@@ -35,9 +35,11 @@ const PLAN_FIELDS = [
   'dialog',
   'enable',
   'observe',
+  'routeFromHar',
   'commandMs',
 ];
-const OBSERVE_FIELDS = ['network', 'afterMs'];
+const OBSERVE_FIELDS = ['network', 'downloads', 'afterMs'];
+const ROUTE_HAR_FIELDS = ['file', 'urlPattern', 'notFound', 'acknowledge'];
 const AFTER_FIELDS = ['text', 'selector', 'url'];
 const FRAME_FIELDS = ['id', 'url', 'selector'];
 // Every field any operation accepts; opFields narrows it per operation.
@@ -68,6 +70,7 @@ const SESSION_OPS = [
   'readStream',
   'snapshot',
   'screenshot',
+  'pdf',
 ];
 const TEXT_FIELDS = [
   'ref',
@@ -206,14 +209,40 @@ function validatePlanOptions(
   )
     throw new Error('dialog must be accept or dismiss');
   if (plan.enable !== undefined) validateEnable(plan.enable, 'plan enable');
-  if (plan.observe === undefined) return;
-  fields(plan.observe, OBSERVE_FIELDS, 'observe');
-  if (
-    plan.observe.network !== undefined &&
-    typeof plan.observe.network !== 'boolean'
-  )
-    throw new Error('Invalid observe.network');
-  integer(plan.observe.afterMs ?? 0, 'afterMs');
+  if (plan.observe !== undefined) {
+    fields(plan.observe, OBSERVE_FIELDS, 'observe');
+    if (
+      plan.observe.network !== undefined &&
+      typeof plan.observe.network !== 'boolean'
+    )
+      throw new Error('Invalid observe.network');
+    if (
+      plan.observe.downloads !== undefined &&
+      typeof plan.observe.downloads !== 'boolean'
+    )
+      throw new Error('Invalid observe.downloads');
+    integer(plan.observe.afterMs ?? 0, 'afterMs');
+  }
+  if (plan.routeFromHar !== undefined) {
+    fields(plan.routeFromHar, ROUTE_HAR_FIELDS, 'routeFromHar');
+    if (!nonemptyText(plan.routeFromHar.file))
+      throw new Error('routeFromHar.file needs a non-empty HAR path');
+    if (
+      plan.routeFromHar.urlPattern !== undefined &&
+      !nonemptyText(plan.routeFromHar.urlPattern)
+    )
+      throw new Error('Invalid routeFromHar.urlPattern');
+    if (
+      plan.routeFromHar.notFound !== undefined &&
+      (typeof plan.routeFromHar.notFound !== 'string' ||
+        !['abort', 'continue'].includes(plan.routeFromHar.notFound))
+    )
+      throw new Error('routeFromHar.notFound must be abort or continue');
+    if (plan.routeFromHar.acknowledge !== true)
+      throw new Error(
+        'routeFromHar needs acknowledge: true (replaying HAR responses modifies traffic)'
+      );
+  }
 }
 
 const opFields = (op: PlanOperation) => [
@@ -286,8 +315,17 @@ function validatePlanTypes(
   textList(plan.enable, 'enable');
   accepts(plan.observe, ['object'], 'observe');
   if (isRecord(plan.observe)) {
-    properties(plan.observe, ['network'], ['boolean']);
+    properties(plan.observe, ['network', 'downloads'], ['boolean']);
     properties(plan.observe, ['afterMs'], ['number']);
+  }
+  accepts(plan.routeFromHar, ['object'], 'routeFromHar');
+  if (isRecord(plan.routeFromHar)) {
+    properties(
+      plan.routeFromHar,
+      ['file', 'urlPattern', 'notFound'],
+      ['string']
+    );
+    properties(plan.routeFromHar, ['acknowledge'], ['boolean']);
   }
   for (const raw of plan.steps) {
     if (!isRecord(raw)) continue; // Structural validation reports invalid steps.
@@ -351,6 +389,8 @@ export function validatePlanStructure(
   const deferred = (value: unknown) => declaredType(value) !== undefined;
   if (plan.observe !== undefined && !deferred(plan.observe))
     fields(plan.observe, OBSERVE_FIELDS, 'observe');
+  if (plan.routeFromHar !== undefined && !deferred(plan.routeFromHar))
+    fields(plan.routeFromHar, ROUTE_HAR_FIELDS, 'routeFromHar');
   for (const [index, step] of plan.steps.entries()) {
     validateStepFields(step, index, deferred);
     if (step.after !== undefined && !deferred(step.after))
@@ -445,6 +485,9 @@ function validateDomTarget(step: StepRecord) {
   for (const key of TEXT_FIELDS)
     if (step[key] !== undefined && !nonemptyText(step[key]))
       throw new Error(`${key} needs nonempty text`);
+  if (step.nth !== undefined) integer(step.nth, 'nth', 0);
+  if (step.exact !== undefined && typeof step.exact !== 'boolean')
+    throw new Error('exact must be boolean');
 }
 
 const textField = (value: unknown) =>
@@ -457,6 +500,8 @@ function domStep(step: StepRecord): RawStep {
     role: textField(step.role),
     name: textField(step.name),
     selector: textField(step.selector),
+    nth: typeof step.nth === 'number' ? step.nth : undefined,
+    exact: typeof step.exact === 'boolean' ? step.exact : undefined,
     action: step.op === 'wait' ? 'wait' : textField(step.action),
     value: isScalar(step.value) ? step.value : undefined,
     key: textField(step.key),

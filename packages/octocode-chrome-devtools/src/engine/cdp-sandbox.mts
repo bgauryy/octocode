@@ -61,6 +61,8 @@ const CORE_ENGINE_READ_MODULES = [
   'session-registry.mjs',
   'session-meta.mjs',
   'emulation-state.mjs',
+  'octocode-tab-ux.mjs',
+  'visual-tab-group.mjs',
   'target-owner.mjs',
   // Source maps for dev-server-check stacks.
   'sourcemap-resolver.mjs',
@@ -331,6 +333,35 @@ export async function runSandboxed(
 
   let scriptReal: string | null = null;
   const allowReadExtra: string[] = [];
+  if (scriptArg?.endsWith('browser-execute.mjs')) {
+    try {
+      const planFile = getArg('--plan');
+      const rawText = planFile
+        ? readFileSync(planFile, 'utf8')
+        : mergedSourceEnv.BROWSER_PLAN;
+      const parsedPlan = rawText
+        ? (JSON.parse(rawText) as { routeFromHar?: { file?: unknown } })
+        : null;
+      const harFile = parsedPlan?.routeFromHar?.file;
+      if (typeof harFile === 'string' && harFile.trim()) {
+        const harAbs = resolve(process.cwd(), harFile);
+        const harReal = safePath(harAbs);
+        const wsReal = safePath(process.cwd());
+        const outReal = safePath(OCTOCODE_OUTPUT_BASE);
+        const within = (p: string, root: string) =>
+          p === root || p.startsWith(root.endsWith('/') ? root : `${root}/`);
+        if (!within(harReal, wsReal) && !within(harReal, outReal)) {
+          console.error(
+            `[CDP_SANDBOX] routeFromHar.file must stay inside the workspace or .octocode output directory: ${harFile}`
+          );
+          return 1;
+        }
+        allowReadExtra.push(harAbs, harReal);
+      }
+    } catch {
+      // Syntax/validation errors are reported by browser-execute.
+    }
+  }
   if (scriptArg) {
     const scriptPath = resolve(process.cwd(), scriptArg);
     if (!existsSync(scriptPath)) {

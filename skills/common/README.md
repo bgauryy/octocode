@@ -33,6 +33,7 @@ Shared Markdown under `references/` is discovered automatically. Link a shared p
 | `references/mental-models.md` | Same path | Select thinking lenses and turn assumptions into distinguishing checks |
 | `references/writing-tells.md` | Same path | AI-writing tells, chat residue and placeholders: judge density in added text, repair the claim |
 | `references/protocol-catalog.md` | Same path | Common task, finding, handoff, and reporting protocols |
+| `references/poc.md` | Same path | Ask-first proof of concept: test a technical claim by a short run for working, timing and quality |
 | `references/presentation.md` | Same path | Visual-first output, HTML offer |
 | `references/report-mermaid.md` | Same path | Diagram-family chooser |
 | `references/report-widgets.md` | Same path | `graph`/`chart` JSON contract |

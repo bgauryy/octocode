@@ -8,6 +8,8 @@ export type RawStep = {
   role?: string;
   name?: string;
   selector?: string;
+  nth?: number;
+  exact?: boolean;
   action?: string;
   value?: string | number | boolean | null;
   key?: string;
@@ -55,6 +57,8 @@ export type DomStep = {
   name: string;
   waitTarget: boolean;
   selector: string;
+  nth?: number;
+  exact?: boolean;
   action: string;
   value: string;
   key: string;

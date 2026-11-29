@@ -284,6 +284,7 @@ const advertisedEnable = z
   .describe('CDP domains to enable first, in dependency order.');
 const {
   observe: _observe,
+  routeFromHar: _routeFromHar,
   traceEvents: _traceEvents,
   commandMs: _commandMs,
   settleMs: _settleMs,
@@ -314,17 +315,22 @@ export const chromeShapes = {
       .optional()
       .describe('Debugging port; default 9222.'),
     url: z.string().min(1).optional().describe('Page to open first.'),
-    headless: z.boolean().optional().describe('No visible window.'),
+    headless: z
+      .boolean()
+      .optional()
+      .describe(
+        'Headless window (default true; false when visible requested; defaultBrowser always visible).'
+      ),
     group: groupName
       .optional()
       .describe(
-        "Group name (e.g. 'Octocode🐙', default on cookies/profile; 'false' disables)."
+        "Group ('Octocode🐙' mandatory on defaultBrowser, default on cookies/profile; 'false' disables)."
       ),
     cookies: z
       .looseObject({})
       .optional()
       .describe(
-        'Import approved cookies ({domains, from?}); needs acknowledge: true.'
+        'Import approved cookies/localStorage ({domains, from?}); needs acknowledge: true.'
       ),
     allowOrigins: z
       .array(origin)
@@ -342,7 +348,9 @@ export const chromeShapes = {
     defaultBrowser: z
       .boolean()
       .optional()
-      .describe("Connect to user's default Chrome; needs acknowledge: true."),
+      .describe(
+        "Connect to user's default Chrome (visible, 'Octocode🐙'); needs acknowledge: true."
+      ),
     acknowledge: z
       .literal(true)
       .optional()
@@ -846,6 +854,18 @@ const refineOpenInput = (input: RefineInput, ctx: RefineCtx) => {
         ['acknowledge'],
         "defaultBrowser requires acknowledge: true, only after the user explicitly agrees to expose their default browser's logged-in pages and cookies"
       );
+    if (
+      input.group !== undefined &&
+      input.group !== 'Octocode🐙' &&
+      input.group !== 'true' &&
+      input.group !== true
+    ) {
+      issue(
+        ctx,
+        ['group'],
+        "defaultBrowser always uses the 'Octocode🐙' group so agent tabs stay isolated from your personal tabs"
+      );
+    }
     for (const key of ['headless', 'attach', 'noSandbox', 'cookies'])
       if (isSet(input[key]))
         issue(ctx, [key], `defaultBrowser cannot combine with ${key}`);

@@ -6,6 +6,8 @@ import { stateDirFor } from './session-registry.mjs';
 
 /** What `open` records for one browser port. */
 export type SessionMeta = {
+  /** True when this port bridges the user's personal default browser (`open --default-browser`). */
+  defaultBrowser?: boolean;
   /** Origins plans and new tabs may navigate to; unset means unrestricted. */
   allowOrigins?: string[];
   /** Tab groups made with the `group` command: name to target ids, in open order. */
@@ -34,6 +36,8 @@ const recordAt = (raw: object, key: string): object | undefined => {
 function sanitize(raw: unknown): SessionMeta {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
   const meta: SessionMeta = {};
+  if ('defaultBrowser' in raw && raw.defaultBrowser === true)
+    meta.defaultBrowser = true;
   if ('allowOrigins' in raw && isStringList(raw.allowOrigins))
     meta.allowOrigins = raw.allowOrigins;
   const contexts = recordAt(raw, 'contexts');

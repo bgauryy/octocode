@@ -128,7 +128,10 @@ async function stateAfter(
 function verifyExpectation(step: DomStep, details: StepDetails) {
   const exp = expectation(step, details);
   if (!exp) return;
-  const got = details.after?.state?.[exp.field];
+  const got =
+    step.action === 'upload' && typeof details.chooserFiles === 'string'
+      ? details.chooserFiles
+      : details.after?.state?.[exp.field];
   const ok = JSON.stringify(got) === JSON.stringify(exp.want);
   details.verified = ok;
   details.expected = { [exp.field]: exp.want, got };
