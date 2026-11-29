@@ -11,9 +11,7 @@ import type { CheckSession } from '../cdp-runner-session.mjs';
 import { errorMessage } from '../error-message.mjs';
 import {
   originalPositionFor,
-  parseSourceMap,
-  readScriptMapText,
-  sourceMapBaseUrl,
+  resolveAndParseSourceMap,
 } from '../sourcemap-resolver.mjs';
 import { collectScripts, type ScriptRow } from './script-collect.mjs';
 import {
@@ -62,10 +60,9 @@ function findScript(scripts: Map<string, ScriptRow>, query: string) {
   const pool = exact.length
     ? exact
     : all.filter(s => s.url && s.url.includes(query));
-  const urls = [...new Set(pool.map(s => s.url))];
-  if (urls.length > 1) return { ambiguous: urls };
-  // The latest script of a reloaded url wins.
-  return { script: pool[pool.length - 1] };
+  // A URL is not a script identity: frames, execution contexts and repeated evaluations can share it.
+  if (pool.length > 1) return { ambiguous: pool };
+  return { script: pool[0] };
 }
 
 export async function run(cdp: CheckSession) {
@@ -84,8 +81,12 @@ export async function run(cdp: CheckSession) {
   const scripts = await collectScripts(cdp);
   const found = findScript(scripts, query);
   if (found.ambiguous) {
+    const candidates = cdp.saveArtifact(
+      'source-map-candidates.json',
+      found.ambiguous
+    );
     out(
-      `[FINDING] SOURCEMAP_SCRIPT_AMBIGUOUS ${JSON.stringify({ query, matches: found.ambiguous.slice(0, MAX_STDOUT_ITEMS), count: found.ambiguous.length })}`
+      `[FINDING] SOURCEMAP_SCRIPT_AMBIGUOUS ${JSON.stringify({ query, count: found.ambiguous.length, candidates: candidates.file, hint: 'Read the candidates and pass an exact scriptId; a URL can identify multiple frames or script instances' })}`
     );
     process.exitCode = 1;
     return;
@@ -121,16 +122,12 @@ export async function run(cdp: CheckSession) {
   let mapText: string;
   let parsed;
   try {
-    mapText = await readScriptMapText(
+    ({ mapText, parsed } = await resolveAndParseSourceMap(
       cdp,
       script.sourceMapURL,
       script.url,
       script.frameId
-    );
-    parsed = parseSourceMap(
-      mapText,
-      sourceMapBaseUrl(script.sourceMapURL, script.url)
-    );
+    ));
   } catch (error) {
     const message = errorMessage(error);
     const code = message.startsWith('Refused')

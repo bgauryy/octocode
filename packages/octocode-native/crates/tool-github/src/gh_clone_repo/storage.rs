@@ -562,34 +562,57 @@ fn to_the_second(at: &str) -> String {
 }
 
 pub(super) fn checked_out_size(path: &Path) -> u64 {
+    measure_checkout(path).bytes
+}
+
+/// What a checkout holds outside `.git`: regular files and their bytes
+/// (symlinks count for neither).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Measure {
+    pub(super) bytes: u64,
+    pub(super) files: u64,
+}
+
+pub(super) fn measure_checkout(path: &Path) -> Measure {
     let Ok(entries) = fs::read_dir(path) else {
-        return 0;
+        return Measure::default();
     };
     entries
         .flatten()
         .filter(|entry| entry.file_name() != ".git")
-        .map(|entry| entry.path())
-        .map(|path| directory_size(&path))
-        .sum()
+        .map(|entry| measure(&entry.path()))
+        .fold(Measure::default(), Measure::plus)
 }
 
-fn directory_size(path: &Path) -> u64 {
+impl Measure {
+    fn plus(self, other: Self) -> Self {
+        Self {
+            bytes: self.bytes + other.bytes,
+            files: self.files + other.files,
+        }
+    }
+}
+
+fn measure(path: &Path) -> Measure {
     let Ok(meta) = fs::symlink_metadata(path) else {
-        return 0;
+        return Measure::default();
     };
     if meta.file_type().is_symlink() {
-        return 0;
+        return Measure::default();
     }
     if meta.is_file() {
-        return meta.len();
+        return Measure {
+            bytes: meta.len(),
+            files: 1,
+        };
     }
     let Ok(entries) = fs::read_dir(path) else {
-        return 0;
+        return Measure::default();
     };
     entries
         .flatten()
-        .map(|entry| directory_size(&entry.path()))
-        .sum()
+        .map(|entry| measure(&entry.path()))
+        .fold(Measure::default(), Measure::plus)
 }
 
 /// A clone-storage read that failed.

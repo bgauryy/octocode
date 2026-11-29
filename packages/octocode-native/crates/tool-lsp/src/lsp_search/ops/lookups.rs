@@ -171,7 +171,14 @@ impl WorkspaceSymbols<'_, '_> {
                 )],
             );
         }
-        self.lead_other_member_projects(row, name, searched);
+        let members = directory_members(self.path, &self.scope.root);
+        if let Some(members) = &members {
+            self.state_member_coverage(row, name, members);
+            if row.pointer("/status").and_then(Value::as_str) == Some("empty") {
+                row["lsp"]["language"] = json!(searched);
+            }
+            return;
+        }
         // The server answers for the one project it loads for the directory
         // (or workspace root): symbols of other projects are not in the
         // list, so an empty one is no absence.
@@ -211,59 +218,177 @@ impl WorkspaceSymbols<'_, '_> {
     }
 }
 
+/// The member projects of a monorepo directory search, split at the bound
+/// [`SEARCHED_MEMBERS`]: each member is a project with a source file the
+/// server opens so that it loads the project.
+pub(in crate::lsp_search) struct DirectoryMembers {
+    /// A source file of each searched member, in path order.
+    pub(in crate::lsp_search) searched: Vec<String>,
+    /// The members past the bound, with a source file each.
+    pub(in crate::lsp_search) beyond: Vec<(std::path::PathBuf, String)>,
+}
+
+/// The member projects `directory` covers when it is a TypeScript monorepo
+/// level with at least two of them (`None` otherwise: one project, or
+/// another language). tsserver answers `workspace/symbol` from every project
+/// it has opened a file of, so opening one file per member searches all of
+/// them with one server.
+pub(in crate::lsp_search) fn directory_members(
+    directory: &str,
+    workspace_root: &str,
+) -> Option<DirectoryMembers> {
+    if directory_languages(directory, workspace_root).first() != Some(&".ts") {
+        return None;
+    }
+    let mut files = octocode_engine::lsp::config::member_projects_under(directory, workspace_root)
+        .into_iter()
+        .filter_map(|member| {
+            let file = representative_source_for(&member.to_string_lossy(), ".ts")?;
+            Some((member, file))
+        })
+        .collect::<Vec<_>>();
+    if files.len() < 2 {
+        return None;
+    }
+    let beyond = files.split_off(files.len().min(SEARCHED_MEMBERS));
+    Some(DirectoryMembers {
+        searched: files.into_iter().map(|(_, file)| file).collect(),
+        beyond,
+    })
+}
+
+/// What a search of every member project found.
+struct MemberAnswer {
+    /// The members' symbols, one per location.
+    symbols: Value,
+    /// The server's cap, when one member's answer reached it.
+    capped: Option<usize>,
+    /// Member files whose project had not finished loading when asked.
+    unloaded: Vec<String>,
+}
+
+/// `workspace/symbol` for each member project in turn. A server that scopes
+/// it by the first document it holds open (`typescript-language-server` asks
+/// tsserver for that file's projects) answers for one project, so each member
+/// is asked with only its file open, after the project of that file is loaded
+/// (tsserver builds it in the background after the open and answers
+/// `workspace/symbol` from what it has until then). A project not loaded by the request's deadline is
+/// named, not taken as empty.
+async fn member_symbols(
+    client: &NativeLspClient,
+    sources: &mut SourceCache<'_>,
+    cancel: &dyn CancellationCheck,
+    name: &str,
+    files: &[String],
+) -> Result<MemberAnswer, LspFailure> {
+    let mut symbols = Vec::new();
+    let mut seen = HashSet::new();
+    let mut capped = None;
+    let mut unloaded = Vec::new();
+    for file in files {
+        cancellable(cancel, client.close_all_documents()).await??;
+        let Some(source) = sources.get(file).await else {
+            continue;
+        };
+        let opened = cancellable(
+            cancel,
+            client.open_document_and_wait(file.clone(), &source.content, None, None),
+        )
+        .await?;
+        let loaded = match opened {
+            Ok(readiness) if readiness != Some(Readiness::Timeout) => {
+                match cancellable(cancel, client.load_project_of(file.clone())).await? {
+                    Ok(_) => true,
+                    Err(error) => {
+                        !matches!(error.kind(), octocode_engine::error::ErrorKind::Timeout)
+                    }
+                }
+            }
+            _ => false,
+        };
+        if !loaded {
+            unloaded.push(file.clone());
+        }
+        // The response records a request's first answer and repeats it: each
+        // member's query is a new question.
+        client.forget_recorded_answers();
+        let answer = cancellable(cancel, client.workspace_symbol(name.to_owned())).await??;
+        let rows = answer.as_array().map_or(&[][..], Vec::as_slice);
+        if let Some(limit) = client.workspace_symbol_limit()
+            && rows.len() == limit
+        {
+            capped = Some(limit);
+        }
+        for symbol in rows {
+            let at = symbol
+                .pointer("/location/uri")
+                .zip(symbol.pointer("/location/range/start/line"));
+            let key = at.map_or_else(
+                || symbol.to_string(),
+                |(uri, line)| format!("{uri}:{line}:{symbol}"),
+            );
+            if seen.insert(key) {
+                symbols.push(symbol.clone());
+            }
+        }
+    }
+    Ok(MemberAnswer {
+        symbols: Value::Array(symbols),
+        capped,
+        unloaded,
+    })
+}
+
 impl WorkspaceSymbols<'_, '_> {
-    /// A workspace of member projects (no project config at its root) is
-    /// searched through its first member: each other member gets a ready
-    /// search on one of its files, and a warning names them.
-    fn lead_other_member_projects(&self, row: &mut Value, name: &str, searched: &str) {
-        if searched != "typescript" {
+    /// Members past the search bound are the only ones a monorepo directory
+    /// search leaves out: the row is partial, its note names them, and each
+    /// (up to [`MEMBER_LEADS`]) gets a ready search on one of its files.
+    fn state_member_coverage(&self, row: &mut Value, name: &str, members: &DirectoryMembers) {
+        if members.beyond.is_empty() {
             return;
         }
-        let Some(representative) = representative_source_for(self.path, ".ts") else {
-            return;
-        };
-        let mut others = Vec::new();
-        for member in octocode_engine::lsp::config::workspace_member_projects(self.path) {
-            if std::path::Path::new(&representative).starts_with(&member) {
-                continue;
-            }
-            let Some(file) = representative_source_for(&member.to_string_lossy(), ".ts") else {
-                continue;
-            };
-            let Some(lead) = lsp_search_query::workspace_symbol_lead(name, &file, None) else {
-                continue;
-            };
-            others.push(
+        let named = members
+            .beyond
+            .iter()
+            .map(|(member, _)| {
                 member
                     .strip_prefix(self.path)
-                    .map_or_else(|_| member.clone(), std::path::Path::to_path_buf)
+                    .or_else(|_| member.strip_prefix(&self.scope.root))
+                    .unwrap_or(member)
                     .to_string_lossy()
-                    .into_owned(),
-            );
-            octocode_runtime_base::response::result::attach_related(
-                row,
-                // No other call searches this project's sources.
-                octocode_runtime_base::response::result::Continuation::related_query(lead)
-                    .required()
-                    .build(),
-            );
-            if others.len() == MEMBER_LEADS {
-                break;
+                    .into_owned()
+            })
+            .collect::<Vec<_>>();
+        for (_, file) in members.beyond.iter().take(MEMBER_LEADS) {
+            if let Some(lead) = lsp_search_query::workspace_symbol_lead(name, file, None) {
+                octocode_runtime_base::response::result::attach_related(
+                    row,
+                    // No other call searches this project's sources.
+                    octocode_runtime_base::response::result::Continuation::related_query(lead)
+                        .required()
+                        .build(),
+                );
             }
         }
-        if !others.is_empty() {
-            octocode_runtime_base::response::paging::push_warnings(
-                row,
-                [format!(
-                    "This workspace holds several projects and one was searched; not searched: {}. A related search asks each.",
-                    others.join(", ")
-                )],
-            );
-        }
+        octocode_runtime_base::response::paging::mark_partial(
+            row,
+            octocode_runtime_base::response::paging::PartialReason::WorkspaceSymbolOneProject,
+            &[format!(
+                "This workspace holds {} projects; {} were searched; not searched: {}. A related search asks each.",
+                members.searched.len() + members.beyond.len(),
+                members.searched.len(),
+                named.join(", ")
+            )],
+        );
     }
 }
 
-/// Member projects a directory search leads to at most.
+/// Member projects a directory search opens a file of, so the server
+/// searches each: the bound on one search's cost.
+pub(in crate::lsp_search) const SEARCHED_MEMBERS: usize = 16;
+
+/// Member projects past [`SEARCHED_MEMBERS`] a directory search leads to at
+/// most.
 const MEMBER_LEADS: usize = 8;
 
 impl Operation<'_, '_> {
@@ -437,17 +562,34 @@ impl Operation<'_, '_> {
         let name = lsp_search_query::symbol_fuzzy(query)
             .map(str::to_owned)
             .ok_or_else(|| LspFailure::invalid_query("workspaceSymbol requires symbolName"))?;
-        let symbols =
-            cancellable(self.cancel, self.client.workspace_symbol(name.clone())).await??;
+        let members = directory_members(self.path, &self.scope.root).filter(|_| self.root_only);
+        let (symbols, capped, unloaded) = match members {
+            Some(members) => {
+                let answer = member_symbols(
+                    self.client,
+                    self.sources,
+                    self.cancel,
+                    &name,
+                    &members.searched,
+                )
+                .await?;
+                (answer.symbols, answer.capped, answer.unloaded)
+            }
+            None => {
+                let symbols =
+                    cancellable(self.cancel, self.client.workspace_symbol(name.clone())).await??;
+                let capped = self
+                    .client
+                    .workspace_symbol_limit()
+                    .filter(|limit| symbols.as_array().map_or(0, Vec::len) == *limit);
+                (symbols, capped, Vec::new())
+            }
+        };
         // The server's own cap is judged on its raw answer, before the
         // read policy drops any rows.
-        let capped_at = self
-            .client
-            .workspace_symbol_limit()
-            .filter(|limit| symbols.as_array().map_or(0, Vec::len) == *limit)
-            .map(|limit| (limit, self.client.workspace_symbol_cap_advice()));
+        let capped_at = capped.map(|limit| (limit, self.client.workspace_symbol_cap_advice()));
         super::super::symbol_cache::received(&symbols, capped_at);
-        Ok(WorkspaceSymbols {
+        let mut row = WorkspaceSymbols {
             query,
             sources: self.sources,
             scope: self.scope,
@@ -456,7 +598,18 @@ impl Operation<'_, '_> {
             budget: self.budget,
         }
         .render(symbols, &name, capped_at)
-        .await)
+        .await;
+        if !unloaded.is_empty() {
+            octocode_runtime_base::response::paging::mark_partial(
+                &mut row,
+                octocode_runtime_base::response::paging::PartialReason::LanguageServerIndexing,
+                &[format!(
+                    "The project of {} had not finished loading when it was searched: its symbols may be missing.",
+                    unloaded.join(", ")
+                )],
+            );
+        }
+        Ok(row)
     }
 
     pub(super) async fn diagnostic(self) -> Result<Value, LspFailure> {

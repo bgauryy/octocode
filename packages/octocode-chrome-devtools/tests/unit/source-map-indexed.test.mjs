@@ -5,6 +5,7 @@ import {
   createSourceMapResolver,
   originalPositionFor,
   parseSourceMap,
+  resolveAndParseSourceMap,
 } from '../../dist/engine/sourcemap-resolver.mjs';
 import { encodeMappings } from './source-map-fixture.mjs';
 
@@ -191,4 +192,170 @@ test('the replayed-script resolver accepts embedded indexed maps', async () => {
   await resolver.settle();
   assert.equal(resolver.hasMap('indexed'), true);
   assert.equal(resolver.resolve('indexed', 1, 5).source, 'source.ts');
+});
+
+test('resolveAndParseSourceMap loads same-origin URL sections, resolves sources relative to each section URL, and integrates with createSourceMapResolver', async () => {
+  const resources = new Map([
+    [
+      'https://fixture.test/maps/index.js.map',
+      JSON.stringify(
+        indexed([
+          { offset: { line: 0, column: 2 }, url: 'chunks/part-a.js.map' },
+          {
+            offset: { line: 3, column: 4 },
+            url: `data:application/json,${encodeURIComponent(
+              JSON.stringify(
+                flat('inline.ts', 'AAAAA', {
+                  names: ['inlineFn'],
+                  sourcesContent: ['const inlineFn = 1;'],
+                })
+              )
+            )}`,
+          },
+          { offset: { line: 5, column: 0 }, url: 'chunks/nested.js.map' },
+        ])
+      ),
+    ],
+    [
+      'https://fixture.test/maps/chunks/part-a.js.map',
+      JSON.stringify(
+        flat('../src/part-a.ts', 'AAAAA', {
+          names: ['partA'],
+          sourcesContent: ['export const partA = true;'],
+        })
+      ),
+    ],
+    [
+      'https://fixture.test/maps/chunks/nested.js.map',
+      JSON.stringify(
+        indexed([{ offset: { line: 1, column: 3 }, url: 'part-a.js.map' }])
+      ),
+    ],
+  ]);
+  const requested = [];
+  const makeCdp = () => {
+    const cdp = new EventEmitter();
+    let nextStream = 0;
+    const streams = new Map();
+    cdp.send = async (method, params) => {
+      if (method === 'Page.getFrameTree')
+        return { frameTree: { frame: { id: 'main' } } };
+      if (method === 'Network.loadNetworkResource') {
+        requested.push(params.url);
+        const body = resources.get(params.url);
+        if (!body) return { resource: { success: false, httpStatusCode: 404 } };
+        const id = `s-${++nextStream}`;
+        streams.set(id, body);
+        return { resource: { success: true, stream: id } };
+      }
+      if (method === 'IO.read')
+        return { data: streams.get(params.handle), eof: true };
+      if (method === 'Debugger.enable')
+        cdp.emit('Debugger.scriptParsed', {
+          scriptId: 'bundle',
+          url: 'https://fixture.test/assets/app.js',
+          sourceMapURL: '/maps/index.js.map',
+        });
+      return {};
+    };
+    return cdp;
+  };
+
+  const { parsed } = await resolveAndParseSourceMap(
+    makeCdp(),
+    '/maps/index.js.map',
+    'https://fixture.test/assets/app.js'
+  );
+  // part-a.js.map is referenced twice (directly and from nested.js.map) and fetched once
+  assert.equal(
+    requested.filter(
+      u => u === 'https://fixture.test/maps/chunks/part-a.js.map'
+    ).length,
+    1
+  );
+  assert.deepEqual(parsed.sourceUrls, [
+    'https://fixture.test/maps/src/part-a.ts',
+    'https://fixture.test/maps/inline.ts',
+    'https://fixture.test/maps/src/part-a.ts',
+  ]);
+  assert.equal(originalPositionFor(parsed, 0, 2).name, 'partA');
+  assert.equal(originalPositionFor(parsed, 3, 4).name, 'inlineFn');
+  assert.equal(originalPositionFor(parsed, 6, 3).name, 'partA');
+
+  const resolver = await createSourceMapResolver(makeCdp());
+  await resolver.settle();
+  assert.equal(resolver.hasMap('bundle'), true);
+  assert.equal(resolver.resolve('bundle', 6, 3).source, '../src/part-a.ts');
+});
+
+test('resolveAndParseSourceMap refuses foreign-origin section URLs, dual url+map sections and cycles', async () => {
+  const serve = maps => {
+    const cdp = new EventEmitter();
+    const streams = new Map();
+    let seq = 0;
+    cdp.send = async (method, params) => {
+      if (method === 'Page.getFrameTree')
+        return { frameTree: { frame: { id: 'main' } } };
+      if (method === 'Network.loadNetworkResource') {
+        const id = `s-${++seq}`;
+        streams.set(id, JSON.stringify(maps[params.url]));
+        return { resource: { success: true, stream: id } };
+      }
+      if (method === 'IO.read')
+        return { data: streams.get(params.handle), eof: true };
+      return {};
+    };
+    return cdp;
+  };
+
+  // Foreign-origin section URL is refused before any network request
+  await assert.rejects(
+    () =>
+      resolveAndParseSourceMap(
+        serve({
+          'https://fixture.test/app.js.map': indexed([
+            {
+              offset: { line: 0, column: 0 },
+              url: 'https://foreign.example/chunk.map',
+            },
+          ]),
+        }),
+        'app.js.map',
+        'https://fixture.test/app.js'
+      ),
+    /Refused: source map origin https:\/\/foreign\.example differs from script origin https:\/\/fixture\.test/
+  );
+
+  // ECMA-426 forbids specifying both url and map on a single section
+  await assert.rejects(
+    () =>
+      resolveAndParseSourceMap(
+        serve({
+          'https://fixture.test/app.js.map': indexed([
+            { offset: { line: 0, column: 0 }, url: 'a.map', map: flat('a.ts') },
+          ]),
+        }),
+        'app.js.map',
+        'https://fixture.test/app.js'
+      ),
+    /Malformed source map: section cannot specify both url and map/
+  );
+
+  // Cyclic section references fail cleanly instead of looping
+  await assert.rejects(
+    () =>
+      resolveAndParseSourceMap(
+        serve({
+          'https://fixture.test/a.map': indexed([
+            { offset: { line: 0, column: 0 }, url: 'b.map' },
+          ]),
+          'https://fixture.test/b.map': indexed([
+            { offset: { line: 0, column: 0 }, url: 'a.map' },
+          ]),
+        }),
+        'a.map',
+        'https://fixture.test/app.js'
+      ),
+    /Malformed source map: cyclic section url/
+  );
 });

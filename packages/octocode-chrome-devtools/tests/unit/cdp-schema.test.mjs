@@ -169,7 +169,7 @@ test('search is case-insensitive, ranked and pages without dropping hits', () =>
   assert.equal(new Set(pages).size, pages.length);
 });
 
-test('loadSchema caches per browser version in a 0600 file and rereads it', async () => {
+test('loadSchema caches per endpoint and browser version in a 0600 file and rereads it', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'octo-schema-'));
   const calls = [];
   const fetcher = browser => async path => {
@@ -198,6 +198,51 @@ test('loadSchema caches per browser version in a 0600 file and rereads it', asyn
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const { name, ports, versions } of [
+  {
+    name: 'endpoint identity',
+    ports: [9001, 9002],
+    versions: ['Chrome/1.0', 'Chrome/1.0'],
+  },
+  {
+    name: 'exact browser identity',
+    ports: [9001, 9001],
+    versions: ['Chrome/1.0', 'Chrome?1.0'],
+  },
+  {
+    name: 'missing browser identity',
+    ports: [9001, 9001],
+    versions: [undefined, undefined],
+  },
+  { name: 'empty browser identity', ports: [9001, 9001], versions: ['', ''] },
+]) {
+  test(`loadSchema does not reuse another schema for ${name}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'octo-schema-identity-'));
+    let protocolReads = 0;
+    try {
+      clearSchemaMemo();
+      for (const index of [0, 1]) {
+        const result = await loadSchema(ports[index], {
+          cacheDir: dir,
+          fetchJson: async path => {
+            if (path === '/json/version') return { Browser: versions[index] };
+            protocolReads++;
+            return { domains: [{ domain: `Endpoint${index}` }] };
+          },
+        });
+        assert.equal(result.domains[0].domain, `Endpoint${index}`);
+        // Exercise the disk cache after clearing the in-process copy.
+        if (index === 0) clearSchemaMemo();
+      }
+      assert.equal(protocolReads, 2);
+      if (!versions[0]) assert.equal(readdirSync(dir).length, 0);
+    } finally {
+      clearSchemaMemo();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 test('gateCdpCall refuses by policy and schema, and never blocks when the schema is unavailable', async () => {
   const warnings = [];

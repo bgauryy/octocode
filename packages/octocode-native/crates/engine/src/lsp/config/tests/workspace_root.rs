@@ -374,3 +374,30 @@ fn a_workspace_root_without_a_project_config_is_represented_by_a_member() {
     write("tsconfig.json", "{}");
     assert!(workspace_member_projects(&text).is_empty());
 }
+
+/// A directory covers the members of its own workspace, or those of the
+/// workspace above it that lie under it.
+#[test]
+fn member_projects_under_a_directory_are_those_it_covers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let write = |path: &str, text: &str| {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("directory");
+        std::fs::write(file, text).expect("file");
+    };
+    write(
+        "package.json",
+        r#"{"workspaces":["packages/*","tools/cli"]}"#,
+    );
+    write("packages/alpha/tsconfig.json", "{}");
+    write("packages/beta/tsconfig.json", "{}");
+    write("tools/cli/tsconfig.json", "{}");
+    let text = root.to_string_lossy().into_owned();
+    let packages = root.join("packages").to_string_lossy().into_owned();
+    assert_eq!(super::super::member_projects_under(&text, &text).len(), 3);
+    assert_eq!(
+        super::super::member_projects_under(&packages, &text),
+        vec![root.join("packages/alpha"), root.join("packages/beta")]
+    );
+}

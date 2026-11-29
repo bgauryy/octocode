@@ -2,7 +2,9 @@
 
 > MCP note: the default `--mcp` surface is the research preset. Outside it (`script`), use `--mcp --preset full` or the typed `/cli` and `/raw` commands. Typed `script` input is `{file, acknowledge: true, connection?}`: the module runs custom code with full CDP access, so run it only for the user's task and with their consent.
 
-Load when you write a task-specific `run(cdp)` or combine recipes. Why: adapt methods, sessions, readiness and evidence to the question. The template exports `async function run(cdp)`. The runner provides `cdp.send(method, params, sessionId?)`, `cdp.on(event, fn)`, `cdp.targetInfo`, and `cdp.outputDir`. Write files only under `cdp.outputDir` and print paths with `[ARTIFACT]`/`[SCREENSHOT]`; other prefixes: `[FINDING]` `[ACTION]` `[CODE]` `[METRIC]` `[REASON]` `[EXCEPTION]` `[CONSOLE:TYPE]` `[NETWORK_FAILED]` `[SOURCEMAP]`. The runner restricts filesystem writes, blocks child processes and workers, and limits network access to loopback. Use trusted scripts. The sandbox stages its helpers (`human-input`, `dom-actionability`, `ax-snapshot`, `undercover`, `mandatory-stealth`, `target-events`, `sourcemap-resolver`) in `<cwd>/.octocode/octocode-chrome-devtools/tmp/helpers/`, and nothing at the `.octocode` root; import them by that path: `await import(pathToFileURL(resolve(process.cwd(), '.octocode', 'octocode-chrome-devtools', 'tmp', 'helpers', 'human-input.mjs')).href)`. A script may write only under `cdp.outputDir`, the session metadata folder and its `TMPDIR` (`.octocode/octocode-chrome-devtools/tmp/tmp/`).
+Use a script when a task needs runtime branching, traversal or an algorithm that an ordinary plan cannot express. Known dependent commands already compose with `cdp`, `$step`, `listen`, `$event` and `readStream`; use those before adding custom code. Host-side `script` runs a module; page-side `evaluate` runs an expression in the selected page realm. They have different access and scope.
+
+The module exports `async function run(cdp)`. The runner provides `cdp.send(method, params, sessionId?)`, `cdp.on(event, fn)`, `cdp.off(event, fn)`, `cdp.targetInfo`, and `cdp.outputDir`. Prefer `cdp.saveArtifact` below for complete output. The runner restricts filesystem writes, blocks child processes and workers, and limits network access to loopback. Use trusted scripts. Staged helpers live in `<cwd>/.octocode/octocode-chrome-devtools/tmp/helpers/`; import only the helper needed by the task using its absolute file URL. A script may write only under `cdp.outputDir`, the session metadata folder and its `TMPDIR` (`.octocode/octocode-chrome-devtools/tmp/tmp/`). These are implementation-facing interfaces; use the public plan and capture commands when their behavior fits.
 
 ## Choose the flow
 
@@ -14,11 +16,13 @@ Use `cdp.saveArtifact('capture.json', result)` for JSON, or pass `text`/`binary`
 
 - Attach listeners before acting. `--new-tab <url>` loads before `run` starts, so for load evidence `Page.navigate` (or `Page.reload`, as the template does) after attaching listeners.
 - **Content ready**: wait for the specific selector, text, or application state needed by the next action. Document `interactive` only establishes a usable document; it does not prove a SPA has finished rendering. Network idle is a separate signal, and polling or background traffic may prevent it. Always bound waits and report the unmet condition.
-- **Network idle**: track in-flight requests by session and request ID, resolve after a quiet window, skip websockets and long polling, always time out.
-- **Wait for element**: poll `Runtime.evaluate` for existence, non-zero size, `!el.matches(':disabled')` (covers disabled `<fieldset>`), and a stable box.
-- **Input**: in custom scripts use `human-input.mjs`: `runEventSequence(cdp, buildElementClickSequence(x, y, rect, true))`, `buildTypingEvents(text)` (real keydown/keyup), `buildKeyPressEvents('Control+a')`. Synthetic fallback: the prototype's native `value` setter plus `input`/`change`.
+- **Network quiet**: use only when the task requires it. Track requests by session and request ID, state which request types count, and retain pending requests when the deadline ends. Quiet traffic is not proof of an application outcome.
+- **Wait for element**: prefer a plan `wait` or `act` with a task-specific condition. Custom code must preserve scoped lookup, visibility, disabled/inert state and the applicable deadline; existence alone is insufficient for input.
+- **Input**: prefer built-in `act` or native `Input` methods. A coordinate-only helper does not provide selector actionability or prove the intended outcome. Use a minimal page mutation only when the native protocol lacks the operation, and verify its result.
 
 ## Observe an action and its requests together
+
+For network metadata, a `run` plan with `observe.network:true` already installs capture before its steps. Use this custom recipe composition only when the task needs the HAR monitor's specific behavior and an `onReady` callback.
 
 Import the canonical modules using their absolute file URLs in a custom runner script:
 
@@ -36,8 +40,8 @@ Waits after an action search the target's document or shadow root, including acc
 
 ## Browser surfaces
 
-- **Shadow DOM**: `DOM.querySelector` doesn't pierce; walk shadow roots in `Runtime.evaluate` and return paths, not DOM dumps.
-- **Upload**: `DOM.setFileInputFiles` with absolute paths, then `change`.
+- **Shadow DOM**: discover roots with native `DOM.getDocument`/`DOM.describeNode` and `pierce:true`, then query the intended root by node identity. `DOM.querySelector` does not implicitly cross shadow roots. Return selected evidence rather than an unsolicited DOM dump.
+- **Upload**: use `DOM.setFileInputFiles` with absolute paths and the observed input node; verify the resulting files and application state.
 - **Workers / service workers**: Target auto-attach; keep `{targetId, sessionId, url, role}` per target.
 - **WebSocket**: Network events `webSocketCreated`/`FrameSent`/`FrameReceived`/`Closed`.
 - **Source maps**: `createSourceMapResolver(cdp)` before navigation, `await settle()`, then `resolve(scriptId, line, col)`; `printSummary()` emits `[SOURCEMAP]`. It is the one helper allowed real outbound HTTP(S).
@@ -50,3 +54,5 @@ Waits after an action search the target's document or shadow root, including acc
 - **Security**: `Security`/`Audits` listeners before navigation.
 
 Next: domain order and methods → `cdp-protocol.md`; failures → `recovery.md`.
+
+Release every listener, stream and session the script creates in `finally`. Do not detach caller-owned sessions or disable another capture's domains. A timed-out mutation may already have applied; save the failure and inspect before retrying.

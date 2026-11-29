@@ -48,7 +48,11 @@ impl Directory {
     /// writes any more, relative to the home: the maintenance sweep and
     /// `cache clear` remove them. `tmp/response` is the result cache of
     /// release 20.1.0. A layout bump that ships moves the old directory here.
-    pub const RETIRED: [&'static str; 2] = ["tmp/response", "cache/provider-answers-v2"];
+    pub const RETIRED: [&'static str; 3] = [
+        "tmp/response",
+        "cache/provider-answers-v2",
+        "cache/lsp-symbols-v1",
+    ];
 
     /// [`Self::RETIRED`] under `home`.
     pub fn retired(home: &std::path::Path) -> impl Iterator<Item = PathBuf> {
@@ -75,8 +79,9 @@ impl Directory {
             // layout's version: a bump moves the old name to [`Self::RETIRED`].
             Self::ProviderAnswers => home.join("cache/provider-answers-v3"),
             // Language-server outlines and workspace symbols, kept across
-            // restarts (`octocode_tool_lsp::lsp_search::SavedSymbols`).
-            Self::LspSymbols => home.join("cache/lsp-symbols-v1"),
+            // restarts (`octocode_tool_lsp::lsp_search::SavedSymbols`). v1
+            // could hold an empty answer of a project still loading.
+            Self::LspSymbols => home.join("cache/lsp-symbols-v2"),
         }
     }
 }

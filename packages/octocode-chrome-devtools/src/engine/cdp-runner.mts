@@ -199,7 +199,9 @@ async function main() {
   const pendingNavigate = selected.pendingNavigate ?? null;
 
   if (!targetWsUrl) {
-    console.error('[CDP_RUNNER] Could not get WebSocket URL for target');
+    console.error(
+      `[CDP_RUNNER] Target ${targetInfo.id} has no webSocketDebuggerUrl (an external DevTools debugger may hold an exclusive attachment; close the external debugger, share via proxy, or pass connection.newTab / group)`
+    );
     process.exit(1);
   }
 

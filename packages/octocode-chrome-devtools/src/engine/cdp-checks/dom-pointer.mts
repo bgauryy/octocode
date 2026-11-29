@@ -7,7 +7,7 @@ import {
   runEventSequence,
 } from '../human-input.mjs';
 import { DONE } from './dom-config.mjs';
-import { FOCUSED_FN, SELECT_ALL_FN } from './dom-page-scripts.mjs';
+import { FOCUSED_FN } from './dom-page-scripts.mjs';
 import { resolveRefEntry } from './dom-locate.mjs';
 import { errorMessage } from '../error-message.mjs';
 import { COMPOSED_PARENT_JS } from '../dom-actionability.mjs';
@@ -265,7 +265,16 @@ async function dispatchAction(
       await click(cdp, at, clickCount);
 }
 
-/** Selects the field's text and replaces it; false when the click did not focus it. */
+async function hasFocus(cdp: Session, objectId: string) {
+  const focused = await cdp.send('Runtime.callFunctionOn', {
+    objectId,
+    functionDeclaration: FOCUSED_FN,
+    returnByValue: true,
+  });
+  return !focused.exceptionDetails && focused.result?.value === true;
+}
+
+/** Selects and replaces text through native editing; false when focus moved away. */
 async function enterText(
   cdp: Session,
   step: DomStep,
@@ -274,16 +283,16 @@ async function enterText(
 ) {
   if (!objectId) return false;
   await cdp.send('DOM.focus', { objectId });
-  const focused = (
-    await cdp
-      .send('Runtime.callFunctionOn', {
-        objectId,
-        functionDeclaration: SELECT_ALL_FN,
-        returnByValue: true,
-      })
-      .catch(() => null)
-  )?.result?.value;
-  if (!focused) return false;
+  if (!(await hasFocus(cdp, objectId))) return false;
+  // The protocol's editing command avoids platform shortcuts and page selection
+  // mutation. Page key handlers may cancel it or redirect focus; final value
+  // verification remains authoritative, and replacement never follows lost focus.
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    commands: ['selectAll'],
+  });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp' });
+  if (!(await hasFocus(cdp, objectId))) return false;
   const hadText = (details.before?.value ?? '') !== '';
   if (hadText || step.value === '')
     await runEventSequence(cdp, buildKeyPressEvents('Delete'));
@@ -322,13 +331,7 @@ export async function performTrusted(
   if (action === 'focus' || action === 'press') {
     if (!objectId) return 'not-focused';
     await cdp.send('DOM.focus', { objectId });
-    const focused = await cdp.send('Runtime.callFunctionOn', {
-      objectId,
-      functionDeclaration: FOCUSED_FN,
-      returnByValue: true,
-    });
-    if (focused.exceptionDetails || focused.result?.value !== true)
-      return 'not-focused';
+    if (!(await hasFocus(cdp, objectId))) return 'not-focused';
     if (action === 'press')
       await runEventSequence(cdp, buildKeyPressEvents(step.key));
     return DONE[action];

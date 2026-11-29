@@ -108,7 +108,7 @@ impl Workspace {
         let home = Fixture::new();
         let workspace = Self {
             _dir: dir,
-            store: home.0.join("cache/lsp-symbols-v1"),
+            store: home.0.join("cache/lsp-symbols-v2"),
             _home: home,
             root,
         };

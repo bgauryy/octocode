@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromeDomainFamilies } from '@octocodeai/config/chrome';
+import { chromeDomainFamilies } from '../dist/engine/chrome-contract.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const GETTER = /^(get|is|can|request|list|query)[A-Z]/;

@@ -186,6 +186,25 @@ const OPTION_RECIPES: Record<string, string> = {
   snapshot: 'page-snapshot',
   screenshot: 'page-screenshot',
 };
+const STEALTH_RECIPES = new Set(['stealth-check', 'affiliates-stealth-check']);
+
+function recipeGuide(recipe: keyof typeof checks) {
+  const guide = chromeRecipeGuides[recipe];
+  const base = { ...checks[recipe], ...guide };
+  if (!STEALTH_RECIPES.has(recipe)) return base;
+  return {
+    ...base,
+    note: 'Requires connection.stealth: true.',
+    ...(guide?.example
+      ? {
+          example: {
+            connection: { port: 9222, stealth: true },
+            ...guide.example,
+          },
+        }
+      : {}),
+  };
+}
 
 // schemaTarget rejects an unknown command or recipe first, so a named one is always a key.
 function schemaDocument(
@@ -206,7 +225,7 @@ function schemaDocument(
     ...(name === 'check' || !name
       ? {
           checks: isOwnKey(checks, recipe)
-            ? { [recipe]: { ...checks[recipe], ...chromeRecipeGuides[recipe] } }
+            ? { [recipe]: recipeGuide(recipe) }
             : checks,
         }
       : {}),

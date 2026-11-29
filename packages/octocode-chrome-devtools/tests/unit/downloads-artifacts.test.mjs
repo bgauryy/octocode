@@ -80,3 +80,62 @@ test('completed downloads retain their bytes and modification time without a who
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function downloadScenario(scenario, check) {
+  mkdirSync(scratch, { recursive: true });
+  const dir = mkdtempSync(join(scratch, 'downloads-'));
+  try {
+    const child = spawnSync(
+      process.execPath,
+      [
+        join(import.meta.dirname, 'downloads-fixture.mjs'),
+        recipe,
+        scenario,
+        dir,
+      ],
+      { encoding: 'utf8', timeout: 10000 }
+    );
+    assert.equal(child.status, 0, child.stdout + child.stderr);
+    const line = child.stdout
+      .split('\n')
+      .find(value => value.startsWith('DOWNLOAD_RESULT '));
+    assert.ok(line, child.stdout);
+    check(JSON.parse(line.slice('DOWNLOAD_RESULT '.length)), dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('download observation retains a delayed second download for the entire declared window', () => {
+  downloadScenario('window', result => {
+    assert.equal(result.restoredAt, result.duration);
+    assert.deepEqual(result.payloads, ['FIRST', 'SECOND']);
+    assert.equal(result.exitCode, 0);
+    assert.deepEqual(result.listeners, []);
+  });
+});
+
+test('Page fallback associates colliding suggested filenames using their reported file paths', () => {
+  downloadScenario('paths', result => {
+    assert.deepEqual(result.payloads, ['FIRST', 'SECOND']);
+    assert.equal(new Set(result.rows.map(row => row.file)).size, 2);
+    assert.ok(
+      result.rows.every(row => row.state === 'completed' && !row.error)
+    );
+    assert.equal(result.exitCode, 0);
+  });
+});
+
+test('Page fallback preserves files whose duplicate names cannot be associated with a download', () => {
+  downloadScenario('ambiguous', (result, dir) => {
+    assert.ok(result.rows.every(row => row.error && !row.file));
+    assert.equal(result.exitCode, 1);
+    assert.ok(Array.isArray(result.unassigned));
+    assert.deepEqual(
+      result.unassigned
+        .map(row => readFileSync(join(dir, row.file), 'utf8'))
+        .sort(),
+      ['FIRST', 'SECOND']
+    );
+  });
+});

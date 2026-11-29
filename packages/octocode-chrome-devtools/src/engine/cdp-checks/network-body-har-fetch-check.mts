@@ -3,6 +3,7 @@ import { join } from 'path';
 import type { Session } from '../cdp-connection.mjs';
 import { errorMessage } from '../error-message.mjs';
 import { observeTargetEvents } from '../target-events.mjs';
+import { captureSubscriptions } from './capture-subscriptions.mjs';
 
 /** One request seen through CDP Network events. */
 type BodyRecord = {
@@ -110,8 +111,8 @@ function harEntry(record: BodyRecord, captured: Partial<CapturedBody>) {
 }
 
 /** The hermetic fixture: answers the fixture API request and lets every other request through. */
-function fulfillFixture(cdp: Session) {
-  cdp.on('Fetch.requestPaused', async ({ requestId, request }) => {
+function fulfillFixture(cdp: Session, on: Session['on']) {
+  on('Fetch.requestPaused', async ({ requestId, request }) => {
     if (request.url.includes('/api/data')) {
       await cdp.send('Fetch.fulfillRequest', {
         requestId,
@@ -130,16 +131,6 @@ function fulfillFixture(cdp: Session) {
 }
 
 export async function run(cdp: Session) {
-  await cdp.send('Runtime.enable');
-  await cdp.send('Network.enable');
-  await cdp.send('Page.enable');
-  if (!LIVE_URL)
-    await cdp.send('Fetch.enable', {
-      patterns: [
-        { urlPattern: '*example.test/api/data*', requestStage: 'Request' },
-      ],
-    });
-
   const records = new Map<string, BodyRecord>();
   const requestKey = (requestId: string, meta: { sessionId?: string }) =>
     JSON.stringify([meta.sessionId || null, requestId]);
@@ -148,97 +139,113 @@ export async function run(cdp: Session) {
   // one hop, including same-URL redirects, while sessions retain separate records.
   const bodies = new Map<BodyRecord, CapturedBody>();
   const pending: Promise<void>[] = [];
-  if (!LIVE_URL) fulfillFixture(cdp);
-  cdp.on(
-    'Network.requestWillBeSent',
-    (
-      { requestId, request, type, frameId, redirectResponse },
-      meta: { sessionId?: string } = {}
-    ) => {
-      const prior = records.get(requestKey(requestId, meta));
-      if (prior && redirectResponse) {
-        prior.status = redirectResponse.status;
-        prior.end = Date.now();
-        prior.complete = true;
-        redirects.push(prior);
-      }
-      records.set(requestKey(requestId, meta), {
-        requestId,
-        frameId,
-        sessionId: meta.sessionId,
-        url: request.url,
-        method: request.method,
-        type,
-        start: Date.now(),
-        complete: false,
-      });
-    }
-  );
-  cdp.on('Network.responseReceived', ({ requestId, response }, meta = {}) => {
-    const record = records.get(requestKey(requestId, meta));
-    if (!record) return;
-    record.status = response.status;
-    record.statusText = response.statusText;
-    record.mimeType = response.mimeType;
-    record.protocol = response.protocol;
-    record.headersReceived = Date.now();
-  });
-  // Bodies are complete only after loadingFinished.
-  cdp.on('Network.loadingFinished', ({ requestId }, meta = {}) => {
-    const record = records.get(requestKey(requestId, meta));
-    if (record) {
-      record.end = Date.now();
-      record.complete = true;
-    }
-    if (!record?.status || !wanted(record)) return;
-    pending.push(
-      cdp
-        .send('Network.getResponseBody', { requestId }, record.sessionId)
-        .then(body => {
-          bodies.set(record, {
-            requestId,
-            sessionId: record.sessionId,
-            url: record.url,
-            status: record.status,
-            mimeType: record.mimeType,
-            base64Encoded: body.base64Encoded,
-            body: body.body,
-          });
-          console.log(
-            `[NETWORK_BODY] ${record.status} ${record.url} chars=${body.body.length}`
-          );
-        })
-        .catch((error: unknown) => {
-          const message = errorMessage(error);
-          bodies.set(record, {
-            requestId,
-            sessionId: record.sessionId,
-            url: record.url,
-            error: message,
-          });
-          console.log(`[NETWORK_BODY_ERROR] ${record.url} ${message}`);
-        })
-    );
-  });
-
-  cdp.on('Network.loadingFailed', ({ requestId, errorText }, meta = {}) => {
-    const record = records.get(requestKey(requestId, meta));
-    if (record) {
-      record.end = Date.now();
-      record.complete = true;
-      record.errorText = errorText;
-    }
-  });
-  const targetEvents = await observeTargetEvents(cdp);
-  const html = `<script>fetch('${API_URL}').then(r=>r.json()).then(j=>document.body.textContent=JSON.stringify(j)).catch(e=>document.body.textContent=e.message)</script>`;
+  const subscriptions = captureSubscriptions(cdp);
+  const on = subscriptions.on;
+  let targetEvents: Awaited<ReturnType<typeof observeTargetEvents>> | undefined;
   try {
+    if (!LIVE_URL) fulfillFixture(cdp, on);
+    on(
+      'Network.requestWillBeSent',
+      (
+        { requestId, request, type, frameId, redirectResponse },
+        meta: { sessionId?: string } = {}
+      ) => {
+        const prior = records.get(requestKey(requestId, meta));
+        if (prior && redirectResponse) {
+          prior.status = redirectResponse.status;
+          prior.end = Date.now();
+          prior.complete = true;
+          redirects.push(prior);
+        }
+        records.set(requestKey(requestId, meta), {
+          requestId,
+          frameId,
+          sessionId: meta.sessionId,
+          url: request.url,
+          method: request.method,
+          type,
+          start: Date.now(),
+          complete: false,
+        });
+      }
+    );
+    on('Network.responseReceived', ({ requestId, response }, meta = {}) => {
+      const record = records.get(requestKey(requestId, meta));
+      if (!record) return;
+      record.status = response.status;
+      record.statusText = response.statusText;
+      record.mimeType = response.mimeType;
+      record.protocol = response.protocol;
+      record.headersReceived = Date.now();
+    });
+    // Bodies are complete only after loadingFinished.
+    on('Network.loadingFinished', ({ requestId }, meta = {}) => {
+      const record = records.get(requestKey(requestId, meta));
+      if (record) {
+        record.end = Date.now();
+        record.complete = true;
+      }
+      if (!record?.status || !wanted(record)) return;
+      pending.push(
+        cdp
+          .send('Network.getResponseBody', { requestId }, record.sessionId)
+          .then(body => {
+            bodies.set(record, {
+              requestId,
+              sessionId: record.sessionId,
+              url: record.url,
+              status: record.status,
+              mimeType: record.mimeType,
+              base64Encoded: body.base64Encoded,
+              body: body.body,
+            });
+            console.log(
+              `[NETWORK_BODY] ${record.status} ${record.url} chars=${body.body.length}`
+            );
+          })
+          .catch((error: unknown) => {
+            const message = errorMessage(error);
+            bodies.set(record, {
+              requestId,
+              sessionId: record.sessionId,
+              url: record.url,
+              error: message,
+            });
+            console.log(`[NETWORK_BODY_ERROR] ${record.url} ${message}`);
+          })
+      );
+    });
+
+    on('Network.loadingFailed', ({ requestId, errorText }, meta = {}) => {
+      const record = records.get(requestKey(requestId, meta));
+      if (record) {
+        record.end = Date.now();
+        record.complete = true;
+        record.errorText = errorText;
+      }
+    });
+    await cdp.send('Runtime.enable');
+    await cdp.send('Network.enable');
+    await cdp.send('Page.enable');
+    if (!LIVE_URL)
+      await cdp.send('Fetch.enable', {
+        patterns: [
+          { urlPattern: '*example.test/api/data*', requestStage: 'Request' },
+        ],
+      });
+    targetEvents = await observeTargetEvents(cdp);
+    const html = `<script>fetch('${API_URL}').then(r=>r.json()).then(j=>document.body.textContent=JSON.stringify(j)).catch(e=>document.body.textContent=e.message)</script>`;
     await cdp.send('Page.navigate', {
       url: LIVE_URL || `data:text/html,${encodeURIComponent(html)}`,
     });
     await new Promise(r => setTimeout(r, LIVE_URL ? WAIT_MS : 1500));
-    await Promise.allSettled(pending);
   } finally {
-    await targetEvents.stop();
+    try {
+      await targetEvents?.stop();
+    } finally {
+      subscriptions.dispose();
+      await Promise.allSettled(pending);
+    }
   }
   const entries = [...redirects, ...records.values()].map(r =>
     harEntry(r, bodies.get(r) || {})

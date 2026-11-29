@@ -98,6 +98,11 @@ function displayArgs(headless: boolean, os: string) {
   return [
     '--headless=new',
     '--disable-dev-shm-usage',
+    '--disable-background-networking',
+    '--disable-component-update',
+    '--disable-sync',
+    '--metrics-recording-only',
+    '--no-pings',
     // A headless profile is throwaway and has nobody to answer a prompt: without a usable
     // login keychain (a service, a sandboxed HOME) macOS Chrome holds its first request on it.
     ...(os === 'darwin' ? ['--use-mock-keychain'] : []),

@@ -316,3 +316,213 @@ fn workspace_symbols_at_the_server_limit_say_capped() {
         });
     }
 }
+
+/// A fake `.ts` server that, like typescript-language-server, answers
+/// `workspace/symbol` for the projects of the first document it holds open
+/// only, and lists a project's symbols only once its file answered a
+/// `textDocument/typeDefinition` (a hover does not wait for the project):
+/// `Target` lives in `m01`'s source. Every `didOpen`, request and
+/// `workspace/symbol` is logged.
+fn member_server() -> String {
+    FAKE_SERVER
+        .replace("hoverProvider: true", "workspaceSymbolProvider: true")
+        .replace(
+            "  } else if (msg.method === 'textDocument/hover') {\n    process.exit(3);",
+            r#"  } else if (msg.method === 'textDocument/didOpen') {
+    open.push(msg.params.textDocument.uri);
+    fs.appendFileSync(__dirname + '/opened.txt', msg.params.textDocument.uri + '\n');
+  } else if (msg.method === 'textDocument/didClose') {
+    open.splice(open.indexOf(msg.params.textDocument.uri), 1);
+  } else if (msg.method === 'textDocument/hover') {
+    send({jsonrpc:'2.0', id:msg.id, result: null});
+  } else if (msg.method === 'textDocument/typeDefinition') {
+    loaded.add(msg.params.textDocument.uri);
+    send({jsonrpc:'2.0', id:msg.id, result: []});
+  } else if (msg.method === 'workspace/symbol') {
+    fs.appendFileSync(__dirname + '/asked.txt', msg.params.query + '\n');
+    const uri = require('url').pathToFileURL(require('path').join(__dirname, 'packages/m01/src/b.ts')).href;
+    const found = open[0] === uri && loaded.has(uri) && msg.params.query === 'Target';
+    send({jsonrpc:'2.0', id:msg.id, result: found ? [{name:'Target', kind:12,
+      location: {uri, range: {start: {line: 0, character: 16}, end: {line: 0, character: 22}}}}] : []});"#,
+        )
+        .replace("let buf = Buffer.alloc(0);", "const open = [];\nconst loaded = new Set();\nlet buf = Buffer.alloc(0);")
+}
+
+/// A monorepo of `members` TypeScript projects (`packages/m00`, ...; `Target` lives in
+/// the second, `m01`) under `root`, served by [`member_server`]
+/// through the user's `lsp-servers.json`.
+fn monorepo(root: &Path, members: usize) -> crate::lsp_search::LspExecutionConfig {
+    let script = root.join("member-server.js");
+    crate::lsp_search::tests::write_executable(&script, member_server().as_bytes());
+    std::fs::write(
+        root.join("lsp-servers.json"),
+        json!({"languageServers": {".ts": {
+            "command": script.to_string_lossy(), "args": [], "languageId": "typescript"
+        }}})
+        .to_string(),
+    )
+    .expect("config");
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"workspaces":["packages/*"]}"#,
+    )
+    .expect("workspace");
+    for index in 0..members {
+        let member = root.join("packages").join(format!("m{index:02}"));
+        std::fs::create_dir_all(member.join("src")).expect("member");
+        std::fs::write(member.join("tsconfig.json"), "{}").expect("tsconfig");
+        let file = if index == 1 { "b.ts" } else { "m.ts" };
+        std::fs::write(
+            member.join("src").join(file),
+            "export function Target() {}\n",
+        )
+        .expect("source");
+    }
+    crate::lsp_search::LspExecutionConfig {
+        octocode_home: Some(root.to_path_buf()),
+        ..crate::lsp_search::LspExecutionConfig::with_path()
+    }
+}
+
+/// The row of a `Target` workspace-symbol search of `directory`.
+async fn monorepo_row(
+    directory: &Path,
+    allowed: &Path,
+    execution: &crate::lsp_search::LspExecutionConfig,
+) -> Value {
+    let paths = octocode_runtime_base::test_support::workspace_policy(allowed);
+    let pool = LspClientPool::new(LspPoolOptions::default());
+    let wire = json!({"operation":"workspaceSymbol","symbolName":"Target",
+        "path": directory.to_string_lossy()});
+    let row = crate::lsp_search::execute(
+        serde_json::from_value(wire).expect("query"),
+        &NeverCancel,
+        &pool,
+        &paths,
+        execution,
+        None,
+        crate::lsp_search::test_answers(),
+    )
+    .await
+    .expect("row");
+    pool.clear_all().await;
+    row
+}
+
+/// With no file given, a symbol that lives in a member other than the first
+/// is found: one server is opened on a file of every member, the row is not
+/// partial, and no off-root warning is stated for a file nobody gave.
+#[test]
+fn a_directory_search_of_a_monorepo_searches_every_member() {
+    if !require_node() {
+        return;
+    }
+    let (_dir, root, _script) = fixture();
+    let outer = root.join("outer");
+    let mono = outer.join("mono");
+    std::fs::create_dir_all(&mono).expect("mono");
+    std::fs::write(outer.join("tsconfig.json"), "{}").expect("outer project");
+    let execution = monorepo(&mono, 3);
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let row = runtime.block_on(monorepo_row(&mono, &mono, &execution));
+    assert!(row.get("errorCode").is_none(), "{row}");
+    assert_eq!(row["matches"].as_array().map(Vec::len), Some(1), "{row}");
+    assert!(
+        row["matches"][0]["path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with("packages/m01/src/b.ts")),
+        "{row}"
+    );
+    assert!(row.get("partialReasons").is_none(), "{row}");
+    let warnings = row["warnings"].to_string();
+    assert!(!warnings.contains("allowed roots"), "{warnings}");
+    assert_row_contract(ToolId::LspSearch, &row);
+    let opened = std::fs::read_to_string(mono.join("opened.txt")).expect("opened");
+    assert_eq!(opened.lines().count(), 3, "one file per member: {opened}");
+    let asked = std::fs::read_to_string(mono.join("asked.txt")).expect("asked");
+    assert_eq!(asked.lines().count(), 3, "one query per member: {asked}");
+}
+
+/// A folder of members that is neither a member nor the workspace root
+/// (`packages`) is searched from the workspace listing them: every member's
+/// project is loaded, not only the first file's.
+#[test]
+fn a_folder_of_members_is_searched_from_its_workspace() {
+    if !require_node() {
+        return;
+    }
+    let (_dir, root, _script) = fixture();
+    let execution = monorepo(&root, 3);
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let row = runtime.block_on(monorepo_row(&root.join("packages"), &root, &execution));
+    assert!(row.get("errorCode").is_none(), "{row}");
+    assert_eq!(row["matches"].as_array().map(Vec::len), Some(1), "{row}");
+    assert!(row.get("partialReasons").is_none(), "{row}");
+    assert_row_contract(ToolId::LspSearch, &row);
+}
+
+/// Members past [`SEARCHED_MEMBERS`] are not opened: the row is partial and
+/// names them, with a related search for each.
+#[test]
+fn members_past_the_bound_are_named_in_a_partial_row() {
+    if !require_node() {
+        return;
+    }
+    use crate::lsp_search::ops::SEARCHED_MEMBERS;
+    let (_dir, root, _script) = fixture();
+    let execution = monorepo(&root, SEARCHED_MEMBERS + 2);
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let row = runtime.block_on(monorepo_row(&root, &root, &execution));
+    assert_eq!(
+        row["partialReasons"],
+        json_fixture(r#"["workspaceSymbolOneProject"]"#),
+        "{row}"
+    );
+    let opened = std::fs::read_to_string(root.join("opened.txt")).expect("opened");
+    assert_eq!(opened.lines().count(), SEARCHED_MEMBERS, "{opened}");
+    let asked = std::fs::read_to_string(root.join("asked.txt")).expect("asked");
+    assert_eq!(asked.lines().count(), SEARCHED_MEMBERS, "{asked}");
+    let warnings = row["warnings"].to_string();
+    assert!(
+        warnings.contains(&format!("{SEARCHED_MEMBERS} were searched"))
+            && warnings.contains("packages/m"),
+        "{warnings}"
+    );
+    let leads = row["related"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|lead| lead["tool"] == "lspSearch")
+        .count();
+    assert_eq!(leads, 2, "{row}");
+    assert_eq!(row["matches"].as_array().map(Vec::len), Some(1), "{row}");
+}
+
+/// A search that names no file or `workspaceRoot` runs from the working
+/// directory, whose inferred project root can lie above the allowed roots:
+/// the server runs at the widest allowed directory, and no note about "this
+/// file" is stated, for none was given. A file anchor keeps its note.
+#[test]
+fn a_directory_search_states_no_off_root_note_for_a_file_nobody_gave() {
+    let (_dir, root, _script) = fixture();
+    let mono = root.join("outer/mono");
+    std::fs::create_dir_all(&mono).expect("mono");
+    std::fs::write(root.join("outer/package.json"), "{}").expect("outer project");
+    std::fs::write(mono.join("m.ts"), "").expect("source");
+    let paths = octocode_runtime_base::test_support::workspace_policy(&mono);
+    let discovery = octocode_engine::lsp::config::LspDiscoveryOptions::default();
+    let query: LspSearchQuery =
+        serde_json::from_value(json!({"operation":"workspaceSymbol","symbolName":"Target"}))
+            .expect("query");
+    for (anchor, note) in [(mono.clone(), false), (mono.join("m.ts"), true)] {
+        let (workspace, stated) = crate::lsp_search::session::resolve_workspace(
+            &query,
+            &anchor.to_string_lossy(),
+            &paths,
+            &discovery,
+        )
+        .expect("a workspace");
+        assert_eq!(Path::new(&workspace), mono, "{anchor:?}");
+        assert_eq!(stated.is_some(), note, "{anchor:?}: {stated:?}");
+    }
+}

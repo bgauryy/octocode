@@ -18,4 +18,4 @@ export {
   chromePlanOperationGuides,
   chromeRecipeGuides,
   chromeDomainFamilies,
-} from '@octocodeai/config/chrome';
+} from '../contract/chrome.js';

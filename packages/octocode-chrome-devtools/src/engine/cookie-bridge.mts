@@ -24,6 +24,7 @@ import { spawn } from 'child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'path';
 import {
+  cookieAttributeDifferences,
   cookieKey,
   cookieMeta,
   filterCookies,
@@ -172,16 +173,24 @@ async function writeCookiesToPort(port: string, cookies: CookieRecord[]) {
         }
       }
     }
-    const stored = new Set(
+    const stored = new Map<string, CookieRecord>(
       ((await browser.send('Storage.getCookies', {})).cookies || []).map(
-        cookieKey
+        (cookie: CookieRecord) => [cookieKey(cookie), cookie]
       )
     );
-    const missing = payload
-      .filter(c => !rejected.some(r => r.key === cookieKey(c)))
+    const accepted = payload.filter(
+      c => !rejected.some(r => r.key === cookieKey(c))
+    );
+    const missing = accepted
       .filter(c => !stored.has(cookieKey(c)))
       .map(c => c.name);
-    return { attempted: payload.length, rejected, missing };
+    const mismatched = accepted.flatMap(cookie => {
+      const observed = stored.get(cookieKey(cookie));
+      if (!observed) return [];
+      const fields = cookieAttributeDifferences(cookie, observed);
+      return fields.length ? [{ name: cookie.name, fields }] : [];
+    });
+    return { attempted: payload.length, rejected, missing, mismatched };
   } finally {
     browser.close();
   }
@@ -318,7 +327,7 @@ async function main() {
     if (EXPORT_STATE) {
       writeStorageState(EXPORT_STATE, cookies);
       console.log(
-        `[ARTIFACT] storage-state ${resolve(EXPORT_STATE)} mode=0600`
+        `[ARTIFACT] storage-state ${resolve(EXPORT_STATE)} (mode=0600)`
       );
     }
 
@@ -328,16 +337,19 @@ async function main() {
     }
 
     if (TO_PORT) {
-      const { attempted, rejected, missing } = await writeCookiesToPort(
-        TO_PORT,
-        cookies
-      );
-      const stored = attempted - rejected.length - missing.length;
+      const { attempted, rejected, missing, mismatched } =
+        await writeCookiesToPort(TO_PORT, cookies);
+      const stored =
+        attempted - rejected.length - missing.length - mismatched.length;
       for (const r of rejected)
         console.log(`[FINDING] COOKIE_REJECTED name=${r.name} ${r.reason}`);
       if (missing.length)
         console.log(
           `[FINDING] COOKIE_NOT_STORED names=${missing.join(',')} (expired or refused by the target browser)`
+        );
+      for (const mismatch of mismatched)
+        console.log(
+          `[FINDING] COOKIE_STATE_MISMATCH name=${mismatch.name} fields=${mismatch.fields.join(',')}`
         );
       console.log(
         `[AUTH_COMPLETE] injected=${stored}/${attempted} to-port=${TO_PORT}`

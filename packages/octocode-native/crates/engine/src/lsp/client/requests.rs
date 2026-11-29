@@ -33,6 +33,24 @@ impl NativeLspClient {
         .await
     }
 
+    /// A semantic request on the start of `file_path`, whose answer is of no
+    /// use: tsserver answers hover, references and `workspace/symbol` from
+    /// the part of a project it has loaded and builds the rest in the
+    /// background, but answers a type-definition request only from the whole
+    /// program. Returns once the project of the open document is loaded.
+    pub async fn load_project_of(&self, file_path: String) -> Result<()> {
+        let uri = path_to_uri(&file_path)?;
+        self.request(
+            "textDocument/typeDefinition",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": 0, "character": 0 }
+            }),
+        )
+        .await
+        .map(drop)
+    }
+
     /// `textDocument/documentSymbol`, shared with selected provider evidence (a
     /// reused answer is not copied).
     pub async fn get_document_symbols(&self, file_path: String) -> Result<Arc<Value>> {

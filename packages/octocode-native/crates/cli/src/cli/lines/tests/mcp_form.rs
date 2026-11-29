@@ -499,3 +499,30 @@ fn a_shared_incomplete_mark_prints_as_a_trailer_line() {
         }
     }
 }
+
+/// In a batch, the MCP text prints a row's `related[]` leads right after
+/// that row, not after the last row; the terminal keeps every note for
+/// stderr.
+#[test]
+fn a_rows_related_leads_follow_that_row_in_a_batch() {
+    let lead = json!({"kind":"related","tool":"ghSearchRepo","input":{"queries":[{"operation":"list","owner":"o","limit":10}]}});
+    let structured = json!({"results":[
+        {"index":0,"data":{"errorCode":"notFound","errorClass":"correctInput","error":"gone","related":[lead]}},
+        {"index":1,"data":{"errorCode":"notFound","errorClass":"correctInput","error":"also gone"}},
+    ]});
+    let query = json!({"queries":[{"owner":"o","repo":"a"},{"owner":"o","repo":"b"}]});
+    let text = mcp(ToolId::GhCloneRepo, &structured, &query).out;
+    let at = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("{needle} in {text}"))
+    };
+    assert!(at("## results[0]") < at("results[0] related[0]"), "{text}");
+    assert!(at("results[0] related[0]") < at("## results[1]"), "{text}");
+    let terminal = render(ToolId::GhCloneRepo, &structured, &query, None).expect("lines");
+    assert!(!terminal.out.contains("related[0]"), "{}", terminal.out);
+    assert!(
+        terminal.notes.contains("results[0] related[0]"),
+        "{}",
+        terminal.notes
+    );
+}

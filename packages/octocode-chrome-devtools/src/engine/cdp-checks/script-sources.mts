@@ -1,6 +1,6 @@
 /**
- * script-sources: every script the page parses, with its full source saved to files.
- * Source text is evidence in files only; stdout carries the index lines.
+ * script-sources: every script the page parses, with its full source or Wasm bytecode saved to files.
+ * Source content is evidence in files only; stdout carries the index lines.
  * Options: SCRIPTS_URL, SCRIPTS_RELOAD, SCRIPTS_MATCH, SCRIPTS_INLINE.
  */
 import { createHash } from 'node:crypto';
@@ -18,6 +18,7 @@ import {
 type SourceRow = ScriptRow & {
   n: number;
   inline: boolean;
+  scriptLanguage?: 'JavaScript' | 'WebAssembly';
   file?: string;
   bytes?: number;
   sha256?: string;
@@ -61,18 +62,26 @@ export async function run(cdp: CheckSession) {
       inline: isInline(s.url),
     };
     try {
-      const { scriptSource } = await cdp.send('Debugger.getScriptSource', {
-        scriptId: s.scriptId,
-      });
-      const text = String(scriptSource ?? '');
-      const hash = (s.hash || createHash('sha1').update(text).digest('hex'))
-        .replace(/[^\w-]/g, '_')
-        .slice(0, 64);
-      const file = `scripts/${n}-${hash}.js`;
-      writeFileSync(join(cdp.outputDir, file), text, { mode: 0o600 });
+      const { scriptSource, bytecode } = await cdp.send(
+        'Debugger.getScriptSource',
+        {
+          scriptId: s.scriptId,
+        }
+      );
+      const wasm = typeof bytecode === 'string';
+      if (!wasm && typeof scriptSource !== 'string')
+        throw new Error(
+          'Debugger.getScriptSource returned no source or bytecode'
+        );
+      const content = wasm ? Buffer.from(bytecode, 'base64') : scriptSource;
+      const sha256 = createHash('sha256').update(content).digest('hex');
+      const hash = (s.hash || sha256).replace(/[^\w-]/g, '_').slice(0, 64);
+      const file = `scripts/${n}-${hash}.${wasm ? 'wasm' : 'js'}`;
+      writeFileSync(join(cdp.outputDir, file), content, { mode: 0o600 });
       row.file = file;
-      row.bytes = Buffer.byteLength(text);
-      row.sha256 = createHash('sha256').update(text).digest('hex');
+      row.scriptLanguage = wasm ? 'WebAssembly' : 'JavaScript';
+      row.bytes = Buffer.byteLength(content);
+      row.sha256 = sha256;
     } catch (error) {
       failed++;
       row.error = errorMessage(error);

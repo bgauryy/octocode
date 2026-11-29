@@ -93,11 +93,24 @@ function prune(dirs: RunDir[], label: string) {
 const runDirs = listDirs(BASE).filter(d => TIMESTAMP_RE.test(d.name));
 const removedRuns = prune(runDirs, 'run directories');
 
+function listEntries(dir: string): RunDir[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).map(d => {
+    const path = join(dir, d.name);
+    return { name: d.name, path, mtimeMs: statSync(path).mtimeMs };
+  });
+}
+
 const sessionMetaBase = join(BASE, 'session-meta');
 const metaDirs = listDirs(sessionMetaBase).filter(d =>
   PORT_DIR_RE.test(d.name)
 );
 const removedMeta = prune(metaDirs, 'session-meta directories');
+
+const cacheEntries = ['adapter', 'evidence-index', 'protocol', 'plans'].flatMap(
+  sub => listEntries(join(BASE, sub))
+);
+const removedCache = prune(cacheEntries, 'cache entries');
 
 console.log(
   JSON.stringify(
@@ -117,6 +130,11 @@ console.log(
         found: metaDirs.length,
         removed: removedMeta.length,
         paths: removedMeta,
+      },
+      cacheDirs: {
+        found: cacheEntries.length,
+        removed: removedCache.length,
+        paths: removedCache,
       },
     },
     null,

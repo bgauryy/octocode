@@ -341,6 +341,23 @@ impl NativeLspClient {
         Ok(())
     }
 
+    /// Close every open document. A server that scopes a workspace-wide
+    /// query by the first document it holds open (`typescript-language-server`
+    /// asks tsserver for the projects of that file) then holds only what the
+    /// caller opens next.
+    pub async fn close_all_documents(&self) -> Result<()> {
+        let uris = self
+            .inner
+            .open_docs
+            .lock()
+            .map_err(|_| Error::new("open_docs lock poisoned"))?
+            .uris();
+        for uri in uris {
+            self.close_document(&uri).await?;
+        }
+        Ok(())
+    }
+
     /// Close the open document `uri` (its file is gone or unreadable), so
     /// the server answers from its own view of the disk again.
     async fn close_document(&self, uri: &str) -> Result<()> {

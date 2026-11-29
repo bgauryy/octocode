@@ -13817,6 +13817,9 @@
             "errorCode": {
               "$ref": "#/$defs/ErrorCode"
             },
+            "files": {
+              "$ref": "#/$defs/_h0"
+            },
             "hints": {
               "$ref": "#/$defs/RowHints"
             },
@@ -28282,7 +28285,7 @@
     "restart": "branch",
     "retry": "branch"
   },
-  "fingerprint": "876c89384ff701fbd54253b4cf72f2047ab8eeafccef5c83ba1edfb9a4c25099",
+  "fingerprint": "03c29e1cd0b6f7a28be92bd5c7b2d517ffbe533cc26658a60a702304b45dafe1",
   "limits": {
     "defaultReadContextLines": 0,
     "defaultResponseChars": 20000,

@@ -225,8 +225,15 @@ pub(super) fn render_as(
             out.extend(prefixed("# ", &envelope));
         }
         out.extend(prefixed(&prefix, &commands));
-        notes.extend(prefixed(&prefix, &text.notes));
-        notes.extend(prefixed(&prefix, &leads));
+        // Inline, a row's notes and `related[]` leads follow that row; on a
+        // terminal they all go to stderr after the rows.
+        let row_notes = if form.notes_inline {
+            &mut out
+        } else {
+            &mut notes
+        };
+        row_notes.extend(prefixed(&prefix, &text.notes));
+        row_notes.extend(prefixed(&prefix, &leads));
     }
     if batch {
         out.extend(prefixed("# ", &envelope));

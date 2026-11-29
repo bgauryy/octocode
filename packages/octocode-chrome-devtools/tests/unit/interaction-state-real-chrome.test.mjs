@@ -41,8 +41,10 @@ test(
           ],
         },
       });
-      assert.equal(reply.flow.steps[2].data.rows[0].value.value, 'changed');
-      assert.equal(reply.flow.steps[3].data.rows[0].value.value, 'parent');
+      const child = reply.flow.steps.find(step => step.index === 3);
+      const parent = reply.flow.steps.find(step => step.index === 4);
+      assert.equal(child?.data.rows[0].value.value, 'changed');
+      assert.equal(parent?.data.rows[0].value.value, 'parent');
     });
   }
 );

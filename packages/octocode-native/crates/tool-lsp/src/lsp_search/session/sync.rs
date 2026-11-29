@@ -47,21 +47,30 @@ pub(in crate::lsp_search) async fn sync_document(
     // Some servers (tsserver: "No Project") cannot answer workspace-wide
     // queries until a document of the project is open. Best-effort: a failed
     // sync just leaves the server to answer (or error) as before.
-    if target.root_only
-        && let Some(representative) =
+    if target.root_only {
+        // A monorepo directory is searched member by member when the query
+        // runs (`ops::member_symbols`); any other directory opens its one
+        // representative.
+        if crate::lsp_search::ops::directory_members(&target.path, &target.config.workspace_root)
+            .is_some()
+        {
+            return Ok(None);
+        }
+        if let Some(representative) =
             directory_representative(&target.path, &target.config.workspace_root)
-        && let Some(source) = sources.get(&representative).await
-        && let Ok(readiness) = reporting(
-            "Indexing with",
-            &target.config,
-            cancellable(
-                cancel,
-                client.open_document_and_wait(representative, &source.content, None, None),
-            ),
-        )
-        .await?
-    {
-        return Ok(readiness);
+            && let Some(source) = sources.get(&representative).await
+        {
+            let opened = reporting(
+                "Indexing with",
+                &target.config,
+                cancellable(
+                    cancel,
+                    client.open_document_and_wait(representative, &source.content, None, None),
+                ),
+            )
+            .await?;
+            return Ok(opened.unwrap_or(None));
+        }
     }
     Ok(None)
 }

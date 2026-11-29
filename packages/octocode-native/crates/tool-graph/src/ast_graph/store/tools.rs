@@ -312,6 +312,34 @@ fn pinned_scope(id: &str, paths: &PathPolicy, configured: Option<&Path>) -> Opti
     Some(paths.shown(Path::new(&root)))
 }
 
+/// Whether a snapshot built for `built` answers a query at `root`: the same
+/// path, or a directory below it. A file below a scope is not served here: it
+/// gets the scope-relative lead of [`enclosing_query`].
+fn covers(built: &Path, root: &Path) -> bool {
+    built == root || (root.is_dir() && root.starts_with(built))
+}
+
+/// The snapshot a query at `root` reads: among those covering it, the one
+/// with the deepest root, then the newest.
+fn covering_snapshot(home: &Path, root: &Path) -> Option<String> {
+    // `list_snapshots` is oldest first, so `>=` keeps the newest of a depth.
+    let mut best: Option<(usize, String)> = None;
+    for id in list_snapshots(home) {
+        let Some(built) = read_snapshot_metadata(&home.join(&id)).and_then(|m| m.root) else {
+            continue;
+        };
+        let built = Path::new(&built);
+        if !covers(built, root) {
+            continue;
+        }
+        let depth = built.components().count();
+        if best.as_ref().is_none_or(|(deepest, _)| depth >= *deepest) {
+            best = Some((depth, id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
 fn options(
     row: &Value,
     paths: &PathPolicy,
@@ -336,29 +364,22 @@ fn options(
     let (workspace, root, home) = scope(path, paths, configured)?;
     let id = match row["graph"].as_str() {
         Some(id) => id.to_owned(),
-        None => list_snapshots(&home)
-            .into_iter()
-            .rev()
-            .find(|id| {
-                read_snapshot_metadata(&home.join(id))
-                    .is_some_and(|m| m.root.as_deref() == Some(root.to_string_lossy().as_ref()))
-            })
-            .ok_or_else(|| {
-                if root.is_file()
-                    && let Some(lead) = enclosing_query(&root, &home, paths, row)
-                {
-                    return lead;
-                }
-                let (error, lead) = if default_path && row.get("graph").is_none() {
-                    (
-                        "no snapshot for the workspace root (no path sent)",
-                        UNSCOPED_LEAD,
-                    )
-                } else {
-                    ("no snapshot for this exact path", BUILD_LEAD)
-                };
-                missing_snapshot(error, lead, &root, &home, paths)
-            })?,
+        None => covering_snapshot(&home, &root).ok_or_else(|| {
+            if root.is_file()
+                && let Some(lead) = enclosing_query(&root, &home, paths, row)
+            {
+                return lead;
+            }
+            let (error, lead) = if default_path && row.get("graph").is_none() {
+                (
+                    "no snapshot for the workspace root (no path sent)",
+                    UNSCOPED_LEAD,
+                )
+            } else {
+                ("no snapshot for this exact path", BUILD_LEAD)
+            };
+            missing_snapshot(error, lead, &root, &home, paths)
+        })?,
     };
     let snapshots = Snapshots {
         paths,
@@ -371,7 +392,10 @@ fn options(
     // of another scope compares other files.
     let built_for_this = |id: &str, snapshot: &str| -> Result<(), GraphOutput> {
         let built_for = read_snapshot_metadata(Path::new(snapshot)).and_then(|m| m.root);
-        if built_for.as_deref() == Some(root.to_string_lossy().as_ref()) {
+        if built_for
+            .as_deref()
+            .is_some_and(|built| covers(Path::new(built), &root))
+        {
             return Ok(());
         }
         if root.is_file()

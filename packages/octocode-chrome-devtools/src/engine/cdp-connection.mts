@@ -128,7 +128,19 @@ export function connectCDP(
     socket.onmessage = event => {
       let message: Payload;
       try {
-        message = JSON.parse(String(event.data));
+        const raw =
+          typeof event.data === 'string'
+            ? event.data
+            : event.data instanceof ArrayBuffer
+              ? Buffer.from(event.data).toString('utf8')
+              : ArrayBuffer.isView(event.data)
+                ? Buffer.from(
+                    event.data.buffer,
+                    event.data.byteOffset,
+                    event.data.byteLength
+                  ).toString('utf8')
+                : String(event.data);
+        message = JSON.parse(raw);
       } catch {
         return;
       }
@@ -150,6 +162,20 @@ export function connectCDP(
         const detached = message.params?.sessionId;
         if (message.method === 'Target.detachedFromTarget' && detached)
           drain(`Session ${detached} detached from its target`, detached);
+        else if (message.method === 'Inspector.targetCrashed')
+          drain(
+            message.sessionId
+              ? `Session ${message.sessionId} target crashed (Inspector.targetCrashed)`
+              : 'Target renderer crashed (Inspector.targetCrashed)',
+            message.sessionId
+          );
+        else if (message.method === 'Inspector.detached') {
+          const reason =
+            typeof message.params?.reason === 'string'
+              ? message.params.reason
+              : 'unknown';
+          drain(`Inspector detached (${reason})`, message.sessionId);
+        }
         const meta = message.sessionId ? { sessionId: message.sessionId } : {};
         const dispatch = (handler: Handler, args: unknown[]) => {
           const failed = (error: unknown) => {

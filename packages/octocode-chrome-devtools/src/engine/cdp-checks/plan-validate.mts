@@ -37,6 +37,9 @@ const PLAN_FIELDS = [
   'observe',
   'commandMs',
 ];
+const OBSERVE_FIELDS = ['network', 'afterMs'];
+const AFTER_FIELDS = ['text', 'selector', 'url'];
+const FRAME_FIELDS = ['id', 'url', 'selector'];
 // Every field any operation accepts; opFields narrows it per operation.
 const STEP_FIELDS: readonly string[] = [
   'op',
@@ -66,8 +69,6 @@ const SESSION_OPS = [
   'snapshot',
   'screenshot',
 ];
-// These recipes write fixed file names into the run folder; a second step would overwrite the first.
-const SINGLE_OPS = Object.keys(CAPTURE_RECIPES);
 const TEXT_FIELDS = [
   'ref',
   'selector',
@@ -180,13 +181,19 @@ function validateEnable(value: unknown, label: string) {
     throw new Error(`${label} must be a list of CDP domain names`);
 }
 
-function validatePlanOptions(
+function validatePlanFields(
   plan: unknown
 ): asserts plan is Json & { steps: unknown[] } {
   if (!isRecord(plan)) throw new Error('Plan must be an object');
   fields(plan, PLAN_FIELDS, 'plan');
   if (!Array.isArray(plan.steps) || !plan.steps.length)
     throw new Error('Plan needs non-empty steps');
+}
+
+function validatePlanOptions(
+  plan: unknown
+): asserts plan is Json & { steps: unknown[] } {
+  validatePlanFields(plan);
   integer(plan.commandMs ?? plan.waitMs ?? 8000, 'commandMs', 1);
   integer(plan.waitMs ?? 8000, 'waitMs', 1);
   integer(plan.settleMs ?? 0, 'settleMs');
@@ -200,7 +207,7 @@ function validatePlanOptions(
     throw new Error('dialog must be accept or dismiss');
   if (plan.enable !== undefined) validateEnable(plan.enable, 'plan enable');
   if (plan.observe === undefined) return;
-  fields(plan.observe, ['network', 'afterMs'], 'observe');
+  fields(plan.observe, OBSERVE_FIELDS, 'observe');
   if (
     plan.observe.network !== undefined &&
     typeof plan.observe.network !== 'boolean'
@@ -220,16 +227,145 @@ const opFields = (op: PlanOperation) => [
   ...chromePlanOperations[op],
 ];
 
+function validateStepFields(
+  step: unknown,
+  index: number,
+  deferred: (value: unknown) => boolean = () => false
+): asserts step is Json {
+  if (!isRecord(step)) throw new Error(`Invalid step ${index + 1}`);
+  fields(step, STEP_FIELDS, 'step');
+  if (isPlanOperation(step.op)) fields(step, opFields(step.op), step.op);
+  else if (!deferred(step.op))
+    throw new Error(`Unsupported op: ${String(step.op)}`);
+}
+
+type DeferredType = (
+  value: unknown
+) => 'string' | 'number' | 'boolean' | undefined;
+
+/** Primitive/container types are shared by templates and executable plans; bounds and relationships remain concrete checks. */
+function validatePlanTypes(
+  plan: Json & { steps: unknown[] },
+  deferred: DeferredType
+) {
+  const type = (value: unknown) =>
+    deferred(value) ??
+    (Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value);
+  const accepts = (
+    value: unknown,
+    allowed: readonly string[],
+    name: string
+  ) => {
+    if (value !== undefined && !allowed.includes(type(value)))
+      throw new Error(`Invalid ${name}: needs ${allowed.join(' or ')}`);
+  };
+  const properties = (
+    value: Json,
+    keys: readonly string[],
+    allowed: readonly string[]
+  ) => {
+    for (const key of keys) accepts(value[key], allowed, key);
+  };
+  const textList = (value: unknown, name: string) => {
+    accepts(value, ['array'], name);
+    if (Array.isArray(value))
+      for (const item of value) accepts(item, ['string'], `${name} item`);
+  };
+  const references = (value: unknown) => {
+    if (!indexable(value)) return;
+    if (Object.hasOwn(value, '$step') || Object.hasOwn(value, '$event')) {
+      accepts(value.$step, ['number'], '$step');
+      accepts(value.$event, ['string'], '$event');
+      accepts(value.pointer, ['string'], 'pointer');
+    } else for (const item of Object.values(value)) references(item);
+  };
+
+  properties(plan, ['waitMs', 'settleMs', 'commandMs'], ['number']);
+  properties(plan, ['traceEvents'], ['boolean']);
+  properties(plan, ['dialog'], ['string']);
+  textList(plan.enable, 'enable');
+  accepts(plan.observe, ['object'], 'observe');
+  if (isRecord(plan.observe)) {
+    properties(plan.observe, ['network'], ['boolean']);
+    properties(plan.observe, ['afterMs'], ['number']);
+  }
+  for (const raw of plan.steps) {
+    if (!isRecord(raw)) continue; // Structural validation reports invalid steps.
+    properties(raw, ['timeoutMs', 'count', 'size'], ['number']);
+    properties(
+      raw,
+      [
+        'optional',
+        'ignoreCache',
+        'allowEmpty',
+        'awaitPromise',
+        'acknowledge',
+        'close',
+      ],
+      ['boolean']
+    );
+    properties(
+      raw,
+      [
+        'op',
+        'url',
+        'direction',
+        'action',
+        ...TEXT_FIELDS,
+        'save',
+        'expression',
+        'method',
+        'domain',
+        'member',
+        'id',
+        'event',
+        'listener',
+        'scope',
+      ],
+      ['string']
+    );
+    properties(raw, ['value'], SCALARS);
+    properties(
+      raw,
+      ['params', 'where', 'options', 'after', 'frame'],
+      ['object']
+    );
+    properties(raw, ['session', 'handle'], ['string', 'object']);
+    textList(raw.enable, 'enable');
+    textList(raw.fields, 'fields');
+    if (isRecord(raw.after)) properties(raw.after, AFTER_FIELDS, ['string']);
+    if (isRecord(raw.frame)) properties(raw.frame, FRAME_FIELDS, ['string']);
+    references(raw.params);
+    references(raw.session);
+    references(raw.handle);
+  }
+}
+
+/** Structural template validation uses the same owner field and type checks; deferred values never establish execution readiness. */
+export function validatePlanStructure(
+  plan: unknown,
+  declaredType: DeferredType = () => undefined
+) {
+  validatePlanFields(plan);
+  validatePlanTypes(plan, declaredType);
+  const deferred = (value: unknown) => declaredType(value) !== undefined;
+  if (plan.observe !== undefined && !deferred(plan.observe))
+    fields(plan.observe, OBSERVE_FIELDS, 'observe');
+  for (const [index, step] of plan.steps.entries()) {
+    validateStepFields(step, index, deferred);
+    if (step.after !== undefined && !deferred(step.after))
+      fields(step.after, AFTER_FIELDS, 'after');
+    if (step.frame !== undefined && !deferred(step.frame))
+      fields(step.frame, FRAME_FIELDS, 'frame');
+  }
+}
+
 function validateStepShape(
   plan: Json,
   step: unknown,
   index: number
 ): asserts step is StepRecord {
-  if (!isRecord(step)) throw new Error(`Invalid step ${index + 1}`);
-  fields(step, STEP_FIELDS, 'step');
-  if (!isPlanOperation(step.op))
-    throw new Error(`Unsupported op: ${String(step.op)}`);
-  fields(step, opFields(step.op), step.op);
+  validateStepFields(step, index);
   integer(step.timeoutMs ?? plan.waitMs ?? 8000, 'timeoutMs', 1);
   if (step.optional !== undefined && typeof step.optional !== 'boolean')
     throw new Error('optional must be boolean');
@@ -455,7 +591,7 @@ function validateCdpFields(step: StepRecord) {
 }
 
 function validateFrame(step: StepRecord) {
-  fields(step.frame, ['id', 'url', 'selector'], 'frame');
+  fields(step.frame, FRAME_FIELDS, 'frame');
   if (!allNonemptyText(step.frame))
     throw new Error('frame needs nonempty id, URL substring or selector');
   if (step.frame.selector && Object.keys(step.frame).length !== 1)
@@ -468,12 +604,16 @@ function validateFrame(step: StepRecord) {
     throw new Error('Use root goto, then scope child-frame steps');
 }
 
-/** The urls a step navigates to: goto, an after.url wait, and raw Page.navigate / Target.createTarget. */
+/** The urls a step navigates to: goto, a scheme-bearing after.url wait, and raw Page.navigate / Target.createTarget. */
 function navigationUrls(step: Json): string[] {
   const params = isRecord(step.params) ? step.params : {};
+  const afterUrl = isRecord(step.after) ? step.after.url : undefined;
   const raw = [
     step.op === 'goto' ? step.url : undefined,
-    isRecord(step.after) ? step.after.url : undefined,
+    typeof afterUrl === 'string' &&
+    /^([a-zA-Z][a-zA-Z0-9+.-]*:|\/\/)/.test(afterUrl)
+      ? afterUrl
+      : undefined,
     step.op === 'cdp' &&
     (step.method === 'Page.navigate' || step.method === 'Target.createTarget')
       ? params.url
@@ -508,23 +648,18 @@ export function validatePlan(
 function assertPlan(plan: unknown): asserts plan is Plan {
   validatePlanOptions(plan);
   const listeners = new Set<unknown>(),
-    singles = new Set<string>(),
     saves = new Set<string>();
   for (const [index, step] of plan.steps.entries()) {
     validateStepShape(plan, step, index);
-    if (SINGLE_OPS.includes(step.op)) {
-      if (singles.has(step.op))
-        throw new Error(`A plan allows one ${step.op} step`);
-      singles.add(step.op);
-    }
     validateStepOps(plan, step, { index, steps: plan.steps, listeners });
     validateCdpFields(step);
     validateSave(step, saves);
     if (step.after !== undefined) {
-      fields(step.after, ['text', 'selector', 'url'], 'after');
+      fields(step.after, AFTER_FIELDS, 'after');
       if (!allNonemptyText(step.after))
         throw new Error('after needs nonempty text, selector or URL');
     }
     if (step.frame !== undefined) validateFrame(step);
   }
+  validatePlanTypes(plan, () => undefined);
 }

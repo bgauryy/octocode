@@ -1,15 +1,36 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdirSync, openSync, writeSync, closeSync } from 'node:fs';
+import {
+  spawn,
+  spawnSync,
+  type ChildProcess,
+  type ChildProcessWithoutNullStreams,
+} from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  openSync,
+  writeSync,
+  closeSync,
+  statSync,
+  appendFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import {
   captureResult,
   type ExitStatus,
   type CapturedOutput,
 } from './engine/capture-result.mjs';
+import { helpers } from './engine/cli-catalog.mjs';
 import { packageTmpDir } from './engine/engine-io.mjs';
-import type { ChromeInvocation } from '@octocodeai/config/chrome';
+import {
+  defaultPortKey,
+  heldPortEnv,
+  withPortLocks,
+} from './engine/port-lock.mjs';
+import type { WarmJobRequest, WarmJobResponse } from './engine/warm-runner.mjs';
+import type { ChromeInvocation } from './contract/chrome.js';
+import { canRunOffline } from './command-policy.js';
 const scripts = join(dirname(fileURLToPath(import.meta.url)), 'engine');
 const flags = (input?: Record<string, string | number | boolean | undefined>) =>
   Object.entries(input ?? {})
@@ -180,15 +201,86 @@ export function failurePayload(result: FailedResult & { ok?: boolean }) {
 const children = new Map<ChildProcessWithoutNullStreams, () => void>();
 let shuttingDown = false;
 
-// Serialize engine calls so concurrent MCP requests cannot race the same tab.
-let queue = Promise.resolve();
-function serialized<T>(task: () => Promise<T>): Promise<T> {
-  const next = queue.then(task);
-  queue = next.then(
+// Serialize browser-affecting calls per port (in-process and across OS processes) so concurrent
+// calls cannot race on the same tab while separate ports and offline readers run in parallel.
+const portQueues = new Map<string, Promise<void>>();
+
+function targetPortKeys(input: ChromeInvocation): string[] {
+  const fromPort = (input.from as { port?: number } | undefined)?.port;
+  const argPortIndex = input.args?.indexOf('--port') ?? -1;
+  const argPort =
+    argPortIndex >= 0 && argPortIndex + 1 < (input.args?.length ?? 0)
+      ? input.args?.[argPortIndex + 1]
+      : undefined;
+  const explicit = [
+    input.port,
+    input.connection?.port,
+    fromPort,
+    input.to?.port,
+    argPort,
+  ]
+    .filter(v => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(String);
+  return explicit.length ? [...new Set(explicit)].sort() : [defaultPortKey()];
+}
+
+function enqueuePortSlot<T>(
+  ports: readonly string[],
+  index: number,
+  task: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<T> {
+  if (index >= ports.length) return task();
+  const key = ports[index];
+  const previous = portQueues.get(key) ?? Promise.resolve();
+  const next = previous.then(() => {
+    signal?.throwIfAborted();
+    return enqueuePortSlot(ports, index + 1, task, signal);
+  });
+  const settled = next.then(
     () => {},
     () => {}
   );
+  portQueues.set(key, settled);
+  void settled.then(() => {
+    if (portQueues.get(key) === settled) portQueues.delete(key);
+  });
   return next;
+}
+
+function serialized<T>(
+  ports: readonly string[],
+  task: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<T> {
+  signal?.throwIfAborted();
+  let cancelled: (() => void) | undefined;
+  const detach = () => {
+    if (cancelled) signal?.removeEventListener('abort', cancelled);
+  };
+  const next = enqueuePortSlot(
+    ports,
+    0,
+    () => {
+      // Once ownership starts, withPortLocks and invokeEngine own cancellation and captured evidence.
+      detach();
+      signal?.throwIfAborted();
+      return withPortLocks(ports, task, signal);
+    },
+    signal
+  );
+  if (!signal) return next;
+  return new Promise<T>((resolve, reject) => {
+    cancelled = () => {
+      detach();
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', cancelled, { once: true });
+    if (signal.aborted) cancelled();
+    // A cancelled queue slot still waits for its predecessor before it releases
+    // ownership to the next browser command, but its caller need not wait.
+    next.then(resolve, reject);
+  });
 }
 
 const isStringList = (value: unknown): value is string[] =>
@@ -337,16 +429,334 @@ export function engineArgs(command: string, input: ChromeInvocation) {
   return { command, args, stdin };
 }
 
-async function invokeEngine(
-  command: string,
+type WarmSpawnConfig = { execArgs: string[]; env: NodeJS.ProcessEnv };
+type WarmWorker = {
+  key: string;
+  child: ChildProcess;
+  startupErr: Buffer[];
+  startupErrBytes: number;
+  busy: boolean;
+  idleTimer?: NodeJS.Timeout;
+  terminate: () => void;
+};
+
+const WARM_COMMANDS = new Set<string>([
+  'targets',
+  'run',
+  'cdp',
+  'snapshot',
+  'screenshot',
+]);
+const WARM_IDLE_MS = 30_000;
+const MAX_WARM_WORKERS = 4;
+const warmPool = new Map<string, WarmWorker>();
+const ownedIsolatedBrowsers = new Map<string, { cwd: string; port: string }>();
+let warmJobSeq = 0;
+let warmConfigModulePromise:
+  | Promise<{ warmSandboxSpawnConfig: (cwd?: string) => WarmSpawnConfig }>
+  | undefined;
+
+function loadWarmConfig(cwd: string): Promise<WarmSpawnConfig> {
+  warmConfigModulePromise ??= import(
+    pathToFileURL(join(scripts, 'cdp-sandbox.mjs')).href
+  ) as Promise<{ warmSandboxSpawnConfig: (cwd?: string) => WarmSpawnConfig }>;
+  return warmConfigModulePromise.then(m => m.warmSandboxSpawnConfig(cwd));
+}
+
+function setWorkerRef(child: ChildProcess, referenced: boolean) {
+  const channel = (
+    child as ChildProcess & {
+      channel?: { ref?: () => void; unref?: () => void };
+    }
+  ).channel;
+  if (referenced) {
+    child.ref();
+    channel?.ref?.();
+  } else {
+    channel?.unref?.();
+    child.unref();
+  }
+}
+
+async function getOrSpawnWarmWorker(
+  cwd: string,
+  portKey: string
+): Promise<WarmWorker> {
+  const key = `${cwd}:${portKey}`;
+  const existing = warmPool.get(key);
+  if (
+    existing &&
+    existing.child.connected &&
+    existing.child.exitCode === null &&
+    existing.child.signalCode === null &&
+    !existing.busy
+  ) {
+    return existing;
+  }
+  if (existing && !existing.busy) {
+    warmPool.delete(key);
+    existing.terminate();
+  }
+  if (warmPool.size >= MAX_WARM_WORKERS) {
+    for (const [oldKey, oldWorker] of warmPool) {
+      if (!oldWorker.busy) {
+        warmPool.delete(oldKey);
+        oldWorker.terminate();
+        break;
+      }
+    }
+  }
+  const config = await loadWarmConfig(cwd);
+  const active = spawn(process.execPath, config.execArgs, {
+    cwd,
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    env: config.env,
+  });
+  let force: NodeJS.Timeout | undefined;
+  const worker: WarmWorker = {
+    key,
+    child: active,
+    startupErr: [],
+    startupErrBytes: 0,
+    busy: false,
+    terminate: () => {
+      clearTimeout(worker.idleTimer);
+      if (force) return;
+      active.kill('SIGTERM');
+      force = setTimeout(() => active.kill('SIGKILL'), 2000);
+      force.unref();
+    },
+  };
+  active.stderr?.on('data', (chunk: Buffer) => {
+    if (worker.startupErrBytes < 8192) {
+      worker.startupErr.push(chunk);
+      worker.startupErrBytes += chunk.length;
+    }
+  });
+  const evict = () => {
+    clearTimeout(worker.idleTimer);
+    clearTimeout(force);
+    if (warmPool.get(key) === worker) warmPool.delete(key);
+  };
+  active.once('exit', evict);
+  active.once('error', evict);
+  warmPool.set(key, worker);
+  return worker;
+}
+
+async function invokeWarmEngine(
+  prepared: ReturnType<typeof engineArgs>,
   input: ChromeInvocation,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  lockedPorts?: readonly string[]
 ) {
   signal?.throwIfAborted();
   if (shuttingDown) throw Error('Chrome adapter is shutting down');
-  const prepared = engineArgs(command, input);
-  command = prepared.command;
-  const { args, stdin } = prepared;
+  const { command, args, stdin } = prepared;
+  const directory = join(packageTmpDir(), 'adapter', randomUUID());
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const stdoutFile = join(directory, 'stdout.txt');
+  const stderrFile = join(directory, 'stderr.txt');
+  closeSync(openSync(stdoutFile, 'wx', 0o600));
+  closeSync(openSync(stderrFile, 'wx', 0o600));
+  const outputs: Record<'stdout' | 'stderr', CapturedOutput> = {
+    stdout: { file: stdoutFile, bytes: 0 },
+    stderr: { file: stderrFile, bytes: 0 },
+  };
+  const worker = await getOrSpawnWarmWorker(
+    process.cwd(),
+    lockedPorts?.[0] ?? defaultPortKey()
+  );
+  signal?.throwIfAborted();
+  if (shuttingDown) throw Error('Chrome adapter is shutting down');
+
+  clearTimeout(worker.idleTimer);
+  worker.busy = true;
+  setWorkerRef(worker.child, true);
+  const jobId = ++warmJobSeq;
+
+  let timer: NodeJS.Timeout | undefined,
+    timedOut = false,
+    aborted = false,
+    abort: (() => void) | undefined;
+
+  try {
+    const status = await new Promise<ExitStatus>(resolve => {
+      let settled = false;
+      const finish = (
+        exitStatus: ExitStatus,
+        reply?: WarmJobResponse,
+        err?: Error
+      ) => {
+        if (settled) return;
+        settled = true;
+        worker.child.off('message', onMessage);
+        worker.child.off('close', onClose);
+        worker.child.off('error', onError);
+        if (reply) {
+          outputs.stdout.bytes = reply.stdoutBytes;
+          outputs.stderr.bytes = reply.stderrBytes;
+          if (reply.recycle || shuttingDown) {
+            if (warmPool.get(worker.key) === worker)
+              warmPool.delete(worker.key);
+            setWorkerRef(worker.child, false);
+          } else {
+            worker.busy = false;
+            worker.idleTimer = setTimeout(() => {
+              if (!worker.busy && warmPool.get(worker.key) === worker) {
+                warmPool.delete(worker.key);
+                worker.terminate();
+              }
+            }, WARM_IDLE_MS);
+            worker.idleTimer.unref();
+            setWorkerRef(worker.child, false);
+          }
+        } else {
+          if (warmPool.get(worker.key) === worker) warmPool.delete(worker.key);
+          try {
+            outputs.stdout.bytes = statSync(stdoutFile).size;
+          } catch {
+            // Capture file may already be gone.
+          }
+          try {
+            outputs.stderr.bytes = statSync(stderrFile).size;
+          } catch {
+            // Capture file may already be gone.
+          }
+          if (
+            outputs.stderr.bytes === 0 &&
+            (err || worker.startupErr.length > 0)
+          ) {
+            const extra = err
+              ? Buffer.from(err.message)
+              : Buffer.concat(worker.startupErr);
+            appendFileSync(stderrFile, extra);
+            outputs.stderr.bytes = extra.length;
+          }
+        }
+        resolve(exitStatus);
+      };
+
+      const onMessage = (raw: unknown) => {
+        const msg = raw as WarmJobResponse;
+        if (!msg || typeof msg !== 'object' || msg.id !== jobId) return;
+        finish({ exitCode: msg.exitCode }, msg);
+      };
+      const onClose = (
+        code: number | null,
+        closeSignal: NodeJS.Signals | null
+      ) => {
+        finish({
+          exitCode: code ?? (closeSignal === 'SIGINT' ? 130 : 143),
+          signal: closeSignal,
+        });
+      };
+      const onError = (error: Error) => {
+        finish({ exitCode: 1 }, undefined, error);
+      };
+
+      worker.child.on('message', onMessage);
+      worker.child.once('close', onClose);
+      worker.child.once('error', onError);
+
+      abort = () => {
+        aborted = true;
+        if (warmPool.get(worker.key) === worker) warmPool.delete(worker.key);
+        worker.terminate();
+      };
+      signal?.addEventListener('abort', abort, { once: true });
+      if (signal?.aborted) {
+        abort();
+        return;
+      }
+      if (command !== 'run') {
+        timer = setTimeout(() => {
+          timedOut = true;
+          if (warmPool.get(worker.key) === worker) warmPool.delete(worker.key);
+          worker.terminate();
+        }, engineDeadline(input));
+      }
+
+      const job: WarmJobRequest = {
+        id: jobId,
+        command: command as WarmJobRequest['command'],
+        args,
+        ...(stdin !== undefined ? { stdin } : {}),
+        stdoutFile,
+        stderrFile,
+      };
+      worker.child.send(job, sendErr => {
+        if (sendErr) onError(sendErr);
+      });
+    });
+
+    const result = await captureResult(
+      {
+        ...status,
+        ...(timedOut ? { timedOut: true, outcomeUncertain: true } : {}),
+        ...(aborted ? { cancelled: true, outcomeUncertain: true } : {}),
+      },
+      outputs,
+      directory,
+      command,
+      scripts
+    );
+    if (!result.ok)
+      throw Object.assign(Error(JSON.stringify(failurePayload(result))), {
+        exitCode: status.exitCode,
+      });
+    return result;
+  } finally {
+    if (abort) signal?.removeEventListener('abort', abort);
+    clearTimeout(timer);
+  }
+}
+
+function hasUnstubbedCli(): boolean {
+  try {
+    return statSync(join(scripts, 'cli.mjs')).size >= 2048;
+  } catch {
+    return false;
+  }
+}
+
+async function invokeEngine(
+  prepared: ReturnType<typeof engineArgs>,
+  input: ChromeInvocation,
+  signal?: AbortSignal,
+  lockedPorts?: readonly string[]
+) {
+  signal?.throwIfAborted();
+  if (shuttingDown) throw Error('Chrome adapter is shutting down');
+  const { command, args, stdin } = prepared;
+  const unstubbed = hasUnstubbedCli();
+  if (
+    !input.dryRun &&
+    unstubbed &&
+    WARM_COMMANDS.has(command) &&
+    process.env.OCTO_DISABLE_WARM_RUNNER !== '1' &&
+    existsSync(join(scripts, 'warm-runner.mjs'))
+  ) {
+    return invokeWarmEngine(prepared, input, signal, lockedPorts);
+  }
+  const helperEntry = Object.hasOwn(helpers, command)
+    ? join(scripts, helpers[command][0])
+    : undefined;
+  const openEntry =
+    unstubbed &&
+    ((command === 'open' && !input.dryRun) || command === 'cleanup') &&
+    existsSync(join(scripts, 'open-browser.mjs'))
+      ? join(scripts, 'open-browser.mjs')
+      : undefined;
+  const childArgv =
+    helperEntry && existsSync(helperEntry)
+      ? [helperEntry, ...args]
+      : openEntry
+        ? [openEntry, ...(command === 'cleanup' ? ['--cleanup'] : []), ...args]
+        : [join(scripts, 'cli.mjs'), command, ...args];
+  const childEnv = lockedPorts?.length
+    ? { ...process.env, OCTO_PORT_LOCK_HELD: heldPortEnv(lockedPorts) }
+    : process.env;
   const directory = join(packageTmpDir(), 'adapter', randomUUID());
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const outputs = Object.fromEntries(
@@ -373,11 +783,10 @@ async function invokeEngine(
     abort: (() => void) | undefined;
   try {
     const status = await new Promise<ExitStatus>(resolve => {
-      const active = spawn(
-        process.execPath,
-        [join(scripts, 'cli.mjs'), command, ...args],
-        { stdio: ['pipe', 'pipe', 'pipe'] }
-      );
+      const active = spawn(process.execPath, childArgv, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: childEnv,
+      });
       child = active;
       const terminate = () => {
         if (force) return;
@@ -435,12 +844,99 @@ async function invokeEngine(
   }
 }
 
-export const invoke = (
+export const invoke = async (
   command: string,
   input: ChromeInvocation,
   signal?: AbortSignal
-) => serialized(() => invokeEngine(command, input, signal));
+) => {
+  const prepared = engineArgs(command, input);
+  if (canRunOffline(prepared.command))
+    return invokeEngine(prepared, input, signal);
+  const ports = targetPortKeys(input);
+  const cwd = process.cwd();
+  const result = await serialized(
+    ports,
+    () => invokeEngine(prepared, input, signal, ports),
+    signal
+  );
+  if (prepared.command === 'open' && !input.dryRun) {
+    const data = (
+      result as {
+        data?: { isolated?: boolean; reused?: boolean; port?: string | number };
+      }
+    )?.data;
+    if (data?.isolated === true && data?.reused === false && data?.port) {
+      const port = String(data.port);
+      ownedIsolatedBrowsers.set(`${cwd}:${port}`, { cwd, port });
+    }
+  } else if (prepared.command === 'cleanup' && !input.dryRun) {
+    for (const port of ports) ownedIsolatedBrowsers.delete(`${cwd}:${port}`);
+  }
+  return result;
+};
 export function stopEngine() {
   shuttingDown = true;
   for (const terminate of children.values()) terminate();
+  for (const worker of warmPool.values()) worker.terminate();
+  warmPool.clear();
+}
+export function closeOwnedChromeSync(): void {
+  stopEngine();
+  const owned = [...ownedIsolatedBrowsers.values()];
+  ownedIsolatedBrowsers.clear();
+  const openScript = join(scripts, 'open-browser.mjs');
+  if (owned.length && existsSync(openScript)) {
+    for (const { cwd, port } of owned) {
+      spawnSync(process.execPath, [openScript, '--cleanup', '--port', port], {
+        cwd: existsSync(cwd) ? cwd : process.cwd(),
+        stdio: 'ignore',
+        timeout: 6000,
+        env: {
+          ...process.env,
+          OCTO_PORT_LOCK_HELD: heldPortEnv([port]),
+        },
+      });
+    }
+  }
+  shuttingDown = false;
+}
+export async function closeChromeSession(): Promise<void> {
+  stopEngine();
+  const owned = [...ownedIsolatedBrowsers.values()];
+  ownedIsolatedBrowsers.clear();
+  const openScript = join(scripts, 'open-browser.mjs');
+  if (owned.length && existsSync(openScript)) {
+    await Promise.allSettled(
+      owned.map(
+        ({ cwd, port }) =>
+          new Promise<void>(resolve => {
+            const child = spawn(
+              process.execPath,
+              [openScript, '--cleanup', '--port', port],
+              {
+                cwd: existsSync(cwd) ? cwd : process.cwd(),
+                stdio: 'ignore',
+                env: {
+                  ...process.env,
+                  OCTO_PORT_LOCK_HELD: heldPortEnv([port]),
+                },
+              }
+            );
+            const timer = setTimeout(() => {
+              child.kill('SIGTERM');
+              setTimeout(() => child.kill('SIGKILL'), 1000).unref();
+            }, 6000);
+            timer.unref();
+            child.once('error', () => {
+              clearTimeout(timer);
+              resolve();
+            });
+            child.once('close', () => {
+              clearTimeout(timer);
+              resolve();
+            });
+          })
+      )
+    );
+  }
 }

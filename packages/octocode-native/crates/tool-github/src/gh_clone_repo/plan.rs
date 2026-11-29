@@ -111,6 +111,7 @@ impl Plan<'_> {
         }
         CloneResult {
             bytes,
+            files: checkout.files,
             calls: (!calls.is_empty()).then_some(Value::Object(calls)),
             warnings,
             location: CloneLocation {
@@ -322,6 +323,8 @@ fn authorize_home(context: &GitContext<'_>) -> Result<(), GitError> {
 pub(super) struct Checkout {
     pub(super) commit_sha: String,
     pub(super) size: u64,
+    /// Regular files outside `.git`, as counted with `size`.
+    pub(super) files: u64,
     pub(super) symlinks: Vec<String>,
     /// Credential-named files in scope, left out of the checkout.
     pub(super) withheld: Vec<String>,

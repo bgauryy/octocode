@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { presets, researchSpec, spec } from '../../dist/runtime.js';
+import { chromePlanOperations } from '../../dist/engine/chrome-contract.mjs';
 
 const names = surface => surface.commands.map(c => c.name);
 
@@ -257,18 +258,23 @@ test('the skill quickstart and shared instructions name only tools the default s
     new URL('../../skills/octocode-chrome-devtools/SKILL.md', import.meta.url),
     'utf8'
   );
-  const firstFlow = skill
-    .split('## Quickstart')[1]
-    .split('\n## ')[0]
-    .split('Run `schema')[0];
+  // The first task section is the entry point, regardless of its heading or prose.
+  const firstFlow = skill.split(/^## .+$/m)[1];
+  assert.ok(firstFlow?.trim(), 'the skill needs a starting task section');
   const research = names(researchSpec);
   const named = (text, list) =>
     list.filter(name => new RegExp(`(^|[^\\w-])${name}([^\\w-]|$)`).test(text));
-  // snapshot and screenshot are plan steps in the default surface; their tools are full-only.
-  for (const name of named(firstFlow, ['open', 'run']))
-    assert.ok(research.includes(name), name);
+  const entryPoints = [...firstFlow.matchAll(/`([\w-]+)`(\s+steps?\b)?/g)];
+  assert.ok(
+    entryPoints.length,
+    'the starting section names concrete capabilities'
+  );
+  for (const [, name, step] of entryPoints) {
+    if (step) assert.ok(Object.hasOwn(chromePlanOperations, name), name);
+    else assert.ok(research.includes(name), name);
+  }
+  // Capture operations are available through plans, not standalone MCP tools.
   assert.ok(!research.includes('snapshot') && !research.includes('screenshot'));
-  assert.match(firstFlow, /`snapshot` and `screenshot` plan steps/);
   // Hyphenated names cannot be confused with ordinary words (step, check, script).
   const outside = names(spec).filter(
     name => !research.includes(name) && name.includes('-')

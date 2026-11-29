@@ -17,7 +17,7 @@ import {
   validatePlan,
   run,
 } from '../../dist/engine/cdp-checks/browser-execute.mjs';
-import { chromeRecipeOptionNames } from '@octocodeai/config/chrome';
+import { chromeRecipeOptionNames } from '../../dist/engine/chrome-contract.mjs';
 import { recipeEnv } from '../../dist/engine/cdp-checks/recipe-options.mjs';
 import { fixture } from './plan-fixture.mjs';
 import { freePort } from '../fixtures/free-port.mjs';
@@ -361,6 +361,96 @@ test(
       assert.equal(manifest.mode, 'full');
       assert.ok(manifest.tiles.length > 1);
       assert.equal(manifest.complete, true);
+
+      // Multi-capture flow: snapshot -> screenshot -> mutate DOM -> snapshot -> act on fresh ref -> screenshot
+      const multi = await client.callTool({
+        name: 'run',
+        arguments: {
+          connection: { port },
+          plan: {
+            waitMs: 5000,
+            steps: [
+              { op: 'snapshot' },
+              { op: 'screenshot', options: { SHOT_SELECTOR: '#box' } },
+              {
+                op: 'evaluate',
+                expression:
+                  "(() => { const b = document.createElement('button'); b.id = 'added'; b.textContent = 'Added later'; b.onclick = () => { document.title = 'ClickedAdded'; }; document.querySelector('h1').after(b); return true; })()",
+              },
+              { op: 'snapshot' },
+              { op: 'act', ref: 'e2', action: 'click' },
+              { op: 'screenshot', options: { SHOT_FORMAT: 'png' } },
+            ],
+          },
+        },
+      });
+      assert.notEqual(multi.isError, true, text(multi));
+      const multiBody = JSON.parse(text(multi));
+      assert.equal(multiBody.ok, true);
+      assert.match(multiBody.snapshot, /"ClickedAdded"|"Tall"/);
+      const snapFiles = multiBody.files.filter(f =>
+        f.endsWith('page-snapshot.json')
+      );
+      assert.equal(snapFiles.length, 2, JSON.stringify(multiBody.files));
+      const snap1 = JSON.parse(readFileSync(join(cwd, snapFiles[0]), 'utf8'));
+      const snap2 = JSON.parse(readFileSync(join(cwd, snapFiles[1]), 'utf8'));
+      assert.notEqual(snap2.refs.e2.name, snap1.refs.e2.name);
+      assert.equal(snap2.refs.e2.name, 'Added later');
+      const shotManifests = multiBody.files.filter(f =>
+        f.endsWith('screenshot-manifest.json')
+      );
+      assert.equal(shotManifests.length, 2, JSON.stringify(multiBody.files));
+      const titleAfter = await client.callTool({
+        name: 'run',
+        arguments: {
+          connection: { port },
+          plan: {
+            steps: [
+              {
+                op: 'evaluate',
+                expression: 'document.title',
+              },
+            ],
+          },
+        },
+      });
+      assert.equal(
+        JSON.parse(text(titleAfter)).flow.steps[0].data.result,
+        'ClickedAdded'
+      );
+
+      // Closed shadow root controls appear in snapshot refs and receive trusted clicks via act
+      const closedFlow = await client.callTool({
+        name: 'run',
+        arguments: {
+          connection: { port },
+          plan: {
+            waitMs: 5000,
+            steps: [
+              {
+                op: 'evaluate',
+                expression:
+                  "(() => { const h = document.createElement('div'); document.querySelector('h1').after(h); const s = h.attachShadow({ mode: 'closed' }); const b = document.createElement('button'); b.textContent = 'Closed Trigger'; b.onclick = () => { document.title = 'ClickedClosed'; }; s.appendChild(b); return true; })()",
+              },
+              { op: 'snapshot' },
+              {
+                op: 'act',
+                role: 'button',
+                name: 'Closed Trigger',
+                action: 'click',
+              },
+              {
+                op: 'evaluate',
+                expression: 'document.title',
+              },
+            ],
+          },
+        },
+      });
+      assert.notEqual(closedFlow.isError, true, text(closedFlow));
+      const closedBody = JSON.parse(text(closedFlow));
+      assert.match(closedBody.snapshot, /"Closed Trigger"/);
+      assert.equal(closedBody.flow.steps.at(-1).data.result, 'ClickedClosed');
     } finally {
       await client.close();
       spawnSync(

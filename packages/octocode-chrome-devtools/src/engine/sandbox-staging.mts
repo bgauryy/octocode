@@ -93,8 +93,9 @@ function newestMtimeMs(path: string) {
 }
 
 /**
- * Removes run folders under `runsDir` last touched more than `maxAgeMs` before `nowMs`, except `keep`.
- * Only timestamp-named folders are touched: session metadata, helpers, scratch and plans stay.
+ * Removes run folders and expired cache entries (`adapter`, `evidence-index`, `protocol`, `plans`)
+ * under `runsDir` last touched more than `maxAgeMs` before `nowMs`, except `keep`.
+ * Session metadata, staged helpers, and scratch root folders stay intact.
  */
 export function pruneOldRunDirs(
   runsDir: string,
@@ -118,6 +119,30 @@ export function pruneOldRunDirs(
       removed.push(path);
     } catch {
       // Best effort: `prune` reports failures; a call never fails over old folders.
+    }
+  }
+  for (const cacheName of ['adapter', 'evidence-index', 'protocol', 'plans']) {
+    const cacheDir = join(runsDir, cacheName);
+    let children: string[];
+    try {
+      children = readdirSync(cacheDir);
+    } catch {
+      continue;
+    }
+    for (const child of children) {
+      const childPath = join(cacheDir, child);
+      if (childPath === keep) continue;
+      try {
+        const info = statSync(childPath);
+        const touched = info.isDirectory()
+          ? newestMtimeMs(childPath)
+          : info.mtimeMs;
+        if (nowMs - touched <= maxAgeMs) continue;
+        rmSync(childPath, { recursive: true, force: true });
+        removed.push(childPath);
+      } catch {
+        // Best effort on ephemeral cache entries.
+      }
     }
   }
   return removed;

@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { freePort } from '../fixtures/free-port.mjs';
-import { chromeFlagDenylist } from '@octocodeai/config/chrome';
+import { chromeFlagDenylist } from '../../dist/engine/chrome-contract.mjs';
 import { engineOpenEntry, skip, startHarness } from './coverage-fixture.mjs';
 
 const { chromeLaunchArgs, validateChromeFlags, appliedLaunchFlags } =

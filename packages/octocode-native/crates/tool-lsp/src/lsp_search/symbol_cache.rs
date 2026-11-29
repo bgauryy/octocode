@@ -1,5 +1,5 @@
 //! Saved `documentSymbols` and `workspaceSymbol` answers
-//! (`cache/lsp-symbols-v1` under the Octocode home).
+//! (`cache/lsp-symbols-v2` under the Octocode home).
 //!
 //! A language server still loading its project answers late, and no server
 //! keeps its index across restarts. An outline depends on one file and a
@@ -46,7 +46,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The store's namespace; the layout's version is the directory's.
-const NAMESPACE: &str = "lsp-symbols-v1";
+const NAMESPACE: &str = "lsp-symbols-v2";
 
 /// An entry unused this long is dropped by maintenance: a later live answer
 /// saves it again. The store's byte budget bounds it too.
@@ -294,6 +294,11 @@ impl Lookup {
         let Some(keyed) = self.keyed(cancel).await? else {
             return Ok(());
         };
+        // An empty workspace answer may be one from a project not yet
+        // loaded: a later request would be answered with it as an absence.
+        if keyed.covered.is_some() && no_symbols(&saved.answer) {
+            return Ok(());
+        }
         if keyed
             .covered
             .as_ref()
@@ -305,6 +310,11 @@ impl Lookup {
         let _ = tokio::task::spawn_blocking(move || store.save(&key, saved)).await;
         Ok(())
     }
+}
+
+/// Whether a `workspace/symbol` answer lists nothing.
+fn no_symbols(answer: &Value) -> bool {
+    answer.as_array().is_none_or(Vec::is_empty)
 }
 
 /// Whether `pool` holds a started server for `config` that is ready to

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { stopProxyFor } from './cdp-proxy.mjs';
+import { connectCDP } from './cdp-connection.mjs';
 import { spawn } from 'child_process';
 import { platform } from 'os';
 import { join } from 'path';
@@ -46,12 +47,15 @@ import {
 } from './browser-session.mjs';
 import {
   checkRunning,
+  clearMatchingActiveSession,
   profileDirIn,
   readSession,
+  removeMachineSession,
   sessionFileIn,
   stateDirFor,
   isolatedProfileNote,
   recordActiveSession,
+  writeMachineSession,
 } from './session-registry.mjs';
 import {
   appliedLaunchFlags,
@@ -121,20 +125,34 @@ const SESSION_FILE = sessionFileIn(CHROME_STATE_DIR, PORT);
 const HEADLESS_PROFILE_DIR = profileDirIn(CHROME_STATE_DIR, PORT);
 
 function writeSession(pid: number | undefined, wsUrl?: string) {
-  writeFileSync(
-    SESSION_FILE,
-    JSON.stringify({
-      pid,
-      port: PORT,
-      profileDir: HEADLESS_PROFILE_DIR,
-      headless: HEADLESS,
-      isolated: usingIsolatedProfile,
-      startedAt: Date.now(),
-      chromePath,
-      wsUrl,
-    }),
-    { mode: 0o600 }
-  );
+  const payload = {
+    pid,
+    port: PORT,
+    profileDir: HEADLESS_PROFILE_DIR,
+    headless: HEADLESS,
+    isolated: usingIsolatedProfile,
+    startedAt: Date.now(),
+    chromePath: chromePath ?? undefined,
+    wsUrl,
+  };
+  writeFileSync(SESSION_FILE, JSON.stringify(payload), { mode: 0o600 });
+  if (pid !== undefined && usingIsolatedProfile) {
+    writeMachineSession(PORT, { ...payload, pid });
+  }
+}
+
+function killChromeTree(pid: number, sig: NodeJS.Signals): boolean {
+  if (platform() !== 'win32' && pid > 1) {
+    try {
+      process.kill(-pid, sig);
+    } catch {}
+  }
+  try {
+    process.kill(pid, sig);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Disposes the private groups' browser contexts on this port; returns how many. */
@@ -210,6 +228,8 @@ async function cleanupSession() {
     try {
       rmSync(sessionFile, { force: true });
     } catch {}
+    removeMachineSession(PORT);
+    clearMatchingActiveSession(CHROME_STATE_DIR, PORT);
     removeSessionMeta(PORT, WORKSPACE);
     ok({
       status: 'STALE_SESSION_REMOVED',
@@ -233,18 +253,29 @@ async function cleanupSession() {
     return;
   }
 
-  try {
-    process.kill(session.pid, 'SIGTERM');
+  const closeWs =
+    session.wsUrl || (await checkRunning(PORT))?.webSocketDebuggerUrl;
+  if (closeWs) {
+    try {
+      const conn = await connectCDP(closeWs, { timeoutMs: 800 });
+      try {
+        await conn.send('Browser.close');
+      } finally {
+        conn.close();
+      }
+    } catch {}
+  }
+
+  if (killChromeTree(session.pid, 'SIGTERM')) {
     console.error(`[BROWSER] Sent SIGTERM to Chrome pid=${session.pid}`);
-  } catch {
+  } else {
     console.error(`[BROWSER] Process pid=${session.pid} already gone`);
   }
   const exited = await waitForExit(session.pid);
   if (!exited) {
-    try {
-      process.kill(session.pid, 'SIGKILL');
+    if (killChromeTree(session.pid, 'SIGKILL')) {
       console.error(`[BROWSER] Sent SIGKILL to Chrome pid=${session.pid}`);
-    } catch {}
+    }
     await waitForExit(session.pid, 1000);
   }
 
@@ -260,7 +291,17 @@ async function cleanupSession() {
   try {
     rmSync(sessionFile, { force: true });
   } catch {}
+  removeMachineSession(PORT);
+  clearMatchingActiveSession(CHROME_STATE_DIR, PORT);
   removeSessionMeta(PORT, WORKSPACE);
+  if (
+    typeof owner.workspace === 'string' &&
+    owner.workspace !== WORKSPACE &&
+    existsSync(owner.workspace)
+  ) {
+    clearMatchingActiveSession(stateDirFor(owner.workspace), PORT);
+    removeSessionMeta(PORT, owner.workspace);
+  }
   console.error('[BROWSER] Session cleaned up');
   ok({
     status: 'CLEANED_UP',
@@ -682,13 +723,11 @@ while (attempts < 40) {
 const noSandboxFailure = isNoSandboxFailure(launchOutput());
 rmSync(launchLog, { force: true });
 if (noSandboxFailure) {
-  if (child.pid !== undefined)
-    try {
-      process.kill(child.pid, 'SIGKILL');
-    } catch {}
+  if (child.pid !== undefined) killChromeTree(child.pid, 'SIGKILL');
   if (usingIsolatedProfile) {
     rmSync(HEADLESS_PROFILE_DIR, { recursive: true, force: true });
     rmSync(SESSION_FILE, { force: true });
+    removeMachineSession(PORT);
   }
   err(`Chrome exited at start: ${NO_SANDBOX_HINT}`);
 }
@@ -696,13 +735,12 @@ if (noSandboxFailure) {
 if (usingIsolatedProfile && existsSync(HEADLESS_PROFILE_DIR)) {
   // The isolated child is ours: stop it before deleting the profile it holds.
   if (child.pid !== undefined) {
-    try {
-      process.kill(child.pid, 'SIGKILL');
-    } catch {}
+    killChromeTree(child.pid, 'SIGKILL');
     await waitForExit(child.pid, 2000);
   }
   rmSync(HEADLESS_PROFILE_DIR, { recursive: true, force: true });
   rmSync(SESSION_FILE, { force: true });
+  removeMachineSession(PORT);
 }
 if (!usingIsolatedProfile) {
   // The real-profile browser we started never exposed CDP; close it gracefully so the

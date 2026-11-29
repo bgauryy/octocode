@@ -23,7 +23,10 @@ const serverSource = `
 require('node:http').createServer((req, res) => {
   const host = req.headers.host.split(':')[1];
   if (req.url === '/redirect') { res.writeHead(302, { location: 'http://localhost:' + host + '/final' }); return res.end(); }
+  if (req.url === '/bounce') { res.writeHead(302, { location: 'http://localhost:' + host + '/bounce-back' }); return res.end(); }
   res.setHeader('content-type', 'text/html');
+  if (req.url === '/bounce-back') return res.end('<!doctype html><script>location.replace("http://127.0.0.1:' + host + '/plain");</script>');
+  if (req.url === '/embed-foreign') return res.end('<!doctype html><h1>EMBED</h1><iframe src="http://localhost:' + host + '/final"></iframe>');
   res.end('<!doctype html><title>' + req.url + '</title><h1>PAGE ' + req.url + '</h1>');
 }).listen(0, '127.0.0.1', function () { console.log(this.address().port); });`;
 
@@ -69,6 +72,40 @@ test(
       assert.match(
         refusedUpFront.stdout + refusedUpFront.stderr,
         /not allowed/
+      );
+      const foreignIframe = engine(
+        'run',
+        '--port',
+        port,
+        '--json',
+        JSON.stringify({
+          steps: [{ op: 'goto', url: `${base}/embed-foreign` }],
+        })
+      );
+      assert.notEqual(foreignIframe.status, 0, foreignIframe.stdout);
+      assert.match(
+        foreignIframe.stdout + foreignIframe.stderr,
+        /navigated outside the allowlist to http:\/\/localhost:/
+      );
+      const bounced = engine(
+        'run',
+        '--port',
+        port,
+        '--json',
+        JSON.stringify({
+          steps: [
+            {
+              op: 'goto',
+              url: `${base}/bounce`,
+              after: { text: 'PAGE /plain' },
+            },
+          ],
+        })
+      );
+      assert.notEqual(bounced.status, 0, bounced.stdout);
+      assert.match(
+        bounced.stdout + bounced.stderr,
+        /navigated outside the allowlist to http:\/\/localhost:/
       );
       const redirect = engine(
         'run',

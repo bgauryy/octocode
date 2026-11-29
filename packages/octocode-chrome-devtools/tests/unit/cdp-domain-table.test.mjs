@@ -1,7 +1,7 @@
 // The instruction map of CDP domains must not drift from the installed Chrome's own protocol.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromeDomainFamilies } from '@octocodeai/config/chrome';
+import { chromeDomainFamilies } from '../../dist/engine/chrome-contract.mjs';
 import {
   chromeBinary,
   startThrowawayChrome,

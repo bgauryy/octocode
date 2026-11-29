@@ -210,3 +210,48 @@ test('browser-owned child actions activate the exact page owner and reject unres
       }
     });
 });
+
+test('frame.url and frame.id resolve same-process inline frames via Page.getFrameTree when not an OOPIF', async () =>
+  fixture(async ({ cdp, sent, read }) => {
+    cdp.targetInfo.type = 'page';
+    cdp.send = async (method, params) => {
+      sent.push({ method, params });
+      if (method === 'Target.getTargets') return { targetInfos: [] };
+      if (method === 'Page.getFrameTree')
+        return {
+          frameTree: {
+            frame: { id: 'root', url: 'http://127.0.0.1/main' },
+            childFrames: [
+              {
+                frame: { id: 'inline-child-1', url: 'http://127.0.0.1/embed' },
+              },
+            ],
+          },
+        };
+      if (method === 'Page.createIsolatedWorld')
+        return { executionContextId: 77 };
+      if (method === 'Runtime.evaluate')
+        return { result: { type: 'string', value: 'INLINE_OK' } };
+      return {};
+    };
+    await run(cdp, {
+      steps: [
+        {
+          op: 'evaluate',
+          expression: 'document.title',
+          frame: { url: '/embed' },
+        },
+      ],
+    });
+    const result = read('browser-result.json');
+    assert.equal(result.ok, true);
+    assert.equal(
+      sent.find(row => row.method === 'Page.createIsolatedWorld')?.params
+        ?.frameId,
+      'inline-child-1'
+    );
+    assert.equal(
+      sent.find(row => row.method === 'Runtime.evaluate')?.params?.contextId,
+      77
+    );
+  }));

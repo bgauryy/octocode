@@ -90,8 +90,12 @@ export function acceptWebSocket(
       const first = buffer[0],
         second = buffer[1];
       const opcode = first & 0x0f,
-        masked = (second & 0x80) !== 0;
-      let length = second & 0x7f,
+        fin = (first & 0x80) !== 0,
+        masked = (second & 0x80) !== 0,
+        rawLength = second & 0x7f;
+      // RFC 6455 §5.5: control frames (0x8-0xf) must not be fragmented or exceed 125 payload bytes.
+      if (opcode >= 0x8 && (!fin || rawLength > 125)) return close(1002);
+      let length = rawLength,
         offset = 2;
       if (length === 126) {
         if (buffer.length < 4) return;
@@ -112,7 +116,14 @@ export function acceptWebSocket(
         buffer.subarray(offset + 4, offset + 4 + length)
       );
       for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
-      buffer = buffer.subarray(offset + 4 + length);
+      const nextSlice = buffer.subarray(offset + 4 + length);
+      buffer =
+        nextSlice.length === 0
+          ? Buffer.alloc(0)
+          : nextSlice.buffer.byteLength > 65536 &&
+              nextSlice.length < nextSlice.buffer.byteLength >>> 2
+            ? Buffer.from(nextSlice)
+            : nextSlice;
       if (opcode === 0x8) return close(1000);
       if (opcode === 0x9) {
         socket.write(frame(0xa, payload));
@@ -120,9 +131,12 @@ export function acceptWebSocket(
       }
       if (opcode === 0xa) continue;
       if (opcode === 0x1 || opcode === 0x0) {
+        // RFC 6455 §5.4: continuation requires an active fragmented message; new text requires none active.
+        if (opcode === 0x0 && parts.length === 0) return close(1002);
+        if (opcode === 0x1 && parts.length > 0) return close(1002);
         parts.push(payload);
         size += payload.length;
-        if (first & 0x80) {
+        if (fin) {
           const text = Buffer.concat(parts).toString('utf8');
           parts = [];
           size = 0;

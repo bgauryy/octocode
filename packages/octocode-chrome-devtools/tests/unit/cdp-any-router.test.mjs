@@ -526,3 +526,228 @@ test('a domain that stays disabled after the one enable ends with the in-call hi
     ['Log.enable']
   );
 });
+
+function lifecycleFixture({ pageIsBrowser = false, reject } = {}) {
+  const sent = [];
+  const send = lane => async (method, params) => {
+    sent.push({ lane, method, params });
+    const error = reject?.(lane, method);
+    if (error) throw error;
+    return {};
+  };
+  let opened = 0;
+  const hub = new BrowserHub(async () => {
+    opened++;
+    return { send: send('browser'), close() {} };
+  });
+  const router = new CdpRouter({
+    page: send(pageIsBrowser ? 'browser' : 'page'),
+    pageIsBrowser,
+    hub,
+    schema: {
+      domains: [
+        {
+          domain: 'Runtime',
+          commands: [{ name: 'enable' }, { name: 'disable' }],
+        },
+      ],
+    },
+  });
+  return { router, hub, sent, opened: () => opened };
+}
+
+test('acknowledged explicit enables suppress automatic duplicates while raw commands still run', async () => {
+  const { router, sent } = lifecycleFixture();
+  await router.route('Runtime.enable', {}, 'page');
+  assert.deepEqual(await router.ensureEvents('Runtime.consoleAPICalled'), {
+    enabled: [],
+  });
+  assert.deepEqual(await router.enable(['Runtime'], 'page'), {
+    enabled: [],
+    notes: [],
+  });
+  assert.equal(sent.length, 1);
+  const params = { customOption: true };
+  await router.route('Runtime.enable', params, 'page');
+  assert.equal(
+    sent.length,
+    2,
+    'explicit commands are never elided by the automatic ledger'
+  );
+  assert.deepEqual(sent[1].params, params);
+});
+
+test('an acknowledged disable invalidates only that lane and later listeners re-enable it', async () => {
+  const { router, sent } = lifecycleFixture();
+  await router.ensureEvents('Runtime.consoleAPICalled');
+  await router.route('Runtime.disable', {}, 'page');
+  assert.deepEqual(await router.ensureEvents('Runtime.consoleAPICalled'), {
+    enabled: ['Runtime'],
+  });
+  assert.deepEqual(
+    sent.map(row => row.method),
+    ['Runtime.enable', 'Runtime.disable', 'Runtime.enable']
+  );
+});
+
+test('failed lifecycle commands preserve the last acknowledged state', async () => {
+  let rejected = 'Runtime.enable';
+  const { router, sent } = lifecycleFixture({
+    reject: (_lane, method) =>
+      method === rejected ? new Error('command rejected') : undefined,
+  });
+  await assert.rejects(
+    router.route('Runtime.enable', {}, 'page'),
+    /command rejected/
+  );
+  assert.equal(router.page.enabled.has('Runtime'), false);
+  rejected = undefined;
+  assert.deepEqual(await router.ensureEvents('Runtime.consoleAPICalled'), {
+    enabled: ['Runtime'],
+  });
+  rejected = 'Runtime.disable';
+  await assert.rejects(
+    router.route('Runtime.disable', {}, 'page'),
+    /command rejected/
+  );
+  assert.deepEqual(await router.ensureEvents('Runtime.consoleAPICalled'), {
+    enabled: [],
+  });
+  assert.equal(sent.filter(row => row.method === 'Runtime.enable').length, 2);
+});
+
+test('forced page and browser enables have independent lifecycle ledgers', async () => {
+  for (const first of ['page', 'browser']) {
+    const second = first === 'page' ? 'browser' : 'page';
+    const { router, sent } = lifecycleFixture();
+    assert.deepEqual((await router.enable(['Runtime'], first)).enabled, [
+      'Runtime',
+    ]);
+    assert.deepEqual((await router.enable(['Runtime'], second)).enabled, [
+      'Runtime',
+    ]);
+    await router.route('Runtime.disable', {}, first);
+    assert.deepEqual((await router.enable(['Runtime'], second)).enabled, []);
+    assert.deepEqual((await router.enable(['Runtime'], first)).enabled, [
+      'Runtime',
+    ]);
+    assert.deepEqual(
+      sent.map(({ lane, method }) => [lane, method]),
+      [
+        [first, 'Runtime.enable'],
+        [second, 'Runtime.enable'],
+        [first, 'Runtime.disable'],
+        [first, 'Runtime.enable'],
+      ]
+    );
+  }
+});
+
+test('a browser-root connection normalizes every requested scope to its one ledger', async () => {
+  const { router, sent, opened } = lifecycleFixture({ pageIsBrowser: true });
+  await router.route('Runtime.enable', {}, 'browser');
+  for (const scope of ['page', 'browser', 'auto'])
+    assert.deepEqual((await router.enable(['Runtime'], scope)).enabled, []);
+  await router.route('Runtime.disable', {}, 'page');
+  assert.deepEqual((await router.enable(['Runtime'], 'auto')).enabled, [
+    'Runtime',
+  ]);
+  assert.deepEqual(
+    sent.map(row => row.method),
+    ['Runtime.enable', 'Runtime.disable', 'Runtime.enable']
+  );
+  assert.equal(opened(), 0);
+});
+
+test('auto routing updates and deduplicates only the lane that acknowledges an enable', async () => {
+  const { router, hub, sent } = lifecycleFixture({
+    reject: (lane, method) =>
+      lane === 'page'
+        ? protocolError({ code: -32601, msg: `'${method}' wasn't found` })
+        : undefined,
+  });
+  assert.deepEqual((await router.enable(['Runtime'])).enabled, ['Runtime']);
+  assert.equal(router.page.enabled.has('Runtime'), false);
+  assert.equal((await hub.lane()).enabled.has('Runtime'), true);
+  assert.deepEqual((await router.enable(['Runtime'])).enabled, []);
+  assert.equal(sent.filter(row => row.lane === 'browser').length, 1);
+  await router.route('Runtime.disable', {}, 'auto');
+  assert.equal((await hub.lane()).enabled.has('Runtime'), false);
+  assert.deepEqual((await router.enable(['Runtime'])).enabled, ['Runtime']);
+  assert.equal(
+    sent.filter(
+      row => row.lane === 'browser' && row.method === 'Runtime.enable'
+    ).length,
+    2
+  );
+});
+
+test('event activation names required enable parameters instead of silently skipping setup', async () => {
+  const sent = [];
+  const router = new CdpRouter({
+    page: async (method, params) => {
+      sent.push({ method, params });
+      return {};
+    },
+    hub: new BrowserHub(async () => ({ send: async () => ({}), close() {} })),
+    schema: {
+      domains: [
+        {
+          domain: 'PerformanceTimeline',
+          commands: [
+            {
+              name: 'enable',
+              parameters: [
+                {
+                  name: 'eventTypes',
+                  type: 'array',
+                  items: { type: 'string' },
+                },
+                { name: 'optionalSetting', type: 'boolean', optional: true },
+              ],
+            },
+            { name: 'disable' },
+          ],
+        },
+        { domain: 'Target', events: [{ name: 'attachedToTarget' }] },
+      ],
+    },
+  });
+  const event = 'PerformanceTimeline.timelineEventAdded';
+  const activation = await router.ensureEvents(event);
+  assert.deepEqual(activation.enabled, []);
+  assert.match(activation.note, /PerformanceTimeline\.enable.*eventTypes.*cdp/);
+  assert.doesNotMatch(activation.note, /optionalSetting/);
+  assert.deepEqual(sent, [], 'required parameters are never invented');
+
+  await router.route(
+    'PerformanceTimeline.enable',
+    { eventTypes: ['layout-shift'] },
+    'page'
+  );
+  assert.deepEqual(await router.ensureEvents(event), { enabled: [] });
+  await router.route('PerformanceTimeline.disable', {}, 'page');
+  assert.match((await router.ensureEvents(event)).note, /eventTypes/);
+
+  assert.deepEqual(await router.ensureEvents('Target.attachedToTarget'), {
+    enabled: [],
+  });
+  assert.equal(
+    sent.length,
+    2,
+    'a domain without enable needs no synthetic command'
+  );
+});
+
+test('an explicitly configured manual domain needs no repeated activation warning', async () => {
+  const { router, sent } = fakeChrome();
+  await router.route(
+    'Fetch.enable',
+    { patterns: [{ urlPattern: '*' }] },
+    'page'
+  );
+  assert.deepEqual(await router.ensureEvents('Fetch.requestPaused'), {
+    enabled: [],
+  });
+  assert.deepEqual(sent, ['Fetch.enable']);
+});

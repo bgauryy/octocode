@@ -213,6 +213,7 @@ test(
               acknowledgeSecrets: true,
             });
             assert.equal(statSync(join(cwd, state)).mode & 0o777, 0o600);
+            assert.deepEqual(cookies.files, [state]);
             const exported = read(state).toString();
             assert.ok(exported.includes(page.cookie.name));
             assert.ok(

@@ -128,15 +128,30 @@ pub(super) fn directory_as_workspace_root(
         // not its own markers choose the language (a folder of scripts in
         // another language's project).
         use octocode_engine::lsp::config::{directory_representative, workspace_root_languages};
+        // A folder of several member projects (`packages`) is searched from
+        // the workspace that lists them, so every member is covered, not the
+        // one project its first file belongs to.
+        let workspace = octocode_engine::lsp::workspace::project_root_of_dir(Path::new(&directory))
+            .filter(|root| {
+                octocode_engine::lsp::config::member_projects_under(
+                    &directory,
+                    &root.to_string_lossy(),
+                )
+                .len()
+                    > 1
+            });
         let by_files = workspace_root_languages(&directory)
             .is_empty()
             .then(|| directory_representative(&directory, &directory))
-            .flatten();
+            .flatten()
+            .filter(|_| workspace.is_none());
         let project = match by_files {
             Some(file) => octocode_engine::lsp::config::workspace_root_for_file(&file, discovery)
                 .ok()
                 .map(std::path::PathBuf::from),
-            None => octocode_engine::lsp::workspace::project_root_of_dir(Path::new(&directory)),
+            None => workspace.or_else(|| {
+                octocode_engine::lsp::workspace::project_root_of_dir(Path::new(&directory))
+            }),
         };
         let root = project
             .as_deref()

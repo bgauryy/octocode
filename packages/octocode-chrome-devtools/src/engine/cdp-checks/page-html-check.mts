@@ -30,6 +30,141 @@ type HtmlRow = {
   error?: string;
 };
 
+type DomNode = {
+  nodeId?: number;
+  backendNodeId?: number;
+  nodeType: number;
+  nodeName: string;
+  localName?: string;
+  nodeValue?: string;
+  publicId?: string;
+  systemId?: string;
+  shadowRootType?: string;
+  attributes?: string[];
+  children?: DomNode[];
+  shadowRoots?: DomNode[];
+  templateContent?: DomNode;
+  contentDocument?: DomNode;
+};
+
+const VOID_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'source',
+  'track',
+  'wbr',
+]);
+
+const RAW_TEXT_TAGS = new Set([
+  'script',
+  'style',
+  'xmp',
+  'iframe',
+  'noembed',
+  'noframes',
+  'plaintext',
+  'noscript',
+]);
+
+const authorShadowRoots = (node: DomNode) =>
+  (node.shadowRoots ?? []).filter(
+    sr => sr.shadowRootType === 'open' || sr.shadowRootType === 'closed'
+  );
+
+function countShadowRoots(root: DomNode): { total: number; closed: number } {
+  let total = 0,
+    closed = 0;
+  const walk = (node: DomNode) => {
+    for (const sr of authorShadowRoots(node)) {
+      total++;
+      if (sr.shadowRootType === 'closed') closed++;
+      walk(sr);
+    }
+    if (node.templateContent) walk(node.templateContent);
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(root);
+  return { total, closed };
+}
+
+function collectShadowTree(root: DomNode) {
+  const scopeNodeIds: number[] = [];
+  const nodesById = new Map<number, DomNode>();
+  const walk = (node: DomNode) => {
+    if (typeof node.nodeId === 'number') nodesById.set(node.nodeId, node);
+    for (const sr of authorShadowRoots(node)) {
+      if (typeof sr.nodeId === 'number') scopeNodeIds.push(sr.nodeId);
+      walk(sr);
+    }
+    if (node.templateContent) walk(node.templateContent);
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(root);
+  return { scopeNodeIds, nodesById };
+}
+
+const escapeText = (value: string) =>
+  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+const escapeAttr = (value: string) =>
+  value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+
+/** Serializes a pierced CDP DOM node tree, including open and closed author shadow roots. */
+function serializeDomNode(node: DomNode, parentTag = ''): string {
+  switch (node.nodeType) {
+    case 9:
+    case 11:
+      return (node.children ?? [])
+        .map(child => serializeDomNode(child))
+        .join('');
+    case 10: {
+      const pub = node.publicId
+        ? ` PUBLIC "${node.publicId}"${node.systemId ? ` "${node.systemId}"` : ''}`
+        : node.systemId
+          ? ` SYSTEM "${node.systemId}"`
+          : '';
+      return `<!DOCTYPE ${node.nodeName || 'html'}${pub}>`;
+    }
+    case 3:
+      return RAW_TEXT_TAGS.has(parentTag)
+        ? (node.nodeValue ?? '')
+        : escapeText(node.nodeValue ?? '');
+    case 8:
+      return `<!--${node.nodeValue ?? ''}-->`;
+    case 1: {
+      const tag = (node.localName || node.nodeName || 'div').toLowerCase();
+      const rawAttrs = node.attributes ?? [];
+      let attrs = '';
+      for (let i = 0; i + 1 < rawAttrs.length; i += 2)
+        attrs += ` ${rawAttrs[i]}="${escapeAttr(rawAttrs[i + 1])}"`;
+      if (VOID_TAGS.has(tag)) return `<${tag}${attrs}>`;
+      const shadows = authorShadowRoots(node)
+        .map(
+          sr =>
+            `<template shadowrootmode="${sr.shadowRootType}">${serializeDomNode(sr)}</template>`
+        )
+        .join('');
+      const body =
+        tag === 'template' && node.templateContent
+          ? serializeDomNode(node.templateContent)
+          : (node.children ?? [])
+              .map(child => serializeDomNode(child, tag))
+              .join('');
+      return `<${tag}${attrs}>${shadows}${body}</${tag}>`;
+    }
+    default:
+      return '';
+  }
+}
+
 // Serializes a document with every open shadow root (declarative shadow DOM form), doctype first.
 const DOCUMENT_HTML = `function (doc) {
   const roots = [];
@@ -44,6 +179,14 @@ const DOCUMENT_HTML = `function (doc) {
 
 /** Runs the in-page serializer on the document of `sessionId` (the page session when undefined). */
 async function shadowDocumentHtml(cdp: Session, sessionId?: string) {
+  const { root } = (await cdp.send(
+    'DOM.getDocument',
+    { depth: -1, pierce: true },
+    sessionId
+  )) as { root: DomNode };
+  const counts = countShadowRoots(root);
+  if (counts.closed > 0)
+    return { html: serializeDomNode(root), roots: counts.total };
   const { result, exceptionDetails } = await cdp.send(
     'Runtime.evaluate',
     {
@@ -97,15 +240,22 @@ async function childFrameHtml(
     { frameId: frame.frameId },
     frame.sessionId
   );
-  const { node } = await cdp.send(
+  const { node } = (await cdp.send(
     'DOM.describeNode',
-    { backendNodeId: owner.backendNodeId, depth: 1, pierce: true },
+    {
+      backendNodeId: owner.backendNodeId,
+      depth: shadow ? -1 : 1,
+      pierce: true,
+    },
     frame.sessionId
-  );
+  )) as { node: DomNode };
   const content = node.contentDocument;
   if (!content?.backendNodeId)
     throw new Error('frame document is not reachable from its owner');
   if (shadow) {
+    const counts = countShadowRoots(content);
+    if (counts.closed > 0)
+      return { html: serializeDomNode(content), roots: counts.total };
     const { object } = await cdp.send(
       'DOM.resolveNode',
       { backendNodeId: content.backendNodeId },
@@ -206,15 +356,27 @@ export async function run(cdp: Session) {
   let matches = 0;
   if (selector) {
     try {
-      const { root } = await cdp.send('DOM.getDocument', {
+      const { root } = (await cdp.send('DOM.getDocument', {
         depth: -1,
         pierce: shadow,
-      });
-      const found: Payload = await cdp.send('DOM.querySelectorAll', {
-        nodeId: root.nodeId,
-        selector,
-      });
-      for (const nodeId of found.nodeIds ?? []) {
+      })) as { root: DomNode };
+      const { scopeNodeIds, nodesById } = shadow
+        ? collectShadowTree(root)
+        : { scopeNodeIds: [], nodesById: new Map<number, DomNode>() };
+      const queryRoots = [
+        ...(typeof root.nodeId === 'number' ? [root.nodeId] : []),
+        ...scopeNodeIds,
+      ];
+      const matchedIds: number[] = [];
+      for (const scopeId of queryRoots) {
+        const found: Payload = await cdp.send('DOM.querySelectorAll', {
+          nodeId: scopeId,
+          selector,
+        });
+        for (const nodeId of (found.nodeIds as number[] | undefined) ?? [])
+          matchedIds.push(nodeId);
+      }
+      for (const nodeId of matchedIds) {
         matches++;
         const row: HtmlRow = {
           file: `selector-${matches}.html`,
@@ -223,7 +385,11 @@ export async function run(cdp: Session) {
           selector,
         };
         try {
-          const { outerHTML } = await cdp.send('DOM.getOuterHTML', { nodeId });
+          const domNode = nodesById.get(nodeId);
+          const outerHTML =
+            shadow && domNode && countShadowRoots(domNode).total > 0
+              ? serializeDomNode(domNode)
+              : (await cdp.send('DOM.getOuterHTML', { nodeId })).outerHTML;
           Object.assign(row, saveEvidence(dir, row.file, outerHTML));
         } catch (error) {
           fail(row, error);

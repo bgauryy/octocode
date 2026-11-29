@@ -9,13 +9,15 @@ import {
   chmodSync,
   createReadStream,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   renameSync,
   rmSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import type { Payload, Session } from '../cdp-connection.mjs';
 import { errorMessage } from '../error-message.mjs';
 import { run as clickStep } from './dom-operations-check.mjs';
@@ -41,6 +43,7 @@ type Download = {
   state: 'inProgress' | State;
   receivedBytes: number;
   totalBytes: number;
+  filePath?: string;
 };
 type Row = {
   url: string;
@@ -94,6 +97,7 @@ export async function run(cdp: Session) {
     if (!d) return;
     d.receivedBytes = p.receivedBytes ?? d.receivedBytes;
     d.totalBytes = p.totalBytes ?? d.totalBytes;
+    if (typeof p.filePath === 'string') d.filePath = p.filePath;
     if (p.state === 'completed' || p.state === 'canceled') d.state = p.state;
   };
   // Browser.* events and their deprecated Page.* twins carry the same fields.
@@ -101,6 +105,12 @@ export async function run(cdp: Session) {
     cdp.on(`${domain}.downloadWillBegin`, begun);
     cdp.on(`${domain}.downloadProgress`, progress);
   }
+  const removeListeners = () => {
+    for (const domain of ['Browser', 'Page']) {
+      cdp.off(`${domain}.downloadWillBegin`, begun);
+      cdp.off(`${domain}.downloadProgress`, progress);
+    }
+  };
 
   const settings = { downloadPath: staging, eventsEnabled: true };
   let method = 'Browser.setDownloadBehavior';
@@ -119,6 +129,7 @@ export async function run(cdp: Session) {
         `[FINDING] DOWNLOADS_UNAVAILABLE ${JSON.stringify({ error: errorMessage(first), fallback: errorMessage(error), note: 'this Chrome refuses download control on this target' })}`
       );
       process.exitCode = 1;
+      removeListeners();
       dropStaging();
       return;
     }
@@ -140,23 +151,34 @@ export async function run(cdp: Session) {
       out(
         `[FINDING] DOWNLOADS_NAVIGATION_FAILED ${JSON.stringify({ url, error: nav.errorText })}`
       );
-    // Done when every started download finished, after a short grace for a second one.
-    let idle = 0;
-    while (Date.now() < deadline) {
-      const all = [...downloads.values()];
-      if (all.length && all.every(d => d.state !== 'inProgress')) {
-        if ((idle += 1) >= 3) break;
-      } else idle = 0;
-      await sleep(150);
-    }
+    // A completed download says nothing about downloads that start later in the requested window.
+    const remaining = deadline - Date.now();
+    if (remaining > 0) await sleep(remaining);
   } finally {
     await cdp
       .send(method, { behavior: 'default', eventsEnabled: false })
       .catch(() => {});
+    removeListeners();
   }
 
   const rows: Row[] = [];
   const taken = new Set<string>();
+  const suggestedCounts = new Map<string, number>();
+  for (const download of downloads.values())
+    suggestedCounts.set(
+      download.suggestedFilename,
+      (suggestedCounts.get(download.suggestedFilename) ?? 0) + 1
+    );
+  const stagedFile = (name: string | undefined) => {
+    if (!name) return undefined;
+    const file = resolve(staging, name);
+    if (dirname(file) !== resolve(staging)) return undefined;
+    try {
+      return lstatSync(file).isFile() ? file : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   for (const d of downloads.values()) {
     const row: Row = {
       url: d.url,
@@ -165,13 +187,20 @@ export async function run(cdp: Session) {
     };
     if (row.state === 'completed') {
       try {
-        // allowAndName stores the file under its guid; plain allow stores it under the suggested name.
+        // filePath is authoritative when Chrome provides it; allowAndName guarantees GUID naming.
+        // Page's plain allow can rename collisions without reporting the resulting name. Never guess
+        // a renamed file's owner from spelling, completion order or directory enumeration order.
         const stored = [
-          join(staging, d.guid),
-          join(staging, d.suggestedFilename),
-        ].find(existsSync);
+          stagedFile(d.filePath),
+          behavior === 'allowAndName' ? stagedFile(d.guid) : undefined,
+          behavior === 'allow' && suggestedCounts.get(d.suggestedFilename) === 1
+            ? stagedFile(d.suggestedFilename)
+            : undefined,
+        ].find(file => file !== undefined);
         if (!stored)
-          throw new Error('the downloaded file is not in the staging folder');
+          throw new Error(
+            'no unique staged file could be associated with this download; remaining files are preserved in downloads-unassigned.json'
+          );
         let name = sanitizeName(d.suggestedFilename, 'download');
         for (
           let i = 2;
@@ -185,6 +214,7 @@ export async function run(cdp: Session) {
         // Chrome already wrote the complete file. Hash it with bounded memory
         // instead of reading and rewriting a potentially multi-gigabyte download.
         const file = join(dir, name);
+        row.file = `downloads/${name}`;
         chmodSync(file, 0o600);
         const hash = createHash('sha256');
         let bytes = 0;
@@ -193,7 +223,6 @@ export async function run(cdp: Session) {
           bytes += chunk.length;
         }
         Object.assign(row, {
-          file: `downloads/${name}`,
           bytes,
           sha256: hash.digest('hex'),
         });
@@ -203,7 +232,33 @@ export async function run(cdp: Session) {
     }
     rows.push(row);
   }
-  dropStaging();
+  const remainingFiles = readdirSync(staging, { withFileTypes: true });
+  if (remainingFiles.length) {
+    // Keep unknown files separate from verified downloads: they can be incomplete or belong to a
+    // concurrent background download. Their exact paths remain discoverable without inventing owners.
+    const unassigned = remainingFiles.map(entry => {
+      const file = join(staging, entry.name);
+      if (entry.isFile()) chmodSync(file, 0o600);
+      return {
+        file: relative(cdp.outputDir, file),
+        kind: entry.isFile()
+          ? 'file'
+          : entry.isDirectory()
+            ? 'directory'
+            : 'other',
+        ...(entry.isFile() ? { bytes: lstatSync(file).size } : {}),
+      };
+    });
+    const unassignedIndex = saveIndex(
+      cdp.outputDir,
+      'downloads-unassigned.json',
+      unassigned
+    );
+    out(
+      '[FINDING] DOWNLOADS_UNASSIGNED remaining staging entries were preserved; ownership is unresolved and they may include partial or unrelated browser downloads'
+    );
+    out(`[ARTIFACT] DOWNLOADS_UNASSIGNED ${unassignedIndex}`);
+  } else dropStaging();
   const index = saveIndex(cdp.outputDir, 'downloads-index.json', rows);
   const done = rows.filter(r => r.file).length;
   out(

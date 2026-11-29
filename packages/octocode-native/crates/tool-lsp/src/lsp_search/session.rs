@@ -115,11 +115,12 @@ pub(super) fn resolve_workspace(
                     "The project root inferred for this file ({inferred}) is not an authorized directory, and no directory on the file's path is."
                 ));
             };
-            let note = format!(
+            // No file was given: no inferred root of one is stated.
+            let note = (!root_only).then(|| format!(
                 "The project root inferred for this file ({inferred}) is outside the allowed roots, so the language server runs at {} instead; pass an authorized workspaceRoot to choose another.",
                 paths.redact(&allowed)
-            );
-            Ok((allowed, Some(note)))
+            ));
+            Ok((allowed, note))
         }
     }
 }

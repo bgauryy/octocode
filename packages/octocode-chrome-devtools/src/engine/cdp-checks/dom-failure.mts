@@ -7,6 +7,7 @@ export function actionabilityReason(d: StepDetails): string {
       !d.visible &&
         `not visible (display=${d.style?.display}, visibility=${d.style?.visibility}, opacity=${d.style?.opacity}, box=${JSON.stringify(d.bbox)})`,
       d.disabled && 'disabled',
+      d.readOnly && ['fill', 'type'].includes(d.action) && 'read-only',
       d.covered && `covered by ${d.coveredBy}`,
       d.stable === false && 'still moving',
       d.style?.pointerEvents === 'none' && 'pointer-events:none',

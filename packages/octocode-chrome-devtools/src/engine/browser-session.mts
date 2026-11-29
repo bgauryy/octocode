@@ -5,6 +5,7 @@ import { resolve } from 'path';
 import {
   STATE_SUBPATH,
   checkRunning,
+  machineSessionFile,
   profileDirIn,
   readSession,
   sessionFileIn,
@@ -75,14 +76,28 @@ export async function discoverListenerSession(
   const owner = packageProfileFromCommand(getProcessCommand(pid), port);
   if (!owner) return { listenerPid: pid, reason: 'NOT_PACKAGE_PROFILE' };
   const sessionFile = sessionFileIn(owner.stateDir, port);
-  const session = readSession(sessionFile);
-  if (!sameSession(session, port, owner.profileDir))
-    return {
-      listenerPid: pid,
-      workspace: owner.workspace,
-      reason: 'NO_SESSION_FILE',
-    };
-  return { listenerPid: pid, workspace: owner.workspace, sessionFile, session };
+  let session = readSession(sessionFile);
+  let verifiedSessionFile = sessionFile;
+  if (!sameSession(session, port, owner.profileDir)) {
+    const backupFile = machineSessionFile(port);
+    const backup = backupFile ? readSession(backupFile) : null;
+    if (sameSession(backup, port, owner.profileDir) && backup.pid === pid) {
+      session = backup;
+      verifiedSessionFile = backupFile!;
+    } else {
+      return {
+        listenerPid: pid,
+        workspace: owner.workspace,
+        reason: 'NO_SESSION_FILE',
+      };
+    }
+  }
+  return {
+    listenerPid: pid,
+    workspace: owner.workspace,
+    sessionFile: verifiedSessionFile,
+    session,
+  };
 }
 
 /** Cleanup only kills a Chrome launched with this exact CDP port and isolated profile path; never a stale pid alone. */

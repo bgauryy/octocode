@@ -24,6 +24,7 @@ import {
 } from './plan-protocol-ops.mjs';
 import type { Payload, Session } from '../cdp-connection.mjs';
 import { originViolation, readSessionMeta } from '../session-meta.mjs';
+import { pageOwner } from '../target-owner.mjs';
 import { errorMessage } from '../error-message.mjs';
 import type { CheckSession } from '../cdp-runner-session.mjs';
 import type {
@@ -104,23 +105,146 @@ function stepFailure(error: unknown, step: PlanStep, index: number): Failure {
 const sessionAllowOrigins = () =>
   readSessionMeta(arg('--port') ?? '9222').allowOrigins;
 
-/** Fails when the page reached a URL outside the allowlist (a redirect or a click that left it). */
+type FrameNode = {
+  frame?: { id?: string; url?: string; parentId?: string };
+  childFrames?: FrameNode[];
+};
+
+const isNeutralFrameUrl = (url: string) =>
+  !url || url === 'about:blank' || url === 'about:srcdoc';
+
+function checkAllowedOriginUrl(
+  href: unknown,
+  allowOrigins: readonly string[],
+  child = false
+): Error | null {
+  if (typeof href !== 'string' || isNeutralFrameUrl(href)) return null;
+  const violation = originViolation(href, allowOrigins);
+  if (!violation) return null;
+  return new Error(
+    `${child ? 'A child frame' : 'The page'} navigated outside the allowlist to ${href}. ${violation}`
+  );
+}
+
+/** Tracks mid-step frame navigations so transient redirects outside allowOrigins cannot slip past post-step checks. */
+async function attachOriginGuard(
+  cdp: CheckSession,
+  allowOrigins: readonly string[] | undefined
+) {
+  if (!allowOrigins || cdp.targetInfo.type !== 'page') {
+    return {
+      resetStep() {},
+      consume(): Error | null {
+        return null;
+      },
+      dispose() {},
+    };
+  }
+  let captured: Error | null = null;
+  const onFrameNavigated = (params: Payload) => {
+    const frame = params?.frame as
+      { url?: string; parentId?: string } | undefined;
+    captured ??= checkAllowedOriginUrl(
+      frame?.url,
+      allowOrigins,
+      Boolean(frame?.parentId)
+    );
+  };
+  const onWithinDocument = (params: Payload) => {
+    captured ??= checkAllowedOriginUrl(params?.url, allowOrigins, false);
+  };
+  cdp.on('Page.frameNavigated', onFrameNavigated);
+  cdp.on('Page.navigatedWithinDocument', onWithinDocument);
+  await cdp.send('Page.enable').catch(() => {});
+  return {
+    resetStep() {
+      captured = null;
+    },
+    consume() {
+      const err = captured;
+      captured = null;
+      return err;
+    },
+    dispose() {
+      cdp.off('Page.frameNavigated', onFrameNavigated);
+      cdp.off('Page.navigatedWithinDocument', onWithinDocument);
+    },
+  };
+}
+
+/** Fails when the page, any child frame/OOPIF, or any popup opened by this target reached a URL outside allowOrigins. */
 async function assertStayedOnAllowedOrigins(
   cdp: CheckSession,
-  allowOrigins: readonly string[]
+  allowOrigins: readonly string[],
+  midStepViolation: Error | null
 ) {
+  if (midStepViolation) throw midStepViolation;
   if (cdp.targetInfo.type !== 'page') return;
   const reached = await cdp.send('Runtime.evaluate', {
-    expression: 'location.href',
+    expression:
+      "typeof document !== 'undefined' && document.querySelectorAll ? { href: location.href, frames: Array.from(document.querySelectorAll('iframe[src], frame[src]'), el => el.src).filter(Boolean) } : location.href",
     returnByValue: true,
   });
-  const href = reached.result?.value;
-  if (typeof href !== 'string') return;
-  const violation = originViolation(href, allowOrigins);
-  if (violation)
-    throw new Error(
-      `The page navigated outside the allowlist to ${href}. ${violation}`
+  const evalVal = reached.result?.value;
+  const topHref =
+    typeof evalVal === 'string'
+      ? evalVal
+      : (evalVal as { href?: unknown } | undefined)?.href;
+  const topError = checkAllowedOriginUrl(topHref, allowOrigins, false);
+  if (topError) throw topError;
+  const domFrames = Array.isArray(
+    (evalVal as { frames?: unknown[] } | undefined)?.frames
+  )
+    ? ((evalVal as { frames: unknown[] }).frames ?? [])
+    : [];
+  for (const frameSrc of domFrames) {
+    const srcError = checkAllowedOriginUrl(frameSrc, allowOrigins, true);
+    if (srcError) throw srcError;
+  }
+
+  const frameIds = new Set<string>();
+  const treePayload = await cdp.send('Page.getFrameTree').catch(() => null);
+  const walkFrames = (node: FrameNode | undefined, depth: number) => {
+    if (!node) return;
+    if (typeof node.frame?.id === 'string') frameIds.add(node.frame.id);
+    const frameError = checkAllowedOriginUrl(
+      node.frame?.url,
+      allowOrigins,
+      depth > 0 || Boolean(node.frame?.parentId)
     );
+    if (frameError) throw frameError;
+    for (const child of node.childFrames ?? []) walkFrames(child, depth + 1);
+  };
+  walkFrames((treePayload as { frameTree?: FrameNode } | null)?.frameTree, 0);
+
+  const targetsPayload = await cdp.send('Target.getTargets').catch(() => null);
+  type TargetRow = {
+    targetId: string;
+    type: string;
+    url?: string;
+    parentId?: string;
+    openerId?: string;
+  };
+  const targetInfos = (targetsPayload as { targetInfos?: TargetRow[] } | null)
+    ?.targetInfos;
+  const pageTargetId =
+    typeof cdp.targetInfo.id === 'string' ? cdp.targetInfo.id : '';
+  for (const info of targetInfos ?? []) {
+    const isOwnedFrame =
+      info.type === 'iframe' &&
+      Boolean(
+        (pageTargetId &&
+          pageOwner(targetInfos ?? [], info)?.targetId === pageTargetId) ||
+        (info.parentId && frameIds.has(info.parentId)) ||
+        (info.targetId && frameIds.has(info.targetId))
+      );
+    const isOwnedPopup =
+      info.type === 'page' &&
+      Boolean(pageTargetId && info.openerId === pageTargetId);
+    if (!isOwnedFrame && !isOwnedPopup) continue;
+    const targetError = checkAllowedOriginUrl(info.url, allowOrigins, true);
+    if (targetError) throw targetError;
+  }
 }
 
 export async function run(connection: CheckSession, input?: unknown) {
@@ -263,107 +387,119 @@ export async function run(connection: CheckSession, input?: unknown) {
     }
   };
   const execute = async () => {
-    await enablePlanDomains(state);
-    for (const [index, step] of plan.steps.entries()) {
-      // Enabling can synchronously replay multiple event types. Install the whole
-      // consecutive listen group before enabling, then enable before its trigger.
-      if (step.op !== 'listen') await activateListeners();
-      const timeout = step.timeoutMs ?? plan.waitMs ?? 8000,
-        row: StepRow = {
-          index: index + 1,
-          op: step.op,
-          status: 'running',
-          ...(step.optional ? { optional: true } : {}),
-          startedAt: new Date().toISOString(),
-        };
-      journal(row);
-      results.push(row);
-      console.log(
-        `[PROGRESS] BROWSER step=${index + 1}/${plan.steps.length} op=${step.op}`
-      );
-      const exitBefore = process.exitCode;
-      const stepStarted = Date.now();
-      stepDeadline = stepStarted + timeout;
-      const progress = setInterval(
-        () =>
-          console.log(
-            `[PROGRESS] BROWSER step=${index + 1} op=${step.op} elapsedMs=${Date.now() - stepStarted}`
-          ),
-        1000
-      );
-      try {
-        let target: PlanScope = step.frame
-          ? await frameScope(cdp, step.frame, {
-              timeoutMs: timeout,
-              scopes,
-              log,
-            })
-          : cdp;
-        if (step.session !== undefined) {
-          const sessionId = resolveParams(step.session);
-          if (typeof sessionId !== 'string' || !sessionId)
-            throw new Error('Session reference is not an id');
-          let scope = sessionScopes.get(sessionId);
-          if (!scope) {
-            scope = scopedSession(
-              state.sessionOwners.has(sessionId)
-                ? bindConnection(state.sessionOwners.get(sessionId)!)
-                : cdp,
-              { targetId: null, type: 'session' },
-              sessionId
-            );
-            sessionScopes.set(sessionId, scope);
-          }
-          target = scope;
-        }
-        row.targetId = target.targetInfo.id;
-        row.source = {
-          selectedUrl: target.targetInfo.url ?? null,
-          frameId: target.targetInfo.frameId ?? null,
-        };
-        if (target.targetInfo.sessionId)
-          row.sessionId = target.targetInfo.sessionId;
-        const current = { step, index, timeout, row, target };
-        await (ops[step.op] ?? protocolOps.protocol)(state, current);
-        if (allowOrigins) await assertStayedOnAllowedOrigins(cdp, allowOrigins);
-        commitSave(state, current);
-        if (row.status !== 'pending') row.status = 'complete';
-      } catch (error) {
-        const protocolError = protocolErrorOf(error);
-        if (protocolError)
-          row.artifact = cdp.saveArtifact(
-            `protocol-error-${index + 1}.json`,
-            protocolError
-          ).file;
-        row.status = 'failed';
-        row.error = errorMessage(error);
-        const failed = stepFailure(error, step, index);
-        if (!step.optional) {
-          failure = failed;
-          break;
-        }
-        // A recipe behind the step may have marked the process failed; the plan went on.
-        process.exitCode = exitBefore;
-        failedOptionalSteps.push(failed);
-      } finally {
-        stepDeadline = null;
-        clearInterval(progress);
-        const capturedAt = new Date().toISOString();
-        if (row.status !== 'pending') row.finishedAt = capturedAt;
-        row.source = {
-          ...row.source,
-          ...(row.condition?.url ? { url: row.condition.url } : {}),
-          capturedAt,
-        };
+    const originGuard = await attachOriginGuard(cdp, allowOrigins);
+    try {
+      await enablePlanDomains(state);
+      for (const [index, step] of plan.steps.entries()) {
+        // Enabling can synchronously replay multiple event types. Install the whole
+        // consecutive listen group before enabling, then enable before its trigger.
+        if (step.op !== 'listen') await activateListeners();
+        originGuard.resetStep();
+        const timeout = step.timeoutMs ?? plan.waitMs ?? 8000,
+          row: StepRow = {
+            index: index + 1,
+            op: step.op,
+            status: 'running',
+            ...(step.optional ? { optional: true } : {}),
+            startedAt: new Date().toISOString(),
+          };
         journal(row);
+        results.push(row);
+        console.log(
+          `[PROGRESS] BROWSER step=${index + 1}/${plan.steps.length} op=${step.op}`
+        );
+        const exitBefore = process.exitCode;
+        const stepStarted = Date.now();
+        stepDeadline = stepStarted + timeout;
+        const progress = setInterval(
+          () =>
+            console.log(
+              `[PROGRESS] BROWSER step=${index + 1} op=${step.op} elapsedMs=${Date.now() - stepStarted}`
+            ),
+          1000
+        );
+        try {
+          let target: PlanScope = step.frame
+            ? await frameScope(cdp, step.frame, {
+                timeoutMs: timeout,
+                scopes,
+                log,
+                allowInline: step.op !== 'listen',
+              })
+            : cdp;
+          if (step.session !== undefined) {
+            const sessionId = resolveParams(step.session);
+            if (typeof sessionId !== 'string' || !sessionId)
+              throw new Error('Session reference is not an id');
+            let scope = sessionScopes.get(sessionId);
+            if (!scope) {
+              scope = scopedSession(
+                state.sessionOwners.has(sessionId)
+                  ? bindConnection(state.sessionOwners.get(sessionId)!)
+                  : cdp,
+                { targetId: null, type: 'session' },
+                sessionId
+              );
+              sessionScopes.set(sessionId, scope);
+            }
+            target = scope;
+          }
+          row.targetId = target.targetInfo.id;
+          row.source = {
+            selectedUrl: target.targetInfo.url ?? null,
+            frameId: target.targetInfo.frameId ?? null,
+          };
+          if (target.targetInfo.sessionId)
+            row.sessionId = target.targetInfo.sessionId;
+          const current = { step, index, timeout, row, target };
+          await (ops[step.op] ?? protocolOps.protocol)(state, current);
+          if (allowOrigins)
+            await assertStayedOnAllowedOrigins(
+              cdp,
+              allowOrigins,
+              originGuard.consume()
+            );
+          commitSave(state, current);
+          if (row.status !== 'pending') row.status = 'complete';
+        } catch (error) {
+          const protocolError = protocolErrorOf(error);
+          if (protocolError)
+            row.artifact = cdp.saveArtifact(
+              `protocol-error-${index + 1}.json`,
+              protocolError
+            ).file;
+          row.status = 'failed';
+          row.error = errorMessage(error);
+          const failed = stepFailure(error, step, index);
+          if (!step.optional) {
+            failure = failed;
+            break;
+          }
+          // A recipe behind the step may have marked the process failed; the plan went on.
+          process.exitCode = exitBefore;
+          failedOptionalSteps.push(failed);
+        } finally {
+          stepDeadline = null;
+          clearInterval(progress);
+          const capturedAt = new Date().toISOString();
+          if (row.status !== 'pending') row.finishedAt = capturedAt;
+          row.source = {
+            ...row.source,
+            ...(row.condition?.url ? { url: row.condition.url } : {}),
+            capturedAt,
+          };
+          journal(row);
+        }
       }
+      if (!failure) await activateListeners();
+      // A last step that only set per-connection state leaves nothing behind for the next call.
+      const last = plan.steps.at(-1);
+      const note =
+        !failure && last?.op === 'cdp' && connectionOverrideNote(last.method);
+      if (note) log(note);
+    } finally {
+      originGuard.dispose();
     }
-    if (!failure) await activateListeners();
-    // A last step that only set per-connection state leaves nothing behind for the next call.
-    const last = plan.steps.at(-1);
-    const note =
-      !failure && last?.op === 'cdp' && connectionOverrideNote(last.method);
-    if (note) log(note);
   };
   try {
     if (plan.observe?.network)

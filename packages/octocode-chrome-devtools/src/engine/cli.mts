@@ -32,11 +32,18 @@ import {
   runnerArgs,
 } from './cli-options.mjs';
 import { errorMessage } from './error-message.mjs';
+import { runSandboxed } from './cdp-sandbox.mjs';
 import { recipeEnv } from './cdp-checks/recipe-options.mjs';
 import { schemaOutput } from './cli-schema.mjs';
 import { chromeHelperDescriptions } from './chrome-contract.mjs';
 import { resolvePort, stateDirFor } from './session-registry.mjs';
 import { packageTmpDir } from './engine-io.mjs';
+import {
+  defaultPortKey,
+  heldPortEnv,
+  withPortLock,
+  withPortLocks,
+} from './port-lock.mjs';
 import {
   describeDomain,
   describeMember,
@@ -48,7 +55,24 @@ import {
   searchSchema,
 } from './cdp-schema.mjs';
 
+const OFFLINE_HELPERS = new Set([
+  'artifact',
+  'skill',
+  'query',
+  'snapshot-query',
+  'measure-query',
+  'har-pager',
+]);
 const scripts = dirname(fileURLToPath(import.meta.url));
+
+function helperLockPorts(args: string[]): string[] {
+  const explicit: string[] = [];
+  for (let i = 0; i < args.length - 1; i++) {
+    if (['--port', '--from-port', '--to-port'].includes(args[i]))
+      explicit.push(args[i + 1]);
+  }
+  return explicit.length ? [...new Set(explicit)] : [defaultPortKey()];
+}
 const usage = `octocode-cdp <command> [options]\n${Object.entries(rawCommands)
   .map(([name, desc]) => `  ${name.padEnd(17)} ${desc}`)
   .join('\n')}\n
@@ -58,8 +82,8 @@ Examples (use absolute package path from the workspace cwd):
   node <package>/bin/octocode-chrome-devtools.mjs /raw snapshot --target <id>
   node <package>/bin/octocode-chrome-devtools.mjs /raw run --json '{"steps":[{"op":"act","role":"button","name":"Search","action":"click","after":{"text":"Results"}}]}' --target <id>
   node <package>/bin/octocode-chrome-devtools.mjs /raw run --plan /absolute/plan.json --dry-run
-  node <package>/bin/octocode-chrome-devtools.mjs /raw protocol Runtime.evaluate --target <id>
-  node <package>/bin/octocode-chrome-devtools.mjs /raw cdp Runtime.evaluate --params '{"expression":"document.title","returnByValue":true}' --target <id>
+  node <package>/bin/octocode-chrome-devtools.mjs /raw protocol Page.getNavigationHistory --target <id>
+  node <package>/bin/octocode-chrome-devtools.mjs /raw cdp Page.getNavigationHistory --target <id>
   node <package>/bin/octocode-chrome-devtools.mjs /raw query --file /absolute/capture.json --pointer /rows
 
 Use <command> --help, schema [command], or schema check [name].
@@ -260,8 +284,20 @@ async function main(argv: string[]) {
     );
     return 0;
   }
-  if (Object.hasOwn(helpers, command))
-    return execute(helpers[command][0], args);
+  if (Object.hasOwn(helpers, command)) {
+    const isHelpOrDry =
+      args.includes('--help') ||
+      args.includes('-h') ||
+      args.includes('--dry-run');
+    if (OFFLINE_HELPERS.has(command) || isHelpOrDry)
+      return execute(helpers[command][0], args);
+    const ports = helperLockPorts(args);
+    return withPortLocks(ports, () =>
+      execute(helpers[command][0], args, {
+        OCTO_PORT_LOCK_HELD: heldPortEnv(ports),
+      })
+    );
+  }
   if (['open', 'cleanup'].includes(command)) {
     const values = launchValues;
     if (args.includes('--help') || args.includes('-h'))
@@ -274,12 +310,19 @@ async function main(argv: string[]) {
       Object.keys(opts).some(key => !['--port', '--dry-run'].includes(key))
     )
       fail('cleanup accepts --port and --dry-run');
-    return execute(
-      'open-browser.mjs',
-      [...(command === 'cleanup' ? ['--cleanup'] : []), ...args],
-      {},
-      command === 'open' && Boolean(opts['--dry-run'])
-    );
+    const isDry = Boolean(opts['--dry-run']);
+    const openPort = optionValue(opts, '--port') ?? defaultPortKey();
+    const openEnv: Record<string, string> = isDry
+      ? {}
+      : { OCTO_PORT_LOCK_HELD: heldPortEnv([openPort]) };
+    const runOpen = () =>
+      execute(
+        'open-browser.mjs',
+        [...(command === 'cleanup' ? ['--cleanup'] : []), ...args],
+        openEnv,
+        command === 'open' && isDry
+      );
+    return isDry ? runOpen() : withPortLock(openPort, runOpen);
   }
   if (args.includes('--help') || args.includes('-h')) {
     console.log(
@@ -342,132 +385,144 @@ async function main(argv: string[]) {
     : 0;
   if (positional.length > maxPositionals)
     fail('Unexpected positional argument');
-  if (command === 'targets')
-    return execute('cdp-sandbox.mjs', ['--list-targets', ...runner], {}, dry);
-  if (command === 'script') {
-    if (!positional[0]) fail('script needs a module path');
-    const file = resolve(positional[0]);
-    if (!existsSync(file) || !/\.(mjs|js)$/.test(file))
-      fail('script needs an existing .mjs or .js module');
-    return execute('cdp-sandbox.mjs', [file, ...runner, ...tail], {}, dry);
-  }
-  if (['snapshot', 'screenshot', 'check'].includes(command)) {
-    const name =
-      command === 'snapshot'
-        ? 'page-snapshot'
-        : command === 'screenshot'
-          ? 'page-screenshot'
-          : positional[0];
-    if (
-      tail.some(value =>
-        [
-          ...commonValues,
-          ...commonBooleans,
-          '--list-targets',
-          '--strict-target',
-          '--plan',
-        ].includes(value)
+  const lockEnv: Record<string, string> = dry
+    ? {}
+    : { OCTO_PORT_LOCK_HELD: heldPortEnv([port]) };
+  const execSandbox = (
+    sandboxArgv: string[],
+    env: Record<string, string> = {},
+    dryRun = dry
+  ) =>
+    dryRun
+      ? execute('cdp-sandbox.mjs', sandboxArgv, env, true)
+      : runSandboxed(sandboxArgv, env);
+  const runConnected = async () => {
+    if (command === 'targets')
+      return execSandbox(['--list-targets', ...runner], lockEnv);
+    if (command === 'script') {
+      if (!positional[0]) fail('script needs a module path');
+      const file = resolve(positional[0]);
+      if (!existsSync(file) || !/\.(mjs|js)$/.test(file))
+        fail('script needs an existing .mjs or .js module');
+      return execSandbox([file, ...runner, ...tail], lockEnv);
+    }
+    if (['snapshot', 'screenshot', 'check'].includes(command)) {
+      const name =
+        command === 'snapshot'
+          ? 'page-snapshot'
+          : command === 'screenshot'
+            ? 'page-screenshot'
+            : positional[0];
+      if (
+        tail.some(value =>
+          [
+            ...commonValues,
+            ...commonBooleans,
+            '--list-targets',
+            '--strict-target',
+            '--plan',
+          ].includes(value)
+        )
       )
-    )
-      fail(
-        'Connection options must precede --; trailing flags belong to the recipe'
+        fail(
+          'Connection options must precede --; trailing flags belong to the recipe'
+        );
+      if (!isOwnKey(checks, name))
+        return fail(`Unknown check ${name ?? '(missing)'}; use schema check`);
+      const optionsText = optionValue(opts, '--options');
+      const spec = checks[name],
+        options = optionsText ? json(optionsText, '--options') : {};
+      if (!options || typeof options !== 'object' || Array.isArray(options))
+        return fail('--options needs an object');
+      let env;
+      try {
+        env = recipeEnv(name, options);
+      } catch (error) {
+        return fail(`${errorMessage(error)}; use schema check ${name}`);
+      }
+      return execSandbox([join(scripts, spec.file), ...runner, ...tail], {
+        ...env,
+        ...lockEnv,
+      });
+    }
+    let plan: unknown;
+    const planJson = optionValue(opts, '--json');
+    if (command === 'run') {
+      if (!!opts['--plan'] === !!planJson)
+        fail('run needs exactly one of --plan file|- and --json JSON');
+      plan = json(runPlanText(planJson, optionValue(opts, '--plan')), 'Plan');
+    } else if (command === 'cdp') {
+      if (!positional[0]) fail('cdp needs Domain.method');
+      plan = {
+        steps: [
+          {
+            op: 'cdp',
+            method: positional[0],
+            params: json(paramsText(optionValue(opts, '--params')), '--params'),
+            ...(opts['--acknowledge'] ? { acknowledge: true } : {}),
+            ...(opts['--enable'] === undefined
+              ? {}
+              : { enable: optionValue(opts, '--enable')!.split(',') }),
+            ...(opts['--scope'] === undefined
+              ? {}
+              : { scope: optionValue(opts, '--scope') }),
+          },
+        ],
+      };
+    } else if (command === 'protocol') {
+      // search '*' asks for everything: the domain index, as member '*' does.
+      const wildcard = optionValue(opts, '--search') === '*';
+      if (wildcard && !positional[0]) positional[0] = '*';
+      const search = wildcard ? undefined : optionValue(opts, '--search');
+      if (!positional[0] && search === undefined)
+        return execSandbox(
+          [join(scripts, 'cdp-checks/protocol-snapshot.mjs'), ...runner],
+          lockEnv
+        );
+      const parts = (positional[0] ?? '').split('.');
+      if (positional[0] && (parts.length > 2 || parts.some(p => !p)))
+        fail('protocol needs Domain or Domain.member');
+      if (dry) {
+        console.log(
+          `dry-run: would read the installed protocol schema on port ${port}`
+        );
+        return 0;
+      }
+      return await protocolInline(
+        port,
+        positional[0],
+        search,
+        optionValue(opts, '--offset')
       );
-    if (!isOwnKey(checks, name))
-      return fail(`Unknown check ${name ?? '(missing)'}; use schema check`);
-    const optionsText = optionValue(opts, '--options');
-    const spec = checks[name],
-      options = optionsText ? json(optionsText, '--options') : {};
-    if (!options || typeof options !== 'object' || Array.isArray(options))
-      return fail('--options needs an object');
-    let env;
+    }
+    const { validatePlan } = await planContract();
+    validatePlan(plan);
+    const serialized = JSON.stringify(plan);
+    if (dry)
+      return execSandbox(
+        [join(scripts, 'cdp-checks/browser-execute.mjs'), ...runner],
+        { BROWSER_PLAN: serialized },
+        true
+      );
+    const directory = join(packageTmpDir(), 'plans');
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const file = join(directory, `plan-${randomUUID()}.json`);
+    writeFileSync(file, serialized, { mode: 0o600, flag: 'wx' });
     try {
-      env = recipeEnv(name, options);
-    } catch (error) {
-      return fail(`${errorMessage(error)}; use schema check ${name}`);
-    }
-    return execute(
-      'cdp-sandbox.mjs',
-      [join(scripts, spec.file), ...runner, ...tail],
-      env,
-      dry
-    );
-  }
-  let plan: unknown;
-  const planJson = optionValue(opts, '--json');
-  if (command === 'run') {
-    if (!!opts['--plan'] === !!planJson)
-      fail('run needs exactly one of --plan file|- and --json JSON');
-    plan = json(runPlanText(planJson, optionValue(opts, '--plan')), 'Plan');
-  } else if (command === 'cdp') {
-    if (!positional[0]) fail('cdp needs Domain.method');
-    plan = {
-      steps: [
-        {
-          op: 'cdp',
-          method: positional[0],
-          params: json(paramsText(optionValue(opts, '--params')), '--params'),
-          ...(opts['--acknowledge'] ? { acknowledge: true } : {}),
-          ...(opts['--enable'] === undefined
-            ? {}
-            : { enable: optionValue(opts, '--enable')!.split(',') }),
-          ...(opts['--scope'] === undefined
-            ? {}
-            : { scope: optionValue(opts, '--scope') }),
-        },
-      ],
-    };
-  } else if (command === 'protocol') {
-    // search '*' asks for everything: the domain index, as member '*' does.
-    const wildcard = optionValue(opts, '--search') === '*';
-    if (wildcard && !positional[0]) positional[0] = '*';
-    const search = wildcard ? undefined : optionValue(opts, '--search');
-    if (!positional[0] && search === undefined)
-      return execute(
-        'cdp-sandbox.mjs',
-        [join(scripts, 'cdp-checks/protocol-snapshot.mjs'), ...runner],
-        {},
-        dry
+      return await execSandbox(
+        [
+          join(scripts, 'cdp-checks/browser-execute.mjs'),
+          ...runner,
+          '--plan',
+          file,
+        ],
+        lockEnv
       );
-    const parts = (positional[0] ?? '').split('.');
-    if (positional[0] && (parts.length > 2 || parts.some(p => !p)))
-      fail('protocol needs Domain or Domain.member');
-    if (dry) {
-      console.log(
-        `dry-run: would read the installed protocol schema on port ${port}`
-      );
-      return 0;
+    } finally {
+      rmSync(file, { force: true });
     }
-    return await protocolInline(
-      port,
-      positional[0],
-      search,
-      optionValue(opts, '--offset')
-    );
-  }
-  const { validatePlan } = await planContract();
-  validatePlan(plan);
-  const serialized = JSON.stringify(plan);
-  if (dry)
-    return execute(
-      'cdp-sandbox.mjs',
-      [join(scripts, 'cdp-checks/browser-execute.mjs'), ...runner],
-      { BROWSER_PLAN: serialized },
-      true
-    );
-  const directory = join(packageTmpDir(), 'plans');
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const file = join(directory, `plan-${randomUUID()}.json`);
-  writeFileSync(file, serialized, { mode: 0o600, flag: 'wx' });
-  try {
-    return await execute('cdp-sandbox.mjs', [
-      join(scripts, 'cdp-checks/browser-execute.mjs'),
-      ...runner,
-      '--plan',
-      file,
-    ]);
-  } finally {
-    rmSync(file, { force: true });
-  }
+  };
+  return dry ? runConnected() : withPortLock(port, runConnected);
 }
 try {
   process.exitCode = await main(process.argv.slice(2));

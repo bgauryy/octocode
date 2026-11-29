@@ -21,6 +21,32 @@ async function fixture(fn) {
         socket.send(JSON.stringify({ id: call.id, result: {} }));
         return;
       }
+      if (call.method === 'Test.crash') {
+        socket.send(
+          JSON.stringify({
+            method: 'Inspector.targetCrashed',
+            params: {},
+            ...(call.params.sessionId
+              ? { sessionId: call.params.sessionId }
+              : {}),
+          })
+        );
+        socket.send(JSON.stringify({ id: call.id, result: {} }));
+        return;
+      }
+      if (call.method === 'Test.inspectorDetach') {
+        socket.send(
+          JSON.stringify({
+            method: 'Inspector.detached',
+            params: { reason: call.params.reason ?? 'target_closed' },
+            ...(call.params.sessionId
+              ? { sessionId: call.params.sessionId }
+              : {}),
+          })
+        );
+        socket.send(JSON.stringify({ id: call.id, result: {} }));
+        return;
+      }
       if (call.method === 'Test.close') {
         socket.close();
         return;
@@ -159,3 +185,94 @@ test('event failures from another JavaScript realm keep the handler error eviden
       /CDP_HANDLER_ERROR.*Test.event.*foreign failure/
     );
   }));
+
+test('Inspector.targetCrashed and Inspector.detached drain pending requests immediately without waiting for timeout', async () => {
+  await fixture(async session => {
+    const started = Date.now();
+    const childPending = session.send('Test.pending', {}, 'crashed-child', {
+      timeoutMs: 900,
+    });
+    const rootPending = session.send('Test.pending', {}, undefined, {
+      timeoutMs: 900,
+    });
+    const crashChild = Promise.allSettled([childPending]);
+    await session.send('Test.crash', { sessionId: 'crashed-child' });
+    const [childResult] = await crashChild;
+    assert.equal(childResult.status, 'rejected');
+    assert.match(childResult.reason.message, /Inspector\.targetCrashed/);
+    assert.ok(Date.now() - started < 400);
+
+    const detachRoot = Promise.allSettled([rootPending]);
+    await session
+      .send('Test.inspectorDetach', {
+        reason: 'Render process gone',
+      })
+      .catch(() => {});
+    const [rootResult] = await detachRoot;
+    assert.equal(rootResult.status, 'rejected');
+    assert.match(
+      rootResult.reason.message,
+      /Inspector detached \(Render process gone\)/
+    );
+    assert.ok(Date.now() - started < 400);
+  });
+});
+
+test('acceptWebSocket enforces RFC 6455 control frame and fragmentation invariants while passing fragmented messages with interleaved ping', async () => {
+  const { acceptWebSocket } =
+    await import('../../dist/engine/cdp-proxy-ws.mjs');
+  const { PassThrough } = await import('node:stream');
+  const maskedFrame = (fin, opcode, text) => {
+    const body = Buffer.from(text);
+    const mask = Buffer.from([1, 2, 3, 4]);
+    const masked = Buffer.from(body);
+    for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i & 3];
+    return Buffer.concat([
+      Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | body.length]),
+      mask,
+      masked,
+    ]);
+  };
+  const makePeer = () => {
+    const sock = new PassThrough();
+    const received = [];
+    let closed = false;
+    const peer = acceptWebSocket(
+      {
+        headers: {
+          'sec-websocket-key':
+            Buffer.from('0123456789abcdef').toString('base64'),
+          'sec-websocket-version': '13',
+          upgrade: 'websocket',
+        },
+      },
+      sock,
+      Buffer.alloc(0),
+      {
+        message: text => received.push(text),
+        close: () => {
+          closed = true;
+        },
+      }
+    );
+    return { sock, peer, received, isClosed: () => closed };
+  };
+
+  // Valid fragmented text message with interleaved ping frame succeeds
+  const ok = makePeer();
+  ok.sock.emit('data', maskedFrame(false, 0x1, '{"ok":'));
+  ok.sock.emit('data', maskedFrame(true, 0x9, 'hi'));
+  ok.sock.emit('data', maskedFrame(true, 0x0, 'true}'));
+  assert.deepEqual(ok.received, ['{"ok":true}']);
+  assert.equal(ok.isClosed(), false);
+
+  // Orphan continuation frame (0x0 with no active message) closes with protocol error
+  const orphan = makePeer();
+  orphan.sock.emit('data', maskedFrame(true, 0x0, 'bad'));
+  assert.equal(orphan.isClosed(), true);
+
+  // Fragmented ping control frame (FIN=0 on 0x9) closes with protocol error
+  const badPing = makePeer();
+  badPing.sock.emit('data', maskedFrame(false, 0x9, 'ping'));
+  assert.equal(badPing.isClosed(), true);
+});

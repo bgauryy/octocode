@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { chromeFlagDenylist } from '@octocodeai/config/chrome';
+import { chromeFlagDenylist } from '../../dist/engine/chrome-contract.mjs';
 import { spec } from '../../dist/runtime.js';
 
 const directory = mkdtempSync(join(tmpdir(), 'chrome-typed-recipes-'));

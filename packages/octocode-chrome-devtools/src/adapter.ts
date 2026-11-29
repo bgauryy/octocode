@@ -17,48 +17,14 @@ import {
   chromeResearchCommands,
   chromeSlimCommands,
   chromeSchemaFor,
-} from '@octocodeai/config/chrome';
+} from './contract/chrome.js';
 import manifest from '../package.json' with { type: 'json' };
-import { invoke, stopEngine } from './invocation.js';
+import { closeChromeSession, invoke } from './invocation.js';
+import { annotationRules } from './command-policy.js';
+export { annotationRules } from './command-policy.js';
 export { connectStdio, cliFromMcp, runCli } from '@octocodeai/mcp-to-cli';
 export { call, chrome, closeChrome } from './functions.js';
 export type { ChromeCommandName, CallOptions } from './functions.js';
-/**
- * Annotation rule table, one row per tool.
- * - readOnlyHint: the tool changes no browser, page, profile or system state beyond saving new
- *   capture evidence under .octocode/; every readOnly tool is also idempotent and not destructive.
- * - destructiveHint: it can change page or browser state, delete data or send requests. A tool is
- *   classified by its most powerful action, not per action: `flow` is destructive because its `run`
- *   and `save` actions act (its `list` and `show` only read, said in its description); `group` opens
- *   and closes tabs; `helper` reaches prune, api-replay and har-redact; `open` launches or reuses a browser: neither read-only nor destructive.
- * - openWorldHint: it reaches Chrome, a network or other systems rather than only saved files.
- */
-export const annotationRules = {
-  targets: { kind: 'readOnly', openWorld: true },
-  snapshot: { kind: 'readOnly', openWorld: true },
-  screenshot: { kind: 'readOnly', openWorld: true },
-  protocol: { kind: 'readOnly', openWorld: true },
-  schema: { kind: 'readOnly', openWorld: false },
-  skill: { kind: 'readOnly', openWorld: false },
-  query: { kind: 'readOnly', openWorld: false },
-  artifact: { kind: 'readOnly', openWorld: false },
-  run: { kind: 'destructive', openWorld: true },
-  cdp: { kind: 'destructive', openWorld: true },
-  script: { kind: 'destructive', openWorld: true },
-  check: { kind: 'destructive', openWorld: true },
-  cookies: { kind: 'destructive', openWorld: true },
-  helper: { kind: 'destructive', openWorld: true },
-  group: { kind: 'destructive', openWorld: true },
-  flow: { kind: 'destructive', openWorld: true },
-  cleanup: { kind: 'destructive', openWorld: true },
-  open: { kind: 'other', openWorld: true },
-  'dev-check': { kind: 'other', openWorld: true },
-  proxy: { kind: 'other', openWorld: true },
-  session: { kind: 'other', openWorld: true },
-} as const satisfies Record<
-  keyof typeof chromeCommands,
-  { kind: 'readOnly' | 'destructive' | 'other'; openWorld: boolean }
->;
 const annotationsFor = (name: keyof typeof annotationRules) => {
   const { kind, openWorld } = annotationRules[name];
   return {
@@ -284,13 +250,19 @@ export async function main(argv = process.argv.slice(2)) {
     ),
     selected
   );
-  const stop = async () => {
-    stopEngine();
-    await server.close();
+  let stopping: Promise<void> | undefined;
+  const stop = () => {
+    stopping ??= (async () => {
+      await closeChromeSession();
+      await server.close().catch(() => {});
+      process.exit(0);
+    })();
+    return stopping;
   };
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
+  process.once('SIGINT', () => void stop());
+  process.once('SIGTERM', () => void stop());
   await server.connect(new StdioServerTransport());
-  process.stdin.once('end', stop);
+  process.stdin.once('end', () => void stop());
+  process.stdin.once('close', () => void stop());
   return 0;
 }

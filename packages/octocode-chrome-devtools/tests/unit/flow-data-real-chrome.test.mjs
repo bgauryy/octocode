@@ -154,9 +154,15 @@ test(
         `${origin}/cached`
       );
 
-      // The wait step times out by design: the run still completes, the event files exist.
+      // Observe for ms after subscribing: an empty window succeeds and the event files exist.
       const workers = flow('service-worker-state', { ms: 300 });
-      assert.ok(workers.text.includes('failedOptional=1'));
+      assert.match(workers.text, /completed=3\/3 failedOptional=0/);
+      for (const name of [
+        'events-registrations.jsonl',
+        'events-versions.jsonl',
+        'events-errors.jsonl',
+      ])
+        assert.ok(name in workers.saved, name);
 
       // Request mocking: the page's fetch is paused, then answered by the flow.
       const mock = flow('network-mock', {

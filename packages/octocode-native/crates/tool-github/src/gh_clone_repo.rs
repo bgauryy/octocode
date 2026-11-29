@@ -107,6 +107,9 @@ pub struct CloneLocation {
 #[serde(rename_all = "camelCase")]
 pub struct CloneResult {
     pub bytes: u64,
+    /// Regular files the checkout holds outside `.git` (symlinks not
+    /// counted): the sparse `paths` scope's files, or the whole tree's.
+    pub files: u64,
     pub location: CloneLocation,
     /// Continuations into the local tools on the checkout.
     #[serde(

@@ -105,7 +105,7 @@ fn a_saved_answer_round_trips_on_disk_and_memory_storage_keeps_nothing() {
         answer: json!([{"name": "a", "kind": 12}]),
         capped_at: Some((128, "narrow symbolName".to_owned())),
     };
-    let store_dir = root.join("home/cache/lsp-symbols-v1");
+    let store_dir = root.join("home/cache/lsp-symbols-v2");
     assert!(SavedSymbols::new(Some(store_dir.clone())).save(&key, saved.clone()));
     let restarted = SavedSymbols::new(Some(store_dir.clone()));
     assert_eq!(restarted.load(&key), Some(saved.clone()));
@@ -249,4 +249,13 @@ fn a_workspace_answer_naming_an_uncovered_file_is_not_saved() {
         !names_only(&json!([{"name": "a", "kind": 12}]), &covered),
         "no location"
     );
+}
+
+/// An empty workspace answer is never kept: it may come from a project that
+/// had not loaded, and would then answer every later request as an absence.
+#[test]
+fn an_empty_workspace_answer_is_not_a_saved_absence() {
+    assert!(no_symbols(&Value::Null));
+    assert!(no_symbols(&json!([])));
+    assert!(!no_symbols(&json!([{"name": "a", "kind": 12}])));
 }

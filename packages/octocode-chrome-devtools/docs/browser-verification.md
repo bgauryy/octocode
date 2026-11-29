@@ -33,4 +33,4 @@ For a same-task comparison, reset the fixture and owned profile for each run. Ke
 
 Typed `check` and `script` currently retain a five-minute sandbox limit. Their strict public schemas do not expose an aggregate deadline. The engine's raw `--script-timeout` flag is not a typed tool option. A configurable typed deadline requires a core-owned contract change and consistent invocation/sandbox handling. Plans and flow runs instead use their step deadlines and observation window, with caller cancellation still available.
 
-During the current audit, live verification was blocked: loopback bind returned `EPERM`, and a normal-security Chrome pipe launch exited `SIGABRT` before the protocol handshake with no stderr. The reason for that abort is unknown. No weaker security settings were tried. The new live cases are authored but unrun here; deterministic results must not be reported as live-browser proof.
+Deterministic protocol tests do not substitute for live-browser proof. When a host or sandbox blocks loopback sockets (`EPERM`) or Chrome startup, report live verification as unrun rather than passing.

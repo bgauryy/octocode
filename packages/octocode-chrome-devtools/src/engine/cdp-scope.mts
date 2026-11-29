@@ -16,7 +16,7 @@ import {
 export type Scope = 'auto' | 'page' | 'browser';
 export type ProtocolError = { code: number; message: string };
 export type Sender = (method: string, params: Payload) => Promise<Payload>;
-/** One connection a call can run on; `enabled` is the set of domains this router enabled on it. */
+/** One connection a call can run on; `enabled` records its acknowledged domain lifecycle. */
 export type Lane = {
   name: 'page' | 'browser';
   send: Sender;
@@ -127,6 +127,15 @@ const MANUAL_ENABLE: Readonly<Record<string, string>> = {
 export const enableHint = (domain: string) =>
   `hint: enable the domain in the same call: enable:["${domain}"] (or run it inside a plan)`;
 
+const enableParametersHint = (
+  domain: string,
+  info: ReturnType<typeof enableInfo>
+) =>
+  `${domain}.enable needs parameters (${info.params
+    .filter(p => !p.optional)
+    .map(p => p.name)
+    .join(', ')}); send it with cdp`;
+
 export type RouterDeps = {
   schema?: Schema;
   /** The attached target's connection. */
@@ -158,11 +167,6 @@ export class BrowserHub {
     return this.opening;
   }
 
-  /** Domains enabled on the browser connection so far (empty when it never opened). */
-  async enabled(): Promise<ReadonlySet<string>> {
-    return this.connection ? (await this.lane()).enabled : new Set();
-  }
-
   close() {
     this.connection?.close();
     this.connection = undefined;
@@ -172,7 +176,7 @@ export class BrowserHub {
 export type RouteOutcome = {
   result: Payload;
   scope: 'page' | 'browser';
-  /** Domains enabled by this call, in the order they were sent. */
+  /** Automatic prerequisite enables sent by this call, excluding the requested method itself. */
   enabled: string[];
 };
 
@@ -207,6 +211,27 @@ export class CdpRouter {
       : this.deps.hub.lane();
   }
 
+  private domainEnableInfo(domain: string) {
+    return this.deps.schema
+      ? enableInfo(
+          this.deps.schema.domains.find(d => d.domain === domain) ?? { domain }
+        )
+      : undefined;
+  }
+
+  /** Change the lane's enable ledger only after Chrome acknowledges the command. */
+  private async sendAcknowledged(
+    lane: Lane,
+    method: string,
+    params: Payload
+  ): Promise<Payload> {
+    const result = await lane.send(method, params);
+    const [domain, name] = method.split('.');
+    if (name === 'enable') lane.enabled.add(domain);
+    else if (name === 'disable') lane.enabled.delete(domain);
+    return result;
+  }
+
   /** Enables `domain` on a lane with Chrome's own ordering: a refusal names what must come first. */
   private async enableOn(
     lane: Lane,
@@ -216,20 +241,14 @@ export class CdpRouter {
   ): Promise<boolean> {
     if (lane.enabled.has(domain)) return true;
     const method = `${domain}.enable`;
-    if (this.deps.schema) {
-      const info = enableInfo(
-        this.deps.schema.domains.find(d => d.domain === domain) ?? {
-          domain,
-        }
-      );
-      if (!info.available || !info.bare) return false;
-    }
+    const info = this.domainEnableInfo(domain);
+    if (info && (!info.available || !info.bare)) return false;
     if (domain in MANUAL_ENABLE) return false;
     const refusal = policyRefusal(method, false);
     if (refusal) throw new Error(refusal);
     visiting.add(domain);
     try {
-      await lane.send(method, {});
+      await this.sendAcknowledged(lane, method, {});
     } catch (error) {
       const first = enableNeeded(
         method,
@@ -238,9 +257,8 @@ export class CdpRouter {
       );
       if (!first || first === domain || visiting.has(first)) throw error;
       if (!(await this.enableOn(lane, first, sent, visiting))) throw error;
-      await lane.send(method, {});
+      await this.sendAcknowledged(lane, method, {});
     }
-    lane.enabled.add(domain);
     sent.push(domain);
     return true;
   }
@@ -253,7 +271,7 @@ export class CdpRouter {
     sent: string[]
   ): Promise<Payload> {
     try {
-      return await lane.send(method, params);
+      return await this.sendAcknowledged(lane, method, params);
     } catch (error) {
       const needed = enableNeeded(
         method,
@@ -275,7 +293,7 @@ export class CdpRouter {
           error
         );
       try {
-        return await lane.send(method, params);
+        return await this.sendAcknowledged(lane, method, params);
       } catch (again) {
         // Still not enabled after one enable: say how to enable it with the call.
         if (enableNeeded(method, protocolErrorOf(again), this.deps.schema))
@@ -296,18 +314,12 @@ export class CdpRouter {
     );
   }
 
-  /** Sends one call according to `scope`; returns where it ran and which domains it enabled. */
-  async route(
+  /** Resolve the transport before consulting or changing its domain state. */
+  private async routeOn<Result>(
     method: string,
-    params: Payload,
-    scope: Scope = 'auto'
-  ): Promise<RouteOutcome> {
-    const enabled: string[] = [];
-    const run = async (lane: Lane) => ({
-      result: await this.sendOn(lane, method, params, enabled),
-      scope: lane.name,
-      enabled,
-    });
+    scope: Scope,
+    run: (lane: Lane) => Promise<Result>
+  ): Promise<Result> {
     if (scope === 'page' || this.deps.pageIsBrowser) {
       try {
         return await run(this.page);
@@ -342,6 +354,20 @@ export class CdpRouter {
     }
   }
 
+  /** Sends one call according to `scope`; returns where it ran and which domains it enabled. */
+  async route(
+    method: string,
+    params: Payload,
+    scope: Scope = 'auto'
+  ): Promise<RouteOutcome> {
+    const enabled: string[] = [];
+    return this.routeOn(method, scope, async lane => ({
+      result: await this.sendOn(lane, method, params, enabled),
+      scope: lane.name,
+      enabled,
+    }));
+  }
+
   /**
    * Enables explicit domains in dependency order. Unknown names are refused with the nearest names;
    * domains without a parameterless enable are skipped and reported.
@@ -355,32 +381,21 @@ export class CdpRouter {
       notes: string[] = [];
     const ordered = schema ? enableOrder(schema, names) : [...new Set(names)];
     for (const domain of ordered) {
-      const info = schema
-        ? enableInfo(schema.domains.find(d => d.domain === domain)!)
-        : undefined;
+      const info = this.domainEnableInfo(domain);
       if (info && !info.available) {
         notes.push(`${domain} has no enable command; skipped`);
         continue;
       }
       if (info && !info.bare) {
-        notes.push(
-          `${domain}.enable needs parameters (${info.params
-            .filter(p => !p.optional)
-            .map(p => p.name)
-            .join(', ')}); send it with cdp`
-        );
+        notes.push(enableParametersHint(domain, info));
         continue;
       }
-      if (
-        this.page.enabled.has(domain) ||
-        (await this.deps.hub.enabled()).has(domain)
-      )
-        continue;
-      const outcome = await this.route(`${domain}.enable`, {}, scope);
-      (outcome.scope === 'page' ? this.page : await this.browser()).enabled.add(
-        domain
-      );
-      sent.push(...outcome.enabled, domain);
+      const method = `${domain}.enable`;
+      await this.routeOn(method, scope, async lane => {
+        if (lane.enabled.has(domain)) return;
+        await this.sendOn(lane, method, {}, sent);
+        sent.push(domain);
+      });
     }
     return { enabled: [...new Set(sent)], notes };
   }
@@ -391,8 +406,15 @@ export class CdpRouter {
   ): Promise<{ enabled: string[]; note?: string }> {
     const domain = event.slice(0, event.indexOf('.'));
     const sent: string[] = [];
+    if (this.page.enabled.has(domain)) return { enabled: sent };
     if (domain in MANUAL_ENABLE)
       return { enabled: [], note: `${event}: ${MANUAL_ENABLE[domain]}` };
+    const info = this.domainEnableInfo(domain);
+    if (info?.available && !info.bare)
+      return {
+        enabled: [],
+        note: `${event}: ${enableParametersHint(domain, info)}`,
+      };
     try {
       await this.enableOn(this.page, domain, sent);
     } catch (error) {

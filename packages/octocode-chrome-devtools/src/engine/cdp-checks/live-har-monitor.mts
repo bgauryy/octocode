@@ -4,6 +4,7 @@ import type { Session } from '../cdp-connection.mjs';
 import type { RunnerSession } from '../cdp-runner-session.mjs';
 import { errorMessage } from '../error-message.mjs';
 import { observeTargetEvents } from '../target-events.mjs';
+import { captureSubscriptions } from './capture-subscriptions.mjs';
 import type {
   ExtraInfo,
   MonitorEvent,
@@ -40,10 +41,10 @@ type MonitorSession = Session &
 
 /** Prints and records page exceptions and console errors/warnings. */
 function watchPageErrors(
-  cdp: MonitorSession,
+  on: Session['on'],
   pushEvent: (event: MonitorEvent) => void
 ) {
-  cdp.on('Runtime.exceptionThrown', ({ exceptionDetails }, meta = {}) => {
+  on('Runtime.exceptionThrown', ({ exceptionDetails }, meta = {}) => {
     const message =
       exceptionDetails.exception?.description ?? exceptionDetails.text;
     const frame = exceptionDetails.stackTrace?.callFrames?.[0];
@@ -62,7 +63,7 @@ function watchPageErrors(
   });
 
   // Browser-side messages: failed resource loads, CSP and deprecation reports.
-  cdp.on('Log.entryAdded', ({ entry }, meta = {}) => {
+  on('Log.entryAdded', ({ entry }, meta = {}) => {
     if (!['error', 'warning'].includes(entry.level)) return;
     console.log(`[LOG:${entry.level.toUpperCase()}] ${entry.text}`);
     pushEvent({
@@ -76,31 +77,28 @@ function watchPageErrors(
     });
   });
 
-  cdp.on(
-    'Runtime.consoleAPICalled',
-    ({ type, args, stackTrace }, meta = {}) => {
-      if (!['error', 'warning'].includes(type)) return;
-      const message = args
-        .map(
-          (a: { value?: unknown; description?: string }) =>
-            a.value ?? a.description ?? '[object]'
-        )
-        .join(' ');
-      console.log(`[CONSOLE:${type.toUpperCase()}] ${message}`);
-      pushEvent({
-        kind: 'console',
-        sessionId: meta.sessionId ?? null,
-        type,
-        message,
-        stack: stackTrace?.callFrames,
-      });
-    }
-  );
+  on('Runtime.consoleAPICalled', ({ type, args, stackTrace }, meta = {}) => {
+    if (!['error', 'warning'].includes(type)) return;
+    const message = args
+      .map(
+        (a: { value?: unknown; description?: string }) =>
+          a.value ?? a.description ?? '[object]'
+      )
+      .join(' ');
+    console.log(`[CONSOLE:${type.toUpperCase()}] ${message}`);
+    pushEvent({
+      kind: 'console',
+      sessionId: meta.sessionId ?? null,
+      type,
+      message,
+      stack: stackTrace?.callFrames,
+    });
+  });
 }
 
 /** Records every request on `records` and reports failures and slow responses. */
 function watchNetwork(
-  cdp: MonitorSession,
+  on: Session['on'],
   records: Map<string, NetworkRecord>,
   pushEvent: (event: MonitorEvent) => void
 ) {
@@ -115,7 +113,7 @@ function watchNetwork(
     if (!found) extras.set(key, (found = { request: [], response: [] }));
     return found;
   };
-  cdp.on(
+  on(
     'Network.requestWillBeSentExtraInfo',
     ({ requestId, headers, associatedCookies }, meta = {}) => {
       extrasOf(requestKey(requestId, meta)).request.push({
@@ -134,7 +132,7 @@ function watchNetwork(
       });
     }
   );
-  cdp.on(
+  on(
     'Network.responseReceivedExtraInfo',
     ({ requestId, headers, statusCode, blockedCookies }, meta = {}) => {
       extrasOf(requestKey(requestId, meta)).response.push({
@@ -156,7 +154,7 @@ function watchNetwork(
       });
     }
   );
-  cdp.on(
+  on(
     'Network.requestWillBeSent',
     (
       {
@@ -211,7 +209,7 @@ function watchNetwork(
     }
   );
 
-  cdp.on(
+  on(
     'Network.responseReceived',
     ({ requestId, response, type, hasExtraInfo }, meta = {}) => {
       const record = records.get(requestKey(requestId, meta));
@@ -245,7 +243,7 @@ function watchNetwork(
     }
   );
 
-  cdp.on(
+  on(
     'Network.loadingFinished',
     ({ requestId, encodedDataLength }, meta = {}) => {
       const record = records.get(requestKey(requestId, meta));
@@ -256,7 +254,7 @@ function watchNetwork(
     }
   );
 
-  cdp.on(
+  on(
     'Network.loadingFailed',
     (
       { requestId, errorText, blockedReason },
@@ -312,12 +310,6 @@ export async function run(
     throw new Error('Invalid monitorMs or idleMs');
   const captureStartedAt = Date.now();
   let actionError: string | null = null;
-  await cdp.send('Runtime.enable');
-  await cdp.send('Network.enable');
-  await cdp.send('Log.enable');
-  await cdp.send('Page.enable');
-
-  await cdp.send('Runtime.evaluate', { expression: LONG_TASK_OBSERVER_JS });
 
   const records = new Map<string, NetworkRecord>();
   const events: MonitorEvent[] = [];
@@ -330,25 +322,31 @@ export async function run(
     appendFileSync(eventsPath, `${JSON.stringify(safeEvent)}\n`);
   };
 
-  watchNetwork(cdp, records, pushEvent);
-  watchPageErrors(cdp, pushEvent);
-
-  const targetEvents = await observeTargetEvents(cdp, [
-    'Network',
-    'Runtime',
-    'Log',
-  ]);
+  const subscriptions = captureSubscriptions(cdp);
+  let targetEvents: Awaited<ReturnType<typeof observeTargetEvents>> | undefined;
   let loaded = !url;
   const onLoad = () => {
     loaded = true;
   };
-  cdp.on('Page.loadEventFired', onLoad);
   let navigatedFrame: string | undefined;
   let navigationError: string | null = null;
   const pending = () => [...records.values()].filter(r => !r.complete).length;
   let settled = false;
   let progress: ReturnType<typeof setInterval> | undefined;
   try {
+    watchNetwork(subscriptions.on, records, pushEvent);
+    watchPageErrors(subscriptions.on, pushEvent);
+    subscriptions.on('Page.loadEventFired', onLoad);
+    await cdp.send('Runtime.enable');
+    await cdp.send('Network.enable');
+    await cdp.send('Log.enable');
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.evaluate', { expression: LONG_TASK_OBSERVER_JS });
+    targetEvents = await observeTargetEvents(cdp, [
+      'Network',
+      'Runtime',
+      'Log',
+    ]);
     if (url) {
       const navigated = await cdp.send('Page.navigate', { url: url });
       navigatedFrame = navigated?.frameId;
@@ -369,7 +367,7 @@ export async function run(
     progress = setInterval(
       () =>
         console.log(
-          `[PROGRESS] NETWORK observed=${records.size} pending=${[...records.values()].filter(r => !r.complete).length} targets=${targetEvents.coverage().targets.length}`
+          `[PROGRESS] NETWORK observed=${records.size} pending=${[...records.values()].filter(r => !r.complete).length} targets=${targetEvents?.coverage().targets.length ?? 0}`
         ),
       1000
     );
@@ -380,8 +378,11 @@ export async function run(
     );
   } finally {
     clearInterval(progress);
-    cdp.off('Page.loadEventFired', onLoad);
-    await targetEvents.stop();
+    try {
+      await targetEvents?.stop();
+    } finally {
+      subscriptions.dispose();
+    }
   }
   const performanceSnapshot = await collectPerformanceSnapshot(cdp);
   const resourceEntries = performanceSnapshot.resources ?? [];

@@ -1,6 +1,6 @@
 // Refs an action revealed (menu items, dialog fields), appended to the target's snapshot so the
 // next step can use them without a new full snapshot.
-import { writeFileSync } from 'fs';
+import { existsSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import type { Session } from '../cdp-connection.mjs';
 import type { RefUnit, SnapshotRef } from './dom-types.mjs';
@@ -71,7 +71,16 @@ export function recordNewRefs(
   const data = targetSnapshotData(cdp);
   const name = refNamer(data.refs);
   const lines = added.map(u => newRefLine(name(u), u));
-  const path = join(cdp.outputDir, 'page-snapshot.json');
+  let path = join(cdp.outputDir, 'page-snapshot.json');
+  if (existsSync(path)) {
+    for (let n = 1; ; n++) {
+      const candidate = join(cdp.outputDir, `page-snapshot-diff-${n}.json`);
+      if (!existsSync(candidate)) {
+        path = candidate;
+        break;
+      }
+    }
+  }
   writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
   recordTargetSnapshot(cdp, {
     type: 'page-snapshot',

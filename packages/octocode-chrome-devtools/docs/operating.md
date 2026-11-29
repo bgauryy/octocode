@@ -2,13 +2,30 @@
 
 Start the package from your project directory so later calls can find the same browser and captures. [Install and connect](../README.md#quick-start) · [Agent skill](../README.md#agent-skill)
 
-## Discover, inspect, execute, read
+## Start from the task
 
-1. Check existing evidence first. `query` filters saved JSON rows and, with `offset`/`length`, reads a known file or range. For page controls, search the snapshot’s `page-nodes.txt` by role or name.
-2. Call `open` for an isolated Chrome session. Save its port and target ID. If several tabs match, use `targets` and pass the intended ID as `connection.target`. A visible launch also uses a separate profile.
-3. Take a `snapshot` step in a `run` plan to find a control. Act on the observed control, then read the visible outcome. Refresh references after navigation. A plan stops when a required step fails.
-4. Use `files` for artifact paths and `evidence` for the JSON manifest. Filter structured rows with `query`; locate literal text with Octocode `localSearch`, then read only the deciding lines with `localFetch`. Follow each needed `next` call unchanged. Keep the workspace the same when reading a saved capture. [Evidence files and exact commands](evidence-files.md)
-5. Run `cleanup` for the isolated port you opened. After an interruption, inspect the page before retrying an action. [Recovery](recovery.md#bounded-retry)
+| You need | Start here |
+|---|---|
+| An answer from an existing capture | `query` the known file; filter rows before paging. Use Octocode local search when only a filename or text anchor is known. |
+| Current page content or controls | Reuse the selected target. Use a `run` plan's `extract` step for known content or `snapshot` step when control identity is missing. Open an isolated session with `open` when needed. |
+| One browser operation | Use a matching action, flow or capture; use `cdp` for an installed protocol method. |
+| Several dependent actions or observations | Put the known sequence in a `run` plan so listeners, session state and result references share one connection. |
+| A browser error traced into this checkout | Identify the loaded script/map, verify the candidate local source, then inspect its symbols and callers. [Source investigation](scripts-and-sourcemaps.md) |
+
+For unfamiliar inputs, `schema` describes package commands and plan operations; `protocol` describes the running Chrome's methods, events and types. Prefer native DOM, Accessibility, Input and Target capabilities. Use `evaluate` for application-specific assertions or a task without a native equivalent. Choose from the observed task; a guide or recipe is useful when it answers a missing question.
+
+For reuse, `flow list` returns a bounded catalog page with continuations. `flow show` exposes the chosen flow's parameters, expected observations and complete plan. Preserve top-level options such as observation windows when composing plans, and inspect missing parameters before execution. [Composition details](flows.md)
+
+## Observe, act, verify, recover
+
+1. **Observe:** establish the intended target and current state from existing evidence or a focused read. List `targets` when ownership is ambiguous; record the selected port/target. Refresh stale element references after navigation.
+2. **Act:** perform the authorized transition on the observed control or session. Batch only known dependent steps; inspect again when a menu, popup or navigation changes the decision. Install event listeners before the activity being diagnosed.
+3. **Verify:** check the requested application outcome with specific text, a visible selector, a URL or a relevant value. Document readiness and accepted input do not prove application completion. Capture a screenshot when it supplies needed visual evidence.
+4. **Recover:** inspect the page and saved journal after a failure, timeout or interruption. Repeat a mutation only when evidence shows it did not apply and its cause or input changed. A required failure stops a plan. [Recovery](recovery.md#bounded-retry)
+
+Use `files` for artifact paths and `evidence` for the JSON manifest. Filter structured rows with `query`; locate literal text with Octocode `localSearch`, then read the deciding lines with `localFetch`. Follow needed continuations unchanged or state the unread scope. Keep the workspace the same when reading a saved capture. [Evidence files and exact commands](evidence-files.md)
+
+When finished with an isolated browser you opened, call `cleanup` with its port. Existing tabs, credentials and sessions keep their authorization and ownership boundaries.
 
 ## Browser permissions
 
@@ -26,10 +43,10 @@ Use `skill --topic <name>` in the typed CLI, or MCP tool `skill` with `{ "topic"
 | [cdp-checks](cdp-checks.md) | Specialized captures and their options |
 | [intents](intents.md) | Choosing which evidence answers the task |
 | [launch-stealth](launch-stealth.md) | Launch settings and explicit emulation |
-| [flows](flows.md) | Named reusable plans: built-in login, form, links, pagination, screenshot and audit flows, and saving your own |
+| [flows](flows.md) | Discovering, inspecting and composing reusable plans; input, inspection, emulation, audits and saved flows |
 | [tabs-and-policy](tabs-and-policy.md) | Opening a group of tabs, attaching to a browser you started, origin allowlists and the sandbox opt-in |
 | [cdp-proxy](cdp-proxy.md) | A loopback, token-protected CDP proxy for dynamic clients and method logs |
-| [scripts-and-sourcemaps](scripts-and-sourcemaps.md) | Listing and saving every script's source, resolving source maps and mapping positions to original sources |
+| [scripts-and-sourcemaps](scripts-and-sourcemaps.md) | Listing script metadata, capturing selected source, resolving maps and verifying local source identity |
 | [storage-and-network](storage-and-network.md) | localStorage, IndexedDB, CacheStorage and cookie dumps (values redacted), WebSocket and SSE events, offline, throttling, blocking and mocked responses |
 | [coverage-trace-flags](coverage-trace-flags.md) | JS and CSS coverage, traces, heap snapshots, PDFs and typed Chrome launch flags |
 | [evidence-files](evidence-files.md) | What each tool and recipe saves, file names, how to search saved page data, when to classify |

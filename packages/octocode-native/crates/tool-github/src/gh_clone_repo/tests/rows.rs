@@ -70,6 +70,28 @@ fn clone_rows_name_their_checkout_scope_and_time() {
     assert!(fresh.get("related").is_none(), "{fresh}");
     assert!(Path::new(fresh["location"]["path"].as_str().expect("path")).is_dir());
     assert!(fresh["location"]["clonedAt"].is_string(), "{fresh}");
+    let files_in = |row: &serde_json::Value| {
+        let mut count = 0_u64;
+        let mut pending = vec![std::path::PathBuf::from(
+            row["location"]["path"].as_str().expect("path"),
+        )];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).expect("dir").flatten() {
+                let kind = entry.file_type().expect("kind");
+                if entry.file_name() == ".git" {
+                    continue;
+                }
+                if kind.is_dir() {
+                    pending.push(entry.path());
+                } else if kind.is_file() {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+    assert!(files_in(&fresh) > 1, "{fresh}");
+    assert_eq!(fresh["files"], files_in(&fresh), "{fresh}");
     for absent in ["owner", "repo"] {
         assert!(fresh.get(absent).is_none(), "{fresh}");
     }
@@ -103,6 +125,11 @@ fn clone_rows_name_their_checkout_scope_and_time() {
     assert!(Path::new(local).join("src").is_dir(), "{sparse}");
     assert_eq!(sparse["location"]["paths"], json_fixture(r#"["src"]"#));
     assert!(sparse.get("related").is_none(), "{sparse}");
+    assert_eq!(sparse["files"], files_in(&sparse), "{sparse}");
+    assert!(
+        sparse["files"].as_u64() < fresh["files"].as_u64(),
+        "{sparse}"
+    );
 
     // A single checked-out file: the scope names the file.
     let file = row(&clone_pinned(
@@ -119,6 +146,7 @@ fn clone_rows_name_their_checkout_scope_and_time() {
     assert!(Path::new(local).join("src/lib.rs").is_file(), "{file}");
     assert_eq!(file["location"]["paths"], json_fixture(r#"["src/lib.rs"]"#));
     assert!(file.get("related").is_none(), "{file}");
+    assert_eq!(file["files"], files_in(&file), "{file}");
 }
 
 /// Reusing a checkout probes Git, fetches nothing and reports its size.

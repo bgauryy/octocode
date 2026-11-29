@@ -12,7 +12,10 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import { validatePlan } from '../cdp-checks/plan-validate.mjs';
+import {
+  validatePlan,
+  validatePlanStructure,
+} from '../cdp-checks/plan-validate.mjs';
 import { errorMessage } from '../error-message.mjs';
 import { builtinFlows } from './index.mjs';
 import type {
@@ -43,9 +46,16 @@ export function assertFlowName(name: unknown): asserts name is string {
 
 /** Placeholder names inside string values; a placeholder in an object key is refused. */
 export function placeholders(node: unknown, found = new Set<string>()) {
-  if (typeof node === 'string')
-    for (const match of node.matchAll(PLACEHOLDER)) found.add(match[1]);
-  else if (Array.isArray(node))
+  if (typeof node === 'string') {
+    const rest = node.replace(PLACEHOLDER, (_token, name: string) => {
+      found.add(name);
+      return '';
+    });
+    if (rest.includes('{{'))
+      throw new Error(
+        'Malformed placeholder; use {{paramName}} with letters, digits and underscores'
+      );
+  } else if (Array.isArray(node))
     for (const item of node) placeholders(item, found);
   else if (isRecord(node))
     for (const [key, value] of Object.entries(node)) {
@@ -143,9 +153,35 @@ export function validateDefinition(
   for (const name of names)
     if (!Object.hasOwn(params, name))
       throw new Error(`Placeholder {{${name}}} has no param definition`);
-  // A stale definition fails here: its sample expansion must pass the real validator.
   const typed = def as FlowDefinition;
-  validatePlan(expandFlow(typed, sampleParams(typed)).plan);
+  const deferred = (value: unknown) => {
+    if (typeof value !== 'string' || placeholders(value).size === 0)
+      return undefined;
+    const only = whole.exec(value)?.[1];
+    return only === undefined ? 'string' : params[only].type;
+  };
+  const baseSteps = typed.plan.steps;
+  if (baseSteps !== undefined && !Array.isArray(baseSteps))
+    validatePlanStructure(typed.plan, deferred);
+  validatePlanStructure(
+    {
+      ...typed.plan,
+      steps: [
+        ...(Array.isArray(baseSteps) ? baseSteps : []),
+        ...(typed.repeat?.steps ?? []),
+      ],
+    },
+    deferred
+  );
+  // Only real defaults can establish readiness. Required/optional inputs are not fabricated witnesses.
+  const defaults = Object.fromEntries(
+    Object.entries(typed.params)
+      .filter(([, param]) => param.default !== undefined)
+      .map(([name, param]) => [name, param.default!])
+  ) as Record<string, ParamValue>;
+  if (typed.repeat) names.add(typed.repeat.param);
+  if ([...names].every(name => Object.hasOwn(defaults, name)))
+    validatePlan(expandFlow(typed, defaults).plan);
 }
 
 /** A value inside the declared bounds or enum. */
@@ -170,7 +206,7 @@ function checkValue(name: string, param: ParamDefinition, value: unknown) {
     throw new Error(`Param ${name} must match ${param.pattern}`);
 }
 
-/** One valid value per param (default, else a type-shaped sample), so every step is expanded. */
+/** Illustrative type-shaped values for examples/tests; these are not a definition-validity oracle. */
 export function sampleParams(def: FlowDefinition) {
   const values: Record<string, ParamValue> = {};
   for (const [name, param] of Object.entries(def.params))
@@ -306,7 +342,7 @@ function usable(
   values: Record<string, ParamValue>,
   missing: string[]
 ) {
-  const kept: unknown[] = [];
+  const kept: { step: unknown; original: number }[] = [];
   steps.forEach((step, index) => {
     const names = [...placeholders(step)];
     const absent = names.filter(
@@ -321,9 +357,60 @@ function usable(
       throw new Error(
         `Step ${index + 1} needs ${absent.filter(name => !keys.has(name)).join(', ')} together with ${names.filter(name => !absent.includes(name)).join(', ')}`
       );
-    kept.push(step);
+    kept.push({ step, original: index + 1 });
   });
   return kept;
+}
+
+/** Rebase only values the executor resolves; a reference is a leaf, not arbitrary data to walk through. */
+function rebaseReference(
+  value: unknown,
+  indices: Map<number, number>,
+  originalCount: number
+): unknown {
+  if (!value || typeof value !== 'object') return value;
+  const source = Reflect.get(value, '$step'),
+    event = Reflect.get(value, '$event');
+  if (source !== undefined || event !== undefined) {
+    if (
+      typeof source !== 'number' ||
+      !Number.isSafeInteger(source) ||
+      source < 1 ||
+      source > originalCount
+    )
+      return value;
+    const retained = indices.get(source);
+    if (retained === undefined)
+      throw new Error(
+        `Result reference targets omitted step ${source}; provide that step's optional parameters or omit the dependent step`
+      );
+    return { ...value, $step: retained };
+  }
+  return Array.isArray(value)
+    ? value.map(item => rebaseReference(item, indices, originalCount))
+    : Object.fromEntries(
+        Object.entries(value).map(([key, item]) => [
+          key,
+          rebaseReference(item, indices, originalCount),
+        ])
+      );
+}
+
+/** These are the executor's result-reference contexts; listen predicates and literal values stay data. */
+function rebaseStep(
+  step: unknown,
+  indices: Map<number, number>,
+  originalCount: number
+) {
+  if (!isRecord(step)) return step;
+  const result = { ...step };
+  if (step.session !== undefined)
+    result.session = rebaseReference(step.session, indices, originalCount);
+  if (step.op === 'cdp' && step.params !== undefined)
+    result.params = rebaseReference(step.params, indices, originalCount);
+  if (step.op === 'readStream' && step.handle !== undefined)
+    result.handle = rebaseReference(step.handle, indices, originalCount);
+  return result;
 }
 
 /**
@@ -343,7 +430,8 @@ export function expandFlow(
       : []
   );
   const base = def.plan as { steps: unknown[] } & Json;
-  const steps = usable(def, base.steps ?? [], values, missing);
+  // Reference numbers address the complete template after repeat expansion, before optional pruning.
+  const original = [...(base.steps ?? [])];
   if (def.repeat) {
     const count =
       Number(values[def.repeat.param] ?? 0) + (def.repeat.offset ?? 0);
@@ -351,14 +439,21 @@ export function expandFlow(
       throw new Error(
         `Param ${def.repeat.param} must give a whole number of repeats of at least 0`
       );
-    const each = usable(def, def.repeat.steps, values, missing);
-    for (let i = 0; i < count; i++) steps.push(...each);
+    for (let i = 0; i < count; i++) original.push(...def.repeat.steps);
   }
+  const retained = usable(def, original, values, missing);
+  const indices = new Map(
+    retained.map((entry, index) => [entry.original, index + 1])
+  );
+  const steps = retained.map(entry => entry.step);
   const plan = substitute(
     prune(def, { ...base, steps }, values, missing),
     values,
     secrets
   ) as Json;
+  plan.steps = (plan.steps as unknown[]).map(step =>
+    rebaseStep(step, indices, original.length)
+  );
   return { plan };
 }
 

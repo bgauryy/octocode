@@ -197,6 +197,8 @@ test('every check recipe has option guidance and an example that its own schema 
       true,
       recipe
     );
+    if (recipe === 'stealth-check' || recipe === 'affiliates-stealth-check')
+      assert.equal(guide.example.connection?.stealth, true, recipe);
   }
 });
 

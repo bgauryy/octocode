@@ -30,7 +30,7 @@ export function scopedSession(
   target: ScopeTarget,
   sessionId: string
 ): DisposableScope {
-  const listeners = new Map<Handler, { event: string; wrapped: Handler }>();
+  const listeners = new Map<string, Map<Handler, Handler>>();
   return {
     ...cdp,
     targetInfo: { ...target, id: target.targetId, sessionId },
@@ -59,22 +59,27 @@ export function scopedSession(
       return cdp.send(method, params, childSession ?? sessionId);
     },
     on(event: string, fn: Handler) {
+      let registered = listeners.get(event);
+      if (registered?.has(fn)) return;
+      if (!registered) listeners.set(event, (registered = new Map()));
       // The handler's result is kept: the connection reports rejected async handlers.
       const wrapped = (params: unknown, meta: { sessionId?: string } = {}) =>
         meta.sessionId === sessionId ? fn(params, meta) : undefined;
-      listeners.set(fn, { event, wrapped });
+      registered.set(fn, wrapped);
       cdp.on(event, wrapped);
     },
     off(event: string, fn: Handler) {
-      const entry = listeners.get(fn);
-      if (entry) {
-        cdp.off(event, entry.wrapped);
-        listeners.delete(fn);
+      const registered = listeners.get(event);
+      const wrapped = registered?.get(fn);
+      if (registered && wrapped) {
+        cdp.off(event, wrapped);
+        registered.delete(fn);
+        if (!registered.size) listeners.delete(event);
       }
     },
     dispose() {
-      for (const entry of listeners.values())
-        cdp.off(entry.event, entry.wrapped);
+      for (const [event, registered] of listeners)
+        for (const wrapped of registered.values()) cdp.off(event, wrapped);
       listeners.clear();
     },
   };
@@ -156,6 +161,56 @@ const findFrame = (tree: FrameTree, frameId: string): FrameTree | undefined =>
         .map(child => findFrame(child, frameId))
         .find(Boolean);
 
+function collectChildFrames(tree?: FrameTree): FrameTree[] {
+  if (!tree?.childFrames?.length) return [];
+  const out: FrameTree[] = [];
+  for (const child of tree.childFrames) {
+    out.push(child, ...collectChildFrames(child));
+  }
+  return out;
+}
+
+async function matchingInlineFrame(
+  cdp: PlanScope,
+  frame: FrameSelector
+): Promise<DisposableScope | null> {
+  if (cdp.targetInfo.type !== 'page') return null;
+  await cdp.send('Page.enable');
+  const tree = (await cdp.send('Page.getFrameTree'))?.frameTree as
+    FrameTree | undefined;
+  const matches = collectChildFrames(tree).filter(
+    child =>
+      (!frame.id || child.frame.id === frame.id) &&
+      (!frame.url || child.frame.url.includes(frame.url))
+  );
+  if (matches.length > 1)
+    throw new Error(
+      `Ambiguous inline frame; select a candidate with frame.id, frame.selector, or a unique frame.url: ${JSON.stringify(matches.map(m => m.frame))}`
+    );
+  if (matches.length !== 1) return null;
+  await cdp.send('DOM.enable');
+  // Chromium's DOMAgent only assigns positive nodeIds to `DOM.requestNode` after `DOM.getDocument`
+  // and the frame owner's pierced subtree have been pushed to the frontend map.
+  await cdp.send('DOM.getDocument').catch(() => {});
+  const owner = await cdp
+    .send('DOM.getFrameOwner', { frameId: matches[0].frame.id })
+    .catch(() => null);
+  if (typeof owner?.nodeId === 'number' && owner.nodeId > 0) {
+    await cdp
+      .send('DOM.describeNode', {
+        nodeId: owner.nodeId,
+        depth: 1,
+        pierce: true,
+      })
+      .catch(() => {});
+  }
+  const { executionContextId } = await cdp.send('Page.createIsolatedWorld', {
+    frameId: matches[0].frame.id,
+    worldName: 'octocode-browser-execute',
+  });
+  return inlineScope(cdp, matches[0], executionContextId);
+}
+
 // A same-process frame, evaluated in an isolated world of the main connection.
 async function selectorFrameScope(cdp: PlanScope, selector: string) {
   await cdp.send('DOM.enable');
@@ -233,7 +288,7 @@ async function attachFrame(
   return scope;
 }
 
-/** The scope for a step's frame; isolated iframe targets are polled until timeoutMs and attached once. */
+/** The scope for a step's frame; isolated OOPIF targets and same-process inline frames are polled until timeoutMs. */
 export async function frameScope(
   cdp: PlanScope,
   frame: FrameSelector,
@@ -241,7 +296,13 @@ export async function frameScope(
     timeoutMs,
     scopes,
     log,
-  }: { timeoutMs: number; scopes: FrameScopes; log: (line: string) => void }
+    allowInline = true,
+  }: {
+    timeoutMs: number;
+    scopes: FrameScopes;
+    log: (line: string) => void;
+    allowInline?: boolean;
+  }
 ): Promise<DisposableScope> {
   if (frame.selector) return selectorFrameScope(cdp, frame.selector);
   const started = Date.now();
@@ -249,6 +310,10 @@ export async function frameScope(
   for (;;) {
     const matches = await matchingFrames(cdp, frame);
     if (matches.length === 1) return attachFrame(cdp, matches[0], scopes);
+    if (allowInline) {
+      const inline = await matchingInlineFrame(cdp, frame);
+      if (inline) return inline;
+    }
     if (Date.now() - started >= timeoutMs)
       throw new Error('Iframe target not found within timeout');
     if (Date.now() - started >= nextProgress) {

@@ -242,6 +242,23 @@ pub fn workspace_member_projects(root: &str) -> Vec<std::path::PathBuf> {
     members
 }
 
+/// The member projects a directory search covers: those of `directory`
+/// itself (a workspace root), else those of `workspace_root` that lie under
+/// it (a `packages` folder of a monorepo). Empty when `directory` is no
+/// monorepo level; a single project is no several.
+#[must_use]
+pub fn member_projects_under(directory: &str, workspace_root: &str) -> Vec<std::path::PathBuf> {
+    let own = workspace_member_projects(directory);
+    if !own.is_empty() {
+        return own;
+    }
+    let directory = Path::new(directory);
+    workspace_member_projects(workspace_root)
+        .into_iter()
+        .filter(|member| member.starts_with(directory))
+        .collect()
+}
+
 /// The workspace globs a root's manifests declare.
 fn workspace_patterns(root: &Path) -> Vec<String> {
     let mut patterns = Vec::new();

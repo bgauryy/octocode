@@ -78,6 +78,24 @@ test('validatePlan refuses a goto or after.url outside the list and names both o
       ),
     /https:\/\/other\.test/
   );
+  // Path, query, and hash substrings in `after.url` match within allowed origins and must pass pre-validation.
+  for (const sub of ['/step2/confirm', '?saved=1', '#done']) {
+    assert.doesNotThrow(() =>
+      validatePlan(
+        {
+          steps: [
+            {
+              op: 'act',
+              action: 'click',
+              selector: '#go',
+              after: { url: sub },
+            },
+          ],
+        },
+        { allowOrigins: ALLOWED }
+      )
+    );
+  }
   assert.throws(
     () =>
       validatePlan(
@@ -211,4 +229,82 @@ test('open --emulation is refused by the engine for a bad value or a missing con
   const range = run('{"cpuThrottle":0.5}');
   assert.equal(range.status, 2);
   assert.match(range.stdout, /cpuThrottle/);
+});
+
+test('browser-execute allowOrigins guard catches child-frame navigations and transient mid-step redirects', async () => {
+  const { run: executePlan } = await import(
+    join(pkg, 'dist/engine/cdp-checks/browser-execute.mjs')
+  );
+  const { fixture, call } = await import('./plan-fixture.mjs');
+  const prevCwd = process.cwd();
+  const port = '45679';
+  meta.updateSessionMeta(port, { allowOrigins: ALLOWED }, root);
+  const prevArgv = process.argv;
+  process.chdir(root);
+  process.argv = [...prevArgv, '--port', port];
+  try {
+    // 1. Child frame in Page.getFrameTree outside allowOrigins fails the step even when location.href is allowed
+    await fixture(async ({ cdp, read }) => {
+      cdp.targetInfo = { id: 'page-1', type: 'page', url: `${ALLOWED[0]}/` };
+      cdp.send = async method => {
+        if (method === 'Runtime.evaluate')
+          return { result: { value: `${ALLOWED[0]}/` } };
+        if (method === 'Page.getFrameTree')
+          return {
+            frameTree: {
+              frame: { id: 'main', url: `${ALLOWED[0]}/` },
+              childFrames: [
+                {
+                  frame: {
+                    id: 'sub',
+                    parentId: 'main',
+                    url: 'https://evil.test/embed',
+                  },
+                },
+              ],
+            },
+          };
+        return {};
+      };
+      const out = await executePlan(cdp, { steps: [call('Runtime.enable')] });
+      assert.equal(out.ok, false);
+      assert.match(
+        read('browser-result.json').failure.error,
+        /child frame navigated outside the allowlist to https:\/\/evil\.test\/embed/
+      );
+    });
+
+    // 2. Transient mid-step bounce (Page.frameNavigated -> evil -> allowed) fails even when final location.href is allowed
+    await fixture(async ({ cdp, emit, read }) => {
+      cdp.targetInfo = { id: 'page-1', type: 'page', url: `${ALLOWED[0]}/` };
+      cdp.send = async method => {
+        if (method === 'Runtime.enable') {
+          emit('Page.frameNavigated', {
+            frame: { id: 'main', url: 'https://evil.test/bounce' },
+          });
+          emit('Page.frameNavigated', {
+            frame: { id: 'main', url: `${ALLOWED[0]}/back` },
+          });
+          return {};
+        }
+        if (method === 'Runtime.evaluate')
+          return { result: { value: `${ALLOWED[0]}/back` } };
+        if (method === 'Page.getFrameTree')
+          return {
+            frameTree: { frame: { id: 'main', url: `${ALLOWED[0]}/back` } },
+          };
+        return {};
+      };
+      const out = await executePlan(cdp, { steps: [call('Runtime.enable')] });
+      assert.equal(out.ok, false);
+      assert.match(
+        read('browser-result.json').failure.error,
+        /navigated outside the allowlist to https:\/\/evil\.test\/bounce/
+      );
+    });
+  } finally {
+    process.argv = prevArgv;
+    process.chdir(prevCwd);
+    meta.removeSessionMeta(port, root);
+  }
 });

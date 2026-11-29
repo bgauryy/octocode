@@ -1,5 +1,6 @@
 // The installed Chrome's live protocol schema: fetched from its loopback port, cached per browser
-// version, and used to describe, search and validate any CDP method without a hand-written list.
+// endpoint and browser version, and used to describe, search and validate any CDP method without a hand-written list.
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cdpHttp, packageTmpDir } from './engine-io.mjs';
@@ -110,8 +111,9 @@ export type LoadOptions = {
 };
 
 /**
- * The schema of the Chrome on this loopback port. The browser version selects a cache file, so a
- * Chrome update is picked up and an unchanged browser costs one small version request.
+ * The schema of the Chrome on this loopback port. Exact endpoint and browser identities select a
+ * cache file, so updates and different endpoints cannot collide through filename sanitization.
+ * Without a browser identity, fetch the live schema rather than reusing an unverifiable cache.
  */
 export async function loadSchema(
   port: number | string,
@@ -123,34 +125,46 @@ export async function loadSchema(
   const fetchJson = options.fetchJson ?? (path => cdpHttp(number, path));
   const version = await fetchJson('/json/version');
   const browser =
-    isRecord(version) && typeof version.Browser === 'string'
+    isRecord(version) &&
+    typeof version.Browser === 'string' &&
+    version.Browser.trim().length > 0
       ? version.Browser
-      : 'unknown';
-  const dir = options.cacheDir ?? protocolCacheDir(),
-    file = join(dir, `${sanitizeVersion(browser)}.json`),
-    key = file;
-  const cachedInMemory = memo.get(key);
-  if (cachedInMemory) return cachedInMemory;
-  try {
-    const cached: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    if (isSchema(cached)) {
-      memo.set(key, cached);
-      return cached;
+      : undefined;
+  const dir = options.cacheDir ?? protocolCacheDir();
+  const file = browser
+    ? join(
+        dir,
+        `${sanitizeVersion(browser)}-${createHash('sha256')
+          .update(JSON.stringify([number, browser]))
+          .digest('hex')}.json`
+      )
+    : undefined;
+  if (file) {
+    const cachedInMemory = memo.get(file);
+    if (cachedInMemory) return cachedInMemory;
+    try {
+      const cached: unknown = JSON.parse(readFileSync(file, 'utf8'));
+      if (isSchema(cached)) {
+        memo.set(file, cached);
+        return cached;
+      }
+    } catch {
+      // no usable cache: fetch below
     }
-  } catch {
-    // no usable cache: fetch below
   }
   const fetched = await fetchJson('/json/protocol');
   if (!isSchema(fetched)) throw new Error('Chrome returned no protocol schema');
-  try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const temporary = `${file}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(fetched), { mode: 0o600 });
-    renameSync(temporary, file);
-  } catch {
-    // an unwritable cache only costs a refetch
+  if (file) {
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const temporary = `${file}.${process.pid}.tmp`;
+      writeFileSync(temporary, JSON.stringify(fetched), { mode: 0o600 });
+      renameSync(temporary, file);
+    } catch {
+      // an unwritable cache only costs a refetch
+    }
+    memo.set(file, fetched);
   }
-  memo.set(key, fetched);
   return fetched;
 }
 

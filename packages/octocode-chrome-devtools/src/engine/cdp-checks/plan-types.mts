@@ -126,6 +126,8 @@ export type EventStream = {
   last: unknown;
   event: string;
   handler: Handler;
+  /** Latest unresolved setup diagnostic; repeated waits retain it without repeating the warning. */
+  activationNote?: string;
 };
 
 export type PendingListener = {

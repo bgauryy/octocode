@@ -98,8 +98,34 @@ async function axForest(cdp: Session, depth: number, findings: string[]) {
   walk(tree?.frameTree);
   const targets = await cdp.send('Target.getTargets').catch(() => null);
   if (targets) {
-    for (const target of targets.targetInfos || []) {
-      if (target.type === 'iframe' && target.parentId === cdp.targetInfo?.id)
+    const targetList: {
+      targetId?: string;
+      type?: string;
+      url?: string;
+      parentId?: string;
+    }[] = targets.targetInfos || [];
+    const byId = new Map(targetList.map(t => [t.targetId, t]));
+    const frameIds = new Set(children.map(f => f.id));
+    const rootId = cdp.targetInfo?.id;
+    const isDescendantIframe = (
+      entry: (typeof targetList)[number]
+    ): boolean => {
+      if (entry.type !== 'iframe' || !rootId) return false;
+      const seen = new Set<string>();
+      let cur: (typeof targetList)[number] | undefined = entry;
+      while (cur && cur.type === 'iframe') {
+        if (!cur.parentId) return false;
+        if (cur.parentId === rootId || frameIds.has(cur.parentId)) return true;
+        if (cur.targetId) {
+          if (seen.has(cur.targetId)) return false;
+          seen.add(cur.targetId);
+        }
+        cur = byId.get(cur.parentId);
+      }
+      return false;
+    };
+    for (const target of targetList) {
+      if (isDescendantIframe(target))
         findings.push(
           `FRAME_TARGET ${target.url} target=${target.targetId} (isolated process; inspect with --target ${target.targetId})`
         );

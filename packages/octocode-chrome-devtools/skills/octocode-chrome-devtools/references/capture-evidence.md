@@ -11,8 +11,9 @@ Captures save their full output under `<workspace>/.octocode/octocode-chrome-dev
 | Question | Command |
 |---|---|
 | Which file mentions X | Octocode `localSearch` on artifact paths or their run folder: `matchString:["X"]`, `view:"files"`, `includeHidden:true`, `includeIgnored:true`, `defaultExcludes:false`; the folder is hidden and git-ignored. Shell: `rg -F -l 'X' <returned-run-folder>` |
-| Failed requests in a HAR | `helper` `{name: "har-pager", args: ["<file>","--filter","failures"]}` (full preset or `/cli`), or `jq '.log.entries[] \| select(.response.status>=400) \| {url:.request.url,status:.response.status}' file.har` |
-| One field of a JSON capture | `query` with `pointer` and `where`, or `jq` |
+| A file name or extension, no path | Octocode `structureSearch` with `operation:"files"`, `include` globs, `includeHidden:true`, `includeIgnored:true`, `defaultExcludes:false` |
+| Failed requests in a HAR | `query` `/log/entries` with `where:[{path:"/response/status",op:"gte",value:400}]`, `helper` `{name: "har-pager", args: ["<file>","--filter","failures"]}` (full preset or `/cli`), or `jq` |
+| One field or window of a saved capture | `query` rows (`pointer`, `where`; an object or scalar is one row by default; e.g. extraction root rows by `/text`) or window (`pointer` with `offset`/`length` in the reply's stated units) |
 | Text around a hit | `localFetch` with the hit's line range, or `rg -n -C3 'X' file` |
 | Control refs on the page | the inline `snapshot` text; else `helper` `snapshot-query` / `localSearch` over `page-nodes.txt` |
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   validatePlan,
@@ -164,7 +164,7 @@ test('optional is accepted on every operation and rejected unless boolean, befor
   }
 });
 
-test('snapshot and screenshot steps allow no after, frame or extra fields, and one of each per plan', () => {
+test('snapshot and screenshot steps allow no after, frame or extra fields, and permit multiple captures per plan', () => {
   for (const op of ['snapshot', 'screenshot']) {
     assert.doesNotThrow(() => validatePlan({ steps: [{ op }] }));
     assert.doesNotThrow(() =>
@@ -179,15 +179,42 @@ test('snapshot and screenshot steps allow no after, frame or extra fields, and o
         () => validatePlan({ steps: [{ op, ...extra }] }),
         /Unknown/
       );
-    assert.throws(
-      () => validatePlan({ steps: [{ op }, call('Runtime.enable'), { op }] }),
-      new RegExp(`one ${op} step`)
+    assert.doesNotThrow(() =>
+      validatePlan({ steps: [{ op }, call('Runtime.enable'), { op }] })
     );
   }
   assert.doesNotThrow(() =>
     validatePlan({ steps: [{ op: 'snapshot' }, { op: 'screenshot' }] })
   );
 });
+
+test('multiple screenshot steps in one plan preserve every manifest and tile without overwriting earlier ones', async () =>
+  fixture(async ({ cdp, read }) => {
+    let n = 0;
+    cdp.send = async method => {
+      if (method === 'Runtime.evaluate')
+        return { result: { value: 'complete' } };
+      if (method === 'Page.captureScreenshot')
+        return { data: Buffer.from(`image-bytes-${++n}`).toString('base64') };
+      return {};
+    };
+    await run(cdp, {
+      steps: [
+        { op: 'screenshot' },
+        call('Runtime.enable'),
+        { op: 'screenshot', options: { SHOT_FORMAT: 'png' } },
+      ],
+    });
+    const saved = read('browser-result.json');
+    assert.equal(saved.ok, true);
+    const first = saved.steps[0].artifact;
+    const second = saved.steps[2].artifact;
+    assert.notEqual(first, second);
+    assert.equal(readFileSync(first, 'utf8'), 'image-bytes-1');
+    assert.equal(readFileSync(second, 'utf8'), 'image-bytes-2');
+    assert.equal(read('screenshot-manifest.json').tiles.length, 1);
+    assert.equal(read('step-3/screenshot-manifest.json').tiles.length, 1);
+  }));
 
 test('a screenshot step reuses the screenshot recipe and yields its image artifact', async () =>
   fixture(async ({ cdp, read }) => {

@@ -1,7 +1,7 @@
 // Native functions: the same typed commands MCP and `/cli` serve, called in-process with no
 // protocol in between. Input is validated by the command's own schema before the engine runs.
-import { chromeCommands, chromeSchemaFor } from '@octocodeai/config/chrome';
-import { invoke, stopEngine } from './invocation.js';
+import { chromeCommands, chromeSchemaFor } from './contract/chrome.js';
+import { closeOwnedChromeSync, invoke } from './invocation.js';
 
 export type ChromeCommandName = keyof typeof chromeCommands;
 export type CallOptions = { signal?: AbortSignal };
@@ -27,5 +27,5 @@ export const chrome = Object.fromEntries(
   (input: unknown, options?: CallOptions) => ReturnType<typeof call>
 >;
 
-/** Stops engine children this process started; call when the work ends. */
-export const closeChrome = stopEngine;
+/** Stops engine children, warm workers, and isolated browsers this process started; call when the work ends. */
+export const closeChrome = closeOwnedChromeSync;

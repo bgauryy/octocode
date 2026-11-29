@@ -334,7 +334,15 @@ test('stderr is the error only for failures; success diagnostics stay behind a s
       assert.equal(result.ok, exitCode === 0);
       if (exitCode === 0) {
         assert(!('logs' in result) && !('stderr' in result), 'banner only');
-      } else assert.equal(result.logs.stderr, outputs.stderr.file);
+      } else {
+        assert.equal(result.logs.stderr, outputs.stderr.file);
+        assert(!('hints' in result));
+        for (const continuation of Object.values(result.next ?? {})) {
+          assert.equal(continuation.tool, 'query');
+          assert(!('args' in continuation.query));
+          assert(!continuation.query.file.startsWith('/'));
+        }
+      }
       assert.equal(
         result.error,
         exitCode === 0 ? undefined : '[CDP_SANDBOX] diagnostic'

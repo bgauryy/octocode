@@ -10,6 +10,7 @@ import {
   statSync,
   existsSync,
   mkdirSync,
+  linkSync,
   renameSync,
   rmSync,
 } from 'node:fs';
@@ -22,6 +23,7 @@ import { chromeOutputLimits } from './chrome-contract.mjs';
 import { validateFlags } from './cli-flags.mjs';
 import { errorMessage } from './error-message.mjs';
 import { packageTmpDir } from './engine-io.mjs';
+import { INLINE_JSON_BYTES, readerReply } from './capture-result.mjs';
 import {
   matches,
   parse,
@@ -232,11 +234,54 @@ try {
   const offsetsFile = join(indexDir, 'offsets.bin');
   if ((await sourceDigest(offsetsFile)) !== index.offsetsSha256)
     throw new Error('Evidence offset index changed; rebuild it');
+  const page = (selected: unknown[], at: number) => ({
+    file,
+    sha256,
+    index: manifestFile,
+    indexReused: reused,
+    scanned: index.scanned,
+    matched: index.matched,
+    cursor,
+    returned: selected.length,
+    rows: selected,
+    ...(at < index.matched
+      ? {
+          next: {
+            continue: {
+              command: process.execPath,
+              args: [
+                fileURLToPath(import.meta.url),
+                '--file',
+                file,
+                '--format',
+                format,
+                '--cursor',
+                String(at),
+                '--limit',
+                String(limit),
+                '--sha256',
+                sha256,
+                ...(path ? ['--pointer', path] : []),
+                '--where',
+                JSON.stringify(filters),
+                ...(select ? ['--select', JSON.stringify(select)] : []),
+              ],
+            },
+          },
+        }
+      : {}),
+  });
+  const pageBytes = (selected: unknown[], at: number) => {
+    const value = page(selected, at);
+    return Math.max(
+      Buffer.byteLength(JSON.stringify(readerReply(value, 'query'))),
+      Buffer.byteLength(`${JSON.stringify(value)}\n`)
+    );
+  };
   const fd = openSync(rowsFile, 'r'),
     offsets = openSync(offsetsFile, 'r'),
     rows: unknown[] = [];
-  let nextCursor = cursor,
-    bytes = 0;
+  let nextCursor = cursor;
   try {
     while (nextCursor < index.matched && rows.length < limit) {
       const encodedEntry = Buffer.alloc(64);
@@ -256,34 +301,59 @@ try {
               : `${path}/${sourceIndex}`,
         sha256: encodedEntry.subarray(32).toString('hex'),
       };
-      let record: unknown;
-      if (entry.length > 16000) {
+      const oversizedRecord = async () => {
         const oversized = join(indexDir, `row-${nextCursor}.json`);
         if (!existsSync(oversized)) {
-          const destination = openSync(oversized, 'wx', 0o600),
-            buffer = Buffer.alloc(Math.min(entry.length, 1024 * 1024));
+          const staged = `${oversized}-${randomUUID()}.tmp`;
           try {
-            for (let at = 0; at < entry.length;) {
-              const n = readSync(
-                fd,
-                buffer,
-                0,
-                Math.min(buffer.length, entry.length - at),
-                entry.offset + at
-              );
-              if (!n) throw new Error('Incomplete evidence index');
-              let written = 0;
-              while (written < n)
-                written += writeSync(destination, buffer, written, n - written);
-              at += n;
+            const destination = openSync(staged, 'wx', 0o600),
+              hash = createHash('sha256'),
+              buffer = Buffer.alloc(Math.min(entry.length, 1024 * 1024));
+            try {
+              for (let at = 0; at < entry.length;) {
+                const n = readSync(
+                  fd,
+                  buffer,
+                  0,
+                  Math.min(buffer.length, entry.length - at),
+                  entry.offset + at
+                );
+                if (!n) throw new Error('Incomplete evidence index');
+                hash.update(buffer.subarray(0, n));
+                let written = 0;
+                while (written < n)
+                  written += writeSync(
+                    destination,
+                    buffer,
+                    written,
+                    n - written
+                  );
+                at += n;
+              }
+            } finally {
+              closeSync(destination);
+            }
+            if (hash.digest('hex') !== entry.sha256)
+              throw new Error('Evidence index row changed; rebuild it');
+            // Publish only complete verified bytes. A concurrent reader may win;
+            // never overwrite its immutable row or expose our in-progress copy.
+            try {
+              linkSync(staged, oversized);
+            } catch (error) {
+              if (!(
+                error instanceof Error &&
+                'code' in error &&
+                error.code === 'EEXIST'
+              ))
+                throw error;
             }
           } finally {
-            closeSync(destination);
+            rmSync(staged, { force: true });
           }
         }
         if ((await sourceDigest(oversized)) !== entry.sha256)
           throw new Error('Oversized evidence row changed; rebuild the index');
-        record = {
+        return {
           sourceIndex: entry.sourceIndex,
           sourcePointer: entry.sourcePointer,
           oversized: true,
@@ -306,7 +376,10 @@ try {
             },
           },
         };
-      } else {
+      };
+      let record: unknown;
+      if (entry.length > INLINE_JSON_BYTES) record = await oversizedRecord();
+      else {
         const raw = Buffer.alloc(entry.length);
         let done = 0;
         while (done < raw.length) {
@@ -324,49 +397,20 @@ try {
           throw new Error('Evidence index row changed; rebuild it');
         record = parse(raw.toString('utf8'));
       }
-      const size = Buffer.byteLength(JSON.stringify(record));
-      if (rows.length && bytes + size > 18000) break;
+      if (pageBytes([...rows, record], nextCursor + 1) > INLINE_JSON_BYTES) {
+        if (rows.length) break;
+        // A whole value that cannot fit with its real envelope remains reachable
+        // through a full-value continuation, even when its raw row alone is small.
+        if (entry.length <= INLINE_JSON_BYTES) record = await oversizedRecord();
+      }
       rows.push(record);
-      bytes += size;
       nextCursor++;
     }
   } finally {
     closeSync(fd);
     closeSync(offsets);
   }
-  const nextArgs = [
-    fileURLToPath(import.meta.url),
-    '--file',
-    file,
-    '--format',
-    format,
-    '--cursor',
-    String(nextCursor),
-    '--limit',
-    String(limit),
-    '--sha256',
-    sha256,
-    ...(path ? ['--pointer', path] : []),
-    '--where',
-    JSON.stringify(filters),
-    ...(select ? ['--select', JSON.stringify(select)] : []),
-  ];
-  console.log(
-    JSON.stringify({
-      file,
-      sha256,
-      index: manifestFile,
-      indexReused: reused,
-      scanned: index.scanned,
-      matched: index.matched,
-      cursor,
-      returned: rows.length,
-      rows,
-      ...(nextCursor < index.matched
-        ? { next: { continue: { command: process.execPath, args: nextArgs } } }
-        : {}),
-    })
-  );
+  console.log(JSON.stringify(page(rows, nextCursor)));
 } catch (error) {
   console.error(`[EVIDENCE_QUERY] ${errorMessage(error)}`);
   process.exitCode = 1;

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   examplesIn,
   readExamples,
@@ -7,6 +10,26 @@ import {
   validateExample,
   validateExamples,
 } from '../../tools/doc-examples.mjs';
+
+test('example discovery includes package-level guides and nested documentation', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'chrome-doc-examples-'));
+  try {
+    mkdirSync(join(directory, 'docs/nested'), { recursive: true });
+    mkdirSync(join(directory, 'skills'), { recursive: true });
+    const files = ['README.md', 'ARCHITECTURE.md', 'docs/nested/guide.md'];
+    for (const file of files)
+      writeFileSync(
+        join(directory, file),
+        '```json chrome=query\n{"file":"capture.json"}\n```\n'
+      );
+    assert.deepEqual(
+      readExamples(directory).map(row => row.file),
+      [...files].sort()
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('documented typed inputs validate against the shipped contracts without running commands', async t => {
   const report = await validateExamples();

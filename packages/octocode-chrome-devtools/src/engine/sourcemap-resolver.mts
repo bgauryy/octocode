@@ -162,7 +162,11 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** ECMA-426 section offsets apply their column only to the section's first line. */
-function parseIndex(sections: unknown, baseUrl?: string): ParsedMap {
+function parseIndex(
+  sections: unknown,
+  baseUrl?: string,
+  sectionBaseUrls?: WeakMap<object, string | undefined>
+): ParsedMap {
   if (!Array.isArray(sections))
     throw new Error('Malformed source map: sections must be an array');
   const parsed: ParsedMap = {
@@ -179,7 +183,7 @@ function parseIndex(sections: unknown, baseUrl?: string): ParsedMap {
       throw new Error('Malformed source map: section needs an offset object');
     if (section.url !== undefined)
       throw new Error(
-        'Source map URL sections are not supported; embed each section map'
+        'Source map URL sections are not supported in synchronous parseSourceMap; use resolveAndParseSourceMap'
       );
     const { line, column } = section.offset;
     if (
@@ -199,8 +203,9 @@ function parseIndex(sections: unknown, baseUrl?: string): ParsedMap {
     if (previousLast && comparePositions(offset, previousLast) < 0)
       throw new Error('Malformed source map: sections overlap');
 
-    // Embedded maps inherit only the containing map URL, never its sourceRoot or lists.
-    const child = decodeMap(section.map, baseUrl);
+    // Embedded maps inherit only the containing map URL; URL-referenced sections use their own resolved URL.
+    const childBase = sectionBaseUrls?.get(section) ?? baseUrl;
+    const child = decodeMap(section.map, childBase, sectionBaseUrls);
     const sourceOffset = parsed.sources.length;
     const nameOffset = parsed.names.length;
     for (let i = 0; i < child.sources.length; i++) {
@@ -233,9 +238,14 @@ function parseIndex(sections: unknown, baseUrl?: string): ParsedMap {
   return parsed;
 }
 
-function decodeMap(json: unknown, baseUrl?: string): ParsedMap {
+function decodeMap(
+  json: unknown,
+  baseUrl?: string,
+  sectionBaseUrls?: WeakMap<object, string | undefined>
+): ParsedMap {
   if (!isObject(json)) throw new Error('Malformed source map: not an object');
-  if (json.sections !== undefined) return parseIndex(json.sections, baseUrl);
+  if (json.sections !== undefined)
+    return parseIndex(json.sections, baseUrl, sectionBaseUrls);
   const map = json as SourceMapJson;
   if (typeof map.mappings !== 'string' || !Array.isArray(map.sources))
     throw new Error('Malformed source map: mappings or sources missing');
@@ -418,6 +428,146 @@ function decodeDataUri(sourceMapURL: string): string | null {
   }
 }
 
+const MAX_SECTION_DEPTH = 4;
+const MAX_SECTION_LOADS = 128;
+
+function parseMapJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error('Malformed source map: not valid JSON');
+  }
+}
+
+/**
+ * Loads a script's source map and resolves any ECMA-426 `sections[].url` entries through Chrome's
+ * network stack under the same origin boundary as the root script.
+ */
+export async function resolveAndParseSourceMap(
+  cdp: Session,
+  sourceMapURL: string,
+  scriptUrl: string,
+  frameId?: string
+): Promise<{ mapText: string; parsed: ParsedMap }> {
+  const mapText = await readScriptMapText(
+    cdp,
+    sourceMapURL,
+    scriptUrl,
+    frameId
+  );
+  const rootBase = sourceMapBaseUrl(sourceMapURL, scriptUrl);
+  const sectionBaseUrls = new WeakMap<object, string | undefined>();
+  const cache = new Map<string, string>();
+  let loads = 0;
+
+  const expand = async (
+    json: unknown,
+    baseUrl: string | undefined,
+    ancestors: Set<string>,
+    depth: number
+  ): Promise<unknown> => {
+    if (!isObject(json) || !Array.isArray(json.sections)) return json;
+    if (depth > MAX_SECTION_DEPTH)
+      throw new Error(
+        'Malformed source map: nested section depth exceeds limit'
+      );
+    const expandedSections: unknown[] = [];
+    for (const section of json.sections) {
+      if (!isObject(section) || section.url === undefined) {
+        if (
+          isObject(section) &&
+          isObject(section.map) &&
+          section.map.sections !== undefined
+        ) {
+          const child = await expand(
+            section.map,
+            baseUrl,
+            ancestors,
+            depth + 1
+          );
+          const copy = { ...section, map: child };
+          sectionBaseUrls.set(copy, baseUrl);
+          expandedSections.push(copy);
+        } else {
+          expandedSections.push(section);
+        }
+        continue;
+      }
+      if (section.map !== undefined)
+        throw new Error(
+          'Malformed source map: section cannot specify both url and map'
+        );
+      if (typeof section.url !== 'string' || !section.url)
+        throw new Error(
+          'Malformed source map: section url must be a nonempty string'
+        );
+      if (++loads > MAX_SECTION_LOADS)
+        throw new Error(
+          'Malformed source map: section url count exceeds limit'
+        );
+      let sectionText: string;
+      let childBase: string | undefined;
+      let nextAncestors = ancestors;
+      if (section.url.startsWith('data:')) {
+        sectionText = await readScriptMapText(
+          cdp,
+          section.url,
+          scriptUrl,
+          frameId
+        );
+        childBase = baseUrl;
+      } else {
+        if (!baseUrl)
+          throw new Error(
+            'Refused: a relative source map section needs a base URL'
+          );
+        let resolvedUrl: string;
+        try {
+          resolvedUrl = new URL(section.url, baseUrl).href;
+        } catch {
+          throw new Error('Malformed source map: invalid section url');
+        }
+        if (ancestors.has(resolvedUrl))
+          throw new Error(
+            `Malformed source map: cyclic section url ${resolvedUrl}`
+          );
+        const cached = cache.get(resolvedUrl);
+        sectionText =
+          cached ??
+          (await readScriptMapText(cdp, resolvedUrl, scriptUrl, frameId));
+        if (cached === undefined) cache.set(resolvedUrl, sectionText);
+        childBase = resolvedUrl;
+        nextAncestors = new Set(ancestors);
+        nextAncestors.add(resolvedUrl);
+      }
+      const childJson = await expand(
+        parseMapJson(sectionText),
+        childBase,
+        nextAncestors,
+        depth + 1
+      );
+      const replaced = { offset: section.offset, map: childJson };
+      sectionBaseUrls.set(replaced, childBase);
+      expandedSections.push(replaced);
+    }
+    return { ...json, sections: expandedSections };
+  };
+
+  const initialAncestors = new Set<string>();
+  if (rootBase && !sourceMapURL.startsWith('data:'))
+    initialAncestors.add(rootBase);
+  const expanded = await expand(
+    parseMapJson(mapText),
+    rootBase,
+    initialAncestors,
+    0
+  );
+  return {
+    mapText,
+    parsed: decodeMap(expanded, rootBase, sectionBaseUrls),
+  };
+}
+
 export async function createSourceMapResolver(cdp: Session) {
   const parsedMaps = new Map<string, PositionMap | null>();
 
@@ -436,15 +586,11 @@ export async function createSourceMapResolver(cdp: Session) {
 
     const loadMap = async () => {
       try {
-        const mapText = await readScriptMapText(
+        const { parsed } = await resolveAndParseSourceMap(
           cdp,
           sourceMapURL,
           url,
           event.executionContextAuxData?.frameId
-        );
-        const parsed = parseSourceMap(
-          mapText,
-          sourceMapBaseUrl(sourceMapURL, url)
         );
         // Stack lookup retains positions only; embedded source bodies belong to saved artifacts.
         parsedMaps.set(scriptId, {

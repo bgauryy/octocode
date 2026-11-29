@@ -46,10 +46,13 @@ async function goto(
   target.targetInfo = { ...target.targetInfo, url: condition.url };
 }
 
+const remainingStepMs = (startedAt: string, timeout: number) =>
+  Math.max(0, Date.parse(startedAt) + timeout - Date.now() - 25);
+
 // After a DOM step: act already verified its text, so only selector/url remain to wait for.
 async function domCondition(
   state: PlanState,
-  { step, timeout, target }: StepContext,
+  { step, timeout, row, target }: StepContext,
   after: PageCondition
 ) {
   const condition =
@@ -61,7 +64,12 @@ async function domCondition(
   return {
     ...(after.text ? { text: after.text, verified: true } : {}),
     ...(Object.keys(condition).length
-      ? await waitCondition(target, condition, timeout, state.log)
+      ? await waitCondition(
+          target,
+          condition,
+          remainingStepMs(row.startedAt, timeout),
+          state.log
+        )
       : {}),
   };
 }
@@ -76,7 +84,14 @@ async function domStep(state: PlanState, current: StepContext) {
     !(step.ref || step.selector || step.role || step.name || step.value) &&
     step.after
   ) {
-    row.condition = await waitCondition(target, step.after, timeout, state.log);
+    row.condition = await waitCondition(
+      target,
+      step.after,
+      remainingStepMs(row.startedAt, timeout),
+      state.log
+    );
+    if (row.condition.url && !target.targetInfo.frameId)
+      target.targetInfo = { ...target.targetInfo, url: row.condition.url };
     return;
   }
   const operation = createDomOperations({
@@ -115,6 +130,15 @@ async function domStep(state: PlanState, current: StepContext) {
   }
   if (step.after)
     row.condition = await domCondition(state, current, step.after);
+  const reachedUrl =
+    row.condition?.url ??
+    (typeof result.results.at(-1)?.details?.location === 'string'
+      ? result.results.at(-1)?.details?.location
+      : undefined);
+  if (reachedUrl) {
+    row.source = { ...row.source, url: reachedUrl };
+    target.targetInfo = { ...target.targetInfo, url: reachedUrl };
+  }
 }
 
 const extractExpression = (step: PlanStep) => `(() => {
@@ -146,7 +170,12 @@ function extractedRows(
 async function extract(state: PlanState, current: StepContext) {
   const { step, index, timeout, row, target } = current;
   if (step.after)
-    row.condition = await waitCondition(target, step.after, timeout, state.log);
+    row.condition = await waitCondition(
+      target,
+      step.after,
+      remainingStepMs(row.startedAt, timeout),
+      state.log
+    );
   const evaluated = await target.send('Runtime.evaluate', {
     returnByValue: true,
     expression: extractExpression(step),

@@ -18,6 +18,9 @@ export const INLINE_SNAPSHOT_BYTES = 4000;
 // Plain output at most this large rides in the reply whole; discovery producers page whole rows to this budget.
 export const INLINE_STDOUT_BYTES = 3000;
 
+// JSON reader pages fit this existing public envelope limit, including their continuations.
+export const INLINE_JSON_BYTES = 16000;
+
 export type ExitStatus = {
   exitCode: number;
   signal?: NodeJS.Signals | null;
@@ -53,22 +56,34 @@ function route(next: any, workspace: string) {
     : { tool, query: { args: call.args.slice(1) } };
 }
 function readerPage(data: any, command: string, workspace: string) {
-  if (!data || typeof data !== 'object') return data;
-  if (data.next) data.next = route(data.next, workspace);
-  for (const row of Array.isArray(data.rows) ? data.rows : [])
-    if (row.oversized && row.next) row.next = route(row.next, workspace);
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    Array.isArray(data) ||
+    JSON.isRawJSON(data)
+  )
+    return data;
+  const page = { ...data };
+  if (data.next) page.next = route(data.next, workspace);
+  if (Array.isArray(data.rows))
+    page.rows = data.rows.map((row: any) =>
+      row.oversized && row.next
+        ? { ...row, next: route(row.next, workspace) }
+        : row
+    );
   if (command === 'query') {
-    delete data.index;
-    delete data.indexReused;
+    delete page.index;
+    delete page.indexReused;
   }
-  return data;
+  return page;
 }
-// Success replies carry at most this many warning lines; the rest sit behind next.findings.
+// Success replies carry at most this many whole warning lines within INLINE_STDOUT_BYTES;
+// the rest sit behind next.findings.
 export const REPLY_WARNINGS = 5;
 // Success replies list at most this many artifact files; the rest sit behind next.artifacts.
 export const REPLY_FILES = 8;
-// A check reply carries its recipe's [METRIC]/[FINDING]/[WARNING] lines: at most this many lines and bytes;
-// the rest stays in the stdout file behind next.stdout.
+// A check reply carries its recipe's [METRIC] lines: at most this many lines and bytes;
+// findings have their own ordered warning/continuation channel.
 export const REPLY_SUMMARY_LINES = 12;
 export const REPLY_SUMMARY_BYTES = 1500;
 /**
@@ -194,32 +209,37 @@ function successReply(
     };
   if (parts.manifest && (listed.length || parts.flow || parts.findings.length))
     reply.evidence = rel(parts.manifest);
-  // A finding the summary already carries verbatim is not repeated as a warning.
-  const summarized = new Set(
-    parts.findings.filter(line => parts.summary?.lines.includes(line))
-  );
-  const warned = parts.findings.filter(line => !summarized.has(line));
+  // Preserve occurrences, including repeated equal lines, in one evidence channel.
+  const warned = parts.findings;
   if (warned.length) {
-    reply.warnings = warned.slice(0, REPLY_WARNINGS);
-    if (parts.manifest && warned.length > REPLY_WARNINGS)
+    const warnings: string[] = [];
+    for (const line of warned) {
+      if (warnings.length >= REPLY_WARNINGS) break;
+      if (
+        Buffer.byteLength(JSON.stringify([...warnings, line])) >
+        INLINE_STDOUT_BYTES
+      )
+        break;
+      warnings.push(line);
+    }
+    if (warnings.length) reply.warnings = warnings;
+    const omitted = warned[warnings.length];
+    if (omitted !== undefined) {
+      const encodedBytes = Buffer.byteLength(JSON.stringify([omitted]));
+      if (encodedBytes > INLINE_STDOUT_BYTES)
+        reply.warningsOversized = {
+          encodedBytes,
+          limitBytes: INLINE_STDOUT_BYTES,
+        };
+    }
+    if (parts.manifest && warned.length > warnings.length)
       next.findings = {
         tool: 'query',
         query: {
           file: rel(parts.manifest),
           pointer: '/findings',
-          cursor: REPLY_WARNINGS,
+          cursor: warnings.length,
           limit: 8,
-          // cursor counts the filtered rows, just like the inline warnings.
-          // The manifest still retains every original finding.
-          ...(summarized.size
-            ? {
-                where: [...summarized].map(value => ({
-                  path: '',
-                  op: 'ne',
-                  value,
-                })),
-              }
-            : {}),
         },
       };
   }
@@ -240,7 +260,25 @@ function successReply(
   if (Object.keys(next).length) reply.next = next;
   return reply;
 }
-/** The first lines of a check's [METRIC]/[FINDING]/[WARNING] output within the reply ceilings; whole lines only. */
+
+/** The exact public reader envelope; producers use it to size whole pages before emitting them. */
+export function readerReply(
+  data: unknown,
+  command: string,
+  workspace = process.cwd(),
+  stderr?: string
+) {
+  return successReply(
+    {
+      data: readerPage(data, command, workspace),
+      artifacts: [],
+      findings: [],
+      stderr,
+    },
+    workspace
+  );
+}
+/** The first selected status lines within the reply ceilings; whole lines only. */
 export function replySummary(all: string[]) {
   const lines: string[] = [];
   let bytes = 0;
@@ -288,8 +326,7 @@ export async function captureResult(
     }
     if (/^\[(FINDING|WARNING|ERROR)\]/.test(line) || REPLY_NOTE.test(line))
       findings.push(line);
-    if (/^\[(METRIC|FINDING|WARNING)\]/.test(line) || REPLY_NOTE.test(line))
-      metricLines.push(line);
+    if (line.startsWith('[METRIC]')) metricLines.push(line);
     // A plan may snapshot more than once: the last page is the one the agent acts on.
     if (line.startsWith('[PAGE] "')) pageLines.length = 0;
     if (/^\[(PAGE|SNAPSHOT)\]|^\[METRIC\] SNAPSHOT /.test(line))
@@ -297,7 +334,7 @@ export async function captureResult(
   }
   // JSON-returning commands/readers carry their complete page directly, avoiding
   // an escaped JSON string nested in the transport envelope.
-  if (!artifacts.length && stdout.bytes <= 16000) {
+  if (!artifacts.length && stdout.bytes <= INLINE_JSON_BYTES) {
     const text = readFileSync(stdout.file, 'utf8');
     let data;
     try {
@@ -310,20 +347,13 @@ export async function captureResult(
       if (!(error instanceof SyntaxError)) throw error;
     }
     if (data !== undefined) {
-      data = readerPage(data, command, workspace);
-      if (Buffer.byteLength(JSON.stringify({ ...result, data })) <= 16000) {
-        result.data = data;
+      const reply = result.ok
+        ? readerReply(data, command, workspace, diagnostics(stderr))
+        : { ...result, data: readerPage(data, command, workspace) };
+      if (Buffer.byteLength(JSON.stringify(reply)) <= INLINE_JSON_BYTES) {
         // A success keeps benign diagnostics in a stderr file; a failure's stderr is its reason.
-        if (result.ok)
-          return successReply(
-            {
-              data,
-              artifacts,
-              findings,
-              stderr: diagnostics(stderr),
-            },
-            workspace
-          );
+        if (result.ok) return reply;
+        Object.assign(result, reply);
         if (!stderr.bytes) return result;
       }
     }
@@ -362,19 +392,7 @@ export async function captureResult(
       join(engineDirectory, 'evidence-query.mjs'),
       workspace
     );
-    Object.assign(result, {
-      flow: page.flow,
-      search: {
-        paths: [
-          ...new Set(
-            artifacts.map(row => capturePath(dirname(row.path), workspace))
-          ),
-        ],
-        includeHidden: true,
-        includeIgnored: true,
-        defaultExcludes: false,
-      },
-    });
+    Object.assign(result, { flow: page.flow });
     if (result.ok)
       return successReply(
         {
@@ -393,7 +411,9 @@ export async function captureResult(
       result.next.findings = {
         tool: 'query',
         query: {
-          args: ['--file', file, '--pointer', '/findings', '--limit', '8'],
+          file: workspacePath(file, workspace),
+          pointer: '/findings',
+          limit: 8,
         },
       };
     // stderr is preserved in logs and the full manifest; avoid repeating its path.
@@ -421,33 +441,14 @@ export async function captureResult(
     );
   }
   if (artifacts.length) {
-    result.root = dirname(artifacts[0].path);
-    result.artifacts = [];
-    for (const row of artifacts.slice(0, 8)) {
-      const entry = { label: row.label, path: relative(result.root, row.path) };
-      if (
-        Buffer.byteLength(JSON.stringify([...result.artifacts, entry])) > 4000
-      )
-        break;
-      result.artifacts.push(entry);
-    }
-    const cursor = result.artifacts.length;
-    if (cursor < artifacts.length)
-      result.next.artifacts = {
-        tool: 'query',
-        query: {
-          args: [
-            '--file',
-            file,
-            '--pointer',
-            '/artifacts',
-            '--cursor',
-            String(cursor),
-            '--limit',
-            '8',
-          ],
-        },
-      };
+    result.next.artifacts = {
+      tool: 'query',
+      query: {
+        file: workspacePath(file, workspace),
+        pointer: '/artifacts',
+        limit: 8,
+      },
+    };
   } else if (stdout.bytes <= INLINE_STDOUT_BYTES)
     // A short whole output (a script's printed result) is the answer: no read call needed.
     result.stdout = readFileSync(stdout.file, 'utf8');
@@ -456,41 +457,19 @@ export async function captureResult(
     result.next.findings = {
       tool: 'query',
       query: {
-        args: ['--file', file, '--pointer', '/findings', '--limit', '8'],
+        file: workspacePath(file, workspace),
+        pointer: '/findings',
+        limit: 8,
       },
     };
   // The recipe's own findings (with their codes) name the cause when stderr only has a banner.
   if (findings.length) result.summary = replySummary(findings).lines;
   result.logs = logs;
   if (stderr.bytes > 2000) result.next.stderr = read(stderr.file);
-  if (artifacts.length) {
-    const roots = [...new Set(artifacts.map(row => dirname(row.path)))];
-    // Search scope is metadata, not a placeholder executable continuation.
-    result.search = {
-      paths: roots,
-      includeHidden: true,
-      includeIgnored: true,
-      defaultExcludes: false,
-    };
-    result.hints = {
-      localFetch: { tool: 'localFetch', query: { path: file, length: 60 } },
-    };
-  }
   // A failure's stderr is its reason; a success's stderr is diagnostics kept in logs.
   if (!result.ok && stderr.bytes && stderr.bytes <= 2000)
     result.error = readFileSync(stderr.file, 'utf8');
-  if (Buffer.byteLength(JSON.stringify(result)) > 16000) {
+  if (Buffer.byteLength(JSON.stringify(result)) > INLINE_JSON_BYTES)
     delete result.data;
-    delete result.hints;
-    delete result.search;
-    delete result.root;
-    delete result.artifacts;
-    result.next.artifacts = {
-      tool: 'query',
-      query: {
-        args: ['--file', file, '--pointer', '/artifacts', '--limit', '8'],
-      },
-    };
-  }
   return result;
 }

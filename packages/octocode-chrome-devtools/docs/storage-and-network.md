@@ -1,11 +1,13 @@
 # Storage and network capture recipes
 
+Cookie transfer through `cookies` reads the destination jar back after writing. A cookie counts as injected only when its identity, value and requested attributes match. Missing cookies and changed attributes fail verification; mismatch findings name fields without printing values. Unspecified attributes retain browser defaults. This verifies the stored cookie state, not application login success: navigate to the authorized application and verify that separately.
+
 Three `check` recipes capture what a page stores and what it sends over the wire. Each writes evidence files under the run folder and prints `[ARTIFACT]` lines. Inline output is bounded; URLs and raw payload artifacts can contain sensitive data.
 
-| Recipe | Question it answers | Options |
-|---|---|---|
-| `storage-dump` | What does this origin keep in the browser? | `STORAGE_DUMP_URL`, `STORAGE_DUMP_INCLUDE_VALUES`, `STORAGE_DUMP_IDB_RECORDS` |
-| `network-events` | Which WebSocket frames, SSE messages and HTTP exchanges happen in a window? | `NETEVENTS_URL`, `NETEVENTS_MS` (required), `NETEVENTS_MATCH`, `NETEVENTS_KINDS` |
+| Recipe               | Question it answers                                                           | Options                                                                                                                                                                   |
+| -------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `storage-dump`       | What does this origin keep in the browser?                                    | `STORAGE_DUMP_URL`, `STORAGE_DUMP_INCLUDE_VALUES`, `STORAGE_DUMP_IDB_RECORDS`                                                                                             |
+| `network-events`     | Which WebSocket frames, SSE messages and HTTP exchanges happen in a window?   | `NETEVENTS_URL`, `NETEVENTS_MS` (required), `NETEVENTS_MATCH`, `NETEVENTS_KINDS`                                                                                          |
 | `network-conditions` | How does the page behave offline, throttled, blocked or against a mocked API? | `NETCOND_URL` (required), `NETCOND_OFFLINE`, `NETCOND_LATENCY_MS`, `NETCOND_DOWN_KBPS`, `NETCOND_UP_KBPS`, `NETCOND_BLOCK_URLS`, `NETCOND_EXTRA_HEADERS`, `NETCOND_MOCKS` |
 
 Booleans are `true`/`false` (the engine passes `1`/`0`); arrays and objects are JSON values.
@@ -14,13 +16,13 @@ Booleans are `true`/`false` (the engine passes `1`/`0`); arrays and objects are 
 
 Dumps storage visible to the selected root page (after loading `STORAGE_DUMP_URL` when given): localStorage and sessionStorage, IndexedDB, CacheStorage, scoped service worker registrations and cookies applicable to the current page URL. It prefers the root frame's storage key for IndexedDB/CacheStorage, with security-origin fallback; it does not inventory every browser partition, child frame or origin.
 
-| Data | Inventory and detail | Scope / completeness |
-|---|---|---|
-| localStorage / sessionStorage | Every exposed key, with redacted values by default | Current page realm; sessionStorage is tab/session scoped. |
-| IndexedDB | Every database/store/index, key paths and entry counts; optional first `STORAGE_DUMP_IDB_RECORDS` records per store | Records are a requested sample, omitted by default. Reported transport/serialization failures become area errors; arbitrary structured-clone types are not a lossless backup format. |
-| CacheStorage | Every cache and all provider pages of request URL/method/status/header metadata | No cached response-body download. A provider that stops before its declared total fails that area. |
-| Service workers | `navigator.serviceWorker.getRegistrations()` in the selected page; scope and installing/waiting/active versions | Membership follows that client's storage key. CDP IDs/running state are optional enrichment and may be null; no fixed sleep establishes completeness. |
-| Cookies | Name, domain/path, flags, expiry, size and partition key | `Network.getCookies` for the current page URL; not every origin/browser cookie. |
+| Data                          | Inventory and detail                                                                                                | Scope / completeness                                                                                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| localStorage / sessionStorage | Every exposed key, with redacted values by default                                                                  | Current page realm; sessionStorage is tab/session scoped.                                                                                                                            |
+| IndexedDB                     | Every database/store/index, key paths and entry counts; optional first `STORAGE_DUMP_IDB_RECORDS` records per store | Records are a requested sample, omitted by default. Reported transport/serialization failures become area errors; arbitrary structured-clone types are not a lossless backup format. |
+| CacheStorage                  | Every cache and all provider pages of request URL/method/status/header metadata                                     | No cached response-body download. A provider that stops before its declared total fails that area.                                                                                   |
+| Service workers               | `navigator.serviceWorker.getRegistrations()` in the selected page; scope and installing/waiting/active versions     | Membership follows that client's storage key. CDP IDs/running state are optional enrichment and may be null; no fixed sleep establishes completeness.                                |
+| Cookies                       | Name, domain/path, flags, expiry, size and partition key                                                            | `Network.getCookies` for the current page URL; not every origin/browser cookie.                                                                                                      |
 
 `complete:true` means every requested inventory area succeeded in this observation, not that all values/records/bodies or browser-wide state were captured. Areas are sampled at different times. An origin change or failed registration inventory is an error, not an empty result. `storage-measure-check` has a different scope: its cookie inventory is browser-wide while its document storage is page-scoped.
 
@@ -38,7 +40,18 @@ Use `live-har-monitor` for request/status/timing inventory, `network-body-har-fe
 These recipes, `network-measure-check`, and plan `observe.network` include the selected target and Chrome's protocol-related iframe, dedicated-worker, shared-worker and service-worker children recursively. They do not discover unrelated browser targets or infer ownership from a shared origin/URL. A shared/service worker that Chrome does not expose in that relationship needs explicit target selection. Automatic descendant capture requires a direct page, iframe or worker connection; browser-wide and generic scoped-session views disclose unavailable coverage.
 
 ```json chrome=query
-{"file":"<returned-har-path>","pointer":"/log/entries","where":[{"path":"/request/url","op":"contains","value":"<observed-api-fragment>"}],"select":["/request/url","/response/status","/time"]}
+{
+  "file": "<returned-har-path>",
+  "pointer": "/log/entries",
+  "where": [
+    {
+      "path": "/request/url",
+      "op": "contains",
+      "value": "<observed-api-fragment>"
+    }
+  ],
+  "select": ["/request/url", "/response/status", "/time"]
+}
 ```
 
 Run that input with MCP `query` or `/cli query --input <file> --json`. Copy the selected row's `sourcePointer` into a fresh `query` with `offset:0` to inspect its full request/response record, or search the captured body file with Octocode. Keep the request identity and session/frame boundary: redirects and separate sessions can reuse request IDs. Read response bodies from the body capture or an explicitly enabled Network session's `Network.getResponseBody` after completion; metadata alone does not establish content. CDP body reads can fail after eviction, which remains unavailable evidence. [Capture and search commands](evidence-files.md#capture-once-then-search)

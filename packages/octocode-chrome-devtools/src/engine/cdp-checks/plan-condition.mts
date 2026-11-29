@@ -10,9 +10,15 @@ export const exceptionMessage = (details: Payload): string =>
 
 const conditionExpression = (condition: PageCondition) => `(() => {
         const c = ${JSON.stringify(condition)};
+        const matchUrl = want => {
+          if (!want) return true;
+          if (location.href === want) return true;
+          if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(want) || want.startsWith('//')) return false;
+          try { return new URL(want, location.href).href === location.href; } catch { return false; }
+        };
         const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || '1') > 0; };
         return { ready: document.readyState !== 'loading', url: location.href, title: document.title,
-          matched: (!c.url || location.href === c.url) && (!c.selector || [...document.querySelectorAll(c.selector)].some(visible)) && (!c.text || document.body?.innerText.includes(c.text)) };
+          matched: matchUrl(c.url) && (!c.selector || [...document.querySelectorAll(c.selector)].some(visible)) && (!c.text || document.body?.innerText.includes(c.text)) };
       })()`;
 
 // A navigation that replaces the context reads as "not yet"; any other failure stops the wait.
@@ -64,7 +70,9 @@ export async function waitCondition(
       );
       progress += 1000;
     }
-    await sleep(100);
+    const sleepMs = Math.min(100, timeoutMs - (Date.now() - started));
+    if (sleepMs <= 0) break;
+    await sleep(sleepMs);
   } while (Date.now() - started < timeoutMs);
   throw new Error(
     `Condition timed out: ${JSON.stringify(condition)}${observed ? pageState(observed) : ''}`

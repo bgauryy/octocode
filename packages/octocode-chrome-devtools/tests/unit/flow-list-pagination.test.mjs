@@ -19,7 +19,11 @@ for (const surface of ['mcp', 'cli'])
     fixture(
       async ({ client, skill, cwd }) => {
         await build({
-          entryPoints: ['flow-command', 'flows/flow-core'].map(
+          entryPoints: [
+            'flow-command',
+            'flows/flow-core',
+            'cdp-checks/plan-validate',
+          ].map(
             name =>
               new URL(`../../src/engine/${name}.mts`, import.meta.url).pathname
           ),

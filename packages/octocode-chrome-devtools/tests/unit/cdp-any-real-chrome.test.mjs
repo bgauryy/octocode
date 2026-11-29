@@ -4,7 +4,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createConnection } from 'node:net';
-import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -92,11 +91,9 @@ test(
           let next = first.data.next;
           assert.ok(next, 'a first page of 25 leaves a continuation');
           while (next) {
-            const { command, args } = next.continue;
-            const page = JSON.parse(
-              spawnSync(command, args, { encoding: 'utf8' }).stdout
-            );
-            names.push(...page.domains.map(row => row.name));
+            assert.equal(next.tool, 'query');
+            const page = (await ok(next.tool, next.query)).data;
+            names.push(...page.rows.map(row => row.value.name));
             next = page.next;
           }
           assert.deepEqual(

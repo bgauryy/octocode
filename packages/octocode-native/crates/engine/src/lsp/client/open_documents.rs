@@ -146,6 +146,11 @@ impl OpenDocuments {
         self.lru.clear();
     }
 
+    /// The URIs of every open document, oldest first.
+    pub(super) fn uris(&self) -> Vec<String> {
+        self.lru.iter().cloned().collect()
+    }
+
     pub(super) fn version(&self, uri: &str) -> Option<i32> {
         self.versions.get(uri).copied()
     }

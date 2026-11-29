@@ -13,7 +13,7 @@ export type ParamDefinition = {
   max?: number;
   /** string: the only accepted values. */
   enum?: string[];
-  /** string: a regular expression the whole value must match. */
+  /** string: a regular expression tested against the value; anchors require a whole-string match. */
   pattern?: string;
 };
 export type FlowArea =

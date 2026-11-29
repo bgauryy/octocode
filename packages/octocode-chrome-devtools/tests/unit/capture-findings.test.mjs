@@ -20,7 +20,7 @@ test('summary, warnings and finding continuations return each finding exactly on
     );
     const expected = [...errors, ...findings];
     const result = await shape(work, expected.join('\n'), '', 'check');
-    const inline = [...result.summary, ...result.warnings];
+    const inline = [...(result.summary ?? []), ...(result.warnings ?? [])];
     const restored = [...inline];
     let next = result.next.findings;
     assert(next, 'findings beyond the inline budget must have a continuation');

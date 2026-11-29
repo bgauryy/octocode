@@ -188,3 +188,22 @@ export function cookieKey(c: CookieRecord) {
       : '',
   ].join('\u0000');
 }
+
+/** After identity matching, verify the attributes actually sent; return names, never values. */
+export function cookieAttributeDifferences(
+  expected: CookieParam,
+  observed: CookieRecord
+) {
+  const stored = toSetCookie(observed);
+  // Scope and partition have already been matched by cookieKey. URL is an input
+  // for deriving that scope, not a field Chrome returns on a stored cookie.
+  const identity = new Set(['name', 'domain', 'path', 'partitionKey', 'url']);
+  return Object.entries({ ...expected, expires: expected.expires })
+    .filter(
+      ([field, value]) =>
+        !identity.has(field) &&
+        (value !== undefined || field === 'expires') &&
+        Reflect.get(stored, field) !== value
+    )
+    .map(([field]) => field);
+}

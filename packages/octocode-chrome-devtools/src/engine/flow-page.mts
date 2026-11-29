@@ -1,7 +1,9 @@
 import { capturePath } from './capture-path.mjs';
 import { chromeOutputLimits as limits } from './chrome-contract.mjs';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
+import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
@@ -108,9 +110,10 @@ export async function flowPage(
       // One source per page: the URL a step reached, else the last one reached on its target, else
       // the selection URL. The saved result keeps every raw field.
       const { capturedAt, selectedUrl, frameId, title, ...location } = origin;
-      const url = location.url ?? lastUrl.get(row.targetId) ?? selectedUrl;
+      const scopeKey = `${String(row.targetId ?? '')}\0${String(frameId ?? '')}\0${String(row.sessionId ?? '')}`;
+      const url = location.url ?? lastUrl.get(scopeKey) ?? selectedUrl;
       delete location.url;
-      if (url) lastUrl.set(row.targetId, url);
+      if (url) lastUrl.set(scopeKey, url);
       const identity = {
         ...location,
         ...(url ? { url } : {}),
@@ -147,32 +150,64 @@ export async function flowPage(
     ) {
       if (row.op === 'extract') {
         const next = pageQuery(artifact);
-        const result = await execute(
-          process.execPath,
-          [queryScript, ...argumentsFor(next.query)],
-          { maxBuffer: 1024 * 1024, timeout: 10000, cwd: workspace }
-        );
-        const page = parse(result.stdout);
-        delete page.index;
-        delete page.indexReused;
-        if (page.next?.continue)
-          page.next = readerRoute(
-            page.next.continue.args.slice(1),
-            'query',
-            workspace
+        const rawBytes = readFileSync(artifact);
+        let inlinePage: Record<string, unknown> | null = null;
+        if (rawBytes.length <= limits.extractionBytes) {
+          const parsedItems = parse(rawBytes.toString('utf8'));
+          if (
+            Array.isArray(parsedItems) &&
+            parsedItems.length <= limits.extractionRows
+          ) {
+            const candidate = {
+              file: resolve(workspace, next.query.file),
+              sha256: createHash('sha256').update(rawBytes).digest('hex'),
+              scanned: parsedItems.length,
+              matched: parsedItems.length,
+              cursor: 0,
+              returned: parsedItems.length,
+              rows: parsedItems.map((value, sourceIndex) => ({
+                sourceIndex,
+                sourcePointer: `/${sourceIndex}`,
+                value,
+              })),
+            };
+            if (
+              Buffer.byteLength(JSON.stringify(candidate)) <=
+              limits.extractionBytes
+            )
+              inlinePage = candidate;
+          }
+        }
+        if (inlinePage) {
+          row.data = inlinePage;
+        } else {
+          const result = await execute(
+            process.execPath,
+            [queryScript, ...argumentsFor(next.query)],
+            { maxBuffer: 1024 * 1024, timeout: 10000, cwd: workspace }
           );
-        if (page.next) page.next.query.limit = limits.continuationRows;
-        for (const item of page.rows)
-          if (item.next?.continue)
-            item.next = readerRoute(
-              item.next.continue.args.slice(1),
-              'artifact',
+          const page = parse(result.stdout);
+          delete page.index;
+          delete page.indexReused;
+          if (page.next?.continue)
+            page.next = readerRoute(
+              page.next.continue.args.slice(1),
+              'query',
               workspace
             );
-        row.data =
-          Buffer.byteLength(JSON.stringify(page)) <= limits.extractionBytes
-            ? page
-            : { next: pageQuery(artifact, '', 0, limits.continuationRows) };
+          if (page.next) page.next.query.limit = limits.continuationRows;
+          for (const item of page.rows)
+            if (item.next?.continue)
+              item.next = readerRoute(
+                item.next.continue.args.slice(1),
+                'artifact',
+                workspace
+              );
+          row.data =
+            Buffer.byteLength(JSON.stringify(page)) <= limits.extractionBytes
+              ? page
+              : { next: pageQuery(artifact, '', 0, limits.continuationRows) };
+        }
       } else {
         const text = readFileSync(artifact, 'utf8');
         row.data =

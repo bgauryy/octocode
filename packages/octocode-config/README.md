@@ -8,9 +8,8 @@ packages, and the standalone skills bundle it. The native runtime resolves
 settings from the same contract; `npx octocode-mcp config list` shows the result (inside
 this repository, `npx octocode-mcp` runs the workspace build).
 
-The root entry uses Node builtins only. The `./schema` (research tools) and
-`./chrome` (Chrome DevTools) subpaths re-export `@octocodeai/octocode-core` for
-interfaces.
+The root entry uses Node builtins only. The `./schema` (research tools)
+subpath re-exports `@octocodeai/octocode-core` for interfaces.
 
 ## The one place configuration is known
 

@@ -9,6 +9,7 @@ import {
 import { performTrusted } from '../../dist/engine/cdp-checks/dom-pointer.mjs';
 import { coreBodyJs } from '../../dist/engine/cdp-checks/dom-page-scripts.mjs';
 import { frameScope } from '../../dist/engine/cdp-checks/plan-scopes.mjs';
+import { actionabilityReason } from '../../dist/engine/cdp-checks/dom-failure.mjs';
 import {
   locateAndCheck,
   locateWhenReady,
@@ -401,6 +402,213 @@ test('fill uses native focus before selecting text and dispatching insertText', 
   const insertIndex = sent.findIndex(row => row.method === 'Input.insertText');
   assert.ok(focusIndex >= 0 && insertIndex > focusIndex);
   assert.deepEqual(sent[focusIndex].params, { objectId: 'choice' });
+});
+
+function textInputRealm({
+  cancelSelection = false,
+  redirectSelection = false,
+  rejectType,
+} = {}) {
+  let selected = false;
+  const field = selectRealm(options([['', 'Choose']]), undefined, {
+    localName: 'input',
+    type: 'text',
+    value: 'original',
+    select() {
+      selected = true;
+    },
+  });
+  const send = field.cdp.send;
+  field.cdp.send = async (method, params) => {
+    const result = await send(method, params);
+    if (method === 'Input.dispatchKeyEvent') {
+      if (params.commands?.includes('selectAll')) {
+        if (rejectType === params.type)
+          throw new Error('Native selection acknowledgment failed');
+        if (!cancelSelection) selected = true;
+        if (redirectSelection)
+          field.document.activeElement = {
+            localName: 'input',
+            ownerDocument: field.document,
+            getAttribute: () => null,
+          };
+      } else if (
+        params.type === 'keyUp' &&
+        params.key === undefined &&
+        rejectType === 'keyUp'
+      ) {
+        throw new Error('Native selection release acknowledgment failed');
+      } else if (params.key === 'Delete' && params.type === 'rawKeyDown') {
+        field.element.value = selected ? '' : field.element.value.slice(0, -1);
+        selected = false;
+      } else if (params.text && params.type === 'keyDown') {
+        field.element.value += params.text;
+      }
+    } else if (method === 'Input.insertText')
+      field.element.value += params.text;
+    return result;
+  };
+  return field;
+}
+
+for (const action of ['fill', 'type'])
+  test(`${action} uses native selectAll and verifies complete replacement without page selection mutation`, async () => {
+    const field = textInputRealm();
+    field.element.select = () => {
+      throw new Error('Page select must not run');
+    };
+    field.element.setSelectionRange = () => {
+      throw new Error('Page selection range must not run');
+    };
+    const { details } = await actInRealm(field.cdp, { action, value: 'new' });
+    assert.equal(details.acted, true);
+    assert.equal(details.verified, true);
+    assert.equal(details.after.state.value, 'new');
+    const calls = field.sent;
+    const focus = calls.findIndex(row => row.method === 'DOM.focus');
+    const selectAll = calls.findIndex(row =>
+      row.params?.commands?.includes('selectAll')
+    );
+    const deletion = calls.findIndex(row => row.params?.key === 'Delete');
+    assert.ok(focus >= 0 && selectAll > focus && deletion > selectAll);
+    assert.deepEqual(calls[selectAll].params, {
+      type: 'rawKeyDown',
+      commands: ['selectAll'],
+    });
+    assert.deepEqual(calls[selectAll + 1].params, { type: 'keyUp' });
+    assert.ok(
+      calls
+        .slice(selectAll + 2, deletion)
+        .some(
+          row =>
+            row.method === 'Runtime.callFunctionOn' &&
+            row.params.functionDeclaration.includes('isFocused')
+        )
+    );
+    assert.ok(
+      !calls.some(row =>
+        row.params?.functionDeclaration?.includes('selectNodeContents')
+      )
+    );
+  });
+
+for (const rejectType of ['rawKeyDown', 'keyUp'])
+  test(`native selection ${rejectType} acknowledgment failure prevents delete and insertion`, async () => {
+    const field = textInputRealm({ rejectType });
+    const { details } = await actInRealm(field.cdp, {
+      action: 'fill',
+      value: 'new',
+    });
+    assert.equal(details.operation, 'input-failed');
+    assert.match(details.error, /Native selection.*acknowledgment failed/);
+    assert.equal(details.outcomeUncertain, true);
+    assert.equal(field.element.value, 'original');
+    assert.ok(
+      !field.sent.some(
+        row => row.params?.key === 'Delete' || row.method === 'Input.insertText'
+      )
+    );
+  });
+
+test('a native selection event that redirects focus prevents replacement input', async () => {
+  const field = textInputRealm({ redirectSelection: true });
+  const { details } = await actInRealm(field.cdp, {
+    action: 'fill',
+    value: 'new',
+  });
+  assert.equal(details.operation, 'not-focused');
+  assert.equal(field.element.value, 'original');
+  assert.ok(
+    !field.sent.some(
+      row => row.params?.key === 'Delete' || row.method === 'Input.insertText'
+    )
+  );
+});
+
+test('page cancellation of native selection remains visible as exact-value verification failure', async () => {
+  const field = textInputRealm({ cancelSelection: true });
+  const { details } = await actInRealm(field.cdp, {
+    action: 'fill',
+    value: 'new',
+  });
+  assert.equal(details.verified, false);
+  assert.deepEqual(details.expected, { value: 'new', got: 'originanew' });
+  assert.equal(
+    field.sent.filter(row => row.params?.commands?.includes('selectAll'))
+      .length,
+    1,
+    'selection is not retried'
+  );
+  assert.equal(
+    field.sent.filter(row => row.method === 'Input.insertText').length,
+    1,
+    'insertion is not retried'
+  );
+});
+
+for (const action of ['fill', 'type'])
+  for (const readonly of ['input', 'textarea', 'aria'])
+    test(`${action} waits on ${readonly} readonly state without sending input`, async () => {
+      const field = textInputRealm();
+      if (readonly === 'aria') {
+        field.element.localName = 'div';
+        field.element.isContentEditable = true;
+        field.element.innerText = 'original';
+        field.element.getAttribute = name =>
+          name === 'aria-readonly' ? 'true' : null;
+      } else {
+        field.element.localName = readonly;
+        field.element.readOnly = true;
+      }
+      const { details } = await actInRealm(
+        field.cdp,
+        { action, value: 'new' },
+        { waitMs: 1 }
+      );
+      assert.equal(details.operation, 'blocked-by-actionability');
+      assert.equal(details.readOnly, true);
+      assert.equal(details.before.value, 'original');
+      assert.equal(details.acted, false);
+      assert.match(details.error, /read-only/);
+      assert.match(actionabilityReason(details), /read-only/);
+      assert.equal(field.element.value, 'original');
+      assert.ok(!field.sent.some(row => row.method.startsWith('Input.')));
+    });
+
+test('text replacement waits for readonly to clear and still verifies the final value', async () => {
+  const field = textInputRealm();
+  field.element.readOnly = true;
+  const send = field.cdp.send;
+  let checks = 0;
+  field.cdp.send = async (method, params) => {
+    if (
+      method === 'Runtime.callFunctionOn' &&
+      params.functionDeclaration.includes('checkElement(this')
+    ) {
+      if (++checks === 2) field.element.readOnly = false;
+    }
+    if (method.startsWith('Input.'))
+      assert.equal(field.element.readOnly, false);
+    return send(method, params);
+  };
+  const { details } = await actInRealm(field.cdp, {
+    action: 'fill',
+    value: 'new',
+  });
+  assert.equal(checks, 2);
+  assert.equal(details.readOnly, false);
+  assert.equal(details.verified, true);
+  assert.equal(field.element.value, 'new');
+});
+
+test('readonly controls remain eligible for focus and pointer actions', async () => {
+  const field = textInputRealm();
+  field.element.readOnly = true;
+  for (const action of ['focus', 'click']) {
+    const { details } = await actInRealm(field.cdp, { action });
+    assert.equal(details.canOperate, true);
+    assert.equal(details.acted, true);
+  }
 });
 
 test('a native focus redirected by a focus trap sends no keyboard input', async () => {

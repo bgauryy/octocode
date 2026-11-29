@@ -1,11 +1,8 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { z } from 'zod';
 import { defineCommand, parseCommandInput } from '@octocodeai/mcp-to-cli';
-import {
-  getPublicToolCatalog,
-  TOOL_DEFINITIONS,
-} from '@octocodeai/config/schema';
 import { spec, runCli } from '../dist/runtime.js';
 import { validatePlan } from '../dist/engine/cdp-checks/plan-validate.mjs';
 import { rawCommands } from '../dist/engine/cli-catalog.mjs';
@@ -16,17 +13,37 @@ import { expandFlow, resolveParams } from '../dist/engine/flows/flow-core.mjs';
 // native=<tool> or plan; config is syntax-only. Shell is tokenized, never
 // executed. Raw/external/unclassified examples stay visible in the report.
 const root = resolve(import.meta.dirname, '..');
-const native = new Map(
-  getPublicToolCatalog().tools.map(tool => [
-    tool.name,
-    defineCommand({
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-      run: () => {},
-    }),
-  ])
+const nativeContractFile = resolve(
+  root,
+  '../octocode-config/contract/tool-contract.json'
 );
+const native = (() => {
+  if (!existsSync(nativeContractFile)) return null;
+  const contract = JSON.parse(readFileSync(nativeContractFile, 'utf8'));
+  const defs = contract.$defs ?? {};
+  return new Map(
+    (contract.tools ?? []).map(tool => {
+      const inputJson = { ...tool.inputSchema, $defs: defs };
+      const querySchema = z.fromJSONSchema({
+        ...tool.querySchema,
+        $defs: defs,
+      });
+      return [
+        tool.name,
+        {
+          command: defineCommand({
+            name: tool.name,
+            description: tool.title ?? tool.name,
+            inputSchema: inputJson,
+            run: () => {},
+          }),
+          inputValidator: z.fromJSONSchema(inputJson),
+          querySchema,
+        },
+      ];
+    })
+  );
+})();
 
 /** Extract source text and its location; no copied examples or evaluated shell. */
 export function examplesIn(markdown, file = '<markdown>') {
@@ -61,17 +78,19 @@ export function examplesIn(markdown, file = '<markdown>') {
   return examples;
 }
 
-export function readExamples() {
-  const files = [resolve(root, 'README.md')];
+export function readExamples(directory = root) {
+  const files = readdirSync(directory, { withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.md'))
+    .map(entry => resolve(directory, entry.name));
   for (const folder of ['docs', 'skills'])
-    for (const path of readdirSync(resolve(root, folder), {
+    for (const path of readdirSync(resolve(directory, folder), {
       recursive: true,
     }))
-      if (path.endsWith('.md')) files.push(resolve(root, folder, path));
+      if (path.endsWith('.md')) files.push(resolve(directory, folder, path));
   return files
     .sort()
     .flatMap(file =>
-      examplesIn(readFileSync(file, 'utf8'), relative(root, file))
+      examplesIn(readFileSync(file, 'utf8'), relative(directory, file))
     );
 }
 
@@ -132,14 +151,17 @@ export function shellWords(line) {
 }
 
 function validateNative(name, input) {
-  const command = native.get(name);
-  if (!command) throw Error(`Unknown native tool ${name}`);
+  if (!native) return;
+  const entry = native.get(name);
+  if (!entry) throw Error(`Unknown native tool ${name}`);
+  entry.inputValidator.parse(input);
   parseCommandInput(
-    command,
-    command.flags.some(flag => flag.property === 'input') ? { input } : input
+    entry.command,
+    entry.command.flags.some(flag => flag.property === 'input')
+      ? { input }
+      : input
   );
-  for (const query of input.queries ?? [])
-    TOOL_DEFINITIONS[name].schema.parse(query);
+  for (const query of input.queries ?? []) entry.querySchema.parse(query);
 }
 
 function validateChrome(name, input) {

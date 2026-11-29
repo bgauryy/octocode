@@ -58,12 +58,14 @@ pub(super) fn reuse_checkout(
         return Ok(None);
     }
     let withheld = git::withheld_paths(listed);
-    let size = storage::checked_out_size(clone_dir);
+    let measured = storage::measure_checkout(clone_dir);
+    let size = measured.bytes;
     // A reuse re-measures: what the byte cap reads stays current.
     let _ = storage::record_size(clone_dir, size);
     let checkout = Checkout {
         commit_sha: reference.to_ascii_lowercase(),
         size,
+        files: measured.files,
         symlinks: inspection.symlinks,
         root_files: plan.root_files(clone_dir),
         withheld,
@@ -168,11 +170,13 @@ fn publish_stage(
     clone_dir: &Path,
 ) -> Result<Checkout, GitError> {
     let context = plan.context;
-    let size = storage::checked_out_size(stage);
+    let measured = storage::measure_checkout(stage);
+    let size = measured.bytes;
     storage::record_size(stage, size)?;
     let checkout = Checkout {
         commit_sha: commit_sha.to_owned(),
         size,
+        files: measured.files,
         symlinks: git::present_symlinks(stage, staged.links),
         root_files: plan.root_files(stage),
         withheld: staged.withheld,

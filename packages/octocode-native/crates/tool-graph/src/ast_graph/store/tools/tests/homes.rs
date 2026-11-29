@@ -411,3 +411,65 @@ fn single_file_graph_is_exact_fresh_and_distinct_from_parent() {
     assert_eq!(stale["rows"].as_array().unwrap().len(), 1, "{stale}");
     assert_ne!(build("app/a.ts")["graph"], file["graph"]);
 }
+
+/// The snapshot id a stats query at `path` answered from.
+fn stats(dir: &Fixture, path: &str) -> Value {
+    let out = call(
+        &dir.0,
+        ToolId::GraphQuery,
+        json!({"operation":"stats","path":path}),
+    );
+    if out.get("error").is_some() {
+        return out;
+    }
+    json!({"graph": out["graph"]["id"]})
+}
+
+/// A directory inside a built graph's scope reads that graph.
+#[test]
+fn a_path_below_a_built_scope_reads_the_snapshot_that_covers_it() {
+    let dir = Fixture::new();
+    dir.write("pkg/inner/a.ts", "export const a = 1;\n");
+    let built = call(&dir.0, ToolId::GraphBuild, json!({"path": "pkg"}));
+    let below = stats(&dir, "pkg/inner");
+    assert!(below.get("error").is_none(), "{below}");
+    assert_eq!(below["graph"], built["graph"], "{below}");
+}
+
+/// Of several covering snapshots the deepest root wins even when an
+/// enclosing one is newer; among one root the newest wins.
+#[test]
+fn the_nearest_covering_root_wins_then_the_newest_snapshot() {
+    let dir = Fixture::new();
+    dir.write("pkg/inner/deep/a.ts", "export const a = 1;\n");
+    let near = call(&dir.0, ToolId::GraphBuild, json!({"path": "pkg/inner"}));
+    let far = call(&dir.0, ToolId::GraphBuild, json!({"path": "pkg"}));
+    assert_ne!(near["graph"], far["graph"]);
+    let below = stats(&dir, "pkg/inner/deep");
+    assert_eq!(below["graph"], near["graph"], "{below}");
+    assert_eq!(stats(&dir, "pkg")["graph"], far["graph"]);
+    dir.write("pkg/inner/deep/b.ts", "export const b = 1;\n");
+    let newer = call(&dir.0, ToolId::GraphBuild, json!({"path": "pkg/inner"}));
+    assert_ne!(newer["graph"], near["graph"]);
+    let below = stats(&dir, "pkg/inner/deep");
+    assert_eq!(below["graph"], newer["graph"], "{below}");
+}
+
+/// A path no built scope contains (a sibling, or a parent of the scope) keeps
+/// the notFound answer.
+#[test]
+fn a_path_no_snapshot_covers_is_not_found() {
+    let dir = Fixture::new();
+    dir.write("pkg/inner/a.ts", "export const a = 1;\n");
+    dir.write("pkg/other/b.ts", "export const b = 1;\n");
+    call(&dir.0, ToolId::GraphBuild, json!({"path": "pkg/inner"}));
+    for path in ["pkg/other", "pkg"] {
+        let missing = stats(&dir, path);
+        assert!(
+            missing["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("no snapshot for this exact path")),
+            "{missing}"
+        );
+    }
+}

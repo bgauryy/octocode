@@ -45,10 +45,10 @@ known-key lists.
 - The root export exposes generated `CONFIG_FIELDS` and `DEFAULT_CONFIG` for configuration editors.
 - Native management uses the same metadata to validate edits and redact secret values.
 - The CLI transports management requests without adding a second configuration model.
-- `@octocodeai/octocode-core` authors every tool contract, Zod schema,
-  description, and capability-gated schema variants. The `./schema` (research
-  tools) and `./chrome` (Chrome DevTools) subpaths re-export it so interfaces
-  import contracts from one place; the root `.` entry never imports core.
+- `@octocodeai/octocode-core` authors every research-tool contract, Zod schema,
+  description, and capability-gated schema variants. The `./schema` subpath
+  re-exports it so interfaces import contracts from one place; the root `.`
+  entry never imports core.
 - This package owns the generated Rust tool **types** (see below). No surface
   hand-writes a tool wire type in TypeScript or Rust; TypeScript uses core's Zod
   schemas.
@@ -120,7 +120,7 @@ tightening a payload shape is a core schema change, never a hand-written type.
 - Credential source priority applies across aliases before alias priority within the same source; token discovery, refresh, and storage remain native responsibilities.
 - Parsing is deterministic and does not execute shell syntax.
 - Consumers receive explicit environment objects where isolation matters.
-- The root entry uses Node builtins only, so public packages and standalone skills can bundle it without importing another policy owner; only `./schema` and `./chrome` import core. The config-contract generator's Zod declaration and the tests' Ajv are build/test-only; the root entry imports neither.
+- The root entry uses Node builtins only, so public packages and standalone skills can bundle it without importing another policy owner; only `./schema` imports core. The config-contract generator's Zod declaration and the tests' Ajv are build/test-only; the root entry imports neither.
 
 ## Distribution
 

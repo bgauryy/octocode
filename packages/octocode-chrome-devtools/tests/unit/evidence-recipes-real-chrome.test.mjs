@@ -50,7 +50,9 @@ console.error('error-marker');
 fetch('/api.json').then(r => r.json()).then(j => console.debug('debug-marker', j.ok));
 setTimeout(() => { throw new Error('thrown-marker'); }, 50);
 const host = document.getElementById('host').attachShadow({ mode: 'open' });
-host.innerHTML = '<p id="inner">SHADOW-CONTENT-MARKER</p>';
+host.innerHTML = '<p id="inner" class="shadow-item">SHADOW-CONTENT-MARKER</p>';
+const closed = document.getElementById('closed-host').attachShadow({ mode: 'closed' });
+closed.innerHTML = '<p id="closed-inner" class="shadow-item">CLOSED-SHADOW-MARKER</p>';
 `;
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
@@ -63,7 +65,7 @@ const ROUTES = altOrigin => ({
     'text/html',
     `<!doctype html><html><head><title>evidence</title><link rel=stylesheet href=/s.css></head><body>
 <h1>PAGE-HTML-MARKER</h1><ul><li class=item>one</li><li class=item>two</li><li class=item>three</li></ul>
-<div id=host></div><img src=/p.png><img src=/missing.png>
+<div id=host></div><div id=closed-host></div><img src=/p.png><img src=/missing.png>
 <iframe src=/frame></iframe><iframe src="${altOrigin}/frame2"></iframe>
 <script src=/a.js></script></body></html>`,
   ],
@@ -162,7 +164,8 @@ test(
       assert.match(page, /^<!DOCTYPE html>/i);
       assert.ok(page.includes('PAGE-HTML-MARKER'));
       assert.ok(
-        !page.includes('SHADOW-CONTENT-MARKER'),
+        !page.includes('SHADOW-CONTENT-MARKER') &&
+          !page.includes('CLOSED-SHADOW-MARKER'),
         'no shadow content without PAGEHTML_SHADOW'
       );
       assert.ok(
@@ -175,10 +178,25 @@ test(
 
       const shadow = await recipe('page-html', { PAGEHTML_SHADOW: '1' });
       assert.equal(shadow.code, 0, shadow.stdout);
-      assert.match(shadow.read('page.html').toString(), /^<!DOCTYPE html>/i);
-      assert.ok(
-        shadow.read('page.html').toString().includes('SHADOW-CONTENT-MARKER')
-      );
+      const shadowPage = shadow.read('page.html').toString();
+      assert.match(shadowPage, /^<!DOCTYPE html>/i);
+      assert.ok(shadowPage.includes('SHADOW-CONTENT-MARKER'));
+      assert.ok(shadowPage.includes('CLOSED-SHADOW-MARKER'));
+      assert.ok(shadowPage.includes('shadowrootmode="closed"'));
+      assert.equal(shadow.json('html-index.json')[0].shadowRoots, 2);
+
+      const shadowPicked = await recipe('page-html', {
+        PAGEHTML_SHADOW: '1',
+        PAGEHTML_SELECTOR: '.shadow-item',
+      });
+      assert.equal(shadowPicked.code, 0, shadowPicked.stdout);
+      const shadowMatches = shadowPicked
+        .json('html-index.json')
+        .filter(r => r.selector)
+        .map(r => shadowPicked.read(r.file).toString());
+      assert.equal(shadowMatches.length, 2);
+      assert.ok(shadowMatches.some(t => t.includes('SHADOW-CONTENT-MARKER')));
+      assert.ok(shadowMatches.some(t => t.includes('CLOSED-SHADOW-MARKER')));
 
       const framed = await recipe('page-html', { PAGEHTML_FRAMES: '1' });
       assert.equal(framed.code, 0, framed.stdout);

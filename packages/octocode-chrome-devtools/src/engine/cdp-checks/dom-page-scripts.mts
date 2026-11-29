@@ -189,6 +189,7 @@ const CORE_BODY_TEMPLATE = `
       accessibleNameGuess: accessibleNameGuess(element),
       text: shortText(element.innerText || element.textContent),
       visible: isVisible(element, rect, style), disabled: isDisabled(element),
+      readOnly: element.readOnly === true || element.getAttribute('aria-readonly') === 'true',
       stable: rectCheck.stable, covered: Boolean(coveredBy), coveredBy,
       bbox: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
       style: { display: style.display, visibility: style.visibility, opacity: style.opacity, pointerEvents: style.pointerEvents, position: style.position, zIndex: style.zIndex },
@@ -196,8 +197,10 @@ const CORE_BODY_TEMPLATE = `
       canOperate: false, operation: null, pending: false,
     };
     const pointer = ['click', 'dblclick', 'check', 'uncheck', 'hover', 'fill', 'type', 'drag'].includes(action);
+    const editing = action === 'fill' || action === 'type';
     // File inputs are usually visually hidden behind a styled button; upload sets files directly.
-    details.canOperate = action === 'scroll' || (action === 'upload' ? !details.disabled : (details.visible && !details.disabled && (!pointer || (!details.covered && details.stable && style.pointerEvents !== 'none'))));
+    details.canOperate = action === 'scroll' || (action === 'upload' ? !details.disabled : (details.visible && !details.disabled && (!editing || !details.readOnly) && (!pointer || (!details.covered && details.stable && style.pointerEvents !== 'none'))));
+    if (editing && details.readOnly) details.error = 'Target is read-only; wait for it to become editable before replacing text';
 
     if (action === 'inspect' || action === 'wait') {
       details.operation = 'inspected';
@@ -209,7 +212,7 @@ const CORE_BODY_TEMPLATE = `
       else details.pending = true;
     }
     else if (!details.canOperate) details.operation = 'blocked-by-actionability';
-    else if ((action === 'fill' || action === 'type') && !isEditable(element)) details.operation = 'not-fillable';
+    else if (editing && !isEditable(element)) details.operation = 'not-fillable';
     else if ((action === 'check' || action === 'uncheck') && !isCheckable(element)) details.operation = 'not-checkable';
     else if (action === 'select') {
       if (element.localName !== 'select') details.operation = 'not-selectable';
@@ -277,21 +280,6 @@ export const coreBodyJs = (traceEvents: boolean) =>
 export const FOCUSED_FN = `function() {
   ${FOCUS_JS}
   return Boolean(this?.isConnected && isFocused(this));
-}`;
-
-/** Selects an already focused element's whole value, so typed text replaces it. */
-export const SELECT_ALL_FN = `function() {
-  ${FOCUS_JS}
-  const el = this;
-  if (!el?.isConnected) return false;
-  if (!isFocused(el)) return false;
-  const doc = el.ownerDocument;
-  if (el.isContentEditable) {
-    const range = doc.createRange();
-    range.selectNodeContents(el);
-    const sel = doc.getSelection(); sel.removeAllRanges(); sel.addRange(range);
-  } else { try { el.select(); } catch { el.setSelectionRange?.(0, String(el.value).length); } }
-  return true;
 }`;
 
 /** The element and page state after an action. */

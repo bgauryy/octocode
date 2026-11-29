@@ -46,7 +46,10 @@ mod references;
 use diagnostics::anchor_diagnostics;
 pub(super) use diagnostics::{dedupe_diagnostics, diagnostic_items};
 pub(super) use gaps::verify_answer_gaps;
+#[cfg(test)]
+pub(super) use lookups::SEARCHED_MEMBERS;
 pub(super) use lookups::WorkspaceSymbols;
+pub(super) use lookups::directory_members;
 use lookups::*;
 
 /// Label for references found from a verified importer anchor.

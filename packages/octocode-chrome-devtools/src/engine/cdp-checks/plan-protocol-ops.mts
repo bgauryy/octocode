@@ -200,18 +200,21 @@ export async function enablePlanDomains(state: PlanState) {
 /** Activate one installed subscription; unavailable domains remain disclosed on that listener. */
 export async function enableListener(
   state: PlanState,
-  { stream, row }: PendingListener
+  { stream, row }: Pick<PendingListener, 'stream' | 'row'>
 ) {
+  let note: string | undefined;
   try {
     const events = await (
       await routerFor(state, stream.target)
     ).ensureEvents(stream.event);
     if (events.enabled.length) row.enabled = events.enabled;
-    if (events.note) row.note = events.note;
+    note = events.note;
   } catch (error) {
-    row.note = `${stream.event}: enabling its domain failed: ${errorMessage(error)}`;
+    note = `${stream.event}: enabling its domain failed: ${errorMessage(error)}`;
   }
-  if (row.note) state.log(`[WARNING] ${row.note}`);
+  if (note) row.note = note;
+  if (note && note !== stream.activationNote) state.log(`[WARNING] ${note}`);
+  stream.activationNote = note;
 }
 
 async function listen(
@@ -290,10 +293,12 @@ async function waitEvent(
     begin = Date.now();
   // validatePlan only accepts a listener registered by an earlier listen step.
   if (!stream) throw new Error('waitEvent needs an earlier listener');
-  await (await routerFor(state, stream.target)).ensureEvents(stream.event);
+  await enableListener(state, { stream, row });
   while (stream.matched < (step.count ?? 1)) {
     if (Date.now() - begin >= timeout)
-      throw new Error('Event condition timed out');
+      throw new Error(
+        `Event condition timed out${stream.activationNote ? `; ${stream.activationNote}` : ''}`
+      );
     await sleep(50);
   }
   row.observed = stream.observed;
@@ -345,8 +350,18 @@ async function cdpCommand(state: PlanState, current: StepContext) {
   state.artifacts.set(index + 1, artifact);
   if (result.exceptionDetails)
     throw new Error(exceptionMessage(result.exceptionDetails));
-  if (step.after)
-    row.condition = await waitCondition(target, step.after, timeout, state.log);
+  if (step.after) {
+    const remaining = Math.max(
+      0,
+      Date.parse(row.startedAt) + timeout - Date.now()
+    );
+    row.condition = await waitCondition(
+      target,
+      step.after,
+      remaining,
+      state.log
+    );
+  }
   stageSave(current, result);
 }
 
@@ -397,8 +412,18 @@ async function evaluate(state: PlanState, current: StepContext) {
     throw new Error(exceptionMessage(evaluated.exceptionDetails));
   }
   row.data = { result: evaluated.result?.value };
-  if (step.after)
-    row.condition = await waitCondition(target, step.after, timeout, state.log);
+  if (step.after) {
+    const remaining = Math.max(
+      0,
+      Date.parse(row.startedAt) + timeout - Date.now()
+    );
+    row.condition = await waitCondition(
+      target,
+      step.after,
+      remaining,
+      state.log
+    );
+  }
   stageSave(current, evaluated.result?.value);
 }
 

@@ -1,8 +1,7 @@
 // Apply stealth overrides before navigation, then self-test the result on a detector page.
 //
 // Usage:
-//   node packages/octocode-chrome-devtools/scripts/cdp-sandbox.mjs \
-//     packages/octocode-chrome-devtools/scripts/cdp-checks/stealth-check.mjs \
+//   octocode-chrome-devtools /raw check stealth-check \
 //     --port 9222 --stealth --new-tab "about:blank" --timeout 30000
 //
 // Configure the target with STEALTH_CHECK_URL (default: bot.sannysoft.com, a public
@@ -10,22 +9,21 @@
 //
 import { writeFileSync } from 'fs';
 import { join } from 'path';
-
-const TARGET_URL =
-  process.env.STEALTH_CHECK_URL ?? 'https://bot.sannysoft.com/';
 import { verifyStealth } from '../undercover.mjs';
 import type { StealthSession } from '../stealth-session.mjs';
 import { requireDocumentLoad } from './evidence-io.mjs';
 
 export async function run(cdp: StealthSession) {
+  const targetUrl =
+    process.env.STEALTH_CHECK_URL ?? 'https://bot.sannysoft.com/';
   await cdp.send('Page.enable', {});
   await cdp.send('Runtime.enable', {});
 
   if (!cdp.stealthApplied)
     throw new Error('Use --stealth for this dedicated emulation check');
 
-  console.log(`[STATUS] Navigating to ${TARGET_URL}`);
-  await requireDocumentLoad(cdp, TARGET_URL);
+  console.log(`[STATUS] Navigating to ${targetUrl}`);
+  await requireDocumentLoad(cdp, targetUrl);
 
   const result = await verifyStealth(cdp);
   console.log(
@@ -59,13 +57,9 @@ export async function run(cdp: StealthSession) {
     const outPath = join(cdp.outputDir, 'stealth-check.json');
     writeFileSync(
       outPath,
-      JSON.stringify(
-        { targetUrl: TARGET_URL, ...result, detectorPage: page },
-        null,
-        2
-      )
+      JSON.stringify({ targetUrl, ...result, detectorPage: page }, null, 2)
     );
-    console.log(`[ARTIFACT] ${outPath}`);
+    console.log(`[ARTIFACT] STEALTH_CHECK ${outPath}`);
   }
 
   if (page?.failed > 0 || result.failed > 0) process.exitCode = 1;

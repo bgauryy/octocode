@@ -1,7 +1,14 @@
 // Where this workspace's browser sessions are recorded, and which one a command without an explicit
 // port should use. Reads files and probes localhost only, so the sandboxed runner can import it.
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
+import { homedir } from 'os';
+import { dirname, join } from 'path';
 import { OCTOCODE_DIR, PACKAGE_TMP, cdpHttp } from './engine-io.mjs';
 
 export const STATE_SUBPATH = [OCTOCODE_DIR, ...PACKAGE_TMP, 'browser-state'];
@@ -94,6 +101,50 @@ export function recordActiveSession(
     JSON.stringify({ ...active, openedAt: Date.now() }),
     { mode: 0o600 }
   );
+}
+
+/** Clears `active-session.json` when it points at `port` so subsequent calls do not probe a cleaned-up port. */
+export function clearMatchingActiveSession(stateDir: string, port: string) {
+  const file = activeFileIn(stateDir);
+  const active = readJson(file);
+  if (isActive(active) && active.port === port) {
+    try {
+      rmSync(file, { force: true });
+    } catch {
+      // Best effort.
+    }
+  }
+}
+
+/** Machine-level session backup path so orphaned browsers survive deletion of a scratch workspace directory. */
+export function machineSessionFile(port: string): string | null {
+  const override = process.env.OCTO_MACHINE_SESSION_DIR?.trim();
+  const home = process.env.HOME || homedir();
+  const dir =
+    override ||
+    (home ? join(home, OCTOCODE_DIR, 'chrome-devtools', 'sessions') : '');
+  return dir ? join(dir, `cdp-session-${port}.json`) : null;
+}
+
+export function writeMachineSession(port: string, session: TrackedSession) {
+  const file = machineSessionFile(port);
+  if (!file) return;
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, JSON.stringify(session), { mode: 0o600 });
+  } catch {
+    // Best effort inside read-only-home sandboxes.
+  }
+}
+
+export function removeMachineSession(port: string) {
+  const file = machineSessionFile(port);
+  if (!file) return;
+  try {
+    rmSync(file, { force: true });
+  } catch {
+    // Best effort.
+  }
 }
 
 /** The tab the last `open --url` selected on this port, if the active session record names one. */

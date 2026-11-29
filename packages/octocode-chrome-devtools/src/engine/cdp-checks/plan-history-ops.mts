@@ -29,6 +29,8 @@ async function navigateAndWait(
   target.on('Page.frameNavigated', onDocument);
   target.on('Page.navigatedWithinDocument', onSameDocument);
   const timer = setTimeout(() => resolve(false), timeout);
+  const remaining = () =>
+    Math.max(0, Date.parse(row.startedAt) + timeout - Date.now());
   try {
     await trigger();
     if (!(await settled))
@@ -39,7 +41,7 @@ async function navigateAndWait(
     const condition = await waitCondition(
       target,
       step.after || {},
-      timeout,
+      remaining(),
       state.log
     );
     row.condition = condition;

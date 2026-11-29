@@ -1,39 +1,58 @@
 # Combined browser flows and focused evidence
 
-Use a plan for a sequence of known actions, waits, and reads. End with an observation that shows whether the page reached the expected state.
+Use a plan for dependent actions whose targets and expected outcomes are already known. When the next action depends on an unseen menu, popup or result, end the current plan with the needed read, then decide from that evidence. A new task does not require a new flow or a custom script.
 
-```bash
-octocode-chrome-devtools /raw run --port 9222 --target <id> --plan /absolute/plan.json
+```sh external=input-file
+octocode-chrome-devtools /cli run --input /absolute/run-input.json --json
 ```
 
-`run --json` or `run --plan -` (stdin) can supply the same JSON. Prefer a file for large plans; execution stages a private file rather than putting the plan in process arguments or environment. The capture saves the complete plan. `run --dry-run` validates without contacting Chrome. Unknown fields, invalid actions and unsupported operations fail before any step. Each step resolves its current target, emits progress, saves results and stops the flow on failure, unless the step is `optional` (below). Diagnose failures before trying another plan. The executor never repeats a failed mutation automatically.
+The typed CLI and MCP accept the same input object below: `connection` identifies the observed browser target, and `plan` carries the work. `--input -` reads that object from stdin; `--json` selects JSON output. Prefer a file or stdin for large inputs. Execution stages a private plan file and saves the complete plan with its results.
 
-```json plan
+For a **plan-only** file, the raw engine route is `octocode-chrome-devtools /raw run --plan /absolute/plan.json --dry-run`; it validates without contacting Chrome. Raw `--json` supplies plan JSON, whereas typed CLI `--json` controls output. Unknown fields, invalid actions and unsupported operations fail before any step. Each step resolves its current target, saves results and stops on failure unless marked `optional`. The executor never repeats a failed mutation automatically.
+
+```json chrome=run
 {
-  "waitMs": 8000,
-  "observe": { "network": true, "afterMs": 0 },
-  "steps": [
-    {
-      "op": "goto",
-      "url": "https://example.com",
-      "after": { "selector": "input[type=search]" }
+  "connection": {
+    "port": 9222,
+    "target": "<observed-target-id>"
+  },
+  "plan": {
+    "waitMs": 8000,
+    "observe": {
+      "network": true,
+      "afterMs": 0
     },
-    {
-      "op": "act",
-      "role": "textbox",
-      "name": "Search",
-      "action": "fill",
-      "value": "browser"
-    },
-    {
-      "op": "act",
-      "role": "button",
-      "name": "Search",
-      "action": "click",
-      "after": { "text": "Results" }
-    },
-    { "op": "extract", "selector": "main a", "fields": ["text", "href"] }
-  ]
+    "steps": [
+      {
+        "op": "goto",
+        "url": "https://example.com",
+        "after": {
+          "selector": "input[type=search]"
+        }
+      },
+      {
+        "op": "act",
+        "role": "textbox",
+        "name": "Search",
+        "action": "fill",
+        "value": "browser"
+      },
+      {
+        "op": "act",
+        "role": "button",
+        "name": "Search",
+        "action": "click",
+        "after": {
+          "text": "Results"
+        }
+      },
+      {
+        "op": "extract",
+        "selector": "main a",
+        "fields": ["text", "href"]
+      }
+    ]
+  }
 }
 ```
 
@@ -45,9 +64,10 @@ Use the page's observed labels and selectors; this example is a plan shape, not 
 | `history`    | `direction` `back` or `forward`: moves one session-history entry of the root page and waits for the commit (or same-document navigation) and document readiness; fails without navigating when no such entry exists. `after` adds task readiness. Element refs from before a full-document move recover by role and name or fail as stale.                                                                                                                    |
 | `reload`     | Reloads the root page (`ignoreCache: true` bypasses the HTTP cache) and waits like `goto`. `after` adds task readiness.                                                                                                                                                                                                                                                                                                                                       |
 | `act`        | `action` and explicit `ref`, `selector`, or exact `role` + `name`; trusted input and actionability checks; foregrounds the owning page, including isolated frames. Optional `value`, `key`, `toRef`, `toSelector`.                                                                                                                                                                                                                                            |
-| `wait`       | A visible element target, a text `value`, or an `after` condition `{text?, selector?, url?}` alone; no action. With none of them it fails with `wait needs after: {text                                                                                                                                                                                                                                                                                       | selector | url} (or value for text)`. |
+| `wait`       | A visible element target, a text `value`, or an `after` condition `{text?, selector?, url?}` alone; no action. At least one condition is required.                                                                                                                                                                                                                                                                                                            |
 | `extract`    | CSS `selector`; all matches saved. `fields`: `text`, `href`, `value`, `role`, `name`; default text + href. `name` reads aria-label/name attributes, not computed accessible name. Zero matches return an empty result with a `note` and the plan continues; `allowEmpty: false` makes zero matches fail the plan.                                                                                                                                             |
 | `cdp`        | Any installed `Domain.method`, optional object `params`; saves the full result. Runtime exceptions fail.                                                                                                                                                                                                                                                                                                                                                      |
+| `evaluate`   | Application-specific `expression`, optional `awaitPromise`; exceptions fail and results are saved. Use when the needed state or operation has no native equivalent.                                                                                                                                                                                                                                                                                           |
 | `readStream` | String or referenced `handle`, optional `size` (1–1048576, default 65536); saves every IO.read chunk through EOF as JSONL, then closes unless `close: false`.                                                                                                                                                                                                                                                                                                 |
 | `listen`     | Unique `id`, `event` as Domain.event, optional `where` mapping JSON pointers in the payload to scalar equality tests; streams every event into JSONL, counts matches separately.                                                                                                                                                                                                                                                                              |
 | `waitEvent`  | Earlier `listener` id, optional positive `count` (default 1); waits within the step readiness deadline.                                                                                                                                                                                                                                                                                                                                                       |
@@ -55,7 +75,7 @@ Use the page's observed labels and selectors; this example is a plan shape, not 
 | `snapshot`   | The `snapshot` recipe on the plan's page (or `session`): refs for controls, saved to `page-snapshot.json`, which later `ref` targets of the same target use. Optional `options`: exactly the standalone `snapshot` options (`SNAPSHOT_DEPTH`, `SNAPSHOT_MAX`, `SNAPSHOT_PAGE`, `SNAPSHOT_ROOT`, `SNAPSHOT_OUTLINE`, `SNAPSHOT_STDOUT`, `SNAPSHOT_WAIT_*`, ...), validated before the browser is touched; an unmet wait fails the step. No `after` or `frame`. |
 | `screenshot` | The `screenshot` recipe on the plan's page (or `session`), saved as an image with its manifest. Optional `options`: exactly the standalone `screenshot` options (`SHOT_FULL` tiles, `SHOT_SELECTOR` element, `SHOT_SCALE`, `SHOT_FORMAT`, `SHOT_QUALITY`, `SHOT_ANNOTATE`); a missing element fails the step. No `after` or `frame`.                                                                                                                          |
 
-A plan allows one `snapshot` and one `screenshot` step, since each writes fixed file names in the run folder. Both take no other fields; `frame` and `after` are refused because the recipes capture a whole target, not a child frame or a condition.
+A plan may include multiple `snapshot` and `screenshot` steps: the first writes in the run folder (`page-snapshot.json`, `screenshot-manifest.json`), and subsequent captures write under `step-<n>/` so earlier captures are never overwritten while `act` refs advance to the latest snapshot. The reply's inline `snapshot` reflects the final snapshot step. Both take no `frame` or `after` fields because the recipes capture a whole target, not a child frame or a postcondition.
 
 Every step accepts `optional: true` (boolean; anything else fails validation before connecting). When an optional step fails, its row stays `failed` with `optional: true` and its error, the plan continues, and its `after` is not evaluated. The result lists each one in `failedOptionalSteps` (the flow page repeats it, and a later required failure's summary names them) and counts only finished steps in `completedSteps`. A plan whose only failures are optional is `ok`. A required failure still stops the plan, and an optional step that times out may have changed the page: inspect before relying on it.
 
@@ -99,6 +119,15 @@ Optional `frame` scopes a step. Use `{"selector":"iframe[title='Payment']"}` for
 `observe.network` attaches listeners before steps. `afterMs` is additional observation time after the flow, default zero. Completed, failed, redirected and pending requests remain in network artifacts. This observer captures metadata, not response bodies; use the body recipe or raw CDP for those. Related iframe and worker capture follows [Chrome's target relationship](storage-and-network.md#request-inventory-then-detail), with session provenance and per-target domain/errors in `targetEvents`. Traffic preceding attachment remains unobserved; new children pause during capture setup, which can affect timing. All executor results are saved through digest-pinned artifact continuations.
 
 ## Adaptive navigation and advanced plans
+
+| Missing information                                | Use the existing mechanism                                                                                                              |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| The next control or destination is unknown         | Read a snapshot or targeted extraction, then choose the next transition.                                                                |
+| A later native command needs a prior result        | Bind `$step` and a JSON pointer; do not copy handles into page globals.                                                                 |
+| A completion is reported as an event               | Install `listen` before the trigger, then `waitEvent` and `$event`.                                                                     |
+| A long response is a protocol stream               | Use `readStream` and read the saved bytes through continuations.                                                                        |
+| A known transition is reused with different values | Inspect and adapt a flow's complete `plan`; retain its observation settings.                                                            |
+| A task needs several images or native captures     | Use repeated CDP capture steps with unique `save` names; the convenience snapshot/screenshot steps each remain limited to one per plan. |
 
 `after.text` is a literal string, including `|`; selector readiness requires visibility and nonzero opacity. `session` scopes CDP, listeners, streams and DOM steps to a flattened session id, or a `$step`/`$event` reference to that id. It cannot combine with `frame`. Subscribe to `Target.attachedToTarget` before attaching or enabling auto-attach, then use its `/sessionId`. Child listeners filter that session's events. Inspect target ownership: detaching an auto-attached worker uses `Target.detachFromTarget` in its parent page session. Caller-created sessions remain caller-owned; explicitly detach when finished.
 

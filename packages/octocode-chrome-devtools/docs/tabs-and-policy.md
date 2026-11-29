@@ -8,12 +8,12 @@ allowlist are stored in `<workspace>/.octocode/octocode-chrome-devtools/tmp/brow
 
 `group` `{action, name?, urls?, private?, background?, newWindow?, tab?, port}` manages named tab groups on one browser port. A **private** group (the default) is one isolated browser context (`Target.createBrowserContext`): its tabs share cookies and storage with each other and with nothing else, like incognito. `private: false` puts the tabs in the default context. Chrome's visual tab groups cannot be created over CDP (verified on Chrome 158); a group here is a named, ordered set of targets.
 
-| Action | Fields | Effect |
-|---|---|---|
-| `open` | `name?` (letters, digits, `.` `_` `-`, at most 64; generated `g-xxxxxx` when omitted), `urls?`, `private?`, `background?`, `newWindow?` | Creates the group, its context when private, and one tab per URL (`http(s)` or `about:blank`). Refuses a name that exists |
-| `add` | `name`, `urls` (non-empty), `background?` | Appends tabs in the group's own context. An unknown name lists the known groups |
-| `list` | none | Every group: `name`, `private`, `tabCount`, tabs `{targetId, url, title?, alive}` |
-| `close` | `name`, `tab?` | With `tab` (a targetId of the group): closes that tab, the group stays. Without: closes every tab, disposes the context, frees the name |
+| Action  | Fields                                                                                                                                  | Effect                                                                                                                                  |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `open`  | `name?` (letters, digits, `.` `_` `-`, at most 64; generated `g-xxxxxx` when omitted), `urls?`, `private?`, `background?`, `newWindow?` | Creates the group, its context when private, and one tab per URL (`http(s)` or `about:blank`). Refuses a name that exists               |
+| `add`   | `name`, `urls` (non-empty), `background?`                                                                                               | Appends tabs in the group's own context. An unknown name lists the known groups                                                         |
+| `list`  | none                                                                                                                                    | Every group: `name`, `private`, `tabCount`, tabs `{targetId, url, title?, alive}`                                                       |
+| `close` | `name`, `tab?`                                                                                                                          | With `tab` (a targetId of the group): closes that tab, the group stays. Without: closes every tab, disposes the context, frees the name |
 
 Examples (replies are JSON):
 
@@ -61,13 +61,14 @@ list of that call only.
 - A plan `goto`, `after.url`, raw `Page.navigate` or `Target.createTarget`, a `--new-tab` url and
   an `open` url or a `group` url whose origin is not listed fails **before** any connection to Chrome,
   naming the origin and the allowed list. `about:blank` is always allowed.
-- While a plan runs, the page URL is checked after every step; a redirect or click that left the
-  list fails that step.
+- While a plan runs, mid-step frame navigations (`Page.frameNavigated`), the top-level document, child
+  frames/OOPIFs (`Page.getFrameTree` and owned `Target` entries) and popups opened by the target are
+  checked on every step; a redirect, bounce or child-frame navigation outside the list fails that step.
 
-This stops an agent's own mistakes (a typo, a redirect, a link followed too far). It is **not** a
-security boundary: a page can still navigate itself between steps, scripts run through `script` or
-`cdp` are not filtered, and a fresh launch's first `--url` is checked before launch but not after
-redirects. Do not rely on it to contain an untrusted page.
+This stops an agent's own mistakes (a typo, a redirect, a link or embedded frame followed too far). It is
+**not** a hostile-page containment boundary: a page can still navigate between separate tool calls, and raw
+scripts run through `script` or `cdp` are not filtered beyond navigation parameters. Do not rely on it to
+contain an untrusted page.
 
 ## noSandbox
 

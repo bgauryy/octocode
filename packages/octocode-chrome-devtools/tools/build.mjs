@@ -1,4 +1,37 @@
+import { build } from 'esbuild';
 import {
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  existsSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const root = join(import.meta.dirname, '..');
+const config = join(root, '../octocode-config/dist/index.js');
+if (!existsSync(config))
+  throw Error('Build @octocodeai/config before the Chrome package');
+const walk = dir =>
+  readdirSync(dir, { withFileTypes: true }).flatMap(row =>
+    row.isDirectory() ? walk(join(dir, row.name)) : [join(dir, row.name)]
+  );
+const engine = join(root, 'src/engine'),
+  dist = join(root, 'dist'),
+  contractFile = join(dist, 'contract.js');
+mkdirSync(dist, { recursive: true });
+await build({
+  entryPoints: [join(root, 'src/contract/chrome.ts')],
+  outfile: contractFile,
+  bundle: true,
+  external: ['zod'],
+  platform: 'node',
+  format: 'esm',
+  target: 'node24',
+  legalComments: 'eof',
+});
+const {
   chromeCommands,
   chromeHelperDescriptions,
   chromeHelperNames,
@@ -18,27 +51,7 @@ import {
   chromePlanOperationGuides,
   chromeRecipeGuides,
   chromeDomainFamilies,
-} from '@octocodeai/config/chrome';
-import { build } from 'esbuild';
-import {
-  readFileSync,
-  writeFileSync,
-  mkdirSync,
-  existsSync,
-  readdirSync,
-  rmSync,
-} from 'node:fs';
-import { dirname, join, relative } from 'node:path';
-const root = join(import.meta.dirname, '..');
-const config = join(root, '../octocode-config/dist/index.js');
-if (!existsSync(config))
-  throw Error('Build @octocodeai/config before the Chrome package');
-const walk = dir =>
-  readdirSync(dir, { withFileTypes: true }).flatMap(row =>
-    row.isDirectory() ? walk(join(dir, row.name)) : [join(dir, row.name)]
-  );
-const engine = join(root, 'src/engine'),
-  dist = join(root, 'dist');
+} = await import(pathToFileURL(contractFile).href);
 const compiled = await build({
   entryPoints: walk(engine).filter(
     file => file.endsWith('.mts') && !file.endsWith('.d.mts')
@@ -68,12 +81,13 @@ const runtime = await build({
     js: "import { createRequire as bundleRequire } from 'node:module'; const require = bundleRequire(import.meta.url);",
   },
 });
-const files = new Map(
-  [...compiled.outputFiles, ...runtime.outputFiles].map(file => [
+const files = new Map([
+  [contractFile, readFileSync(contractFile)],
+  ...[...compiled.outputFiles, ...runtime.outputFiles].map(file => [
     file.path,
     file.contents,
-  ])
-);
+  ]),
+]);
 // Engines need the authored discovery/limit data, not the complete schema runtime.
 files.set(
   join(dist, 'engine/chrome-contract.mjs'),
