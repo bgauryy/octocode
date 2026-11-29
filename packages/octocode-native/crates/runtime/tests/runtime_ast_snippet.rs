@@ -160,6 +160,9 @@ async fn a_snippet_row_that_cannot_run_is_refused_naming_its_fix() {
     let text = refusal(&runtime, with_path).await;
     assert!(text.contains("content replaces path"), "{text}");
 
+    // A walk field has no effect on one source: the row runs as without it,
+    // and a warning names the dropped field.
+    let plain = support::run(&runtime, "astSearch", row()).await;
     for (field, value) in [
         ("exclude", json!(["a"])),
         ("include", json!(["*.ts"])),
@@ -173,9 +176,17 @@ async fn a_snippet_row_that_cannot_run_is_refused_naming_its_fix() {
     ] {
         let mut walked = row();
         walked[field] = value;
-        let text = refusal(&runtime, walked).await;
-        assert!(text.contains("not a walk"), "{field}: {text}");
-        assert!(text.contains(field), "{field}: {text}");
+        let ran = support::run(&runtime, "astSearch", walked).await;
+        assert_eq!(ran.data(), plain.data(), "{field}");
+        let said = ran.structured_content["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|warning| warning.as_str())
+            .any(|warning| {
+                warning.contains(&format!("{field} dropped")) && warning.contains("not a walk")
+            });
+        assert!(said, "{field}: {}", ran.structured_content);
     }
 
     let symbols = snippet("foo(1)", json!({"operation":"symbols"}));

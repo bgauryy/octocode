@@ -41,6 +41,10 @@ import {
 } from './rules.ts';
 import { sarifLog, type RuleInfo } from './sarif.ts';
 import { rootOf } from '../ids.ts';
+import {
+  pageToolAnswer,
+  type ToolAnswerOptions,
+} from './tool-answer-delivery.ts';
 
 export const FORMATS = ['text', 'json', 'sarif'] as const;
 export type CheckFormat = (typeof FORMATS)[number];
@@ -231,6 +235,17 @@ export async function runCheck(
   }
 
   const all = parse(() => checkRules(D, set), rulesPath);
+  const rules = ruleInfos(set);
+  const asSarif = (violations: Violation[]) =>
+    JSON.stringify(
+      sarifLog(violations, rules, {
+        root,
+        isFile: id =>
+          !id.startsWith('pkg:') || (D.files ?? []).some(f => f.id === id),
+      }),
+      null,
+      2
+    );
   if (options.writeBaseline) {
     const written = baselineOf(all);
     writeJson(baselinePath, written);
@@ -245,7 +260,12 @@ export async function runCheck(
       summary
     );
     return {
-      output: format === 'text' ? summary : JSON.stringify(report),
+      output:
+        format === 'text'
+          ? summary
+          : format === 'sarif'
+            ? asSarif(all)
+            : JSON.stringify(report),
       exitCode: 0,
       report,
     };
@@ -281,7 +301,6 @@ export async function runCheck(
     known: reported.filter(v => v.known).length,
     fixed: fixed.length,
   };
-  const rules = ruleInfos(set);
   const summary = [
     counts.error + counts.warn + counts.info
       ? `${plural(counts.error, 'error')}, ${plural(counts.warn, 'warning')}, ${counts.info} info`
@@ -308,16 +327,7 @@ export async function runCheck(
     format === 'json'
       ? JSON.stringify(report)
       : format === 'sarif'
-        ? JSON.stringify(
-            sarifLog(reported, rules, {
-              root,
-              isFile: id =>
-                !id.startsWith('pkg:') ||
-                (D.files ?? []).some(f => f.id === id),
-            }),
-            null,
-            2
-          )
+        ? asSarif(reported)
         : formatCheck(report);
   return { output, exitCode: report.failed ? 1 : 0, report };
 }
@@ -544,4 +554,46 @@ async function overlay(out: string, rev: string, note: (text: string) => void) {
       : `no saved graph of ${rev} (merge base ${short}) to compare: the saved graphs differ from it in files the diff does not list, or miss files it lists; every violation is reported. Refresh or build the graph while ${rev} is checked out, then check --since ${rev} on the branch`,
   };
   return { after, base: found?.data ?? null, report };
+}
+
+/** Delivery over a retained complete check: continuations never refresh or write a baseline again. */
+export async function runPagedCheck(
+  options: CheckOptions & { tokens?: number; cursor?: string },
+  delivery: ToolAnswerOptions = {}
+): Promise<{ output: string; exitCode: 0 | 1; page: Record<string, unknown> }> {
+  const format = options.format ?? 'text';
+  const args = {
+    result: options.graph ?? '.',
+    format,
+    ...(options.writeBaseline && { write_baseline: true }),
+    ...(options.rules !== undefined && { rules: options.rules }),
+    ...(options.baseline !== undefined && { baseline: options.baseline }),
+    ...(options.since !== undefined && { since: options.since }),
+    ...(options.tokens !== undefined && { tokens: options.tokens }),
+    ...(options.cursor !== undefined && { cursor: options.cursor }),
+  };
+  let firstOutput = '';
+  const page = await pageToolAnswer<Record<string, unknown>>(
+    'check_graph',
+    args,
+    async () => {
+      const result = await runCheck(options);
+      firstOutput = result.output;
+      if (format !== 'sarif')
+        return { ...result.report, failed: result.exitCode !== 0 };
+      if (format === 'sarif')
+        return { ...JSON.parse(result.output), failed: result.exitCode !== 0 };
+      return result.report as unknown as Record<string, unknown>;
+    },
+    {
+      ...delivery,
+      ...(format === 'sarif' && {
+        containerArrays: ['runs'],
+        repeatPaths: ['runs.*.tool.driver.rules'],
+      }),
+    }
+  );
+  const output =
+    format === 'text' && !page.pagination ? firstOutput : JSON.stringify(page);
+  return { output, exitCode: page.failed ? 1 : 0, page };
 }

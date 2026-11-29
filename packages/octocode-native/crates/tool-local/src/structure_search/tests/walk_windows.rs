@@ -17,7 +17,7 @@ fn clipped_counts_match_all_reachable_entries_without_counting_the_listing_root(
             if let Some(kind) = kind {
                 query["entryType"] = json!(kind);
             }
-            let pages = with_window(1, || walk_pages(&root.0, query));
+            let pages = with_window(1, || walk_pages(&root.0, super::ranked(query)));
             // A walk that covered its scope counts every reachable entry
             // exactly, and a window cut only pages it: nothing is clipped.
             assert_eq!(pages[0]["pagination"]["total"], expected, "{}", pages[0]);

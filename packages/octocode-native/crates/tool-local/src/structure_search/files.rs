@@ -112,7 +112,9 @@ pub(crate) enum SortKey {
     TotalLines,
 }
 pub(super) fn sort_key(sort: &StructureSearchSort) -> Option<SortKey> {
-    use octocode_contract_types::{StructureSearchBy as Named, StructureSearchSortBy as Measure};
+    use octocode_contract_types::{
+        StructureSearchBy as Measure, StructureSearchSortAscendingBy as Named,
+    };
     match sort {
         StructureSearchSort::Ascending(named) => Some(match named.by {
             Named::Name => SortKey::Name,

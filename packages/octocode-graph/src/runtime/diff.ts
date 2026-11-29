@@ -11,8 +11,19 @@ import type {
   Link,
   PackageCoupling,
   UnresolvedLink,
+  WeightedEdge,
 } from './types.ts';
 import { plural } from './query-ops.ts';
+import type { PagedDiff } from './diff-delivery.ts';
+import {
+  callChanges,
+  changedFields,
+  comparisonAvailability,
+  declarationChanges,
+  importChanges,
+  snapshotEvidence,
+  type Changed,
+} from './diff-evidence.ts';
 
 /** Ranking positions compared between the graphs: a file entering or leaving this head is reported. */
 export const RANK_HEAD = 20;
@@ -71,13 +82,21 @@ export interface RankChange {
 }
 
 export interface Finding {
-  kind: 'cycle' | 'package-link' | 'reach' | 'rank' | 'doc-link';
+  kind:
+    | 'cycle'
+    | 'package-link'
+    | 'reach'
+    | 'rank'
+    | 'doc-link'
+    | 'declaration'
+    | 'call'
+    | 'dependency';
   severity: 'high' | 'medium' | 'low';
   text: string;
   files: string[];
 }
 
-export interface GraphDiff {
+export interface GraphDiff extends ReturnType<typeof snapshotEvidence> {
   summary: Record<string, number>;
   review: Finding[];
   files: { added: string[]; removed: string[]; renamed: Rename[] };
@@ -85,8 +104,11 @@ export interface GraphDiff {
     added: EdgeChange[];
     removed: EdgeChange[];
     reweighted: EdgeChange[];
+    changed: Changed<WeightedEdge>[];
   };
-  calls: { added: number; removed: number };
+  calls: ReturnType<typeof callChanges>;
+  imports: ReturnType<typeof importChanges>;
+  declarations: ReturnType<typeof declarationChanges>;
   cycles: CycleChange[];
   packages: { links: PackageLink[]; coupling: CouplingChange[] };
   reach: ReachChange[];
@@ -102,16 +124,22 @@ const citationKey = (l: Link) =>
   `${l.source}\0${l.line}\0${l.target}\0${l.lines?.join('-')}`;
 
 // Only graphs that both read their docs compare: an older graph without links would make every reference "new".
-function linkChanges(before: QueryData, after: QueryData) {
+function linkChanges(
+  before: QueryData,
+  after: QueryData,
+  available: Record<string, boolean>
+) {
   if (!before.links || !after.links) return { broken: [], stale: [] };
   const was = new Set((before.unresolvedLinks ?? []).map(referenceKey));
   const wasStale = new Set(
     before.links.filter(l => l.check === 'stale').map(citationKey)
   );
   return {
-    broken: (after.unresolvedLinks ?? []).filter(
-      u => BROKEN.has(u.reason) && !was.has(referenceKey(u))
-    ),
+    broken: available['links.broken']
+      ? (after.unresolvedLinks ?? []).filter(
+          u => BROKEN.has(u.reason) && !was.has(referenceKey(u))
+        )
+      : [],
     stale: after.links.filter(
       l => l.check === 'stale' && !wasStale.has(citationKey(l))
     ),
@@ -124,16 +152,16 @@ const stem = (id: string) => id.replace(ext, '');
 const sources = (D: QueryData) =>
   (D.files ?? []).filter(f => f.kind !== 'package').map(f => f.id);
 
-// A removed file and an added one are the same file when they share a path without its extension (a .mjs
-// that became .ts), or when both are the only file with their name on each side (a move). Anything else is a
-// removal and an addition: a guess would hide a real change.
+// Infer a rename only when the path stem or basename matches uniquely on BOTH sides. These are heuristics,
+// disclosed in comparison coverage; saved exports contain no content digest that could prove a rename.
 export function renames(removed: string[], added: string[]): Rename[] {
   const out: Rename[] = [];
   const taken = new Set<string>();
   const byStem = Map.groupBy(added, stem);
+  const removedByStem = Map.groupBy(removed, stem);
   for (const from of removed) {
     const same = byStem.get(stem(from)) ?? [];
-    if (same.length === 1) {
+    if (same.length === 1 && removedByStem.get(stem(from))?.length === 1) {
       out.push({ from, to: same[0], rule: 'extension' });
       taken.add(from).add(same[0]);
     }
@@ -194,11 +222,23 @@ function edgeChanges(
   const added: EdgeChange[] = [],
     removed: EdgeChange[] = [],
     reweighted: EdgeChange[] = [];
+  const changed: Changed<FileEdge>[] = [];
   for (const [key, e] of after) {
     const was = before.get(key);
     if (!was) added.push(row(e, 0, e.weight, chunkAfter));
-    else if (was.weight !== e.weight)
-      reweighted.push(row(e, was.weight, e.weight, chunkAfter));
+    else {
+      if (was.weight !== e.weight)
+        reweighted.push(row(e, was.weight, e.weight, chunkAfter));
+      const semantics = (edge: FileEdge) => ({
+        weight: edge.weight,
+        imports: edge.imports,
+        calls: edge.calls,
+        strong: edge.strong,
+        load: edge.load,
+      });
+      const fields = changedFields(semantics(was), semantics(e));
+      if (fields.length) changed.push({ before: was, after: e, fields });
+    }
   }
   for (const [key, e] of before)
     if (!after.has(key)) removed.push(row(e, e.weight, 0, chunkBefore));
@@ -210,6 +250,11 @@ function edgeChanges(
     added: added.sort(byWeight),
     removed: removed.sort(byWeight),
     reweighted: reweighted.sort(byWeight),
+    changed: changed.sort(
+      (a, b) =>
+        a.after.source.localeCompare(b.after.source) ||
+        a.after.target.localeCompare(b.after.target)
+    ),
   };
 }
 
@@ -382,10 +427,12 @@ function dependents(ids: string[], edges: Map<string, FileEdge>, of: string[]) {
 function rankChanges(
   before: QueryData,
   after: QueryData,
-  name: (id: string) => string
+  name: (id: string) => string,
+  available: Record<string, boolean>
 ): RankChange[] {
   const out: RankChange[] = [];
   for (const metric of ['pagerank', 'betweenness'] as const) {
+    if (!available[`ranks.${metric}`]) continue;
     const head = (D: QueryData, rename: (id: string) => string) =>
       new Map(
         (D.files ?? [])
@@ -471,8 +518,9 @@ function review(d: Omit<GraphDiff, 'review' | 'summary'>): Finding[] {
 
 /** The structural change from `before` to `after` (two saved graphs of the same project). */
 export function diffGraphs(before: QueryData, after: QueryData): GraphDiff {
-  const was = sources(before),
-    now = sources(after);
+  const available = comparisonAvailability(before, after);
+  const was = available.files ? sources(before) : [],
+    now = available.files ? sources(after) : [];
   const nowSet = new Set(now),
     wasSet = new Set(was);
   const gone = was.filter(id => !nowSet.has(id)),
@@ -487,65 +535,81 @@ export function diffGraphs(before: QueryData, after: QueryData): GraphDiff {
     removed: gone.filter(id => !movedFrom.has(id)).sort(),
     renamed,
   };
-  const edgesBefore = productionEdges(before, name),
-    edgesAfter = productionEdges(after, id => id);
+  const edgesBefore = available.edges
+      ? productionEdges(before, name)
+      : new Map<string, FileEdge>(),
+    edgesAfter = available.edges
+      ? productionEdges(after, id => id)
+      : new Map<string, FileEdge>();
   const chunkBefore = chunkOf(before),
     chunkAfter = chunkOf(after);
   // Older edges carry newer names; their chunk is the one the older graph recorded for the old name.
   const back = new Map(renamed.map(r => [r.to, r.from]));
   const beforeChunkRenamed = (id: string) => chunkBefore(back.get(id) ?? id);
-  const edges = edgeChanges(
+  const computedEdges = edgeChanges(
     edgesBefore,
     edgesAfter,
     beforeChunkRenamed,
     chunkAfter
   );
-  const callKey = (
-    c: { source: string; target: string },
-    rename: (id: string) => string
-  ) => {
-    const [sf, ss = ''] = c.source.split('#');
-    const [tf, ts = ''] = c.target.split('#');
-    return `${rename(sf)}#${ss}\0${rename(tf)}#${ts}`;
+  // Match in head-relative names, but cite each witness exactly as its snapshot recorded it.
+  const edgeKey = (e: WeightedEdge) => `${e.source}\0${e.target}`;
+  const originalBefore = new Map(
+    (before.fileEdges ?? []).map(e => [
+      `${name(e.source)}\0${name(e.target)}`,
+      e,
+    ])
+  );
+  const originalAfter = new Map(
+    (after.fileEdges ?? []).map(e => [edgeKey(e), e])
+  );
+  const edges = {
+    ...computedEdges,
+    changed: computedEdges.changed.map(row => ({
+      ...row,
+      before: originalBefore.get(edgeKey(row.before)) ?? row.before,
+      after: originalAfter.get(edgeKey(row.after)) ?? row.after,
+    })),
   };
-  const callsBefore = new Set(
-    (before.calls ?? []).filter(c => !c.test).map(c => callKey(c, name))
-  );
-  const callsAfter = new Set(
-    (after.calls ?? []).filter(c => !c.test).map(c => callKey(c, id => id))
-  );
-  const calls = {
-    added: [...callsAfter].filter(k => !callsBefore.has(k)).length,
-    removed: [...callsBefore].filter(k => !callsAfter.has(k)).length,
-  };
-  const cycles = cycleChanges(
-    before.metrics?.cycles ?? [],
-    after.metrics?.cycles ?? [],
-    name
-  );
+  const calls = callChanges(before, after, name);
+  const declarations = declarationChanges(before, after, name);
+  const imports = importChanges(before, after, name);
+  const cycles = available.cycles
+    ? cycleChanges(
+        before.metrics?.cycles ?? [],
+        after.metrics?.cycles ?? [],
+        name
+      )
+    : [];
   const instability = new Map(
     (after.metrics?.packages ?? []).map(p => [p.chunk, p.instability])
   );
   const packages = {
-    links: packageLinks(
-      edgesBefore,
-      edgesAfter,
-      beforeChunkRenamed,
-      chunkAfter,
-      instability
-    ),
-    coupling: couplingChanges(before, after),
+    links: available['packages.links']
+      ? packageLinks(
+          edgesBefore,
+          edgesAfter,
+          beforeChunkRenamed,
+          chunkAfter,
+          instability
+        )
+      : [],
+    coupling: available['packages.coupling']
+      ? couplingChanges(before, after)
+      : [],
   };
   // Files an edge change or a new file touches: how many files depend on each, before and after.
-  const touched = [
-    ...new Set([
-      ...[...edges.added, ...edges.removed, ...edges.reweighted].map(
-        e => e.target
-      ),
-      ...files.added,
-      ...renamed.map(r => r.to),
-    ]),
-  ];
+  const touched = available.reach
+    ? [
+        ...new Set([
+          ...[...edges.added, ...edges.removed, ...edges.reweighted].map(
+            e => e.target
+          ),
+          ...files.added,
+          ...renamed.map(r => r.to),
+        ]),
+      ]
+    : [];
   const beforeIds = was.map(name);
   const reachBefore = dependents(beforeIds, edgesBefore, touched);
   const reachAfter = dependents(now, edgesAfter, touched);
@@ -561,10 +625,83 @@ export function diffGraphs(before: QueryData, after: QueryData): GraphDiff {
         b.after - b.before - (a.after - a.before) ||
         a.file.localeCompare(b.file)
     );
-  const ranks = rankChanges(before, after, name);
-  const links = linkChanges(before, after);
-  const parts = { files, edges, calls, cycles, packages, reach, ranks, links };
+  const ranks = rankChanges(before, after, name, available);
+  const links = linkChanges(before, after, available);
+  const parts = {
+    files,
+    edges,
+    calls,
+    declarations,
+    imports,
+    cycles,
+    packages,
+    reach,
+    ranks,
+    links,
+    ...snapshotEvidence(before, after),
+  };
   const findings = review(parts);
+  for (const [change, rows] of [
+    ['added', declarations.added],
+    ['removed', declarations.removed],
+  ] as const)
+    for (const row of rows)
+      findings.push({
+        kind: 'declaration',
+        severity: 'medium',
+        text: `declaration ${change}: ${row.id}`,
+        files: [row.file],
+      });
+  for (const row of declarations.changed)
+    findings.push({
+      kind: 'declaration',
+      severity: 'medium',
+      text: `declaration evidence changed: ${row.after.id} (${row.fields.join(', ')})`,
+      files: [row.after.file],
+    });
+  for (const [change, rows] of [
+    ['added', calls.addedEdges],
+    ['removed', calls.removedEdges],
+  ] as const)
+    for (const row of rows)
+      findings.push({
+        kind: 'call',
+        severity: 'medium',
+        text: `call ${change}: ${row.source} → ${row.target}`,
+        files: [
+          ...new Set([row.source.split('#')[0], row.target.split('#')[0]]),
+        ],
+      });
+  for (const row of calls.changedEdges)
+    findings.push({
+      kind: 'call',
+      severity: 'medium',
+      text: `call evidence changed: ${row.after.source} → ${row.after.target} (${row.fields.join(', ')})`,
+      files: [
+        ...new Set([
+          row.after.source.split('#')[0],
+          row.after.target.split('#')[0],
+        ]),
+      ],
+    });
+  for (const [change, rows] of [
+    ['added', imports.added],
+    ['removed', imports.removed],
+  ] as const)
+    for (const row of rows)
+      findings.push({
+        kind: 'dependency',
+        severity: 'medium',
+        text: `import ${change}: ${row.source} → ${row.target}`,
+        files: [row.source, row.target],
+      });
+  for (const row of [...imports.changed, ...edges.changed])
+    findings.push({
+      kind: 'dependency',
+      severity: 'medium',
+      text: `dependency evidence changed: ${row.after.source} → ${row.after.target} (${row.fields.join(', ')})`,
+      files: [row.after.source, row.after.target],
+    });
   if (links.broken.length)
     findings.push({
       kind: 'doc-link',
@@ -579,6 +716,8 @@ export function diffGraphs(before: QueryData, after: QueryData): GraphDiff {
       text: `${links.stale.length} doc citations went stale (the cited code changed): ${links.stale.map(l => `${l.source}:${l.line} → ${l.target}:${l.lines?.join('-')}`).join('; ')}`,
       files: [...new Set(links.stale.map(l => l.source))],
     });
+  const severity = { high: 0, medium: 1, low: 2 };
+  findings.sort((a, b) => severity[a.severity] - severity[b.severity]);
   return {
     summary: {
       filesAdded: files.added.length,
@@ -587,9 +726,17 @@ export function diffGraphs(before: QueryData, after: QueryData): GraphDiff {
       edgesAdded: edges.added.length,
       edgesRemoved: edges.removed.length,
       edgesReweighted: edges.reweighted.length,
+      edgesChanged: edges.changed.length,
       crossChunkEdgesAdded: edges.added.filter(e => e.crossChunk).length,
       callsAdded: calls.added,
       callsRemoved: calls.removed,
+      callsChanged: calls.changedEdges.length,
+      declarationsAdded: declarations.added.length,
+      declarationsRemoved: declarations.removed.length,
+      declarationsChanged: declarations.changed.length,
+      importsAdded: imports.added.length,
+      importsRemoved: imports.removed.length,
+      importsChanged: imports.changed.length,
       cyclesNew: cycles.filter(c => c.change === 'new').length,
       cyclesGrown: cycles.filter(
         c => c.change === 'grown' || c.change === 'reshaped'
@@ -608,16 +755,22 @@ export function diffGraphs(before: QueryData, after: QueryData): GraphDiff {
   };
 }
 
-/** Plain text: the summary, then every review finding (high first); `--json` carries every row of every list. */
-export function formatDiff(d: GraphDiff) {
+/** Plain text: review findings first, then every saved evidence value. */
+export function formatDiff(d: PagedDiff) {
   const s = d.summary;
   const lines = [
     `files +${s.filesAdded} −${s.filesRemoved} renamed ${s.filesRenamed} · dependencies +${s.edgesAdded} −${s.edgesRemoved} reweighted ${s.edgesReweighted} (${s.crossChunkEdgesAdded} new between chunks) · calls +${s.callsAdded} −${s.callsRemoved}`,
     `cycles new ${s.cyclesNew}, grown ${s.cyclesGrown}, resolved ${s.cyclesResolved} · package links +${s.packageLinksAdded} (${s.againstStability} against stability) · ${s.reachGrew} files with more dependents`,
   ];
+  if (d.pagination)
+    lines.push(
+      `Page: ${d.pagination.from} + ${d.pagination.shown} of ${d.pagination.total} evidence values; ${d.pagination.total - d.pagination.from - d.pagination.shown} remaining${d.pagination.oversized ? '; one whole value or the metadata exceeds the requested budget' : ''}.`
+    );
   if (!d.review.length)
     lines.push(
-      'Nothing to review: no cycle, package link, reach, ranking or doc reference changed.'
+      d.pagination && (d.pagination.from > 0 || d.pagination.hasMore)
+        ? 'No review findings on this page. Consult the other pages and coverage limits.'
+        : 'Nothing to review among the recorded findings. See coverage limits before treating this as an unchanged source tree.'
     );
   else lines.push(`Review (${d.review.length}, high first):`);
   for (const f of d.review)
@@ -647,5 +800,25 @@ export function formatDiff(d: GraphDiff) {
   ] as const)
     if (list.length)
       lines.push(`${title} (${list.length}):`, ...list.map(id => `  ${id}`));
+  // Preserve every evidence field the compact introduction does not render, including nested witnesses.
+  lines.push(
+    JSON.stringify({
+      summary: d.summary,
+      review: d.review,
+      snapshots: d.snapshots,
+      coverage: d.coverage,
+      declarations: d.declarations,
+      calls: d.calls,
+      imports: d.imports,
+      edges: { reweighted: d.edges.reweighted, changed: d.edges.changed },
+      cycles: d.cycles,
+      packages: d.packages,
+      reach: d.reach,
+      ranks: d.ranks,
+      links: d.links,
+      ...(d.pagination && { pagination: d.pagination }),
+      ...(d.next && { next: d.next }),
+    })
+  );
   return lines.join('\n');
 }

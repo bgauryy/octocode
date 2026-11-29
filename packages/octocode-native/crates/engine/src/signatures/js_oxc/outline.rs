@@ -220,6 +220,7 @@ fn flatten_symbols(
             _ => Vec::new(),
         };
         declarations.push(GraphFactDeclaration {
+            arity: None,
             id: id.clone(),
             name: symbol.name.clone(),
             kind: symbol_kind_name(symbol.kind).to_owned(),

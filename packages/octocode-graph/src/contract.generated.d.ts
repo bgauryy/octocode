@@ -1426,9 +1426,8 @@ maxRequests?: number
 content: (string | {
 [k: string]: unknown
 } | unknown[])
-perItem?: boolean
+each?: boolean
 mainGoal?: string
-reasoning?: string
 } | {
 background?: ClassificationContext
 model?: string
@@ -1463,6 +1462,7 @@ preview?: boolean
  */
 predicates?: string[]
 maxRequests?: number
+each?: boolean
 source: ({
 tool: "localFetch"
 query: {
@@ -1494,10 +1494,8 @@ query: {
 [k: string]: unknown
 }
 })
-perHit?: boolean
 collapse?: boolean
 mainGoal?: string
-reasoning?: string
 } | {
 background?: ClassificationContext
 model?: string
@@ -1561,12 +1559,10 @@ url: string
 }
 }
 mainGoal?: string
-reasoning?: string
 }) | {
 operation: "models"
 preview?: boolean
 mainGoal?: string
-reasoning?: string
 } | {
 operation: "sections"
 preview?: boolean
@@ -1605,7 +1601,6 @@ model?: string
 longContext?: boolean
 view?: ClasifyViewContinuationInput
 mainGoal?: string
-reasoning?: string
 })[]
 responseChars?: number
 }
@@ -1655,11 +1650,11 @@ instructions?: ((string | {
 }
 export interface SourceLineRangeContinuationInput {
 startLine: number
-endLine: number
+endLine?: number
 }
 export interface SourceLineRange {
 startLine: number
-endLine: number
+endLine?: number
 }
 export interface GhSearchRepoRelatedCall {
 kind?: "related"
@@ -1703,7 +1698,7 @@ visibility?: ("public" | "private" | "internal")
 isSponsorable?: true
 }
 sort?: ({
-by: "relevance"
+by?: "relevance"
 order?: "desc"
 } | {
 by: ("stars" | "forks" | "helpWantedIssueCount" | "updatedAt")
@@ -1722,7 +1717,7 @@ filters?: {
 archive?: GitHubArchive
 }
 sort?: {
-by: "pushedAt"
+by?: "pushedAt"
 order?: SortOrder
 }
 /**
@@ -1804,7 +1799,7 @@ input: {
  * @maxItems 5
  */
 queries: ({
-operation: "tree"
+operation?: "tree"
 owner: string
 repo: string
 ref?: string
@@ -1817,7 +1812,7 @@ maxDepth?: number
 include?: string[]
 materialize?: boolean
 sort?: ({
-by: "path"
+by?: "path"
 order?: SortOrder
 } | {
 by: "bytes"
@@ -1934,9 +1929,9 @@ keywords?: string[]
 limit?: number
 /**
  * @minItems 1
- * @maxItems 15
+ * @maxItems 20
  */
-fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "body")[]
+fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "commitSha" | "messageHeadline" | "committedAt" | "committer" | "body" | "messageBody")[]
 owner?: string
 repo?: string
 filters?: {
@@ -1971,7 +1966,7 @@ sort?: ({
 by: ("relevance" | "commentsCount" | "reactionCount")
 order?: "desc"
 } | {
-by: ("createdAt" | "updatedAt")
+by?: ("createdAt" | "updatedAt")
 order?: SortOrder
 })
 } | {
@@ -1984,9 +1979,9 @@ keywords?: string[]
 limit?: number
 /**
  * @minItems 1
- * @maxItems 12
+ * @maxItems 20
  */
-fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "createdAt" | "updatedAt" | "labels" | "commentsCount" | "reactionCount" | "body")[]
+fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "commitSha" | "messageHeadline" | "committedAt" | "committer" | "body" | "messageBody")[]
 owner: string
 repo: string
 filters?: {
@@ -2016,7 +2011,7 @@ sort?: ({
 by: ("relevance" | "commentsCount" | "reactionCount")
 order?: "desc"
 } | {
-by: ("createdAt" | "updatedAt")
+by?: ("createdAt" | "updatedAt")
 order?: SortOrder
 })
 } | {
@@ -2025,9 +2020,9 @@ owner: string
 repo: string
 /**
  * @minItems 1
- * @maxItems 8
+ * @maxItems 20
  */
-fields?: ("commitSha" | "owner" | "repo" | "messageHeadline" | "committedAt" | "author" | "committer" | "messageBody")[]
+fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "commitSha" | "messageHeadline" | "committedAt" | "committer" | "body" | "messageBody")[]
 limit?: number
 /**
  * @minItems 1
@@ -2045,9 +2040,9 @@ owner: string
 repo: string
 /**
  * @minItems 1
- * @maxItems 8
+ * @maxItems 20
  */
-fields?: ("commitSha" | "owner" | "repo" | "messageHeadline" | "committedAt" | "author" | "committer" | "messageBody")[]
+fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "commitSha" | "messageHeadline" | "committedAt" | "committer" | "body" | "messageBody")[]
 limit?: number
 path?: string
 ref?: string
@@ -2356,7 +2351,7 @@ includeHidden?: boolean
 maxDepth?: number
 multiline?: ("off" | "on" | "dotall")
 sort?: ({
-by: "traversal"
+by?: "traversal"
 order?: "asc"
 } | {
 by: ("matchCount" | "modifiedAt" | "accessedAt" | "createdAt")
@@ -2409,7 +2404,7 @@ includeHidden?: boolean
 maxDepth?: number
 multiline?: ("off" | "on" | "dotall")
 sort?: ({
-by: "traversal"
+by?: "traversal"
 order?: "asc"
 } | {
 by: ("matchCount" | "modifiedAt" | "accessedAt" | "createdAt")
@@ -2458,7 +2453,7 @@ includeHidden?: boolean
 maxDepth?: number
 multiline?: ("off" | "on" | "dotall")
 sort?: ({
-by: "traversal"
+by?: "traversal"
 order?: "asc"
 } | {
 by: ("matchCount" | "modifiedAt" | "accessedAt" | "createdAt")
@@ -2559,14 +2554,14 @@ bytes?: NumericRangeContinuationInput
 permissions?: string
 access?: ("executable" | "readable" | "writable")
 sort?: ({
-by: ("name" | "path")
-order?: SortOrder
+by: "traversal"
+order?: "asc"
 } | {
 by: ("modifiedAt" | "bytes" | "totalLines")
 order?: SortOrder
 } | {
-by: "traversal"
-order?: "asc"
+by?: ("name" | "path")
+order?: SortOrder
 })
 })[]
 responseChars?: number
@@ -2606,7 +2601,7 @@ operation: "match"
 scope?: AstMatchScopeContinuationInput
 maxDepth?: number
 sort?: ({
-by: "path"
+by?: "path"
 order?: SortOrder
 } | {
 by: "matchCount"
@@ -2646,7 +2641,7 @@ operation: "match"
 scope?: AstMatchScopeContinuationInput
 maxDepth?: number
 sort?: ({
-by: "path"
+by?: "path"
 order?: SortOrder
 } | {
 by: "matchCount"
@@ -2712,7 +2707,7 @@ mode?: ("contained" | "overlap")
 }
 export interface AstScopePointContinuationInput {
 line: number
-column: number
+column?: number
 }
 export interface AstSearchRule {
 pattern?: (ARSyntax | {
@@ -3115,13 +3110,8 @@ locals?: boolean
 workspaceRoot?: string
 limit?: number
 operation: "workspaceSymbol"
-symbolFuzzy: string
-path: string
-} | {
-workspaceRoot: string
-limit?: number
-operation: "workspaceSymbol"
-symbolFuzzy: string
+symbolName: string
+path?: string
 })[]
 responseChars?: number
 }

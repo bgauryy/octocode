@@ -68,21 +68,29 @@ function domReplies(cdp, sent, details, failLookup = false, lostAck = false) {
   cdp.targetInfo = { id: 'page', type: 'page', url: 'http://fixture.local/' };
   cdp.send = async (method, params) => {
     sent.push({ method, params });
+    if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+    if (method === 'DOM.querySelectorAll') {
+      if (++checks > 1 && failLookup)
+        throw new Error('CDP timeout while checking target');
+      return { nodeIds: [2] };
+    }
     if (method === 'Runtime.evaluate') {
-      if (params.expression === 'globalThis.__octoTarget')
-        return { result: { objectId: 'button' } };
-      if (params.expression.includes('const matches =')) {
-        if (++checks > 1 && failLookup)
-          throw new Error('CDP timeout while checking target');
-        return { result: { value: { ...details } } };
-      }
       return {
         result: { value: { ready: 'complete', blank: false, content: true } },
       };
     }
     if (method === 'DOM.getContentQuads')
       return { quads: [[10, 10, 50, 10, 50, 30, 10, 30]] };
-    if (method === 'Runtime.callFunctionOn') return { result: { value: true } };
+    if (method === 'DOM.getNodeForLocation') return { backendNodeId: 1 };
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'button' } };
+    if (method === 'Runtime.callFunctionOn')
+      return {
+        result: {
+          value: params.functionDeclaration.includes('checkElement(this')
+            ? { ...details }
+            : true,
+        },
+      };
     if (
       method === 'Input.dispatchMouseEvent' &&
       params.type === 'mouseReleased' &&

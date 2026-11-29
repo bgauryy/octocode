@@ -178,7 +178,7 @@ async fn hover_diagnostics_and_workspace_symbols_answer_at_level_ide() {
     );
     let symbols = editor
         .ask(json_fixture(
-            r#"{"operation": "workspaceSymbol", "symbolFuzzy": "target"}"#,
+            r#"{"operation": "workspaceSymbol", "symbolName": "target"}"#,
         ))
         .await;
     assert_ide(&symbols);
@@ -246,7 +246,7 @@ async fn a_workspace_root_search_sends_no_path() {
     let pages = editor
         .walk(
             json!({
-                "operation": "workspaceSymbol", "symbolFuzzy": "targ",
+                "operation": "workspaceSymbol", "symbolName": "targ",
                 "workspaceRoot": editor.root.to_string_lossy()
             }),
             None,
@@ -268,7 +268,7 @@ async fn a_workspace_search_from_a_file_sends_its_path() {
     editor.open(&bridge);
     editor
         .ask(json_fixture(
-            r#"{"operation": "workspaceSymbol", "symbolFuzzy": "targ"}"#,
+            r#"{"operation": "workspaceSymbol", "symbolName": "targ"}"#,
         ))
         .await;
     let asked = bridge.asked("workspaceSymbol");

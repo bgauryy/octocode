@@ -1,6 +1,6 @@
 //! Many small things judged one by one in a single row: the rows of a tool's
 //! page named as the `source`, by reference, or the items of a `content`
-//! array with `perItem`. The row holds answers keyed by each unit's identity
+//! array with `each`. The row holds answers keyed by each unit's identity
 //! and the counts; the units' text never comes back.
 
 use super::{clasify, noul, sent};
@@ -468,7 +468,7 @@ async fn github_search_rows_are_units() {
     runtime.close().await;
 }
 
-/// A `content` array with `perItem`: each item is one unit keyed by its
+/// A `content` array with `each`: each item is one unit keyed by its
 /// index, with no item cap; without it the array is one source.
 #[tokio::test]
 async fn content_items_are_units_when_asked_and_one_source_otherwise() {
@@ -485,7 +485,7 @@ async fn content_items_are_units_when_asked_and_one_source_otherwise() {
         let mut row = json!({"operation":"evaluate","view":"summary","content":items,
             "questions":{"keep":noul("The comment is marked to keep.")}});
         if per_item {
-            row["perItem"] = json!(true);
+            row["each"] = json!(true);
         }
         row
     };
@@ -588,7 +588,7 @@ async fn reporting() -> MockServer {
 }
 
 fn item_row(items: &[&str]) -> Value {
-    json!({"operation":"evaluate","view":"details","perItem":true,
+    json!({"operation":"evaluate","view":"details","each":true,
         "content":items,
         "questions":{"keep":noul("The item is marked to keep.")}})
 }
@@ -655,7 +655,7 @@ async fn a_units_row_over_its_max_requests_sends_nothing_and_its_confirm_runs() 
     // Both files' hits would share one request; each hit alone is twelve.
     let mut row = rows_row("localSearch", query, "summary");
     row["maxRequests"] = json!(1);
-    row["perHit"] = json!(true);
+    row["each"] = json!(true);
     let out = clasify(&runtime, vec![row]).await;
     let data = &out["results"][0]["data"];
     assert_eq!(data["errorCode"], "classificationOverBudget", "{out}");
@@ -849,7 +849,7 @@ async fn a_units_row_is_built_from_the_redacted_read_and_withholds_credential_fi
     runtime.close().await;
 }
 
-/// Opted in with `perHit`, each hit is its own request, as before a file's
+/// Opted in with `each`, each hit is its own request, as before a file's
 /// hits shared one: six hits are priced six before anything is sent (a cap
 /// below that sends nothing), then six requests of one question each, with
 /// the same passing hits.
@@ -861,7 +861,7 @@ async fn per_hit_judges_each_hit_in_its_own_request_at_its_price() {
     let runtime = clasify_runtime(&workspace, &server, &[]);
     let query = json_fixture(r#"{"path": "dense.txt", "matchString": ["needle"]}"#);
     let mut row = rows_row("localSearch", query, "details");
-    row["perHit"] = json!(true);
+    row["each"] = json!(true);
     row["maxRequests"] = json!(5);
     let out = clasify(&runtime, vec![row.clone()]).await;
     let data = &out["results"][0]["data"];

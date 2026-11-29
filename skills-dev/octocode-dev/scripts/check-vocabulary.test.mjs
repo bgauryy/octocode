@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { checkVocabulary, loadVocabulary, nativeHintFiles } from './check-vocabulary.mjs';
+import { checkVocabulary, loadVocabulary, nativeHintFiles, readExceptions } from './check-vocabulary.mjs';
 import { contractVocabulary, proseFindings, rustFindings, rustStringLiterals } from './lib/contract-vocabulary.mjs';
 
 const vocabulary = loadVocabulary();
@@ -94,6 +94,28 @@ test('an exception that matches no finding fails as stale', () => {
 test('every listed exception still matches a finding in the repository', () => {
   const stale = checkVocabulary().findings.filter(finding => finding.message.startsWith('stale exception'));
   assert.deepEqual(stale, []);
+});
+
+test('saved-graph vocabulary exceptions remain scoped to the exact documented field and file', () => {
+  const file = 'docs/OCTOCODE_GRAPH.md';
+  const entry = readExceptions().find(entry => entry.file === file && entry.token === 'next.query');
+  assert.ok(entry, 'saved-graph continuation belongs to its own documented API');
+  const scratch = new URL('../../../.octocode/tmp/graph-docs/', import.meta.url);
+  mkdirSync(scratch, { recursive: true });
+  const root = mkdtempSync(new URL('vocabulary-', scratch));
+  try {
+    mkdirSync(join(root, 'docs'));
+    writeFileSync(join(root, file), 'Follow `next.query`, never `next.qurey`.\n');
+    writeFileSync(join(root, 'docs/OCTOCODE_TOOLS.md'), 'Follow `next.query`.\n');
+    const report = checkVocabulary({ root, vocabulary, exceptions: [entry] });
+    assert.equal(report.pass, false);
+    assert.deepEqual(report.findings.map(finding => [finding.file, finding.token]), [
+      [file, 'next.qurey'],
+      ['docs/OCTOCODE_TOOLS.md', 'next.query'],
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('reads Rust string literals, plain and raw, past comments and char literals', () => {

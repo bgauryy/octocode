@@ -25,5 +25,8 @@
     "skills/common",
     "skills/octocode-brainstorming",
     "skills/octocode-scraping"
-  ]
+  ],
+  "resolutions": {
+    "@octocodeai/octocode-core": "file:../octocode-mcp-host/packages/octocode-core"
+  }
 }

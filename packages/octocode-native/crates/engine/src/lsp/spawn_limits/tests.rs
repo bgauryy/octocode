@@ -16,12 +16,46 @@ fn pool_budget_holds_several_servers_within_half_the_host() {
     assert_eq!(pool_memory_budget_bytes(None, 4), 4 * 1024 * mib);
 }
 
+/// A small host or container gets server and pool defaults it can hold:
+/// neither passes half its memory, a server still fits the pool, and the
+/// cap never resolves to 0 ("no cap").
+#[test]
+fn small_host_defaults_fit_the_memory_the_process_may_use() {
+    let mib = 1024 * 1024;
+    for host in [1, 2, 3, 512, 1_000, 2_048, 4_096, 6_000, 8_191, 8_192] {
+        let server = u64::from(default_memory_cap_mb(Some(host)));
+        let pool = pool_memory_budget_bytes(Some(host), 4);
+        assert!(server >= 1, "{host} MiB host: cap {server}");
+        assert!(server <= host.max(2) / 2, "{host} MiB host: cap {server}");
+        assert!(pool >= server * mib, "{host} MiB host: pool {pool}");
+        assert!(
+            pool <= (host * mib / 2).max(mib),
+            "{host} MiB host: pool {pool}"
+        );
+    }
+    // The reproduced cases: 512 MiB and 2 GiB inputs got a 4 GiB server cap
+    // and a 4 GiB pool budget.
+    assert_eq!(default_memory_cap_mb(Some(512)), 256);
+    assert_eq!(pool_memory_budget_bytes(Some(512), 4), 256 * mib);
+    assert_eq!(default_memory_cap_mb(Some(2_048)), 1_024);
+    assert_eq!(pool_memory_budget_bytes(Some(2_048), 4), 1_024 * mib);
+    assert_eq!(default_memory_cap_mb(Some(4_096)), 2_048);
+    // From 8 GiB up the quarter-within-bounds rule is unchanged.
+    assert_eq!(
+        default_memory_cap_mb(Some(8_192)),
+        MIN_DEFAULT_LSP_MEMORY_CAP_MB
+    );
+}
+
 #[test]
 fn configured_memory_cap_resolves_default_disable_and_explicit_values() {
     let default = memory_cap_bytes(None).expect("a default cap") / (1024 * 1024);
+    assert_eq!(
+        default,
+        u64::from(default_memory_cap_mb(crate::host::memory_mb()))
+    );
     assert!(
-        (u64::from(MIN_DEFAULT_LSP_MEMORY_CAP_MB)..=u64::from(MAX_DEFAULT_LSP_MEMORY_CAP_MB))
-            .contains(&default),
+        (1..=u64::from(MAX_DEFAULT_LSP_MEMORY_CAP_MB)).contains(&default),
         "{default}"
     );
     assert_eq!(memory_cap_bytes(Some(0)), None);

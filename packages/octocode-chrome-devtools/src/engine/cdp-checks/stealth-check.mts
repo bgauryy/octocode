@@ -14,8 +14,8 @@ import { join } from 'path';
 const TARGET_URL =
   process.env.STEALTH_CHECK_URL ?? 'https://bot.sannysoft.com/';
 import { verifyStealth } from '../undercover.mjs';
-import type { Payload } from '../cdp-connection.mjs';
 import type { StealthSession } from '../stealth-session.mjs';
+import { requireDocumentLoad } from './evidence-io.mjs';
 
 export async function run(cdp: StealthSession) {
   await cdp.send('Page.enable', {});
@@ -25,16 +25,7 @@ export async function run(cdp: StealthSession) {
     throw new Error('Use --stealth for this dedicated emulation check');
 
   console.log(`[STATUS] Navigating to ${TARGET_URL}`);
-  const { promise: load, resolve: loaded } = Promise.withResolvers<void>();
-  const onLoad = (_params: Payload, meta?: { sessionId?: string }) => {
-    if (!meta?.sessionId) loaded();
-  };
-  cdp.on('Page.loadEventFired', onLoad);
-  await cdp.send('Page.navigate', { url: TARGET_URL });
-  await Promise.race([load, new Promise(r => setTimeout(r, 15000))]);
-  cdp.off('Page.loadEventFired', onLoad);
-  // Detector pages finish their async probes shortly after load.
-  await new Promise(r => setTimeout(r, 1000));
+  await requireDocumentLoad(cdp, TARGET_URL);
 
   const result = await verifyStealth(cdp);
   console.log(

@@ -80,6 +80,39 @@ export function scopedSession(
   };
 }
 
+async function inlineDocument(
+  cdp: PlanScope,
+  executionContextId: number,
+  params: Payload
+) {
+  const evaluated = await cdp.send('Runtime.evaluate', {
+    expression: 'document',
+    contextId: executionContextId,
+  });
+  const objectId = evaluated.result?.objectId;
+  if (evaluated.exceptionDetails || !objectId)
+    throw new Error('Cannot resolve the selected inline frame document');
+  try {
+    const { nodeId } = await cdp.send('DOM.requestNode', { objectId });
+    if (!Number.isSafeInteger(nodeId) || nodeId <= 0)
+      throw new Error(
+        'Selected inline frame document has no valid node identity'
+      );
+    const { node } = await cdp.send('DOM.describeNode', {
+      nodeId,
+      depth: params.depth ?? 1,
+      pierce: params.pierce ?? false,
+    });
+    if (node?.nodeId !== nodeId || node.nodeType !== 9)
+      throw new Error(
+        'Selected inline frame document has no valid node identity'
+      );
+    return { root: node };
+  } finally {
+    await cdp.send('Runtime.releaseObject', { objectId }).catch(() => {});
+  }
+}
+
 function inlineScope(
   cdp: PlanScope,
   frameTree: FrameTree,
@@ -92,10 +125,21 @@ function inlineScope(
       frameId: frameTree.frame.id,
       url: frameTree.frame.url,
     },
-    send(method: string, params: Payload = {}, sessionId?: string) {
+    async send(method: string, params: Payload = {}, sessionId?: string) {
       if (sessionId) return cdp.send(method, params, sessionId);
+      if (method === 'DOM.getDocument')
+        return inlineDocument(cdp, executionContextId, params);
+      if (
+        method === 'DOM.getFlattenedDocument' ||
+        method === 'DOM.performSearch'
+      )
+        throw new Error(
+          `${method} cannot be restricted to the selected inline frame; use DOM.getDocument with node-based queries, or select an isolated frame session`
+        );
       if (method === 'Runtime.evaluate')
         params = { ...params, contextId: executionContextId };
+      if (method === 'DOM.resolveNode')
+        params = { executionContextId, ...params };
       if (method === 'Accessibility.getFullAXTree')
         params = { ...params, frameId: frameTree.frame.id };
       if (method === 'Page.getFrameTree') return Promise.resolve({ frameTree });

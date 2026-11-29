@@ -318,6 +318,9 @@ export interface QueryAnswer {
   from?: string;
   summary?: string;
   error?: string;
+  warnings?: string[];
+  next?: { query?: string };
+  freshness?: { status: string; note?: string };
   scope?: { isPartial: boolean; partialReasons: string[] };
   revision?: string;
   lspStatus?: string;

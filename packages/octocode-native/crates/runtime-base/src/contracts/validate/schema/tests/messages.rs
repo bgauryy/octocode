@@ -416,12 +416,13 @@ fn a_malformed_clasify_row_names_its_rule_and_fix() {
     );
     for (row, expected) in [
         (
-            json!({"operation":"evaluate","content":"text","perItem":true,"questions":questions}),
-            "perItem:true judges each item of a content array",
+            json!({"operation":"evaluate","content":"text","each":true,"questions":questions}),
+            "each:true on content judges each item of a content array",
         ),
         (
-            json!({"operation":"evaluate","source":rows,"perItem":true,"questions":questions}),
-            "perItem:true judges each item of a content array",
+            // `each` sends each hit of a tool source alone; resources are named files.
+            json!({"operation":"evaluate","resources":{"a":{"tool":"localFetch","query":{"path":"a.md"}}},"each":true,"questions":questions}),
+            "`each` cannot be combined with `resources`: they are mutually exclusive, send one or the other",
         ),
         (
             json!({"operation":"evaluate","assets":image,"questions":questions}),

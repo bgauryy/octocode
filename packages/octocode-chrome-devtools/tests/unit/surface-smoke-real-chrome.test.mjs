@@ -443,7 +443,16 @@ test(
           'flow list names emulate-device and show returns valid params',
           async () => {
             const listed = await toolOk('flow', { action: 'list' });
-            assert.ok(JSON.stringify(listed.data).includes('emulate-device'));
+            const names = Object.values(listed.data.areas)
+              .flat()
+              .map(row => row.name);
+            let next = listed.data.next?.flows;
+            while (next) {
+              const catalogPage = (await toolOk(next.tool, next.query)).data;
+              names.push(...catalogPage.rows.map(row => row.value.name));
+              next = catalogPage.next;
+            }
+            assert.ok(names.includes('emulate-device'));
             const shown = await toolOk('flow', {
               action: 'show',
               name: 'emulate-device',

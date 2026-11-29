@@ -285,6 +285,12 @@ impl<V: Send + Sync + 'static> PageMemo<V> {
         self.memo.remove(snapshot);
     }
 
+    /// Drop every stored value, as closing the runtime does; a value a reader
+    /// still holds stays alive until it lets go.
+    pub fn clear(&self) {
+        self.memo.clear();
+    }
+
     /// Stored snapshots, least recently used first, and their total weight.
     #[cfg(any(test, feature = "test-support"))]
     pub fn contents(&self) -> (Vec<String>, usize) {

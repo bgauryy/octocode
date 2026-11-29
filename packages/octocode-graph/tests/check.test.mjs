@@ -131,8 +131,8 @@ const code = (dir) => list(dir).filter((p) => p.endsWith('.ts')).toSorted();
 const has = (dir, f, text) => existsSync(join(dir, f)) && readFileSync(join(dir, f), 'utf8').includes(text);
 function graph(dir) {
   const files = code(dir), W = [];
-  if (files.includes('a.ts') && files.includes('b.ts')) W.push({ edge: 'imports', from: 'a.ts', to: 'b.ts', path: 'a.ts', line: 1, confidence: 'high' });
-  if (has(dir, 'a.ts', "from 'c'")) W.push({ edge: 'imports', from: 'a.ts', to: 'pkg:c', path: 'a.ts', line: 2, confidence: 'high' });
+  if (files.includes('pkg/a/a.ts') && files.includes('pkg/a/b.ts')) W.push({ edge: 'imports', from: 'pkg/a/a.ts', to: 'pkg/a/b.ts', path: 'pkg/a/a.ts', line: 1, confidence: 'high' });
+  if (has(dir, 'pkg/a/a.ts', "from 'c'")) W.push({ edge: 'imports', from: 'pkg/a/a.ts', to: 'pkg:c', path: 'pkg/a/a.ts', line: 2, confidence: 'high' });
   return { files, W };
 }
 const page = (rows) => out({ graph: { id: row.graph }, rows });
@@ -141,7 +141,7 @@ if (a[0] === 'schema') print({ querySchema: { properties: { target: { anyOf: [{ 
 else if (a[0] === 'structureSearch') { const files = list(root); out({ files: [{ dir: root, files }], summary: { files: files.length } }); }
 else if (a[0] === 'graphBuild') {
   const h = hashes(row.path), id = 'snap-' + createHash('sha1').update(row.path + JSON.stringify(h)).digest('hex').slice(0, 12);
-  appendFileSync(stateFile, relative(root, row.path) + '\n');
+  appendFileSync(stateFile, (relative(root, row.path) || '.') + '\n');
   writeFileSync(snapFile(id), JSON.stringify(h));
   out({ graph: id, root: row.path, counts: { nodes: 1, edges: 1 } });
 } else if (row.operation === 'stale') {
@@ -221,7 +221,7 @@ function overlayRepo() {
   return { root, out, env, builds, gitCalls };
 }
 
-test('V4: check --since refreshes only the changed chunk over the base graph and reports only the new violation', { timeout: 60000 }, () => {
+test('V4: check --since refreshes the shared semantic snapshot over the base graph and reports only the new violation', { timeout: 60000 }, () => {
   const r = overlayRepo();
   const before = r.builds().length;
   writeFileSync(join(r.root, 'pkg/a/a.ts'), "import { b } from './b';\nimport c from 'c';\n");
@@ -233,8 +233,8 @@ test('V4: check --since refreshes only the changed chunk over the base graph and
   assert.deepEqual(report.violations.map((v) => [v.rule, v.from, v.to]), [['a-no-c', 'pkg/a/a.ts', 'pkg:c']]);
   assert.equal(report.since.preExisting, 1, 'a-no-b holds in the base graph too: not reported');
   assert.match(report.since.base, /before this refresh/);
-  assert.deepEqual(report.since.rebuilt, ['pkg-a']);
-  assert.deepEqual(r.builds().slice(before), ['pkg/a'], 'only the changed chunk rebuilt');
+  assert.deepEqual(report.since.rebuilt, ['root']);
+  assert.deepEqual(r.builds().slice(before), ['.'], 'the shared semantic snapshot rebuilt');
 
   // Without the base the first run kept, the graph its refresh replaced (previous.json) is the base: the diff
   // accounts for every file that refresh changed.

@@ -8,6 +8,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Payload, Session } from '../cdp-connection.mjs';
+import { requireDocumentLoad } from './evidence-io.mjs';
 import {
   countOption,
   flagOption,
@@ -114,18 +115,6 @@ function entry(
   };
 }
 
-async function loaded(cdp: Session, url: string) {
-  const done = new Promise<void>(resolve => {
-    const onLoad = () => {
-      cdp.off('Page.loadEventFired', onLoad);
-      resolve();
-    };
-    cdp.on('Page.loadEventFired', onLoad);
-  });
-  await cdp.send('Page.navigate', { url });
-  await Promise.race([done, sleep(30000)]);
-}
-
 export async function run(cdp: Session) {
   const wantJs = flagOption('COVERAGE_JS', true);
   const wantCss = flagOption('COVERAGE_CSS', true);
@@ -166,7 +155,7 @@ export async function run(cdp: Session) {
     await cdp.send('CSS.startRuleUsageTracking');
   }
 
-  if (url) await loaded(cdp, url);
+  if (url) await requireDocumentLoad(cdp, url, 30000);
   if (windowMs) await sleep(windowMs);
 
   const entries: Entry[] = [];

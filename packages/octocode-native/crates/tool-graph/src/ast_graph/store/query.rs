@@ -3,9 +3,9 @@
 //! Every list operation pages with `limit`/`offset`, states its page as
 //! `pagination`, and on a cut carries a typed `next` continuation that the
 //! tool adapter makes executable; paging is success, so the exit stays 0.
-use super::format::{
-    Confidence, EdgeKind, EdgeRec, FLAG_EXPORTED, GraphTables, NONE, NodeKind, ProvenanceRec,
-};
+#[cfg(test)]
+use super::format::GraphTables;
+use super::format::{Confidence, EdgeKind, EdgeRec, FLAG_EXPORTED, NONE, NodeKind, ProvenanceRec};
 use super::{
     Channel, GRAPH_FILE, GraphOutput, LATEST_FILE, MANIFEST_FILE, Resume, graph_home,
     list_snapshots,
@@ -37,6 +37,7 @@ mod references;
 pub mod saved;
 mod shown;
 mod sites;
+mod snapshots;
 mod sources;
 mod traverse;
 mod walks;
@@ -51,6 +52,7 @@ pub use options::QueryOptions;
 use paging::*;
 pub(crate) use paging::{query_row, typed_row};
 pub use saved::SavedRows;
+pub use snapshots::SnapshotReads;
 use walks::*;
 use window::*;
 
@@ -70,8 +72,7 @@ fn default_limit() -> usize {
     .and_then(|limit| usize::try_from(limit).ok())
     .unwrap_or_else(|| panic!("contract declares no default for graphQuery limit"))
 }
-/// Impact beyond three hops is mostly noise for a change review (GitNexus
-/// d1/d2/d3 buckets); `depth` widens it.
+/// Change reviews start with three dependency hops; `depth` widens the scope.
 const DEFAULT_IMPACT_DEPTH: u32 = 3;
 /// `issues` hides findings below this tier unless `minTier` says otherwise.
 const DEFAULT_MIN_TIER: u8 = 90;
@@ -135,7 +136,7 @@ struct Graph {
     explicit_path: Option<PathBuf>,
     id: String,
     manifest: Value,
-    t: GraphTables,
+    t: snapshots::Tables,
     selective: Option<std::cell::RefCell<super::format::SnapshotReader>>,
     /// The reads and integrity checks behind a query: test evidence of how
     /// little it decoded, never in a response.

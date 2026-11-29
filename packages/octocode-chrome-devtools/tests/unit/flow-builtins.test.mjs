@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 
 const dist = join(import.meta.dirname, '../../dist/engine');
 const core = await import(join(dist, 'flows/flow-core.mjs'));
@@ -12,8 +14,10 @@ const { validatePlan } = await import(
 );
 const { INLINE_STDOUT_BYTES } = await import(join(dist, 'capture-result.mjs'));
 const command = join(dist, 'flow-command.mjs');
+const cwd = mkdtempSync(join(tmpdir(), 'chrome-flow-catalog-'));
+test.after(() => rmSync(cwd, { recursive: true, force: true }));
 const flow = (...args) =>
-  spawnSync(process.execPath, [command, ...args], { encoding: 'utf8' });
+  spawnSync(process.execPath, [command, ...args], { encoding: 'utf8', cwd });
 const def = name => builtinFlows.find(item => item.name === name);
 const expand = (name, params) => {
   const flowDef = def(name);
@@ -174,15 +178,15 @@ test('flow show returns the definition once and is spliceable', () => {
     'missing',
     'name',
     'params',
+    'plan',
     'source',
     'spliceable',
-    'steps',
     'valid',
   ]);
   assert.equal(show.spliceable, true);
   assert.equal(show.valid, true);
   assert.deepEqual(show.missing, []);
-  assert.equal(show.steps[0].params.rate, 4);
+  assert.equal(show.plan.steps[0].params.rate, 4);
 });
 
 test('flow show is not valid while a required param is missing or a sensitive flow is unconfirmed', () => {
@@ -216,7 +220,7 @@ test('flow show is not valid while a required param is missing or a sensitive fl
   assert.equal(confirmed.valid, true);
 });
 
-test('flow list is one compact inline reply grouped by area', () => {
+test('flow list pages whole discovery rows grouped by area within the inline budget', () => {
   const out = flow('list').stdout;
   const list = JSON.parse(out);
   assert.equal(out.trim().split('\n').length, 1, 'one line');
@@ -224,8 +228,10 @@ test('flow list is one compact inline reply grouped by area', () => {
     Buffer.byteLength(out) <= INLINE_STDOUT_BYTES,
     `${Buffer.byteLength(out)} bytes exceed the inline limit ${INLINE_STDOUT_BYTES}`
   );
-  const rows = Object.values(list.areas).flat();
-  assert.equal(rows.length, builtinFlows.length);
+  const rows = Object.entries(list.areas).flatMap(([area, items]) =>
+    items.map(item => ({ area, ...item }))
+  );
+  assert.equal(rows.length, list.returned);
   for (const [area, items] of Object.entries(list.areas))
     for (const item of items) {
       const source = def(item.name);
@@ -235,20 +241,37 @@ test('flow list is one compact inline reply grouped by area', () => {
         ['name', 'description']
       );
       assert.equal(item.sensitive, source.sensitive);
-      assert.ok(item.description.length <= core.LIST_DESCRIPTION_MAX);
-      assert.ok(!item.description.endsWith('…'), `${item.name} is cut`);
-      assert.ok(source.description.startsWith(item.description));
+      assert.equal(item.description, source.description);
       assert.ok(!('params' in item) && !('expects' in item));
     }
-  assert.match(list.next, /flow show/);
-});
-
-test('firstSentence keeps whole sentences and cuts long ones at a word', () => {
-  assert.equal(core.firstSentence('One. Two.'), 'One.');
-  assert.equal(core.firstSentence('No period here'), 'No period here');
-  const long = `${'word '.repeat(40)}end.`;
-  const cut = core.firstSentence(long);
-  assert.ok(cut.length <= core.LIST_DESCRIPTION_MAX && cut.endsWith('…'));
+  const first = list.next?.flows;
+  let next = first
+    ? {
+        command: process.execPath,
+        args: [
+          join(dist, 'evidence-query.mjs'),
+          ...Object.entries(first.query).flatMap(([key, value]) => [
+            `--${key}`,
+            String(value),
+          ]),
+        ],
+      }
+    : undefined;
+  while (next) {
+    const result = spawnSync(next.command, next.args, {
+      encoding: 'utf8',
+      cwd,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const page = JSON.parse(result.stdout);
+    rows.push(...page.rows.map(row => row.value));
+    next = page.next?.continue;
+  }
+  assert.equal(rows.length, builtinFlows.length);
+  assert.equal(new Set(rows.map(row => row.name)).size, builtinFlows.length);
+  for (const row of rows)
+    assert.equal(row.description, def(row.name).description);
+  assert.match(list.hint, /flow show/);
 });
 
 test('the data flows exist, validate, and their sensitive ones refuse a missing or false acknowledge', () => {

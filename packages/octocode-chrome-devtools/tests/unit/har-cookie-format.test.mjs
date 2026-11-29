@@ -14,6 +14,8 @@ const record = extras => ({
   request: { method: 'POST', url: 'http://x.test/login', headers: { A: 'b' } },
   response: { status: 302, headers: { Location: '/home' } },
   hop: 0,
+  extraInfoIndex: 0,
+  hasExtraInfo: true,
   extras,
 });
 const entryOf = extras =>
@@ -63,11 +65,17 @@ test('Set-Cookie and Cookie header names stay, values are redacted, cookie names
   assert.ok(!JSON.stringify(entry).includes(VALUE));
 });
 
-test('a response extra of another hop is not merged and no extras means no cookies', () => {
-  const other = entryOf({
+test('an unassociated extra is not merged and no extras means no cookies', () => {
+  const source = record({
     request: [],
     response: [{ statusCode: 200, headers: { 'Set-Cookie': `z=${VALUE}` } }],
   });
+  source.extraInfoIndex = null;
+  const other = harDocument(new Map([['k', source]]), {
+    performanceSnapshot: {},
+    monitorMs: 1,
+    title: '',
+  }).log.entries[0];
   assert.deepEqual(other['_cookies'], []);
   assert.deepEqual(entryOf(undefined)['_cookies'], []);
 });

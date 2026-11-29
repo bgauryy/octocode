@@ -105,6 +105,7 @@ pub struct ToolRuntime {
     lsp_answers: Arc<octocode_tool_lsp::lsp_search::ContinuationAnswers>,
     /// Complete graph answer rows its first page retained for continuations.
     graph_rows: Arc<octocode_tool_graph::ast_graph::store::SavedRows>,
+    graph_snapshots: Arc<octocode_tool_graph::ast_graph::store::SnapshotReads>,
     /// The sandbox workspace root (configured workspaceRoot, else host cwd).
     workspace_root: PathBuf,
     /// The retention sweep a long-lived host repeats; stops on close.
@@ -145,6 +146,7 @@ impl ToolRuntime {
         self.section_sessions.clear_memory();
         self.lsp_answers.clear_memory();
         self.graph_rows.clear_memory();
+        self.graph_snapshots.clear_memory();
     }
     pub fn inspect_config(&self) -> config::ConfigInspectorData {
         config::inspector_data(&self.input, &self.config)

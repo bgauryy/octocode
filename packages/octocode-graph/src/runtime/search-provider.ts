@@ -10,6 +10,9 @@ import { octocode } from './lib.ts';
 import { absOf } from '../ids.ts';
 import { RRF_K } from './search-fusion.ts';
 import type { QueryResult, Row } from './query-api.ts';
+import { DELIVERY, deliver, type Delivered } from './query-delivery.ts';
+import { saveReplay, loadReplay } from './provider-replay/index.ts';
+import type { DerivedOptions } from './graph-cache.ts';
 
 /** How many of the best rows the provider judges: one provider request each. */
 export const RERANK = 20;
@@ -94,8 +97,65 @@ function sourceOf(root: string, row: Row) {
  */
 export async function withProvider(
   r: QueryResult,
-  call: Call = args => octocode(args, { partial: true })
+  call: Call = args => octocode(args, { partial: true }),
+  options: DerivedOptions = {}
 ): Promise<QueryResult> {
+  const context = (r as Delivered)[DELIVERY];
+  if (
+    !context ||
+    context.full.op !== 'search' ||
+    context.full.stats?.provider !== 'requested'
+  )
+    return rerank(r, call);
+  const bindings = {
+    graph: context.graph,
+    tokens: context.tokens,
+    source: context.full,
+  };
+  try {
+    if (context.request.cursor) {
+      const replay = /^provider:([a-f0-9]{32}):(.+)$/.exec(
+        context.request.cursor
+      );
+      if (!replay)
+        throw new Error(
+          'provider continuation needs the cursor returned by the CLI or MCP provider search; restart the original query'
+        );
+      const full = loadReplay(replay[1], bindings, options);
+      return deliver(full, {
+        ...context,
+        request: {
+          ...context.request,
+          cursor: replay[2],
+          cursorPrefix: `provider:${replay[1]}:`,
+        },
+      });
+    }
+    const full = await rerank(context.full, call);
+    const first = deliver(full, context);
+    if (!(first.next as { query?: string } | undefined)?.query) return first;
+    const receipt = saveReplay(full, bindings, options);
+    return deliver(full, {
+      ...context,
+      request: { ...context.request, cursorPrefix: `provider:${receipt}:` },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      op: r.op,
+      text: r.text,
+      scope: r.scope,
+      rows: [],
+      nodes: [],
+      edges: [],
+      error: message,
+      summary: message,
+    };
+  }
+}
+
+async function rerank(r: QueryResult, call: Call): Promise<QueryResult> {
   if (r.op !== 'search' || !r.ok || r.stats?.provider !== 'requested') return r;
   const top = r.rows.slice(0, RERANK);
   if (!top.length)

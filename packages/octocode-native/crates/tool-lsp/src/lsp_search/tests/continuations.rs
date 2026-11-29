@@ -71,14 +71,14 @@ fn every_operation_retains_its_canonical_controls_and_saved_progress() {
             r#"{
                 "operation": "workspaceSymbol",
                 "path": "src",
-                "symbolFuzzy": "run"
+                "symbolName": "run"
             }"#,
         ),
         json_fixture(
             r#"{
                 "operation": "workspaceSymbol",
                 "workspaceRoot": ".",
-                "symbolFuzzy": "run"
+                "symbolName": "run"
             }"#,
         ),
     ] {

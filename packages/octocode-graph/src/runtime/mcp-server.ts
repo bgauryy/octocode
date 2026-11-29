@@ -39,9 +39,11 @@ import {
   refreshGraph as refreshSaved,
 } from './api.ts';
 import { formatDiff } from './diff.ts';
+import { runDiff } from './diff-delivery.ts';
+import { pageToolAnswer } from './tool-answer-delivery.ts';
 import {
   FORMATS as CHECK_FORMATS,
-  runCheck,
+  runPagedCheck,
   type CheckFormat,
 } from './check.ts';
 import {
@@ -54,6 +56,7 @@ import {
 import { editedSince, resultDir as savedDir, withStaleness } from './query.ts';
 import { nearest } from './query-forgiving.ts';
 import { withProvider } from './search-provider.ts';
+import { lintWiki, pageOf, readPage } from './wiki.ts';
 
 /** A JSON-RPC 2.0 request: a method and an id (echoed back as the client sent it). */
 interface JsonRpcRequest {
@@ -78,10 +81,12 @@ type MethodHandler = (params: Record<string, unknown>) => unknown;
 
 /** The JSON Schema of one tool argument. */
 interface ArgumentSchema {
-  type: 'string' | 'boolean' | 'array' | 'object';
+  type: 'string' | 'boolean' | 'array' | 'object' | 'integer';
   description?: string;
   enum?: readonly string[];
   items?: { type: 'string' };
+  minimum?: number;
+  maximum?: number;
 }
 
 /** One MCP tool as tools/list describes it. */
@@ -143,11 +148,12 @@ const FIELD = {
     type: 'string',
     enum: lspModes,
     description:
-      'Confirm calls with the language server: smart (default) in hub files and across chunks, all for every function, off for file structure only (fastest).',
+      'Confirm calls with the language server: smart (default) in hub files, across chunks and for unresolved receivers; all for every function; off skips language-server confirmation while retaining syntax calls.',
   },
   whole: {
     type: 'boolean',
-    description: 'One snapshot instead of one per package manifest.',
+    description:
+      'One export partition instead of package groups; both use one repository binding snapshot unless the native scope is refused.',
   },
   result: {
     type: 'string',
@@ -168,6 +174,18 @@ const FIELD = {
   chat_id: {
     type: 'string',
     description: 'The chat_id attribute of the <channel> message.',
+  },
+  tokens: {
+    type: 'integer',
+    minimum: 1,
+    maximum: Number.MAX_SAFE_INTEGER,
+    description:
+      'Estimated JSON delivery budget (characters divided by four); default 4096. Whole oversized evidence is disclosed. Follow next.tool with next.arguments unchanged.',
+  },
+  cursor: {
+    type: 'string',
+    description:
+      'Opaque continuation from next.arguments. Replays the retained answer; keep the other arguments unchanged. Start without a cursor for a new answer.',
   },
 } satisfies Record<string, ArgumentSchema>;
 
@@ -194,7 +212,7 @@ const TOOLS_ALL: ToolDefinition[] = [
   {
     name: 'query_graph',
     description:
-      'Answer a structural question from a saved graph: callers, impact, dependency paths, cycles, rankings, critical code. Start with `search <name>`, then `about <file|symbol>`. Returns every row with path:line, `read as:` when the words were read as another query, coverage warnings, and the next Octocode call: localFetch to read the cited source, lspSearch to confirm callers before claiming a complete list. With path instead of result, the open viewer answers and highlights the rows.',
+      'Answer a structural question from a saved graph: callers, impact, dependency paths, cycles, rankings, critical code. Start with `search <name>`, then `about <file|symbol>`. Answers page whole evidence under an approximate token budget (--tokens N); follow next.query unchanged until absent. Source evidence cites path:line; aggregates are graph measurements; readAs explains interpreted words, freshness and coverage describe gaps, and next.read/confirm lead to source or LSP. With path instead of result, the open viewer answers and highlights the rows.',
     inputSchema: object(
       {
         query: {
@@ -207,7 +225,7 @@ const TOOLS_ALL: ToolDefinition[] = [
         refresh: {
           type: 'boolean',
           description:
-            'true: when graph files changed since the graph was written, refresh the chunks holding them first (as refresh_graph) and answer from the refreshed graph; unchanged, answer directly.',
+            'true: check the current source inventory and native snapshot identities, refresh changed chunks (as refresh_graph), then answer. Detects additions, deletions, preserved-timestamp edits and resolver-input changes; unchanged chunks are reused.',
         },
       },
       ['query']
@@ -216,13 +234,13 @@ const TOOLS_ALL: ToolDefinition[] = [
   {
     name: 'refresh_graph',
     description:
-      'Update a graph after edits: rebuilds only the chunks holding a change, then stitches and measures the whole graph again. Returns the time and the rebuilt chunks; the replaced graph stays for diff_graph. An open viewer updates in place.',
+      'Update a graph after edits: rebuilds the changed semantic snapshot, reusing native parsed facts, then checks and measures the graph again. Returns the time and the rebuilt chunks; the replaced graph stays for diff_graph. An open viewer updates in place.',
     inputSchema: object({ result: FIELD.result, path: FIELD.viewer }),
   },
   {
     name: 'diff_graph',
     description:
-      'Compare two states of a saved graph. Returns review findings first (new or grown cycles, new package dependencies against stability, files with more dependents, new hotspots), then every dependency added or removed and every rename. With result alone: the graph its last refresh replaced, against now.',
+      'Compare two saved snapshots, such as a PR merge-base and head. Returns snapshot identities, coverage limits, declaration and call changes with witnesses, import semantics and architectural review findings. With result alone: compare its previous refresh to now. Large answers page; call next.tool with next.arguments unchanged until no next remains. Saved structural data cannot establish body-only source changes.',
     inputSchema: object({
       result: FIELD.result,
       before: {
@@ -234,12 +252,24 @@ const TOOLS_ALL: ToolDefinition[] = [
         description: 'The newer saved graph; default: result.',
       },
       format: FIELD.format,
+      tokens: {
+        type: 'integer',
+        minimum: 1,
+        maximum: Number.MAX_SAFE_INTEGER,
+        description:
+          'Estimated JSON delivery budget (characters divided by four); default 4096. A whole oversized evidence value is disclosed.',
+      },
+      cursor: {
+        type: 'string',
+        description:
+          'Opaque continuation from next.arguments; keep both saved paths and tokens unchanged.',
+      },
     }),
   },
   {
     name: 'check_graph',
     description:
-      "Check dependency rules over a saved graph, as CI does: forbidden, allowed and required rules in dependency-cruiser's vocabulary (paths as regular expressions over file ids and pkg:<name>; reachable, circular with via and viaOnly, dependencyTypes, $1 captures, a load per rule) from .octocode/graph-rules.json at the graph root. Returns each violation with its chain of imports, each hop with its line and kinds. A baseline marks known violations, which never fail; since reports only what a change since that git revision introduced, after refreshing the changed chunks. An error violation the baseline does not list makes the result an error.",
+      'Check dependency rules over a saved graph, as CI does: forbidden, allowed and required rules (paths as regular expressions over file ids and pkg:<name>; reachable, circular with via and viaOnly, dependencyTypes, $1 captures, a load per rule) from .octocode/graph-rules.json at the graph root. Returns each violation with its chain of imports, each hop with its line and kinds. A baseline marks known violations, which never fail; since refreshes changed chunks and compares against a usable merge-base graph, or explicitly reports all violations when no base is available. An error violation the baseline does not list makes the result an error.',
     inputSchema: object({
       result: FIELD.result,
       rules: {
@@ -260,7 +290,7 @@ const TOOLS_ALL: ToolDefinition[] = [
       since: {
         type: 'string',
         description:
-          'A git revision: refresh the changed chunks, then report only the violations the change introduced (git is only read).',
+          'A git revision: refresh changed chunks and report introduced violations against a usable merge-base graph; without that base, disclose the gap and report all violations. Git is only read.',
       },
       format: {
         type: 'string',
@@ -268,6 +298,8 @@ const TOOLS_ALL: ToolDefinition[] = [
         description:
           'text (default); json: every field; sarif: SARIF 2.1.0 with each chain as codeFlows.',
       },
+      tokens: FIELD.tokens,
+      cursor: FIELD.cursor,
     }),
   },
   {
@@ -296,6 +328,8 @@ const TOOLS_ALL: ToolDefinition[] = [
           type: 'string',
           description: 'For review: who confirms it (not its proposer).',
         },
+        tokens: FIELD.tokens,
+        cursor: FIELD.cursor,
       },
       ['result', 'action']
     ),
@@ -336,8 +370,9 @@ const TOOLS_ALL: ToolDefinition[] = [
   {
     name: 'wiki_read',
     description:
-      "Read a page of the open graph's wiki: by slug, or the community page holding a file. Returns its markdown.",
+      'Read a saved or open graph wiki page by slug or the community holding a file. Returns markdown; large answers return structured pages. Follow next.tool with next.arguments unchanged to replay the retained answer.',
     inputSchema: object({
+      result: FIELD.result,
       slug: FIELD.slug,
       file: {
         type: 'string',
@@ -345,6 +380,8 @@ const TOOLS_ALL: ToolDefinition[] = [
           'A file (path, suffix or id) whose community page to read.',
       },
       path: FIELD.viewer,
+      tokens: FIELD.tokens,
+      cursor: FIELD.cursor,
     }),
   },
   {
@@ -377,8 +414,24 @@ const TOOLS_ALL: ToolDefinition[] = [
   {
     name: 'wiki_lint',
     description:
-      'Check the wiki against the graph and the files. Returns stale, missing or contradicted pages and bad citations.',
-    inputSchema: object({ path: FIELD.viewer }),
+      'Check the wiki against the graph and files. Returns stale or missing pages and notes, invalid citations and broken links; does not judge prose contradictions.',
+    inputSchema: object({
+      result: FIELD.result,
+      path: FIELD.viewer,
+      root: {
+        type: 'string',
+        description:
+          'Source root for citation checks on a saved result; default: the wiki root.',
+      },
+      top: {
+        type: 'integer',
+        minimum: 0,
+        description:
+          'Also report missing notes on the highest-ranked N pages; zero (default) disables this additional check. All pages still receive structural checks.',
+      },
+      tokens: FIELD.tokens,
+      cursor: FIELD.cursor,
+    }),
   },
 ];
 
@@ -575,11 +628,8 @@ async function refreshOut(out: string) {
     : await refreshSaved(out);
 }
 
-// query_graph refresh: true — graph files edited since the graph at `out` was written are refreshed first.
+// Explicit refresh checks the native snapshot identities and source inventory, not just the indexed files' times.
 async function refreshEdited(out: string) {
-  const graph = join(out, 'data.json');
-  const D = await dataLoader({ out })();
-  if (!editedSince(D, graph).length) return;
   await refreshOut(out);
 }
 
@@ -595,7 +645,8 @@ async function queryGraph(args: ToolArgs): Promise<ToolResult> {
       await withProvider(
         withStaleness(
           runQuery(D, args.query),
-          editedSince(D, join(out, 'data.json'))
+          editedSince(D, join(out, 'data.json')),
+          args.refresh === true
         )
       ),
       args.format
@@ -603,7 +654,10 @@ async function queryGraph(args: ToolArgs): Promise<ToolResult> {
   }
   const viewer = viewerFor(args.path);
   if (args.refresh === true) await refreshEdited(viewer.server.out);
-  return answer(await viewer.server.query(args.query), args.format);
+  return answer(
+    await viewer.server.query(args.query, args.refresh === true),
+    args.format
+  );
 }
 
 // A wiki chat_id is the channel's; the server knows the viewer's own message id.
@@ -646,9 +700,56 @@ const WIKI: Record<string, (a: ToolArgs) => Promise<WikiAnswer>> = {
   wiki_lint: a => viewerFor(a.path).server.wiki({ action: 'lint' }),
 };
 const wikiCall =
-  (call: (a: ToolArgs) => Promise<WikiAnswer>): ToolCall =>
-  async args =>
-    pretty(await call(args));
+  (name: string, call: (a: ToolArgs) => Promise<WikiAnswer>): ToolCall =>
+  async args => {
+    if (name !== 'wiki_read' && name !== 'wiki_lint')
+      return pretty(await call(args));
+    if (args.result !== undefined && args.path !== undefined)
+      throw new Error(`${name} takes result or path`);
+    if (args.result !== undefined)
+      args = { ...args, result: resultDir(args.result) };
+    const page = await pageToolAnswer(name, args, () => {
+      if (args.result === undefined) {
+        if (args.root !== undefined || args.top !== undefined)
+          throw new Error('root and top require a saved result');
+        if (name === 'wiki_lint')
+          return call(args).then(value => ({
+            ...value,
+            failed: Boolean(value.issues?.length),
+            issueCount: value.issues?.length ?? 0,
+          }));
+        return call(args);
+      }
+      const out = resultDir(args.result);
+      if (name === 'wiki_lint') {
+        const lint = lintWiki({
+          out,
+          root: args.root as string | undefined,
+          top: args.top as number | undefined,
+        });
+        return {
+          ok: true as const,
+          ...lint,
+          failed: lint.issues.length > 0,
+          issueCount: lint.issues.length,
+        };
+      }
+      const found = readPage({
+        out,
+        slug:
+          args.file === undefined
+            ? (args.slug as string | undefined)
+            : pageOf({ out, file: args.file as string }),
+      });
+      if (!found)
+        throw new Error('No wiki page found; read index for available slugs');
+      return { ok: true as const, ...found };
+    });
+    const output = page.pagination ? JSON.stringify(page) : pretty(page);
+    return name === 'wiki_lint' && 'failed' in page && page.failed
+      ? { ...text(output), isError: true }
+      : output;
+  };
 
 async function refreshGraph(args: ToolArgs) {
   if (args.result !== undefined) {
@@ -671,8 +772,16 @@ async function buildSaved(args: ToolArgs) {
 }
 
 async function linkGraph(args: ToolArgs) {
+  if (args.action === 'list') {
+    args = { ...args, result: resultDir(args.result) };
+    const page = await pageToolAnswer('link_graph', args, () => ({
+      links: readProposed(resultDir(args.result)),
+    }));
+    return JSON.stringify(page.pagination ? page : page.links);
+  }
+  if (args.tokens !== undefined || args.cursor !== undefined)
+    throw new Error('tokens and cursor are available only for link list');
   const out = resultDir(args.result);
-  if (args.action === 'list') return JSON.stringify(readProposed(out));
   try {
     if (args.action === 'add')
       return JSON.stringify(proposeLink(out, args.link));
@@ -701,13 +810,20 @@ async function diffGraph(args: ToolArgs) {
     args.before === undefined
       ? previousGraph(resultDir(after))
       : openSaved(pathArg(args.before, 'before'));
-  const d = now.diffFrom(then);
+  const d = runDiff(then.data, now.data, {
+    before: then.path,
+    after: now.path,
+    ...(args.tokens !== undefined && { tokens: args.tokens as number }),
+    ...(args.cursor !== undefined && {
+      cursor: pathArg(args.cursor, 'cursor'),
+    }),
+  });
   return args.format === 'json' ? JSON.stringify(d) : formatDiff(d);
 }
 
 // check_graph: the CLI's `check`; a check that cannot run is an error result, a failing one too (isError).
 async function checkGraph(args: ToolArgs): Promise<ToolResult> {
-  const r = await runCheck({
+  const r = await runPagedCheck({
     graph: args.result === undefined ? '.' : pathArg(args.result, 'result'),
     ...(args.rules !== undefined && { rules: pathArg(args.rules, 'rules') }),
     ...(args.baseline !== undefined && {
@@ -716,6 +832,10 @@ async function checkGraph(args: ToolArgs): Promise<ToolResult> {
     ...(args.since !== undefined && { since: pathArg(args.since, 'since') }),
     writeBaseline: args.write_baseline === true,
     format: (args.format ?? 'text') as CheckFormat,
+    ...(args.tokens !== undefined && { tokens: args.tokens as number }),
+    ...(args.cursor !== undefined && {
+      cursor: pathArg(args.cursor, 'cursor'),
+    }),
   });
   return { ...text(r.output), ...(r.exitCode ? { isError: true } : {}) };
 }
@@ -730,7 +850,7 @@ const CALLS: Partial<Record<string, ToolCall>> = {
   check_graph: checkGraph,
   link_graph: linkGraph,
   ...Object.fromEntries(
-    Object.entries(WIKI).map(([name, call]) => [name, wikiCall(call)])
+    Object.entries(WIKI).map(([name, call]) => [name, wikiCall(name, call)])
   ),
 };
 
@@ -787,11 +907,13 @@ const METHODS: Partial<Record<string, MethodHandler>> = {
 };
 
 const isType = (type: ArgumentSchema['type'], value: unknown) =>
-  type === 'array'
-    ? Array.isArray(value)
-    : type === 'object'
-      ? typeof value === 'object' && value !== null && !Array.isArray(value)
-      : typeof value === type;
+  type === 'integer'
+    ? Number.isSafeInteger(value)
+    : type === 'array'
+      ? Array.isArray(value)
+      : type === 'object'
+        ? typeof value === 'object' && value !== null && !Array.isArray(value)
+        : typeof value === type;
 
 // Arguments are checked against the tool's own schema, so a wrong name or value is refused with what is accepted.
 function checkArgs(name: string, args: ToolArgs): ToolArgs {
@@ -808,6 +930,18 @@ function checkArgs(name: string, args: ToolArgs): ToolArgs {
       );
     } else if (!isType(field.type, value))
       problems.push(`${key} must be a ${field.type}`);
+    else if (
+      typeof value === 'number' &&
+      field.minimum !== undefined &&
+      value < field.minimum
+    )
+      problems.push(`${key} must be at least ${field.minimum}`);
+    else if (
+      typeof value === 'number' &&
+      field.maximum !== undefined &&
+      value > field.maximum
+    )
+      problems.push(`${key} must be at most ${field.maximum}`);
     else if (field.enum && !field.enum.includes(String(value)))
       problems.push(`${key} must be one of ${field.enum.join(', ')}`);
   }

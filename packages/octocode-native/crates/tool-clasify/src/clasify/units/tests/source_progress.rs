@@ -139,6 +139,22 @@ fn an_all_quiet_search_page_offers_the_saved_file_scores() {
         .expect("the contract admits the saved details row");
 }
 
+/// A page of bare `noul` values has no probabilities or quiet scores to
+/// replay: its summary omits the answering `model` only, so no
+/// `next.details` is offered.
+#[test]
+fn a_page_whose_details_add_only_the_model_offers_no_replay() {
+    let full = json!({
+        "files":{"src/hooks.ts":{"4":{"hook":{"noul":0.9}}}},
+        "coverage":{"totalUnits":1,"answered":1}, "usage":{"calls":1},
+        "model":"jev",
+    });
+    let mut summary = full.clone();
+    super::super::super::view::summarize(&mut summary, false, true);
+    offer_saved_details(&walk_row(), &mut summary, full);
+    assert!(summary.get("next").is_none(), "{summary}");
+}
+
 #[test]
 fn a_saved_source_page_admits_only_what_the_walk_has_left() {
     use super::super::super::{admission, rows::parse_rows};

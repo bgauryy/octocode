@@ -12,8 +12,9 @@ import { workspaceNote } from '../workspace-scope.ts';
 
 const cli = graphCommand();
 const USAGE = `usage: ${cli} build <file-or-directory> [--out <dir>] [--whole] [--lsp smart|all|off] [--jobs N] [--ingest-jobs N] [--exclude a,b] [--progress] [--no-cache] [--explain-cache]
-  Lists the selected file or directory, chunks directories at package.json/Cargo.toml boundaries (--whole: one snapshot; a chunk the graph
-  refuses as scopeTooBroad splits further), ingests chunks in parallel, stitches them, cross-checks calls with
+  Builds one native snapshot over the selected scope, sharing binding context across packages. Package boundaries
+  group export work (--whole uses one export group). A scopeTooBroad refusal splits the scope and marks binding
+  coverage partial. Reads every evidence page, cross-checks calls with
   LSP, and writes <out>/data.json, events.jsonl, brief.txt. --progress prints phase lines. The result is registered
   for its root, so ${cli} query <root> finds it wherever --out put it. A root inside a workspace whose packages it
   imports names those packages and the build of the workspace root that stitches them (stderr, brief.txt).

@@ -112,7 +112,7 @@ const HELPERS = [
   'human-input.mjs',
   'dom-actionability.mjs',
   'ax-snapshot.mjs',
-  'frame-events.mjs',
+  'target-events.mjs',
   // Imported at runtime by the staged helpers above.
   'error-message.mjs',
 ];
@@ -184,8 +184,8 @@ const readPaths = [
     safePath(resolve(__dir, 'cdp-checks')),
     resolve(__dir, 'mandatory-stealth.mjs'),
     resolve(__dir, 'undercover.mjs'),
-    resolve(__dir, 'frame-events.mjs'),
-    safePath(resolve(__dir, 'frame-events.mjs')),
+    resolve(__dir, 'target-events.mjs'),
+    safePath(resolve(__dir, 'target-events.mjs')),
     CONFIG_ENTRY,
     CONFIG_ENTRY_REAL,
     ...[
@@ -202,6 +202,7 @@ const readPaths = [
       'cdp-runner-guard.mjs',
       'cdp-runner-session.mjs',
       'cdp-runner-targets.mjs',
+      'navigation-events.mjs',
       'session-registry.mjs',
       'session-meta.mjs',
       'emulation-state.mjs',
@@ -372,14 +373,21 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const)
     setTimeout(() => child.kill('SIGKILL'), 2000).unref();
   });
 
-const scriptTimer = setTimeout(() => {
-  console.error(
-    `[CDP_SANDBOX] Script timeout after ${SCRIPT_TIMEOUT_MS}ms - killing runner`
-  );
-  child.kill('SIGTERM');
-  setTimeout(() => child.kill('SIGKILL'), 2000).unref();
-}, SCRIPT_TIMEOUT_MS);
-scriptTimer.unref();
+// Only the installed plan executor owns finite step deadlines. A custom module
+// with the same basename remains bounded, and an explicit whole-run budget wins.
+const planOwnsDeadline =
+  scriptReal === safePath(resolve(__dir, 'cdp-checks/browser-execute.mjs')) &&
+  !hasFlag('--script-timeout');
+const scriptTimer = planOwnsDeadline
+  ? undefined
+  : setTimeout(() => {
+      console.error(
+        `[CDP_SANDBOX] Script timeout after ${SCRIPT_TIMEOUT_MS}ms - killing runner`
+      );
+      child.kill('SIGTERM');
+      setTimeout(() => child.kill('SIGKILL'), 2000).unref();
+    }, SCRIPT_TIMEOUT_MS);
+scriptTimer?.unref();
 
 child.on('exit', (code, signal) => {
   clearTimeout(scriptTimer);

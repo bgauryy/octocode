@@ -391,10 +391,13 @@ async function invokeEngine(
       };
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
-      timer = setTimeout(() => {
-        timedOut = true;
-        terminate();
-      }, engineDeadline(input));
+      // Finite plans own their step deadlines and observation window. An unrelated
+      // aggregate limit would cancel valid longer plans; cancellation still terminates them.
+      if (command !== 'run' && !(command === 'flow' && input.action === 'run'))
+        timer = setTimeout(() => {
+          timedOut = true;
+          terminate();
+        }, engineDeadline(input));
       child.stdout.on('data', chunk => write('stdout', chunk));
       child.stderr.on('data', chunk => write('stderr', chunk));
       child.stdin.on('error', () => {});

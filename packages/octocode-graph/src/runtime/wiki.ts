@@ -1,7 +1,8 @@
 // Code wiki over a result directory (Karpathy's LLM Wiki pattern applied to code): the repository and data.json are
 // the raw sources, each Louvain community is a page, scripts keep each page's FACTS exact and current, and agents
 // write the prose between the notes markers. Pages keep their slug and notes across runs (members matched by
-// Jaccard overlap), notes go stale when a member file changes, and index.md is the map. Conventions: references/wiki.md.
+// Jaccard overlap), notes go stale when a member file changes, and index.md is the map. Read and lint accept --tokens N --cursor <cursor>; large answers are JSON pages with next.arguments.
+// Conventions: references/wiki.md.
 import { rootOf } from '../ids.ts';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -45,6 +46,7 @@ import {
   renderIndex,
   renderPage,
 } from './wiki-render.ts';
+import { pageToolAnswer } from './tool-answer-delivery.ts';
 import { lintWiki } from './wiki-lint.ts';
 import { graphCli, graphCommand } from './invocation.ts';
 import type { Community, GraphData } from './types.ts';
@@ -447,10 +449,14 @@ const usage = () => `usage: ${graphCommand()} wiki <command> <out> ...
   note <out> <slug> <text|->        replace the page's agent notes (- reads stdin; --from <file> reads a file)
   promote <out> <slug> <text|-> --source <where it came from>   append to the notes with source and date
   lint <out> [--root <dir>] [--top N] [--json]   check citations, links, pages and stale notes; --top also checks N ranked pages for empty notes
+Read and lint accept --tokens N --cursor <cursor>; large answers are JSON pages with next.arguments.
 Conventions: references/wiki.md.`;
 
 /** One CLI command: its exit code (undefined: 0). */
-type Command = (out: string, args: string[]) => number | undefined;
+type Command = (
+  out: string,
+  args: string[]
+) => number | undefined | Promise<number | undefined>;
 
 const say = (text: string) => process.stdout.write(`${text}\n`);
 const argText = (arg: string | undefined, from?: string) =>
@@ -467,18 +473,48 @@ const option = (args: string[], name: string) => {
   return args.splice(i, 2)[1];
 };
 
-function lintCommand(out: string, args: string[]) {
-  const json = args.includes('--json');
-  const top = option(args, 'top');
-  const r = lintWiki({
-    out,
-    root: option(args, 'root'),
-    top: top ? Number(top) : undefined,
-  });
-  if (json) say(JSON.stringify(r));
-  else for (const i of r.issues) say(`${i.kind} ${i.slug}: ${i.detail}`);
-  if (!json) say(`${r.issues.length} issue${r.issues.length === 1 ? '' : 's'}`);
-  return r.issues.length ? 1 : 0;
+function deliveryArgs(args: string[]) {
+  const tokens = option(args, 'tokens'),
+    cursor = option(args, 'cursor');
+  return {
+    ...(tokens !== undefined && { tokens: Number(tokens) }),
+    ...(cursor !== undefined && { cursor }),
+  };
+}
+async function lintCommand(out: string, args: string[]) {
+  const json = args.includes('--json'),
+    delivery = deliveryArgs(args);
+  const top = option(args, 'top'),
+    root = option(args, 'root');
+  const page = await pageToolAnswer(
+    'wiki_lint',
+    {
+      result: out,
+      ...(root !== undefined && { root }),
+      ...(top !== undefined && { top: Number(top) }),
+      ...delivery,
+    },
+    () => {
+      const result = lintWiki({
+        out,
+        root,
+        top: top === undefined ? undefined : Number(top),
+      });
+      return {
+        ok: true,
+        ...result,
+        failed: result.issues.length > 0,
+        issueCount: result.issues.length,
+      };
+    }
+  );
+  if (json || page.pagination) say(JSON.stringify(page));
+  else {
+    for (const issue of page.issues)
+      say(`${issue.kind} ${issue.slug}: ${issue.detail}`);
+    say(`${page.issueCount} issue${page.issueCount === 1 ? '' : 's'}`);
+  }
+  return page.failed ? 1 : 0;
 }
 
 const COMMANDS: Partial<Record<string, Command>> = {
@@ -494,17 +530,31 @@ const COMMANDS: Partial<Record<string, Command>> = {
       )
     );
   },
-  read: (out, args) => {
-    const file = option(args, 'file');
-    const page = readPage({
-      out,
-      slug: file ? pageOf({ out, file }) : args[0],
-    });
-    if (!page)
-      throw new Error(
-        `no wiki page for ${file ?? args[0]}: index.md lists the slugs`
-      );
-    say(page.markdown);
+  read: async (out, args) => {
+    const delivery = deliveryArgs(args),
+      file = option(args, 'file');
+    const json = args.includes('--json');
+    const slug = args.find(arg => arg !== '--json');
+    const page = await pageToolAnswer(
+      'wiki_read',
+      {
+        result: out,
+        ...(file !== undefined ? { file } : { slug }),
+        ...delivery,
+      },
+      () => {
+        const found = readPage({
+          out,
+          slug: file ? pageOf({ out, file }) : slug,
+        });
+        if (!found)
+          throw new Error(
+            `no wiki page for ${file ?? slug}: index.md lists the slugs`
+          );
+        return { ok: true, ...found };
+      }
+    );
+    say(json || page.pagination ? JSON.stringify(page) : page.markdown);
   },
   note: (out, args) => {
     const from = option(args, 'from');
@@ -525,7 +575,7 @@ const COMMANDS: Partial<Record<string, Command>> = {
   lint: lintCommand,
 };
 
-function run(args: string[]) {
+async function run(args: string[]) {
   const [command, dir] = args.splice(0, 2);
   const commandFn = Object.hasOwn(COMMANDS, command)
     ? COMMANDS[command]
@@ -534,12 +584,17 @@ function run(args: string[]) {
     say(usage());
     return command === '--help' || args.includes('--help') ? 0 : 2;
   }
-  return commandFn(resolve(dir), args) ?? 0;
+  if (
+    !['read', 'lint'].includes(command) &&
+    (args.includes('--tokens') || args.includes('--cursor'))
+  )
+    throw new Error('tokens and cursor apply only to wiki read and lint');
+  return (await commandFn(resolve(dir), args)) ?? 0;
 }
 
 export async function main() {
   try {
-    process.exitCode = run(process.argv.slice(2));
+    process.exitCode = await run(process.argv.slice(2));
   } catch (error) {
     process.stderr.write(
       `octocode-graph wiki: ${error instanceof Error ? error.message : String(error)}\n`

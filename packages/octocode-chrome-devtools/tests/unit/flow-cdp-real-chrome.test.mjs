@@ -72,15 +72,17 @@ test(
       const out = JSON.parse(r.stdout);
       assert.equal(out.valid, true, r.stdout);
       assert.equal(out.spliceable, true);
-      return out.steps;
+      return out.plan;
     };
     /** goto + flow steps + optional extra steps; returns the saved JSON of each cdp step. */
-    const run = (flowSteps, extra = [], path = '') => {
+    const run = (fragment, extra = [], path = '') => {
       const before = 1; // the goto
+      const { steps, ...options } = fragment;
       const plan = {
+        ...options,
         steps: [
           { op: 'goto', url: url + path },
-          ...shift(flowSteps, before),
+          ...shift(steps, before),
           ...extra,
         ],
       };

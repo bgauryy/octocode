@@ -317,7 +317,7 @@ fn a_summary_counts_the_rows_its_pagination_total_counts() {
         queries.push(query);
     }
     for query in queries {
-        let pages = with_window(3, || walk_pages(&root.0, query.clone()));
+        let pages = with_window(3, || walk_pages(&root.0, super::ranked(query.clone())));
         let entries = pages.iter().flat_map(listed).collect::<Vec<_>>();
         let directory = |entry: &&Value| entry["type"] == "directory";
         let files = entries.iter().filter(|entry| !directory(entry)).count();

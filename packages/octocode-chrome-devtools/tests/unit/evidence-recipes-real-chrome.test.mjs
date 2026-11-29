@@ -357,46 +357,44 @@ test(
       const noEvents = /DOWNLOADS_NONE|DOWNLOADS_UNAVAILABLE/.test(
         fetched.stdout
       );
-      if (noEvents) {
-        // Documented skip: this Chrome gave no download events; the reason is the recipe's own finding.
-        console.warn(`downloads skipped: ${fetched.stdout}`);
-      } else {
-        assert.equal(fetched.code, 0, fetched.stdout);
-        const row = fetched.json('downloads-index.json')[0];
-        assert.equal(row.state, 'completed');
-        assert.equal(row.suggestedFilename.includes('evil name'), true);
-        assert.ok(
-          !row.file.includes('..') && row.file.startsWith('downloads/')
-        );
-        assert.equal(row.sha256, sha(ATTACHMENT));
-        assert.equal(row.bytes, ATTACHMENT.length);
-        assert.deepEqual(fetched.read(row.file), ATTACHMENT);
-        assert.equal(
-          statSync(join(fetched.OUT, 'downloads')).mode & 0o777,
-          0o700
-        );
-        assert.match(fetched.stdout, /untrusted/);
-        // A click starts the download from a page.
-        const clicked = await recipe('downloads', {
-          DL_URL: `${base}/dlpage`,
-          DL_CLICK_SELECTOR: '#get',
-          DL_MS: '8000',
-          DL_ACKNOWLEDGE: '1',
-        });
-        assert.equal(clicked.code, 0, clicked.stdout);
-        assert.equal(
-          clicked.json('downloads-index.json')[0].sha256,
-          sha(ATTACHMENT)
-        );
-        // Invariant: downloads/ holds exactly the files the index lists (no Chrome background or partial files).
-        for (const run of [fetched, clicked]) {
-          const listed = run
-            .json('downloads-index.json')
-            .map(r => r.file.replace('downloads/', ''))
-            .sort();
-          const left = readdirSync(join(run.OUT, 'downloads')).sort();
-          assert.deepEqual(left, listed, `${left.join(', ')}\n${run.stdout}`);
-        }
+      assert.equal(
+        noEvents,
+        false,
+        `Download evidence was not observed: ${fetched.stdout}`
+      );
+      assert.equal(fetched.code, 0, fetched.stdout);
+      const row = fetched.json('downloads-index.json')[0];
+      assert.equal(row.state, 'completed');
+      assert.equal(row.suggestedFilename.includes('evil name'), true);
+      assert.ok(!row.file.includes('..') && row.file.startsWith('downloads/'));
+      assert.equal(row.sha256, sha(ATTACHMENT));
+      assert.equal(row.bytes, ATTACHMENT.length);
+      assert.deepEqual(fetched.read(row.file), ATTACHMENT);
+      assert.equal(
+        statSync(join(fetched.OUT, 'downloads')).mode & 0o777,
+        0o700
+      );
+      assert.match(fetched.stdout, /untrusted/);
+      // A click starts the download from a page.
+      const clicked = await recipe('downloads', {
+        DL_URL: `${base}/dlpage`,
+        DL_CLICK_SELECTOR: '#get',
+        DL_MS: '8000',
+        DL_ACKNOWLEDGE: '1',
+      });
+      assert.equal(clicked.code, 0, clicked.stdout);
+      assert.equal(
+        clicked.json('downloads-index.json')[0].sha256,
+        sha(ATTACHMENT)
+      );
+      // Invariant: downloads/ holds exactly the files the index lists (no Chrome background or partial files).
+      for (const run of [fetched, clicked]) {
+        const listed = run
+          .json('downloads-index.json')
+          .map(r => r.file.replace('downloads/', ''))
+          .sort();
+        const left = readdirSync(join(run.OUT, 'downloads')).sort();
+        assert.deepEqual(left, listed, `${left.join(', ')}\n${run.stdout}`);
       }
     } finally {
       try {

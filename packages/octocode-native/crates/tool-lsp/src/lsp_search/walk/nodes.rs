@@ -76,16 +76,7 @@ impl<'a> NodeKeys<'a> {
     /// line/character) of a node.
     fn place(&mut self, node: &Value) -> (String, [u64; 4]) {
         let uri = node.get("uri").and_then(Value::as_str).unwrap_or_default();
-        let path = self
-            .canonical
-            .entry(uri.to_owned())
-            .or_insert_with(|| {
-                let decoded = uri_to_path(uri);
-                std::fs::canonicalize(&decoded)
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .unwrap_or(decoded)
-            })
-            .clone();
+        let path = self.canonical_path(uri).clone();
         let range = anchor_range(node);
         let point = |pointer: &str| {
             range
@@ -104,6 +95,13 @@ impl<'a> NodeKeys<'a> {
         )
     }
 
+    /// Whether a hierarchy result may be listed: the read policy allows
+    /// every file it names, and none is a dependency's. A package manager's
+    /// `node_modules` lies inside the workspace root, so the policy alone
+    /// would list `@types/node` declarations; a Rust or Python dependency
+    /// outside the root is withheld, and a dependency inside it is withheld
+    /// the same way. A workspace package linked under `node_modules` is
+    /// judged by its real path.
     pub(super) fn authorized(&mut self, result: &Value) -> bool {
         let uri = result
             .pointer("/from/uri")
@@ -115,9 +113,30 @@ impl<'a> NodeKeys<'a> {
         if let Some(known) = self.authorized.get(&uri) {
             return *known;
         }
-        let allowed = item_uri_is_authorized(result, self.paths);
+        let allowed = item_uri_is_authorized(result, self.paths) && !self.in_dependency(&uri);
         self.authorized.insert(uri, allowed);
         allowed
+    }
+}
+
+impl NodeKeys<'_> {
+    /// The memoized canonical path of the file at `uri` (its decoded path
+    /// when it cannot be canonicalized).
+    fn canonical_path(&mut self, uri: &str) -> &String {
+        self.canonical.entry(uri.to_owned()).or_insert_with(|| {
+            let decoded = uri_to_path(uri);
+            std::fs::canonicalize(&decoded)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or(decoded)
+        })
+    }
+
+    /// Whether the file at `uri` lies under a `node_modules` directory by
+    /// its canonical path.
+    fn in_dependency(&mut self, uri: &str) -> bool {
+        std::path::Path::new(self.canonical_path(uri).as_str())
+            .components()
+            .any(|part| part.as_os_str() == "node_modules")
     }
 }
 
@@ -125,4 +144,33 @@ impl<'a> NodeKeys<'a> {
 /// whole `range`.
 pub(super) fn anchor_range(node: &Value) -> Option<&Value> {
     node.get("selectionRange").or_else(|| node.get("range"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use octocode_runtime_base::policy::path::PathPolicyConfig;
+    use serde_json::json;
+
+    /// A result in a dependency directory is withheld although the read
+    /// policy allows the file; a project file beside it is listed.
+    #[test]
+    fn a_node_modules_result_is_not_authorized() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let here = std::fs::canonicalize(dir.path()).expect("canonical");
+        let dependency = here.join("node_modules/@types/node");
+        std::fs::create_dir_all(&dependency).expect("dirs");
+        std::fs::write(dependency.join("fs.d.ts"), "").expect("write");
+        std::fs::write(here.join("a.ts"), "").expect("write");
+        let paths = PathPolicy::new(PathPolicyConfig {
+            workspace_root: Some(here.clone()),
+            ..PathPolicyConfig::default()
+        })
+        .expect("path policy");
+        let mut keys = NodeKeys::new(&paths);
+        let result =
+            |path: std::path::PathBuf| json!({"to": {"uri": format!("file://{}", path.display())}});
+        assert!(keys.authorized(&result(here.join("a.ts"))));
+        assert!(!keys.authorized(&result(here.join("node_modules/@types/node/fs.d.ts"))));
+    }
 }

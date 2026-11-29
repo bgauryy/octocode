@@ -27,7 +27,7 @@ fn rows_echo_the_requested_operation() {
                 r#"{
                     "operation": "workspaceSymbol",
                     "workspaceRoot": "/repo",
-                    "symbolFuzzy": "run"
+                    "symbolName": "run"
                 }"#,
             ),
             "symbols",

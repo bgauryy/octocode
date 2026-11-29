@@ -25,8 +25,8 @@ and a Unicode-containing line. Materialize it in an isolated allowed scope. The 
 | GB-07 | How are a missing path, a file path, nonexistent scope, extra `operation`, wrong boolean and a two-query batch handled? Do refusal messages identify a runnable repair? | valid default; near miss; boundary |
 | GB-08 | With the smallest supported response window, can the complete receipt and any nested evidence be reconstructed through unchanged continuations? If there is no pageable evidence, justify NA from the observed shape. | response pagination |
 
-Compare selected source incidence and module-import projection before timing. Graphify code-only
-builds, when available, use the same source and no assistant hooks/model backend. Graph sizes and
+Compare selected source incidence and module-import projection before timing. Use identical source
+bytes and record extraction mode for each build. Graph sizes and
 build times describe different graph models; they are not equivalent-payload compression ratios.
 Use fresh graph namespaces for first-build samples and the same namespace for repeats. Do not
 mistake a warm CLI runtime for snapshot reuse.

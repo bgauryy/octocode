@@ -3,8 +3,8 @@
 // (of the current directory or the project) answers, else the newest one the per-user graph registry lists for that
 // root (registry.ts: a graph built with --out elsewhere), and stderr names it. A run its live viewer serves answers
 // through that server, from the graph it already holds; otherwise the graph is read here. Files edited since the
-// graph was written are a warning in every answer (withStaleness), so a stale answer is never silent; with
-// --refresh they are refreshed first (api.ts openFreshGraph) and the answer comes from the refreshed graph.
+// graph was written are a warning in every answer (withStaleness). Those times do not prove freshness; with
+// --refresh the native snapshots and source inventory are checked before answering (api.ts openFreshGraph).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -26,6 +26,7 @@ import { withSearchIndex } from './search-sidecar.ts';
 import { errorMessage, isRecord } from './lib.ts';
 import { withProvider } from './search-provider.ts';
 import type { SavedGraph } from './api.ts';
+import { mapDelivery } from './query-delivery.ts';
 export * from './query-api.ts';
 
 /** Where builds put their results by default (lib/run-output.ts `freshOut`), relative to the workspace. */
@@ -144,7 +145,7 @@ export function readGraphFile(path: string): QueryData {
   return withSearchIndex(data, path);
 }
 
-/** Graph files whose content may have changed since `graph` was written (a later modification time). */
+/** A conservative signal of edits to indexed files, never a proof of current content or source inventory. */
 export function editedSince(D: QueryData, graph: string) {
   const written = statSync(graph).mtimeMs;
   const root = rootOf(D);
@@ -159,11 +160,38 @@ export function editedSince(D: QueryData, graph: string) {
  * An answer with the graph files changed or missing since the graph was written: every one listed (`staleFiles`)
  * and a warning naming the first. The CLI, MCP and the live viewer add it the same way.
  */
-export function withStaleness(r: QueryResult, edited: string[]): QueryResult {
-  if (!edited.length) return r;
-  const warning = `${plural(edited.length, 'graph file')} changed or missing since this graph was written (first: ${edited[0]}); ask again with --refresh (query_graph refresh: true) to refresh the changed chunks first`;
-  const warnings = Array.isArray(r.warnings) ? (r.warnings as string[]) : [];
-  return { ...r, staleFiles: edited, warnings: [warning, ...warnings] };
+export function withStaleness(
+  r: QueryResult,
+  edited: string[],
+  checked = false
+): QueryResult {
+  const warning = edited.length
+    ? `${plural(edited.length, 'graph file')} changed or missing since this graph was written (first: ${edited[0]}); ask again with --refresh (query_graph refresh: true) to refresh the changed chunks first`
+    : checked
+      ? null
+      : 'Source freshness is unverified: modification times of indexed files do not detect new files, resolver-input changes or edits preserving timestamps; use --refresh (query_graph refresh: true) before relying on current code';
+  return mapDelivery(r, full => {
+    const warnings = (
+      Array.isArray(full.warnings) ? (full.warnings as string[]) : []
+    ).filter(w => !w.startsWith('Source freshness is unverified:'));
+    return {
+      ...full,
+      freshness: {
+        status: edited.length ? 'stale' : checked ? 'checked' : 'unverified',
+        basis: checked
+          ? 'native-snapshots-and-inventory'
+          : 'indexed-file-mtime',
+        ...(!checked && !edited.length && warning ? { note: warning } : {}),
+      },
+      ...(edited.length ? { staleFiles: edited } : {}),
+      warnings: [
+        ...new Set([
+          ...(edited.length && warning ? [warning] : []),
+          ...warnings,
+        ]),
+      ],
+    };
+  });
 }
 
 const usage = (
@@ -173,9 +201,10 @@ const usage = (
   Natural phrasing is read as one exact query and shown as "read as:" (callers of x, a typo, top pr).
   A project directory selects its newest saved graph under .octocode/octocode-graph, else the newest the
   per-user graph registry lists for it (a build with --out elsewhere); stderr names it. A run its viewer
-  serves (${cli} serve) is answered by that server. Every answer warns of graph files changed since it was
-  written; --refresh refreshes the chunks holding them first and answers from the refreshed graph (unchanged:
-  no refresh). --stdin answers one query per line from one load; --json writes one result per line.
+  serves (${cli} serve) is answered by that server. Plain queries disclose unverified source freshness;
+  --refresh checks the native snapshots and source inventory first (unchanged: no chunks rebuilt).
+  Follow next.query until absent to read every evidence page. --tokens N sets the approximate JSON token budget.
+  --stdin answers one query per line from one load; --json writes one result per line.
   ${HINT}
 `;
 
@@ -187,14 +216,14 @@ async function answerer(
   opened: SavedGraph | null
 ): Promise<(q: string) => Promise<QueryResult>> {
   let local: ((q: string) => QueryResult) | null = opened
-    ? q => withStaleness(opened.query(q), opened.edited)
+    ? q => opened.query(q)
     : null;
   const read = () => {
     const D = readGraphFile(path);
     const edited = editedSince(D, path);
     return (q: string) => withStaleness(runQuery(D, q), edited);
   };
-  let server = serverOf(dirname(path));
+  let server = opened ? null : serverOf(dirname(path));
   return async q => {
     if (server)
       try {

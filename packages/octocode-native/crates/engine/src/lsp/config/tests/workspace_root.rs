@@ -1,5 +1,7 @@
 use super::*;
-use crate::lsp::config::workspace_root::{representative_source_for, workspace_root_languages};
+use crate::lsp::config::workspace_root::{
+    representative_source_for, workspace_member_projects, workspace_root_languages,
+};
 
 /// [`representative_source_for`] in the first language of
 /// [`workspace_root_languages`].
@@ -332,4 +334,43 @@ fn a_c_family_representative_is_a_translation_unit() {
     std::fs::remove_file(root.join("gcc_libinit.c")).expect("remove");
     let found = directory_representative(&text, &text).expect("a header when nothing else");
     assert!(found.ends_with("abi_amd64.h"), "{found}");
+}
+
+/// A monorepo root with no tsconfig of its own routes through a member
+/// project, not through a root-level tool config no project compiles.
+#[test]
+fn a_workspace_root_without_a_project_config_is_represented_by_a_member() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let write = |path: &str, text: &str| {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("directory");
+        std::fs::write(file, text).expect("file");
+    };
+    write(
+        "package.json",
+        r#"{"workspaces":["packages/*","tools/cli"]}"#,
+    );
+    write("eslint.config.mjs", "");
+    write("packages/alpha/tsconfig.json", "{}");
+    write("packages/alpha/src/a.ts", "");
+    write("packages/beta/tsconfig.json", "{}");
+    write("packages/beta/src/b.ts", "");
+    write("packages/docs/readme.md", "");
+    write("tools/cli/jsconfig.json", "{}");
+    let text = root.to_string_lossy().into_owned();
+    let members = workspace_member_projects(&text);
+    assert_eq!(
+        members,
+        vec![
+            root.join("packages/alpha"),
+            root.join("packages/beta"),
+            root.join("tools/cli")
+        ]
+    );
+    let found = representative_source_for(&text, ".ts").expect("a member source");
+    assert!(found.ends_with("packages/alpha/src/a.ts"), "{found}");
+    // A root with its own project config is the project.
+    write("tsconfig.json", "{}");
+    assert!(workspace_member_projects(&text).is_empty());
 }

@@ -1,6 +1,6 @@
 //! Many small things judged one by one in a single row: the rows of a tool's
 //! page (`source: {tool, query}` over a search, listing or history tool), or
-//! the items of a `content` array (`perItem`). Each unit is asked every
+//! the items of a `content` array (`each`). Each unit is asked every
 //! question and answered about itself alone; the row holds the answers keyed
 //! by the unit's identity, never the unit's text, and one usage over every
 //! request the units took. The units share requests as the in-tool
@@ -337,7 +337,7 @@ pub(super) fn judge_source(
         return RowOutcome::Units(Err(ClassificationError::new(
             ErrorCode::ClassificationContextUnavailable,
             format!("{name} is not available in this runtime, so its rows cannot be read."),
-            "Enable the tool, or supply the rows as content with perItem.",
+            "Enable the tool, or supply the rows as content with each.",
         )));
     }
     let query = &source["query"];
@@ -650,7 +650,7 @@ fn next_page(
         call["longContext"] = json!(long_context);
     }
     if row.per_hit {
-        call[super::rows::PER_HIT] = json!(true);
+        call[super::rows::EACH] = json!(true);
     }
     if let Some(max) = row.max_requests {
         call["maxRequests"] = json!(max);
@@ -686,8 +686,8 @@ pub(super) fn judge_items(
     let Some(items) = content.as_array().filter(|items| !items.is_empty()) else {
         return RowOutcome::Units(Err(ClassificationError::new(
             ErrorCode::InvalidClassificationContext,
-            "perItem judges each item of a content array; content is not a non-empty array.",
-            "Pass the items as a content array, or drop perItem to judge content whole.",
+            "each judges each item of a content array; content is not a non-empty array.",
+            "Pass the items as a content array, or drop each to judge content whole.",
         )));
     };
     let units = item_units(items);
@@ -787,41 +787,22 @@ fn judge(
         units.retain(|unit| wanted.contains(unit.key.as_str()));
         gone = wanted.len().saturating_sub(units.len());
     }
-    let sent = units
-        .iter()
-        .map(|unit| {
-            Some(octocode_tools_shared::selection::judge::Unit {
-                state: unit.state.as_ref()?,
-                alone: sent_state(unit, row.context.as_deref())?.into_owned(),
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut call = UnitCall {
-        units: &sent,
-        questions: &row.questions,
-        context: row.context.as_deref(),
-        model: row.model.as_deref(),
-        long_context: row.long_context,
-        cap: None,
-        isolate: row.per_hit,
-    };
+    let sent = sent_units(&units, row);
+    let mut call = unit_call(row, &sent);
     let mut plan = evaluator.plan_units(&call);
     let learned = learn_prompt_first(evaluator, row, &plan, named, dispatcher, context, gate);
     if learned.is_some() {
         plan = evaluator.plan_units(&call);
     }
     let allowed = evaluator.retry_room();
-    let planned = super::admission::Plan {
-        first: u64::try_from(plan.requests).unwrap_or(u64::MAX),
-        at_most: plan.requests_at_most,
-        bounded: true,
-        units: sent.iter().flatten().count(),
+    let planned = admission_plan(
+        evaluator,
+        row,
+        &plan,
+        sent.iter().flatten().count(),
         // What learning the prompt cost counts against the same allowance.
-        tokens: plan
-            .input_tokens_at_most
-            .saturating_add(learned.as_ref().map_or(0, |spend| spend.input_tokens)),
-        window: Some(evaluator.request_window(row.long_context == Some(true))),
-    };
+        learned.as_ref().map_or(0, |spend| spend.input_tokens),
+    );
     let admitted = match super::admission::admit(row.budget(), planned, named, allowed) {
         Ok(admitted) => admitted,
         Err(mut over) => {
@@ -1010,6 +991,91 @@ fn sent_state<'a>(unit: &'a Unit, context: Option<&str>) -> Option<std::borrow::
     } else {
         state
     })
+}
+
+/// What each unit sends of itself and alone (`None`: withheld, nothing is
+/// sent).
+fn sent_units<'a>(
+    units: &'a [Unit],
+    row: &Row,
+) -> Vec<Option<octocode_tools_shared::selection::judge::Unit<'a>>> {
+    units
+        .iter()
+        .map(|unit| {
+            Some(octocode_tools_shared::selection::judge::Unit {
+                state: unit.state.as_ref()?,
+                alone: sent_state(unit, row.context.as_deref())?.into_owned(),
+            })
+        })
+        .collect()
+}
+
+fn unit_call<'a>(
+    row: &'a Row,
+    sent: &'a [Option<octocode_tools_shared::selection::judge::Unit<'a>>],
+) -> UnitCall<'a> {
+    UnitCall {
+        units: sent,
+        questions: &row.questions,
+        context: row.context.as_deref(),
+        model: row.model.as_deref(),
+        long_context: row.long_context,
+        cap: None,
+        isolate: row.per_hit,
+    }
+}
+
+/// The plan a units row is admitted by: its first round, its bound, and the
+/// input tokens it costs at most, `extra_tokens` (a prompt learned first)
+/// included.
+fn admission_plan(
+    evaluator: &Evaluator,
+    row: &Row,
+    plan: &octocode_tools_shared::selection::judge::Plan,
+    units: usize,
+    extra_tokens: u64,
+) -> super::admission::Plan {
+    super::admission::Plan {
+        first: u64::try_from(plan.requests).unwrap_or(u64::MAX),
+        at_most: plan.requests_at_most,
+        bounded: true,
+        units,
+        tokens: plan.input_tokens_at_most.saturating_add(extra_tokens),
+        window: Some(evaluator.request_window(row.long_context == Some(true))),
+    }
+}
+
+/// What a units row over the rows of one tool page would plan, priced as
+/// the live row prices it but with no request sent, not even the one that
+/// learns the prompt.
+pub(super) fn preview_price(
+    evaluator: &Evaluator,
+    row: &Row,
+    data: &Value,
+    query: &Value,
+) -> reply::Price {
+    price_units(evaluator, row, page_units(data, query))
+}
+
+/// [`preview_price`] for the items of a `content` array.
+pub(super) fn preview_items_price(
+    evaluator: &Evaluator,
+    row: &Row,
+    items: &[Value],
+) -> reply::Price {
+    price_units(evaluator, row, item_units(items))
+}
+
+fn price_units(evaluator: &Evaluator, row: &Row, mut units: Vec<Unit>) -> reply::Price {
+    distinct(&mut units);
+    let named = u64::try_from(units.len()).unwrap_or(u64::MAX);
+    let sent = sent_units(&units, row);
+    let plan = evaluator.plan_units(&unit_call(row, &sent));
+    let planned = admission_plan(evaluator, row, &plan, sent.iter().flatten().count(), 0);
+    match super::admission::admit(row.budget(), planned, named, evaluator.retry_room()) {
+        Ok(admitted) => admitted.price,
+        Err(over) => over.price,
+    }
 }
 
 /// A stop of the call, not a failure of the unit: the same call judges it.
@@ -1437,11 +1503,17 @@ fn reads(
 mod tests;
 
 /// Offers `next.details` on a tool-rows page whose summary left something
-/// out of `full`: the page as judged rides the cursor and is replayed
+/// (beyond the answering `model`) out of `full`: the page as judged rides the cursor and is replayed
 /// without a request, so reading the quiet scores' details again bills
 /// nothing.
 pub(super) fn offer_saved_details(row: &Row, data: &mut Value, full: Value) {
-    if !offers_saved_details(row, &full) || *data == full {
+    // The answering `model` is all a replay would add to a page whose
+    // answers are a bare value each (a `noul`): nothing to read again.
+    let mut whole = full.clone();
+    if let Some(fields) = whole.as_object_mut() {
+        fields.shift_remove("model");
+    }
+    if !offers_saved_details(row, &full) || *data == whole {
         return;
     }
     let Some(mut query) = row.query.as_object().cloned() else {

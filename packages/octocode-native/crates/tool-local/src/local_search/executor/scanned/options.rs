@@ -207,10 +207,26 @@ pub(crate) fn judge(
                 let written = patched.written().to_vec();
                 return Ok(Some(octocode_engine::types::ServedText { text, written }));
             }
-            // The search hands the file at its start ([`octocode_engine::types::JudgeSource`]).
-            let mut bytes = Vec::new();
-            handle.take(limit).read_to_end(&mut bytes)?;
-            Ok(judged_whole(path, &bytes, &security))
+            // The search hands the file at its start ([`octocode_engine::types::JudgeSource`]),
+            // and holds its bytes admitted while the judge runs: they are read
+            // into one region sized from the file, returned to the system when
+            // the judgment ends.
+            let stopped = || {
+                if halted() {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "the search was stopped",
+                    ))
+                } else {
+                    Ok(())
+                }
+            };
+            let (bytes, filled) = octocode_engine::memory::Region::read_from(
+                handle,
+                usize::try_from(meta.len()).unwrap_or(usize::MAX),
+                &stopped,
+            )?;
+            Ok(judged_whole(path, &bytes.as_slice()[..filled], &security))
         },
     );
     // Bytes held whole, the start of a file that grew while it was searched,
@@ -239,9 +255,12 @@ fn judged_whole(
     security: &octocode_runtime_base::security::ContentSecurity,
 ) -> Option<octocode_engine::types::ServedText> {
     octocode_runtime_base::security::searched_text(bytes, |text| {
-        octocode_tools_shared::judged_rows::judged_text(text, path, security)
+        octocode_tools_shared::judged_rows::redacted_text(text, path, security)
     })
 }
+
+#[cfg(test)]
+mod judge_held_tests;
 
 /// Every path a local search's judge judged in this process, in order.
 #[cfg(test)]

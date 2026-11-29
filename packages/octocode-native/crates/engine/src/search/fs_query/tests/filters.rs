@@ -354,6 +354,20 @@ fn a_glob_extension_is_refused() {
     );
 }
 
+/// A regex that does not compile is refused naming the field that holds it.
+#[test]
+fn an_invalid_name_regex_names_its_field() {
+    let error = NameFilter::new(Path::new("."), &[], &[], Some("(unclosed"))
+        .err()
+        .expect("refused");
+    assert!(
+        error
+            .to_string()
+            .starts_with("nameRegex is not a valid regex"),
+        "{error}"
+    );
+}
+
 /// The caller's listing rule lists only what it keeps, yet the walk still
 /// enters a directory it leaves unlisted, so entries under it are found.
 #[test]

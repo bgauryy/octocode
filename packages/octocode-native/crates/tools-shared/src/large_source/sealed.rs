@@ -104,6 +104,18 @@ pub(super) struct Recorder {
     failed: Option<RecordError>,
 }
 
+// Test-only count of the bytes decoding moved inside `pending`.
+#[cfg(test)]
+thread_local!(static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+#[cfg(test)]
+fn copied(bytes: usize) {
+    COPIED.with(|total| total.set(total.get() + bytes));
+}
+
+#[cfg(not(test))]
+fn copied(_: usize) {}
+
 impl Recorder {
     pub(super) fn new(path: &Path, limits: Limits, held: Reservation<'static>) -> Self {
         Self {
@@ -147,7 +159,7 @@ impl Recorder {
     ) -> Result<(Vec<Edit>, Reservation<'static>), RecordError> {
         if !self.pending.is_empty() {
             let rest = std::mem::take(&mut self.pending);
-            self.push_lossy(&rest);
+            self.push_lossy(rest.len());
         }
         if self.failed.is_none() {
             self.judge(scan, true, keys);
@@ -163,36 +175,37 @@ impl Recorder {
         Ok((self.edits, self.held))
     }
 
-    fn push_lossy(&mut self, bad: &[u8]) {
-        let source = self.source_at(self.text.len()) - self.at + bad.len();
+    fn push_lossy(&mut self, bad: usize) {
+        let source = self.source_at(self.text.len()) - self.at + bad;
         self.text.push('\u{fffd}');
         self.shifts.push((self.text.len(), source));
     }
 
     fn decode(&mut self, bytes: &[u8]) {
-        self.pending.extend_from_slice(bytes);
-        loop {
-            match std::str::from_utf8(&self.pending) {
+        let mut buf = std::mem::take(&mut self.pending);
+        buf.extend_from_slice(bytes);
+        let mut at = 0;
+        while at < buf.len() {
+            match std::str::from_utf8(&buf[at..]) {
                 Ok(text) => {
                     self.text.push_str(text);
-                    self.pending.clear();
-                    return;
+                    at = buf.len();
                 }
                 Err(error) => {
                     let valid = error.valid_up_to();
-                    let (good, rest) = self.pending.split_at(valid);
                     self.text
-                        .push_str(std::str::from_utf8(good).unwrap_or_default());
-                    let Some(bad) = error.error_len() else {
-                        self.pending = rest.to_vec();
-                        return;
-                    };
-                    let bad_bytes = rest[..bad].to_vec();
-                    self.pending = rest[bad..].to_vec();
-                    self.push_lossy(&bad_bytes);
+                        .push_str(std::str::from_utf8(&buf[at..at + valid]).unwrap_or_default());
+                    at += valid;
+                    let Some(bad) = error.error_len() else { break };
+                    self.push_lossy(bad);
+                    at += bad;
                 }
             }
         }
+        // Only a character the piece cut remains: a few bytes.
+        copied(buf.len() - at);
+        buf.drain(..at);
+        self.pending = buf;
     }
 
     /// The source byte text offset `at` stands for.

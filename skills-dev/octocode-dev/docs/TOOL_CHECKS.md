@@ -14,7 +14,7 @@ What each tool's tests cover, beyond the [acceptance rules](TOOL_QUALITY.md#acce
 | `structureSearch` | `view:"paths"` and `"details"` with name and metadata filters; listing and tree pagination, snapshots, depth bounds, exclusions. |
 | `astSearch` | `match`, `syntaxTree`, `symbols`; structural `rule` composition, parser selection, captures, nodes, parser and scan limits. |
 | `lspSearch` | Document, workspace, anchored, hierarchy operations; no server vs unsupported capability vs failed anchor vs valid empty; provenance; snapshots. |
-| `graphBuild` | Scope, `refresh`, storage, beta availability, one query per batch; freshness, durable extraction resume, source invalidation, bounded spill, failed-build preservation, corrupt checkpoint rejection. |
+| `graphBuild` | Scope, `refresh`, storage, graph CLI availability and absence from MCP even with beta enabled, one query per batch; freshness, durable extraction resume, source invalidation, bounded spill, failed-build preservation, corrupt checkpoint rejection. |
 | `graphQuery` | Every operation, selector, witness and resolution option; pinned continuation union per collection; integrity errors, stale snapshots, grammar coverage, unresolved sites. |
 | `ghSearchRepo`, `ghSearchCode`, `ghStructure` | Code search uses the default-branch index, and an explicit `ref` requires `repo` and re-reads its hits; immutable tree identity, metadata pages, indexing uncertainty, provider-limit diagnostics. |
 | `ghGetFileContent` | `content`, `compact`, `symbols`, full and windowed; local/remote parity, pinned refs, repeated-outline prevention, redaction, directory-input rejection. |

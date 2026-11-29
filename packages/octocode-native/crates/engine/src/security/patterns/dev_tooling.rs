@@ -32,7 +32,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
         regex: r###"\bATATT3[A-Za-z0-9_\-=]{186}\b"###,
     },
     SecretPattern {
-        name: "sourcegraphApiKey",
+        name: "codeSearchApiKey",
         regex: r###"sgp_[a-zA-Z0-9]{32}"###,
     },
     SecretPattern {

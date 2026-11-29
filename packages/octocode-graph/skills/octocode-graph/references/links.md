@@ -44,3 +44,5 @@ Relations are `documents`, `configures` and `relates`. Over MCP the same calls a
 - **missing**: the file is gone.
 
 `diff` lists doc references that broke and citations that went stale since the previous graph.
+
+Lists page through CLI `--tokens` / `--cursor` or MCP `tokens` / `cursor`; follow every `next` to finish the retained list. [List envelopes and continuation](tool-pages.md)

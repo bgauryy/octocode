@@ -13,6 +13,15 @@ pub(super) struct EvidenceStrings {
 }
 
 impl SnapshotReader {
+    /// A retained immutable export has already authenticated its tables.
+    /// Source maps, evidence strings and projection budgets stay query-local.
+    pub(crate) fn resume_evidence(&mut self, tables: &GraphTables) -> Result<(), String> {
+        self.evidence = Some(EvidenceStrings {
+            records: tables.string_bound()?,
+            blocks: BTreeMap::new(),
+        });
+        Ok(())
+    }
     /// Whether per-node degrees are loaded ([`Self::degrees`]).
     pub(crate) fn has_degrees(&self) -> bool {
         !self.degrees.is_empty()

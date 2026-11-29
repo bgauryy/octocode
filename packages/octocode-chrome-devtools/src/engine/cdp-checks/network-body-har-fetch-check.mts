@@ -2,7 +2,7 @@ import { writeFileSync } from 'fs';
 import { join } from 'path';
 import type { Session } from '../cdp-connection.mjs';
 import { errorMessage } from '../error-message.mjs';
-import { observeFrameEvents } from '../frame-events.mjs';
+import { observeTargetEvents } from '../target-events.mjs';
 
 /** One request seen through CDP Network events. */
 type BodyRecord = {
@@ -144,7 +144,9 @@ export async function run(cdp: Session) {
   const requestKey = (requestId: string, meta: { sessionId?: string }) =>
     JSON.stringify([meta.sessionId || null, requestId]);
   const redirects: BodyRecord[] = [];
-  const bodies: CapturedBody[] = [];
+  // CDP reuses requestId across redirect hops. The record object identifies
+  // one hop, including same-URL redirects, while sessions retain separate records.
+  const bodies = new Map<BodyRecord, CapturedBody>();
   const pending: Promise<void>[] = [];
   if (!LIVE_URL) fulfillFixture(cdp);
   cdp.on(
@@ -193,7 +195,7 @@ export async function run(cdp: Session) {
       cdp
         .send('Network.getResponseBody', { requestId }, record.sessionId)
         .then(body => {
-          bodies.push({
+          bodies.set(record, {
             requestId,
             sessionId: record.sessionId,
             url: record.url,
@@ -208,7 +210,7 @@ export async function run(cdp: Session) {
         })
         .catch((error: unknown) => {
           const message = errorMessage(error);
-          bodies.push({
+          bodies.set(record, {
             requestId,
             sessionId: record.sessionId,
             url: record.url,
@@ -227,25 +229,23 @@ export async function run(cdp: Session) {
       record.errorText = errorText;
     }
   });
-  const frameEvents = await observeFrameEvents(cdp);
+  const targetEvents = await observeTargetEvents(cdp);
   const html = `<script>fetch('${API_URL}').then(r=>r.json()).then(j=>document.body.textContent=JSON.stringify(j)).catch(e=>document.body.textContent=e.message)</script>`;
-  await cdp.send('Page.navigate', {
-    url: LIVE_URL || `data:text/html,${encodeURIComponent(html)}`,
-  });
-  await new Promise(r => setTimeout(r, LIVE_URL ? WAIT_MS : 1500));
-  await Promise.allSettled(pending);
-  await frameEvents.stop();
+  try {
+    await cdp.send('Page.navigate', {
+      url: LIVE_URL || `data:text/html,${encodeURIComponent(html)}`,
+    });
+    await new Promise(r => setTimeout(r, LIVE_URL ? WAIT_MS : 1500));
+    await Promise.allSettled(pending);
+  } finally {
+    await targetEvents.stop();
+  }
   const entries = [...redirects, ...records.values()].map(r =>
-    harEntry(
-      r,
-      bodies.find(
-        b => b.requestId === r.requestId && b.sessionId === r.sessionId
-      ) || {}
-    )
+    harEntry(r, bodies.get(r) || {})
   );
   const har = {
     coverage: {
-      iframeEvents: frameEvents.coverage(),
+      targetEvents: targetEvents.coverage(),
       pending: entries.filter(e => e._pending).length,
     },
     log: {
@@ -257,10 +257,14 @@ export async function run(cdp: Session) {
   const harPath = join(cdp.outputDir, 'network-body.har');
   const bodiesPath = join(cdp.outputDir, 'network-bodies.json');
   writeFileSync(harPath, `${JSON.stringify(har, null, 2)}\n`, { mode: 0o600 });
-  writeFileSync(bodiesPath, `${JSON.stringify(bodies, null, 2)}\n`, {
-    mode: 0o600,
-  });
-  console.log(`[METRIC] HAR entries=${entries.length} bodies=${bodies.length}`);
+  writeFileSync(
+    bodiesPath,
+    `${JSON.stringify([...bodies.values()], null, 2)}\n`,
+    {
+      mode: 0o600,
+    }
+  );
+  console.log(`[METRIC] HAR entries=${entries.length} bodies=${bodies.size}`);
   console.log(`[ARTIFACT] HAR ${harPath}`);
   console.log(`[ARTIFACT] NETWORK_BODIES ${bodiesPath}`);
 }

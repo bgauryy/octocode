@@ -1,5 +1,6 @@
 // Types only: the fields the opt-in stealth overrides keep on a CDP session.
-import type { Payload, Session } from './cdp-connection.mjs';
+import type { Payload } from './cdp-connection.mjs';
+import type { TargetEventSession } from './target-events.mjs';
 
 /** The OS a user agent string names, in the shape its client hints report. */
 export type UserAgentOs = {
@@ -32,12 +33,6 @@ export type HostIdentity = {
   userAgentMetadata: Payload | undefined;
 };
 
-export type AutoAttachParams = {
-  autoAttach: boolean;
-  waitForDebuggerOnStart: boolean;
-  flatten: boolean;
-};
-
 export type TargetFailure = { targetId?: string; error: string };
 
 export type StealthVerifyResult = {
@@ -48,17 +43,9 @@ export type StealthVerifyResult = {
 };
 
 /** A CDP session the stealth overrides decorate, so later steps reuse them. */
-export type StealthSession = Session & {
+export type StealthSession = TargetEventSession & {
   stealthApplied?: boolean;
   stealthVerify?: StealthVerifyResult;
   stealthIdentity?: HostIdentity;
   stealthChildFailures?: TargetFailure[];
-  stealthAutoAttach?: AutoAttachParams;
-};
-
-/** `Target.attachedToTarget` event params. */
-export type AttachedToTarget = {
-  sessionId: string;
-  targetInfo: { targetId: string; type: string; url: string };
-  waitingForDebugger: boolean;
 };

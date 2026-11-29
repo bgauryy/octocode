@@ -316,3 +316,54 @@ fn a_key_marker_hides_no_line_before_its_block() {
         assert_eq!(outside, [], "cut at {cut}");
     }
 }
+
+#[test]
+fn decode_moves_bytes_linearly_in_invalid_input() {
+    let raw: Vec<u8> = (0..1 << 20)
+        .map(|at| if at % 2 == 0 { 0xFF } else { b'a' })
+        .collect();
+    COPIED.with(|total| total.set(0));
+    let edits = record(
+        &raw,
+        Limits {
+            chunk: 1 << 22,
+            overlap: 1 << 10,
+        },
+        1 << 20,
+    );
+    assert!(edits.is_empty());
+    let moved = COPIED.with(std::cell::Cell::get);
+    assert!(
+        moved <= 4 * raw.len(),
+        "moved {moved} bytes for {}",
+        raw.len()
+    );
+}
+
+#[test]
+fn decode_equals_lossy_across_chunk_splits() {
+    let raw: Vec<u8> =
+        b"ab\xE2\x82\xACcd\xFF\xF0\x9F\x98\x80\xE2\x82\xC0x\xF0\x9F\x98\xC3\xA9\x80\xFEz\xE2\x82"
+            .repeat(7);
+    let lossy = String::from_utf8_lossy(&raw).into_owned();
+    for piece in 1..=raw.len().min(40) {
+        let scan = ContentSecurity::new();
+        let mut recorder = Recorder::new(
+            Path::new("/w/big.js"),
+            Limits {
+                chunk: 1 << 20,
+                overlap: 16,
+            },
+            super::super::memory().reserve(0).expect("room"),
+        );
+        for chunk in raw.chunks(piece) {
+            recorder.decode(chunk);
+        }
+        if !recorder.pending.is_empty() {
+            let rest = std::mem::take(&mut recorder.pending);
+            recorder.push_lossy(rest.len());
+        }
+        assert_eq!(recorder.text, lossy, "piece {piece}");
+        drop(scan);
+    }
+}

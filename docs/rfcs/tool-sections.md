@@ -5,6 +5,14 @@ question: How should Octocode group its tools into sections, and which setting t
 
 # Tool sections: external tools always on, local and security tools opt-in
 
+**Graph routing superseded:** this accepted RFC records the earlier beta-gated
+graph MCP design. The later [v20 release change](v20-release-readiness.md) removed
+native graph tools from MCP: `graphBuild` and `graphQuery` are `octocode-graph` CLI
+commands only, and `octocode-graph mcp` exposes six saved-graph tools. The graph
+launcher and beta examples below describe the historical design, not the current
+interface. Use the [availability matrix](../CONFIGURATION.md#tool-availability-cli-and-mcp)
+for current configuration.
+
 Give every tool one of four sections (`external`, `local`, `security`, `clasify`) in the core contract, and
 let one table in native say which setting turns a section on for MCP. Three of the four rules the owner asked
 for already hold in the code. The one behavior change is the default of `local.enabled`

@@ -1,17 +1,19 @@
 ---
 name: octocode-graph
-description: "Load this skill first when asked what code depends on what: callers, dependency paths, cycles, change impact, what an entry loads, CI dependency rules or a repo map. Builds and queries a cited graph."
+description: "Load this skill first for repository graphs: callers, dependency paths, cycles, change impact, snapshot or PR comparisons, startup dependencies and CI dependency rules. Builds, queries and checks graph evidence."
 ---
 
 # Octocode Graph
 
-Answer structural questions from a saved graph; every row cites `path:line`. Run `octocode-graph <command>`; when it is not on PATH (`command not found`), `npx -y @octocodeai/octocode-graph <command>` takes the same commands and flags where the package is installed. In an Octocode checkout, where the package is not on npm yet, run `node packages/octocode-graph/bin/octocode-graph.mjs <command>` and read that form wherever a hint or `brief.txt` prints the npx one. Build a workspace from its root: one package's build keeps sibling packages as externals, and its stderr and `brief.txt` (`SCOPE`) name them. With no saved graph, `query` fails with the `build` command to run.
+Use graph evidence to answer a structural question, then inspect the source behind the claim. Run `octocode-graph <command>` if installed, or `npx -y @octocodeai/octocode-graph <command>`. In the Octocode source checkout, use `node packages/octocode-graph/bin/octocode-graph.mjs <command>`.
+
+Choose the source scope first: build a workspace from its root for relationships across its packages; a file build covers only that file. The default build shares one native binding snapshot across packages. Check the saved graph’s `bindingScope` coverage field: `partitioned` means a native limit forced separate snapshots and cross-package completeness is partial. Reuse an explicit saved result when the task names one. For current-code questions, query with `--refresh`; a plain query is an offline snapshot answer with unverified freshness. If no graph exists, run the returned build suggestion. For a PR or two revisions, start with the [merge-base/head workflow](references/diff-review.md).
 
 ```sh
-octocode-graph build .                              # into .octocode/octocode-graph/<run> (--out elsewhere); unchanged code restores from the shared cache
-octocode-graph query . "search where are cycles counted"   # newest graph of this directory (or one built with --out); stderr names it
-octocode-graph query . "reach src/worker.ts" --refresh     # --refresh rebuilds the chunks edited since the build first
-octocode-graph check . --format sarif                      # dependency rules from .octocode/graph-rules.json; exit 1 on a new error
+octocode-graph build . --out .octocode/graph-review
+octocode-graph query .octocode/graph-review "search cycles"
+octocode-graph query .octocode/graph-review "impact src/worker.ts depth 2" --refresh
+octocode-graph check .octocode/graph-review --format sarif
 ```
 
 ## Ask
@@ -28,21 +30,21 @@ octocode-graph check . --format sarif                      # dependency rules fr
 | A fresh scope, or native detectors (`issues`, `cochange`, `drift`, `witnesses`, `unresolved`) | `octocode-graph graphQuery '{"queries":[{"path":".","operation":"issues"}]}'` · [Operations](references/operations.md) · [Builds and pagination](references/build-and-read.md) |
 | A spelling or literal text | `localSearch` (or `rg`), not the graph |
 
-Add `--runtime` (drops `import type`) or `--eager` (startup only) to any walk. [Saved queries](references/query.md) owns the flags and routes to each query's fields. Batch questions in one load, one per line: `printf '%s\n' 'search x' 'about a.ts' | octocode-graph query . --stdin --json`. An ambiguous name returns re-runnable candidates.
+Add `--runtime` (drops `import type`) or `--eager` (startup only) to any walk. Follow every `next.query` (`more:`) unchanged against the same saved graph; a page with no rows can still carry edges or other evidence. [Saved queries](references/query.md) owns delivery budgets, flags and each query's fields. Batch questions in one load, one per line: `printf '%s\n' 'search x' 'about a.ts' | octocode-graph query . --stdin --json`. An ambiguous name returns re-runnable candidates.
 
 ## Go further
 
 | Need | Read |
 |---|---|
 | CI dependency rules: forbidden, allowed, required, reachable, circular; baseline, SARIF, `--since <rev>` | [Rules](references/rules.md) · [fields](references/rule-fields.md) · [CI](references/rules-ci.md) |
-| Bundle bytes, CPU and heap profiles (`hot`), minified frames (`locate`), CodeQL or Joern data flow | [Providers](references/providers.md) · [bundles](references/provider-bundle.md) · [profiles, locate](references/provider-profiles.md) · [data flow](references/provider-data-flow.md) |
+| Bundle bytes, CPU and heap profiles (`hot`), minified frames (`locate`), SARIF or path-flow evidence | [Providers](references/providers.md) · [bundles](references/provider-bundle.md) · [profiles, locate](references/provider-profiles.md) · [data flow](references/provider-data-flow.md) |
 | What a metric means · quality, risk, retest and migration order | [Algorithms](references/algorithms.md) · [Quality checks](references/quality-checks.md) |
-| What a change did to the structure | [Diff](references/diff.md) |
+| A PR, branch or refactor comparison | [Review workflow](references/diff-review.md) · [diff evidence](references/diff.md) |
 | Docs, configs and manifests linked to code (`links`); record a missed link | [Links](references/links.md) |
 | Build options, replay · build phases, cache, registry · viewer server, events | [Commands](references/commands.md) · [Pipeline](references/build-pipeline.md) · [Viewer and events](references/viewer-events.md) |
 | Saved files, coverage lines, HTML export | [Output](output.md) |
 | Viewer chat · durable notes · architecture layers | [Chat](references/chat.md) · [Wiki](references/wiki.md) · [Modeling](references/modeling.md) |
 
-Before stating a claim, `localFetch` the cited lines ([evidence](references/evidence.md)); run the `confirm:` call before claiming every caller. Report each answer with its `path:line` rows and the `brief.txt` coverage lines that limit it.
+Read returned source locations with `localFetch` or an available source reader ([evidence](references/evidence.md)); run the `confirm:` call before claiming every caller. Finish with the answer, the source or witness locations supporting it, and the coverage gaps that limit it. Aggregates and rankings are graph measurements, not source citations; `brief.txt` describes coverage ([output](output.md)).
 
-MCP: `octocode-graph mcp` serves `build_graph` → `query_graph` (`result`, `refresh`) → `refresh_graph` → `diff_graph`, `check_graph`, `link_graph`, beside the engine's `graphBuild` and `graphQuery`; `channel` adds the live viewer. In code: `buildGraph`, `openGraph(dir).query(text)`, `openFreshGraph(dir)`, `refreshGraph`, `diffFrom` from `@octocodeai/octocode-graph`.
+MCP: `octocode-graph mcp` serves `build_graph`, `query_graph`, `refresh_graph`, `diff_graph`, `check_graph` and `link_graph`; `channel` adds the live viewer. Native `graphBuild` and `graphQuery` run through the graph CLI only. The JavaScript API exports `buildGraph`, `openGraph`, `openFreshGraph` and `refreshGraph`; an opened graph has `.query(text)` and `.diffFrom(before)`. [Surface arguments and freshness](references/query-surfaces.md)

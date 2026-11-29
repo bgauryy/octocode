@@ -122,7 +122,7 @@ use octocode_tools_shared::import_resolution::{aliases, js_paths, paths};
 /// 52: a C# `using N;` or Scala wildcard import of a repository namespace
 /// depends on the files declaring the types of it the file uses
 /// (`namespace-use`).
-const ANALYSIS_VERSION: u32 = 52;
+const ANALYSIS_VERSION: u32 = 53;
 
 /// graphBuild's and graphQuery's recovery for the shared response stages.
 pub struct Output;

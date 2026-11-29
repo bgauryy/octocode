@@ -36,9 +36,13 @@ export type NetworkRecord = {
     headers?: Headers;
     postData?: string;
   };
-  /** Extra-info events of this requestId (shared by every redirect hop) and this record's hop number. */
+  /** Extra-info streams of this requestId, shared by every redirect hop. */
   extras?: ExtraInfo;
   hop?: number;
+  /** Ordinal among hops with extra-info, confirmed by CDP availability flags. Null means unassociated. */
+  extraInfoIndex?: number | null;
+  extraInfoCandidateIndex?: number | null;
+  hasExtraInfo?: boolean;
   method: string;
   url: string;
   start: number;
@@ -109,21 +113,12 @@ function headerPairs(headers: Headers = {}) {
   });
 }
 
-/** The extra-info of this record's hop; a response extra whose status disagrees belongs to another hop. */
+/** CDP's availability flags identify the stream ordinal; cached 304 wire status may differ from the response's 200. */
 function hopExtras(record: NetworkRecord) {
-  const hop = record.hop ?? 0;
-  const request = record.extras?.request[hop];
-  const response = record.extras?.response[hop];
-  const status = record.response?.status;
+  if (record.extraInfoIndex == null) return {};
   return {
-    request,
-    response:
-      response &&
-      (status === undefined ||
-        response.statusCode === undefined ||
-        response.statusCode === status)
-        ? response
-        : undefined,
+    request: record.extras?.request[record.extraInfoIndex],
+    response: record.extras?.response[record.extraInfoIndex],
   };
 }
 
@@ -221,6 +216,19 @@ function harExtensions(record: NetworkRecord) {
     _errorText: record.errorText ?? null,
     _blockedReason: record.blockedReason ?? null,
     _initiator: record.initiator?.type ?? null,
+    _extraInfo: {
+      association:
+        record.hasExtraInfo === false
+          ? 'none'
+          : record.extraInfoIndex == null
+            ? 'unavailable'
+            : 'associated',
+      index: record.extraInfoIndex ?? null,
+      requestObserved: Boolean(hopExtras(record).request),
+      responseObserved: Boolean(hopExtras(record).response),
+      responseStatus: hopExtras(record).response?.statusCode ?? null,
+      source: 'events.ndjson',
+    },
     _cookies: cookieEvidence(record),
   };
 }

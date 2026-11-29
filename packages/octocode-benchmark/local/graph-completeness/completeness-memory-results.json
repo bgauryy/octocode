@@ -1,0 +1,1278 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-11-29",
+  "baselineNativeSha256": "75ef0a6cdf93af6321322802f24e2ee53247fd56fdbc68702f4c6b6339e492f3",
+  "candidateNativeSha256": "27f8d88aedbf56f16f45bdae2ca4d1e5b31f5fa8992441442af869858750332d",
+  "profile": "profiling",
+  "method": "Four balanced pairs AB BA BA AB per scope; identical immutable sources, LSP off, fresh isolated native/settings/cache directories; unchanged rebuild immediately follows. OS page cache and other host activity uncontrolled. Native export uses five distinct queries in one runtime against existing snapshots.",
+  "savedBuilds": [
+    {
+      "lang": "go",
+      "A": {
+        "freshMs": [
+          13674.44,
+          13180.46,
+          13466.49,
+          28494.34
+        ],
+        "freshMedianMs": 13570.462583506014,
+        "repeatMedianMs": 2228.521000011824,
+        "rssMedianMiB": 681.0390625,
+        "callerFiles": [
+          76
+        ],
+        "calls": [
+          25655
+        ],
+        "allOk": true
+      },
+      "B": {
+        "freshMs": [
+          9026.94,
+          8641.96,
+          9450.0,
+          26395.51
+        ],
+        "freshMedianMs": 9238.472541503143,
+        "repeatMedianMs": 1570.750437444076,
+        "rssMedianMiB": 731.40625,
+        "callerFiles": [
+          81
+        ],
+        "calls": [
+          25951
+        ],
+        "allOk": true
+      },
+      "pairedDeltaMs": [
+        -4647.49,
+        -4538.5,
+        -4016.49,
+        -2098.83
+      ]
+    },
+    {
+      "lang": "java",
+      "A": {
+        "freshMs": [
+          9387.09,
+          5703.66,
+          5441.26,
+          5634.81
+        ],
+        "freshMedianMs": 5669.23585452605,
+        "repeatMedianMs": 1353.285479475744,
+        "rssMedianMiB": 541.8671875,
+        "callerFiles": [
+          274
+        ],
+        "calls": [
+          53099
+        ],
+        "allOk": true
+      },
+      "B": {
+        "freshMs": [
+          3845.88,
+          3554.6,
+          3826.57,
+          4631.19
+        ],
+        "freshMedianMs": 3836.222457990516,
+        "repeatMedianMs": 1031.109063012991,
+        "rssMedianMiB": 364.625,
+        "callerFiles": [
+          274
+        ],
+        "calls": [
+          17213
+        ],
+        "allOk": true
+      },
+      "pairedDeltaMs": [
+        -5541.22,
+        -2149.06,
+        -1614.69,
+        -1003.62
+      ]
+    },
+    {
+      "lang": "tsx",
+      "A": {
+        "freshMs": [
+          6968.03,
+          5684.86,
+          6693.37,
+          6704.83
+        ],
+        "freshMedianMs": 6699.099666497204,
+        "repeatMedianMs": 1248.3351249829866,
+        "rssMedianMiB": 310.25,
+        "callerFiles": [
+          26
+        ],
+        "calls": [
+          6792
+        ],
+        "allOk": true
+      },
+      "B": {
+        "freshMs": [
+          3251.85,
+          3456.03,
+          3275.14,
+          3825.53
+        ],
+        "freshMedianMs": 3365.588958549779,
+        "repeatMedianMs": 1047.470228979364,
+        "rssMedianMiB": 351.84375,
+        "callerFiles": [
+          52
+        ],
+        "calls": [
+          10348
+        ],
+        "allOk": true
+      },
+      "pairedDeltaMs": [
+        -3716.18,
+        -2228.83,
+        -3418.22,
+        -2879.3
+      ]
+    }
+  ],
+  "savedSamples": [
+    {
+      "lang": "go",
+      "round": 1,
+      "arm": "A",
+      "callerFiles": 76,
+      "files": 1006,
+      "calls": 25655,
+      "bytes": 13936232,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 13674.435000051744,
+        "childPeakRssBytes": 707608576,
+        "childUserSeconds": 35.441795,
+        "childSystemSeconds": 7.055878
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1913.320624968037,
+        "childPeakRssBytes": 467353600,
+        "childUserSeconds": 2.267885,
+        "childSystemSeconds": 0.835773
+      }
+    },
+    {
+      "lang": "go",
+      "round": 1,
+      "arm": "B",
+      "callerFiles": 81,
+      "files": 1004,
+      "calls": 25951,
+      "bytes": 14379719,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 9026.940833078697,
+        "childPeakRssBytes": 768737280,
+        "childUserSeconds": 23.334822,
+        "childSystemSeconds": 4.480556
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1489.3469999078661,
+        "childPeakRssBytes": 440254464,
+        "childUserSeconds": 1.6027179999999999,
+        "childSystemSeconds": 0.629258
+      }
+    },
+    {
+      "lang": "go",
+      "round": 2,
+      "arm": "B",
+      "callerFiles": 81,
+      "files": 1004,
+      "calls": 25951,
+      "bytes": 14379719,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 8641.95674995426,
+        "childPeakRssBytes": 790675456,
+        "childUserSeconds": 22.671199,
+        "childSystemSeconds": 4.467003
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1569.2367498995736,
+        "childPeakRssBytes": 435355648,
+        "childUserSeconds": 1.694211,
+        "childSystemSeconds": 0.653233
+      }
+    },
+    {
+      "lang": "go",
+      "round": 2,
+      "arm": "A",
+      "callerFiles": 76,
+      "files": 1006,
+      "calls": 25655,
+      "bytes": 13936232,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 13180.457582930103,
+        "childPeakRssBytes": 720633856,
+        "childUserSeconds": 35.814202,
+        "childSystemSeconds": 6.967871
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1923.6092501087114,
+        "childPeakRssBytes": 504774656,
+        "childUserSeconds": 2.16159,
+        "childSystemSeconds": 0.874423
+      }
+    },
+    {
+      "lang": "go",
+      "round": 3,
+      "arm": "B",
+      "callerFiles": 81,
+      "files": 1004,
+      "calls": 25951,
+      "bytes": 14379719,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 9450.004249927588,
+        "childPeakRssBytes": 765132800,
+        "childUserSeconds": 23.04156,
+        "childSystemSeconds": 4.591466
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1572.2641249885783,
+        "childPeakRssBytes": 433553408,
+        "childUserSeconds": 1.665007,
+        "childSystemSeconds": 0.641467
+      }
+    },
+    {
+      "lang": "go",
+      "round": 3,
+      "arm": "A",
+      "callerFiles": 76,
+      "files": 1006,
+      "calls": 25655,
+      "bytes": 13936233,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 13466.490166960284,
+        "childPeakRssBytes": 722092032,
+        "childUserSeconds": 36.064109,
+        "childSystemSeconds": 6.630415
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 2533.4327499149367,
+        "childPeakRssBytes": 507740160,
+        "childUserSeconds": 2.16938,
+        "childSystemSeconds": 1.151814
+      }
+    },
+    {
+      "lang": "go",
+      "round": 4,
+      "arm": "A",
+      "callerFiles": 76,
+      "files": 1006,
+      "calls": 25655,
+      "bytes": 13936232,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 28494.341999990866,
+        "childPeakRssBytes": 696565760,
+        "childUserSeconds": 35.744039,
+        "childSystemSeconds": 7.752394
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 3313.9883331023157,
+        "childPeakRssBytes": 503283712,
+        "childUserSeconds": 2.133178,
+        "childSystemSeconds": 1.150329
+      }
+    },
+    {
+      "lang": "go",
+      "round": 4,
+      "arm": "B",
+      "callerFiles": 81,
+      "files": 1004,
+      "calls": 25951,
+      "bytes": 14379720,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 26395.511790993623,
+        "childPeakRssBytes": 747913216,
+        "childUserSeconds": 22.451345,
+        "childSystemSeconds": 6.003063
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 3335.1981249870732,
+        "childPeakRssBytes": 449085440,
+        "childUserSeconds": 1.7784959999999999,
+        "childSystemSeconds": 0.832592
+      }
+    },
+    {
+      "lang": "java",
+      "round": 1,
+      "arm": "A",
+      "callerFiles": 274,
+      "files": 611,
+      "calls": 53099,
+      "bytes": 22235568,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 9387.094666948542,
+        "childPeakRssBytes": 521224192,
+        "childUserSeconds": 15.342222,
+        "childSystemSeconds": 2.8677
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1367.5676661077887,
+        "childPeakRssBytes": 444596224,
+        "childUserSeconds": 1.456751,
+        "childSystemSeconds": 0.409203
+      }
+    },
+    {
+      "lang": "java",
+      "round": 1,
+      "arm": "B",
+      "callerFiles": 274,
+      "files": 611,
+      "calls": 17213,
+      "bytes": 12150223,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 3845.8774579921737,
+        "childPeakRssBytes": 351338496,
+        "childUserSeconds": 10.066926,
+        "childSystemSeconds": 1.973141
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1008.7294590193778,
+        "childPeakRssBytes": 357203968,
+        "childUserSeconds": 1.088607,
+        "childSystemSeconds": 0.37105699999999997
+      }
+    },
+    {
+      "lang": "java",
+      "round": 2,
+      "arm": "B",
+      "callerFiles": 274,
+      "files": 611,
+      "calls": 17213,
+      "bytes": 12150223,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 3554.6001659240574,
+        "childPeakRssBytes": 384155648,
+        "childUserSeconds": 9.953369,
+        "childSystemSeconds": 1.9285569999999999
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1053.4886670066044,
+        "childPeakRssBytes": 357302272,
+        "childUserSeconds": 1.091653,
+        "childSystemSeconds": 0.40834699999999996
+      }
+    },
+    {
+      "lang": "java",
+      "round": 2,
+      "arm": "A",
+      "callerFiles": 274,
+      "files": 611,
+      "calls": 53099,
+      "bytes": 22235568,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 5703.659667051397,
+        "childPeakRssBytes": 586334208,
+        "childUserSeconds": 14.924132,
+        "childSystemSeconds": 2.070083
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1346.7719169566408,
+        "childPeakRssBytes": 454656000,
+        "childUserSeconds": 1.532528,
+        "childSystemSeconds": 0.41618299999999997
+      }
+    },
+    {
+      "lang": "java",
+      "round": 3,
+      "arm": "B",
+      "callerFiles": 274,
+      "files": 611,
+      "calls": 17213,
+      "bytes": 12150223,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 3826.567457988858,
+        "childPeakRssBytes": 387973120,
+        "childUserSeconds": 10.002243,
+        "childSystemSeconds": 1.695828
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 945.8554169395939,
+        "childPeakRssBytes": 361070592,
+        "childUserSeconds": 1.029803,
+        "childSystemSeconds": 0.371114
+      }
+    },
+    {
+      "lang": "java",
+      "round": 3,
+      "arm": "A",
+      "callerFiles": 274,
+      "files": 611,
+      "calls": 53099,
+      "bytes": 22235568,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 5441.25749997329,
+        "childPeakRssBytes": 583434240,
+        "childUserSeconds": 15.237262,
+        "childSystemSeconds": 1.91523
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1267.330375034362,
+        "childPeakRssBytes": 441712640,
+        "childUserSeconds": 1.398758,
+        "childSystemSeconds": 0.397818
+      }
+    },
+    {
+      "lang": "java",
+      "round": 4,
+      "arm": "A",
+      "callerFiles": 274,
+      "files": 611,
+      "calls": 53099,
+      "bytes": 22235568,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 5634.8120420007035,
+        "childPeakRssBytes": 552943616,
+        "childUserSeconds": 15.497225,
+        "childSystemSeconds": 2.044624
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1359.7990419948474,
+        "childPeakRssBytes": 427589632,
+        "childUserSeconds": 1.402901,
+        "childSystemSeconds": 0.382117
+      }
+    },
+    {
+      "lang": "java",
+      "round": 4,
+      "arm": "B",
+      "callerFiles": 274,
+      "files": 611,
+      "calls": 17213,
+      "bytes": 12150223,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 4631.191707914695,
+        "childPeakRssBytes": 380518400,
+        "childUserSeconds": 10.560688,
+        "childSystemSeconds": 2.061949
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1511.2054579658434,
+        "childPeakRssBytes": 368066560,
+        "childUserSeconds": 1.346427,
+        "childSystemSeconds": 0.457918
+      }
+    },
+    {
+      "lang": "tsx",
+      "round": 1,
+      "arm": "A",
+      "callerFiles": 26,
+      "files": 616,
+      "calls": 6792,
+      "bytes": 4864233,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 6968.029125011526,
+        "childPeakRssBytes": 317751296,
+        "childUserSeconds": 12.869841,
+        "childSystemSeconds": 4.32319
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1188.5601669782773,
+        "childPeakRssBytes": 254951424,
+        "childUserSeconds": 1.440195,
+        "childSystemSeconds": 0.5113759999999999
+      }
+    },
+    {
+      "lang": "tsx",
+      "round": 1,
+      "arm": "B",
+      "callerFiles": 52,
+      "files": 609,
+      "calls": 10348,
+      "bytes": 6384134,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 3251.8472090596333,
+        "childPeakRssBytes": 360677376,
+        "childUserSeconds": 7.847044,
+        "childSystemSeconds": 2.820701
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1029.7402499709278,
+        "childPeakRssBytes": 261619712,
+        "childUserSeconds": 1.07544,
+        "childSystemSeconds": 0.432878
+      }
+    },
+    {
+      "lang": "tsx",
+      "round": 2,
+      "arm": "B",
+      "callerFiles": 52,
+      "files": 609,
+      "calls": 10348,
+      "bytes": 6384137,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 3456.033292110078,
+        "childPeakRssBytes": 372277248,
+        "childUserSeconds": 7.948998,
+        "childSystemSeconds": 2.799998
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 959.3690410256386,
+        "childPeakRssBytes": 266354688,
+        "childUserSeconds": 1.018704,
+        "childSystemSeconds": 0.39971799999999996
+      }
+    },
+    {
+      "lang": "tsx",
+      "round": 2,
+      "arm": "A",
+      "callerFiles": 26,
+      "files": 616,
+      "calls": 6792,
+      "bytes": 4864233,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 5684.864500071853,
+        "childPeakRssBytes": 342163456,
+        "childUserSeconds": 12.126702,
+        "childSystemSeconds": 4.198853
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1211.0140000004321,
+        "childPeakRssBytes": 256245760,
+        "childUserSeconds": 1.439866,
+        "childSystemSeconds": 0.522949
+      }
+    },
+    {
+      "lang": "tsx",
+      "round": 3,
+      "arm": "B",
+      "callerFiles": 52,
+      "files": 609,
+      "calls": 10348,
+      "bytes": 6384136,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 3275.14462498948,
+        "childPeakRssBytes": 376913920,
+        "childUserSeconds": 8.053122,
+        "childSystemSeconds": 2.800837
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1106.840084074065,
+        "childPeakRssBytes": 252264448,
+        "childUserSeconds": 1.14637,
+        "childSystemSeconds": 0.485178
+      }
+    },
+    {
+      "lang": "tsx",
+      "round": 3,
+      "arm": "A",
+      "callerFiles": 26,
+      "files": 616,
+      "calls": 6792,
+      "bytes": 4864233,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 6693.368333042599,
+        "childPeakRssBytes": 316702720,
+        "childUserSeconds": 13.19071,
+        "childSystemSeconds": 4.3215959999999995
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1319.8843749705702,
+        "childPeakRssBytes": 257736704,
+        "childUserSeconds": 1.543944,
+        "childSystemSeconds": 0.570803
+      }
+    },
+    {
+      "lang": "tsx",
+      "round": 4,
+      "arm": "A",
+      "callerFiles": 26,
+      "files": 616,
+      "calls": 6792,
+      "bytes": 4864233,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 6704.83099995181,
+        "childPeakRssBytes": 332890112,
+        "childUserSeconds": 12.820964,
+        "childSystemSeconds": 4.3100249999999996
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1285.656249965541,
+        "childPeakRssBytes": 261996544,
+        "childUserSeconds": 1.530562,
+        "childSystemSeconds": 0.592171
+      }
+    },
+    {
+      "lang": "tsx",
+      "round": 4,
+      "arm": "B",
+      "callerFiles": 52,
+      "files": 609,
+      "calls": 10348,
+      "bytes": 6384134,
+      "fresh": {
+        "status": "ok",
+        "wallMs": 3825.529375113547,
+        "childPeakRssBytes": 365592576,
+        "childUserSeconds": 7.910407,
+        "childSystemSeconds": 2.3986709999999998
+      },
+      "repeat": {
+        "status": "ok",
+        "wallMs": 1065.2002079878002,
+        "childPeakRssBytes": 261111808,
+        "childUserSeconds": 1.038837,
+        "childSystemSeconds": 0.544962
+      }
+    }
+  ],
+  "nativeExport": [
+    {
+      "lang": "go",
+      "A": {
+        "medianMs": 207.87329151062295,
+        "medianRssMiB": 190.40625,
+        "rows": 1540,
+        "queries": 5
+      },
+      "B": {
+        "medianMs": 195.3145829611458,
+        "medianRssMiB": 89.71875,
+        "rows": 1540,
+        "queries": 5
+      }
+    },
+    {
+      "lang": "tsx",
+      "A": {
+        "medianMs": 99.35287502594292,
+        "medianRssMiB": 96.8671875,
+        "rows": 400,
+        "queries": 5
+      },
+      "B": {
+        "medianMs": 100.04718753043562,
+        "medianRssMiB": 59.1875,
+        "rows": 400,
+        "queries": 5
+      }
+    }
+  ],
+  "nativeExportSamples": [
+    {
+      "lang": "go",
+      "sample": 1,
+      "arm": "A",
+      "rows": 1540,
+      "wallMs": 190.23645797278732,
+      "childPeakRssBytes": 202129408,
+      "childUserSeconds": 0.323436,
+      "childSystemSeconds": 0.202232,
+      "stdoutBytes": 326278
+    },
+    {
+      "lang": "go",
+      "sample": 1,
+      "arm": "B",
+      "rows": 1540,
+      "wallMs": 194.69554093666375,
+      "childPeakRssBytes": 95682560,
+      "childUserSeconds": 0.24267899999999998,
+      "childSystemSeconds": 0.197573,
+      "stdoutBytes": 326278
+    },
+    {
+      "lang": "go",
+      "sample": 2,
+      "arm": "B",
+      "rows": 1540,
+      "wallMs": 213.64929189439863,
+      "childPeakRssBytes": 92979200,
+      "childUserSeconds": 0.244829,
+      "childSystemSeconds": 0.202318,
+      "stdoutBytes": 326278
+    },
+    {
+      "lang": "go",
+      "sample": 2,
+      "arm": "A",
+      "rows": 1540,
+      "wallMs": 217.6196250366047,
+      "childPeakRssBytes": 197181440,
+      "childUserSeconds": 0.35097999999999996,
+      "childSystemSeconds": 0.23564,
+      "stdoutBytes": 326278
+    },
+    {
+      "lang": "go",
+      "sample": 3,
+      "arm": "B",
+      "rows": 1540,
+      "wallMs": 190.09745900984854,
+      "childPeakRssBytes": 95158272,
+      "childUserSeconds": 0.22635899999999998,
+      "childSystemSeconds": 0.200731,
+      "stdoutBytes": 326278
+    },
+    {
+      "lang": "go",
+      "sample": 3,
+      "arm": "A",
+      "rows": 1540,
+      "wallMs": 238.34537505172193,
+      "childPeakRssBytes": 206176256,
+      "childUserSeconds": 0.354481,
+      "childSystemSeconds": 0.322036,
+      "stdoutBytes": 326278
+    },
+    {
+      "lang": "go",
+      "sample": 4,
+      "arm": "A",
+      "rows": 1540,
+      "wallMs": 198.1269579846412,
+      "childPeakRssBytes": 189972480,
+      "childUserSeconds": 0.33316799999999996,
+      "childSystemSeconds": 0.254338,
+      "stdoutBytes": 326278
+    },
+    {
+      "lang": "go",
+      "sample": 4,
+      "arm": "B",
+      "rows": 1540,
+      "wallMs": 195.93362498562783,
+      "childPeakRssBytes": 92995584,
+      "childUserSeconds": 0.231257,
+      "childSystemSeconds": 0.219994,
+      "stdoutBytes": 326278
+    },
+    {
+      "lang": "tsx",
+      "sample": 1,
+      "arm": "A",
+      "rows": 400,
+      "wallMs": 107.28925000876188,
+      "childPeakRssBytes": 101941248,
+      "childUserSeconds": 0.160221,
+      "childSystemSeconds": 0.15725899999999998,
+      "stdoutBytes": 86573
+    },
+    {
+      "lang": "tsx",
+      "sample": 1,
+      "arm": "B",
+      "rows": 400,
+      "wallMs": 103.78929192665964,
+      "childPeakRssBytes": 62390272,
+      "childUserSeconds": 0.113634,
+      "childSystemSeconds": 0.14874199999999999,
+      "stdoutBytes": 86573
+    },
+    {
+      "lang": "tsx",
+      "sample": 2,
+      "arm": "B",
+      "rows": 400,
+      "wallMs": 100.46454204712063,
+      "childPeakRssBytes": 61734912,
+      "childUserSeconds": 0.11381,
+      "childSystemSeconds": 0.139037,
+      "stdoutBytes": 86573
+    },
+    {
+      "lang": "tsx",
+      "sample": 2,
+      "arm": "A",
+      "rows": 400,
+      "wallMs": 104.01612496934831,
+      "childPeakRssBytes": 97058816,
+      "childUserSeconds": 0.159611,
+      "childSystemSeconds": 0.13645,
+      "stdoutBytes": 86573
+    },
+    {
+      "lang": "tsx",
+      "sample": 3,
+      "arm": "B",
+      "rows": 400,
+      "wallMs": 99.62983301375061,
+      "childPeakRssBytes": 62439424,
+      "childUserSeconds": 0.112074,
+      "childSystemSeconds": 0.128242,
+      "stdoutBytes": 86573
+    },
+    {
+      "lang": "tsx",
+      "sample": 3,
+      "arm": "A",
+      "rows": 400,
+      "wallMs": 94.68962508253753,
+      "childPeakRssBytes": 104497152,
+      "childUserSeconds": 0.153438,
+      "childSystemSeconds": 0.126389,
+      "stdoutBytes": 86573
+    },
+    {
+      "lang": "tsx",
+      "sample": 4,
+      "arm": "A",
+      "rows": 400,
+      "wallMs": 92.57770807016641,
+      "childPeakRssBytes": 101203968,
+      "childUserSeconds": 0.15298599999999998,
+      "childSystemSeconds": 0.12314,
+      "stdoutBytes": 86573
+    },
+    {
+      "lang": "tsx",
+      "sample": 4,
+      "arm": "B",
+      "rows": 400,
+      "wallMs": 98.22275000624359,
+      "childPeakRssBytes": 60571648,
+      "childUserSeconds": 0.11406,
+      "childSystemSeconds": 0.131598,
+      "stdoutBytes": 86573
+    }
+  ],
+  "completeEvidenceEquality": [
+    {
+      "lang": "go",
+      "arm": "A",
+      "witnessRows": 66269,
+      "declarations": 25357,
+      "defaultReceiptPages": 19,
+      "wholeReceiptPages": 14,
+      "equal": true
+    },
+    {
+      "lang": "go",
+      "arm": "B",
+      "witnessRows": 66269,
+      "declarations": 25357,
+      "defaultReceiptPages": 19,
+      "wholeReceiptPages": 14,
+      "equal": true
+    },
+    {
+      "lang": "go",
+      "publicCallerPages": 3,
+      "returnedRows": 2259,
+      "complete": true
+    },
+    {
+      "lang": "tsx",
+      "arm": "A",
+      "witnessRows": 44694,
+      "declarations": 5833,
+      "defaultReceiptPages": 18,
+      "wholeReceiptPages": 14,
+      "equal": true
+    },
+    {
+      "lang": "tsx",
+      "arm": "B",
+      "witnessRows": 44694,
+      "declarations": 5833,
+      "defaultReceiptPages": 18,
+      "wholeReceiptPages": 14,
+      "equal": true
+    },
+    {
+      "lang": "tsx",
+      "publicCallerPages": 3,
+      "returnedRows": 95,
+      "complete": true
+    }
+  ],
+  "grammarRows": [
+    {
+      "lang": "asm+c",
+      "before": {
+        "recall": 1,
+        "precision": 0.8888888888888888,
+        "linked": 6472,
+        "callSites": 23742,
+        "buildMs": 1900
+      },
+      "after": {
+        "recall": 1,
+        "precision": 0.8888888888888888,
+        "linked": 6472,
+        "callSites": 23742,
+        "buildMs": 1134
+      },
+      "verdict": "same",
+      "regressions": []
+    },
+    {
+      "lang": "c",
+      "before": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 36584,
+        "callSites": 47014,
+        "buildMs": 2384
+      },
+      "after": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 36584,
+        "callSites": 47014,
+        "buildMs": 1750
+      },
+      "verdict": "same",
+      "regressions": []
+    },
+    {
+      "lang": "cpp",
+      "before": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 7594,
+        "callSites": 53810,
+        "buildMs": 2296
+      },
+      "after": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 7594,
+        "callSites": 53810,
+        "buildMs": 1697
+      },
+      "verdict": "same",
+      "regressions": []
+    },
+    {
+      "lang": "csharp",
+      "before": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 4821,
+        "callSites": 11036,
+        "buildMs": 706
+      },
+      "after": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 4821,
+        "callSites": 11036,
+        "buildMs": 660
+      },
+      "verdict": "same",
+      "regressions": []
+    },
+    {
+      "lang": "go",
+      "before": {
+        "recall": 0.9759036144578314,
+        "precision": 1,
+        "linked": 38616,
+        "callSites": 126645,
+        "buildMs": 3839
+      },
+      "after": {
+        "recall": 0.9759036144578314,
+        "precision": 1,
+        "linked": 38616,
+        "callSites": 126645,
+        "buildMs": 3767
+      },
+      "verdict": "same",
+      "regressions": []
+    },
+    {
+      "lang": "java",
+      "before": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 16114,
+        "callSites": 28992,
+        "buildMs": 1350
+      },
+      "after": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 16074,
+        "callSites": 28992,
+        "buildMs": 1338
+      },
+      "verdict": "changed",
+      "regressions": []
+    },
+    {
+      "lang": "javascript",
+      "before": {
+        "recall": 0.5,
+        "precision": 1,
+        "linked": 2710,
+        "callSites": 31871,
+        "buildMs": 843
+      },
+      "after": {
+        "recall": 0.5,
+        "precision": 1,
+        "linked": 2710,
+        "callSites": 31871,
+        "buildMs": 1055
+      },
+      "verdict": "same",
+      "regressions": []
+    },
+    {
+      "lang": "javascript-cjs",
+      "before": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 842,
+        "callSites": 4063,
+        "buildMs": 559
+      },
+      "after": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 842,
+        "callSites": 4063,
+        "buildMs": 476
+      },
+      "verdict": "same",
+      "regressions": []
+    },
+    {
+      "lang": "javascript-lazy",
+      "before": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 406,
+        "callSites": 2222,
+        "buildMs": 328
+      },
+      "after": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 406,
+        "callSites": 2222,
+        "buildMs": 301
+      },
+      "verdict": "same",
+      "regressions": []
+    },
+    {
+      "lang": "python",
+      "before": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 14432,
+        "callSites": 49767,
+        "buildMs": 3810
+      },
+      "after": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 14432,
+        "callSites": 49767,
+        "buildMs": 2645
+      },
+      "verdict": "same",
+      "regressions": []
+    },
+    {
+      "lang": "rust",
+      "before": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 10719,
+        "callSites": 38571,
+        "buildMs": 1566
+      },
+      "after": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 10719,
+        "callSites": 38571,
+        "buildMs": 1563
+      },
+      "verdict": "same",
+      "regressions": []
+    },
+    {
+      "lang": "scala",
+      "before": {
+        "recall": 0.9354838709677419,
+        "precision": 1,
+        "linked": 3841,
+        "callSites": 8499,
+        "buildMs": 632
+      },
+      "after": {
+        "recall": 0.9354838709677419,
+        "precision": 1,
+        "linked": 3841,
+        "callSites": 8499,
+        "buildMs": 785
+      },
+      "verdict": "same",
+      "regressions": []
+    },
+    {
+      "lang": "typescript",
+      "before": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 6809,
+        "callSites": 21313,
+        "buildMs": 860
+      },
+      "after": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 6809,
+        "callSites": 21313,
+        "buildMs": 1059
+      },
+      "verdict": "same",
+      "regressions": []
+    },
+    {
+      "lang": "cuda",
+      "before": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 1040,
+        "callSites": 3108,
+        "buildMs": 404
+      },
+      "after": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 1040,
+        "callSites": 3108,
+        "buildMs": 672
+      },
+      "verdict": "same",
+      "regressions": []
+    },
+    {
+      "lang": "tsx",
+      "before": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 23724,
+        "callSites": 57073,
+        "buildMs": 1485
+      },
+      "after": {
+        "recall": 1,
+        "precision": 1,
+        "linked": 23724,
+        "callSites": 57073,
+        "buildMs": 2440
+      },
+      "verdict": "same",
+      "regressions": []
+    }
+  ],
+  "firstPairWorkCounts": {
+    "go": {
+      "nativeBuilds": [
+        7,
+        1
+      ],
+      "graphQueries": [
+        93,
+        20
+      ]
+    },
+    "tsx": {
+      "nativeBuilds": [
+        7,
+        1
+      ],
+      "graphQueries": [
+        61,
+        19
+      ]
+    },
+    "java": {
+      "nativeBuilds": [
+        1,
+        1
+      ],
+      "graphQueries": [
+        16,
+        15
+      ]
+    }
+  }
+}

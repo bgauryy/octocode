@@ -19,7 +19,7 @@ The one retry rule for failed steps, timeouts and cancellations:
 | `NO_TRACKED_SESSION` while a browser holds the port | `reason: NOT_PACKAGE_PROFILE` or `NO_SESSION_FILE`: cleanup didn't launch or record that browser, so it won't stop it; close it yourself or use another port. Cleanup from another cwd still finds isolated sessions |
 | Profile locked (cookie bridge) | Use `--from-port` / `--from-storage-state`, or quit Chrome |
 | Need a cross-origin iframe (snapshot inlines only same-process frames) or worker | `targets`, then `--target <id>`, `--target-url <pattern>` or `--target-type service_worker` |
-| Long script killed | Sandbox `--script-timeout <ms>` (300000), runner `--timeout <ms>` (60000) |
+| Long recipe or custom script killed | Typed `check`/`script` keep a 300000 ms sandbox limit; their inputs do not expose `scriptTimeout`. For a longer authorized capture, use `/raw check <recipe> --script-timeout <ms> --options '<json>'`, or `/raw script <absolute-file> --script-timeout <ms>`. Set the limit to cover the requested observation and setup. `--timeout` (default 60000) bounds an individual protocol request, not the whole capture. Finite `run`/`flow run` plans use their step deadlines and explicit observation duration. |
 
 ## Runs
 

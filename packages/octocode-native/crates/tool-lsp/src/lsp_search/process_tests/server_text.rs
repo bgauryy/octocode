@@ -140,7 +140,7 @@ fn no_operation_shows_a_secret_the_server_returns() {
                 sealed(
                     &root,
                     &script,
-                    json!({"operation":"workspaceSymbol","path":path,"symbolFuzzy":"a"}),
+                    json!({"operation":"workspaceSymbol","path":path,"symbolName":"a"}),
                 ),
             ),
         ] {
@@ -304,7 +304,7 @@ fn served_rows_show_no_secret_the_server_returns() {
             ),
             (
                 "workspaceSymbol",
-                json!({"operation":"workspaceSymbol","path":path,"symbolFuzzy":"a"}),
+                json!({"operation":"workspaceSymbol","path":path,"symbolName":"a"}),
             ),
         ] {
             let query: LspSearchQuery = serde_json::from_value(input).expect("query");

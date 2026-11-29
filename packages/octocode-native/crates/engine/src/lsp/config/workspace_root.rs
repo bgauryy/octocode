@@ -171,6 +171,16 @@ pub fn representative_source_for(workspace_root: &str, extension: &str) -> Optio
     } else {
         ProjectFiles::default()
     };
+    // A root with no project config of its own that lists member projects
+    // (a monorepo): its root-level files (`eslint.config.mjs`) belong to
+    // no project, so a member's source stands for it.
+    if extension == ".ts"
+        && let Some(file) = workspace_member_projects(workspace_root)
+            .iter()
+            .find_map(|member| representative_source_for(&member.to_string_lossy(), extension))
+    {
+        return Some(file);
+    }
     let mut preferred = project.roots.clone();
     preferred.push(root.join("src"));
     let preferred = preferred
@@ -204,6 +214,97 @@ pub fn representative_source_for(workspace_root: &str, extension: &str) -> Optio
                     .find_map(|candidate| first_source_under(candidate, family, category))
             })
     })
+}
+
+/// The member projects of a JS workspace root: the directories its
+/// `package.json` `workspaces` (or `pnpm-workspace.yaml` `packages`) list
+/// that hold a `tsconfig.json` or `jsconfig.json`, sorted by path. Empty
+/// when the root has a project config of its own (it is then the project),
+/// lists no workspaces, or no member has a config.
+#[must_use]
+pub fn workspace_member_projects(root: &str) -> Vec<std::path::PathBuf> {
+    let root = Path::new(root);
+    let has_config = |dir: &Path| {
+        ["tsconfig.json", "jsconfig.json"]
+            .iter()
+            .any(|name| dir.join(name).is_file())
+    };
+    if has_config(root) {
+        return Vec::new();
+    }
+    let mut members = workspace_patterns(root)
+        .iter()
+        .flat_map(|pattern| expand_member_pattern(root, pattern))
+        .filter(|member| has_config(member))
+        .collect::<Vec<_>>();
+    members.sort();
+    members.dedup();
+    members
+}
+
+/// The workspace globs a root's manifests declare.
+fn workspace_patterns(root: &Path) -> Vec<String> {
+    let mut patterns = Vec::new();
+    if let Some(manifest) = read_config(&root.join("package.json"))
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    {
+        let listed = match &manifest["workspaces"] {
+            Value::Array(list) => Some(list),
+            Value::Object(object) => object.get("packages").and_then(Value::as_array),
+            _ => None,
+        };
+        patterns.extend(
+            listed
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+    }
+    if let Some(text) = read_config(&root.join("pnpm-workspace.yaml")) {
+        let mut in_packages = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(item) = line.strip_prefix("- ") {
+                if in_packages {
+                    patterns.push(item.trim().trim_matches(['\'', '"']).to_owned());
+                }
+            } else if !line.is_empty() && !line.starts_with('#') {
+                in_packages = line.starts_with("packages:");
+            }
+        }
+    }
+    patterns
+}
+
+/// The directories a workspace glob names: a literal directory, or the
+/// children of `base/*` (`base/**` too); any other glob names none.
+fn expand_member_pattern(root: &Path, pattern: &str) -> Vec<std::path::PathBuf> {
+    let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
+    let (base, listed) = match pattern
+        .strip_suffix("/**")
+        .or_else(|| pattern.strip_suffix("/*"))
+    {
+        Some(base) => (base, true),
+        None => (pattern, false),
+    };
+    if pattern.starts_with('!') || base.contains(crate::search::glob::GLOB_META) {
+        return Vec::new();
+    }
+    let directory = root.join(base);
+    if !listed {
+        return vec![directory];
+    }
+    std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && !SKIPPED_DIRS.contains(&entry.file_name().to_string_lossy().as_ref())
+        })
+        .map(|entry| entry.path())
+        .collect()
 }
 
 /// C-family header extensions: included by a translation unit, not compiled

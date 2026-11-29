@@ -24,6 +24,7 @@ pub(super) fn push_call(
         "call"
     };
     calls.push(GraphFactCall {
+        argument_count: None,
         binding: crate::graph::GraphCallBinding::SyntaxLookup,
         id: format!("{id_prefix}:{owner}:{callee}:{line}"),
         caller: owner.to_string(),

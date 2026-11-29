@@ -45,7 +45,7 @@ strip only shared benchmark environment bookkeeping from logical inputs, retaini
 | [structureSearch](#structuresearch) | `fd`, `find`, `stat`, `wc -l` | yes | advanced round, 2026-11-14 | measured |
 | [astSearch](#astsearch) | `ast-grep` | yes | ast-grep comparisons, 2026-10 | measured |
 | [lspSearch](#lspsearch) | same language server over direct LSP; `rg -w` | direct LSP yes; rg only spelling | advanced round, 2026-11-14 | selected semantic sets measured |
-| [graphBuild and graphQuery](#graphbuild-and-graphquery) | Graphify; lspSearch, rg, ast-grep; madge, dependency-cruiser (TS) | callers, imports, cycles, impact, paths | graph-vs-tools round, 2026-11-23; advanced round, 2026-11-14 | measured; Rust callers recall is the gap |
+| [graphBuild and graphQuery](#graphbuild-and-graphquery) | source incidence and resolved import oracle | callers, imports, cycles, impact, paths | graph audit | source and focused probes; full language accuracy unmeasured |
 | [clasify](#clasify) | the main agent reading everything | yes | clasify A/B campaigns | measured; adoption is the gap |
 | [ghSearchRepo](#ghsearchrepo) | `gh search repos`, `gh repo view` | yes | gh-lean campaigns | measured |
 | [ghSearchCode](#ghsearchcode) | `gh search code` | yes | gh-lean campaigns | measured |
@@ -55,15 +55,13 @@ strip only shared benchmark environment bookkeeping from logical inputs, retaini
 | [ghCloneRepo](#ghclonerepo) | `gh repo clone -- --depth 1` | yes | none | check rounds only |
 | [artifactSearch](#artifactsearch) | `npm view`, registry JSON | yes | package lookup, 2026-11-04 | characters only |
 | [securityCheck](#securitycheck) | OSV API, GitHub advisories | yes | none | not yet measured |
-| [Research workflows](#research-workflows) | gh, gh-lean, gh + RTK, gh + Headroom; lean shell | yes | GitHub 30 and local 30 campaigns | measured |
-| [Output compressors](#output-compressors) | RTK, Headroom | yes | August 2026 campaigns | measured (numbers only) |
+| [Research workflows](#research-workflows) | gh, gh-lean; lean shell | yes | GitHub 30 and local 30 campaigns | measured |
 | [Version against version](#version-against-version) | the previous Octocode release | yes | v18 vs v20 timing | measured |
 
 The 2026-11-14 advanced round (in git history, see [results/README.md](results/README.md#rounds-tracked))
 rechecked rg 15.2.0, ast-grep 0.45.0 (`sg` is the same binary), gh 2.96.0, and the installed
-TypeScript language server 6.0.2 with TypeScript 6.0.3. It installed `graphifyy` 0.9.108 into an
-isolated temporary environment, without global agent hooks or a model backend. Earlier checks
-(2026-11-13) recorded rtk 0.44.2, headroom 0.34.0, fd 10.5.0 and jq 1.7.1; they are not all fresh
+TypeScript language server 6.0.2 with TypeScript 6.0.3. Earlier checks
+(2026-11-13) recorded fd 10.5.0 and jq 1.7.1; they are not all fresh
 version assertions. Check the exact executables and versions each round.
 
 ## Local tools
@@ -137,69 +135,19 @@ matches. Omit `-m` and `head` when checking the complete evidence set. See the
 
 ### graphBuild and graphQuery
 
-The 2026-11-23 round ([report](results/rounds/20.2.0-2026-11-23-graph-vs-tools/report.md), [data](results/rounds/20.2.0-2026-11-23-graph-vs-tools/data/)) measures the saved Octocode
-Graph (`octocode-graph query`) against native graphQuery, lspSearch, rg, ast-grep, madge,
-dependency-cruiser and Graphify (0.9.108, code-only). It uses two targets: `packages/octocode-native` (Rust,
-3,516 files, 19 crates) and a frozen copy of `packages/octocode-graph/src` (TypeScript, 70 files). Ground
-truth is every call site of 33 uniquely named functions, read by hand, and the import statements resolved by
-the TypeScript scanner.
+Use source-confirmed call sites, symbols and resolved module imports as the oracle. Keep source bytes,
+parser options, LSP mode, graph scope and snapshot revision fixed for each measurement. Report build
+latency separately from warm query latency and follow every continuation before counting answers.
 
-| Callers (site precision / recall) | Rust, 143 sites | TypeScript, 63 sites | Warm s per question (Rust) |
-|---|---|---|---:|
-| Octocode Graph `callers --tests` | 1.00 / **0.57** | 1.00 / 1.00 | 0.36 |
-| native graphQuery (one crate) | 1.00 / 0.27 | 1.00 / 0.76 | 0.44 |
-| lspSearch `callers` | 1.00 / 0.97 | 1.00 / 1.00 | 0.09 |
-| `rg` call pattern (unique names only) | 1.00 / 1.00 | 1.00 / 1.00 | 0.06 |
-| ast-grep, 3 patterns | 1.00 / 0.85 | 1.00 / 1.00 | 0.73 |
-| Graphify `explain --all` | 1.00 / 0.24 | 1.00 / 0.71 | 2.14 |
-
-- **Rust callers are where Graph is worse.** It missed 44 of 72 cross-crate sites: the ones it found all came
-  from LSP evidence, and name binding did not follow `pub use` re-exports. It also missed 13 of 22 calls
-  inside macros. Its answer still reported `isPartial: false`.
-- **Depth is where Graph is ahead.** Only Graph answers cross-crate transitive impact in one call (697 files
-  across 11 crates for `result.rs`, 0.36 s).
-- **On TypeScript, Graph was exact on every check:**
-  - transitive impact for 3 files;
-  - 167 of 167 import pairs, the same as madge, dependency-cruiser with type-only imports, and an `rg` walk;
-  - both injected cycles.
-
-  dependency-cruiser's default drops type-only imports (114 pairs) and so missed the type-only cycle. A
-  madge `--depends` walk needs 14–24 calls and 17–32 s per file.
-- **Build:** 127 s on Rust (76 s of it LSP), against Graphify's 21–23 s code-only. On TypeScript, 1.5–5.2 s
-  with LSP and 1.4 s with `--lsp off`.
-
-That round restricts the sample to unique names, which flatters rg and ast-grep. It does not supersede the
-Graphify claims below, which were measured on other targets. The one addition: on the Rust workspace,
-Graphify found 34 of 143 sites (6 of 72 cross-crate) and kept one location per caller edge.
-
-The advanced round (in git history, see [results/README.md](results/README.md#rounds-tracked)) runs the official
-[Graphify](https://github.com/Graphify-Labs/graphify) package (`graphifyy` 0.9.108), code-only,
-without clustering, on a frozen JavaScript fixture and pinned `pallets/itsdangerous` source.
-The earlier 2026-10-28 source-only comparison does not describe this measured round.
-
-- **Questions both can answer:** the most imported files (dependents), callers of a function,
-  the shortest path between two symbols, what a change can affect (graphify's
-  "affected"), the most connected nodes (graphify's "god nodes" against `hubs`).
-- **Shared evidence:** both tools resolved the tested aliases and re-exports and recovered the
-  same selected caller sets. Both provide source evidence. In the real-source case, Octocode
-  exposed all 19 call sites across 16 callers; Graphify's examined graph and `explain --all`
-  retained one location per caller-to-target edge. Distinguish sites from caller nodes.
-- **Different models:** Graphify also represents configuration keys, containment and other
-  relations. Raw hub degrees therefore answer different questions; project the same module
-  import edges before comparing fan-in. Its broader advertised multimodal and model-assisted
-  features were not exercised in this code-only round.
-- **Freshness and cycles:** after a source edit, Octocode identified the stale snapshot and
-  changed file; Graphify's tested path command returned the old path without a stale warning.
-  Both refreshed to the correct new path. Octocode directly reported the tested import cycle;
-  projecting a cycle from Graphify's exported edges is a custom step, not a native CLI command.
-  A graph's runtime import classification is not proof that code executed.
-- **Shell fallback:** importers with `rg -o "from '[^']*'" DIR | sort | uniq -c | sort -rn`;
-  co-change from `git log --format= --name-only -- PATH`. Lexical import counts are candidates;
-  they do not establish resolved dependency cycles or unused exports.
-- **Better means:** edge precision and recall on a sample confirmed against the source (with
-  lspSearch or by reading), build time and size on the same repository, query characters, and
-  claims made without a witness. Use the commands of the installed graphify version
-  (`graphify --help`); don't assume them.
+- Count call sites separately from caller nodes; repeated locations must survive export and pagination.
+- Measure precision and recall on declared language/category samples, including cross-package calls,
+  re-exports, aliases and macros. A selected fixture does not establish complete language coverage.
+- Mutate source between builds, including additions, removals and edits that preserve file timestamps.
+  Check stale disclosures, refresh behavior and the resulting exact evidence against the source.
+- Project the same import relation before comparing degree, cycles and transitive impact. Lexical
+  matches identify candidates; they do not establish resolved edges or executed code.
+- Record memory, build size, first and repeated query latency, answer bytes and unavailable evidence.
+  The [graph audit](graph-rating/REPORT.md) separates source judgments from measured probes.
 
 ### clasify
 
@@ -303,22 +251,13 @@ See the [GitHub CLI API manual](https://cli.github.com/manual/gh_api).
 
 - **Question:** a whole research question answered end to end, from the
   [question sets](questions/README.md).
-- **Competitors:** for GitHub, plain gh, gh-lean, gh + RTK and gh + Headroom; for local code,
+- **Competitors:** for GitHub, plain gh and gh-lean; for local code,
   the lean shell (`rg`, `ast-grep`, `find`, `sed -n`, read-only `git`). The arm briefs are in
   [briefs/arms/](briefs/arms/).
 - **Better means:** blind-judged correctness first, then characters, calls, failed calls and
   time per question, aggregated per [METHOD.md](METHOD.md#aggregate).
 - **Stored evidence:** the [results index](results/README.md) and the headline in the
   [README](README.md#results).
-
-### Output compressors
-
-- **Question:** does compressing a command's output reach Octocode's size without losing the
-  evidence the answer needs?
-- **Competitor:** the same `gh`, `rg` or `git` command with and without `rtk` or Headroom.
-- **Better means:** the compression ratio against evidence kept: does the answer built from the
-  compressed output still hold? In August 2026 Headroom lowered correctness to 8.66, the lowest
-  of the setups. Passing Octocode's own output through them is an open, cheap question.
 
 ### Version against version
 

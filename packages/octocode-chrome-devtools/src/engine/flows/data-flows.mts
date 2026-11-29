@@ -161,6 +161,7 @@ const serviceWorkerState: FlowDefinition = {
   description: 'Record service worker state in a window.',
   params: { ms: ms(3000, 'service worker events') },
   plan: {
+    observe: { afterMs: '{{ms}}' },
     steps: [
       {
         op: 'listen',
@@ -177,19 +178,11 @@ const serviceWorkerState: FlowDefinition = {
         id: 'errors',
         event: 'ServiceWorker.workerErrorReported',
       },
-      { op: 'cdp', method: 'ServiceWorker.enable' },
-      {
-        op: 'waitEvent',
-        listener: 'registrations',
-        count: 1000000,
-        timeoutMs: '{{ms}}',
-        optional: true,
-      },
     ],
   },
   expects: [
-    'events-registrations.jsonl and events-versions.jsonl hold every registration and version the page has (Chrome replays existing ones right after enable); events-errors.jsonl holds worker errors',
-    'The wait step times out by design (listed in failedOptionalSteps)',
+    'events-registrations.jsonl and events-versions.jsonl hold observed state events, including Chrome replay; events-errors.jsonl holds observed worker errors. This window has no inventory-completion marker; use storage-dump for current page-partition registrations.',
+    'Observe for ms after subscribing; an empty window succeeds. When composing these steps into another plan, carry observe.afterMs to that plan.',
     FRAGMENT,
   ],
 };

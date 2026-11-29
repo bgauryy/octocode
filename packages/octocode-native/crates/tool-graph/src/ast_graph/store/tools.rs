@@ -569,6 +569,7 @@ pub fn execute_query(
     paths: &PathPolicy,
     context: &ExecutionContext,
     rows: Option<std::sync::Arc<SavedRows>>,
+    snapshots: Option<std::sync::Arc<SnapshotReads>>,
     home: Option<&Path>,
 ) -> Result<DomainResult, ExecutionError> {
     context.check()?;
@@ -579,6 +580,7 @@ pub fn execute_query(
                 &QueryOptions {
                     response_window: context.response_window,
                     rows,
+                    snapshots,
                     ..options
                 },
                 paths,

@@ -25,7 +25,8 @@ import {
   withEngineRoot,
 } from './lib.ts';
 import type { GraphLimits } from './lib.ts';
-import { planChunks, refine, name } from './plan.ts';
+import { refine, name } from './plan.ts';
+import { planBuild } from './build-plan.ts';
 import { buildSection, CHUNK_DATA } from './section.ts';
 import type { SectionEmit, StreamedRows } from './section.ts';
 import { chunkDeclarations, chunkOf, packageKey, stitch } from './stitch.ts';
@@ -89,6 +90,7 @@ export interface RunContext {
   publish?: Publish;
   files: string[];
   chunks: Chunk[];
+  partitions?: Chunk[];
   contract: GraphLimits;
   datas: Map<string, SectionData>;
   used: Set<string>;
@@ -386,6 +388,17 @@ export async function buildChunk(c: Chunk, ctx: RunContext): Promise<Chunk[]> {
     const cached = probe?.hit
       ? await fromCache(c, ctx, probe, section, exclude, onRows)
       : null;
+    let partitions: string[][] | undefined;
+    if (!cached && c.path === '.' && !c.exclude?.length && ctx.partitions) {
+      const groups = new Map(
+        ctx.partitions.map(part => [part.id, [] as string[]])
+      );
+      for (const file of ctx.files) {
+        const owner = chunkOf(file, ctx.partitions);
+        if (owner) groups.get(owner.id)?.push(file);
+      }
+      partitions = [...groups.values()];
+    }
     const d =
       cached ??
       (await buildSection(section, {
@@ -395,6 +408,7 @@ export async function buildChunk(c: Chunk, ctx: RunContext): Promise<Chunk[]> {
         exclude,
         emit: onRows,
         crossPackages,
+        ...(partitions && { partitions }),
       }));
     if (!cached) await probe?.store(join(out, 'chunks', c.id), d);
     ctx.datas.set(c.id, d);
@@ -520,6 +534,28 @@ export function stitchPhase(ctx: RunContext) {
   const { root, chunks, datas, files, emit } = ctx;
   const s = stitch({ root, chunks, datas, files });
   const D = s.whole;
+  const shared =
+    chunks.length === 1 && chunks[0].path === '.' && !chunks[0].exclude?.length;
+  D.coverage.bindingScope = shared ? 'repository' : 'partitioned';
+  D.exportPartitions = ctx.partitions?.map(({ id, path, files: count }) => ({
+    id,
+    path,
+    files: count,
+  }));
+  if (shared) {
+    D.coverage.note =
+      'One native snapshot resolves the requested repository scope. Export partitions share its binding context. Native unresolved calls and confidence remain authoritative; syntax candidates still need language-server confirmation.';
+  } else {
+    D.coverage.isPartial = true;
+    D.coverage.partialReasons = [
+      ...new Set([
+        ...(D.coverage.partialReasons ?? []),
+        'bindingScopePartitioned',
+      ]),
+    ];
+    D.coverage.note =
+      'The native scope limit required separate snapshots. All retained evidence is available, but cross-partition bindings, cycles and findings can be incomplete. Narrow the requested scope or adjust the native owning limit to obtain one semantic snapshot.';
+  }
   if (ctx.opts?.file) D.section = join(root, ctx.opts.file);
   scopeNotes(D, s.unresolved, ctx);
   // One chunk: keep its section-wide health, which stitching cannot merge across chunks.
@@ -609,7 +645,10 @@ export async function finishRun(
         declarations: chunkDeclarations(ctx.chunks, ctx.datas),
         receiverSources: receiverSourcesOf(ctx),
         carried: lsp.carried,
-        cache: await ctx.cache?.probes(root),
+        cache: await ctx.cache?.probes(
+          root,
+          [...ctx.datas.values()].map(data => data.snapshot.id)
+        ),
         jobs: opts.jobs,
         batchSize: ctx.contract.lspBatch!,
         emit(event) {
@@ -802,7 +841,7 @@ async function buildPipeline({
   );
   phase('list', 'done', { files: files.length });
   phase('plan', 'start');
-  const chunks = planChunks(files, {
+  const { snapshots: chunks, partitions } = planBuild(files, {
     whole: opts.whole,
     extensions: contract.extensions,
   });
@@ -832,6 +871,7 @@ async function buildPipeline({
     publish,
     files,
     chunks,
+    partitions,
     contract,
     datas: new Map(),
     used: new Set(chunks.map(c => c.id)),

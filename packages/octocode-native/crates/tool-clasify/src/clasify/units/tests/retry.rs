@@ -14,10 +14,30 @@ use octocode_tools_shared::selection::transient_fake::Transient;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+static SECURITY: std::sync::LazyLock<ContentSecurity> =
+    std::sync::LazyLock::new(ContentSecurity::new);
+
+static LIMITS: RuntimeLimits = RuntimeLimits::DEFAULT;
+
+static CONFIG: std::sync::LazyLock<ConfigOutput> = std::sync::LazyLock::new(|| {
+    use octocode_runtime_base::config::{ConfigInput, FileInput, RuntimeSurface, resolve_config};
+    let missing = |path: &str| FileInput::Missing { path: path.into() };
+    resolve_config(&ConfigInput {
+        env: Default::default(),
+        cwd: "/synthetic/cwd".into(),
+        os_home: "/synthetic".into(),
+        global_env: missing("/synthetic/.octocode/.env"),
+        project_env: missing("/synthetic/cwd/.octocode/.env"),
+        config_file: missing("/synthetic/.octocode/.octocoderc"),
+        project_config_file: missing("/synthetic/cwd/.octocode/.octocoderc"),
+        runtime_surface: RuntimeSurface::Cli,
+    })
+});
+
 /// A reader that only judges: a `content` row reads no source.
-struct Judging {
-    evaluator: Evaluator,
-    handle: tokio::runtime::Handle,
+pub(super) struct Judging {
+    pub(super) evaluator: Evaluator,
+    pub(super) handle: tokio::runtime::Handle,
 }
 
 impl SourceReader for Judging {
@@ -28,13 +48,13 @@ impl SourceReader for Judging {
         unreachable!("a content row reads no path")
     }
     fn security(&self) -> &ContentSecurity {
-        unreachable!("a content row scans nothing here")
+        &SECURITY
     }
     fn config(&self) -> &ConfigOutput {
-        unreachable!("a content row reads no config")
+        &CONFIG
     }
     fn limits(&self) -> &RuntimeLimits {
-        unreachable!("a content row reads no limits")
+        &LIMITS
     }
     fn home(&self) -> &Path {
         unreachable!("a content row reads no home")
@@ -143,7 +163,7 @@ fn spent_shared_retries_leave_transient_units_that_next_retry_asks_again_alone()
     };
     let query = json!({
         "operation": "evaluate",
-        "perItem": true,
+        "each": true,
         "content": ["a fine entry", "b FAIL entry", "c FAIL entry"],
         "questions": {"keep": {"type": "noul", "instructions": "Is the entry fine?"}}
     });
@@ -232,7 +252,7 @@ fn a_cap_that_holds_the_planned_requests_admits_the_row_with_fewer_retries() {
     };
     let query = json!({
         "operation": "evaluate",
-        "perItem": true,
+        "each": true,
         "content": ["a fine entry"],
         "questions": {"keep": {"type": "noul", "instructions": "Is the entry fine?"}},
         "maxRequests": 1
@@ -256,7 +276,7 @@ fn without_saved_work_the_retry_is_the_whole_row_at_its_ceiling() {
     };
     let query = json!({
         "operation": "evaluate",
-        "perItem": true,
+        "each": true,
         "content": ["a fine entry", "b FAIL entry"],
         "questions": {"keep": {"type": "noul", "instructions": "Is the entry fine?"}}
     });
@@ -291,7 +311,7 @@ fn without_saved_work_the_retry_is_the_whole_row_at_its_ceiling() {
 fn unanswered_units_past_the_array_bound_take_more_retries() {
     let query = json!({
         "operation": "evaluate",
-        "perItem": true,
+        "each": true,
         "content": ["a", "b", "c"],
         "questions": {"keep": {"type": "noul", "instructions": "Is the entry fine?"}}
     });

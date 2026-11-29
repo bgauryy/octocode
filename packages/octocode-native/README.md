@@ -173,7 +173,7 @@ stdout by its status, page state, warnings, hints and runnable continuation comm
 counters and `related[]` leads are `# ` notes on stderr (`crates/cli/src/cli/lines.rs`), and so is progress when
 stderr is a terminal. A call
 rejected before it runs prints on stdout as a failed row does. `--json`
-prints JSON, indented on a terminal. `octocode-mcp schema` lists the CLI tools available with the current configuration. On MCP the local tools, `ghCloneRepo` and `securityCheck` are opt-ins (`OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`), and `graphBuild` and `graphQuery` run through `@octocodeai/octocode-graph`. `clasify` requires a provider key on both interfaces. See the [availability matrix](../../docs/CONFIGURATION.md#tool-availability-cli-and-mcp).
+prints JSON, indented on a terminal. `octocode-mcp schema` lists the CLI tools available with the current configuration. On MCP the local tools, `ghCloneRepo` and `securityCheck` are opt-ins (`OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`). Native `graphBuild` and `graphQuery` run only through the `octocode-graph` CLI; `octocode-graph mcp` serves the separate saved-graph tools, including `build_graph` and `query_graph`. `clasify` requires a provider key on both interfaces. See the [availability matrix](../../docs/CONFIGURATION.md#tool-availability-cli-and-mcp).
 
 | Command | What it does |
 |---|---|
@@ -188,7 +188,7 @@ prints JSON, indented on a terminal. `octocode-mcp schema` lists the CLI tools a
 | `help` | Help for the binary or a command; the binary run bare in a terminal prints it too |
 
 Hidden commands: `serve` (the [warm tool server](#warm-tool-server), started
-automatically) and `__graph` (`graphBuild`, `graphQuery`, `schema` and `mcp` for the
+automatically) and `__graph` (`graphBuild`, `graphQuery` and `schema` for the
 `@octocodeai/octocode-graph` launcher; [CODE_GRAPH.md](docs/engine/CODE_GRAPH.md)). Exit codes are printed by
 `octocode-mcp --help` and documented in the
 [CLI guide](../../docs/OCTOCODE_CLI.md#exit-codes).

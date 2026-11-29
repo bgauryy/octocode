@@ -402,6 +402,40 @@ pub(crate) struct GraphTables {
     pub redacted: RedactedRows,
 }
 
+impl GraphTables {
+    /// Allocation weight for selective evidence and topology tables. Source maps are lazy
+    /// on their query-local reader and never retained with these tables.
+    pub(crate) fn selective_weight(&self) -> usize {
+        debug_assert_eq!(self.sources, sources::SourceTable::default());
+        fn bytes<T>(values: &Vec<T>) -> usize {
+            values.capacity().saturating_mul(std::mem::size_of::<T>())
+        }
+        [
+            std::mem::size_of::<Self>(),
+            self.strings.allocated_bytes(),
+            bytes(&self.nodes),
+            bytes(&self.edges),
+            bytes(&self.witnesses),
+            bytes(&self.unresolved),
+            bytes(&self.declarations),
+            bytes(&self.out_offsets),
+            bytes(&self.in_offsets),
+            bytes(&self.in_edges),
+            bytes(&self.key_index),
+            bytes(&self.name_index),
+            bytes(&self.diagnostics),
+            bytes(&self.digests),
+            bytes(&self.stamps),
+            bytes(&self.components),
+            bytes(&self.entries),
+            bytes(&self.redacted.unresolved),
+            bytes(&self.redacted.witnesses),
+        ]
+        .into_iter()
+        .fold(0usize, usize::saturating_add)
+    }
+}
+
 #[cfg(test)]
 mod dictionary_tests;
 #[cfg(test)]

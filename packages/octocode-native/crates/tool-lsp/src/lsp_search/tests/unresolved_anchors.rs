@@ -39,7 +39,7 @@ fn unresolved_anchors_preserve_requested_spelling_and_offer_explicit_related_wor
         .iter()
         .find(|call| call["tool"] == "lspSearch")
         .expect("search")["input"]["queries"][0];
-    assert_eq!(search["symbolFuzzy"], "renderX");
+    assert_eq!(search["symbolName"], "renderX");
     assert!(search.get("occurrence").is_none());
     assert!(search.get("line").is_none());
 }

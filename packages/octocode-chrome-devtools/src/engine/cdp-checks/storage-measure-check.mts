@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Session } from '../cdp-connection.mjs';
 import { errorMessage } from '../error-message.mjs';
+import { requireDocumentLoad } from './evidence-io.mjs';
 
 /** The Network.Cookie fields the measure reads; values are never read. */
 type CdpCookie = {
@@ -74,21 +75,12 @@ export async function run(cdp: Session) {
   }
 
   const navUrl = measureUrl || (useFixture ? FIXTURE_ORIGIN : null);
-  if (navUrl) {
-    const loaded = new Promise<void>(resolve => {
-      const t = setTimeout(
-        resolve,
-        Number(process.env.STORAGE_WAIT_MS || 2500)
-      );
-      cdp.on('Page.loadEventFired', () => {
-        clearTimeout(t);
-        resolve();
-      });
-    });
-    await cdp.send('Page.navigate', { url: navUrl });
-    await loaded;
-    await new Promise(r => setTimeout(r, 300));
-  }
+  if (navUrl)
+    await requireDocumentLoad(
+      cdp,
+      navUrl,
+      Number(process.env.STORAGE_WAIT_MS || 2500)
+    );
 
   // Ensure hermetic keys exist even if page script raced.
   if (useFixture) {

@@ -3,7 +3,7 @@ import { join } from 'path';
 import type { Session } from '../cdp-connection.mjs';
 import type { RunnerSession } from '../cdp-runner-session.mjs';
 import { errorMessage } from '../error-message.mjs';
-import { observeFrameEvents } from '../frame-events.mjs';
+import { observeTargetEvents } from '../target-events.mjs';
 import type {
   ExtraInfo,
   MonitorEvent,
@@ -11,6 +11,12 @@ import type {
 } from './live-har-format.mjs';
 import { printFindings, waitWindow } from './live-har-wait.mjs';
 import { mainDocument } from './navigation-outcome.mjs';
+import {
+  cookieRows,
+  headerCookieRows,
+  mergeHeaders,
+  redactHeaders,
+} from './net-headers.mjs';
 import type { NavigationOutcome } from './navigation-outcome.mjs';
 import {
   LONG_TASK_OBSERVER_JS,
@@ -37,7 +43,7 @@ function watchPageErrors(
   cdp: MonitorSession,
   pushEvent: (event: MonitorEvent) => void
 ) {
-  cdp.on('Runtime.exceptionThrown', ({ exceptionDetails }) => {
+  cdp.on('Runtime.exceptionThrown', ({ exceptionDetails }, meta = {}) => {
     const message =
       exceptionDetails.exception?.description ?? exceptionDetails.text;
     const frame = exceptionDetails.stackTrace?.callFrames?.[0];
@@ -48,6 +54,7 @@ function watchPageErrors(
       );
     pushEvent({
       kind: 'exception',
+      sessionId: meta.sessionId ?? null,
       message,
       frame,
       stack: exceptionDetails.stackTrace?.callFrames,
@@ -55,11 +62,12 @@ function watchPageErrors(
   });
 
   // Browser-side messages: failed resource loads, CSP and deprecation reports.
-  cdp.on('Log.entryAdded', ({ entry }) => {
+  cdp.on('Log.entryAdded', ({ entry }, meta = {}) => {
     if (!['error', 'warning'].includes(entry.level)) return;
     console.log(`[LOG:${entry.level.toUpperCase()}] ${entry.text}`);
     pushEvent({
       kind: 'log',
+      sessionId: meta.sessionId ?? null,
       type: entry.level,
       source: entry.source,
       message: entry.text,
@@ -68,22 +76,26 @@ function watchPageErrors(
     });
   });
 
-  cdp.on('Runtime.consoleAPICalled', ({ type, args, stackTrace }) => {
-    if (!['error', 'warning'].includes(type)) return;
-    const message = args
-      .map(
-        (a: { value?: unknown; description?: string }) =>
-          a.value ?? a.description ?? '[object]'
-      )
-      .join(' ');
-    console.log(`[CONSOLE:${type.toUpperCase()}] ${message}`);
-    pushEvent({
-      kind: 'console',
-      type,
-      message,
-      stack: stackTrace?.callFrames,
-    });
-  });
+  cdp.on(
+    'Runtime.consoleAPICalled',
+    ({ type, args, stackTrace }, meta = {}) => {
+      if (!['error', 'warning'].includes(type)) return;
+      const message = args
+        .map(
+          (a: { value?: unknown; description?: string }) =>
+            a.value ?? a.description ?? '[object]'
+        )
+        .join(' ');
+      console.log(`[CONSOLE:${type.toUpperCase()}] ${message}`);
+      pushEvent({
+        kind: 'console',
+        sessionId: meta.sessionId ?? null,
+        type,
+        message,
+        stack: stackTrace?.callFrames,
+      });
+    }
+  );
 }
 
 /** Records every request on `records` and reports failures and slow responses. */
@@ -110,6 +122,16 @@ function watchNetwork(
         headers,
         associatedCookies,
       });
+      pushEvent({
+        kind: 'request-extra',
+        requestId,
+        sessionId: meta.sessionId ?? null,
+        ordinal: extrasOf(requestKey(requestId, meta)).request.length - 1,
+        headers: redactHeaders(headers),
+        cookies: associatedCookies
+          ? cookieRows('request', associatedCookies)
+          : headerCookieRows('request', mergeHeaders(headers)),
+      });
     }
   );
   cdp.on(
@@ -119,6 +141,18 @@ function watchNetwork(
         headers,
         statusCode,
         blockedCookies,
+      });
+      pushEvent({
+        kind: 'response-extra',
+        requestId,
+        sessionId: meta.sessionId ?? null,
+        ordinal: extrasOf(requestKey(requestId, meta)).response.length - 1,
+        statusCode,
+        headers: redactHeaders(headers),
+        cookies: [
+          ...headerCookieRows('response', mergeHeaders(headers)),
+          ...cookieRows('response', blockedCookies),
+        ],
       });
     }
   );
@@ -134,11 +168,23 @@ function watchNetwork(
         type,
         frameId,
         redirectResponse,
+        redirectHasExtraInfo,
       },
       meta: { sessionId?: string } = {}
     ) => {
       const prior = records.get(requestKey(requestId, meta));
+      let extraInfoCandidateIndex: number | null = 0;
       if (prior && redirectResponse) {
+        prior.hasExtraInfo = redirectHasExtraInfo;
+        prior.extraInfoIndex =
+          redirectHasExtraInfo === true
+            ? (prior.extraInfoCandidateIndex ?? null)
+            : null;
+        extraInfoCandidateIndex =
+          typeof redirectHasExtraInfo === 'boolean' &&
+          prior.extraInfoCandidateIndex != null
+            ? prior.extraInfoCandidateIndex + Number(redirectHasExtraInfo)
+            : null;
         prior.response = redirectResponse;
         prior.end = Date.now();
         prior.complete = true;
@@ -146,6 +192,8 @@ function watchNetwork(
       }
       records.set(requestKey(requestId, meta), {
         extras: extrasOf(requestKey(requestId, meta)),
+        extraInfoIndex: null,
+        extraInfoCandidateIndex,
         hop: prior && redirectResponse ? (prior.hop ?? 0) + 1 : 0,
         requestId,
         frameId,
@@ -165,10 +213,13 @@ function watchNetwork(
 
   cdp.on(
     'Network.responseReceived',
-    ({ requestId, response, type }, meta = {}) => {
+    ({ requestId, response, type, hasExtraInfo }, meta = {}) => {
       const record = records.get(requestKey(requestId, meta));
       if (!record) return;
       record.response = response;
+      record.hasExtraInfo = hasExtraInfo;
+      record.extraInfoIndex =
+        hasExtraInfo === true ? (record.extraInfoCandidateIndex ?? null) : null;
       record.type = type ?? record.type;
       record.end = Date.now();
       const ms = record.end - record.start;
@@ -282,44 +333,46 @@ export async function run(
   watchNetwork(cdp, records, pushEvent);
   watchPageErrors(cdp, pushEvent);
 
-  const frameEvents = await observeFrameEvents(cdp, [
+  const targetEvents = await observeTargetEvents(cdp, [
     'Network',
     'Runtime',
     'Log',
   ]);
   let loaded = !url;
-  cdp.on('Page.loadEventFired', () => {
+  const onLoad = () => {
     loaded = true;
-  });
+  };
+  cdp.on('Page.loadEventFired', onLoad);
   let navigatedFrame: string | undefined;
   let navigationError: string | null = null;
-  if (url) {
-    const navigated = await cdp.send('Page.navigate', { url: url });
-    navigatedFrame = navigated?.frameId;
-    navigationError = navigated?.errorText ?? null;
-  }
-  console.log(
-    `[METRIC] live-monitor target="${url || cdp.targetInfo.url}" durationMs=${monitorMs}`
-  );
-  if (onReady) {
-    try {
-      await onReady();
-    } catch (error) {
-      actionError = errorMessage(error);
-      process.exitCode = 1;
-      console.log(`[FINDING] MONITORED_ACTION_ERROR ${actionError}`);
-    }
-  }
-  const progress = setInterval(
-    () =>
-      console.log(
-        `[PROGRESS] NETWORK observed=${records.size} pending=${[...records.values()].filter(r => !r.complete).length} frames=${frameEvents.coverage().frames.length}`
-      ),
-    1000
-  );
   const pending = () => [...records.values()].filter(r => !r.complete).length;
   let settled = false;
+  let progress: ReturnType<typeof setInterval> | undefined;
   try {
+    if (url) {
+      const navigated = await cdp.send('Page.navigate', { url: url });
+      navigatedFrame = navigated?.frameId;
+      navigationError = navigated?.errorText ?? null;
+    }
+    console.log(
+      `[METRIC] live-monitor target="${url || cdp.targetInfo.url}" durationMs=${monitorMs}`
+    );
+    if (onReady) {
+      try {
+        await onReady();
+      } catch (error) {
+        actionError = errorMessage(error);
+        process.exitCode = 1;
+        console.log(`[FINDING] MONITORED_ACTION_ERROR ${actionError}`);
+      }
+    }
+    progress = setInterval(
+      () =>
+        console.log(
+          `[PROGRESS] NETWORK observed=${records.size} pending=${[...records.values()].filter(r => !r.complete).length} targets=${targetEvents.coverage().targets.length}`
+        ),
+      1000
+    );
     settled = await waitWindow(
       { waitUntil, monitorMs, idleMs, startedAt: captureStartedAt },
       () => loaded,
@@ -327,15 +380,15 @@ export async function run(
     );
   } finally {
     clearInterval(progress);
+    cdp.off('Page.loadEventFired', onLoad);
+    await targetEvents.stop();
   }
-
-  await frameEvents.stop();
   const performanceSnapshot = await collectPerformanceSnapshot(cdp);
   const resourceEntries = performanceSnapshot.resources ?? [];
   const summary: ReturnType<typeof summarize> & {
     actualMonitorMs?: number;
     actionError?: unknown;
-    iframeEvents?: unknown;
+    targetEvents?: unknown;
   } = summarize(records, {
     events,
     resourceEntries,
@@ -345,7 +398,7 @@ export async function run(
   });
   summary.actualMonitorMs = Date.now() - captureStartedAt;
   summary.actionError = actionError;
-  summary.iframeEvents = frameEvents.coverage();
+  summary.targetEvents = targetEvents.coverage();
   const har = harDocument(records, {
     performanceSnapshot,
     monitorMs,

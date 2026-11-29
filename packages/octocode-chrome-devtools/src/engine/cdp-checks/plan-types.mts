@@ -1,5 +1,5 @@
 // Shapes of a validated browser plan and of the state its steps share while it runs.
-import type { Handler, Payload } from '../cdp-connection.mjs';
+import type { Handler, Payload, Session } from '../cdp-connection.mjs';
 import type { CheckSession } from '../cdp-runner-session.mjs';
 
 /** A value taken from an earlier CDP result ($step) or listener event ($event). */
@@ -128,11 +128,24 @@ export type EventStream = {
   handler: Handler;
 };
 
+export type PendingListener = {
+  stream: EventStream;
+  row: StepRow;
+  /** The original whole-step deadline, including installation and deferred activation. */
+  deadline: number;
+};
+
 export type PlanState = {
   plan: Plan;
   connection: CheckSession;
   cdp: CheckSession;
   streams: Map<string, EventStream>;
+  /** Consecutive subscriptions install before enabling a domain can replay its initial events. */
+  pendingListeners: PendingListener[];
+  /** Flattened session ids are valid only on the transport that created them. */
+  sessionOwners: Map<string, Session>;
+  browserConnection?: Session;
+  bindConnection: (connection: Session) => CheckSession;
   /** CDP result artifacts by 1-based step number; references look them up by their raw $step. */
   artifacts: Map<unknown, string>;
   protocol: Payload | null;

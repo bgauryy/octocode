@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "octocode-graph/rules",
   "title": "Graph dependency rules",
-  "description": "Rules `octocode-graph check` evaluates over a saved graph, in dependency-cruiser's vocabulary. Paths are JavaScript regular expressions over node ids: root-relative file paths, and pkg:<name> for packages (pkg:node:fs for a runtime module).",
+  "description": "Rules `octocode-graph check` evaluates over a saved graph. Paths are JavaScript regular expressions over node ids: root-relative file paths, and pkg:<name> for packages (pkg:node:fs for a runtime module).",
   "type": "object",
   "additionalProperties": false,
   "properties": {

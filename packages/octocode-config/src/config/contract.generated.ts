@@ -112,7 +112,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "type": "boolean",
     "resolved": true,
     "credential": false,
-    "description": "Expose the local section through MCP: the local filesystem tools, ghCloneRepo (with tools.enableClone) and the graph tools. Off, MCP lists the GitHub and package tools only. CLI tools remain available; path and content security apply on both surfaces. Restart MCP after changing this setting.",
+    "description": "Expose the local section through the octocode-mcp MCP server: the local filesystem tools and ghCloneRepo (with tools.enableClone). Off, that server lists the GitHub and package tools only. Native graph tools run through the octocode-graph CLI; its saved-graph MCP tools use a separate server. CLI tools remain available; path and content security apply on both surfaces. Restart MCP after changing this setting.",
     "notes": "Home-only, so a repository can turn it off for MCP but cannot turn it on.",
     "env": {
       "name": "OCTOCODE_ENABLE_LOCAL",
@@ -128,7 +128,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "type": "boolean",
     "resolved": true,
     "credential": false,
-    "description": "Enable beta tools on their owning MCP server. The octocode-graph launcher opts into its graph tools by default. Restart the server after changing its environment.",
+    "description": "Enable tools marked beta on their owning MCP server. This setting does not expose graphBuild or graphQuery through MCP; run them with the octocode-graph CLI. The octocode-graph MCP server exposes saved-graph tools independently. Restart the server after changing its environment.",
     "env": {
       "name": "OCTOCODE_BETA",
       "dotenv": "home"

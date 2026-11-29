@@ -43,3 +43,5 @@ Run from the workspace: `octocode-graph wiki <command> <out> ...`. In the live v
 ## Writing notes
 
 Write a note for a design decision, invariant or verified finding the Facts section cannot show. The first sentence becomes the index summary. Cite source locations such as `src/main.ts:12-16` for code claims and link neighboring pages with `[[slug]]`. Lint checks that the location exists. When saving a chat answer, `promote` records its source and date. [Evidence](evidence.md)
+
+CLI `wiki read` / `wiki lint` accept `--tokens` and `--cursor`; channel MCP `wiki_read` / `wiki_lint` accept `tokens`, `cursor` and `result` (a saved directory, no viewer needed). Large answers return JSON pages with executable `next` calls. [Retained answers and exact text reconstruction](tool-pages.md)

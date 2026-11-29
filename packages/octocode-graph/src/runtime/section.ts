@@ -77,7 +77,8 @@ interface DiagnosticRow {
 // graphQuery `unresolved` rows carry no test flag: stitched calls take it from their file's role (stitch.ts).
 interface UnresolvedRow {
   from: string;
-  path: string;
+  /** Omitted by the native query only when `from` is already the file containing the site. */
+  path?: string;
   targetName?: string;
   line: number;
   reason: string;
@@ -185,15 +186,15 @@ export const CHUNK_DATA = 'data.json.gz';
 export function evidenceWriter() {
   const chains = new Map<string, Promise<void>>();
   const queue = (file: string, text: string, fresh: boolean) => {
-    const compressed = gzipAsync(text);
-    compressed.catch(() => {}); // Awaited in order below; a failure rejects flush().
     const previous = chains.get(file) ?? Promise.resolve();
-    chains.set(
-      file,
-      previous.then(async () =>
-        (fresh ? writeFile : appendFile)(file, await compressed)
-      )
+    const written = previous.then(async () =>
+      (fresh ? writeFile : appendFile)(file, await gzipAsync(text))
     );
+    // The caller awaits persistence before requesting the next native page.
+    // flush() also propagates failures for callers submitting several streams.
+    written.catch(() => {});
+    chains.set(file, written);
+    return written;
   };
   return {
     /** Replace the file with this one member. */
@@ -444,7 +445,7 @@ async function crossCallGaps(
     )
     .map(u => ({
       from: u.from,
-      file: u.path,
+      file: u.path ?? u.from,
       targetName: u.targetName,
       line: u.line,
       reason: u.reason,
@@ -503,6 +504,8 @@ export interface SectionRowsInput {
   graphBatch: number;
   /** The most target files one evidence query takes; without it the evidence is read ungrouped. */
   fileGroup?: number;
+  /** Export ownership only: all groups query the same native snapshot. */
+  partitions?: readonly (readonly string[])[];
   walk: Walk;
 }
 
@@ -512,6 +515,7 @@ export async function readSectionRows({
   jobs,
   graphBatch,
   fileGroup,
+  partitions,
   walk,
 }: SectionRowsInput) {
   const fields = (
@@ -563,15 +567,22 @@ export async function readSectionRows({
     };
   const batches: GraphQueryQuery[][] = [];
   const size = Math.min(fileGroup, Math.ceil(files.length / jobs));
-  for (let i = 0; i < files.length; i += size) {
-    const target = files.slice(i, i + size);
-    // The evidence fields (witnesses, symbols) take a list of target files.
-    const queries = evidence.map(
-      row => ({ ...row, target }) as GraphQueryQuery
-    );
-    for (let j = 0; j < queries.length; j += graphBatch)
-      batches.push(queries.slice(j, j + graphBatch));
-  }
+  const remaining = new Set(files);
+  const groups = (partitions ?? [])
+    .map(partition => partition.filter(file => remaining.delete(file)))
+    .filter(partition => partition.length);
+  // The native inventory is authoritative, including files discovery did not list.
+  if (remaining.size) groups.push([...remaining]);
+  for (const partition of groups)
+    for (let i = 0; i < partition.length; i += size) {
+      const target = partition.slice(i, i + size);
+      // The evidence fields (witnesses, symbols) take a list of target files.
+      const queries = evidence.map(
+        row => ({ ...row, target }) as GraphQueryQuery
+      );
+      for (let j = 0; j < queries.length; j += graphBatch)
+        batches.push(queries.slice(j, j + graphBatch));
+    }
   const results = await pool(batches, jobs, walk);
   const combined = new Map(
     evidence.map(row => [row.operation, { rows: [] as unknown[] }])
@@ -584,7 +595,10 @@ export async function readSectionRows({
     }
   return {
     pages: [...overview, ...combined.values()],
-    groups: Math.ceil(files.length / size),
+    groups: groups.reduce(
+      (sum, partition) => sum + Math.ceil(partition.length / size),
+      0
+    ),
   };
 }
 
@@ -598,6 +612,7 @@ export interface SectionOptions {
   graphBatch?: number;
   maxTargets?: number;
   fileGroup?: number;
+  partitions?: readonly (readonly string[])[];
 }
 
 // emit(kind, rows, page): kind is `files`, `witnesses` or `symbols` (rows keep the graph's own fields), `build` (one
@@ -614,6 +629,7 @@ export async function buildSection(
     graphBatch = 1,
     maxTargets,
     fileGroup,
+    partitions,
   }: SectionOptions
 ): Promise<SectionData> {
   // Kept: the lossless native pages behind every row (tmp/ holds only the frozen copy a build removes).
@@ -629,7 +645,7 @@ export async function buildSection(
   const workspaceRoot = await nativeWorkspaceRoot();
   // Evidence is kept whole and gzipped (lossless; read with `gzip -dc`): raw pages run to hundreds of MB.
   const saved = evidenceWriter();
-  saved.write(join(evidence, 'ingest.json.gz'), JSON.stringify(snap));
+  await saved.write(join(evidence, 'ingest.json.gz'), JSON.stringify(snap));
   // Every query repeats the build's path and pins its snapshot id.
   const walk = (fields: GraphQueryQuery[]) => {
     const queries = fields.map(row => ({ ...row, path, graph: snap.graph }));
@@ -641,7 +657,7 @@ export async function buildSection(
     const run = async (tool: string, input: unknown) => {
       const response = await graphCall(tool, input);
       pages++;
-      saved.append(file, `${JSON.stringify({ input, response })}\n`);
+      await saved.append(file, `${JSON.stringify({ input, response })}\n`);
       return response;
     };
     return readGraphs(queries, {
@@ -667,6 +683,7 @@ export async function buildSection(
     jobs,
     graphBatch,
     fileGroup,
+    partitions,
     walk,
   });
   // readSectionRows answers its fields in order: find (files), diagnostics, cycles, issues, witnesses, symbols.

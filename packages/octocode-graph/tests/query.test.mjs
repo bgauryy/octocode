@@ -431,13 +431,24 @@ test('search ranks names by how they match, then by call sites received; every m
   assert.match(runQuery(D, 'search zzzz').summary, /nothing matches/);
 });
 
-test('search shows the best rows and names the command that lists every match', () => {
+test('search preserves ranking while executable continuations reach every match', () => {
   const many = { ...D, symbols: Array.from({ length: 25 }, (_, i) => sym(`a/x.mjs#handler${i}`, i + 1)) };
-  const r = runQuery(many, 'search handler');
-  assert.equal(r.rows.length, 20);
-  assert.equal(r.stats.matches, 25);
-  assert.match(r.summary, /`search handler --all` lists all 25/);
-  assert.equal(runQuery(many, 'search handler --all').rows.length, 25);
+  const full = runQuery(many, `search handler --tokens ${Number.MAX_SAFE_INTEGER}`);
+  assert.equal(full.stats.matches, many.symbols.length);
+  const rows = [];
+  const seen = new Set();
+  let query = 'search handler --tokens 600';
+  while (query) {
+    assert.ok(!seen.has(query), 'every continuation advances');
+    seen.add(query);
+    const page = runQuery(many, query);
+    assert.equal(page.ok, true, page.error);
+    rows.push(...page.rows);
+    query = page.next?.query;
+  }
+  assert.ok(seen.size > 1);
+  assert.deepEqual(rows, full.rows);
+  assert.equal(rows.length, many.symbols.length);
 });
 
 test('about a file: its metrics and community, direct dependencies and dependents, and its declarations', () => {

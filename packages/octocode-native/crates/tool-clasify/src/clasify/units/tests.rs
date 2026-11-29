@@ -535,6 +535,7 @@ fn only_file_readers_are_not_row_tools() {
     );
 }
 
+mod preview;
 mod retry;
 mod source_progress;
 

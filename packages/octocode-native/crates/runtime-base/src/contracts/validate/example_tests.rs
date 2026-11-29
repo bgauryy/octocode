@@ -129,7 +129,7 @@ fn a_key_of_another_operation_redirects_to_that_operation() {
 }
 
 /// A list entry outside its enum is never shown as a value the list already
-/// holds (`commitSha` for a pull request is not `title` twice): the entry is
+/// holds (`completelyUnrelatedKeyName` is no history field, and not `title` twice): the entry is
 /// left out. An entry whose nearest member the list lacks is that member.
 #[test]
 fn a_refused_list_entry_never_repeats_a_held_value() {
@@ -141,12 +141,14 @@ fn a_refused_list_entry_never_repeats_a_held_value() {
             "title",
             "author",
             "mergedAt",
-            "commitSha"
+            "completelyUnrelatedKeyName"
         ])),
     );
+    // Every history key is pickable now, so the entry becomes its nearest key
+    // the list lacks: never the bad name, never a held value twice.
     assert_eq!(
         shown["fields"],
-        json!(["number", "title", "author", "mergedAt"]),
+        json!(["number", "title", "author", "mergedAt", "createdAt"]),
         "{shown}"
     );
     let shown = shown_example("ghSearchHistory", row(json!(["number", "titel"])));

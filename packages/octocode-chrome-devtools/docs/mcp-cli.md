@@ -31,7 +31,7 @@ octocode-chrome-devtools /cli skill --topic browser-execution --json
 
 For `/cli run --input plan.json --json`, put the **whole tool input** in the file. This plan reads the current page’s main headings. Start a browser with `open` first. Add a connection when you need to select a particular session or tab.
 
-```json
+```json chrome=run
 {"plan":{"steps":[{"op":"extract","selector":"h1","fields":["text"]}]}}
 ```
 

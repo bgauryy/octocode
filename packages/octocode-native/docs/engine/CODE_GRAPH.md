@@ -37,27 +37,31 @@ On `packages/octocode-native`, a full index took about 200 s and 6.6 to 6.9 GB o
 
 `ast_graph/algorithms.rs` holds the one cycle engine (`Cycles`): the dependency view of a file graph (data and module-tree edges removed), its strongly connected groups, and the groups its eager-load (runtime) edges close, with or without the edges of unknown load (`CycleLoad`). The `cycles` operation, the `cycle` detector, `drift` and the health summary read it. The engine crate supplies the primitives (`engine/src/graph/algorithms.rs`): strongly connected components (iterative Tarjan) and the condensation.
 
-## Agent graph tools (CLI and beta MCP)
+## Native graph commands and saved-graph MCP tools
 
-`graphBuild` and `graphQuery` are the only graph surface: the CLI runs them as
-generated tool commands with the standard `{queries:[...]}` envelope, exactly as MCP
-does. Use `--json` for machine callers, including errors:
+`graphBuild` and `graphQuery` are native commands of `octocode-graph`. They use the
+generated tool contract and the standard `{queries:[...]}` envelope. Use `--json`
+for machine callers, including errors:
 
 ```sh
-octocode-mcp --json graphBuild '{"queries":[{"path":".","keep":10}]}'
-octocode-mcp --json graphQuery '{"queries":[{"operation":"stats","path":"."}]}'
+octocode-graph graphBuild '{"queries":[{"path":".","keep":10}]}' --json
+octocode-graph graphQuery '{"queries":[{"operation":"stats","path":"."}]}' --json
 octocode-graph schema graphQuery --view query
 ```
 
-MCP exposes these tools when `OCTOCODE_BETA=true` or home configuration enables
-`local.beta`; restart the server after changing configuration. CLI availability
-does not require beta. Discovery, admission and follow-up leads share the same
-policy. `graphBuild` advertises `readOnlyHint:false` because it writes snapshots
-and retention removes older ones; `graphQuery` advertises `readOnlyHint:true`.
-Core owns their generated schemas, policy, annotations and descriptions; the Rust
-runtime owns execution. Octocode Code registers native tools with these names,
-reads the CLI schemas and invokes the installed binary with JSON on stdin. Its
-`request` wrapper and `reason` field belong to the host, not the Rust CLI input.
+Neither `octocode-mcp` nor any MCP server lists or accepts these native commands;
+`OCTOCODE_BETA=true` does not expose them. The graph launcher selects the native
+engine's internal `__graph` command group, which has no `mcp` command. For an MCP
+client, `octocode-graph mcp` serves `build_graph`, `query_graph`, `refresh_graph`,
+`diff_graph`, `check_graph` and `link_graph` over saved, stitched graphs. These use
+the same saved-graph API as the package CLI; see the
+[graph package](../../../octocode-graph/README.md#connect-an-mcp-client).
+
+Core owns the native commands' generated schemas, policy, annotations and
+descriptions; the Rust runtime owns execution. `graphBuild` writes snapshots and
+retention removes older ones; `graphQuery` reads them. Octocode Code reads the CLI
+schemas and invokes the installed binary with JSON on stdin. Its `request`
+wrapper and `reason` field belong to the host, not the Rust CLI input.
 
 Pass a source file as `path` to build a snapshot of that file alone. A file and
 its enclosing directory have separate snapshot histories. Use the directory for
@@ -65,12 +69,19 @@ cross-file callers and imports. Evidence paths still identify the original sourc
 
 `graphBuild` accepts one query per call; `graphQuery` accepts up to five. On the
 CLI, `graphQuery` runs on the warm `octocode-mcp serve` server like every read-only tool.
-Each query opens its selected snapshot and reads the tables and evidence it needs;
-decoded graph snapshots are not retained across queries. `graphBuild`
+Each query authorizes and opens its selected snapshot. A runtime-owned cache shares
+immutable topology and occurrence tables across export pages, keyed by canonical
+snapshot directory, full manifest identity, read capability and runtime policy. A
+settled file-identity proof must still hold; changed or corrupt files reload through
+authenticated decoding. Point lookups remain selective. Readers, source blocks,
+page/projection budgets and initial-walk freshness checks stay query-local. Retained
+tables use the shared memory budget and remain charged while readers hold them after
+eviction. This bounds retention, not transient decode or process RSS. Separate CLI
+processes cannot share this memory cache. `graphBuild`
 writes, so it runs in the calling process and prints its progress (`graphBuild:
 scanning …`, `parsed N/M files`, `linked …`, `encoding snapshot`, `published`)
-on stderr while stdout keeps the result. MCP `graphBuild` reports no
-progress. For a bulk walk, a larger `responseChars` requests more evidence per page.
+on stderr while stdout keeps the result. For a bulk walk, a larger
+`responseChars` requests more evidence per page.
 Inspect `octocode-graph schema graphBuild --view query` or the query schema above for
 the contract embedded in the installed binary. Query alternatives reject
 missing required inputs and options that do not apply to the chosen operation.
@@ -871,10 +882,14 @@ is what lets `baseline` diff two snapshots. `entries` names the
 entrypoints in place of the inferred ones (rule `explicit`) for every detector
 that reads them.
 
-`drift` with `baseline` (`store/drift.rs`) diffs the
-selected snapshot against another by root-relative key, so a checkout of the
-base branch and the head compare: files added, removed and changed (content
-digest), cycle groups added and resolved, file import pairs whose load turned
+`drift` with `baseline` (`store/drift.rs`) diffs the selected snapshot against a
+retained baseline of the same absolute source scope. The public command checks
+both snapshots' recorded roots before comparing their root-relative keys; it
+refuses snapshots from separate base/head checkout directories. To compare
+separate checkouts, use the graph package's
+[saved-graph diff](../../../octocode-graph/skills/octocode-graph/references/diff.md).
+Native drift reports files added, removed and changed (content digest, including
+body-only edits), cycle groups added and resolved, file import pairs whose load turned
 from module-load to deferred or back (`staticToDynamic`, `dynamicToStatic`),
 and relations `(from, edge kind, to)` added and removed. A transition is not
 also a removed and an added relation, and a moved line changes no relation.
@@ -988,7 +1003,7 @@ rather than linked by a name guess.
 | Python | The standard-library module list is generated (`skills-dev/octocode-graph-dev/scripts/gen-python-stdlib.mjs` → `import_resolution/aliases/python_stdlib.txt`: the interpreter's `sys.stdlib_module_names` at a pinned Python line plus typeshed `VERSIONS` entries with an upper bound at a pinned typeshed commit; the file header names both), so a private stdlib module (`_socket`) is never bound to another tree; `cls()`; `__all__` is not read; a constructor call links to the class, not `__init__`; `self` inside a nested function |
 | Go | an explicit type argument applied to one value (`F[T]` with a single argument, which the grammar reads as a type conversion); function values, type switches and method-chain return types. A `NewT()` result is typed `T` from the constructor's name only when no declaration of `NewT` is found; a declared result type (an interface included) wins |
 | Rust | calls inside macros other than std/core forwarding macros (`assert_eq!`, `format!`, `vec!`, …), `json!` values and `tokio`/`futures` `join!`/`try_join!` arguments; untyped closure parameters. A trait default method is matched to its implementing type by name |
-| Java | method references (`Foo::bar`); untyped lambda parameters; `this(..)` and `super(..)` delegation (`constructor-binding-not-assessed`); record accessors and anonymous-class bodies |
+| Java | argument-type overload selection (complete parameter/argument lists filter incompatible arities, including varargs; same-arity overloads remain candidates and unknown lists stay unfiltered); method references (`Foo::bar`); untyped lambda parameters; `this(..)` and `super(..)` delegation (`constructor-binding-not-assessed`); record accessors and anonymous-class bodies |
 | C# | extension methods and literal receivers; `: base(..)` initializers; a `global using` declared in another file |
 | Scala | implicit and `given` resolution, `summon` and extension methods (a `given` is declared, an anonymous one under the type it provides); calls through the base type never reach an override |
 | C, C++, CUDA | calls inside macros (a call of a function-like `#define` links to the macro, which has no call-syntax namespace of its own: `listLength(l)` reaches the `listLength` a header defines as a function call reaches a function; a use of an object-like macro is no call); calls through function pointers, except a class's own function-pointer or `std::function` member called by its bare name inside the class body; overloads (every overload of the chosen type is a medium candidate); virtual dispatch (the static type's method only); only direct includes count as near for qualified calls |
@@ -1068,7 +1083,7 @@ node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-pa
 node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-path packages/octocode-native/Cargo.toml -p octocode-tool-graph ast_graph
 ```
 
-The language battery ingests one pinned repository per grammar
+The language battery ingests pinned repositories for its listed probes
 (`packages/octocode-benchmark/local/repos`) and compares the files `callers`
 returns for a probe function with the files ripgrep finds calling it
 (the [battery guide](../../../../skills-dev/octocode-graph-dev/references/battery.md) of the
@@ -1076,32 +1091,37 @@ returns for a probe function with the files ripgrep finds calling it
 comparing it). Since 2026-11-01 the oracle drops the probe's own declaration
 sites, each case's `exclude` globs (vendored copies, amalgamations) and hits
 inside strings and comments, and names the graph's `unresolved` reason for
-every site in a missed file (`missedSites`). Last run, 2026-11-01 (release
-binary; the 2026-10-30 text-oracle figure in brackets where it differs):
+every site in a missed file (`missedSites`). Latest retest: 2026-11-29,
+frozen profiling binaries on identical verified source archives. All fifteen
+workflows and caller-page walks completed. Selected caller recall and precision
+were unchanged between these two pins; Java rejected incompatible-arity
+candidates (linked sites 16,114 → 16,074). These are selected text-oracle probes,
+not whole-language binding accuracy. Full methodology and limitations are in
+[the completeness and memory retest](../../../octocode-benchmark/local/graph-completeness/REPORT.md).
 
 | Language | Repository (dir) | Probe | Recall | Precision |
 |---|---|---|---|---|
 | C | redis (`src`) | `createStringObject` | 1.00 | 1.00 |
 | Rust | tokio | `poll_proceed` | 1.00 | 1.00 |
-| Java | guava (`guava/src`) | `checkNotNull` | 1.00 (0.99) | 1.00 |
-| Python | django | `force_str` | 1.00 (0.95) | 1.00 |
-| CUDA | cutlass (`tools/library`) | `make_gemm_real_canonical_layouts` | 1.00 (0.95) | 1.00 |
-| TypeScript | TypeScript (`packages`) | `areTestsFiltered` | 1.00 (0.91) | 1.00 |
-| C++ | nlohmann/json (excl. `single_include/**`) | `skip_whitespace` | 1.00 (0.67) | 1.00 |
-| Assembly + C | libjpeg-turbo | `jpeg_std_error` | 1.00 (0.89) | 0.89 |
-| C# | Newtonsoft.Json | `ArgumentNotNull` | 0.98 (0.96) | 1.00 |
-| Go | prometheus | `FromStrings` | 0.98 (0.94) | 1.00 |
-| Scala | cats (`core`) | `tailRecM` | 0.94 (0.69) | 1.00 |
+| Java | guava (`guava/src`) | `checkNotNull` | 1.00 | 1.00 |
+| Python | django | `force_str` | 1.00 | 1.00 |
+| CUDA | cutlass (`tools/library`) | `make_gemm_real_canonical_layouts` | 1.00 | 1.00 |
+| TypeScript | TypeScript (`packages`) | `areTestsFiltered` | 1.00 | 1.00 |
+| C++ | nlohmann/json (excl. `single_include/**`) | `skip_whitespace` | 1.00 | 1.00 |
+| C in a mixed Assembly/C repository | libjpeg-turbo | `jpeg_std_error` | 1.00 | 0.89 |
+| C# | Newtonsoft.Json | `ArgumentNotNull` | 1.00 | 1.00 |
+| Go | prometheus | `FromStrings` | 0.98 | 1.00 |
+| Scala | cats (`core`) | `tailRecM` | 0.94 | 1.00 |
 | TSX | excalidraw (`packages`) | `mutateElement` | 1.00 | 1.00 |
-| JavaScript | lodash (excl. `vendor/**`) | `isObject` | 0.67 | 1.00 |
+| JavaScript | lodash (excl. `vendor/**`) | `isObject` | 0.50 | 1.00 |
 | JavaScript (CommonJS) | next.js (`scripts`) | `getGitHubToken` | 1.00 | 1.00 |
 | JavaScript (lazy `require`) | VS Code (`scripts/chat-simulation`) | `startServer` | 1.00 | 1.00 |
 
 The oracle still matches text, not bindings:
 
-- **Assembly + C:** the one "extra" file (`decompress_libjpeg.cc`, in the libjpeg-turbo repository's `fuzz/` directory, not this one) calls
-  the function through an `extern "C"` include, so it is a real caller.
-- **C#:** the one miss is a `recovered-declaration` site.
+- **Mixed Assembly/C repository:** the probe and text oracle are C, so this row does not measure Assembly labels or calls. The one "extra" file (`decompress_libjpeg.cc`, in the libjpeg-turbo repository's `fuzz/` directory, not this one) calls
+  the function through an `extern "C"` include, so it is a real caller. Assembly contributes declarations only; assembly call instructions do not produce call facts.
+- **C#:** isolated member recovery now retains the former missing caller: 52/52 caller files. Malformed sibling evidence remains independently marked.
 - **Go:** the two misses are `ambiguous` sites (119 sites in two test files).
 - **TSX:** declared types across files (class fields, imported interface and
   alias members, `T["k"]`, parameters of an annotated alias, 2026-11-08) took
@@ -1115,9 +1135,11 @@ The oracle still matches text, not bindings:
 - **Scala:** the two misses are member calls on untyped receivers
   (`monadInstance.tailRecM`, `fn1.tailRecM`).
 - **JavaScript:** after B122 (2026-11-08) `test/test-fp.js` links at medium
-  through its guarded loader and lodash's UMD export; recall 0.50 → 0.67. Two
+  through its guarded loader and lodash's UMD export. The current archive probe
+  returns two of four text-oracle caller files (0.50); historic checkout counts
+  are not directly comparable. Two
   files stay missed: `lib/common/minify.js` binds `_ = require('lodash')`, the
-  installed package (now `external-package`: lodash has no `exports`, so it
+  installed package (the current receipt reports `other`: lodash has no `exports`, so it
   cannot require itself), and `test/test.js` loads lodash by a path computed at
   run time (`interopRequire(filePath)`).
 - **JavaScript (CommonJS):** the probe is the exported name with the most

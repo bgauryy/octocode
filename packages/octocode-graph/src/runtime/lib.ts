@@ -134,37 +134,53 @@ export async function engineDigest() {
 }
 
 async function loadGraphContract(): Promise<GraphLimits> {
-  const schema = (command: string[], args: string[]): SchemaAnswer => {
-    let raw;
-    try {
-      raw = execFileSync(command[0], [...command.slice(1), ...args], {
-        encoding: 'utf8',
-        maxBuffer: Infinity,
-      });
-    } catch (error) {
-      const stdout =
-        error instanceof Error &&
-        'stdout' in error &&
-        typeof error.stdout === 'string'
-          ? error.stdout
-          : undefined;
-      throw new Error(parseOutput(stdout)?.error ?? errorMessage(error), {
-        cause: error,
-      });
-    }
+  const schema = async (
+    command: string[],
+    args: string[]
+  ): Promise<SchemaAnswer> => {
+    const raw = await new Promise<string>((fulfill, reject) => {
+      execFile(
+        command[0],
+        [...command.slice(1), ...args],
+        { encoding: 'utf8', maxBuffer: Infinity },
+        (error, stdout) => {
+          if (error)
+            reject(
+              new Error(parseOutput(stdout)?.error ?? errorMessage(error), {
+                cause: error,
+              })
+            );
+          else fulfill(stdout);
+        }
+      );
+    });
     const value: SchemaAnswer = JSON.parse(raw);
     if (value.error) throw new Error(value.error);
     return value;
   };
   const full = ['--view', 'full'];
-  const source = schema(await selectedCli(), ['schema', ...full]).executable;
+  const source = (await schema(await selectedCli(), ['schema', ...full]))
+    .executable;
   if (typeof source !== 'string' || !isAbsolute(source))
     throw new Error(
       'The CLI catalog must identify its native executable. Update Octocode and retry.'
     );
   const pinned = [await freezeExecutable(source)];
-  const catalog = schema(pinned, ['schema', ...full]);
-  const graph = schema(pinned, ['__graph', 'schema', ...full]);
+  // Once the executable is immutable, these independent schema reads need not serialize process startup.
+  // Keep each selected operation's schema: its own target capacity can differ from the other operations.
+  const [catalog, graph, unresolved, witnesses, symbols] = await Promise.all([
+    schema(pinned, ['schema', ...full]),
+    schema(pinned, ['__graph', 'schema', ...full]),
+    ...['unresolved', 'witnesses', 'symbols'].map(operation =>
+      schema(pinned, [
+        '__graph',
+        'schema',
+        'graphQuery',
+        '--select',
+        `operation=${operation}`,
+      ])
+    ),
+  ]);
   const limit = (name: string) => {
     const owner = name === 'graphQuery' ? graph : catalog;
     const max = owner.tools?.find(t => t.name === name)?.maxQueries;
@@ -172,14 +188,8 @@ async function loadGraphContract(): Promise<GraphLimits> {
       throw new Error(`${name} schema declares no positive queries maximum`);
     return max;
   };
-  const targetLimit = (operation: string) => {
-    const query = schema(pinned, [
-      '__graph',
-      'schema',
-      'graphQuery',
-      '--select',
-      `operation=${operation}`,
-    ]).querySchema;
+  const targetLimit = (operation: string, answer: SchemaAnswer) => {
+    const query = answer.querySchema;
     const dereference = (node: SchemaNode | undefined) => {
       const seen = new Set<SchemaNode>();
       while (node?.$ref?.startsWith('#/$defs/') && !seen.has(node)) {
@@ -205,8 +215,11 @@ async function loadGraphContract(): Promise<GraphLimits> {
     lspBatch: catalog.tools.some(t => t.name === 'lspSearch')
       ? limit('lspSearch')
       : null,
-    maxTargets: targetLimit('unresolved'),
-    fileGroup: Math.min(targetLimit('witnesses'), targetLimit('symbols')),
+    maxTargets: targetLimit('unresolved', unresolved),
+    fileGroup: Math.min(
+      targetLimit('witnesses', witnesses),
+      targetLimit('symbols', symbols)
+    ),
     extensions: new Set(
       catalog.grammarCapabilities
         .filter(g => g.graphFacts)
@@ -369,7 +382,7 @@ function settle(
   try {
     if (!partial) requireCompleteToolResponse(value);
   } catch (error) {
-    return { error: `${errorMessage(error)}` };
+    return { error: errorMessage(error) };
   }
   return { value };
 }

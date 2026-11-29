@@ -1,9 +1,10 @@
 import type { Session } from './cdp-connection.mjs';
 
-/** Source map v3 fields the resolver reads; sourcesContent is dropped on load. */
+/** Regular source map fields; indexed maps recursively contain complete maps. */
 type SourceMapJson = {
   mappings: string;
   sources?: (string | null)[];
+  sourceRoot?: string | null;
   names?: string[];
   sourcesContent?: unknown;
 };
@@ -22,13 +23,16 @@ type ScriptParsed = {
   url: string;
   sourceMapURL?: string;
   executionContextId?: number;
-  executionAuxData?: { frameId?: string };
+  executionContextAuxData?: { frameId?: string };
 };
 export type ParsedMap = {
   segments: Segment[];
   sources: (string | null)[];
+  sourceUrls: (string | null)[];
+  sourcesContent: (string | null)[];
   names: string[];
 };
+type PositionMap = Pick<ParsedMap, 'segments' | 'sources' | 'names'>;
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const B64_MAP = new Uint8Array(256).fill(255);
@@ -45,17 +49,39 @@ function decodeVLQList(str: string) {
       digit = B64_MAP[str.charCodeAt(i++)];
       if (digit === undefined || digit === 255)
         throw new Error('Malformed source map: invalid VLQ character');
-      value |= (digit & 31) << shift;
+      const payload = digit & 31;
+      if (payload) value += payload * 2 ** shift;
+      if (value >= 2 ** 32)
+        throw new Error('Malformed source map: VLQ exceeds 32 bits');
       shift += 5;
     } while (digit & 32);
-    result.push(value & 1 ? -(value >> 1) : value >> 1);
+    const magnitude = Math.floor(value / 2);
+    result.push(value === 1 ? -(2 ** 31) : value % 2 ? -magnitude : magnitude);
   }
   return result;
 }
 
-function parseMap(mapJson: SourceMapJson): ParsedMap {
-  const sources = mapJson.sources ?? [];
+function parseMap(mapJson: SourceMapJson, baseUrl?: string): ParsedMap {
+  const root = mapJson.sourceRoot;
+  const prefix = root ? `${root}${root.endsWith('/') ? '' : '/'}` : '';
+  const sources = (mapJson.sources ?? []).map(source =>
+    source === null ? null : `${prefix}${source}`
+  );
+  const sourceUrls = sources.map(source => {
+    if (source === null) return null;
+    try {
+      return new URL(source, baseUrl).href;
+    } catch {
+      return null;
+    }
+  });
   const names = mapJson.names ?? [];
+  const contents = Array.isArray(mapJson.sourcesContent)
+    ? mapJson.sourcesContent
+    : [];
+  const sourcesContent = sources.map((_, index) =>
+    typeof contents[index] === 'string' ? contents[index] : null
+  );
   const segments: Segment[] = [];
 
   let genLine = 0;
@@ -70,13 +96,43 @@ function parseMap(mapJson: SourceMapJson): ParsedMap {
       for (const segStr of lineStr.split(',')) {
         if (!segStr) continue;
         const fields = decodeVLQList(segStr);
+        if (![1, 4, 5].includes(fields.length))
+          throw new Error(
+            'Malformed source map: a segment needs 1, 4 or 5 fields'
+          );
         genCol += fields[0];
+        if (!Number.isSafeInteger(genCol) || genCol < 0)
+          throw new Error('Malformed source map: invalid generated column');
+        if (fields.length === 1) {
+          segments.push({
+            gl: genLine,
+            gc: genCol,
+            si: -1,
+            sl: 0,
+            sc: 0,
+            ni: -1,
+          });
+        }
         if (fields.length >= 4) {
           srcIdx += fields[1];
           srcLine += fields[2];
           srcCol += fields[3];
           const ni = fields.length >= 5 ? nameIdx + fields[4] : -1;
           if (fields.length >= 5) nameIdx += fields[4];
+          if (
+            !Number.isSafeInteger(srcIdx) ||
+            srcIdx < 0 ||
+            srcIdx >= sources.length ||
+            !Number.isSafeInteger(srcLine) ||
+            srcLine < 0 ||
+            !Number.isSafeInteger(srcCol) ||
+            srcCol < 0 ||
+            (fields.length === 5 &&
+              (!Number.isSafeInteger(ni) || ni < 0 || ni >= names.length))
+          )
+            throw new Error(
+              'Malformed source map: invalid original position or name index'
+            );
           segments.push({
             gl: genLine,
             gc: genCol,
@@ -93,12 +149,114 @@ function parseMap(mapJson: SourceMapJson): ParsedMap {
 
   segments.sort((a, b) => (a.gl !== b.gl ? a.gl - b.gl : a.gc - b.gc));
 
-  return { segments, sources, names };
+  return { segments, sources, sourceUrls, sourcesContent, names };
+}
+
+const comparePositions = (
+  a: Pick<Segment, 'gl' | 'gc'>,
+  b: Pick<Segment, 'gl' | 'gc'>
+) => a.gl - b.gl || a.gc - b.gc;
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** ECMA-426 section offsets apply their column only to the section's first line. */
+function parseIndex(sections: unknown, baseUrl?: string): ParsedMap {
+  if (!Array.isArray(sections))
+    throw new Error('Malformed source map: sections must be an array');
+  const parsed: ParsedMap = {
+    segments: [],
+    sources: [],
+    sourceUrls: [],
+    sourcesContent: [],
+    names: [],
+  };
+  let previousOffset: Pick<Segment, 'gl' | 'gc'> | undefined;
+  let previousLast: Segment | undefined;
+  for (const section of sections) {
+    if (!isObject(section) || !isObject(section.offset))
+      throw new Error('Malformed source map: section needs an offset object');
+    if (section.url !== undefined)
+      throw new Error(
+        'Source map URL sections are not supported; embed each section map'
+      );
+    const { line, column } = section.offset;
+    if (
+      typeof line !== 'number' ||
+      !Number.isSafeInteger(line) ||
+      line < 0 ||
+      typeof column !== 'number' ||
+      !Number.isSafeInteger(column) ||
+      column < 0
+    )
+      throw new Error(
+        'Malformed source map: section offset must contain nonnegative safe integers'
+      );
+    const offset = { gl: line, gc: column };
+    if (previousOffset && comparePositions(offset, previousOffset) < 0)
+      throw new Error('Malformed source map: section offsets are not ordered');
+    if (previousLast && comparePositions(offset, previousLast) < 0)
+      throw new Error('Malformed source map: sections overlap');
+
+    // Embedded maps inherit only the containing map URL, never its sourceRoot or lists.
+    const child = decodeMap(section.map, baseUrl);
+    const sourceOffset = parsed.sources.length;
+    const nameOffset = parsed.names.length;
+    for (let i = 0; i < child.sources.length; i++) {
+      parsed.sources.push(child.sources[i]);
+      parsed.sourceUrls.push(child.sourceUrls[i]);
+      parsed.sourcesContent.push(child.sourcesContent[i]);
+    }
+    for (const name of child.names) parsed.names.push(name);
+    // A lookup belongs to its section even before that section's first mapping.
+    // This also prevents a preceding mapping leaking into an empty section.
+    parsed.segments.push({ ...offset, si: -1, sl: 0, sc: 0, ni: -1 });
+    for (const segment of child.segments) {
+      const gl = segment.gl + line;
+      const gc = segment.gc + (segment.gl === 0 ? column : 0);
+      if (!Number.isSafeInteger(gl) || !Number.isSafeInteger(gc))
+        throw new Error(
+          'Malformed source map: section offset exceeds safe position range'
+        );
+      parsed.segments.push({
+        ...segment,
+        gl,
+        gc,
+        si: segment.si < 0 ? -1 : segment.si + sourceOffset,
+        ni: segment.ni < 0 ? -1 : segment.ni + nameOffset,
+      });
+    }
+    previousOffset = offset;
+    previousLast = parsed.segments.at(-1);
+  }
+  return parsed;
+}
+
+function decodeMap(json: unknown, baseUrl?: string): ParsedMap {
+  if (!isObject(json)) throw new Error('Malformed source map: not an object');
+  if (json.sections !== undefined) return parseIndex(json.sections, baseUrl);
+  const map = json as SourceMapJson;
+  if (typeof map.mappings !== 'string' || !Array.isArray(map.sources))
+    throw new Error('Malformed source map: mappings or sources missing');
+  if (
+    map.sources.some(source => source !== null && typeof source !== 'string') ||
+    (map.sourceRoot !== undefined &&
+      map.sourceRoot !== null &&
+      typeof map.sourceRoot !== 'string') ||
+    (map.names !== undefined &&
+      (!Array.isArray(map.names) ||
+        map.names.some(name => typeof name !== 'string')))
+  )
+    throw new Error(
+      'Malformed source map: invalid sources, sourceRoot or names'
+    );
+  return parseMap(map, baseUrl);
 }
 
 /** Original position for a 0-based generated line and column: source, 1-based line, 0-based column, name. */
 export function originalPositionFor(
-  parsed: ParsedMap,
+  parsed: PositionMap,
   genLine: number,
   genCol: number
 ) {
@@ -122,8 +280,10 @@ export function originalPositionFor(
 
   if (best === -1) return null;
   const seg = segments[best];
+  if (seg.si < 0) return null;
 
   return {
+    sourceIndex: seg.si,
     source: sources[seg.si] ?? null,
     line: seg.sl + 1,
     col: seg.sc,
@@ -191,22 +351,21 @@ async function loadNetworkText(cdp: Session, url: string, frameId?: string) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-/** Source map text to a decoder; throws a clear error for invalid JSON, missing mappings or an indexed map. */
-export function parseSourceMap(text: string): ParsedMap {
+/** Decodes regular or embedded indexed maps; malformed and external URL sections fail explicitly. */
+export function parseSourceMap(text: string, baseUrl?: string): ParsedMap {
   let json: unknown;
   try {
     json = JSON.parse(text);
   } catch {
     throw new Error('Malformed source map: not valid JSON');
   }
-  const map = json as SourceMapJson & { sections?: unknown };
-  if (!map || typeof map !== 'object')
-    throw new Error('Malformed source map: not an object');
-  if (map.sections !== undefined)
-    throw new Error('Malformed source map: indexed maps are not supported');
-  if (typeof map.mappings !== 'string' || !Array.isArray(map.sources))
-    throw new Error('Malformed source map: mappings or sources missing');
-  return parseMap(map);
+  return decodeMap(json, baseUrl);
+}
+
+/** Relative originals use the map's URL; an embedded map uses its containing script. */
+export function sourceMapBaseUrl(sourceMapURL: string, scriptUrl: string) {
+  if (sourceMapURL.startsWith('data:')) return scriptUrl || undefined;
+  return new URL(sourceMapURL, scriptUrl).href;
 }
 
 /** The origin a URL is judged by: scheme and host with port. */
@@ -260,16 +419,13 @@ function decodeDataUri(sourceMapURL: string): string | null {
 }
 
 export async function createSourceMapResolver(cdp: Session) {
-  await cdp.send('Debugger.enable', {});
-  await cdp.send('Debugger.setSkipAllPauses', { skip: true });
-
-  const parsedMaps = new Map<string, ParsedMap | null>();
+  const parsedMaps = new Map<string, PositionMap | null>();
 
   const stats = { withMap: 0, withoutMap: 0, loaded: 0, failed: 0 };
 
   const loadPromises: Promise<void>[] = [];
 
-  cdp.on('Debugger.scriptParsed', (event: ScriptParsed) => {
+  const scriptParsed = (event: ScriptParsed) => {
     const { scriptId, url, sourceMapURL } = event;
     if (!sourceMapURL) {
       stats.withoutMap++;
@@ -284,13 +440,18 @@ export async function createSourceMapResolver(cdp: Session) {
           cdp,
           sourceMapURL,
           url,
-          event.executionContextId === undefined
-            ? undefined
-            : event.executionAuxData?.frameId
+          event.executionContextAuxData?.frameId
         );
-        const mapJson = JSON.parse(mapText);
-        const parsed = parseMap(mapJson);
-        parsedMaps.set(scriptId, parsed);
+        const parsed = parseSourceMap(
+          mapText,
+          sourceMapBaseUrl(sourceMapURL, url)
+        );
+        // Stack lookup retains positions only; embedded source bodies belong to saved artifacts.
+        parsedMaps.set(scriptId, {
+          segments: parsed.segments,
+          sources: parsed.sources,
+          names: parsed.names,
+        });
         stats.loaded++;
       } catch {
         stats.failed++;
@@ -299,7 +460,16 @@ export async function createSourceMapResolver(cdp: Session) {
     };
 
     loadPromises.push(loadMap());
-  });
+  };
+  // Enabling Debugger replays scripts that already exist in this target.
+  cdp.on('Debugger.scriptParsed', scriptParsed);
+  try {
+    await cdp.send('Debugger.enable', {});
+    await cdp.send('Debugger.setSkipAllPauses', { skip: true });
+  } catch (error) {
+    cdp.off('Debugger.scriptParsed', scriptParsed);
+    throw error;
+  }
 
   return {
     async settle(timeoutMs = 8000) {

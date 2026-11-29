@@ -171,6 +171,7 @@ impl WorkspaceSymbols<'_, '_> {
                 )],
             );
         }
+        self.lead_other_member_projects(row, name, searched);
         // The server answers for the one project it loads for the directory
         // (or workspace root): symbols of other projects are not in the
         // list, so an empty one is no absence.
@@ -182,7 +183,9 @@ impl WorkspaceSymbols<'_, '_> {
                 })
         });
         let note = match &project {
-            Some(file) => format!("The {searched} server searched only the project of {file}."),
+            Some(file) => format!(
+                "No file was given: the {searched} server searched only the one project that holds {file}."
+            ),
             None => format!(
                 "The {searched} server found no {searched} source file here to load a project; it searched only what it had loaded."
             ),
@@ -198,7 +201,7 @@ impl WorkspaceSymbols<'_, '_> {
         row["lsp"]["language"] = json!(searched);
         let hint = match project {
             Some(file) => format!(
-                "Directory search: the {searched} server searched the project of {file}; for another project, pass path there."
+                "No file was given: the {searched} server searched only the project that holds {file}; for another project, pass path of a file in it."
             ),
             None => format!(
                 "Directory search found no {searched} source file to load a project; pass path for a file in the symbol's project."
@@ -207,6 +210,61 @@ impl WorkspaceSymbols<'_, '_> {
         octocode_runtime_base::response::result::add_hints(row, [hint]);
     }
 }
+
+impl WorkspaceSymbols<'_, '_> {
+    /// A workspace of member projects (no project config at its root) is
+    /// searched through its first member: each other member gets a ready
+    /// search on one of its files, and a warning names them.
+    fn lead_other_member_projects(&self, row: &mut Value, name: &str, searched: &str) {
+        if searched != "typescript" {
+            return;
+        }
+        let Some(representative) = representative_source_for(self.path, ".ts") else {
+            return;
+        };
+        let mut others = Vec::new();
+        for member in octocode_engine::lsp::config::workspace_member_projects(self.path) {
+            if std::path::Path::new(&representative).starts_with(&member) {
+                continue;
+            }
+            let Some(file) = representative_source_for(&member.to_string_lossy(), ".ts") else {
+                continue;
+            };
+            let Some(lead) = lsp_search_query::workspace_symbol_lead(name, &file, None) else {
+                continue;
+            };
+            others.push(
+                member
+                    .strip_prefix(self.path)
+                    .map_or_else(|_| member.clone(), std::path::Path::to_path_buf)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            octocode_runtime_base::response::result::attach_related(
+                row,
+                // No other call searches this project's sources.
+                octocode_runtime_base::response::result::Continuation::related_query(lead)
+                    .required()
+                    .build(),
+            );
+            if others.len() == MEMBER_LEADS {
+                break;
+            }
+        }
+        if !others.is_empty() {
+            octocode_runtime_base::response::paging::push_warnings(
+                row,
+                [format!(
+                    "This workspace holds several projects and one was searched; not searched: {}. A related search asks each.",
+                    others.join(", ")
+                )],
+            );
+        }
+    }
+}
+
+/// Member projects a directory search leads to at most.
+const MEMBER_LEADS: usize = 8;
 
 impl Operation<'_, '_> {
     pub(super) async fn definition(mut self) -> Result<Value, LspFailure> {
@@ -378,7 +436,7 @@ impl Operation<'_, '_> {
         let query = self.query;
         let name = lsp_search_query::symbol_fuzzy(query)
             .map(str::to_owned)
-            .ok_or_else(|| LspFailure::invalid_query("workspaceSymbol requires symbolFuzzy"))?;
+            .ok_or_else(|| LspFailure::invalid_query("workspaceSymbol requires symbolName"))?;
         let symbols =
             cancellable(self.cancel, self.client.workspace_symbol(name.clone())).await??;
         // The server's own cap is judged on its raw answer, before the

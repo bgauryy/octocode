@@ -278,7 +278,7 @@ fn workspace_symbol_accepts_directory_path() {
     let (_dir, root, paths) = temp_workspace();
     std::fs::create_dir_all(root.join("src")).expect("src");
     let mut q = query(serde_json::json!({
-        "operation": "workspaceSymbol", "symbolFuzzy": "f",
+        "operation": "workspaceSymbol", "symbolName": "f",
         "path": root.join("src").to_string_lossy()
     }));
     let resolved = resolve_paths(

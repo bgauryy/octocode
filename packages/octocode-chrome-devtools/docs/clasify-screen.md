@@ -31,7 +31,7 @@ Do not send raw credential-bearing HARs. Select the authorized fields/bodies bef
 
 **Need passages from a known capture:** give `clasify` a `localSearch` over the capture as its `source`, with `predicates`. It runs the search and answers each hit (with its context lines) as `p1`, `p2`, … under the hit's file and line, with `coverage` and a `next.read` for the deciding lines. This `clasify` request judges the hits of a literal match:
 
-```json
+```json native=clasify
 {"queries":[{
   "operation":"evaluate",
   "source":{"tool":"localSearch","query":{
@@ -49,7 +49,7 @@ A high answer marks a hit to read, not a fact. A window can include adjacent cou
 
 **Need to choose which unread resources to read:** batch native `clasify` rows with `source` references. Ask independent questions about the same source in one row. Use `npx -y octocode-mcp schema clasify --view query` to check the installed contract; run a saved request with `npx -y octocode-mcp clasify --input request.json`:
 
-```json
+```json native=clasify
 {"queries":[{
   "operation":"evaluate",
   "source":{"tool":"localFetch","query":{"path":"/absolute/captures/guide.txt"}},

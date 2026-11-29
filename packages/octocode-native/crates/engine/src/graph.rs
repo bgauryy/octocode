@@ -22,11 +22,12 @@ pub use algorithms::{
     strongly_connected_components,
 };
 pub use model::{
-    COMMONJS_WHOLE_EXPORT, GraphCallBinding, GraphCallBoundary, GraphDeclaredType, GraphFactCall,
-    GraphFactCommonJs, GraphFactCommonJsBinding, GraphFactDeclaration, GraphFactDeclaredType,
-    GraphFactEdge, GraphFactExport, GraphFactImport, GraphFactPath, GraphFactRustModule,
-    GraphFactTypeName, GraphFactsDocument, GraphFactsTypedEntry, GraphPosition, GraphRange,
-    GraphReceiverCall, GraphReferenceCount, GraphTypeMember, GraphTypeStep, UNKNOWN_LOAD,
+    COMMONJS_WHOLE_EXPORT, GraphArity, GraphCallBinding, GraphCallBoundary, GraphDeclaredType,
+    GraphFactCall, GraphFactCommonJs, GraphFactCommonJsBinding, GraphFactDeclaration,
+    GraphFactDeclaredType, GraphFactEdge, GraphFactExport, GraphFactImport, GraphFactPath,
+    GraphFactRustModule, GraphFactTypeName, GraphFactsDocument, GraphFactsTypedEntry,
+    GraphPosition, GraphRange, GraphReceiverCall, GraphReferenceCount, GraphTypeMember,
+    GraphTypeStep, UNKNOWN_LOAD,
 };
 
 pub use crate::text::analysis::{ByteRange, ObservedSpan};

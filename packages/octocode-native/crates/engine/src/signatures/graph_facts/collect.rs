@@ -308,6 +308,7 @@ fn push_call(
     let from = caller_decl.map_or_else(|| format!("file:{}", acc.file_path), str::to_owned);
     let id = format!("call:{}:{}:{}", caller, callee, acc.calls.len());
     acc.calls.push(GraphFactCall {
+        argument_count: super::java_arity::invocation(node, &acc.ext),
         id,
         caller,
         caller_id: caller_decl.map(str::to_owned),

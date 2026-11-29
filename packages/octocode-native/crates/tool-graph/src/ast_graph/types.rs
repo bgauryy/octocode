@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Declaration {
+    pub arity: Option<octocode_engine::graph::GraphArity>,
     pub test_identity: Option<octocode_engine::graph::GraphTestIdentity>,
     /// Stable occurrence id from the facts (file + name + position + kind).
     pub id: String,
@@ -106,6 +107,7 @@ pub(crate) struct Reexport {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Call {
+    pub argument_count: Option<u32>,
     pub id: String,
     pub binding: octocode_engine::graph::GraphCallBinding,
     pub source_range: Option<octocode_engine::text::analysis::ObservedSpan>,

@@ -99,7 +99,9 @@ pub(crate) mod receiver_fields;
 /// tuple element a destructuring `let` takes.
 /// v42: a callable declaration records its parameter list and return type as
 /// written (`params`, `returns`).
-pub const GRAPH_FACTS_SCHEMA_VERSION: u32 = 42;
+/// v43: clean C# occurrences in named statement/declaration body containers
+/// keep their parse assessment when a sibling contains parser recovery.
+pub const GRAPH_FACTS_SCHEMA_VERSION: u32 = 44;
 
 /// The declaration kinds an `extends`/`implements` clause can name or
 /// declare: the nodes of a type hierarchy. One list for the graph's linking

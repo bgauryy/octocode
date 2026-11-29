@@ -315,6 +315,7 @@ impl ToolRuntime {
             lsp_answers: self.lsp_answers.clone(),
             reply_budget: None,
             graph_rows: self.graph_rows.clone(),
+            graph_snapshots: self.graph_snapshots.clone(),
             availability: self.availability.clone(),
             clasify_available: self.clasify_available,
             evaluator: self.evaluator.clone(),

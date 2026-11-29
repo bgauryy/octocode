@@ -270,3 +270,41 @@ fn a_repeat_over_a_settled_tree_runs_no_detectors() {
     issues();
     assert_eq!(detector_runs(), before + 1, "a listed file was added");
 }
+
+/// A persistent set is read by window: a later page decodes the chunks it
+/// shows, not the whole saved set, and the walk is still the whole set.
+#[test]
+fn a_persistent_later_page_decodes_only_its_chunks() {
+    let dir = issues_fixture();
+    assert_eq!(
+        ingest_fixture(dir.0.as_path(), None).class,
+        ExitClass::Success
+    );
+    let home = tempfile::tempdir().unwrap();
+    // A chunk target smaller than a row: one row a chunk.
+    let rows = Arc::new(SavedRows::new(
+        octocode_runtime_base::cache::CacheConfig {
+            disk_bytes: 256 * 64,
+        },
+        Some(home.path().to_path_buf()),
+        "test".into(),
+    ));
+    let before = detector_runs();
+    let pages = walk(dir.0.as_path(), &rows, "issues", 1, |_| {});
+    assert_eq!(
+        detector_runs() - before,
+        1,
+        "the pages after the first read the set"
+    );
+    let whole = ask(dir.0.as_path(), "issues", None, |o| o.limit = Some(500));
+    assert_eq!(all_ids(&pages), ids(&whole));
+    let total = pages.len();
+    assert!(total >= 3, "{}", pages[0].value);
+    let work = rows.work();
+    assert!(work.rows < total, "{work:?}");
+    assert!(work.chunks < total, "{work:?}");
+    assert!(
+        work.rows >= total - 2,
+        "{work:?}: each later page read its row"
+    );
+}

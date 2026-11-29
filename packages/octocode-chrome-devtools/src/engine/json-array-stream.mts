@@ -1,135 +1,213 @@
-import { createReadStream } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 
-/** One open array or object while scanning; `key` is the member name an object's next value takes. */
-type Frame = {
-  type: '[' | '{';
+export type ValueRange = {
+  offset: number;
+  length: number;
+  type: 'array' | 'object' | 'string' | 'primitive';
+};
+export type JsonEvent = ValueRange & {
+  kind: 'start' | 'end';
   path: string;
+  depth: number;
+  key?: string;
+};
+type Frame = Omit<JsonEvent, 'kind'> & {
   index: number;
   expect: string;
-  selected: boolean;
-  key: string;
+  member: string;
 };
-/** A complete JSON literal: true, false, null or a number. */
-const PRIMITIVE =
-  /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$/;
-/** A selected row's byte range and its index in the selected array. */
-export type RowRange = { offset: number; length: number; index: number };
-
-// Validate the JSON envelope and yield byte ranges of one selected array's rows.
-// Unselected string values are skipped; memory follows nesting and key size.
-export async function* arrayRanges(
-  file: string,
-  pointer = ''
-): AsyncGenerator<RowRange> {
-  const encode = (key: string) => key.replace(/~/g, '~0').replace(/\//g, '~1');
+export type RowRange = { offset: number; length: number; index: number | null };
+const encode = (key: string) => key.replace(/~/g, '~0').replace(/\//g, '~1');
+export function validatePointer(pointer: string) {
   if (pointer && (!pointer.startsWith('/') || /~(?![01])/u.test(pointer)))
     throw new Error('Invalid JSON pointer');
-  const stack: Frame[] = [];
+}
+
+// Validate a JSON value and emit its structural ranges. Values never accumulate in memory;
+// only open containers and object keys do. Positional reads let nested scans share one fd.
+export function* jsonEvents(
+  fd: number,
+  range = { offset: 0, length: fstatSync(fd).size }
+): Generator<JsonEvent> {
+  const stack: Frame[] = [],
+    ready: JsonEvent[] = [];
   let rootDone = false,
-    found = false,
-    active: { offset: number; depth: number; index: number } | null = null,
-    ready: RowRange | null = null;
-  let mode = '',
-    start = 0,
-    keyBytes: number[] | null = null,
+    mode = '',
+    start = range.offset,
+    position = range.offset;
+  let keyBytes: number[] | null = null,
     escaped = false,
-    hex = 0,
-    primitive = '',
-    position = 0;
-  const error: () => never = () => {
+    hex = 0;
+  let primitiveState = '',
+    literal = '',
+    literalAt = 0;
+  const fail: () => never = () => {
     throw new Error(`Invalid JSON near byte ${position}`);
   };
-  const finish = (end: number) => {
+  const finish = (value: Omit<JsonEvent, 'kind'>, end: number) => {
     const parent = stack.at(-1);
     if (parent) {
       parent.expect = 'comma';
-      if (parent.type === '[') parent.index++;
+      if (parent.type === 'array') parent.index++;
     } else rootDone = true;
-    if (active && stack.length === active.depth) {
-      ready = {
-        offset: active.offset,
-        length: end - active.offset,
-        index: active.index,
-      };
-      active = null;
-    }
+    ready.push({ ...value, kind: 'end', length: end - value.offset });
   };
   const token = (type: string, end: number, key?: string) => {
     const parent = stack.at(-1);
     if (type === '}' || type === ']') {
       if (
         !parent ||
-        (parent.type === '[' ? type !== ']' : type !== '}') ||
+        (parent.type === 'array' ? type !== ']' : type !== '}') ||
         !['comma', 'first'].includes(parent.expect)
       )
-        error();
-      stack.pop();
-      finish(end);
+        fail();
+      const value = stack.pop()!;
+      finish(value, end);
       return;
     }
     if (type === ',') {
-      if (!parent || parent.expect !== 'comma') error();
-      parent.expect = parent.type === '[' ? 'value' : 'key';
+      if (!parent || parent.expect !== 'comma') fail();
+      parent.expect = parent.type === 'array' ? 'value' : 'key';
       return;
     }
     if (type === ':') {
-      if (!parent || parent.expect !== 'colon') error();
+      if (!parent || parent.expect !== 'colon') fail();
       parent.expect = 'value';
       return;
     }
-    if (parent?.type === '{' && ['key', 'first'].includes(parent.expect)) {
-      // A string opened where a key is expected always records its bytes, so `key` is set.
-      if (type !== 'string' || key === undefined) error();
-      parent.key = key;
+    if (parent?.type === 'object' && ['key', 'first'].includes(parent.expect)) {
+      if (type !== 'string' || key === undefined) fail();
+      parent.member = key;
       parent.expect = 'colon';
       return;
     }
-    if (parent ? !['value', 'first'].includes(parent.expect) : rootDone)
-      error();
-    const path = parent
-      ? `${parent.path}/${parent.type === '[' ? parent.index : encode(parent.key)}`
-      : '';
-    if (parent?.selected)
-      active = { offset: start, depth: stack.length, index: parent.index };
-    if (path === pointer) {
-      if (type !== '[' || found)
-        throw new Error(
-          'Select exactly one array with --pointer; duplicate selected paths are ambiguous'
-        );
-      found = true;
-    }
+    if (parent ? !['value', 'first'].includes(parent.expect) : rootDone) fail();
+    const value: Omit<JsonEvent, 'kind'> = {
+      offset: start,
+      length: 0,
+      type:
+        type === '['
+          ? 'array'
+          : type === '{'
+            ? 'object'
+            : (type as 'string' | 'primitive'),
+      path: parent
+        ? `${parent.path}/${parent.type === 'array' ? parent.index : encode(parent.member)}`
+        : '',
+      depth: stack.length,
+      ...(parent?.type === 'object' ? { key: parent.member } : {}),
+    };
+    ready.push({ ...value, kind: 'start' });
     if (type === '[' || type === '{')
-      stack.push({
-        type,
-        path,
-        index: 0,
-        expect: 'first',
-        selected: type === '[' && path === pointer,
-        key: '',
-      });
-    else finish(end);
+      stack.push({ ...value, index: 0, expect: 'first', member: '' });
+    else finish(value, end);
   };
-  for await (const chunk of createReadStream(file, { highWaterMark: 65536 })) {
-    for (let i = 0; i < chunk.length; i++, position++) {
-      const b = chunk[i];
+  const primitiveByte = (b: number) => {
+    const char = String.fromCharCode(b);
+    if (literal) {
+      if (literal[literalAt++] !== char) fail();
+      return;
+    }
+    if (!primitiveState && 'tfn'.includes(char)) {
+      literal = char === 't' ? 'true' : char === 'f' ? 'false' : 'null';
+      literalAt = 1;
+      return;
+    }
+    const digit = b >= 48 && b <= 57;
+    if (!primitiveState && char === '-') {
+      primitiveState = 'sign';
+      return;
+    }
+    if (!primitiveState || primitiveState === 'sign') {
+      if (!digit) fail();
+      primitiveState = char === '0' ? 'zero' : 'integer';
+      return;
+    }
+    if (primitiveState === 'integer' && digit) return;
+    if (primitiveState === 'integer' || primitiveState === 'zero') {
+      if (char === '.') {
+        primitiveState = 'dot';
+        return;
+      }
+      if (char === 'e' || char === 'E') {
+        primitiveState = 'exponent';
+        return;
+      }
+      fail();
+    }
+    if (primitiveState === 'dot') {
+      if (!digit) fail();
+      primitiveState = 'fraction';
+      return;
+    }
+    if (primitiveState === 'fraction') {
+      if (digit) return;
+      if (char === 'e' || char === 'E') {
+        primitiveState = 'exponent';
+        return;
+      }
+      fail();
+    }
+    if (primitiveState === 'exponent' && (char === '+' || char === '-')) {
+      primitiveState = 'exponentSign';
+      return;
+    }
+    if (primitiveState === 'exponent' || primitiveState === 'exponentSign') {
+      if (!digit) fail();
+      primitiveState = 'exponentDigits';
+      return;
+    }
+    if (primitiveState === 'exponentDigits' && digit) return;
+    fail();
+  };
+  const endPrimitive = () => {
+    if (
+      literal
+        ? literalAt !== literal.length
+        : !['zero', 'integer', 'fraction', 'exponentDigits'].includes(
+            primitiveState
+          )
+    )
+      fail();
+    mode = '';
+    token('primitive', position);
+  };
+  const buffer = Buffer.alloc(Math.min(65536, range.length));
+  const end = range.offset + range.length;
+  while (position < end) {
+    const n = readSync(
+      fd,
+      buffer,
+      0,
+      Math.min(buffer.length, end - position),
+      position
+    );
+    if (!n) throw new Error('Capture changed while scanning JSON');
+    for (let i = 0; i < n; i++, position++) {
+      const b = buffer[i];
       if (mode === 'string') {
         if (keyBytes) keyBytes.push(b);
         if (hex) {
-          if (!/[0-9a-f]/i.test(String.fromCharCode(b))) error();
+          if (!(
+            (b >= 48 && b <= 57) ||
+            (b >= 65 && b <= 70) ||
+            (b >= 97 && b <= 102)
+          ))
+            fail();
           hex--;
           continue;
         }
         if (escaped) {
           escaped = false;
           if (b === 117) hex = 4;
-          else if (![34, 92, 47, 98, 102, 110, 114, 116].includes(b)) error();
+          else if (![34, 92, 47, 98, 102, 110, 114, 116].includes(b)) fail();
           continue;
         }
         if (b === 92) {
           escaped = true;
           continue;
         }
-        if (b < 32) error();
+        if (b < 32) fail();
         if (b === 34) {
           mode = '';
           token(
@@ -144,51 +222,92 @@ export async function* arrayRanges(
       } else {
         if (mode === 'primitive') {
           if (![9, 10, 13, 32, 44, 93, 125].includes(b)) {
-            primitive += String.fromCharCode(b);
+            primitiveByte(b);
             continue;
           }
-          if (!PRIMITIVE.test(primitive)) error();
-          mode = '';
-          token('primitive', position);
-          if (ready) {
-            yield ready;
-            ready = null;
+          endPrimitive();
+        }
+        if (![9, 10, 13, 32].includes(b)) {
+          start = position;
+          if (b === 34) {
+            mode = 'string';
+            const parent = stack.at(-1);
+            keyBytes =
+              parent?.type === 'object' &&
+              ['key', 'first'].includes(parent.expect)
+                ? [34]
+                : null;
+          } else if ([123, 125, 91, 93, 44, 58].includes(b))
+            token(String.fromCharCode(b), position + 1);
+          else {
+            mode = 'primitive';
+            primitiveState = '';
+            literal = '';
+            literalAt = 0;
+            primitiveByte(b);
           }
         }
-        if ([9, 10, 13, 32].includes(b)) continue;
-        start = position;
-        if (b === 34) {
-          mode = 'string';
-          const p = stack.at(-1);
-          keyBytes =
-            p?.type === '{' && ['key', 'first'].includes(p.expect)
-              ? [34]
-              : null;
-        } else if ([123, 125, 91, 93, 44, 58].includes(b))
-          token(String.fromCharCode(b), position + 1);
-        else if (
-          b === 45 ||
-          (b >= 48 && b <= 57) ||
-          [116, 102, 110].includes(b)
-        ) {
-          mode = 'primitive';
-          primitive = String.fromCharCode(b);
-        } else error();
       }
-      if (ready) {
-        yield ready;
-        ready = null;
-      }
+      while (ready.length) yield ready.shift()!;
     }
   }
-  if (mode === 'primitive') {
-    if (!PRIMITIVE.test(primitive)) error();
-    token('primitive', position);
+  if (mode === 'primitive') endPrimitive();
+  if (mode === 'string' || stack.length || !rootDone) fail();
+  while (ready.length) yield ready.shift()!;
+}
+
+/** Array members are rows; other selections are one row. Ambiguous selected paths are refused. */
+export async function* rowRanges(
+  file: string,
+  pointer = ''
+): AsyncGenerator<RowRange> {
+  validatePointer(pointer);
+  const fd = openSync(file, 'r');
+  let selected: JsonEvent | undefined,
+    found = false;
+  try {
+    for (const event of jsonEvents(fd)) {
+      if (event.kind === 'start' && event.path === pointer) {
+        if (found)
+          throw new Error(
+            'Select exactly one value with --pointer; duplicate selected paths are ambiguous'
+          );
+        selected = event;
+        found = true;
+      }
+      if (event.kind === 'end' && selected) {
+        if (
+          selected.type === 'array' &&
+          event.depth === selected.depth + 1 &&
+          event.path.startsWith(`${pointer}/`)
+        )
+          yield {
+            offset: event.offset,
+            length: event.length,
+            index: Number(event.path.slice(pointer.length + 1)),
+          };
+        else if (selected.type !== 'array' && event.path === pointer)
+          yield { offset: event.offset, length: event.length, index: null };
+      }
+    }
+    if (!found) throw new Error('JSON pointer not found');
+  } finally {
+    closeSync(fd);
   }
-  if (mode === 'string' || stack.length || !rootDone) error();
-  if (!found)
-    throw new Error(
-      'Select an array with --pointer; use artifact-query for arbitrary values'
-    );
-  if (ready) yield ready;
+}
+
+/** JSON.parse keeps the last duplicate object member, including a replaced ancestor of the pointer. */
+export function selectedRange(fd: number, pointer: string): ValueRange {
+  validatePointer(pointer);
+  let selected: ValueRange | undefined;
+  for (const event of jsonEvents(fd)) {
+    if (
+      event.kind === 'start' &&
+      (event.path === pointer || pointer.startsWith(`${event.path}/`))
+    )
+      selected = undefined;
+    if (event.kind === 'end' && event.path === pointer) selected = event;
+  }
+  if (!selected) throw new Error('JSON pointer not found');
+  return selected;
 }

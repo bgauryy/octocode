@@ -112,7 +112,6 @@ pub(super) fn attach_continuations(output: &mut Value, session: &Session) -> Hel
                 assessment,
                 main_goal: None,
                 operation: ClasifyQuerySectionsAssessmentOperation::Sections,
-                reasoning: None,
                 view: None,
             }),
         };

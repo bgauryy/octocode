@@ -322,7 +322,7 @@ function llvmGraph(data: Record<string, unknown>, opts: ProviderOptions) {
   return edges;
 }
 
-// ---- data flow: CodeQL path results and Joern flows as FLOWS_TO relations ----
+// ---- data flow: SARIF results and path flows as FLOWS_TO relations ----
 
 /** One step of a flow: where it is (a graph path, 1-based line and column) and what the analyzer said of it. */
 interface FlowStep {
@@ -399,7 +399,7 @@ function sameRevision(declared: string, attested: string) {
   );
 }
 
-// SARIF artifact locations → graph paths. A relative `uri` is relative to its `uriBaseId` (CodeQL: %SRCROOT%, the
+// SARIF artifact locations → graph paths. A relative `uri` is relative to its `uriBaseId` (for example %SRCROOT%, the
 // analyzed checkout), which `sourceRoot` names on this machine; an absolute file URI under a base the run declares in
 // `originalUriBaseIds` is made relative to that base first. Paths are graph ids: relative to the graph's root.
 function sarifPaths(run: Record<string, unknown>, opts: ProviderOptions) {
@@ -462,11 +462,11 @@ function sarifStep(
 }
 
 /**
- * A SARIF 2.1.0 log with path results (CodeQL `@kind path-problem`): every thread flow of every result's
+ * A SARIF 2.1.0 log with path results with code flows: every thread flow of every result's
  * `codeFlows` becomes FLOWS_TO relations, step to step, carrying the rule id, the result's message and each step's
  * location and message. Results without a code flow (plain problems) have no path and are only counted.
  */
-function codeqlSarif(data: Record<string, unknown>, opts: ProviderOptions) {
+function sarif(data: Record<string, unknown>, opts: ProviderOptions) {
   if (data.version !== '2.1.0') throw new Error('Expected SARIF version 2.1.0');
   const relations: Observation[] = [];
   let results = 0,
@@ -501,7 +501,7 @@ function codeqlSarif(data: Record<string, unknown>, opts: ProviderOptions) {
     list(run.results ?? [], 'results').forEach((item, i) => {
       const result = record(item);
       results++;
-      // CodeQL writes `ruleId`; SARIF also allows only a `rule` reference or an index into the driver's rules.
+      // A result may write `ruleId`; SARIF also allows a `rule` reference or an index into the driver's rules.
       const rule = [
         result.ruleId,
         isObject(result.rule) ? result.rule.id : undefined,
@@ -551,12 +551,12 @@ function codeqlSarif(data: Record<string, unknown>, opts: ProviderOptions) {
 }
 
 /**
- * Joern data flows (`reachableByFlows`) exported as JSON: a list of flows (or `{ flows }`), each `{ elements: [...] }`
- * or a bare list of elements, an element carrying the columns Joern's flow table prints: `nodeType`, `tracked` (or
+ * Path-based data flows exported as JSON: a list of flows (or `{ flows }`), each `{ elements: [...] }`
+ * or a bare list of elements, an element carrying the flow table columns: `nodeType`, `tracked` (or
  * `code`), `lineNumber`, `method` and `file` (or `filename`), with an optional `columnNumber`. A flow may name its
  * query as `name` or `rule`.
  */
-function joernFlows(data: unknown, opts: ProviderOptions) {
+function pathFlows(data: unknown, opts: ProviderOptions) {
   const flowsIn = Array.isArray(data)
     ? data
     : list(record(data).flows, 'flows');
@@ -589,7 +589,11 @@ function joernFlows(data: unknown, opts: ProviderOptions) {
       relations.push(
         ...flowRelations(
           steps,
-          { tool: 'joern', ...(rule && { ruleId: rule }), flow: String(f) },
+          {
+            tool: 'path-flows',
+            ...(rule && { ruleId: rule }),
+            flow: String(f),
+          },
           opts.artifact
         )
       );
@@ -651,12 +655,12 @@ export const adapters: Record<string, Adapter> = {
     read: (data, opts) => readHeapProfile(record(data), opts),
     kinds: ['SAMPLED'],
   },
-  'codeql-sarif': {
-    read: (data, opts) => codeqlSarif(record(data), opts),
+  sarif: {
+    read: (data, opts) => sarif(record(data), opts),
     kinds: ['FLOWS_TO'],
   },
-  'joern-flows': {
-    read: (data, opts) => joernFlows(data, opts),
+  'path-flows': {
+    read: (data, opts) => pathFlows(data, opts),
     kinds: ['FLOWS_TO'],
   },
 };

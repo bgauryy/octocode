@@ -78,17 +78,21 @@ fn normalize(tool_name: &str, input: Value) -> (Value, Vec<Note>, Vec<Note>) {
     }
     let (mut said, mut quiet) = (Vec::new(), Vec::new());
     let mut input = input;
-    if id != ToolId::Clasify {
+    let mut dropped = Vec::new();
+    if id == ToolId::Clasify {
+        ignored::drop_reasoning(&mut input, &mut dropped);
+    } else {
         drop_brief(&mut input, &mut said);
     }
     let request = shaped(id, input.clone(), &mut said, &mut quiet);
     // Nothing turns an invalid request into a billed one: a request that
     // bills in the shape it means runs only as sent.
     if bills(id) {
-        return (input, Vec::new(), Vec::new());
+        return (input, dropped, Vec::new());
     }
     let mut request = request;
     ignored::drop_ignored(tool_name, &mut request, &mut said);
+    ignored::read_extension_dots(tool_name, &mut request, &mut said);
     ignored::drop_empty_optionals(tool_name, &mut request);
     let mut request = if request.get("queries").is_some_and(Value::is_array) {
         read_values(tool_name, id, request, &mut quiet)
@@ -96,6 +100,7 @@ fn normalize(tool_name: &str, input: Value) -> (Value, Vec<Note>, Vec<Note>) {
         request
     };
     read_integral_floats(id, &mut request, &mut quiet);
+    ignored::drop_operation_only(tool_name, &mut request, &mut said);
     read_unpaired_brackets(&mut request, &mut said);
     (request, said, quiet)
 }

@@ -18,6 +18,7 @@ import {
 import { pageOwner } from './target-owner.mjs';
 import { readSessionMeta } from './session-meta.mjs';
 import { DEFAULT_PORT } from './session-registry.mjs';
+import { navigationEvents } from './navigation-events.mjs';
 
 /** A /json target row; the runner attaches to its webSocketDebuggerUrl. */
 type ChromeTarget = {
@@ -198,7 +199,9 @@ async function targetByUrl(
   note: Log
 ): Promise<Selection> {
   const targets = await chrome.targets();
-  const pool = targets.filter(t => t.type === (sel.targetType || 'page'));
+  const pool = sel.targetType
+    ? targets.filter(t => t.type === sel.targetType)
+    : targets;
   const t = uniqueTarget(
     pool.filter(x => x.url && x.url.includes(targetUrl)),
     sel.strict
@@ -415,26 +418,19 @@ export async function listTargets(
 }
 
 async function loadOrTimeout(cdp: Session, url: string, log: Log) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const { promise: loaded, resolve: onLoad } = Promise.withResolvers();
-  cdp.on('Page.loadEventFired', onLoad);
+  await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true });
+  const events = navigationEvents(cdp, 'load');
   try {
     const navigation = await cdp.send('Page.navigate', { url });
     if (navigation.errorText)
       throw new Error(`Navigation failed: ${navigation.errorText}`);
-    const completed = await Promise.race([
-      loaded.then(() => true),
-      new Promise(resolve => {
-        timer = setTimeout(() => resolve(false), 15000);
-      }),
-    ]);
+    const completed = await events.wait(navigation, 15000);
     if (!completed)
       log(
         '[FINDING] PAGE_LOAD_TIMEOUT load event not observed within 15000ms; page may still be rendering'
       );
   } finally {
-    clearTimeout(timer);
-    cdp.off('Page.loadEventFired', onLoad);
+    events.dispose();
   }
 }
 

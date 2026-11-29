@@ -280,10 +280,21 @@ fn a_misplaced_members_hint_names_the_members_its_object_requires() {
             }
         }
     }
+    // `sort.by` has a default now, so a misplaced `order` needs no sibling.
     assert!(
-        hinted
-            .iter()
-            .any(|(tool, at)| tool.as_str() == "structureSearch" && at == "sort.order"),
-        "structureSearch's misplaced `order` is hinted: {hinted:?}"
+        !hinted.is_empty(),
+        "a misplaced member is hinted: {hinted:?}"
+    );
+}
+
+/// A member of an object field sent at the row's top level is refused with
+/// the form it belongs in, and the first message pins that hint.
+#[test]
+fn a_misplaced_member_is_hinted_with_its_form() {
+    let sent = request(&json!({"operation": "files", "path": ".", "order": "desc"}));
+    let shown = refusal(ToolId::StructureSearch, &sent).expect("refused");
+    assert_eq!(
+        shown,
+        "'order' is a field of sort, not of queries[0]: send sort:{\"order\":…}."
     );
 }

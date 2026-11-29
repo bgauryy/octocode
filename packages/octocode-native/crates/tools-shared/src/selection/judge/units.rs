@@ -1,5 +1,5 @@
 //! Units judged on their own (clasify's search hits, listed rows and
-//! `perItem` items), sent in as few provider requests as keep each answer
+//! `each` items), sent in as few provider requests as keep each answer
 //! about its unit alone. The units are packed as the selection judge packs
 //! its candidates ([`requests::pack`]): the hits of one file share one state
 //! and each hit is one question naming its target; whole units share a

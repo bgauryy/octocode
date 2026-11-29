@@ -4,6 +4,7 @@ mod evict;
 mod git;
 mod pin;
 mod plan;
+mod precheck;
 mod recovery;
 pub mod storage;
 mod validate;
@@ -192,6 +193,11 @@ pub async fn run(
         ref_: Some(pin.commit.parse().map_err(decode)?),
         ..query.clone()
     };
+    // Before git fetches any history: a scope none of whose paths the pinned
+    // commit has is refused by the API's own trees.
+    precheck::require_a_path(provider, query, &pin, request)
+        .await
+        .map_err(CloneFailure::Clone)?;
     // The clone itself (lock, fetch, checkout, verification) blocks for as
     // long as git runs: off the runtime thread, so other requests go on.
     let mut result = setup

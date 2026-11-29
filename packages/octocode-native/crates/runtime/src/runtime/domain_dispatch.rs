@@ -63,6 +63,7 @@ pub(crate) struct DomainDispatcher {
     /// start ([`github::ResponseAccess::bound_waits`]).
     pub reply_budget: Option<std::time::Duration>,
     pub graph_rows: Arc<octocode_tool_graph::ast_graph::store::SavedRows>,
+    pub graph_snapshots: Arc<octocode_tool_graph::ast_graph::store::SnapshotReads>,
     pub availability: Arc<octocode_runtime_base::execution::availability::ToolAvailability>,
     /// A provider key is configured and clasify is available.
     pub(crate) clasify_available: bool,
@@ -294,6 +295,7 @@ impl DomainDispatcher {
                 security: &self.security,
                 clasify: self.clasify_available,
                 graph_rows: Some(&self.graph_rows),
+                graph_snapshots: Some(&self.graph_snapshots),
             },
         )?;
         // Start the server of the file the row names in the background, one

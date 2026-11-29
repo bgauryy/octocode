@@ -1,0 +1,580 @@
+{
+  "observedAt": "2026-11-28T20:58:09.663Z",
+  "scale": "0-10; subjective code-audit judgments, not comparative benchmarks or measured native performance",
+  "columns": {
+    "D": "Description accuracy and discoverability",
+    "I": "Implementation robustness and coherent architecture",
+    "E": "Execution efficiency including CPU, memory and repeated pages",
+    "Q": "Evidence quality, provenance and scope disclosure"
+  },
+  "scope": "Saved operations reviewed after continuation, ranking and stitching fixes. Native source-review scores supplemented by the optimized grammar/corpus audit; unrelated native tools were not rebenchmarked.",
+  "sourceSha256": {
+    "packages/octocode-graph/src/runtime/query-api.ts": "8e6bed64e16f54b4012a7a39ea17200899ec0e4ba36af642e302db99313f38f5",
+    "packages/octocode-graph/src/runtime/paging/index.ts": "32dc53a9c9ab71c05312e51a5442c92a3444c9f34d4bfd2ace893d0ae7188a04",
+    "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query.rs": "0e217a78acdb7b31f0de2972c91f645bab4e222bb261e1ecfa5ca70fa1f878e0",
+    "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/saved.rs": "548b3e097ee7e0116658c8cbafd49b6aca4861188906b8f7995190efcd9a0074",
+    "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/load.rs": "9e120511b0ad536c1ffc2c5615c70d131e97e4ac0b46a196fa74ff7b354654e2",
+    "packages/octocode-config/contract/cli-presentation.json": "52cc108f71a829453b6c419056fee2af894bb7d650d8dc63825ba5e33d597d62"
+  },
+  "commonSavedCosts": "Fresh questions compute the complete answer. Continuations reuse that answer in memory or from a durable receipt; graph and external search-sidecar identities are checked. Prepared evidence lengths bound page construction. Every new CLI process still decodes and verifies the complete compressed receipt; current graph content hashing is also scope-sized work.",
+  "commonNativeCosts": "Initial public requests verify source freshness, using settled stamps and digest fallback. Selective loader decodes point/evidence/topology tables by operation. Normal traversal/evidence windows still count all matching population but project only requested positions. impact/issues/drift/cochange retain complete row sets for subsequent windows; missing/evicted cache recomputes. Cancellation checks exist in graph walks; the accompanying build/grammar audit records the separate optimized native measurements.",
+  "savedOperations": [
+    {
+      "operation": "search",
+      "D": 8,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "Hybrid name/BM25F ranking scans/ranks candidate populations; cached search index; every selected match reachable. Explicit --provider adds top20 judgments and persistent replay.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-search.ts:386",
+        "packages/octocode-graph/src/runtime/search-index.ts:243",
+        "packages/octocode-graph/src/runtime/search-provider.ts:95"
+      ]
+    },
+    {
+      "operation": "about",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "note": "One file/symbol context, indexed neighbors; scans symbols and file ranks for enrichment.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-search.ts:626",
+        "packages/octocode-graph/src/runtime/query-search.ts:742"
+      ]
+    },
+    {
+      "operation": "context",
+      "D": 9,
+      "I": 8,
+      "E": 6,
+      "Q": 8,
+      "note": "Personalized PageRank until convergence then full ranked tail; the token budget limits delivery, not first-request iteration or materialization. Continuations reuse the computed ranking.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-context.ts:103",
+        "packages/octocode-graph/src/runtime/query-context.ts:157"
+      ]
+    },
+    {
+      "operation": "critical",
+      "D": 8,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "Function reach counts reuse SCC condensation instead of a separate reverse BFS per function. Points and path semantics remain unchanged; exact ranking parity is tested.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-critical.ts",
+        "packages/octocode-graph/src/runtime/ranking-reach.ts"
+      ]
+    },
+    {
+      "operation": "region",
+      "D": 9,
+      "I": 8,
+      "E": 6,
+      "Q": 8,
+      "note": "Forward/reverse reach and iterative immediate dominators; reports modeled mandatory passage, not observed execution.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-flow.ts:79",
+        "packages/octocode-graph/src/runtime/query-flow.ts:153"
+      ]
+    },
+    {
+      "operation": "files",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "Direct selected file records after shared index construction; inexpensive small answers avoid paging hashes.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-ops.ts:276"
+      ]
+    },
+    {
+      "operation": "impact",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "CSR breadth-first graph traversal, complete result materialization and sorting on a fresh request. Retained result replay avoids repeating the operation on continuations.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-ops.ts:156",
+        "packages/octocode-graph/src/runtime/query-ops.ts:316",
+        "packages/octocode-graph/src/runtime/query-ops.ts:368"
+      ]
+    },
+    {
+      "operation": "deps",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "CSR breadth-first graph traversal, complete result materialization and sorting on a fresh request. Retained result replay avoids repeating the operation on continuations.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-ops.ts:156",
+        "packages/octocode-graph/src/runtime/query-ops.ts:316",
+        "packages/octocode-graph/src/runtime/query-ops.ts:368"
+      ]
+    },
+    {
+      "operation": "dependents",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "CSR breadth-first graph traversal, complete result materialization and sorting on a fresh request. Retained result replay avoids repeating the operation on continuations.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-ops.ts:156",
+        "packages/octocode-graph/src/runtime/query-ops.ts:316",
+        "packages/octocode-graph/src/runtime/query-ops.ts:368"
+      ]
+    },
+    {
+      "operation": "path",
+      "D": 9,
+      "I": 9,
+      "E": 6,
+      "Q": 9,
+      "note": "Default inverse-weight Dijkstra; --hops BFS. --all means one route per distinct first hop, executing a solver per first hop, not all simple paths. Summary states this.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-ops.ts:410",
+        "packages/octocode-graph/src/runtime/query-ops.ts:535",
+        "packages/octocode-graph/src/runtime/query-ops.ts:621"
+      ]
+    },
+    {
+      "operation": "cycle",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "note": "Saved or computed SCC membership with complete member/ring evidence; SCC cached per graph mode.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-ops.ts:783",
+        "packages/octocode-graph/src/runtime/query-ops.ts:834",
+        "packages/octocode-graph/src/runtime/query-index.ts:391"
+      ]
+    },
+    {
+      "operation": "order",
+      "D": 9,
+      "I": 9,
+      "E": 6,
+      "Q": 9,
+      "note": "Prerequisite ordering over SCC condensation, all crossing-edge witnesses retained.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-ops.ts:1240"
+      ]
+    },
+    {
+      "operation": "trace",
+      "D": 9,
+      "I": 9,
+      "E": 6,
+      "Q": 9,
+      "note": "Relation-pattern traversal tracks visited automaton/node states; includes every selected witness step and explicit depth scope.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-ops.ts:1267",
+        "packages/octocode-graph/src/relations.ts"
+      ]
+    },
+    {
+      "operation": "community",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 8,
+      "note": "Saved community membership ranked by PageRank, scans incident edges for intercommunity links; depends on saved partition.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-ops.ts:915",
+        "packages/octocode-graph/src/runtime/query-ops.ts:941"
+      ]
+    },
+    {
+      "operation": "callers",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 8,
+      "note": "Complete paging of indexed symbol relations. Chunk boundaries can lose native cross-package bindings; medium-confidence overload families are candidates, not exact semantic resolution.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-ops.ts:1084",
+        "packages/octocode-graph/src/runtime/query-ops.ts:1161"
+      ]
+    },
+    {
+      "operation": "callees",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 8,
+      "note": "Complete paging of indexed symbol relations. Chunk boundaries can lose native cross-package bindings; medium-confidence overload families are candidates, not exact semantic resolution.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-ops.ts:1084",
+        "packages/octocode-graph/src/runtime/query-ops.ts:1161"
+      ]
+    },
+    {
+      "operation": "top",
+      "D": 9,
+      "I": 8,
+      "E": 6,
+      "Q": 8,
+      "note": "Saved metrics sort all eligible files; --runtime/--eager recompute metric. Exact Brandes betweenness traverses from every vertex.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-ops.ts:1177",
+        "packages/octocode-graph/src/runtime/query-ops.ts:1201",
+        "packages/octocode-graph/src/algorithms.ts:173"
+      ]
+    },
+    {
+      "operation": "links",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "note": "Filters saved documentation/config links and unresolved/stale evidence; no live source acquisition.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-links.ts:75"
+      ]
+    },
+    {
+      "operation": "reach",
+      "D": 9,
+      "I": 9,
+      "E": 6,
+      "Q": 9,
+      "note": "Runtime import closure plus packages, bytes and chain witnesses; paths for many reached nodes add output-sized work.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-reach.ts:165"
+      ]
+    },
+    {
+      "operation": "why",
+      "D": 9,
+      "I": 9,
+      "E": 6,
+      "Q": 9,
+      "note": "One explanatory route per distinct first hop, invoking graph solver repeatedly; correctly states route scope.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-reach.ts:473",
+        "packages/octocode-graph/src/runtime/query-ops.ts:535"
+      ]
+    },
+    {
+      "operation": "hubs",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "Exact weighted reachability via SCC condensation and bounded-memory reachability blocks; no per-candidate closure BFS or quadratic closure matrix. Complete ranking parity verified on chains, cycles and overlapping DAGs.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/query-hubs.ts",
+        "packages/octocode-graph/src/runtime/ranking-reach.ts"
+      ]
+    },
+    {
+      "operation": "bundle",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "note": "Reads saved bundler evidence; output listing and byte sorting, --diff combines measured shipments with modeled reach.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/bundle.ts:201",
+        "packages/octocode-graph/src/runtime/bundle.ts:298",
+        "packages/octocode-graph/src/runtime/bundle.ts:445"
+      ]
+    },
+    {
+      "operation": "hot",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "note": "Ranks saved profile evidence; does not start profiler or execute target program; profile coverage limits apply.",
+      "sources": [
+        "packages/octocode-graph/src/runtime/profile.ts"
+      ]
+    }
+  ],
+  "nativeOperations": [
+    {
+      "operation": "stats",
+      "D": 9,
+      "I": 8,
+      "E": 7,
+      "Q": 9,
+      "note": "Answer is mostly captured manifest facts; shared loader still loads topology and initial request checks freshness. Summary/details keep compact default.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/answers.rs:14",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/load.rs:226",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query.rs:234"
+      ]
+    },
+    {
+      "operation": "find",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "note": "Selective point tables; scans/ranks node population, sorts all hits; window projects only requested rows.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/find.rs:140",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/find.rs:253",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/find.rs:383"
+      ]
+    },
+    {
+      "operation": "candidates",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "Selective point lookup and complete ambiguity candidates with bounded projection.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/load.rs:226",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/references.rs:327"
+      ]
+    },
+    {
+      "operation": "node",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "Point/contained declaration evidence; node uses selective point table, symbols uses topology and ordered descendants.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/answers.rs:118",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/answers.rs:176",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/load.rs:226"
+      ]
+    },
+    {
+      "operation": "symbols",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "Point/contained declaration evidence; node uses selective point table, symbols uses topology and ordered descendants.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/answers.rs:118",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/answers.rs:176",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/load.rs:226"
+      ]
+    },
+    {
+      "operation": "deps",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "note": "BFS over selected adjacency; every traversal counts reached population but materializes only window. Grouped views count all edges first. Default directions/depths match contract.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/traverse.rs:92",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/walks.rs:37"
+      ]
+    },
+    {
+      "operation": "dependents",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "note": "BFS over selected adjacency; every traversal counts reached population but materializes only window. Grouped views count all edges first. Default directions/depths match contract.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/traverse.rs:92",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/walks.rs:37"
+      ]
+    },
+    {
+      "operation": "callers",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "note": "BFS over selected adjacency; every traversal counts reached population but materializes only window. Grouped views count all edges first. Default directions/depths match contract.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/traverse.rs:92",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/walks.rs:37"
+      ]
+    },
+    {
+      "operation": "callees",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "note": "BFS over selected adjacency; every traversal counts reached population but materializes only window. Grouped views count all edges first. Default directions/depths match contract.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/traverse.rs:92",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/walks.rs:37"
+      ]
+    },
+    {
+      "operation": "walk",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "note": "BFS over selected adjacency; every traversal counts reached population but materializes only window. Grouped views count all edges first. Default directions/depths match contract.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/traverse.rs:92",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/walks.rs:37"
+      ]
+    },
+    {
+      "operation": "path",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "Fewest-hop BFS with candidate/execution-not-observed qualification; calls between symbols otherwise imports by default.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/walks.rs:136",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/traverse.rs:477"
+      ]
+    },
+    {
+      "operation": "cycles",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "note": "Iterative Tarjan over production filtered graph, sorts component groups and pages memberships; redoes topology analysis per query.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/walks.rs:206",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/walks.rs:244"
+      ]
+    },
+    {
+      "operation": "hubs",
+      "D": 9,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "note": "Distinct-neighbor degree or PageRank over selected production edges; whole population ranking before window.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/walks.rs:317",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/traverse.rs:543"
+      ]
+    },
+    {
+      "operation": "cochange",
+      "D": 8,
+      "I": 8,
+      "E": 6,
+      "Q": 8,
+      "note": "One local git log for target history, buffers uncapped output and counts cochanged files; shallow history disclosed. Retained rows reduce continuation recomputation. Not causal dependency evidence.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/cochange.rs:19",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/cochange.rs:26",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/saved.rs:80"
+      ]
+    },
+    {
+      "operation": "diagnostics",
+      "D": 9,
+      "I": 8,
+      "E": 7,
+      "Q": 9,
+      "note": "Filters and constructs all matching diagnostic rows before shared response paging.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/health.rs:8"
+      ]
+    },
+    {
+      "operation": "witnesses",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "Selective evidence tables; scans matching sites, memoizes reason/name filters, projects only page window; preserves source provenance.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/evidence.rs:60",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/load.rs:227",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/window.rs:12"
+      ]
+    },
+    {
+      "operation": "unresolved",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "Selective evidence tables; scans matching sites, memoizes reason/name filters, projects only page window; preserves source provenance.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/evidence.rs:60",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/load.rs:227",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/window.rs:12"
+      ]
+    },
+    {
+      "operation": "stale",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "note": "Inventory/source/config verification with settled stamp fast path and streaming digest fallback; filesystem-sized work is required for correctness.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/health.rs:95",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/staleness.rs:13",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/staleness.rs:332"
+      ]
+    },
+    {
+      "operation": "issues",
+      "D": 9,
+      "I": 8,
+      "E": 6,
+      "Q": 8,
+      "note": "Multi-detector whole-population hypotheses plus optional baseline; complete_rows caches subsequent windows, cold/evicted queries recompute.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/assess.rs:194",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/saved.rs:80"
+      ]
+    },
+    {
+      "operation": "impact",
+      "D": 9,
+      "I": 8,
+      "E": 7,
+      "Q": 8,
+      "note": "Graph blast radius, default3 hops; optional since reads local git changes including untracked; static reachability not runtime breakage. Full results retained for continuations.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/assess.rs:20",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/assess/changed.rs:38",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/saved.rs:80"
+      ]
+    },
+    {
+      "operation": "drift",
+      "D": 9,
+      "I": 8,
+      "E": 7,
+      "Q": 8,
+      "note": "Two explicit same-scope snapshots, file digests/relations/cycles/load transitions; full results retained. Cross-root guard is deliberate public contract; relation rows lack full saved-layer witness diff.",
+      "sources": [
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/query/assess.rs:449",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/drift.rs:1",
+        "packages/octocode-native/crates/tool-graph/src/ast_graph/store/tools.rs:370"
+      ]
+    }
+  ],
+  "graphBuild": {
+    "operation": "graphBuild",
+    "D": 9,
+    "I": 9,
+    "E": 8,
+    "Q": 9,
+    "note": "Unchanged snapshot reuse, verified extraction checkpoints, shared bounded parse pool, resumable builds and released projection intermediates. Final graph tables still scale with topology. Default static build does not call a model. Optional Rust SCIP indexing runs only when user rust-analyzer build-script/proc-macro settings opt in; it may execute repository build infrastructure.",
+    "sources": [
+      "packages/octocode-native/crates/tool-graph/src/ast_graph/store/ingest.rs:97",
+      "packages/octocode-native/crates/tool-graph/src/ast_graph/graph/scan.rs:68",
+      "packages/octocode-native/crates/tool-graph/src/ast_graph/store/ingest.rs:341"
+    ]
+  },
+  "updatedAt": "2026-11-28T21:38:05.803213+00:00",
+  "assessmentUpdatedAt": "2026-11-29"
+}

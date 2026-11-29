@@ -89,10 +89,7 @@
         "operation": [
           "dispatch"
         ],
-        "perHit": [
-          "execution"
-        ],
-        "perItem": [
+        "each": [
           "selection"
         ],
         "predicates": [
@@ -101,7 +98,6 @@
         "questions": [
           "selection"
         ],
-        "reasoning": [],
         "resources": [
           "source"
         ],
@@ -887,9 +883,6 @@
           "source"
         ],
         "symbolName": [
-          "navigation"
-        ],
-        "symbolFuzzy": [
           "navigation"
         ],
         "testCode": [

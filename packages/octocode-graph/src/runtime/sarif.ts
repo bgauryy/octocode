@@ -1,6 +1,6 @@
 // A rules run as SARIF 2.1.0 (https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html), the log code scanning
 // reads: one result per violation, its rule as ruleId and its severity as level, located at the source module's import,
-// with a codeFlows thread through the chain that proves it (CodeQL's path-problem shape), one step per hop with its
+// with a codeFlows thread through the chain that proves it, one step per hop with its
 // line and the import it makes. Paths are relative to the repository that holds the graph root (%SRCROOT%), so an
 // upload names the files as the repository does.
 import { existsSync } from 'node:fs';

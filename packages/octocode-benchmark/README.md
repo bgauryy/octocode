@@ -15,7 +15,7 @@ Every stored round, newest first, with its build and headline: the [version time
 | [CHECKS.md](CHECKS.md) | Every check of Octocode, core tools first: the tool review and 1–10 ratings, end to end, per tool, workflows, security, skills, and the areas other packages own |
 | [METHOD.md](METHOD.md) | Benchmark rounds: arms, isolation, what to measure, blind judging, aggregation, accepting a cost claim, comparing a new version, what a round records |
 | [harness/](harness/README.md) | The research-round harness, driven by a round manifest: `dev.mjs bench run`, `judge`, `analyze` (paired ratios with intervals, the per-field ledger) and `replay` (the evidence gate between two pinned builds) |
-| [COMPARISONS.md](COMPARISONS.md) | Each Octocode tool and workflow against its expert competitor (rg, ast-grep, graphify, gh and gh-lean, registries, OSV, RTK, Headroom), and what "better" means |
+| [COMPARISONS.md](COMPARISONS.md) | Each Octocode tool and workflow against its expert competitor (rg, ast-grep, gh, registries and OSV), and what "better" means |
 | [briefs/](briefs/) | What an agent is handed: [runner](briefs/runner.md), [judge](briefs/judge.md), [arm briefs](briefs/arms/), [check-local](briefs/check-local.md) and [check-github](briefs/check-github.md) capability rounds, [independent raters](briefs/independent-raters.md) (12-dimension tool ratings), and the [scorecard](briefs/SCORECARD.md) every round fills in |
 | [questions/](questions/README.md) | Specific capability questions for all 17 tools, plus the GitHub and local research sets |
 | [RATINGS.md](RATINGS.md) | The 1–10 tool rubric, weighted dimensions, confidence and completeness gates, and the 12-dimension agent-experience rubric |
@@ -72,22 +72,20 @@ Octocode version is on top; each new version adds a row and becomes the referenc
 | `gh` lean (`--json`, `--jq`, raw regions) | answers 2026-10-09 · 1 pass · same Opus 5.5 judge as v20, blind in the same pairs | 8.83 | **7,577** | **6,068** | **0.47× (0.39–0.57)** | 2 / 30 | not measured | not measured | The leanest setup, about 2× fewer characters than v20, and less correct: v20 scored higher on 13 questions and lower on 2 (by more than one point: 7 and 1, with 22 tied). |
 | Octocode v18 (TypeScript) | 2026-08-07 · 3 passes · gpt-5.5 judge | 9.26 | 22,111 | 16,233 | 1.43× (1.21–1.70) | 23 / 30 | baseline | baseline | Tied `gh` on correctness with far fewer characters. |
 | plain `gh` | 2026-08 · 3 passes · gpt-5.5 judge | 9.28 | 114,849 | 37,560 | 2.91× (1.78–4.69) | 22 / 30 | not measured | not measured | Correct, but reads whole files. |
-| `gh` + [RTK](https://github.com/rtk-ai/rtk) | 2026-08 · 3 passes · gpt-5.5 judge | 9.40 | 368,586 | 68,395 | 5.57× (3.33–9.57) | 24 / 30 | not measured | not measured | The most correct `gh` setup, and the most characters. |
-| `gh` + Headroom | 2026-08 · 3 passes · gpt-5.5 judge | 8.66 | 382,598 | 72,681 | 5.00× (2.72–9.62) | 24 / 30 | not measured | not measured | Compression cost accuracy: the lowest correctness. |
 
 ```mermaid
 xychart-beta
     title "Characters sent to the model (Octocode v20 = 100, lower is better)"
-    x-axis ["gh lean", "Octocode v20", "Octocode v18", "plain gh", "gh + Headroom", "gh + RTK"]
-    y-axis "relative characters" 0 --> 600
-    bar [47, 100, 143, 291, 500, 557]
+    x-axis ["gh lean", "Octocode v20", "Octocode v18", "plain gh"]
+    y-axis "relative characters" 0 --> 300
+    bar [47, 100, 143, 291]
 ```
 
 #### Reading the table
 
 | Column | Meaning and measurement |
 |---|---|
-| **Setup** | The tool the agent was given, per its [arm brief](briefs/arms/). Every `gh` setup is read-only. gh lean projects fields and reads regions; RTK filters and compresses `gh` output; Headroom compresses `gh` output before the model reads it. |
+| **Setup** | The tool the agent was given, per its [arm brief](briefs/arms/). Every `gh` setup is read-only. gh lean projects fields and reads regions. |
 | **Run** | The date, the number of passes over the 30 questions, and the blind judge model. |
 | **Correctness** | The judge's mean score, 0–10, checked against the source at the commit the answer cites. Correctness is scored first, so a wrong answer never wins on characters. |
 | **Characters per question** | Text that reached the model: tool output plus the agent's commands and final answer. Characters measure text volume, not exact token usage or provider billing. |
@@ -103,8 +101,8 @@ Where the comparison numbers come from:
   v20's came from per-call logs; both count tool output, the agent's commands and its answer.
   The judge's winner, with ties decided by fewer characters, was gh-lean on 17 questions and
   v20 on 13.
-- **plain gh, RTK and Headroom** were not rerun: their ratios use per-question numbers stored
-  from the 2026-08 campaign, judged by another model on another date. Their raw answers are not
+- **plain gh** was not rerun: its ratios use per-question numbers stored
+  from the 2026-08 campaign, judged by another model on another date. Its raw answers are not
   kept, so they cannot be judged again beside a new build.
 - The large `gh` ratios have two causes: plain `gh` has no region read, so it fetches whole files,
   and some answers pulled whole trees or files (Q28 alone took 1.47M characters on plain `gh`).
@@ -117,7 +115,6 @@ Where the comparison numbers come from:
 | Does v20 use fewer characters than v18? | 1.43× fewer per question (95% CI 1.21–1.70); leaner on 23 of 30 | **Accept** |
 | Is v20 faster than v18 in a session? | 1.5–2.3× faster per task group, warm | **Accept** |
 | Is v20 faster than v18 on a cold call? | 1.3–2.0× slower | **Regression**: fix cold start |
-| Is v20 leaner than the plain `gh`, RTK and Headroom setups? | 2.9–5.6× fewer characters, at higher correctness | **Accept** (against stored August numbers) |
 | Is v20 more correct than gh lean? | 9.57 vs 8.83, same judge; by more than one point v20 is ahead on 7 questions and behind on 1, 22 tied (sign test p ≈ 0.07) | **Inconclusive**: the direction favors v20; one pass |
 | Is v20 as lean as gh lean? | gh lean used 0.47× v20's characters (95% CI 0.39–0.57); v20 leaner on 2 of 30 | **Reject**: gh lean is about 2× leaner |
 | Is the v18 comparison like-for-like? | Different judge model and pass count, runs 11 weeks apart | **Inconclusive** for exact sizes; confirm with a same-day rerun |

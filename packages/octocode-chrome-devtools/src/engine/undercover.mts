@@ -9,21 +9,7 @@
  */
 import type * as T from './stealth-session.mjs';
 import { errorMessage } from './error-message.mjs';
-
-// Pauses new child targets until their overrides are set, so their first request
-// already carries them.
-const STEALTH_AUTO_ATTACH: T.AutoAttachParams = {
-  autoAttach: true,
-  waitForDebuggerOnStart: true,
-  flatten: true,
-};
-
-const CHILD_TYPES = new Set([
-  'iframe',
-  'worker',
-  'shared_worker',
-  'service_worker',
-]);
+import { observeTargetEvents } from './target-events.mjs';
 
 // Headless Chrome reports an 800x600 screen inside a larger window; report a common
 // desktop screen that still contains the window.
@@ -189,38 +175,6 @@ async function overrideUserAgent(
   );
 }
 
-function propagateToChildTargets(
-  cdp: T.StealthSession,
-  identity: T.HostIdentity
-) {
-  const failures: T.TargetFailure[] = [];
-  const onAttached = async (event: T.AttachedToTarget) => {
-    const { sessionId, targetInfo, waitingForDebugger } = event;
-    try {
-      if (!CHILD_TYPES.has(targetInfo?.type)) return;
-      // Dedicated workers inherit their parent's override and have no Network domain.
-      await overrideUserAgent(cdp, identity, sessionId).catch(error => {
-        if (targetInfo.type !== 'worker') throw error;
-      });
-      if (targetInfo.type === 'iframe')
-        await cdp.send('Target.setAutoAttach', STEALTH_AUTO_ATTACH, sessionId);
-    } catch (error) {
-      const message = errorMessage(error);
-      failures.push({ targetId: targetInfo?.targetId, error: message });
-      console.log(
-        `[FINDING] STEALTH_CHILD_UNPATCHED type=${targetInfo?.type} target=${targetInfo?.targetId} ${message}`
-      );
-    } finally {
-      if (waitingForDebugger)
-        await cdp
-          .send('Runtime.runIfWaitingForDebugger', {}, sessionId)
-          .catch(() => {});
-    }
-  };
-  cdp.on('Target.attachedToTarget', onAttached);
-  return failures;
-}
-
 export async function applyStealthPatches(cdp: T.StealthSession) {
   if (cdp.stealthIdentity) return cdp.stealthIdentity;
   const identity = await readHostIdentity(cdp);
@@ -244,9 +198,18 @@ export async function applyStealthPatches(cdp: T.StealthSession) {
       screenHeight: Math.max(DESKTOP_SCREEN.height, win.height),
     });
   }
-  cdp.stealthChildFailures = propagateToChildTargets(cdp, identity);
-  await cdp.send('Target.setAutoAttach', STEALTH_AUTO_ATTACH);
-  cdp.stealthAutoAttach = STEALTH_AUTO_ATTACH;
+  const failures: T.TargetFailure[] = [];
+  cdp.stealthChildFailures = failures;
+  await observeTargetEvents(cdp, [], async target => {
+    try {
+      // Capability refusal and command failure both remain visible. Inherited
+      // worker identity is not proof that this override was acknowledged.
+      await overrideUserAgent(cdp, identity, target.sessionId);
+    } catch (error) {
+      failures.push({ targetId: target.targetId, error: errorMessage(error) });
+      throw error;
+    }
+  });
   cdp.stealthIdentity = identity;
   console.log('[INJECT] Stealth overrides applied');
   return identity;

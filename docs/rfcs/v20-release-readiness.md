@@ -20,7 +20,7 @@ Decision: ship v20 from the current tree after the owner steps in [Tasks and rol
 - F7: a debug binary staged where a release binary belongs fails the output check.
 - F8: the README's IDE install buttons turn the local tools on, so the quick-start check passes.
 - F9: `install --check`, `install --dry-run` and v19 tool names in tool lists tell the user what is wrong.
-- F10: 25 user pages and 18 skills corrected; 138 of the 156 CodeQL alerts the PR raised are fixed in code.
+- F10: 25 user pages and 18 skills corrected; 138 of the 156 static analysis alerts the PR raised are fixed in code.
 
 ## Problem and context
 
@@ -52,7 +52,7 @@ A sanity matrix (7 MCP configurations plus the CLI), a Claude Haiku 5.5 review o
 | F7 | Release owner | A debug binary passed `check-outputs` → it fails | `check-outputs --all` after `build:dev` exits non-zero | V7 |
 | F8 | README reader | IDE buttons installed 7 tools → local tools on | The Cursor button's entry carries `OCTOCODE_ENABLE_LOCAL=true` | V8 |
 | F9 | User with a broken setup | Silent or misleading → named fix | `install --check` without `npx` on PATH warns; `TOOLS_TO_RUN=ghSearch` names ghSearchCode, ghSearchRepo and ghStructure | V9 |
-| F10 | Every reader, CodeQL | Stale or wrong docs, skill defects, 156 PR alerts → corrected; 18 alerts left as false positives | `docs/AUTHENTICATION.md` states the token order the code applies | V10 |
+| F10 | Every reader, static analysis | Stale or wrong docs, skill defects, 156 PR alerts → corrected; 18 alerts left as false positives | `docs/AUTHENTICATION.md` states the token order the code applies | V10 |
 | F11 | Graph MCP client, agent | Two ways to build a graph: the saved-graph tools beside the engine's `graphBuild` and `graphQuery` passed through from `octocode-mcp __graph mcp`, which hung `tools/list` when an off switch made the engine refuse → the graph package's MCP server lists only its six saved-graph tools and starts no engine; the engine's graph selector has no `mcp`; `graphBuild` and `graphQuery` stay graph CLI commands | `npx -y @octocodeai/octocode-graph mcp` lists `build_graph` … `link_graph`; `octocode-mcp __graph mcp` exits 2 | V12 |
 | F12 | Chrome DevTools user | `dev-check --url …` without `/cli` printed the MCP usage; Node 25 warned `EBADENGINE`; the code changed after 0.4.1 → the word runs the command; Node 24.15 or later; version 0.4.2 | `npx -y @octocodeai/octocode-chrome-devtools dev-check --help` | V13 |
 | F13 | Every installer, MCP client | Node floors differed (`>=22` for `octocode-mcp`, `^24.15.0` for most workspaces, none for the plugins) → every Node package and the desktop manifest say `>=24.15.0`; the installer warning and docs say Node.js 24.15 or later | `npm install -g octocode-mcp` on Node 22 warns `EBADENGINE`; on Node 26 it does not | V14 |
@@ -98,7 +98,7 @@ A sanity matrix (7 MCP configurations plus the CLI), a Claude Haiku 5.5 review o
 | T7 | Debug-binary guard in `check-outputs --all` and the release pack; a warning when `build:dev` overwrites a release binary | `packages/octocode-native/scripts`, `skills-dev/octocode-dev/scripts` | F7 | — | V7 | done |
 | T8 | IDE deeplinks with local tools (Cursor, VS Code, VS Code Insiders, Kiro, Windsurf) | `README.md` | F8 | — | V8 | done |
 | T9 | `install --check` launcher warning and native entry, dry-run `needsForce`, v19 names | cli `mcp_install`, runtime-base `config/resolver.rs` | F9 | T3 | V9 | done |
-| T10 | Docs, skills, CodeQL code fixes | `docs/`, package READMEs, `skills/` | F10 | — | V10 | done |
+| T10 | Docs, skills, static analysis code fixes | `docs/`, package READMEs, `skills/` | F10 | — | V10 | done |
 | T11 | Publish core 21.4.2; `$DEV setup --reset --install`; `$DEV contracts:regen` (no diff); `$DEV prepublish` passes | npm; root `package.json` | P1 | T4 | `npm view @octocodeai/octocode-core version` prints 21.4.2 and prepublish exits 0 | todo |
 | T12 | Final build, gates, sanity rerun | `$DEV build:publish` | F1, F2, F3 | T7, T8, T9, T11 | V11 | todo |
 | T13 | Commit and push both repos | git | P2 | T12 | `git status` clean, branch level with origin | todo |
@@ -139,7 +139,7 @@ Rollback: before T15 nothing reaches users. After it, move `latest` back to 19.1
 | V7 | F7 | a debug binary staged | `check-outputs --all` | exit non-zero naming the binary | fixture tests pass; real tree verified |
 | V8 | F8 | the README | its IDE button configs are decoded | each carries `OCTOCODE_ENABLE_LOCAL=true`; docs:verify passes | 5 of 5 decoded; docs:verify passes |
 | V9 | F9 | no `npx` on PATH; `TOOLS_TO_RUN=ghSearch` | `install --check`; server start | a launcher warning; the v20 successors named | cli 540 tests and runtime-base tests pass |
-| V10 | F10 | the docs, skills and PR alerts | docs:verify, skills:check, CodeQL on the pushed head | all pass; 18 open alerts, each a written false positive | passed; 156 → 18 |
+| V10 | F10 | the docs, skills and PR alerts | docs:verify, skills:check, static analysis on the pushed head | all pass; 18 open alerts, each a written false positive | passed; 156 → 18 |
 | V11 | F1, F2, F3 | the final release binaries | gates, the sanity matrix and the 24-step workflow chains | all pass | 2026-11-27 release binaries: check-outputs --all passes; 138 sanity calls and flows, 131 ok, the rest a stale test path (since fixed, 55 of 55 on rerun) and anonymous ghSearchCode needing a token; 24 of 24 workflow steps |
 | V12 | F11 | the release engine, any settings | the launcher's `tools/list`; `octocode-mcp __graph mcp`; `octocode-mcp` with `OCTOCODE_BETA=true` | 6 saved-graph tools (12 in channel mode), no engine started; exit 2; no graph tool listed or callable | graph tests, e2e and 550 cli tests pass |
 | V13 | F12 | the packed 0.4.2 installed into an empty prefix | `--help`, MCP `tools/list`, `dev-check` on a page with a console error and a 404 in real Chrome | 10 tools; the error at line 2, both 404s and a screenshot reported; `cleanup` leaves no browser | 3 routing tests; full verify after the library rename |
@@ -148,7 +148,7 @@ Rollback: before T15 nothing reaches users. After it, move `latest` back to 19.1
 ## Open questions
 
 - **Blocking (Q1):** `main` requires the check "PR Validation Complete", which no workflow has defined since [55c50d816][c431] (#431), and this branch removed every workflow; PRs #465 to #472 merged by admin bypass. Restore a minimal CI workflow whose aggregator job carries that name, or merge by admin again. Settles T14. Owner: repository owner.
-- **Non-blocking (Q2):** 18 CodeQL alerts are false positives (user-supplied regexes of local CLIs, a deliberately vulnerable graph fixture, the signed-in login printed by `auth status`, an HTTPS check CodeQL cannot see, random-filled key buffers, and the removed `release.yml`). Dismiss them with their written reasons, or leave them open. Owner: repository owner.
+- **Non-blocking (Q2):** 18 static analysis alerts are false positives (user-supplied regexes of local CLIs, a deliberately vulnerable graph fixture, the signed-in login printed by `auth status`, an HTTPS check static analysis cannot see, random-filled key buffers, and the removed `release.yml`). Dismiss them with their written reasons, or leave them open. Owner: repository owner.
 - **Non-blocking (Q3):** the first `lspSearch` on a large Rust workspace can time out while rust-analyzer loads. A longer first-call budget or an earlier warm-up is the candidate fix; measure it on several workspaces before choosing. Owner: native maintainers.
 
 ## Sources

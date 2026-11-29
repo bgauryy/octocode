@@ -1,4 +1,5 @@
 import type { Payload, Session } from '../cdp-connection.mjs';
+import { navigationEvents } from '../navigation-events.mjs';
 
 /** One script Chrome parsed, with the Debugger.scriptParsed fields the recipes report. */
 export type ScriptRow = {
@@ -12,6 +13,7 @@ export type ScriptRow = {
   startLine: number;
   endLine: number;
   executionContextId: number | null;
+  frameId?: string;
 };
 
 /** Starts collecting every Debugger.scriptParsed (Debugger.enable replays scripts that already exist). */
@@ -31,6 +33,9 @@ export async function collectScripts(cdp: Session) {
       endLine: Number(e.endLine ?? 0),
       executionContextId:
         typeof e.executionContextId === 'number' ? e.executionContextId : null,
+      ...(typeof e.executionContextAuxData?.frameId === 'string'
+        ? { frameId: e.executionContextAuxData.frameId }
+        : {}),
     });
   });
   await cdp.send('Debugger.enable', {});
@@ -38,28 +43,45 @@ export async function collectScripts(cdp: Session) {
   return scripts;
 }
 
-/** Navigates (or reloads) after the listeners attach and waits for load, bounded, then a short settle. */
+/** Navigates or reloads after script listeners attach; readiness requires that document's load. */
 export async function loadAndSettle(
   cdp: Session,
   action: { url?: string; reload?: boolean },
   scripts: Map<string, ScriptRow>,
   timeoutMs = 15000
 ) {
+  if (!action.url && !action.reload) return;
   await cdp.send('Page.enable');
-  const loaded = new Promise<void>(resolve => {
-    const t = setTimeout(resolve, timeoutMs);
-    cdp.on('Page.loadEventFired', () => {
-      clearTimeout(t);
-      resolve();
-    });
-  });
-  // Scripts replayed by Debugger.enable belong to the document this load replaces.
-  if (action.url || action.reload) scripts.clear();
-  if (action.url) await cdp.send('Page.navigate', { url: action.url });
-  else if (action.reload) await cdp.send('Page.reload', { ignoreCache: true });
-  else return;
-  await loaded;
-  await new Promise(r => setTimeout(r, 300));
+  await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true });
+  const previous = action.url
+    ? undefined
+    : (await cdp.send('Page.getFrameTree')).frameTree.frame;
+  const events = navigationEvents(cdp, 'load');
+  const replayed = new Map(scripts);
+  scripts.clear();
+  try {
+    let loaded: boolean;
+    if (action.url) {
+      const navigation = await cdp.send('Page.navigate', { url: action.url });
+      if (navigation.errorText)
+        throw new Error(`Navigation failed: ${navigation.errorText}`);
+      // A hash/history navigation does not replace the scripts Debugger.enable replayed.
+      if (!navigation.loaderId)
+        for (const [id, script] of replayed)
+          if (!scripts.has(id)) scripts.set(id, script);
+      loaded = await events.wait(navigation, timeoutMs);
+    } else {
+      await cdp.send('Page.reload', { ignoreCache: true });
+      loaded = await events.waitForReload(
+        { frameId: previous.id, loaderId: previous.loaderId },
+        timeoutMs
+      );
+    }
+    if (!loaded)
+      throw new Error('Script document load did not complete within timeout');
+  } finally {
+    events.dispose();
+  }
 }
 
 /** The document URLs of every frame: a script reported under one of these is inline in that document. */

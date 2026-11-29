@@ -1,5 +1,5 @@
 // context <file|symbol...> [--tokens N] [--from K] [--tests]: a ranked map of the files and symbols around what is
-// named, cut to a token budget, for an agent's prompt. Aider's repo map (aider/repomap.py) over this graph: PageRank
+// named, cut to a token budget, for an agent's prompt. A repository map over this graph: PageRank
 // personalized to the named files and symbols, over a directed graph of declarations and their evidence-weighted
 // uses (graph-model.ts weight rule):
 //   caller → callee        call sites × evidence (1 when the language server resolved it, else high 1, medium 0.5,
@@ -29,7 +29,7 @@ import {
   type SearchIndex,
 } from './search-index.ts';
 
-/** The default budget: Aider's default repo-map size (--map-tokens 1024). */
+/** The default budget: 1024 estimated tokens. */
 export const CONTEXT_TOKENS = 1024;
 const RESTART = 0.15;
 /** Power iteration stops when the L1 change falls below this (as algorithms.ts pagerank). */
@@ -154,7 +154,10 @@ function positive(flag: string, value: string | undefined) {
   return n;
 }
 
-export function context(I: QueryIndex, { args }: QueryArgs): OpResult {
+export function context(
+  I: QueryIndex,
+  { args, complete }: QueryArgs
+): OpResult {
   const named: string[] = [];
   let budget = CONTEXT_TOKENS,
     start = 1;
@@ -208,7 +211,7 @@ export function context(I: QueryIndex, { args }: QueryArgs): OpResult {
   for (let k = start - 1; k < order.length; k++) {
     const d = index.docs[order[k]];
     const tokens = tokensOf(rowText(d));
-    if (rows.length && used + tokens > budget) break;
+    if (!complete && rows.length && used + tokens > budget) break;
     used += tokens;
     rows.push({
       ...(d.symbol
@@ -249,6 +252,8 @@ export function context(I: QueryIndex, { args }: QueryArgs): OpResult {
       rest,
       ...(rows.length === 1 && used > budget && { oversized: true }),
     },
-    summary: `context of ${named.join(', ')}: ${order.length} ranked files and symbols; rows ${start}–${last} in about ${used} of ${budget} tokens${rows.length === 1 && used > budget ? ' (one row, over the budget)' : ''}${more ? `; ${rest} more cut by the budget: \`${more}\`` : '; nothing cut'}`,
+    summary: complete
+      ? `context of ${named.join(', ')}: ${order.length} ranked files and symbols; requested rows ${start}–${last}`
+      : `context of ${named.join(', ')}: ${order.length} ranked files and symbols; rows ${start}–${last} in about ${used} of ${budget} tokens${rows.length === 1 && used > budget ? ' (one row, over the budget)' : ''}${more ? `; ${rest} more cut by the budget: \`${more}\`` : '; nothing cut'}`,
   };
 }

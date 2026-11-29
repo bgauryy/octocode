@@ -33,6 +33,32 @@ const flowStdin = (cwd, stdin, ...args) =>
     encoding: 'utf8',
     input: stdin,
   });
+const queryRows = (cwd, continuation) => {
+  const rows = [];
+  let next = continuation
+    ? {
+        command: process.execPath,
+        args: [
+          join(dist, 'evidence-query.mjs'),
+          ...Object.entries(continuation.query).flatMap(([key, value]) => [
+            `--${key}`,
+            String(value),
+          ]),
+        ],
+      }
+    : undefined;
+  while (next) {
+    const result = spawnSync(next.command, next.args, {
+      encoding: 'utf8',
+      cwd,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const page = JSON.parse(result.stdout);
+    rows.push(...page.rows.map(row => row.value));
+    next = page.next?.continue;
+  }
+  return rows;
+};
 
 test('every built-in validates and its sample expansion passes the real plan validator', () => {
   const names = builtinFlows.map(def => def.name);
@@ -188,7 +214,7 @@ test('a secret value never appears in list, show, errors or the printed expansio
     assert.match(show.stdout, /\[secret:passwordValue\]/);
     const shown = JSON.parse(show.stdout);
     assert.equal(shown.valid, true);
-    assert.ok(shown.steps.some(step => step.name === 'User'));
+    assert.ok(shown.plan.steps.some(step => step.name === 'User'));
     const wrong = flow(
       cwd,
       'show',
@@ -259,7 +285,10 @@ test('save, list and show round trip; collisions, overwrites and traversal are r
     assert.equal(savedOut.params.apiToken.secret, true);
 
     const list = JSON.parse(flow(cwd, 'list').stdout);
-    const rows = Object.values(list.areas).flat();
+    const rows = [
+      ...Object.values(list.areas).flat(),
+      ...queryRows(cwd, list.next?.flows),
+    ];
     const mine = rows.find(item => item.name === 'my-flow');
     assert.equal(mine.source, 'workspace');
     assert.equal(
@@ -277,7 +306,7 @@ test('save, list and show round trip; collisions, overwrites and traversal are r
         '{"target":"https://example.com/","apiToken":"tok-123456"}'
       ).stdout
     );
-    assert.equal(show.steps[0].url, 'https://example.com/');
+    assert.equal(show.plan.steps[0].url, 'https://example.com/');
     assert.ok(!JSON.stringify(show).includes('tok-123456'));
     assert.deepEqual(show.missing, []);
 
@@ -313,7 +342,7 @@ test('save, list and show round trip; collisions, overwrites and traversal are r
       '{}'
     );
     const after = JSON.parse(flow(cwd, 'list').stdout);
-    assert.match(after.invalid[0].reason, /built-in/);
+    assert.match(queryRows(cwd, after.next.invalid)[0].reason, /built-in/);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

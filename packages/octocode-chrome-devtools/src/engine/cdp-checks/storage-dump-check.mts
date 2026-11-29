@@ -9,6 +9,7 @@ import type { Payload, Session } from '../cdp-connection.mjs';
 import { errorMessage } from '../error-message.mjs';
 import { dumpIndexedDb, type StorageScope } from './storage-idb.mjs';
 import { shownValue } from './storage-values.mjs';
+import { requireDocumentLoad } from './evidence-io.mjs';
 
 const env = process.env;
 const includeValues = env.STORAGE_DUMP_INCLUDE_VALUES === '1';
@@ -37,16 +38,6 @@ async function viaScope<T>(
   throw last;
 }
 
-async function loadPage(cdp: Session, url: string) {
-  await cdp.send('Page.enable');
-  const loaded = new Promise<void>(resolve =>
-    cdp.on('Page.loadEventFired', () => resolve())
-  );
-  const nav = await cdp.send('Page.navigate', { url });
-  if (nav.errorText) throw new Error(`navigation failed: ${nav.errorText}`);
-  await loaded;
-}
-
 async function cacheStorage(
   cdp: Session,
   scopes: StorageScope[]
@@ -63,6 +54,8 @@ async function cacheStorage(
         skipCount: skip,
         pageSize: 500,
       });
+      if (!Number.isSafeInteger(page.returnCount) || page.returnCount < 0)
+        throw new Error('CacheStorage returned no valid entry count');
       for (const entry of page.cacheDataEntries ?? [])
         entries.push({
           url: entry.requestURL,
@@ -83,7 +76,11 @@ async function cacheStorage(
             : {}),
         });
       skip += page.cacheDataEntries?.length ?? 0;
-      if (!page.hasMore || !page.cacheDataEntries?.length) break;
+      if (skip >= page.returnCount) break;
+      if (!page.cacheDataEntries?.length)
+        throw new Error(
+          'CacheStorage pagination made no progress before returnCount'
+        );
     }
     caches.push({ name: cache.cacheName, entries });
   }
@@ -93,30 +90,102 @@ async function cacheStorage(
 async function serviceWorkers(cdp: Session, origin: string) {
   const registrations = new Map<string, Payload>();
   const versions = new Map<string, Payload>();
-  cdp.on('ServiceWorker.workerRegistrationUpdated', (p: Payload) => {
+  const onRegistration = (p: Payload) => {
     for (const r of p.registrations ?? [])
       registrations.set(r.registrationId, r);
-  });
-  cdp.on('ServiceWorker.workerVersionUpdated', (p: Payload) => {
+  };
+  const onVersion = (p: Payload) => {
     for (const v of p.versions ?? []) versions.set(v.versionId, v);
-  });
-  await cdp.send('ServiceWorker.enable');
-  // Chrome replays the existing registrations as events right after enable.
-  await new Promise(r => setTimeout(r, 300));
-  await cdp.send('ServiceWorker.disable').catch(() => {});
-  return [...registrations.values()]
-    .filter(r => !r.isDeleted && String(r.scopeURL).startsWith(origin))
-    .map(r => ({
-      scopeURL: r.scopeURL,
-      registrationId: r.registrationId,
-      versions: [...versions.values()]
-        .filter(v => v.registrationId === r.registrationId)
-        .map(v => ({
-          scriptURL: v.scriptURL,
-          status: v.status,
-          runningStatus: v.runningStatus,
-        })),
-    }));
+  };
+  cdp.on('ServiceWorker.workerRegistrationUpdated', onRegistration);
+  cdp.on('ServiceWorker.workerVersionUpdated', onVersion);
+  let enabled = false;
+  try {
+    // CDP events enrich metadata only: they have no replay-complete event and may
+    // describe other storage partitions. The page API owns inventory membership.
+    try {
+      await cdp.send('ServiceWorker.enable');
+      enabled = true;
+    } catch {
+      // The page API can still return the complete scoped inventory without CDP IDs.
+    }
+    const evaluated = await cdp.send('Runtime.evaluate', {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `(async () => {
+        if (!navigator.serviceWorker?.getRegistrations)
+          throw new Error('Service worker API unavailable in this page realm');
+        const registrations = await navigator.serviceWorker.getRegistrations();
+        return { origin: location.origin, registrations: registrations.map(registration => ({
+          scopeURL: registration.scope,
+          versions: ['installing', 'waiting', 'active'].flatMap(role => {
+            const worker = registration[role];
+            return worker ? [{ scriptURL: worker.scriptURL, status: worker.state, role }] : [];
+          })
+        })) };
+      })()`,
+    });
+    if (evaluated.exceptionDetails)
+      throw new Error(
+        evaluated.exceptionDetails.exception?.description ||
+          evaluated.exceptionDetails.text ||
+          'Service worker inventory failed'
+      );
+    const inventory = evaluated.result?.value;
+    if (inventory?.origin !== origin)
+      throw new Error(
+        'Service worker page origin changed during storage capture'
+      );
+    if (!Array.isArray(inventory.registrations))
+      throw new Error('Service worker API returned no registration inventory');
+    return inventory.registrations
+      .filter((registration: Payload) => {
+        try {
+          return new URL(String(registration.scopeURL)).origin === origin;
+        } catch {
+          return false;
+        }
+      })
+      .map((registration: Payload) => {
+        if (!Array.isArray(registration.versions))
+          throw new Error('Service worker API returned no version inventory');
+        const observed = [...registrations.values()].find(
+          row =>
+            !row.isDeleted &&
+            row.scopeURL === registration.scopeURL &&
+            cdp.targetInfo?.id &&
+            [...versions.values()].some(
+              version =>
+                version.registrationId === row.registrationId &&
+                version.controlledClients?.includes(cdp.targetInfo.id)
+            )
+        );
+        return {
+          scopeURL: registration.scopeURL,
+          registrationId: observed?.registrationId ?? null,
+          versions: registration.versions.map((worker: Payload) => {
+            const observedVersion =
+              observed &&
+              [...versions.values()].find(
+                row =>
+                  row.registrationId === observed.registrationId &&
+                  row.scriptURL === worker.scriptURL &&
+                  row.status === worker.status
+              );
+            return {
+              scriptURL: worker.scriptURL,
+              status: worker.status,
+              runningStatus: observedVersion?.runningStatus ?? null,
+              role: worker.role,
+            };
+          }),
+        };
+      });
+  } finally {
+    if (enabled) await cdp.send('ServiceWorker.disable').catch(() => {});
+    cdp.off('ServiceWorker.workerRegistrationUpdated', onRegistration);
+    cdp.off('ServiceWorker.workerVersionUpdated', onVersion);
+  }
 }
 
 export async function run(cdp: Session) {
@@ -127,7 +196,8 @@ export async function run(cdp: Session) {
     process.exitCode = 2;
     return;
   }
-  if (env.STORAGE_DUMP_URL) await loadPage(cdp, env.STORAGE_DUMP_URL);
+  if (env.STORAGE_DUMP_URL)
+    await requireDocumentLoad(cdp, env.STORAGE_DUMP_URL);
 
   const { frameTree } = await cdp.send('Page.getFrameTree');
   const frame = frameTree.frame;

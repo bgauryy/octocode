@@ -207,7 +207,7 @@ fn a_row_past_the_window_that_left_the_filter_restarts_the_walk() {
             &json_fixture(r#"{"bytes": {"min": 100}}"#),
             &operation_sort,
         );
-        let mut start = start;
+        let mut start = super::ranked(start);
         start["view"] = json!("paths");
         start.as_object_mut().expect("row").remove("limit");
         let walked = with_window(3, || {

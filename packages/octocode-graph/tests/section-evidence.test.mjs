@@ -14,13 +14,12 @@ test('a rebuilt chunk replaces the evidence a previous build wrote under the sam
   const dir = tempDir('section-evidence');
   const file = join(dir, 'walk.jsonl.gz');
   const first = evidenceWriter();
-  first.append(file, 'page 1\n');
-  first.append(file, 'page 2\n');
+  await Promise.all([first.append(file, 'page 1\n'), first.append(file, 'page 2\n')]);
   await first.flush();
   assert.deepEqual(pages(file), ['page 1', 'page 2']);
   // The refresh: a new writer over the same directory, the same query, one page this time.
   const again = evidenceWriter();
-  again.append(file, 'page 1\n');
+  await again.append(file, 'page 1\n');
   await again.flush();
   assert.deepEqual(pages(file), ['page 1']);
 });

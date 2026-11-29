@@ -26,7 +26,7 @@ A saved graph has file nodes (plus workspace package nodes) and a function call 
 | Condensation order | no | `order <file> [--imports]` | Prerequisite-first migration groups | build order |
 | k-core (Batagelj–Zaversnik) | no | `top core` | Part of the densest tangled core | |
 | Louvain modularity | yes | `community <file>`, wiki pages | The real module boundaries; `purity` is the share in one chunk | folder layout |
-| Martin coupling: Ca, Ce, instability I = Ce/(Ca+Ce) | counts | `metrics.packages`, `diff` | I near 0 is stable (many depend on it), near 1 is volatile | quality by itself |
+| Martin coupling: Ca, Ce, instability I = Ce/(Ca+Ce) | counts | Read `data.json` field `metrics.packages`; run `diff` | I near 0 is stable (many depend on it), near 1 is volatile | quality by itself |
 | Dijkstra on 1/w, BFS | yes / no | `path a b`, `path a b --hops` | The strongest coupling route, or the fewest boundaries | latency |
 | Reverse BFS | no | `impact <file> [depth N]` | Everything a change may affect | proof of breakage |
 | Forward ∩ backward reachability, dominators (Cooper–Harvey–Kennedy) | no | `region <entry> <outcome>` | The code that can take part in a flow, and the steps every modeled route must pass | routes through unresolved dispatch |

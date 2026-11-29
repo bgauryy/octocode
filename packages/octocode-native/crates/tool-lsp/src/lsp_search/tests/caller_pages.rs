@@ -143,7 +143,7 @@ fn a_copied_continuation_reaches_every_row_once() {
         r#"{
             "operation": "workspaceSymbol",
             "path": "file:///repo",
-            "symbolFuzzy": "s"
+            "symbolName": "s"
         }"#,
     ));
     for budget in [600, 900, 2_400] {
@@ -188,7 +188,7 @@ fn a_page_past_the_end_or_of_another_answer_never_skips_rows() {
         r#"{
             "operation": "workspaceSymbol",
             "path": "file:///repo",
-            "symbolFuzzy": "s"
+            "symbolName": "s"
         }"#,
     ));
     let first = with_next(
@@ -221,7 +221,7 @@ fn a_forged_snapshot_is_a_stale_snapshot() {
         r#"{
             "operation": "workspaceSymbol",
             "path": "file:///repo",
-            "symbolFuzzy": "s"
+            "symbolName": "s"
         }"#,
     ));
     let second: LspSearchQuery = serde_json::from_value(

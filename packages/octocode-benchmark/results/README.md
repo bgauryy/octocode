@@ -32,14 +32,12 @@ previous version and the stored baselines.
 | 20.2.0 | 2026-11-18 | release pin `3d691596…14a4` (round 3 `bin-r4l`, snapshot of the dirty tree) | [17-tool ratings](rounds/20.2.0-2026-11-18-tool-ratings/SCORECARD.md) | Not ready: ghSearchCode and securityCheck capped at 4 (walk refused after 625 files; false "no fix" for prerelease-only fixes); others 6.7–9.4; graphQuery cap lifted; 42 defects (2 blockers, 4 major) |
 | 20.2.0 | 2026-11-15 | host release `bfe156c1…502b` | Deep efficiency and freshness | 8,696 Rust tests; fresh 17-tool CLI/MCP acceptance/131 pages; 70 independent cache scenarios; 12 Rust operations and real-workspace replay; smaller multiline output, comparable scoped speed, cumulative provisional ratings |
 | 20.2.0 | 2026-11-15 | host release `4e2052ae…4f35` | Claude handoff follow-up | Replay after eviction, inline Rust test relevance and input-repair disclosures; 8,663 Rust tests passed, fresh CLI/MCP acceptance and qualified timing observations; prior comparative scores remain attached to their build |
-| 20.2.0 | 2026-11-14 | repaired host release `c4f7ee4e…1c0` | 17-tool ratings | 120 owned questions (inventory, not 120 claimed passes), per-tool 1–10 dimensions, rg/ast-grep/gh-lean/Graphify/LSP comparisons; three evidence-contract repairs and completed final-build checks |
-| 20.2.0 | 2026-11-14 | host release, SHA-256 `0dd29415…0d2d`, commit `73cddf5b32` plus shared dirty tree | advanced capability scorecard | Fresh rg/ast-grep/gh-lean/Graphify/direct-LSP comparisons: selected local/semantic evidence agrees; expert outputs smaller; graph queries faster in sample; explicit gh cache reverses the tested hybrid speed advantage; annotated-tag object gap |
+| 20.2.0 | 2026-11-14 | repaired host release `c4f7ee4e…1c0` | 17-tool ratings | 120 owned questions (inventory, not 120 claimed passes), per-tool 1–10 dimensions, rg/ast-grep/gh-lean/LSP comparisons; three evidence-contract repairs and completed final-build checks |
+| 20.2.0 | 2026-11-14 | host release, SHA-256 `0dd29415…0d2d`, commit `73cddf5b32` plus shared dirty tree | advanced capability scorecard | Fresh rg/ast-grep/gh-lean/direct-LSP comparisons: selected local/semantic evidence agrees; expert outputs smaller; graph queries faster in sample; explicit gh cache reverses the tested hybrid speed advantage; annotated-tag object gap |
 | 20.2.0 | 2026-10-29 | native CLI, binary SHA-256 `30c301e0…a073`, commit `cb94ad744` plus uncommitted tree | `github30-v20-2026-10-29` | GitHub 30: correctness 9.57; 15,590 characters per question; 1.43× leaner than v18; gh-lean 0.47× v20's characters at 8.83 correctness; warm 1.5–2.3× faster than v18, cold 1.3–2.0× slower |
 | 20.2.0 pre-release (`local-mcp-v9`, native 20.2.0) | 2026-10-10 | local MCP build | `local-30q-2026-10-10` | local core 30: correctness 10.0 vs lean shell 9.60; shell used 0.81× the characters; 19.1.0 used 2.32× |
 | 20.x pre-release (`mcp-v9`) | 2026-10-10 | local MCP build | `lean-vs-mcp-30q-2026-10-10` | GitHub 30: correctness parity with gh-lean (8.83 vs 8.87); gh-lean leaner |
 | 19.1.0 (published) | 2026-10-10/12 | `npx` | `lean-vs-mcp-30q-2026-10-10`, `local-30q-2026-10-10`, `pi-published-161933-2026-10-12` | the comparison point for the pre-release v20 builds |
-| 18.2.2 (published) | 2026-08-08 | `npx octocode@18.2.2` | `full-octocode-vs-rtk-011533-2026-08-08`, `full-octocode-vs-headroom-091618-2026-08-08`; speed baseline in `github30-v20-2026-10-29/timing` | about 2.4× leaner than gh + RTK and 2.3× leaner than gh + Headroom at correctness parity |
-| 18.1.1 (local build) | 2026-08-07 | `out/octocode.js` | `overview`, `full-octocode-vs-*-2026-08-07` | GitHub 30 × 3 passes: correctness 9.26; 22,111 characters per question; plain gh 2.0×, gh + Headroom 2.6×, gh + RTK 3.2× more characters |
 
 Tool renames between v18 and v20 (needed to compare per tool across versions) are in
 [baselines/release-notes-v18-v20.md](baselines/release-notes-v18-v20.md).
@@ -48,13 +46,10 @@ Tool renames between v18 and v20 (needed to compare per tool across versions) ar
 
 | File | What it holds |
 |---|---|
-| [baselines/github30.md](baselines/github30.md) | per question: characters and correctness for v20, gh-lean, v18, plain gh, gh + RTK, gh + Headroom |
+| [baselines/github30.md](baselines/github30.md) | per question: characters and correctness for v20, gh-lean, v18, plain gh |
 | [baselines/local-core30.md](baselines/local-core30.md) | per question: characters, calls, seconds and correctness for the pre-release v20 build, its clasify variant, 19.1.0 and the lean shell |
 | [baselines/release-notes-v18-v20.md](baselines/release-notes-v18-v20.md) | v18 → v20 tool map: renames and what changed per tool |
 
-The August 2026 write-ups (v18.1.1 and 18.2.2 against gh, RTK and Headroom: `SUMMARY.md`, each campaign's
-report, `per_question_summary.json`, the visual `index.html`) are also tracked on the `main` branch:
-`git show main:packages/octocode-benchmark/results/<file>`.
 
 ## Rounds (tracked)
 
@@ -92,10 +87,6 @@ headlines stay in the timeline above and the files stay in git history: `git sho
 | `output-quality-2026-10-16`, `release-review-rebuilt-2026-10-15`, `release-fixes-2026-10-16` | 2026-10-15/16 | MCP builds vs gh-lean | release checks against lean gh |
 | `pi-local-163239-2026-10-12`, `pi-published-161933-2026-10-12`, `pi-local-vs-published-164221-2026-10-12`, `pi-local-now-vs-published-231129-2026-10-12` | 2026-10-12 | local build, published 19.1.0, gh-lean (pi runner) | build against published release |
 | `local-3arm-q1-10-2026-10-09` | 2026-10-09 | gh, gh-lean, MCP v5–v8 | Q1–Q10 iteration runs |
-| `overview` | 2026-08 | Octocode v18.1.1, gh, gh + RTK, gh + Headroom (3 passes) | **The August baselines as numbers**: `per_question_summary.json`, `matrix_summary.json`, `MATRIX.md`, static dashboard `index.html` |
-| `full-octocode-vs-gh-152630-2026-08-07`, `full-octocode-vs-rtk-162848-2026-08-07`, `full-octocode-vs-rtk-011533-2026-08-08`, `full-octocode-vs-headroom-134213-2026-08-07`, `full-octocode-vs-headroom-091618-2026-08-08` | 2026-08-07/08 | Octocode (local or v18.2.2) vs gh, RTK, Headroom | full-campaign reports; raw answers are not kept |
-| `campaign-175653-2026-08-06`, `campaign-2pass-183432-2026-08-06`, `live-3arm-130222-2026-08-09`, `octocode-vs-gh-rtk-*-2026-08-0*`, `octocode-vs-gh-headroom-*-2026-08-0*` | 2026-08-05/09 | Octocode vs RTK, Headroom | earlier 20- and 25-question runs |
-| `raw-ab-2026-08` | 2026-08-05/06 | Octocode vs RTK, Headroom | raw A/B runs, judge files and logs from that period (`runs/`, `logs/`) |
 
 ## Local code, pinned clones
 

@@ -436,7 +436,7 @@ fn unchanged_workspace_symbols_answer_from_disk_and_a_source_edit_misses() {
     ]);
     let execution = workspace.execution(Some(workspace.store.clone()));
     let query = serde_json::json!({
-        "operation": "workspaceSymbol", "symbolFuzzy": "a",
+        "operation": "workspaceSymbol", "symbolName": "a",
         "path": workspace.root.join("src/a.ts").to_string_lossy(),
     });
     let runtime = tokio::runtime::Runtime::new().expect("rt");

@@ -144,6 +144,19 @@ pub fn judged_text(raw: &str, path: &Path, security: &ContentSecurity) -> Judged
     judged(raw, &digest, path, security)
 }
 
+/// [`judged_text`] when its pass replaced any of `raw`; `None` when it
+/// replaced nothing, so no judgment (which owns a copy of `raw`) is made
+/// for a caller that serves such a text as it is.
+pub fn redacted_text(raw: &str, path: &Path, security: &ContentSecurity) -> Option<JudgedText> {
+    let digest = octocode_engine::digest::sha256_digest(raw.as_bytes());
+    let kept = pass(raw, &digest, path, security)?;
+    Some(JudgedText::judged_as(
+        raw,
+        path,
+        Some((&kept.clean, &kept.edits)),
+    ))
+}
+
 /// The sources a row's files name, each read and judged once.
 pub struct RowSources<'a> {
     paths: &'a PathPolicy,

@@ -25,7 +25,7 @@ Three code facts make the slow case worse than it has to be:
 - The timeout reply cannot say what the server is doing: the progress tracker keeps only token counts, not titles, messages or percentages ([progress.rs][progress], [tasks.rs][tasks]).
 - Answering early is not a fix. Before the workspace loads, rust-analyzer answers with an empty default result ([dispatch.rs][radispatch], [PR #17850][ra17850]); measured, a definition and a references request sent right after opening the file came back empty in 0.04 s, while the same requests after quiescence returned 1 and 2 locations. Sending once the crate graph is built gained 0.1–2 s and once came back `ContentModified`. `lspSearch` already waits for the real load; that stays.
 
-Other agent tools: Serena starts its servers on project activation and offers `serena project index`, which "pre-caches symbol information provided by the language server(s)" and updates it when files change ([Serena workflow][serena]); `mcp-language-server` waits a fixed one second ([client.go][mcpls]); opencode starts on file open behind a fixed 45 s initialize timeout that breaks rust-analyzer on large repositories ([opencode#25635][opencode]). rust-analyzer persists nothing across restarts: serialization "is planned but not done yet. You can have your own cache" ([rust-analyzer discussion #21682][ra21682]).
+rust-analyzer persists nothing across restarts: serialization "is planned but not done yet. You can have your own cache" ([rust-analyzer discussion #21682][ra21682]).
 
 ## Goals and scope
 
@@ -125,7 +125,6 @@ Rollout ships with the next release. Rollback: revert; the cache directory is ve
 - [status.rs][status], [pool.rs][pool], [lifecycle.rs][lifecycle], [progress.rs][progress], [tasks.rs][tasks], [limits.rs][limits]: Octocode native engine at the `octocode-20.0.0` working tree.
 - [rust-analyzer dispatch.rs][radispatch], [rust-analyzer PR #17850][ra17850], [rust-analyzer discussion #21682][ra21682]
 - [Codex MCP docs][codexmcp], [openai/codex#28003][codexprogress], [Cursor forum: 60 s agent tool timeout][cursor60]
-- [Serena project workflow][serena], [mcp-language-server client.go][mcpls], [anomalyco/opencode#25635][opencode]
 - Measurements (2026-11-28, Apple M-series): `ra_probe.py` against rust-analyzer 1.99 with Octocode's headless options on `packages/octocode-native` (quiescent 14.3–15.9 s, peak 3.7–3.9 GB) and a shallow clone of rust-lang/rust-analyzer at efc6ca7 (5.5–5.7 s, 1.9–2.1 GB; empty `CARGO_HOME` 12.8 s; `cargo.noDeps` 4.2 s, 0.8 GB).
 
 [status]: ../../packages/octocode-native/crates/engine/src/lsp/client/status.rs
@@ -140,6 +139,3 @@ Rollout ships with the next release. Rollback: revert; the cache directory is ve
 [codexmcp]: https://developers.openai.com/codex/mcp
 [codexprogress]: https://github.com/openai/codex/issues/28003
 [cursor60]: https://forum.cursor.com/t/agent-acp-mcp-tools-call-times-out-at-60s-with-no-way-to-configure-it/163925
-[serena]: https://oraios.github.io/serena/02-usage/040_workflow.html
-[mcpls]: https://github.com/isaacphi/mcp-language-server/blob/main/internal/lsp/client.go
-[opencode]: https://github.com/anomalyco/opencode/issues/25635

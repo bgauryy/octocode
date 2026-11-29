@@ -164,7 +164,7 @@ impl Query<'_> {
             extra.insert(
                 "warnings".into(),
                 json!([format!(
-                    "maxDepth {max_depth} left {} unlisted; the related graphQuery call with depth {} lists every file the change reaches.",
+                    "depth {max_depth} left {} unlisted; the related graphQuery call with depth {} lists every file the change reaches.",
                     octocode_engine::text::counted(
                         unlisted.files,
                         "affected file",

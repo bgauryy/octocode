@@ -7,6 +7,7 @@
 //! outlines, parsed declarations, name mentions) are the other results a
 //! fresh request may reuse.
 mod disk;
+pub mod rows;
 pub use disk::{Disk, NotStored};
 
 use octocode_io::memo::Memo;

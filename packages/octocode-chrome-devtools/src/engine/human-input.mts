@@ -226,25 +226,38 @@ function keyFields(def: KeyDefinition) {
 
 /** Press a key or combo ("Enter", "Control+A", "Shift+Tab"): array of {method, params, delayMs}. */
 export function buildKeyPressEvents(combo: unknown): InputEvent[] {
-  const parts = String(combo).split('+').filter(Boolean);
+  const text = String(combo);
+  const parts =
+    text === '+'
+      ? ['+']
+      : text.endsWith('++')
+        ? [...text.slice(0, -2).split('+'), '+']
+        : text.split('+');
   const main = parts.pop() ?? '';
   const mods = parts.map(m => {
-    const d = MODIFIERS[m === 'Ctrl' ? 'Control' : m === 'Cmd' ? 'Meta' : m];
+    const key = m === 'Ctrl' ? 'Control' : m === 'Cmd' ? 'Meta' : m;
+    const d = MODIFIERS[key];
     if (!d) throw new Error(`Unknown modifier ${m}`);
-    return [m, d] as const;
+    return [key, d] as const;
   });
-  const modifiers = mods.reduce((s, [, d]) => s | d[0], 0);
+  let modifiers = 0;
+  const heldModifiers = mods.reduce((s, [, d]) => s | d[0], 0);
   const def = keyDefinition(main);
-  const printable = def.text && !(modifiers & (1 | 2 | 4));
+  const printable = def.text && !(heldModifiers & (1 | 2 | 4));
   const ev = (type: string, p: Record<string, unknown>, delayMs = 15) => ({
     method: 'Input.dispatchKeyEvent',
     params: { type, modifiers, ...p },
     delayMs,
   });
   return [
-    ...mods.map(([m, d]) =>
-      ev('rawKeyDown', { key: m, code: d[2], windowsVirtualKeyCode: d[1] })
-    ),
+    ...mods.map(([m, d]) => {
+      modifiers |= d[0];
+      return ev('rawKeyDown', {
+        key: m,
+        code: d[2],
+        windowsVirtualKeyCode: d[1],
+      });
+    }),
     ev(
       printable ? 'keyDown' : 'rawKeyDown',
       {
@@ -254,11 +267,10 @@ export function buildKeyPressEvents(combo: unknown): InputEvent[] {
       40
     ),
     ev('keyUp', keyFields(def)),
-    ...mods
-      .reverse()
-      .map(([m, d]) =>
-        ev('keyUp', { key: m, code: d[2], windowsVirtualKeyCode: d[1] })
-      ),
+    ...mods.reverse().map(([m, d]) => {
+      modifiers &= ~d[0];
+      return ev('keyUp', { key: m, code: d[2], windowsVirtualKeyCode: d[1] });
+    }),
   ];
 }
 
@@ -352,15 +364,22 @@ export function buildScrollEvents(
   deltaY: number,
   opts: ScrollOptions = {}
 ): InputEvent[] {
-  const { steps = Math.ceil(Math.abs(deltaY) / 100), stepDelayMs = [30, 80] } =
-    opts;
+  if (!Number.isFinite(deltaY))
+    throw new Error('scroll needs a finite numeric distance');
+  // Chrome owns the scroll distance. Do not allocate work proportional to caller pixels.
+  const { steps = 1, stepDelayMs = [30, 80] } = opts;
+  if (!Number.isSafeInteger(steps) || steps < 1)
+    throw new Error('scroll steps must be a positive safe integer');
+  if (deltaY === 0) return [];
   const events: InputEvent[] = [];
   const perStep = deltaY / steps;
+  let dispatched = 0;
   for (let i = 0; i < steps; i++) {
-    const jitter = (Math.random() - 0.5) * 20;
+    const distance = i === steps - 1 ? deltaY - dispatched : perStep;
+    dispatched += distance;
     events.push({
       method: 'Input.dispatchMouseEvent',
-      params: { type: 'mouseWheel', x, y, deltaX: 0, deltaY: perStep + jitter },
+      params: { type: 'mouseWheel', x, y, deltaX: 0, deltaY: distance },
       delayMs: rand(stepDelayMs[0], stepDelayMs[1]),
     });
   }

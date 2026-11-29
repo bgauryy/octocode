@@ -4,6 +4,7 @@ import { collectRefs } from '../ax-snapshot.mjs';
 import { coreBodyJs } from './dom-page-scripts.mjs';
 import { observedDomFailure } from './dom-failure.mjs';
 import { waitEndsAt } from './dom-config.mjs';
+import { ACTIONABILITY_HELPERS_JS } from '../dom-actionability.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Payload, Session } from '../cdp-connection.mjs';
 import type {
@@ -54,41 +55,65 @@ const checkArgs = (step: DomStep, cfg: DomConfig) =>
     .map(v => JSON.stringify(v))
     .join(', ');
 
-async function evaluateCheck(
+async function selectorObject(
   cdp: Session,
-  label: string,
-  expression: string
-): Promise<LocatedStep> {
-  const details = valueOf(
-    await cdp.send('Runtime.evaluate', {
-      awaitPromise: true,
-      returnByValue: true,
-      expression,
-    })
-  );
-  const handle = details.found
-    ? await cdp
-        .send('Runtime.evaluate', { expression: 'globalThis.__octoTarget' })
-        .catch(() => null)
-    : null;
-  return { label, details, objectId: handle?.result?.objectId ?? null };
+  step: DomStep
+): Promise<{ objectId: string | null; details?: StepDetails }> {
+  if (step.action === 'wait') {
+    // Waits choose a visible text match among all candidates, which native CSS
+    // querying alone cannot express. The read stays in the selected frame realm.
+    const located = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        ${ACTIONABILITY_HELPERS_JS}
+        const matches = [...document.querySelectorAll(${JSON.stringify(step.selector)})];
+        return matches.find(el => isVisible(el) && (!${JSON.stringify(step.value)} || (el.innerText || '').includes(${JSON.stringify(step.value)}))) || matches[0] || null;
+      })()`,
+    });
+    return located.exceptionDetails
+      ? { objectId: null, details: valueOf(located) }
+      : { objectId: located.result?.objectId ?? null };
+  }
+  // Scoped sessions bind the document and resolved object to the selected frame.
+  const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+  const { nodeIds } = await cdp.send('DOM.querySelectorAll', {
+    nodeId: root.nodeId,
+    selector: step.selector,
+  });
+  if (nodeIds.length > 1 && step.action !== 'inspect')
+    return {
+      objectId: null,
+      details: {
+        found: false,
+        ambiguous: true,
+        error: `Ambiguous selector: ${nodeIds.length} matches`,
+      },
+    };
+  if (!nodeIds.length) return { objectId: null };
+  const { object } = await cdp.send('DOM.resolveNode', { nodeId: nodeIds[0] });
+  return { objectId: object?.objectId ?? null };
 }
 
-function locateBySelector(cdp: Session, step: DomStep, cfg: DomConfig) {
-  return evaluateCheck(
-    cdp,
-    `selector:${step.selector}`,
-    `(async () => {
-      ${coreBodyJs(cfg.traceEvents)}
-      const matches = [...document.querySelectorAll(${JSON.stringify(step.selector)})];
-      if (matches.length > 1 && ${JSON.stringify(!['inspect', 'wait'].includes(step.action))}) return { found: false, error: 'Ambiguous selector: ' + matches.length + ' matches', ambiguous: true };
-      const element = ${JSON.stringify(step.action === 'wait')} ? matches.find(el => isVisible(el) && (!${JSON.stringify(step.value)} || (el.innerText || '').includes(${JSON.stringify(step.value)}))) || matches[0] : matches[0];
-      if (!element) return { selector: ${JSON.stringify(step.selector)}, found: false };
-      const details = await checkElement(element, ${checkArgs(step, cfg)});
-      details.selector = ${JSON.stringify(step.selector)};
-      return details;
-    })()`
-  );
+async function releaseObject(cdp: Session, objectId: string | null) {
+  if (objectId)
+    await cdp.send('Runtime.releaseObject', { objectId }).catch(() => {});
+}
+
+async function locateBySelector(cdp: Session, step: DomStep, cfg: DomConfig) {
+  const located = await selectorObject(cdp, step);
+  const { objectId } = located;
+  let details: StepDetails;
+  try {
+    details =
+      located.details ??
+      (objectId
+        ? await checkObject(cdp, step, objectId, cfg)
+        : { found: false });
+  } catch (error) {
+    await releaseObject(cdp, objectId);
+    throw error;
+  }
+  details.selector = step.selector;
+  return { label: `selector:${step.selector}`, details, objectId };
 }
 
 /** The unique snapshot-free entry for role + name, or the not-found result. */
@@ -195,6 +220,24 @@ async function checkObject(
   objectId: string,
   cfg: DomConfig
 ) {
+  if (!['upload', 'wait'].includes(step.action)) {
+    try {
+      await cdp.send('DOM.scrollIntoViewIfNeeded', { objectId });
+    } catch (error) {
+      // Non-rendered targets have no scrollable layout box. Keep their normal
+      // actionability result, but do not hide a protocol failure on a live box.
+      const visible = await cdp.send('Runtime.callFunctionOn', {
+        objectId,
+        functionDeclaration: `function() {
+          ${ACTIONABILITY_HELPERS_JS}
+          return Boolean(this.isConnected && isVisible(this));
+        }`,
+        returnByValue: true,
+      });
+      if (visible.exceptionDetails || visible.result?.value !== false)
+        throw error;
+    }
+  }
   return valueOf(
     await cdp.send('Runtime.callFunctionOn', {
       objectId,
@@ -262,8 +305,12 @@ export async function locateWhenReady(
   let lastProgress = -Infinity;
   do {
     try {
-      result = await locateAndCheck(cdp, step, ctx);
+      const next = await locateAndCheck(cdp, step, ctx);
+      if (result?.objectId && result.objectId !== next.objectId)
+        await releaseObject(cdp, result.objectId);
+      result = next;
     } catch (error) {
+      await releaseObject(cdp, result?.objectId ?? null);
       throw result ? observedDomFailure(error, result) : error;
     }
     const d = result.details;

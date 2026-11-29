@@ -8,16 +8,8 @@ const ms = (what: string) => ({
   min: 1,
   description: `How long to observe ${what}, in milliseconds`,
 });
-// An event window: the wait step ends by timeout (optional) because count is never reached.
-const window = (listener: string) => ({
-  op: 'waitEvent',
-  listener,
-  count: 1000000,
-  timeoutMs: '{{ms}}',
-  optional: true,
-});
 const WINDOW_NOTE =
-  'The wait step times out by design (listed in failedOptionalSteps); every event in the window is saved in events-<id>.jsonl';
+  'Observe for ms after subscribing; observed events are saved in events-<id>.jsonl and an empty window succeeds. When composing these steps into another plan, carry observe.afterMs to that plan.';
 
 const grantPermission: FlowDefinition = {
   name: 'grant-permission',
@@ -125,11 +117,8 @@ const auditsWindow: FlowDefinition = {
     'Collect DevTools Issues in a time window. Covers cookies, mixed content, CORS, deprecations.',
   params: { ms: ms('issues') },
   plan: {
-    steps: [
-      { op: 'cdp', method: 'Audits.enable' },
-      { op: 'listen', id: 'issues', event: 'Audits.issueAdded' },
-      window('issues'),
-    ],
+    observe: { afterMs: '{{ms}}' },
+    steps: [{ op: 'listen', id: 'issues', event: 'Audits.issueAdded' }],
   },
   expects: [WINDOW_NOTE, FRAGMENT],
 };
@@ -185,12 +174,11 @@ const animationTimeline: FlowDefinition = {
     'Record animation events during a time window. Covers started, updated, canceled.',
   params: { ms: ms('animations') },
   plan: {
+    observe: { afterMs: '{{ms}}' },
     steps: [
-      { op: 'cdp', method: 'Animation.enable' },
       { op: 'listen', id: 'started', event: 'Animation.animationStarted' },
       { op: 'listen', id: 'updated', event: 'Animation.animationUpdated' },
       { op: 'listen', id: 'canceled', event: 'Animation.animationCanceled' },
-      window('started'),
     ],
   },
   expects: [WINDOW_NOTE, FRAGMENT],
@@ -202,15 +190,14 @@ const mediaEvents: FlowDefinition = {
   description: 'Record media player events in a time window.',
   params: { ms: ms('media players') },
   plan: {
+    observe: { afterMs: '{{ms}}' },
     steps: [
-      { op: 'cdp', method: 'Media.enable' },
       { op: 'listen', id: 'events', event: 'Media.playerEventsAdded' },
       {
         op: 'listen',
         id: 'properties',
         event: 'Media.playerPropertiesChanged',
       },
-      window('events'),
     ],
   },
   expects: [WINDOW_NOTE, FRAGMENT],

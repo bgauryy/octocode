@@ -86,10 +86,10 @@ fn assert_refused(data: &Value) -> u64 {
 /// items it names could, one provider window each. Before this process took
 /// a request of the model, nothing bounds the provider's own prompt, so a
 /// row needing more requests than it names first spends one on a request
-/// with no evidence that measures it; then `perHit` over several hits and a
+/// with no evidence that measures it; then `each` over several hits and a
 /// glob over several files cost less than their one named key could, and run. A search's hits share requests across files,
 /// so a search over several files is one request; listed resources and
-/// `perItem` items run as named.
+/// `each` items run as named.
 #[tokio::test]
 async fn without_max_requests_a_row_spends_only_what_it_names() {
     let server = provider().await;
@@ -99,11 +99,11 @@ async fn without_max_requests_a_row_spends_only_what_it_names() {
     }
     let runtime = clasify_runtime(&workspace, &server, &[]);
 
-    // Nothing learned yet: `perHit` over three hits spends one of its named
+    // Nothing learned yet: `each` over three hits spends one of its named
     // requests on a request with no evidence, is priced again within what
     // that one key could cost, and runs.
     let mut each = row(search("d/a.txt"));
-    each["perHit"] = json!(true);
+    each["each"] = json!(true);
     let out = clasify(&runtime, vec![each]).await;
     let data = &out["results"][0]["data"];
     assert!(data.get("errorCode").is_none(), "{out}");
@@ -159,7 +159,7 @@ async fn without_max_requests_a_row_spends_only_what_it_names() {
     assert_eq!(sent(&server).await.len() - before, 2, "one per named key");
 
     let before = sent(&server).await.len();
-    let items = json!({"operation":"evaluate","perItem":true,
+    let items = json!({"operation":"evaluate","each":true,
         "content":["restart it","leave it","stop it"],
         "questions":{"q":noul("The entry names a restart.")}});
     let out = clasify(&runtime, vec![items]).await;
@@ -196,7 +196,7 @@ async fn max_requests_admits_a_first_round_that_fits_and_holds_it() {
     assert_eq!(sent(&server).await.len(), 1);
 
     let mut over = row(search("d/b.txt"));
-    over["perHit"] = json!(true);
+    over["each"] = json!(true);
     over["maxRequests"] = json!(1);
     let out = clasify(&runtime, vec![over]).await;
     let data = &out["results"][0]["data"];
@@ -216,7 +216,7 @@ async fn max_requests_admits_a_first_round_that_fits_and_holds_it() {
     runtime.close().await;
 }
 
-/// C6: `perHit` sends each hit of a search alone; a file or URL source has
+/// C6: `each` sends each hit of a search alone; a file or URL source has
 /// no hits, so the row is refused before anything is read or sent.
 #[tokio::test]
 async fn per_hit_on_a_text_source_is_refused_before_anything_is_sent() {
@@ -225,7 +225,7 @@ async fn per_hit_on_a_text_source_is_refused_before_anything_is_sent() {
     workspace.write("a.txt", hits());
     let runtime = clasify_runtime(&workspace, &server, &[]);
     let mut each = row(json!({"tool":"localFetch","query":{"path":"a.txt"}}));
-    each["perHit"] = json!(true);
+    each["each"] = json!(true);
     each["maxRequests"] = json!(1);
     let out = clasify(&runtime, vec![each]).await;
     let data = &out["results"][0]["data"];

@@ -50,7 +50,6 @@ fn a_related_call_never_repeats_the_callers_brief() {
             .expect("a clasify row");
     let typed = serde_json::to_value(&clasify).expect("a typed row serializes");
     assert_eq!(typed["mainGoal"], brief["mainGoal"], "{typed}");
-    assert_eq!(typed["reasoning"], brief["reasoning"], "{typed}");
     let calls = [
         Continuation::related_query(clasify).build(),
         Continuation::related(

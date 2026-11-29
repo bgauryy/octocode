@@ -179,7 +179,7 @@ Repro calls run on the pinned binary. `<lane>` = `packages/octocode-benchmark/ca
 - A cold CLI first call: the shared warm `serve` could not be isolated without breaking other lanes' cursors.
 - Per lane:
   - **local:** `classification`, `testCode`, `fileType` and dotall against an oracle; other sorts; structureSearch permissions, access, bytes and minDepth filters; UTF-16; Windows.
-  - **intel:** LSP after the idle timeout; Go, Java, C and Scala servers; rust-analyzer on a real crate; Graphify; large or incremental graph builds; multi-MB astSearch input.
+  - **intel:** LSP after the idle timeout; Go, Java, C and Scala servers; rust-analyzer on a real crate; large or incremental graph builds; multi-MB astSearch input.
   - **gh-read:** GHR-06/07; the walk refusal over MCP (quota); Enterprise and private repositories; truncated trees; `continueMaterialize`.
   - **gh-history:** redaction in bodies; ghGetHistoryItem classification; a full clone of a large repository; rate-limit behaviour (none occurred).
   - **pkg:**

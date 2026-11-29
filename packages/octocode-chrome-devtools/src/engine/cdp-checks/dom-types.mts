@@ -80,7 +80,12 @@ export type LocatedStep = {
 /** What an action caused outside its element. */
 export type DomEffects = {
   navigatedTo: string | null;
-  dialog: { type: string; message: string; accepted: boolean } | null;
+  dialog: {
+    type: string;
+    message: string;
+    accepted: boolean | null;
+    error?: string;
+  } | null;
   popup: string | null;
 };
 

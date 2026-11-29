@@ -231,17 +231,30 @@ pub(super) fn load_with(
                 super::super::format::SnapshotReader::open(&dir.join(GRAPH_FILE), expected, cancel)
                     .map_err(|message| decode_failure(message, &manifest, cancel))?;
             let tables = if evidence {
-                reader.evidence_tables(options.op == "witnesses", cancel)
+                match &options.snapshots {
+                    Some(reads) => reads.read(&dir, &manifest, &options.op, &mut reader, cancel),
+                    None => reader
+                        .evidence_tables(options.op == "witnesses", cancel)
+                        .map(Into::into),
+                }
             } else if point {
-                reader.point_tables(matches!(options.op.as_str(), "node" | "find"), cancel)
+                reader
+                    .point_tables(matches!(options.op.as_str(), "node" | "find"), cancel)
+                    .map(Into::into)
             } else {
-                reader.topology_tables(cancel)
+                match &options.snapshots {
+                    Some(reads) => reads.read(&dir, &manifest, &options.op, &mut reader, cancel),
+                    None => reader.topology_tables(cancel).map(Into::into),
+                }
             }
             .map_err(|message| decode_failure(message, &manifest, cancel))?;
             (tables, Some(std::cell::RefCell::new(reader)), None)
         }
         #[cfg(test)]
-        Decode::Full => full_decode(&dir, expected, cancel)?,
+        Decode::Full => {
+            let (tables, reader, validation) = full_decode(&dir, expected, cancel)?;
+            (tables.into(), reader, validation)
+        }
     };
     let id = manifest["id"].as_str().unwrap_or_default().to_owned();
     #[cfg(not(test))]

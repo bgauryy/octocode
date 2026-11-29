@@ -384,26 +384,31 @@ async fn since_until_reach_the_request_of_every_operation() {
     }
 }
 
-/// `fields` takes the operation's row keys only: a key no search row has
-/// (`mergedBy`, which a ghGetHistoryItem read carries) or another
-/// operation's key is no query, so no warning has to explain it afterwards.
+/// `fields` takes any key a search row of any operation carries: a key the
+/// operation's rows lack is a query that runs and is named afterwards; a key
+/// no search row has (`mergedBy`, which a ghGetHistoryItem read carries) is no query.
 #[test]
-fn a_fields_pick_outside_the_operations_row_keys_is_no_query() {
+fn a_fields_pick_takes_any_history_row_key_and_refuses_the_rest() {
     let query = |operation: &str, field: &str| {
         serde_json::from_value::<octocode_contract_types::GhSearchHistoryQuery>(json!({
             "operation": operation, "owner": "o", "repo": "r", "fields": [field]
         }))
     };
     for (operation, own, foreign) in [
-        ("pullRequest", "mergedAt", "mergedBy"),
-        ("pullRequest", "body", "messageBody"),
+        ("pullRequest", "mergedAt", "messageBody"),
         ("issue", "labels", "mergedAt"),
         ("commit", "messageBody", "body"),
     ] {
         assert!(query(operation, own).is_ok(), "{operation} takes {own}");
         assert!(
-            query(operation, foreign).is_err(),
-            "{operation} refuses {foreign}"
+            query(operation, foreign).is_ok(),
+            "{operation} takes {foreign}"
+        );
+    }
+    for operation in ["pullRequest", "issue", "commit"] {
+        assert!(
+            query(operation, "mergedBy").is_err(),
+            "{operation} refuses mergedBy"
         );
     }
 }

@@ -85,7 +85,7 @@ fn summaries_total_the_listing_past_the_walk_window() {
         let out = with_window(2, || {
             run(
                 &root.0,
-                json!({"operation":operation,"view":"details", "path": root.0, "entryType": "file"}),
+                super::ranked(json!({"operation":operation,"view":"details", "path": root.0, "entryType": "file"})),
             )
         })
         .expect("listing");

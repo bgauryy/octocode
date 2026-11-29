@@ -4,7 +4,7 @@ import { createDomOperations } from './dom-operations-check.mjs';
 import { stageSave } from './plan-save.mjs';
 import { actionabilityReason } from './dom-failure.mjs';
 import { exceptionMessage, waitCondition } from './plan-condition.mjs';
-import type { Handler } from '../cdp-connection.mjs';
+import { navigationEvents } from '../navigation-events.mjs';
 import type {
   PageCondition,
   PlanOp,
@@ -21,28 +21,27 @@ async function goto(
   { step, timeout, row, target }: StepContext
 ) {
   await target.send('Page.enable');
-  const { promise: committed, resolve } = Promise.withResolvers<boolean>();
-  const handler: Handler = ({ frame }) => {
-    if (!frame.parentId) resolve(true);
-  };
-  target.on('Page.frameNavigated', handler);
-  const timer = setTimeout(() => resolve(false), timeout);
+  const navigation = navigationEvents(target, 'commit');
+  const remaining = () =>
+    Math.max(0, Date.parse(row.startedAt) + timeout - Date.now());
   let condition;
   try {
     const nav = await target.send('Page.navigate', { url: step.url });
     if (nav.errorText) throw new Error(nav.errorText);
-    if (nav.loaderId && !(await committed))
-      throw new Error('Navigation did not commit within timeout');
+    if (!(await navigation.wait(nav, remaining())))
+      throw Object.assign(
+        new Error('Navigation did not commit within timeout'),
+        { outcomeUncertain: true }
+      );
     condition = await waitCondition(
       target,
       step.after || {},
-      timeout,
+      remaining(),
       state.log
     );
     row.condition = condition;
   } finally {
-    clearTimeout(timer);
-    target.off('Page.frameNavigated', handler);
+    navigation.dispose();
   }
   target.targetInfo = { ...target.targetInfo, url: condition.url };
 }

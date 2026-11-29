@@ -392,26 +392,26 @@ impl<C: CancellationCheck> Scanner<'_, C> {
     /// their end waiting for the next read.
     fn decode(&mut self, bytes: &[u8]) {
         self.pending.extend_from_slice(bytes);
-        loop {
-            match std::str::from_utf8(&self.pending) {
+        let mut at = 0;
+        while at < self.pending.len() {
+            match std::str::from_utf8(&self.pending[at..]) {
                 Ok(text) => {
                     self.text.push_str(text);
-                    self.pending.clear();
-                    return;
+                    at = self.pending.len();
                 }
                 Err(error) => {
                     let valid = error.valid_up_to();
-                    self.text
-                        .push_str(std::str::from_utf8(&self.pending[..valid]).unwrap_or_default());
-                    let Some(bad) = error.error_len() else {
-                        self.pending.drain(..valid);
-                        return;
-                    };
+                    self.text.push_str(
+                        std::str::from_utf8(&self.pending[at..at + valid]).unwrap_or_default(),
+                    );
+                    at += valid;
+                    let Some(bad) = error.error_len() else { break };
                     self.text.push('\u{fffd}');
-                    self.pending.drain(..valid + bad);
+                    at += bad;
                 }
             }
         }
+        self.pending.drain(..at);
     }
 
     /// The window's scan edge: the start of a line within the lookahead's

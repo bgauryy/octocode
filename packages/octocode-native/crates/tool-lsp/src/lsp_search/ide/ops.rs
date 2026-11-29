@@ -237,7 +237,7 @@ impl Question<'_, '_> {
         let name = lsp_search_query::symbol_fuzzy(query)
             .map(str::to_owned)
             .ok_or_else(|| {
-                crate::lsp_search::LspFailure::invalid_query("workspaceSymbol requires symbolFuzzy")
+                crate::lsp_search::LspFailure::invalid_query("workspaceSymbol requires symbolName")
             })?;
         // A workspace root is no document: with no `path` the editor opens
         // none. A file anchor is sent for the editor's own project choice.

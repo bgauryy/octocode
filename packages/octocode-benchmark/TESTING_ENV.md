@@ -37,7 +37,6 @@ Give the agent a tool allowlist, not instructions to avoid tools. A rule the age
 | Octocode (MCP) | the Octocode MCP tools the round names (state whether `clasify`, `graphBuild`, `graphQuery` are in scope) | built-in file read, grep, glob, web, any other MCP server, shell |
 | Octocode (CLI) | one shell tool restricted to `octocode-mcp …` | everything else |
 | gh / gh-lean | shell restricted to read-only `gh` (GET), `jq` and the lean projection tools | `gh` writes, other search tools |
-| gh + RTK / Headroom | the same `gh`, behind the compressor | direct unfiltered path |
 | Local shell | read-only `rg`, `grep`, `find`, `ls`, `cat`, `sed -n`, `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `git` read commands, `ast-grep` | writes, network, Octocode |
 | Judge | read-only shell, `gh api` GET | writes, the runners' tools |
 

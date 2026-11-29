@@ -23,7 +23,7 @@ For invocation, pagination, coverage and edge confidence, see [snapshots and row
 
 ## Native drift and impact
 
-Keep a baseline. A build keeps `keep` snapshots per scope (default 3), so raise `keep` before a long series. Then compare:
+Keep a baseline. A build keeps `keep` snapshots per scope (default 3), so raise `keep` before a long series. Both snapshots must have the same absolute source root and remain readable in the graph store; a snapshot from another checkout root is refused. Build the head at that same scope before comparing:
 
 ```sh
 octocode-graph graphBuild '{"queries":[{"path":"packages/api","keep":5}]}'        # note data.graph
@@ -31,4 +31,4 @@ octocode-graph graphQuery '{"queries":[{"operation":"drift","path":"packages/api
 octocode-graph graphQuery '{"queries":[{"operation":"impact","path":"packages/api","since":"main"}]}'
 ```
 
-`drift` counts `filesAdded`, `filesRemoved`, `filesChanged`, `cyclesAdded`, `cyclesResolved`, `relationsAdded` and `relationsRemoved`, and pages its rows: add `--all-pages` to read them all in one reply. It does not detect renames, so a renamed file appears removed and added.
+`drift` counts `filesAdded`, `filesRemoved`, `filesChanged`, `cyclesAdded`, `cyclesResolved`, `relationsAdded` and `relationsRemoved`, and pages its rows: add `--all-pages` to read them all in one reply. File changes use stored content digests, so body-only edits can appear even when graph relations stay unchanged. It does not detect renames, so a renamed file appears removed and added. For separate merge-base and head checkouts, compare their saved exports with [saved-graph diff](diff.md).

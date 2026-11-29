@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { tempDir } from './test-tmp.mjs';
+
+// The schema callbacks are a barrier: none of the pinned requests finishes until all five start.
+// Run the builtin replacements in a child so no test shares module/global state or launches a native process.
+const preload = `
+const cp=require('node:child_process');
+const {syncBuiltinESMExports}=require('node:module');
+const pending=[];const seen=[];
+const source=process.env.TEST_SCHEMA_SOURCE;
+const catalog={tools:[{name:'lspSearch',maxQueries:7}],grammarCapabilities:[{graphFacts:true,extensions:['ts','tsx']},{graphFacts:false,extensions:['md']}]};
+function answer(command,args){
+  if(command===source)return {executable:source};
+  if(args[0]==='schema')return catalog;
+  if(args.includes('full'))return {tools:[{name:'graphQuery',maxQueries:5}]};
+  const operation=args.find(x=>x.startsWith('operation=')).slice('operation='.length);
+  const maxima={unresolved:19,witnesses:17,symbols:11};
+  return {querySchema:{$defs:{Targets:{type:'array',maxItems:operation===process.env.TEST_BAD_SCHEMA?0:maxima[operation]}},properties:{target:{anyOf:[{type:'string'},{$ref:'#/$defs/Targets'}]}}}};
+}
+cp.execFileSync=(command,args)=>{
+  if(command!==source)throw Error('Pinned schema reads must start before any waits for another');
+  return JSON.stringify(answer(command,args));
+};
+cp.execFile=(command,args,options,callback)=>{
+  seen.push(args);
+  const finish=()=>process.env.TEST_BAD_SCHEMA==='error' && args.includes('operation=symbols')
+    ? callback(Error('native exit'),JSON.stringify({error:'selected schema refused'}),'')
+    : callback(null,JSON.stringify(answer(command,args)),'');
+  if(command===source)queueMicrotask(finish);
+  else {pending.push(finish);if(pending.length===5)for(const done of pending.toReversed())queueMicrotask(done);}
+  return {};
+};
+process.on('exit',()=>process.stderr.write(JSON.stringify({requests:seen.length,pinned:pending.length})));
+syncBuiltinESMExports();
+`;
+
+function run(bad = '') {
+  const dir = tempDir('graph-contract-');
+  const source = join(dir, 'native');
+  const setup = join(dir, 'preload.cjs');
+  writeFileSync(source, 'fake executable image');
+  writeFileSync(setup, preload);
+  const entry = new URL('../src/runtime/lib.ts', import.meta.url).href;
+  const script = `import {prepareGraphRun} from ${JSON.stringify(entry)};const first=await prepareGraphRun();const second=await prepareGraphRun();if(first!==second)throw Error('contract not reused');console.log(JSON.stringify({...first,extensions:[...first.extensions]}));`;
+  return spawnSync(
+    process.execPath,
+    ['--require', setup, '--input-type=module', '-e', script],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        OCTOCODE_CLI: source,
+        TMPDIR: dir,
+        TEST_SCHEMA_SOURCE: source,
+        TEST_BAD_SCHEMA: bad,
+      },
+    }
+  );
+}
+
+test('pinned schema discovery runs independent requests concurrently and keeps operation-specific limits', () => {
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    graphBatch: 5,
+    lspBatch: 7,
+    maxTargets: 19,
+    fileGroup: 11,
+    extensions: ['ts', 'tsx'],
+  });
+  assert.deepEqual(JSON.parse(result.stderr), { requests: 6, pinned: 5 });
+});
+
+test('parallel schema discovery still rejects an invalid operation-specific target limit', () => {
+  const result = run('symbols');
+  assert.notEqual(result.status, 0);
+  assert.match(
+    result.stderr,
+    /graphQuery symbols schema declares no positive target list maximum/
+  );
+});
+
+test('parallel schema discovery keeps the native error message from failed command output', () => {
+  const result = run('error');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /selected schema refused/);
+});

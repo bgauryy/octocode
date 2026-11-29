@@ -236,7 +236,7 @@ async function detect(
   if (changes.length && !plan.length) {
     const boundaries = (listing: string[]) =>
       planChunks(listing, {
-        whole: state.options.whole,
+        whole: true,
         extensions: state.extensions,
       }).map(c => [c.path, c.exclude]);
     if (
@@ -333,7 +333,7 @@ async function rerun(
   emit({
     type: 'note',
     level: 'warn',
-    text: 'refresh: a package manifest was added or removed, so the chunk plan changed: rebuilding the whole root',
+    text: 'refresh: the snapshot plan or binding scope changed; rebuilding the requested root',
   });
   for (const c of state.chunks)
     emit({ type: 'chunk-reset', id: c.id, files: resetFiles(c, state, []) });
@@ -425,7 +425,9 @@ async function restitch(
     ...found.added,
     ...found.removed,
   ]);
-  const whole = new Set(found.rebuiltWhole);
+  // A changed declaration can alter a caller in an untouched file. Every
+  // answer in a rebuilt semantic snapshot must be probed again.
+  const whole = new Set(found.rebuilt);
   const carried = carriedProbes(
     state.D,
     file => edited.has(file) || whole.has(chunkOf(file, state.chunks)?.id ?? '')
@@ -508,7 +510,7 @@ async function refreshResult({
     added: detected.added,
     removed: detected.removed,
   };
-  if (detected.plan.length) {
+  if (detected.plan.length || state.D.coverage.bindingScope !== 'repository') {
     const D = await rerun(state, {
       root,
       out,
@@ -561,6 +563,10 @@ async function refreshResult({
     publish,
     contract,
     files: found.files,
+    partitions: planChunks(found.files, {
+      whole: options.whole,
+      extensions: state.extensions,
+    }),
     chunks: state.chunks,
     datas: state.datas,
     used: new Set(ids(state.chunks)),

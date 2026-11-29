@@ -6,6 +6,7 @@ mod capacity;
 mod disk;
 mod entry_locks;
 mod memory;
+mod rows;
 
 fn key(resource: &str, credential: &str) -> CacheKey {
     CacheKey {

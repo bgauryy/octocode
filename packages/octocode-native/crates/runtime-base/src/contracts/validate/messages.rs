@@ -116,6 +116,12 @@ pub fn format_input_error(tool_name: &str, error: &ContractValidationError, sent
             }
         })
         .collect::<Vec<_>>();
+    // Two rules (a union's branches) can name one cause: said once.
+    let mut said = std::collections::HashSet::new();
+    let details = details
+        .into_iter()
+        .filter(|line| said.insert(line.clone()))
+        .collect::<Vec<_>>();
     // A request field sent inside a row, or a refused value, has one repair,
     // stated whole: a fresh example beside it would point away from it.
     let reference = if !misplaced.is_empty() || value_refused || needs_input {
@@ -566,7 +572,7 @@ fn tool_variants(tool_name: &str) -> Option<&'static [Value]> {
 
 /// The row fields that picked the form a missing required field belongs
 /// to: each one only forms that require the field take, sent in the row
-/// that lacks it (clasify `perHit` needs `source`). `None` when the field
+/// that lacks it (clasify `each` needs `source`). `None` when the field
 /// is required whatever the row sends, no sent field decided it, or the
 /// issue already states why (the union names the sent field and the value
 /// it requires, [`super::union`]): one reason, once.

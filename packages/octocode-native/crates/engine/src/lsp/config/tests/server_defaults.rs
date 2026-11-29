@@ -335,11 +335,12 @@ fn typescript_server_gets_headless_options_sized_to_the_cap() {
 }
 
 /// The default cap follows host memory: a quarter of it, within
-/// 4 GiB..8 GiB; an unreadable host keeps the floor.
+/// 4 GiB..8 GiB, never over half of it; an unreadable host keeps the floor.
 #[test]
 fn the_default_cap_is_a_quarter_of_host_memory_within_bounds() {
     use crate::lsp::spawn_limits::default_memory_cap_mb;
     assert_eq!(default_memory_cap_mb(None), 4_096);
+    assert_eq!(default_memory_cap_mb(Some(2_048)), 1_024);
     assert_eq!(default_memory_cap_mb(Some(8_192)), 4_096);
     assert_eq!(default_memory_cap_mb(Some(20_000)), 5_000);
     assert_eq!(default_memory_cap_mb(Some(32_768)), 8_192);

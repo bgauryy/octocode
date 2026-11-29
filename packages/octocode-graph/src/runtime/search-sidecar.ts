@@ -26,6 +26,7 @@ import { getDerived, putDerived, type DerivedOptions } from './graph-cache.ts';
 import type { QueryData } from './query-index.ts';
 import type { FileNode } from './types.ts';
 import { absOf, prefixOf, rootOf } from '../ids.ts';
+import { attachDiskQueryReplay } from './query-replay-store.ts';
 
 /** The sidecar's file name, beside data.json. */
 export const SEARCH_INDEX = 'search-index.json';
@@ -353,7 +354,7 @@ export function withSearchIndex(
   { cache = {} }: Pick<BuildOptions, 'cache'> = {}
 ) {
   const loaded = statKey(dataPath);
-  attachSearchIndex(D, () => {
+  const source = () => {
     const bytes = readFileSync(dataPath);
     if (statKey(dataPath) !== loaded)
       return sidecarFor(dataPath, D, bytes, cache);
@@ -361,6 +362,28 @@ export function withSearchIndex(
       readSearchIndex(dataPath, bytes) ??
       buildSearchIndex(dataPath, { data: D, bytes, cache })
     );
-  });
+  };
+  attachSearchIndex(D, source);
+  let observed: string | undefined;
+  if (cache !== false)
+    attachDiskQueryReplay(
+      D,
+      tokens => {
+        if (tokens[0]?.toLowerCase() !== 'search') return '';
+        let current: string;
+        try {
+          current = createHash('sha256')
+            .update(readFileSync(join(dirname(dataPath), SEARCH_INDEX)))
+            .digest('hex');
+        } catch {
+          current = 'no-search-sidecar';
+        }
+        if (observed !== undefined && observed !== current)
+          attachSearchIndex(D, source);
+        observed = current;
+        return current;
+      },
+      cache
+    );
   return D;
 }

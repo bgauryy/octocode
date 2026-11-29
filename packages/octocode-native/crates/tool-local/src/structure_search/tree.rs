@@ -22,7 +22,7 @@ super::listing::listing_fields!(StructureSearchQueryTree {
     const LAYOUT: &'static str = "workspaceRelativeTreeGroups";
     /// An outline lists in walk order.
     fn sort(&self) -> StructureSearchSort {
-        StructureSearchSort::AscOnly(octocode_contract_types::SearchSortAscOnly {
+        StructureSearchSort::AscOnly(octocode_contract_types::StructureSearchSortAscOnly {
             by: octocode_contract_types::TraversalBy::Traversal,
             order: octocode_contract_types::SearchSortAscOnlyOrder::Asc,
         })

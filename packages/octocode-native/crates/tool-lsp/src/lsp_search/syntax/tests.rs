@@ -114,7 +114,7 @@ async fn a_file_without_a_server_answers_every_operation_from_syntax() {
         ),
         (json!({"operation": "diagnostic", "path": path}), ""),
         (
-            json!({"operation": "workspaceSymbol", "path": path, "symbolFuzzy": "Squ"}),
+            json!({"operation": "workspaceSymbol", "path": path, "symbolName": "Squ"}),
             "Square",
         ),
         (

@@ -1,0 +1,761 @@
+{
+  "capturedAt": "2026-11-28T21:31:03.525Z",
+  "measurement": "characters=JavaScript string length; estimatedTokens=ceil(characters/4), not tokenizer measurements",
+  "modes": {
+    "mcp": {
+      "instructions": "Build a graph once with build_graph, then ask query_graph with its result directory: start with search <name> and about <file|symbol>; every row cites path:line and the answer names the next Octocode call. After edits, query_graph with refresh: true answers from a refreshed graph; refresh_graph, then diff_graph, shows what changed. link_graph records a link the graph cannot find, with quoted evidence.",
+      "instructionsCharacters": 404,
+      "estimatedInstructionTokens": 101,
+      "tools": [
+        {
+          "name": "build_graph",
+          "description": "Build the stitched code graph of a file or directory, without a viewer. Returns the result directory with file, import and call counts and the LSP state: the result for query_graph, refresh_graph and diff_graph.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Source file or directory to graph (absolute, or relative to the session working directory)."
+              },
+              "lsp": {
+                "type": "string",
+                "enum": [
+                  "smart",
+                  "all",
+                  "off"
+                ],
+                "description": "Confirm calls with the language server: smart (default) in hub files, across chunks and for unresolved receivers; all for every function; off skips language-server confirmation while retaining syntax calls."
+              },
+              "whole": {
+                "type": "boolean",
+                "description": "One snapshot instead of one per package manifest."
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 211,
+            "schemaCharacters": 583,
+            "declarationCharacters": 848,
+            "estimatedDeclarationTokens": 212
+          }
+        },
+        {
+          "name": "query_graph",
+          "description": "Answer a structural question from a saved graph: callers, impact, dependency paths, cycles, rankings, critical code. Start with `search <name>`, then `about <file|symbol>`. Answers page whole evidence under an approximate token budget (--tokens N); follow next.query unchanged until absent. Rows cite path:line; readAs explains interpreted words, freshness and coverage describe gaps, and next.read/confirm lead to source or LSP.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "One query in words; natural phrasing and typos are read as the nearest form. Forms: search <text> [--files|--symbols] [--all] [--kind|--lang|--role|--path <value>] [--exported] [--param|--returns <type>] [--unsigned] [--provider] · about <file|symbol> · context <file|symbol...> [--tokens N] [--from K] · critical functions|points [n|all] · critical path [<file>] [--up] · region <entry> <outcome> · files <file...> · impact <file...> [depth N] · deps|dependents <file...> [depth N] · path <a> <b> [--hops] [--avoid <file|dir>...] · cycle [<file>] · order <file> · trace <file|file#symbol> <pattern> · community <file|id> · callers|callees <file#symbol|name> · top <metric> [n|all] · links [<file>] [--unresolved|--stale] [--rule md-link|md-path|md-cite|md-symbol|manifest|tsconfig|contract|md-contract|agent] · reach <entry...> [--eager] [--forbid <file|dir|pkg:name>...] · why <entry> <file|pkg:name> [--eager] · hubs [n|all] [<dir>] · hubs <file> · path <a> <b> --all [n] · bundle [<output>] [--diff] · hot [files|functions] [n|all] [--from <file>] [--heap] · --runtime · --eager · --count · --group dir|dir:N|chunk|package|depth · --tests · --imports · --weak"
+              },
+              "result": {
+                "type": "string",
+                "description": "A saved result directory, or a project directory: its newest saved graph under .octocode/octocode-graph, else the newest the per-user graph registry lists for it (a build with an output directory elsewhere)."
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "json"
+                ],
+                "description": "text (default): the readable answer; json: every field."
+              },
+              "refresh": {
+                "type": "boolean",
+                "description": "true: check the current source inventory and native snapshot identities, refresh changed chunks (as refresh_graph), then answer. Detects additions, deletions, preserved-timestamp edits and resolver-input changes; unchanged chunks are reused."
+              }
+            },
+            "required": [
+              "query",
+              "result"
+            ],
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 429,
+            "schemaCharacters": 1957,
+            "declarationCharacters": 2440,
+            "estimatedDeclarationTokens": 610
+          }
+        },
+        {
+          "name": "refresh_graph",
+          "description": "Update a graph after edits: rebuilds only the chunks holding a change, then stitches and measures the whole graph again. Returns the time and the rebuilt chunks; the replaced graph stays for diff_graph.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "result": {
+                "type": "string",
+                "description": "A saved result directory, or a project directory: its newest saved graph under .octocode/octocode-graph, else the newest the per-user graph registry lists for it (a build with an output directory elsewhere)."
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 202,
+            "schemaCharacters": 334,
+            "declarationCharacters": 592,
+            "estimatedDeclarationTokens": 148
+          }
+        },
+        {
+          "name": "diff_graph",
+          "description": "Compare two saved snapshots, such as a PR merge-base and head. Returns snapshot identities, coverage limits, declaration and call changes with witnesses, import semantics and architectural review findings. With result alone: compare its previous refresh to now. Large answers page; call next.tool with next.arguments unchanged until no next remains. Saved structural data cannot establish body-only source changes.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "result": {
+                "type": "string",
+                "description": "A saved result directory, or a project directory: its newest saved graph under .octocode/octocode-graph, else the newest the per-user graph registry lists for it (a build with an output directory elsewhere)."
+              },
+              "before": {
+                "type": "string",
+                "description": "The older saved graph, with after."
+              },
+              "after": {
+                "type": "string",
+                "description": "The newer saved graph; default: result."
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "json"
+                ],
+                "description": "text (default): the readable answer; json: every field."
+              },
+              "tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "Estimated JSON delivery budget (characters divided by four); default 4096. A whole oversized evidence value is disclosed."
+              },
+              "cursor": {
+                "type": "string",
+                "description": "Opaque continuation from next.arguments; keep both saved paths and tokens unchanged."
+              }
+            },
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 414,
+            "schemaCharacters": 927,
+            "declarationCharacters": 1394,
+            "estimatedDeclarationTokens": 349
+          }
+        },
+        {
+          "name": "check_graph",
+          "description": "Check dependency rules over a saved graph, as CI does: forbidden, allowed and required rules (paths as regular expressions over file ids and pkg:<name>; reachable, circular with via and viaOnly, dependencyTypes, $1 captures, a load per rule) from .octocode/graph-rules.json at the graph root. Returns each violation with its chain of imports, each hop with its line and kinds. A baseline marks known violations, which never fail; since refreshes changed chunks and compares against a usable merge-base graph, or explicitly reports all violations when no base is available. An error violation the baseline does not list makes the result an error.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "result": {
+                "type": "string",
+                "description": "A saved result directory, or a project directory: its newest saved graph under .octocode/octocode-graph, else the newest the per-user graph registry lists for it (a build with an output directory elsewhere)."
+              },
+              "rules": {
+                "type": "string",
+                "description": "The rules file; default: .octocode/graph-rules.json at the graph root."
+              },
+              "baseline": {
+                "type": "string",
+                "description": "Known violations; default: graph-rules.baseline.json beside the rules file, when it exists."
+              },
+              "write_baseline": {
+                "type": "boolean",
+                "description": "true: record every current violation as known in the baseline file."
+              },
+              "since": {
+                "type": "string",
+                "description": "A git revision: refresh changed chunks and report introduced violations against a usable merge-base graph; without that base, disclose the gap and report all violations. Git is only read."
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "json",
+                  "sarif"
+                ],
+                "description": "text (default); json: every field; sarif: SARIF 2.1.0 with each chain as codeFlows."
+              },
+              "tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "Estimated JSON delivery budget (characters divided by four); default 4096. Whole oversized evidence is disclosed. Follow next.tool with next.arguments unchanged."
+              },
+              "cursor": {
+                "type": "string",
+                "description": "Opaque continuation from next.arguments. Replays the retained answer; keep the other arguments unchanged. Start without a cursor for a new answer."
+              }
+            },
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 645,
+            "schemaCharacters": 1505,
+            "declarationCharacters": 2204,
+            "estimatedDeclarationTokens": 551
+          }
+        },
+        {
+          "name": "link_graph",
+          "description": "Record a link between files or symbols that static rules cannot settle (a doc's ambiguous or unconfirmed mention, a config a file reads, a concept spread over files), with quoted evidence; the tool verifies every quote before it stores the link, and every build re-checks it. Find candidates with query_graph `links --unresolved`. Returns the stored link with its confidence (candidate, likely, confirmed), or the refusal reason.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "result": {
+                "type": "string",
+                "description": "A saved result directory, or a project directory: its newest saved graph under .octocode/octocode-graph, else the newest the per-user graph registry lists for it (a build with an output directory elsewhere)."
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "add",
+                  "remove",
+                  "review",
+                  "list"
+                ],
+                "description": "add a link, remove one by id, review one (a second reviewer confirms it), or list them."
+              },
+              "link": {
+                "type": "object",
+                "description": "For add: {relation: documents|configures|relates, source, target (file or file#symbol), claim, anchors: [{path, line, endLine?, quote}] with one in each endpoint's file, each quote at its lines and once in its file, proposedBy}."
+              },
+              "id": {
+                "type": "string",
+                "description": "For remove and review: the link id."
+              },
+              "reviewer": {
+                "type": "string",
+                "description": "For review: who confirms it (not its proposer)."
+              },
+              "tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "Estimated JSON delivery budget (characters divided by four); default 4096. Whole oversized evidence is disclosed. Follow next.tool with next.arguments unchanged."
+              },
+              "cursor": {
+                "type": "string",
+                "description": "Opaque continuation from next.arguments. Replays the retained answer; keep the other arguments unchanged. Start without a cursor for a new answer."
+              }
+            },
+            "required": [
+              "result",
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 429,
+            "schemaCharacters": 1387,
+            "declarationCharacters": 1869,
+            "estimatedDeclarationTokens": 468
+          }
+        }
+      ],
+      "totalToolDeclarationCharacters": 9347,
+      "wholeToolsListCharacters": 9364
+    },
+    "channel": {
+      "instructions": "Build a graph once with build_graph, then ask query_graph with its result directory: start with search <name> and about <file|symbol>; every row cites path:line and the answer names the next Octocode call. After edits, query_graph with refresh: true answers from a refreshed graph; refresh_graph, then diff_graph, shows what changed. link_graph records a link the graph cannot find, with quoted evidence. Viewer messages arrive as <channel source=\"graph-view\" chat_id=\"...\">text</channel>. A selection can include a repository-relative file, line and metrics. Send the answer with reply using that chat_id. Include nodes to highlight relevant files, or use path:line for a source link. Use query_graph for structural questions. Check source or LSP when the answer depends on an uncertain binding. wiki_read provides community context. Use wiki_promote to save a reply when requested, and refresh_graph when the viewer needs to reflect edits.",
+      "instructionsCharacters": 941,
+      "estimatedInstructionTokens": 236,
+      "tools": [
+        {
+          "name": "build_graph",
+          "description": "Build the stitched code graph of a file or directory, without a viewer. Returns the result directory with file, import and call counts and the LSP state: the result for query_graph, refresh_graph and diff_graph.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Source file or directory to graph (absolute, or relative to the session working directory)."
+              },
+              "lsp": {
+                "type": "string",
+                "enum": [
+                  "smart",
+                  "all",
+                  "off"
+                ],
+                "description": "Confirm calls with the language server: smart (default) in hub files, across chunks and for unresolved receivers; all for every function; off skips language-server confirmation while retaining syntax calls."
+              },
+              "whole": {
+                "type": "boolean",
+                "description": "One snapshot instead of one per package manifest."
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 211,
+            "schemaCharacters": 583,
+            "declarationCharacters": 848,
+            "estimatedDeclarationTokens": 212
+          }
+        },
+        {
+          "name": "query_graph",
+          "description": "Answer a structural question from a saved graph: callers, impact, dependency paths, cycles, rankings, critical code. Start with `search <name>`, then `about <file|symbol>`. Answers page whole evidence under an approximate token budget (--tokens N); follow next.query unchanged until absent. Rows cite path:line; readAs explains interpreted words, freshness and coverage describe gaps, and next.read/confirm lead to source or LSP. With path instead of result, the open viewer answers and highlights the rows.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "One query in words; natural phrasing and typos are read as the nearest form. Forms: search <text> [--files|--symbols] [--all] [--kind|--lang|--role|--path <value>] [--exported] [--param|--returns <type>] [--unsigned] [--provider] · about <file|symbol> · context <file|symbol...> [--tokens N] [--from K] · critical functions|points [n|all] · critical path [<file>] [--up] · region <entry> <outcome> · files <file...> · impact <file...> [depth N] · deps|dependents <file...> [depth N] · path <a> <b> [--hops] [--avoid <file|dir>...] · cycle [<file>] · order <file> · trace <file|file#symbol> <pattern> · community <file|id> · callers|callees <file#symbol|name> · top <metric> [n|all] · links [<file>] [--unresolved|--stale] [--rule md-link|md-path|md-cite|md-symbol|manifest|tsconfig|contract|md-contract|agent] · reach <entry...> [--eager] [--forbid <file|dir|pkg:name>...] · why <entry> <file|pkg:name> [--eager] · hubs [n|all] [<dir>] · hubs <file> · path <a> <b> --all [n] · bundle [<output>] [--diff] · hot [files|functions] [n|all] [--from <file>] [--heap] · --runtime · --eager · --count · --group dir|dir:N|chunk|package|depth · --tests · --imports · --weak"
+              },
+              "result": {
+                "type": "string",
+                "description": "A saved result directory, or a project directory: its newest saved graph under .octocode/octocode-graph, else the newest the per-user graph registry lists for it (a build with an output directory elsewhere)."
+              },
+              "path": {
+                "type": "string",
+                "description": "Which open viewer (its repository path or result directory); default: the most recently used."
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "json"
+                ],
+                "description": "text (default): the readable answer; json: every field."
+              },
+              "refresh": {
+                "type": "boolean",
+                "description": "true: check the current source inventory and native snapshot identities, refresh changed chunks (as refresh_graph), then answer. Detects additions, deletions, preserved-timestamp edits and resolver-input changes; unchanged chunks are reused."
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 507,
+            "schemaCharacters": 2083,
+            "declarationCharacters": 2644,
+            "estimatedDeclarationTokens": 661
+          }
+        },
+        {
+          "name": "refresh_graph",
+          "description": "Update a graph after edits: rebuilds only the chunks holding a change, then stitches and measures the whole graph again. Returns the time and the rebuilt chunks; the replaced graph stays for diff_graph. An open viewer updates in place.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "result": {
+                "type": "string",
+                "description": "A saved result directory, or a project directory: its newest saved graph under .octocode/octocode-graph, else the newest the per-user graph registry lists for it (a build with an output directory elsewhere)."
+              },
+              "path": {
+                "type": "string",
+                "description": "Which open viewer (its repository path or result directory); default: the most recently used."
+              }
+            },
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 235,
+            "schemaCharacters": 447,
+            "declarationCharacters": 738,
+            "estimatedDeclarationTokens": 185
+          }
+        },
+        {
+          "name": "diff_graph",
+          "description": "Compare two saved snapshots, such as a PR merge-base and head. Returns snapshot identities, coverage limits, declaration and call changes with witnesses, import semantics and architectural review findings. With result alone: compare its previous refresh to now. Large answers page; call next.tool with next.arguments unchanged until no next remains. Saved structural data cannot establish body-only source changes.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "result": {
+                "type": "string",
+                "description": "A saved result directory, or a project directory: its newest saved graph under .octocode/octocode-graph, else the newest the per-user graph registry lists for it (a build with an output directory elsewhere)."
+              },
+              "before": {
+                "type": "string",
+                "description": "The older saved graph, with after."
+              },
+              "after": {
+                "type": "string",
+                "description": "The newer saved graph; default: result."
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "json"
+                ],
+                "description": "text (default): the readable answer; json: every field."
+              },
+              "tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "Estimated JSON delivery budget (characters divided by four); default 4096. A whole oversized evidence value is disclosed."
+              },
+              "cursor": {
+                "type": "string",
+                "description": "Opaque continuation from next.arguments; keep both saved paths and tokens unchanged."
+              }
+            },
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 414,
+            "schemaCharacters": 927,
+            "declarationCharacters": 1394,
+            "estimatedDeclarationTokens": 349
+          }
+        },
+        {
+          "name": "check_graph",
+          "description": "Check dependency rules over a saved graph, as CI does: forbidden, allowed and required rules (paths as regular expressions over file ids and pkg:<name>; reachable, circular with via and viaOnly, dependencyTypes, $1 captures, a load per rule) from .octocode/graph-rules.json at the graph root. Returns each violation with its chain of imports, each hop with its line and kinds. A baseline marks known violations, which never fail; since refreshes changed chunks and compares against a usable merge-base graph, or explicitly reports all violations when no base is available. An error violation the baseline does not list makes the result an error.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "result": {
+                "type": "string",
+                "description": "A saved result directory, or a project directory: its newest saved graph under .octocode/octocode-graph, else the newest the per-user graph registry lists for it (a build with an output directory elsewhere)."
+              },
+              "rules": {
+                "type": "string",
+                "description": "The rules file; default: .octocode/graph-rules.json at the graph root."
+              },
+              "baseline": {
+                "type": "string",
+                "description": "Known violations; default: graph-rules.baseline.json beside the rules file, when it exists."
+              },
+              "write_baseline": {
+                "type": "boolean",
+                "description": "true: record every current violation as known in the baseline file."
+              },
+              "since": {
+                "type": "string",
+                "description": "A git revision: refresh changed chunks and report introduced violations against a usable merge-base graph; without that base, disclose the gap and report all violations. Git is only read."
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "json",
+                  "sarif"
+                ],
+                "description": "text (default); json: every field; sarif: SARIF 2.1.0 with each chain as codeFlows."
+              },
+              "tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "Estimated JSON delivery budget (characters divided by four); default 4096. Whole oversized evidence is disclosed. Follow next.tool with next.arguments unchanged."
+              },
+              "cursor": {
+                "type": "string",
+                "description": "Opaque continuation from next.arguments. Replays the retained answer; keep the other arguments unchanged. Start without a cursor for a new answer."
+              }
+            },
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 645,
+            "schemaCharacters": 1505,
+            "declarationCharacters": 2204,
+            "estimatedDeclarationTokens": 551
+          }
+        },
+        {
+          "name": "link_graph",
+          "description": "Record a link between files or symbols that static rules cannot settle (a doc's ambiguous or unconfirmed mention, a config a file reads, a concept spread over files), with quoted evidence; the tool verifies every quote before it stores the link, and every build re-checks it. Find candidates with query_graph `links --unresolved`. Returns the stored link with its confidence (candidate, likely, confirmed), or the refusal reason.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "result": {
+                "type": "string",
+                "description": "A saved result directory, or a project directory: its newest saved graph under .octocode/octocode-graph, else the newest the per-user graph registry lists for it (a build with an output directory elsewhere)."
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "add",
+                  "remove",
+                  "review",
+                  "list"
+                ],
+                "description": "add a link, remove one by id, review one (a second reviewer confirms it), or list them."
+              },
+              "link": {
+                "type": "object",
+                "description": "For add: {relation: documents|configures|relates, source, target (file or file#symbol), claim, anchors: [{path, line, endLine?, quote}] with one in each endpoint's file, each quote at its lines and once in its file, proposedBy}."
+              },
+              "id": {
+                "type": "string",
+                "description": "For remove and review: the link id."
+              },
+              "reviewer": {
+                "type": "string",
+                "description": "For review: who confirms it (not its proposer)."
+              },
+              "tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "Estimated JSON delivery budget (characters divided by four); default 4096. Whole oversized evidence is disclosed. Follow next.tool with next.arguments unchanged."
+              },
+              "cursor": {
+                "type": "string",
+                "description": "Opaque continuation from next.arguments. Replays the retained answer; keep the other arguments unchanged. Start without a cursor for a new answer."
+              }
+            },
+            "required": [
+              "result",
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 429,
+            "schemaCharacters": 1387,
+            "declarationCharacters": 1869,
+            "estimatedDeclarationTokens": 468
+          }
+        },
+        {
+          "name": "open_graph",
+          "description": "Show the live code graph of a file or directory in the browser viewer (an open viewer for it is reused), or reopen a saved result. Returns the viewer URL; questions typed there arrive as <channel> messages.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Source file or directory to graph (absolute, or relative to the session working directory)."
+              },
+              "result": {
+                "type": "string",
+                "description": "A saved result directory, or a project directory: its newest saved graph under .octocode/octocode-graph, else the newest the per-user graph registry lists for it (a build with an output directory elsewhere)."
+              },
+              "lsp": {
+                "type": "string",
+                "enum": [
+                  "smart",
+                  "all",
+                  "off"
+                ],
+                "description": "Confirm calls with the language server: smart (default) in hub files, across chunks and for unresolved receivers; all for every function; off skips language-server confirmation while retaining syntax calls."
+              },
+              "whole": {
+                "type": "boolean",
+                "description": "One snapshot instead of one per package manifest."
+              }
+            },
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 206,
+            "schemaCharacters": 814,
+            "declarationCharacters": 1073,
+            "estimatedDeclarationTokens": 269
+          }
+        },
+        {
+          "name": "reply",
+          "description": "Answer a viewer chat message; the answer appears in the viewer's chat drawer.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "chat_id": {
+                "type": "string",
+                "description": "The chat_id attribute of the <channel> message."
+              },
+              "text": {
+                "type": "string",
+                "description": "The answer: `code` spans render as code; path:line mentions of graph files become links."
+              },
+              "nodes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Files to highlight: paths, unique suffixes or node ids. An unknown or ambiguous one refuses the reply with candidates."
+              }
+            },
+            "required": [
+              "chat_id",
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 77,
+            "schemaCharacters": 499,
+            "declarationCharacters": 624,
+            "estimatedDeclarationTokens": 156
+          }
+        },
+        {
+          "name": "wiki_read",
+          "description": "Read a saved or open graph wiki page by slug or the community holding a file. Returns markdown; large answers return structured pages. Follow next.tool with next.arguments unchanged to replay the retained answer.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "result": {
+                "type": "string",
+                "description": "A saved result directory, or a project directory: its newest saved graph under .octocode/octocode-graph, else the newest the per-user graph registry lists for it (a build with an output directory elsewhere)."
+              },
+              "slug": {
+                "type": "string",
+                "description": "Wiki page slug."
+              },
+              "file": {
+                "type": "string",
+                "description": "A file (path, suffix or id) whose community page to read."
+              },
+              "path": {
+                "type": "string",
+                "description": "Which open viewer (its repository path or result directory); default: the most recently used."
+              },
+              "tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "Estimated JSON delivery budget (characters divided by four); default 4096. Whole oversized evidence is disclosed. Follow next.tool with next.arguments unchanged."
+              },
+              "cursor": {
+                "type": "string",
+                "description": "Opaque continuation from next.arguments. Replays the retained answer; keep the other arguments unchanged. Start without a cursor for a new answer."
+              }
+            },
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 212,
+            "schemaCharacters": 1038,
+            "declarationCharacters": 1302,
+            "estimatedDeclarationTokens": 326
+          }
+        },
+        {
+          "name": "wiki_note",
+          "description": "Replace a wiki page's agent notes with this markdown; the viewer shows the updated page.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "slug": {
+                "type": "string",
+                "description": "Wiki page slug."
+              },
+              "text": {
+                "type": "string",
+                "description": "The notes, markdown."
+              },
+              "path": {
+                "type": "string",
+                "description": "Which open viewer (its repository path or result directory); default: the most recently used."
+              }
+            },
+            "required": [
+              "slug",
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 88,
+            "schemaCharacters": 342,
+            "declarationCharacters": 482,
+            "estimatedDeclarationTokens": 121
+          }
+        },
+        {
+          "name": "wiki_promote",
+          "description": "Append an answer to a wiki page's notes with its date and source: the latest reply to a chat_id, or text. Without slug: the page of the file asked about.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "slug": {
+                "type": "string",
+                "description": "Wiki page slug."
+              },
+              "chat_id": {
+                "type": "string",
+                "description": "The chat_id attribute of the <channel> message."
+              },
+              "text": {
+                "type": "string",
+                "description": "Text to append instead of a chat reply."
+              },
+              "path": {
+                "type": "string",
+                "description": "Which open viewer (its repository path or result directory); default: the most recently used."
+              }
+            },
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 153,
+            "schemaCharacters": 426,
+            "declarationCharacters": 634,
+            "estimatedDeclarationTokens": 159
+          }
+        },
+        {
+          "name": "wiki_lint",
+          "description": "Check the wiki against the graph and files. Returns stale or missing pages and notes, invalid citations and broken links; does not judge prose contradictions.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "result": {
+                "type": "string",
+                "description": "A saved result directory, or a project directory: its newest saved graph under .octocode/octocode-graph, else the newest the per-user graph registry lists for it (a build with an output directory elsewhere)."
+              },
+              "path": {
+                "type": "string",
+                "description": "Which open viewer (its repository path or result directory); default: the most recently used."
+              },
+              "root": {
+                "type": "string",
+                "description": "Source root for citation checks on a saved result; default: the wiki root."
+              },
+              "top": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Also report missing notes on the highest-ranked N pages; zero (default) disables this additional check. All pages still receive structural checks."
+              },
+              "tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "Estimated JSON delivery budget (characters divided by four); default 4096. Whole oversized evidence is disclosed. Follow next.tool with next.arguments unchanged."
+              },
+              "cursor": {
+                "type": "string",
+                "description": "Opaque continuation from next.arguments. Replays the retained answer; keep the other arguments unchanged. Start without a cursor for a new answer."
+              }
+            },
+            "additionalProperties": false
+          },
+          "measurement": {
+            "descriptionCharacters": 158,
+            "schemaCharacters": 1198,
+            "declarationCharacters": 1408,
+            "estimatedDeclarationTokens": 352
+          }
+        }
+      ],
+      "totalToolDeclarationCharacters": 15220,
+      "wholeToolsListCharacters": 15243
+    }
+  }
+}

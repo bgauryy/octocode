@@ -13,8 +13,8 @@ Run `octocode-graph enrich <data.json> <manifest.json> <new-data.json>` from an 
 | `rollup-bundle` | A rollup or rolldown output bundle, dumped by the plugin below. Module sizes are rendered lengths in characters. |
 | `rolldown-analyze` | rolldown's `bundleAnalyzerPlugin` `analyze-data.json`. Its module sizes are the code before rendering, not bytes in the output: `bundle` says so and states no bundler overhead. |
 | `webpack-stats` | webpack's stats JSON (`webpack --json > stats.json`, `stats.toJson()`): chunks with their emitted files, modules with their sizes (after loaders, before minification: measure `module`), concatenated modules counted by their parts, `import()` children as dynamic loads. |
-| `codeql-sarif` | A SARIF 2.1.0 log of CodeQL path queries (`codeql database analyze … --format=sarif-latest`). Each thread flow of a result's `codeFlows` becomes `FLOWS_TO` steps; [data flow](provider-data-flow.md#data-flow). |
-| `joern-flows` | Joern `reachableByFlows` paths as JSON, one element per step with the flow table's columns (`nodeType`, `tracked`, `lineNumber`, `method`, `file`); [data flow](provider-data-flow.md#data-flow). |
+| `sarif` | A SARIF 2.1.0 log with path results. Each thread flow of a result's `codeFlows` becomes `FLOWS_TO` steps; [data flow](provider-data-flow.md#data-flow). |
+| `path-flows` | Analyzer paths as JSON, one element per step with the flow table's columns (`nodeType`, `tracked`, `lineNumber`, `method`, `file`); [data flow](provider-data-flow.md#data-flow). |
 | `cpuprofile` | A V8 `.cpuprofile` (`node --cpu-prof`, Chrome DevTools). `hot` ranks files and functions by time; [where the cost lands](provider-profiles.md#where-profile-cost-lands). |
 | `heapprofile` | A V8 sampling heap profile (`node --heap-prof`, `.heapprofile`). `hot --heap` ranks by sampled bytes. |
 

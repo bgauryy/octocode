@@ -43,7 +43,7 @@ fn a_query_from_another_workspace_names_both_homes() {
             row,
         )
         .expect("input contract");
-        let missing = execute_query(&row, &policy(&app, &dir.0), &context(), None, None)
+        let missing = execute_query(&row, &policy(&app, &dir.0), &context(), None, None, None)
             .expect("execute")
             .data;
         assert_eq!(missing["errorCode"], "notFound", "{missing}");
@@ -75,9 +75,16 @@ fn a_configured_home_outside_the_workspace_is_named_in_full() {
         json_fixture(r#"{"operation": "stats", "path": "."}"#),
     )
     .expect("input contract");
-    let missing = execute_query(&row, &policy(&app, &dir.0), &context(), None, Some(&home))
-        .expect("execute")
-        .data;
+    let missing = execute_query(
+        &row,
+        &policy(&app, &dir.0),
+        &context(),
+        None,
+        None,
+        Some(&home),
+    )
+    .expect("execute")
+    .data;
     assert_eq!(missing["errorCode"], "notFound", "{missing}");
     let error = missing["error"].as_str().expect("error");
     assert!(
@@ -106,7 +113,7 @@ fn a_home_outside_the_allowed_roots_is_never_named() {
         json_fixture(r#"{"operation": "stats", "path": "."}"#),
     )
     .expect("input contract");
-    let missing = execute_query(&row, &policy(&app, &app), &context(), None, None)
+    let missing = execute_query(&row, &policy(&app, &app), &context(), None, None, None)
         .expect("execute")
         .data;
     assert_eq!(missing["errorCode"], "notFound", "{missing}");
@@ -225,7 +232,7 @@ fn run_at(dir: &Path, home: Option<&Path>, tool: ToolId, row: Value) -> Value {
             &store,
         )
     } else {
-        execute_query(&row, &paths, &context(), None, home)
+        execute_query(&row, &paths, &context(), None, None, home)
     };
     let mut data = result.expect("execute").data;
     octocode_runtime_base::response::paths::shown_paths(true, &mut data, &paths, &Value::Null);

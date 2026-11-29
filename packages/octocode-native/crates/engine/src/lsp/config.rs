@@ -38,8 +38,8 @@ pub use user_config::{
     workspace_root_for_file,
 };
 pub use workspace_root::{
-    representative_skipped_dirs, representative_source_for, workspace_root_languages,
-    workspace_root_marker_names,
+    representative_skipped_dirs, representative_source_for, workspace_member_projects,
+    workspace_root_languages, workspace_root_marker_names,
 };
 
 #[cfg(test)]

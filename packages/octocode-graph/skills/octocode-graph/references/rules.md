@@ -2,7 +2,7 @@ Load when writing or running dependency rules over a saved graph (`octocode-grap
 
 # Dependency rules
 
-`octocode-graph check` evaluates a rules file over a saved graph and exits 1 when an `error` violation is new: one the baseline does not list. The vocabulary is [dependency-cruiser's](https://github.com/sverweij/dependency-cruiser/blob/main/doc/rules-reference.md) (`forbidden`, `allowed`, `required`, `reachable`, `circular`, `via`, `$1`), over every language the graph links and the packages it imports. Every violation carries the chain that proves it, each step with its import line and kinds.
+`octocode-graph check` evaluates a rules file over a saved graph and exits 1 when an `error` violation is new: one the baseline does not list. Rules use `forbidden`, `allowed`, `required`, `reachable`, `circular`, `via` and `$1` over every language the graph links and the packages it imports. Every violation carries the chain that proves it, each step with its import line and kinds.
 
 ```sh
 octocode-graph build . --lsp off                    # once; later: octocode-graph refresh <result-dir>
@@ -11,6 +11,8 @@ octocode-graph check . --write-baseline             # accept today's violations;
 octocode-graph check . --format sarif > graph.sarif # SARIF 2.1.0, each chain as codeFlows
 octocode-graph check . --since origin/main          # only what the change introduced
 ```
+
+Machine-readable check: <!-- graph-example: cli -->`octocode-graph check <result-dir> --rules <rules-file> --format json --tokens 256`.
 
 Every field of a rule: [rule fields](rule-fields.md). Baseline, output formats, exit codes and `--since` in CI: [rules in CI](rules-ci.md).
 

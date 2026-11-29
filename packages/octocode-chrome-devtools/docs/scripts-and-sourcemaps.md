@@ -2,9 +2,42 @@
 
 Two `check` recipes read what a page runs. Both save evidence to files in the run folder; stdout carries an index only.
 
+## List before fetching source
+
+For script metadata without downloading every bundle, run a `listen` step on the selected page. Its domain is enabled after the consecutive listener group is installed, so initial Debugger replay is captured. The listener file is `events-scripts.jsonl`; each row has `at`, `params` and `sessionId`.
+
+```json chrome=run
+{"connection":{"port":9222,"target":"<observed-target-id>"},"plan":{"steps":[{"op":"listen","id":"scripts","event":"Debugger.scriptParsed"}]}}
+```
+
+Filter that file with `query`: `format:"jsonl"`, `where:[{path:"/params/url",op:"contains",value:"<observed-script-fragment>"}]`, and optionally `select:["/params/scriptId","/params/url","/params/sourceMapURL"]`. A listener records metadata only. Keep the browser and target unchanged: a `scriptId` belongs to its debugger target and can become stale after navigation. For the chosen ID, a `run` step `{"op":"cdp","method":"Debugger.getScriptSource","params":{"scriptId":"<observed-id>"},"save":"chosen-script.json"}` saves the complete raw result. Read `/scriptSource` or search that saved file. `script-sources` below is the complete-source capture for all matching observed scripts; it has no metadata-only option.
+
+## From a browser error to local code
+
+1. Keep the failing page URL, target/session, script URL or ID, message and frame location from `dev-check`, `console-log` or a Runtime event. Search existing captures first. When a stack location is available, inspect that script's source-map metadata before fetching unrelated bundles.
+2. Call `check` with `recipe:"source-map"`, `options:{SOURCEMAP_SCRIPT:"<observed-script-id-or-exact-url>",SOURCEMAP_POSITIONS:"12:4",SOURCEMAP_SAVE_SOURCES:true}` on the same target. Replace `12:4` with the converted generated position:
+
+| Location source | Recipe line | Recipe column |
+|---|---|---|
+| Raw CDP `lineNumber`, `columnNumber` | Add 1 | Unchanged |
+| `dev-check` formatted stack line and column | Unchanged | Subtract 1 |
+| Recipe result `original.line`, `original.column` | Already 1-based | Already 0-based |
+
+3. Read `source-map-index.json` with `query` (the object is one row), or filter its `/sources` rows. Match a position's `original.sourceIndex` to the source row's `index`; keep `source`, `sourceUrl`, mapped line/column and `savedAs`. A rooted source name or resolved source URL is not proof of a local filesystem path. Duplicate declared names remain separate by index; embedded files use separate source-index directories.
+4. Locate the candidate in the workspace with Octocode `structureSearch` by its observed basename. Use `localSearch` for the mapped symbol or a distinctive embedded-source span, then `localFetch` to compare the declaration and surrounding logic. Inspect `lspSearch` references/callers at that verified local symbol before editing. Source maps can describe a different build or revision; when bytes or behavior disagree, report that mismatch and resolve the build identity before attributing the error to this checkout.
+
+```sh
+npx -y octocode-mcp structureSearch '{"queries":[{"operation":"files","path":"<workspace>","include":["*observed-file.ts"]}]}'
+npx -y octocode-mcp localSearch '{"queries":[{"path":"<observed-candidate-file>","matchString":["<mapped-symbol-or-source-span>"]}]}'
+npx -y octocode-mcp localFetch '{"queries":[{"path":"<observed-candidate-file>","matchString":["<observed-declaration>"],"block":true}]}'
+npx -y octocode-mcp lspSearch '{"queries":[{"operation":"callers","path":"<verified-local-file>","symbolName":"<verified-symbol>","line":12}]}'
+```
+
+Replace line 12 with the verified local line, not the generated stack line. Fix the local owning logic, run its focused regression, rebuild/reload that application, then replay the original browser action and inspect the new console/network outcome. Missing maps, missing `sourcesContent`, unmapped spans, and unsupported URL-referenced map sections remain explicit gaps; they do not justify a guessed source file or line.
+
 ## `script-sources`
 
-`check --recipe script-sources` enables the Debugger before it loads anything, so every `scriptParsed` event is seen. Without `SCRIPTS_URL` or `SCRIPTS_RELOAD` it reads the current page (Chrome replays the scripts that already exist).
+`check --recipe script-sources` enables the Debugger before its optional load and records scripts reported by that target/session. A fresh navigation or reload waits for that document's load; failure or timeout fails the capture. Without `SCRIPTS_URL` or `SCRIPTS_RELOAD` it reads the current page immediately after Chrome replays scripts that already exist. Inline and eval scripts are excluded unless `SCRIPTS_INLINE` is true. Scripts loaded after document load, by later interactions, in workers or in separate frame targets need their own capture. For asynchronous content, first act and verify a task-specific `after`, then capture the current page. This inventory is not a list of every script the site can ever execute.
 
 | Option | Effect |
 |---|---|
@@ -15,10 +48,12 @@ Two `check` recipes read what a page runs. Both save evidence to files in the ru
 
 Output in the run folder:
 
-- `scripts.json`: one row per script: `n`, `scriptId`, `url`, `length` (UTF-16 units), `hash`, `sourceMapURL`, `isModule`, `hasSourceURL`, `startLine`, `endLine`, `executionContextId`, `inline`, plus `file`, `bytes` (UTF-8) and `sha256` of the saved source.
+- `scripts.json`: one row per script: `n`, `scriptId`, `url`, `length` (UTF-16 units), `hash`, `sourceMapURL`, `isModule`, `hasSourceURL`, `startLine`, `endLine`, `executionContextId`, `frameId` when Chrome supplies it, `inline`, plus `file`, `bytes` (UTF-8) and `sha256` of the saved source.
 - `scripts/<n>-<hash>.js`: the full source from `Debugger.getScriptSource`. Never truncated; a large file is whole and its size is in `bytes`.
 
 Stdout: `[METRIC] SCRIPTS`, up to `MAX_STDOUT_ITEMS` (default 10) lines `[SCRIPT] n url bytes sourceMap=yes|no`, the `[ARTIFACT]`/`[NEXT]` lines that query `scripts.json` for the rest, and a `[FINDING]` for a script whose source could not be read. Source text is never printed.
+
+Filter `scripts.json` by `/url` or `/sourceMapURL` with `query`, then search the returned script directory with Octocode `localSearch`; use `view: "files"` to locate candidates before reading matching lines. A minified bundle can be one long line: search gives a window, not the entire bundle. Resolve its source map when available or read the saved file through byte-window continuations. Keep each inventory row's `bytes`, `sha256` and any `error`; an unreadable source is a coverage gap, not an empty script. [Exact search commands](evidence-files.md#capture-once-then-search)
 
 ## `source-map`
 
@@ -33,15 +68,17 @@ Stdout: `[METRIC] SCRIPTS`, up to `MAX_STDOUT_ITEMS` (default 10) lines `[SCRIPT
 
 Position convention: generated line is 1-based and column is 0-based (Chrome's column). The original `line` is 1-based and `column` 0-based. A position maps to the nearest mapping at or before its column on the same line.
 
+Regular maps and embedded indexed maps (`sections:[{offset:{line,column},map:{...}}]`) are supported, including nested sections. Section offsets are zero-based; the column offset applies only to the child map's first generated line. Sources and names flatten in section order with distinct indexes, and each child keeps its own `sourceRoot` and embedded content. Empty sections and unmapped gaps do not inherit a preceding source. Offsets must be ordered nonnegative safe integers; represented overlaps and unsafe sums fail. `section.url` is explicitly unsupported and is never fetched. The resolver returns one match at a generated position, not every possible mapping at a duplicate coordinate.
+
 Map access:
 
 - `data:` URIs (base64 or percent-encoded) decode locally.
 - `http(s)` maps load through the connected Chrome (`Network.loadNetworkResource` plus `IO.read`, with its cookies, cache and proxy), only when the map shares the script's origin. A different origin is refused (`SOURCEMAP_REFUSED`). A failed load reports the resource's `netError` or HTTP status; a Chrome without `Network.loadNetworkResource` fails naming that method, with no HTTP fallback.
 - The script sandbox has no network exemption: fetch, WebSocket, TCP, dns and dgram stay loopback-only, so recipe and custom code reach the network only through the browser.
 
-Output: `<script name>.map.json` (the map as served, `sourcesContent` kept), `source-map-index.json` (sources with `hasContent`, `savedAs`, and mapped positions), `[POSITION] 2:3 -> src/b.ts:6:2 name`, and `[SOURCE]` lines when listed.
+Output: `<script name>.map.json` (the map as served, `sourcesContent` kept), `source-map-index.json` (source rows with `index`, rooted `source`, resolved `sourceUrl`, `hasContent`, `savedAs`, and positions whose `original.sourceIndex` joins to that index; `frameId` when known), `[POSITION] 2:3 -> src/b.ts:6:2 name`, and `[SOURCE]` lines when listed. External-map URLs resolve against the map URL; inline-map sources resolve against the script URL. An explicitly unmapped segment remains unmapped instead of borrowing a prior segment's source.
 
-Saved sources: each `sources` entry is reduced to a relative path (scheme, drive letters, empty, `.` and `..` segments dropped; unusual characters become `_`) and confined to `sources/`, so a source like `../../etc/passwd` lands at `sources/etc/passwd`.
+Saved sources: each `sources` entry is reduced to a relative path (scheme, drive letters, empty, `.` and `..` segments dropped; unusual characters become `_`) and confined to `sources/<sourceIndex>/`. At index 0 a source like `../../etc/passwd` lands at `sources/0/etc/passwd`. Separate index directories prevent duplicate or sanitized names from overwriting one another. Missing embedded content has no saved source file.
 
 Findings and exit codes:
 
@@ -49,7 +86,7 @@ Findings and exit codes:
 |---|---|---|
 | `SOURCEMAP_MISSING` | Script has no `sourceMappingURL` | 0 |
 | `SOURCEMAP_POSITION_UNMAPPED` | No mapping on that generated line at or before the column | 0 |
-| `SOURCEMAP_MALFORMED` / `SOURCEMAP_UNAVAILABLE` | Map is invalid, indexed (`sections`), or could not be fetched | 1 |
+| `SOURCEMAP_MALFORMED` / `SOURCEMAP_UNAVAILABLE` | Map is invalid, uses unsupported URL-referenced sections, or could not be fetched | 1 |
 | `SOURCEMAP_REFUSED` | Foreign-origin or unsupported-scheme map | 1 |
 | `SOURCEMAP_SCRIPT_NOT_FOUND` / `_AMBIGUOUS` | No script, or several URLs match | 1 |
 | `SOURCEMAP_POSITION_INVALID` | A position is not `line:col` with line >= 1 | 1 |

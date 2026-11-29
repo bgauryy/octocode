@@ -3,9 +3,10 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
-/// Tree-only fields are rejected on refs and languages (ref also on languages).
+/// Tree-only fields have no effect on refs and languages (ref also on
+/// languages): the row is not refused, and a warning names the dropped field.
 #[tokio::test]
-async fn refs_and_languages_reject_tree_fields() {
+async fn refs_and_languages_drop_tree_fields_with_a_warning() {
     let workspace = Workspace::new();
     let runtime = workspace.runtime(&[("GITHUB_API_URL", "http://127.0.0.1:9/api/v3".into())]);
     for (operation, field) in [
@@ -17,26 +18,22 @@ async fn refs_and_languages_reject_tree_fields() {
         for (key, value) in field.as_object().expect("field") {
             query[key] = value.clone();
         }
-        let error = call(&runtime, "ghStructure", query)
+        let out = call(&runtime, "ghStructure", query)
             .await
-            .expect_err("unsupported operation field");
-        assert_eq!(error.code, ErrorCode::InvalidInput);
-        let payload = error
-            .payload
-            .as_deref()
-            .expect("actionable validation payload");
-        let message = payload["error"].as_str().expect("repair guidance");
+            .expect("a field with no effect does not refuse the row");
         let key = field
             .as_object()
             .expect("field")
             .keys()
             .next()
             .expect("field name");
-        assert!(message.contains(key), "{message}");
-        assert!(
-            crate::support::checks::leads(payload).is_empty(),
-            "no guessed repair: {payload}"
-        );
+        let said = out.structured_content["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|warning| warning.as_str())
+            .any(|warning| warning.contains(&format!("{key} dropped: it needs operation")));
+        assert!(said, "{operation} {key}: {}", out.structured_content);
     }
     runtime.close().await;
 }

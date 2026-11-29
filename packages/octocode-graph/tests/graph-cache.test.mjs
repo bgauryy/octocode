@@ -24,7 +24,7 @@ const FAKE = String.raw`#!/usr/bin/env node
 ${fakeCatalog}
 const { createHash } = require('node:crypto');
 const { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } = require('node:fs');
-const { join, relative } = require('node:path');
+const { join, relative, basename } = require('node:path');
 const [root, log] = [process.env.FAKE_ROOT, process.env.FAKE_LOG];
 const a = process.argv.slice(2), print = (v) => console.log(JSON.stringify(v));
 const out = (data) => print({ results: [{ index: 0, data }] });
@@ -34,8 +34,8 @@ const code = (dir) => list(dir).filter((p) => p.endsWith('.ts')).toSorted();
 function graph(dir) {
   const files = code(dir), W = [], S = [];
   // Two declarations per file: lookups of one file's declarations run concurrently.
-  for (const f of files) S.push({ id: f + '#' + f[0], path: f, symbolName: f[0], kind: 'function', line: 1, endLine: 1, exported: true }, { id: f + '#' + f[0] + '2', path: f, symbolName: f[0] + '2', kind: 'function', line: 2, endLine: 2, exported: true });
-  if (files.includes('a.ts') && files.includes('b.ts')) W.push({ edge: 'imports', from: 'a.ts', to: 'b.ts', path: 'a.ts', line: 1, confidence: 'high' }, { edge: 'calls', from: 'a.ts#a', to: 'b.ts#b', path: 'a.ts', line: 1, confidence: 'high' });
+  for (const f of files) S.push({ id: f + '#' + basename(f)[0], path: f, symbolName: basename(f)[0], kind: 'function', line: 1, endLine: 1, exported: true }, { id: f + '#' + basename(f)[0] + '2', path: f, symbolName: basename(f)[0] + '2', kind: 'function', line: 2, endLine: 2, exported: true });
+  if (files.includes('pkg/a/a.ts') && files.includes('pkg/a/b.ts')) W.push({ edge: 'imports', from: 'pkg/a/a.ts', to: 'pkg/a/b.ts', path: 'pkg/a/a.ts', line: 1, confidence: 'high' }, { edge: 'calls', from: 'pkg/a/a.ts#a', to: 'pkg/a/b.ts#b', path: 'pkg/a/a.ts', line: 1, confidence: 'high' });
   return { files, W, S };
 }
 const page = (rows) => out({ graph: { id: row.graph }, rows });
@@ -179,15 +179,15 @@ test('V15: a second build of an unchanged tree pages no chunk and probes no decl
     'pkg/c/c.ts#c2',
   ]);
   assert.deepEqual(first.summary.cache.lsp, { hit: 0, miss: 6 });
-  assert.deepEqual(first.summary.cache.chunks, { hit: 0, miss: 2 });
-  assert.equal(first.chunk('pkg-a').reason.part, 'none');
+  assert.deepEqual(first.summary.cache.chunks, { hit: 0, miss: 1 });
+  assert.equal(first.chunk('root').reason.part, 'none');
 
   const second = build();
   assert.equal(second.pages, 0, 'no chunk is paged again');
   assert.deepEqual(second.probes, [], 'no LSP probe runs');
   assert.deepEqual(second.summary.cache, {
     enabled: true,
-    chunks: { hit: 2, miss: 0 },
+    chunks: { hit: 1, miss: 0 },
     lsp: { hit: 6, miss: 0 },
   });
   assert.deepEqual(
@@ -207,13 +207,13 @@ test('V15: a second build of an unchanged tree pages no chunk and probes no decl
     'the cached answer confirms the call'
   );
   // The restored chunk has its result and evidence in the new directory.
-  for (const id of ['pkg-a', 'pkg-c']) {
+  for (const id of ['root']) {
     assert.ok(existsSync(join(second.out, 'chunks', id, 'data.json.gz')));
     assert.ok(
       existsSync(join(second.out, 'chunks', id, 'evidence', 'ingest.json.gz'))
     );
   }
-  assert.match(second.stderr, /cache chunk pkg-a hit/);
+  assert.match(second.stderr, /cache chunk root hit/);
 });
 
 test('V15: one file, the engine, one option and an outside config each miss exactly the keys that hold them', () => {
@@ -226,44 +226,35 @@ test('V15: one file, the engine, one option and an outside config each miss exac
     'export function b() { return 1; }\n'
   );
   const file = build();
-  assert.equal(file.chunk('pkg-a').state, 'miss');
-  assert.deepEqual(file.chunk('pkg-a').reason.part, 'file');
+  assert.equal(file.chunk('root').state, 'miss');
+  assert.deepEqual(file.chunk('root').reason.part, 'file');
   assert.match(
-    file.chunk('pkg-a').reason.detail,
-    /^b\.ts [0-9a-f]{12} → [0-9a-f]{12}$/
+    file.chunk('root').reason.detail,
+    /^pkg\/a\/b\.ts [0-9a-f]{12} → [0-9a-f]{12}$/
   );
-  assert.equal(file.chunk('pkg-c').state, 'hit');
-  assert.deepEqual(
-    file.probes,
-    ['pkg/a/a.ts#a', 'pkg/a/b.ts#b', 'pkg/a/b.ts#b2'],
-    'a.ts#a points into b.ts; a.ts#a2 and c.ts are reused'
-  );
-  assert.deepEqual(file.summary.cache.lsp, { hit: 3, miss: 3 });
+  assert.equal(file.probes.length, 6, 'a source edit invalidates the repository binding context, including empty answers');
+  assert.deepEqual(file.summary.cache.lsp, { hit: 0, miss: 6 });
   assert.equal(file.lsp('pkg/a/b.ts').reason.part, 'file');
-  assert.equal(file.lsp('pkg/a/a.ts').reason.part, 'callee');
-  assert.equal(file.lsp('pkg/c/c.ts').state, 'hit');
+  assert.equal(file.lsp('pkg/a/a.ts').reason.part, 'context');
+  assert.equal(file.lsp('pkg/c/c.ts').reason.part, 'context');
 
   // The engine: a new executable misses every chunk and every answer.
   writeFileSync(cli, `${readFileSync(cli, 'utf8')}\n// engine v2\n`, {
     mode: 0o755,
   });
   const engine = build();
-  for (const id of ['pkg-a', 'pkg-c'])
+  for (const id of ['root'])
     assert.equal(engine.chunk(id).reason.part, 'engine');
   assert.equal(engine.probes.length, 6);
   assert.equal(engine.lsp('pkg/c/c.ts').reason.part, 'engine');
 
   // One option that changes output: every chunk's exclude list.
   const option = build('--exclude', 'generated');
-  for (const id of ['pkg-a', 'pkg-c'])
+  for (const id of ['root'])
     assert.equal(option.chunk(id).reason.part, 'option exclude');
-  assert.deepEqual(
-    option.probes,
-    [],
-    'an exclude changes no declaration: the answers stay'
-  );
+  assert.equal(option.probes.length, 6, 'a different snapshot scope invalidates all binding answers');
   // Back to the default options: both entries are still there.
-  assert.deepEqual(build().summary.cache.chunks, { hit: 2, miss: 0 });
+  assert.deepEqual(build().summary.cache.chunks, { hit: 1, miss: 0 });
 
   // A config the engine reads outside every chunk (the root manifest) misses through the entries' inputs.
   writeFileSync(
@@ -271,8 +262,8 @@ test('V15: one file, the engine, one option and an outside config each miss exac
     '{"name":"root","private":true,"workspaces":["pkg/*"]}\n'
   );
   const config = build();
-  for (const id of ['pkg-a', 'pkg-c']) {
-    assert.equal(config.chunk(id).reason.part, 'input');
+  for (const id of ['root']) {
+    assert.equal(config.chunk(id).reason.part, 'file');
     assert.match(config.chunk(id).reason.detail, /package\.json/);
   }
   assert.equal(config.lsp('pkg/c/c.ts').reason.part, 'configs');
@@ -282,7 +273,7 @@ test('V15: --no-cache neither reads nor writes; a corrupt entry is a logged miss
   const { home, build } = setup();
   const off = build('--no-cache');
   assert.equal(off.summary.cache.enabled, false);
-  assert.equal(off.chunk('pkg-a').state, 'off');
+  assert.equal(off.chunk('root').state, 'off');
   assert.ok(
     !existsSync(join(home, 'graph-cache', 'chunks')),
     'nothing is written'
@@ -294,7 +285,7 @@ test('V15: --no-cache neither reads nor writes; a corrupt entry is a logged miss
     for (const k of readdirSync(join(chunks, s)))
       writeFileSync(join(chunks, s, k, 'meta.json'), '{not json');
   const again = build();
-  assert.equal(again.chunk('pkg-a').state, 'miss');
+  assert.equal(again.chunk('root').state, 'miss');
   assert.ok(again.pages > 0);
   const notes = readFileSync(join(again.out, 'events.jsonl'), 'utf8')
     .split('\n')
@@ -307,7 +298,7 @@ test('V15: --no-cache neither reads nor writes; a corrupt entry is a logged miss
   );
   assert.deepEqual(
     build().summary.cache.chunks,
-    { hit: 2, miss: 0 },
+    { hit: 1, miss: 0 },
     'and rewritten'
   );
 });
@@ -333,7 +324,7 @@ test('V16: cache stats counts entries; prune --max-bytes evicts the least recent
     };
   };
   const stats = run('stats').out;
-  assert.equal(stats.byKind.chunk.entries, 3, 'pkg-a once, pkg-c twice');
+  assert.equal(stats.byKind.chunk.entries, 2, 'one shared snapshot per source revision');
   assert.ok(stats.byKind.lsp.entries >= 3);
   assert.equal(
     stats.entries,
@@ -406,11 +397,11 @@ test('V15: a refresh fills the shared cache, so a build of the refreshed tree in
     { encoding: 'utf8', cwd: root, env }
   );
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(JSON.parse(r.stdout).chunks, ['pkg-c']);
+  assert.deepEqual(JSON.parse(r.stdout).chunks, ['root']);
   const after = build();
   assert.equal(after.pages, 0, 'the chunk the refresh rebuilt is reused');
   assert.deepEqual(after.probes, []);
-  assert.deepEqual(after.summary.cache.chunks, { hit: 2, miss: 0 });
+  assert.deepEqual(after.summary.cache.chunks, { hit: 1, miss: 0 });
 });
 
 // The package ships without the config contract, so it spells the setting variables itself; a variable the

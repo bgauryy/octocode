@@ -10,6 +10,7 @@
 // field but doc, over its call-graph symbols.
 import type { QueryData } from './query-index.ts';
 import { fileOf } from '../ids.ts';
+import { invalidateQueryReplay } from './query-replay.ts';
 
 /** A declaration as the index reads it: a data.json symbol, or a declaration the sidecar adds. */
 export interface SearchSymbol {
@@ -49,6 +50,7 @@ const sources = new WeakMap<object, SidecarSource>();
 export function attachSearchIndex(D: QueryData, source: SidecarSource) {
   sources.set(D, source);
   indexes.delete(D);
+  invalidateQueryReplay(D);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

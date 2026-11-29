@@ -32,7 +32,7 @@ pub(super) fn row(
         return RowOutcome::Preview(json!({"preview":preview}));
     }
     let mut selection = declared_selection(row, evaluator);
-    let mut ceiling = row.max_requests;
+    let mut price = None;
     if let Input::Judge(target) = &row.input
         && row.assets.is_none()
         && !row.per_item
@@ -51,20 +51,27 @@ pub(super) fn row(
                     selection.insert("captured".into(), prepared.sent(row).into_owned());
                 }
                 let plan = prepared.plan(evaluator, row);
-                let price = match super::admission::admit(
-                    row.max_requests,
-                    plan,
-                    plan.first,
-                    evaluator.retry_room(),
-                ) {
-                    Ok(admitted) => admitted.price.ceiling,
-                    Err(over) => over.price.ceiling,
-                };
-                ceiling = row.max_requests.or(price);
+                price = Some(
+                    match super::admission::admit(
+                        row.max_requests,
+                        plan,
+                        plan.first,
+                        evaluator.retry_room(),
+                    ) {
+                        Ok(admitted) => admitted.price,
+                        Err(over) => over.price,
+                    },
+                );
             }
             Ok(None) => {}
             Err(out) => return *out,
         }
+    } else if let Input::Judge(Target::Content(Value::Array(items))) = &row.input
+        && row.per_item
+        && row.assets.is_none()
+        && !items.is_empty()
+    {
+        price = Some(units::preview_items_price(evaluator, row, items));
     } else if let Input::Judge(Target::Source(source)) = &row.input
         && row.assets.is_none()
         && !row.collapse
@@ -93,6 +100,12 @@ pub(super) fn row(
                 let units = units::page_unit_states(&data, &source["query"]);
                 selection.insert("units".into(), json!(units.len()));
                 selection.insert("captured".into(), Value::Array(units));
+                price = Some(units::preview_price(
+                    evaluator,
+                    row,
+                    &data,
+                    &source["query"],
+                ));
             }
             Err(error) => return evaluate::rejected(error, None),
         }
@@ -106,7 +119,17 @@ pub(super) fn row(
     preview["redaction"] = json!(format!(
         "Screened selection contains {markers} redaction markers. Source selectors without captured text are unresolved. PNG/JPEG pixels can be sent without text redaction."
     ));
-    if let Some(ceiling) = ceiling {
+    // The first round and its bound are the live row's own plan, read from
+    // text captured here; a source still to be fetched has none.
+    if let Some(price) = price {
+        preview["requestsPlanned"] = json!(price.planned);
+        if let Some(tokens) = price.tokens {
+            preview["inputTokensAtMost"] = json!(tokens);
+        }
+        if let Some(ceiling) = row.max_requests.or(price.ceiling) {
+            preview["requestsCeiling"] = json!(ceiling);
+        }
+    } else if let Some(ceiling) = row.max_requests {
         preview["requestsCeiling"] = json!(ceiling);
     }
     RowOutcome::Preview(json!({"preview":preview}))
@@ -124,8 +147,7 @@ fn declared_selection(row: &Row, evaluator: &Evaluator) -> Map<String, Value> {
         "source",
         "assets",
         "resources",
-        "perItem",
-        "perHit",
+        "each",
         "collapse",
         "model",
         "longContext",

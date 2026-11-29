@@ -23,14 +23,15 @@ import type {
 
 /** The state field an action must change, and the value it must reach. */
 function expectation(
-  step: DomStep
-): { field: string; want: unknown; loose?: boolean } | null {
+  step: DomStep,
+  details: StepDetails
+): { field: string; want: unknown } | null {
   if (step.action === 'fill' || step.action === 'type')
     return { field: 'value', want: step.value };
   if (step.action === 'check' || step.action === 'uncheck')
     return { field: 'checked', want: step.action === 'check' };
   if (step.action === 'select')
-    return { field: 'selected', want: step.value, loose: true };
+    return { field: 'selectedOptions', want: [details.selectedOption] };
   if (step.action === 'upload')
     return {
       field: 'files',
@@ -125,14 +126,10 @@ async function stateAfter(
 }
 
 function verifyExpectation(step: DomStep, details: StepDetails) {
-  const exp = expectation(step);
+  const exp = expectation(step, details);
   if (!exp) return;
   const got = details.after?.state?.[exp.field];
-  const ok = exp.loose
-    ? String(got ?? '')
-        .toLowerCase()
-        .includes(String(exp.want).toLowerCase()) || got === exp.want
-    : got === exp.want;
+  const ok = JSON.stringify(got) === JSON.stringify(exp.want);
   details.verified = ok;
   details.expected = { [exp.field]: exp.want, got };
 }
@@ -158,15 +155,31 @@ async function actPending(
   cdp: Session,
   step: DomStep,
   details: StepDetails,
-  { objectId, log }: { objectId: string | null; log: DomContext['log'] }
+  {
+    objectId,
+    log,
+    deadlineAt,
+  }: {
+    objectId: string | null;
+    log: DomContext['log'];
+    deadlineAt: number;
+  }
 ) {
   details.pending = false;
   try {
-    details.operation = await performTrusted(cdp, step, details, objectId);
+    details.operation = await performTrusted(
+      cdp,
+      step,
+      details,
+      objectId,
+      deadlineAt
+    );
   } catch (error) {
     details.operation = 'input-failed';
     details.error = errorMessage(error);
-    details.outcomeUncertain = true;
+    details.outcomeUncertain = !(
+      error instanceof Error && 'inputNotDispatched' in error
+    );
     log(`[FINDING] DOM_INPUT_FAILED ${details.error}`);
   }
 }
@@ -178,9 +191,14 @@ export async function runStep(
   effects: DomEffects,
   ctx: DomContext
 ): Promise<LocatedStep> {
+  const deadlineAt = waitEndsAt(ctx.cfg, Date.now());
   const { label, details, objectId } = await locateWhenReady(cdp, step, ctx);
   if (details.pending)
-    await actPending(cdp, step, details, { objectId, log: ctx.log });
+    await actPending(cdp, step, details, {
+      objectId,
+      log: ctx.log,
+      deadlineAt,
+    });
   details.acted = details.operation === DONE[step.action];
   if (details.acted)
     await settleAndVerify(cdp, step, details, {

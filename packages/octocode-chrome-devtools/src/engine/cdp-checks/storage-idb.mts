@@ -12,23 +12,24 @@ type RemoteObject = {
   description?: string;
 };
 
-/** A remote value as plain data: primitives directly, objects by value, else their description. */
+/** A remote value as plain data; an unavailable value must not become a description. */
 async function plain(cdp: Session, remote?: RemoteObject): Promise<unknown> {
   if (!remote) return null;
   if ('value' in remote) return remote.value;
   if (remote.objectId) {
-    try {
-      const out = await cdp.send('Runtime.callFunctionOn', {
-        objectId: remote.objectId,
-        functionDeclaration: 'function(){return this}',
-        returnByValue: true,
-      });
-      if (out.result && 'value' in out.result) return out.result.value;
-    } catch {
-      // Fall through to the description.
-    }
+    const out = await cdp.send('Runtime.callFunctionOn', {
+      objectId: remote.objectId,
+      functionDeclaration: 'function(){return this}',
+      returnByValue: true,
+    });
+    if (out.result && 'value' in out.result) return out.result.value;
+    throw new Error(
+      `IndexedDB value could not be serialized: ${out.exceptionDetails?.text ?? remote.description ?? 'no by-value result'}`
+    );
   }
-  return remote.description ?? null;
+  throw new Error(
+    'IndexedDB value could not be serialized: no value or object handle'
+  );
 }
 
 /** Entries in one store: Chrome's exact metadata count, else a page-by-page walk. */
@@ -44,7 +45,8 @@ async function countEntries(
       databaseName,
       objectStoreName,
     });
-    if (Number.isSafeInteger(meta.entriesCount)) return meta.entriesCount;
+    if (Number.isSafeInteger(meta.entriesCount) && meta.entriesCount >= 0)
+      return meta.entriesCount;
   } catch {
     // The walk below counts the same entries.
   }
@@ -59,6 +61,10 @@ async function countEntries(
     });
     skip += page.objectStoreDataEntries?.length ?? 0;
     if (!page.hasMore) return skip;
+    if (!page.objectStoreDataEntries?.length)
+      throw new Error(
+        'IndexedDB count pagination made no progress while hasMore is true'
+      );
   }
 }
 
@@ -71,19 +77,27 @@ async function firstRecords(
   limit: number,
   includeValues: boolean
 ) {
-  const page = await cdp.send('IndexedDB.requestData', {
-    ...scope,
-    databaseName,
-    objectStoreName,
-    skipCount: 0,
-    pageSize: limit,
-  });
   const rows = [];
-  for (const entry of (page.objectStoreDataEntries ?? []).slice(0, limit))
-    rows.push({
-      key: await plain(cdp, entry.key),
-      value: shownValue(await plain(cdp, entry.value), includeValues),
+  while (rows.length < limit) {
+    const page = await cdp.send('IndexedDB.requestData', {
+      ...scope,
+      databaseName,
+      objectStoreName,
+      skipCount: rows.length,
+      pageSize: limit - rows.length,
     });
+    const entries = page.objectStoreDataEntries ?? [];
+    for (const entry of entries.slice(0, limit - rows.length))
+      rows.push({
+        key: await plain(cdp, entry.key),
+        value: shownValue(await plain(cdp, entry.value), includeValues),
+      });
+    if (!page.hasMore) break;
+    if (!entries.length)
+      throw new Error(
+        'IndexedDB record pagination made no progress while hasMore is true'
+      );
+  }
   return rows;
 }
 

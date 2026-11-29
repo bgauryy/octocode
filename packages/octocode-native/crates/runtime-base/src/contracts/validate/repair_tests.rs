@@ -118,7 +118,7 @@ fn every_misuse_shape_gets_a_one_line_repair() {
         (
             "structureSearch",
             json_fixture(r#"{"queries": [{"operation": "files", "sort": "bytes"}]}"#),
-            r#"queries.0.sort: Expected object {by: name|path|modifiedAt|bytes|totalLines|traversal, order: asc|desc}; send {"by":"bytes"}"#,
+            r#"queries.0.sort: Expected object {by: traversal|modifiedAt|bytes|totalLines|name|path, order: asc|desc}; send {"by":"bytes"}"#,
         ),
         (
             "localFetch",
@@ -159,23 +159,6 @@ fn every_misuse_shape_gets_a_one_line_repair() {
             "localFetch",
             json_fixture(r#"{"queries": [{"path": "a.ts", "snapshot": "s"}]}"#),
             "queries.0.snapshot: snapshot is private progress; copy the issued cursor from next.*.",
-        ),
-        (
-            "lspSearch",
-            json_fixture(
-                r#"{
-                    "queries": [
-                        {
-                            "operation": "definition",
-                            "path": "a.ts",
-                            "symbolName": "x",
-                            "line": 1,
-                            "symbolFuzzy": "y"
-                        }
-                    ]
-                }"#,
-            ),
-            r#"'symbolFuzzy' is not allowed in this form of queries[0]; it requires operation:"workspaceSymbol". To anchor a symbol of one file, send symbolName and path (and line) instead."#,
         ),
         (
             // A form-specific field names the selector that admits it, not the
@@ -738,7 +721,8 @@ fn a_view_the_operation_does_not_take_is_blamed_not_the_operation() {
 /// The envelope `tool` answers `sent` with, read as the runtime reads it
 /// (repaired, then validated), and its error and detail lines.
 pub(super) fn answered(tool: &str, sent: &Value) -> (Value, Vec<String>) {
-    let sent = &crate::contracts::normalized_input(tool, sent.clone()).0;
+    // As sent: the readings that run and warn are `normalize`'s own tests; what
+    // is left here is what validation still refuses.
     let error = match prepare_rows(tool, sent.clone()) {
         Err(error) => error,
         Ok(rows) => rows
@@ -753,6 +737,72 @@ pub(super) fn answered(tool: &str, sent: &Value) -> (Value, Vec<String>) {
         .map(str::to_owned)
         .collect();
     (envelope, lines)
+}
+
+/// A call as the runtime reads it: normalized first (what runs and warns is
+/// read, not refused), then validated. Returns the warnings the reading made,
+/// the row normalization leaves, and the first refusal when one remains.
+pub(super) fn read_as_runtime(tool: &str, sent: &Value) -> (Vec<String>, Value, Option<String>) {
+    let (input, notes) = crate::contracts::normalized_input(tool, sent.clone());
+    let refusal = match prepare_rows(tool, input.clone()) {
+        Err(error) => Some(error),
+        Ok(rows) => rows.into_iter().find_map(Result::err),
+    }
+    .map(|error| {
+        let envelope = format_input_error(tool, &error, &input);
+        envelope["error"].as_str().unwrap_or_default().to_owned()
+    });
+    (notes, input, refusal)
+}
+
+/// A field no operation of the row uses runs without it: the row normalizes,
+/// says so, keeps every other field and then validates, where the strict
+/// contract alone would refuse the call.
+#[test]
+fn a_dropped_field_normalizes_warns_keeps_the_row_and_validates() {
+    for (tool, row, field) in [
+        (
+            "localSearch",
+            json!({"path": ".", "matchString": ["x"], "unique": "list"}),
+            "unique",
+        ),
+        (
+            "graphQuery",
+            json!({"operation": "stats", "path": ".", "depth": 2}),
+            "depth",
+        ),
+        (
+            "lspSearch",
+            json!({"operation": "diagnostic", "path": "a.ts", "locals": true}),
+            "locals",
+        ),
+        (
+            "ghSearchCode",
+            json!({"owner": "a", "keywords": ["x"], "ref": "main"}),
+            "ref",
+        ),
+    ] {
+        let sent = json!({"queries": [row.clone()]});
+        // As sent the strict contract refuses; as the runtime reads it, it runs.
+        let strict = prepare_rows(tool, sent.clone())
+            .map(|rows| rows.into_iter().any(|row| row.is_err()))
+            .unwrap_or(true);
+        assert!(strict, "{tool}: strict validation refuses {sent}");
+        let (notes, input, refusal) = read_as_runtime(tool, &sent);
+        assert_eq!(refusal, None, "{tool}: {input}");
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains(&format!("{field} dropped: "))),
+            "{tool}: {notes:?}"
+        );
+        assert!(input["queries"][0].get(field).is_none(), "{tool}: {input}");
+        for (key, value) in row.as_object().expect("row") {
+            if key != field {
+                assert_eq!(&input["queries"][0][key], value, "{tool} {key}");
+            }
+        }
+    }
 }
 
 /// An anchored operation without `line` is admitted (native anchors at the
@@ -993,51 +1043,34 @@ fn a_missing_required_value_is_a_placeholder_not_a_real_looking_name() {
     );
 }
 
-/// A field only one form takes picks that form: a required field the row
-/// then lacks is named with the field that picked it (clasify `perHit`
-/// sent beside `content` needs `source`).
+/// A cause two rules name is said once: an unknown field in one row and a
+/// missing field in another list each line a single time.
 #[test]
-fn a_missing_field_names_the_field_that_picked_its_form() {
+fn an_error_never_repeats_a_line() {
     let sent = json_fixture(
-        r#"{"queries": [{"operation": "evaluate", "perHit": true, "content": "abc",
+        r#"{"queries": [{"owner": "a", "repo": "b", "pths": ["x"]}, {"owner": "a"}]}"#,
+    );
+    let (_, lines) = answered("ghCloneRepo", &sent);
+    let mut unique = lines.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), lines.len(), "{lines:?}");
+}
+
+/// `each` on a text `content` says once what it needs: an array to judge
+/// item by item.
+#[test]
+fn each_on_text_content_states_its_one_reason() {
+    let sent = json_fixture(
+        r#"{"queries": [{"operation": "evaluate", "each": true, "content": "abc",
             "questions": {"x": {"type": "noul", "instructions": "is it x"}}}]}"#,
     );
     let (_, lines) = answered("clasify", &sent);
     let named = lines
         .iter()
-        .filter(|line| line.contains("Missing required field: source") && line.contains("perHit"))
+        .filter(|line| line.contains("each:true on content judges each item"))
         .count();
     assert_eq!(named, 1, "{lines:?}");
-}
-
-/// A missing required field states why it is required once, whichever
-/// stage found the reason: the union names the sent field and the value it
-/// requires (`unique` requires `view:"matchOnly"`), and the form reading
-/// (`<field> needs it`) is said only when the union said nothing.
-#[test]
-fn a_missing_field_states_one_reason() {
-    let cases = [(
-        "clasify",
-        json_fixture(
-            r#"{"queries": [{"operation": "evaluate", "perHit": true, "content": "abc",
-                    "questions": {"x": {"type": "bool", "instructions": "is it x"}}}]}"#,
-        ),
-        "source",
-        "perHit",
-    )];
-    for (tool, sent, field, by) in cases {
-        let (_, lines) = answered(tool, &sent);
-        let missing = format!("Missing required field: {field}");
-        let line = lines
-            .iter()
-            .find(|line| line.contains(&missing))
-            .unwrap_or_else(|| panic!("{tool}: {lines:?}"));
-        let reasons = line
-            .split_once(&missing)
-            .map_or(0, |(_, reasons)| reasons.matches(" (").count());
-        assert_eq!(reasons, 1, "{tool}: one reason: {line}");
-        assert_eq!(line.matches(by).count(), 1, "{tool}: {line}");
-    }
 }
 
 /// A fault inside a nested query (an unknown structureSearch field in a

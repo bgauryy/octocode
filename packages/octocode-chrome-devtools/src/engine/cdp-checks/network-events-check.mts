@@ -8,7 +8,8 @@
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Payload, Session } from '../cdp-connection.mjs';
+import type { Handler, Payload, Session } from '../cdp-connection.mjs';
+import { observeTargetEvents } from '../target-events.mjs';
 import {
   cookieRows,
   headerCookieRows,
@@ -64,7 +65,28 @@ export async function run(cdp: Session) {
   const rows: Payload[] = [];
   let n = 0;
   let unmatched = 0;
+  let unresolvedUrlEvents = 0;
+  let hasPayloads = false;
   const urls = new Map<string, string>();
+  const frameIds = new Map<string, string>();
+  const listeners = new Map<string, Handler>();
+  type NetworkEvent = Payload & {
+    requestKey: string;
+    sessionId: string | null;
+  };
+  const on = (event: string, handler: (event: NetworkEvent) => void) => {
+    const listener: Handler = (
+      payload: Payload,
+      meta: { sessionId?: string } = {}
+    ) => {
+      const sessionId = meta.sessionId ?? null;
+      const requestKey = JSON.stringify([sessionId, payload.requestId]);
+      if (payload.frameId) frameIds.set(requestKey, payload.frameId);
+      handler({ ...payload, requestKey, sessionId });
+    };
+    listeners.set(event, listener);
+    cdp.on(event, listener);
+  };
 
   const wanted = (kind: Kind, url: string | undefined) => {
     if (!kinds.includes(kind)) return false;
@@ -77,7 +99,7 @@ export async function run(cdp: Session) {
   const record = (
     kind: Kind,
     type: string,
-    requestId: string,
+    event: NetworkEvent,
     fields: Payload,
     payload?: { data: Buffer; ext: 'txt' | 'bin' }
   ) => {
@@ -87,8 +109,10 @@ export async function run(cdp: Session) {
       t: Date.now() - started,
       kind,
       type,
-      requestId,
-      url: urls.get(requestId),
+      requestId: event.requestId,
+      sessionId: event.sessionId,
+      frameId: frameIds.get(event.requestKey) ?? null,
+      url: urls.get(event.requestKey),
       ...fields,
     };
     if (payload) {
@@ -97,9 +121,10 @@ export async function run(cdp: Session) {
       writeFileSync(join(cdp.outputDir, name), payload.data, { mode: 0o600 });
       row.payloadFile = name;
       row.payloadBytes = payload.data.length;
+      hasPayloads = true;
     }
     counts[kind]++;
-    rows.push(row);
+    if (rows.length < PAGE_ROWS) rows.push(row);
     appendFileSync(file, `${JSON.stringify(row)}\n`);
   };
   const text = (value: string) => ({
@@ -107,24 +132,22 @@ export async function run(cdp: Session) {
     ext: 'txt' as const,
   });
 
-  await cdp.send('Network.enable');
-
-  cdp.on('Network.webSocketCreated', (p: Payload) => {
-    urls.set(p.requestId, p.url);
+  on('Network.webSocketCreated', (p: NetworkEvent) => {
+    urls.set(p.requestKey, p.url);
     if (wanted('websocket', p.url))
-      record('websocket', 'created', p.requestId, {
+      record('websocket', 'created', p, {
         initiator: p.initiator?.type,
       });
   });
-  cdp.on('Network.webSocketWillSendHandshakeRequest', (p: Payload) => {
-    if (wanted('websocket', urls.get(p.requestId)))
-      record('websocket', 'handshakeRequest', p.requestId, {
+  on('Network.webSocketWillSendHandshakeRequest', (p: NetworkEvent) => {
+    if (wanted('websocket', urls.get(p.requestKey)))
+      record('websocket', 'handshakeRequest', p, {
         headers: redactHeaders(p.request?.headers),
       });
   });
-  cdp.on('Network.webSocketHandshakeResponseReceived', (p: Payload) => {
-    if (wanted('websocket', urls.get(p.requestId)))
-      record('websocket', 'handshakeResponse', p.requestId, {
+  on('Network.webSocketHandshakeResponseReceived', (p: NetworkEvent) => {
+    if (wanted('websocket', urls.get(p.requestKey)))
+      record('websocket', 'handshakeResponse', p, {
         status: p.response?.status,
         headers: redactHeaders(p.response?.headers),
       });
@@ -133,45 +156,45 @@ export async function run(cdp: Session) {
     ['webSocketFrameSent', 'sent'],
     ['webSocketFrameReceived', 'received'],
   ] as const)
-    cdp.on(`Network.${event}`, (p: Payload) => {
-      if (!wanted('websocket', urls.get(p.requestId))) return;
-      const binary = p.response.opcode === 2;
+    on(`Network.${event}`, (p: NetworkEvent) => {
+      if (!wanted('websocket', urls.get(p.requestKey))) return;
+      const binary = p.response.opcode !== 1;
       record(
         'websocket',
         `frame-${direction}`,
-        p.requestId,
+        p,
         { direction, opcode: p.response.opcode },
         binary
           ? { data: Buffer.from(p.response.payloadData, 'base64'), ext: 'bin' }
           : text(p.response.payloadData)
       );
     });
-  cdp.on('Network.webSocketFrameError', (p: Payload) => {
-    if (wanted('websocket', urls.get(p.requestId)))
-      record('websocket', 'frame-error', p.requestId, {
+  on('Network.webSocketFrameError', (p: NetworkEvent) => {
+    if (wanted('websocket', urls.get(p.requestKey)))
+      record('websocket', 'frame-error', p, {
         errorMessage: p.errorMessage,
       });
   });
-  cdp.on('Network.webSocketClosed', (p: Payload) => {
-    if (wanted('websocket', urls.get(p.requestId)))
-      record('websocket', 'closed', p.requestId, {});
+  on('Network.webSocketClosed', (p: NetworkEvent) => {
+    if (wanted('websocket', urls.get(p.requestKey)))
+      record('websocket', 'closed', p, {});
   });
 
-  cdp.on('Network.eventSourceMessageReceived', (p: Payload) => {
-    if (wanted('sse', urls.get(p.requestId)))
+  on('Network.eventSourceMessageReceived', (p: NetworkEvent) => {
+    if (wanted('sse', urls.get(p.requestKey)))
       record(
         'sse',
         'message',
-        p.requestId,
+        p,
         { eventName: p.eventName, eventId: p.eventId },
         text(p.data ?? '')
       );
   });
 
-  cdp.on('Network.requestWillBeSent', (p: Payload) => {
-    urls.set(p.requestId, p.request.url);
+  on('Network.requestWillBeSent', (p: NetworkEvent) => {
+    urls.set(p.requestKey, p.request.url);
     if (wanted('http', p.request.url))
-      record('http', 'request', p.requestId, {
+      record('http', 'request', p, {
         method: p.request.method,
         resourceType: p.type,
         headers: redactHeaders(p.request.headers),
@@ -182,20 +205,27 @@ export async function run(cdp: Session) {
         wallTime: p.wallTime,
       });
   });
-  cdp.on('Network.requestWillBeSentExtraInfo', (p: Payload) => {
-    if (wanted('http', urls.get(p.requestId)))
-      record('http', 'request-extra', p.requestId, {
+  on('Network.requestWillBeSentExtraInfo', (p: NetworkEvent) => {
+    // Extra-info can precede the request or follow a later redirect. requestId
+    // alone does not identify its URL; retain it for identity-based research.
+    if (kinds.includes('http')) {
+      unresolvedUrlEvents++;
+      record('http', 'request-extra', p, {
+        url: null,
+        urlAssociation: 'unresolved-redirect-hop',
+        ...(match ? { urlFilter: 'unresolved' } : {}),
         headers: redactHeaders(p.headers),
         // Cookie names and why one was withheld; never a value.
         cookies: p.associatedCookies
           ? cookieRows('request', p.associatedCookies)
           : headerCookieRows('request', mergeHeaders(p.headers)),
       });
+    }
   });
-  cdp.on('Network.responseReceived', (p: Payload) => {
-    urls.set(p.requestId, p.response.url);
+  on('Network.responseReceived', (p: NetworkEvent) => {
+    urls.set(p.requestKey, p.response.url);
     if (wanted('http', p.response.url))
-      record('http', 'response', p.requestId, {
+      record('http', 'response', p, {
         status: p.response.status,
         mimeType: p.response.mimeType,
         protocol: p.response.protocol,
@@ -205,9 +235,13 @@ export async function run(cdp: Session) {
         timestamp: p.timestamp,
       });
   });
-  cdp.on('Network.responseReceivedExtraInfo', (p: Payload) => {
-    if (wanted('http', urls.get(p.requestId)))
-      record('http', 'response-extra', p.requestId, {
+  on('Network.responseReceivedExtraInfo', (p: NetworkEvent) => {
+    if (kinds.includes('http')) {
+      unresolvedUrlEvents++;
+      record('http', 'response-extra', p, {
+        url: null,
+        urlAssociation: 'unresolved-redirect-hop',
+        ...(match ? { urlFilter: 'unresolved' } : {}),
         status: p.statusCode,
         headers: redactHeaders(p.headers),
         cookies: [
@@ -215,17 +249,18 @@ export async function run(cdp: Session) {
           ...cookieRows('response', p.blockedCookies),
         ],
       });
+    }
   });
-  cdp.on('Network.loadingFinished', (p: Payload) => {
-    if (wanted('http', urls.get(p.requestId)))
-      record('http', 'finished', p.requestId, {
+  on('Network.loadingFinished', (p: NetworkEvent) => {
+    if (wanted('http', urls.get(p.requestKey)))
+      record('http', 'finished', p, {
         encodedDataLength: p.encodedDataLength,
         timestamp: p.timestamp,
       });
   });
-  cdp.on('Network.loadingFailed', (p: Payload) => {
-    if (wanted('http', urls.get(p.requestId)))
-      record('http', 'failed', p.requestId, {
+  on('Network.loadingFailed', (p: NetworkEvent) => {
+    if (wanted('http', urls.get(p.requestKey)))
+      record('http', 'failed', p, {
         errorText: p.errorText,
         canceled: p.canceled,
         blockedReason: p.blockedReason,
@@ -233,18 +268,53 @@ export async function run(cdp: Session) {
       });
   });
 
-  // Listeners are attached: a load now is observed from its first request.
-  if (env.NETEVENTS_URL) {
-    await cdp.send('Page.enable');
-    const nav = await cdp.send('Page.navigate', { url: env.NETEVENTS_URL });
-    if (nav.errorText)
-      out(
-        `[FINDING] NETWORK_EVENTS_NAVIGATION_FAILED ${JSON.stringify({ errorText: nav.errorText })}`
-      );
+  // Every listener precedes domain activation and child attachment, both of which may replay events.
+  let targetEvents: Awaited<ReturnType<typeof observeTargetEvents>> | undefined;
+  let observationCompleted = false;
+  try {
+    await cdp.send('Network.enable');
+    targetEvents = await observeTargetEvents(cdp);
+    if (env.NETEVENTS_URL) {
+      await cdp.send('Page.enable');
+      const nav = await cdp.send('Page.navigate', { url: env.NETEVENTS_URL });
+      if (nav.errorText)
+        out(
+          `[FINDING] NETWORK_EVENTS_NAVIGATION_FAILED ${JSON.stringify({ errorText: nav.errorText })}`
+        );
+    }
+    await new Promise(resolve => setTimeout(resolve, ms));
+    observationCompleted = true;
+  } finally {
+    await targetEvents?.stop();
+    for (const [event, listener] of listeners) cdp.off(event, listener);
+    const coverageFile = join(cdp.outputDir, 'network-events-coverage.json');
+    writeFileSync(
+      coverageFile,
+      `${JSON.stringify(
+        {
+          observationCompleted,
+          windowMs: ms,
+          observedEvents: n,
+          unresolvedUrlEvents,
+          kinds,
+          match,
+          targetEvents: targetEvents?.coverage() ?? null,
+          existingSocketsNotReplayed: true,
+          workersRequireProtocolRelationship: true,
+        },
+        null,
+        2
+      )}\n`,
+      { mode: 0o600 }
+    );
+    out(`[ARTIFACT] NETWORK_EVENTS_COVERAGE ${coverageFile}`);
   }
-  await new Promise(resolve => setTimeout(resolve, ms));
 
   const total = n;
+  if (unresolvedUrlEvents)
+    out(
+      `[NOTE] NETWORK_EXTRA_INFO_UNASSOCIATED count=${unresolvedUrlEvents}; URL/hop unavailable, retained by sessionId and requestId${match ? ' despite unresolved URL filter' : ''}`
+    );
   out(
     `[METRIC] NETWORK_EVENTS windowMs=${ms} total=${total} websocket=${counts.websocket} sse=${counts.sse} http=${counts.http} filteredOut=${unmatched} kinds=${kinds.join(',')}${match ? ` match=${JSON.stringify(match)}` : ''}`
   );
@@ -278,10 +348,8 @@ export async function run(cdp: Session) {
     );
   }
   out(`[ARTIFACT] NETWORK_EVENTS ${file}`);
-  if (existsPayloads(rows))
+  if (hasPayloads)
     out(
       `[ARTIFACT] NETWORK_EVENTS_PAYLOADS ${payloadDir} (raw frame and message payloads; may contain tokens, treat like HAR bodies)`
     );
 }
-
-const existsPayloads = (rows: Payload[]) => rows.some(r => r.payloadFile);

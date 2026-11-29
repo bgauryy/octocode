@@ -86,6 +86,10 @@ function rowHtml(r: Row, i: number) {
 
 function extrasHtml(e: QueryAnswer) {
   const out: string[] = [];
+  if (e.next?.query)
+    out.push(
+      `<button type="button" class="qb-cand" data-q="${esc(e.next.query)}">Next answer page</button>`
+    );
   if (e.ok && e.op === 'path' && e.stats?.objective === 'strength') {
     out.push(
       `<button type="button" class="qb-cand" data-q="${esc(`${e.text} --hops`)}">Compare fewest hops</button>`
@@ -138,6 +142,13 @@ function render(K: Bar) {
     ? ''
     : [
         e.summary ?? e.error,
+        e.freshness?.note ??
+          (e.freshness?.status === 'stale'
+            ? 'Source files changed; refresh before relying on current code.'
+            : e.freshness?.status === 'unverified'
+              ? 'Source freshness is unverified.'
+              : null),
+        ...(e.warnings ?? []),
         e.scope?.isPartial &&
           `Partial graph coverage. ${e.scope.partialReasons.join(', ')}`,
         e.revision && `Revision ${e.revision}.`,

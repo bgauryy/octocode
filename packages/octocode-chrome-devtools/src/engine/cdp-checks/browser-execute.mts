@@ -7,6 +7,7 @@ import {
   closeSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { run as monitor } from './live-har-monitor.mjs';
 import { jsonPointer, validatePlan } from './plan-validate.mjs';
 import { frameScope, scopedSession } from './plan-scopes.mjs';
@@ -16,11 +17,12 @@ import { pageOps } from './plan-page-ops.mjs';
 import { captureOps } from './plan-capture-ops.mjs';
 import {
   closeRouting,
+  enableListener,
   enablePlanDomains,
   logQueryContinuation,
   protocolOps,
 } from './plan-protocol-ops.mjs';
-import type { Payload } from '../cdp-connection.mjs';
+import type { Payload, Session } from '../cdp-connection.mjs';
 import { originViolation, readSessionMeta } from '../session-meta.mjs';
 import { errorMessage } from '../error-message.mjs';
 import type { CheckSession } from '../cdp-runner-session.mjs';
@@ -134,10 +136,12 @@ export async function run(connection: CheckSession, input?: unknown) {
   const journal = (row: StepRow) =>
     appendFileSync(journalArtifact, `${JSON.stringify(row)}\n`);
   let stepDeadline: number | null = null;
-  const cdp: CheckSession = {
+  const bindConnection = (transport: Session): CheckSession => ({
     ...connection,
+    ...transport,
+    outputDir: connection.outputDir,
     foreground() {
-      return cdp.send('Page.bringToFront');
+      return this.send('Page.bringToFront');
     },
     send(method: string, params?: Payload, sessionId?: string) {
       const remaining =
@@ -147,7 +151,7 @@ export async function run(connection: CheckSession, input?: unknown) {
           new Error(`Browser step deadline exceeded before ${method}`)
         );
       const commandMs = plan.commandMs ?? plan.waitMs ?? 8000;
-      const request = connection.send(method, params, sessionId, {
+      const request = transport.send(method, params, sessionId, {
         timeoutMs: Math.min(commandMs, remaining),
       });
       // The step budget, not the command limit, cut this request short.
@@ -162,7 +166,8 @@ export async function run(connection: CheckSession, input?: unknown) {
           })
         : request;
     },
-  };
+  });
+  const cdp = bindConnection(connection);
   const results: StepRow[] = [],
     scopes: FrameScopes = new Map(),
     sessionScopes = new Map<string, DisposableScope>(),
@@ -235,14 +240,34 @@ export async function run(connection: CheckSession, input?: unknown) {
     connection,
     cdp,
     streams,
+    pendingListeners: [],
+    sessionOwners: new Map(),
+    bindConnection,
     artifacts,
     protocol: null,
     resolveParams,
     log,
   };
+  const activateListeners = async () => {
+    for (const listener of state.pendingListeners.splice(0)) {
+      const previousDeadline = stepDeadline;
+      stepDeadline = listener.deadline;
+      try {
+        await enableListener(state, listener);
+        listener.row.status = 'complete';
+      } finally {
+        stepDeadline = previousDeadline;
+        listener.row.finishedAt = new Date().toISOString();
+        journal(listener.row);
+      }
+    }
+  };
   const execute = async () => {
     await enablePlanDomains(state);
     for (const [index, step] of plan.steps.entries()) {
+      // Enabling can synchronously replay multiple event types. Install the whole
+      // consecutive listen group before enabling, then enable before its trigger.
+      if (step.op !== 'listen') await activateListeners();
       const timeout = step.timeoutMs ?? plan.waitMs ?? 8000,
         row: StepRow = {
           index: index + 1,
@@ -281,7 +306,9 @@ export async function run(connection: CheckSession, input?: unknown) {
           let scope = sessionScopes.get(sessionId);
           if (!scope) {
             scope = scopedSession(
-              cdp,
+              state.sessionOwners.has(sessionId)
+                ? bindConnection(state.sessionOwners.get(sessionId)!)
+                : cdp,
               { targetId: null, type: 'session' },
               sessionId
             );
@@ -300,7 +327,7 @@ export async function run(connection: CheckSession, input?: unknown) {
         await (ops[step.op] ?? protocolOps.protocol)(state, current);
         if (allowOrigins) await assertStayedOnAllowedOrigins(cdp, allowOrigins);
         commitSave(state, current);
-        row.status = 'complete';
+        if (row.status !== 'pending') row.status = 'complete';
       } catch (error) {
         const protocolError = protocolErrorOf(error);
         if (protocolError)
@@ -321,15 +348,17 @@ export async function run(connection: CheckSession, input?: unknown) {
       } finally {
         stepDeadline = null;
         clearInterval(progress);
-        row.finishedAt = new Date().toISOString();
+        const capturedAt = new Date().toISOString();
+        if (row.status !== 'pending') row.finishedAt = capturedAt;
         row.source = {
           ...row.source,
           ...(row.condition?.url ? { url: row.condition.url } : {}),
-          capturedAt: row.finishedAt,
+          capturedAt,
         };
         journal(row);
       }
     }
+    if (!failure) await activateListeners();
     // A last step that only set per-connection state leaves nothing behind for the next call.
     const last = plan.steps.at(-1);
     const note =
@@ -338,15 +367,29 @@ export async function run(connection: CheckSession, input?: unknown) {
   };
   try {
     if (plan.observe?.network)
-      await monitor(cdp, {
+      await monitor(connection, {
         onReady: execute,
         monitorMs: plan.observe.afterMs ?? 0,
         url: '',
       });
-    else await execute();
+    else {
+      await execute();
+      const afterMs = plan.observe?.afterMs ?? 0;
+      if (afterMs) {
+        log(`[PROGRESS] BROWSER observing afterMs=${afterMs}`);
+        await sleep(afterMs);
+      }
+    }
   } catch (error) {
     failure ??= { error: errorMessage(error) };
   } finally {
+    for (const listener of state.pendingListeners.splice(0)) {
+      listener.row.status = 'incomplete';
+      listener.row.note =
+        'Listener installed; automatic domain enabling did not run because the plan stopped.';
+      listener.row.finishedAt = new Date().toISOString();
+      journal(listener.row);
+    }
     for (const stream of streams.values()) {
       stream.target.off(stream.event, stream.handler);
       closeSync(stream.fd);

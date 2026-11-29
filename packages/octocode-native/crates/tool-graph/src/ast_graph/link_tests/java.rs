@@ -5,6 +5,39 @@
 //! `T`; types bind local, then single-type imports, then the package.
 use super::*;
 
+#[test]
+fn overloads_filter_structural_arity_without_guessing_argument_types() {
+    let temp = fixture(&[(
+        "Use.java",
+        r#"
+class Use {
+  int f(int x) { return x; }
+  int f(String x) { return 0; }
+  int f(int x, int y) { return x + y; }
+  int one() { return f(1); }
+  int two() { return f(1, 2); }
+  int none() { return f(); }
+  int many(int first, String... rest) { return first; }
+  int vararg() { return many(1) + many(1, "a,b", "c"); }
+}
+"#,
+    )]);
+    let root = ingested(&temp);
+    let ids = |caller: &str| {
+        callees(root, caller)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids("Use.java#Use.one"),
+        ["Use.java#Use.f@1", "Use.java#Use.f@2"]
+    );
+    assert_eq!(ids("Use.java#Use.two"), ["Use.java#Use.f@3"]);
+    assert!(ids("Use.java#Use.none").is_empty());
+    assert_eq!(ids("Use.java#Use.vararg"), ["Use.java#Use.many"]);
+}
+
 const BASE: (&str, &str) = (
     "src/com/acme/Base.java",
     "package com.acme;\n\npublic class Base {\n  public int baseOp() { return 1; }\n  public int over() { return 2; }\n  public int area() { return 3; }\n}\n",

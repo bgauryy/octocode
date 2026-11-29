@@ -14,7 +14,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { arrayRanges } from './json-array-stream.mjs';
+import { rowRanges } from './json-array-stream.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,7 +64,7 @@ async function sourceDigest(file: string) {
 }
 if (args.includes('--help') || args.includes('-h')) {
   console.log(
-    'Usage: evidence-query.mjs --file <JSON|JSONL> [--format json|jsonl] [--pointer /rows] [--where <conditions>] [--select <paths>] [--cursor 0] [--limit 50] [--sha256 <digest>]\nFilters before pagination; builds a reusable lossless offset index. Paths are JSON pointers (/response/status) or dotted (response.status). --where takes conditions joined by &&: path=value, path!=value, path>=n, path<=n, path~text, path (exists), !path (missing); example: response.status=0 && request.url~login. It also takes JSON predicates: [{path:"/status",op:"eq|ne|contains|gte|lte|exists",value:...}] (exists: value optional, default true). --select takes comma-separated paths or a JSON array, an opt-in projection keyed by pointer. Oversized rows have executable full-value continuations.'
+    'Usage: evidence-query.mjs --file <JSON|JSONL> [--format json|jsonl] [--pointer /rows] [--where <conditions>] [--select <paths>] [--cursor 0] [--limit 50] [--sha256 <digest>]\nFilters before pagination; builds a reusable lossless offset index. A selected JSON array yields its elements; an object or scalar yields one row. Paths are JSON pointers (/response/status) or dotted (response.status). --where takes conditions joined by &&: path=value, path!=value, path>=n, path<=n, path~text, path (exists), !path (missing); example: response.status=0 && request.url~login. It also takes JSON predicates: [{path:"/status",op:"eq|ne|contains|gte|lte|exists",value:...}] (exists: value optional, default true). --select takes comma-separated paths or a JSON array, an opt-in projection keyed by pointer. Oversized rows have executable full-value continuations.'
   );
   process.exit(0);
 }
@@ -107,7 +107,7 @@ try {
   if (get('--sha256') && get('--sha256') !== sha256)
     throw new Error('Capture changed; restart the query');
   const identity = digest(
-    JSON.stringify({ version: 7, file, sha256, format, path, filters, select })
+    JSON.stringify({ version: 8, file, sha256, format, path, filters, select })
   );
   const indexDir = join(packageTmpDir(), 'evidence-index', identity),
     manifestFile = join(indexDir, 'index.json');
@@ -139,8 +139,13 @@ try {
       entry.writeDoubleLE(at, 0);
       entry.writeDoubleLE(encoded.length, 8);
       entry.writeDoubleLE(sourceIndex, 16);
+      // A non-array selection is the pointer itself, not an invented /0 child.
       entry.writeDoubleLE(
-        format === 'jsonl' ? Number(sourcePointer.slice(5)) : sourceIndex,
+        format === 'jsonl'
+          ? Number(sourcePointer.slice(5))
+          : sourcePointer === path
+            ? -1
+            : sourceIndex,
         24
       );
       Buffer.from(digest(encoded), 'hex').copy(entry, 32);
@@ -163,7 +168,7 @@ try {
       } else {
         const input = openSync(file, 'r');
         try {
-          for await (const range of arrayRanges(file, path)) {
+          for await (const range of rowRanges(file, path)) {
             const raw = Buffer.alloc(range.length);
             let done = 0;
             while (done < raw.length) {
@@ -177,7 +182,10 @@ try {
               if (!n) throw new Error('Incomplete source row');
               done += n;
             }
-            add(parse(raw.toString('utf8')), `${path}/${range.index}`);
+            add(
+              parse(raw.toString('utf8')),
+              range.index === null ? path : `${path}/${range.index}`
+            );
           }
         } finally {
           closeSync(input);
@@ -235,13 +243,17 @@ try {
       if (readSync(offsets, encodedEntry, 0, 64, nextCursor * 64) !== 64)
         throw new Error('Incomplete offset index');
       const sourceIndex = encodedEntry.readDoubleLE(16),
-        sourceLine = encodedEntry.readDoubleLE(24);
+        sourcePosition = encodedEntry.readDoubleLE(24);
       const entry = {
         offset: encodedEntry.readDoubleLE(0),
         length: encodedEntry.readDoubleLE(8),
         sourceIndex,
         sourcePointer:
-          format === 'jsonl' ? `line:${sourceLine}` : `${path}/${sourceIndex}`,
+          format === 'jsonl'
+            ? `line:${sourcePosition}`
+            : sourcePosition === -1
+              ? path
+              : `${path}/${sourceIndex}`,
         sha256: encodedEntry.subarray(32).toString('hex'),
       };
       let record: unknown;

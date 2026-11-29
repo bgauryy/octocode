@@ -8,6 +8,7 @@
 //                                chain in the graph. Each hop carries its weight and evidence like `path`.
 // Edge filters (--tests, --imports, --weak) select the graph as for every walk.
 import { callEvidence, csr, type Graph } from '../graph-model.ts';
+import { reachTotals } from './ranking-reach.ts';
 import { pagerank, type Components } from '../algorithms.ts';
 import { QueryError, resolveFile, type QueryIndex } from './query-index.ts';
 import {
@@ -54,24 +55,6 @@ export function callGraph(I: QueryIndex) {
   return { calls, G: csr(ids, edges) };
 }
 
-// How many nodes reach `start` along incoming edges (its transitive callers or dependents).
-function reachCount(G: Graph, start: number) {
-  const seen = new Uint8Array(G.n);
-  seen[start] = 1;
-  const queue = [start];
-  for (let head = 0; head < queue.length; head++) {
-    const u = queue[head];
-    for (let k = G.in.offsets[u]; k < G.in.offsets[u + 1]; k++) {
-      const v = G.in.targets[k];
-      if (!seen[v]) {
-        seen[v] = 1;
-        queue.push(v);
-      }
-    }
-  }
-  return queue.length - 1;
-}
-
 function criticalFunctions(I: QueryIndex, args: string[]): OpResult {
   const { calls, G } = callGraph(I);
   if (!G.n)
@@ -92,6 +75,11 @@ function criticalFunctions(I: QueryIndex, args: string[]): OpResult {
     (a, b) => rank[b] - rank[a] || (G.ids[a] < G.ids[b] ? -1 : 1)
   );
   const shown = order.slice(0, shownCount(args.slice(1), order.length));
+  const reached = reachTotals(
+    { ...G, out: G.in, in: G.out },
+    undefined,
+    shown
+  ).counts;
   const rows: Row[] = shown.map((v, i) => {
     const id = G.ids[v];
     const s = symbols.get(id);
@@ -106,7 +94,7 @@ function criticalFunctions(I: QueryIndex, args: string[]): OpResult {
       callSites: sites[v],
       callers: from.size,
       callerFiles: new Set([...from].map(fileOf)).size,
-      transitiveCallers: reachCount(G, v),
+      transitiveCallers: reached[v] - 1,
     });
   });
   return {

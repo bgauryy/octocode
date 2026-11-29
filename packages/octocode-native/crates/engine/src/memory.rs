@@ -286,6 +286,33 @@ impl Region {
         }
     }
 
+    /// The first `len` bytes `reader` gives, in one region sized from them
+    /// (no growth chain), read in chunks; how many it holds is the returned
+    /// count, fewer when the reader ends first. `stopped` is asked before
+    /// each chunk and its error ends the read, so a cancelled caller does
+    /// not wait for a large read to finish.
+    pub fn read_from(
+        mut reader: impl std::io::Read,
+        len: usize,
+        stopped: &dyn Fn() -> std::io::Result<()>,
+    ) -> std::io::Result<(Self, usize)> {
+        const CHUNK: usize = 8 * 1024 * 1024;
+        let mut region = Self::new(len)?;
+        let mut filled = 0;
+        let room = region.as_mut_slice();
+        while filled < room.len() {
+            stopped()?;
+            let end = room.len().min(filled + CHUNK);
+            match reader.read(&mut room[filled..end]) {
+                Ok(0) => break,
+                Ok(read) => filled += read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok((region, filled))
+    }
+
     pub fn as_slice(&self) -> &[u8] {
         #[cfg(unix)]
         {
@@ -325,3 +352,6 @@ impl Drop for Region {
 
 #[cfg(test)]
 pub(crate) mod test_limit;
+
+#[cfg(test)]
+mod tests;

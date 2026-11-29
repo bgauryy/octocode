@@ -6,7 +6,7 @@ use super::noul;
 use crate::support::{Run as _, Workspace, clasify_runtime};
 use serde_json::json;
 
-/// A 12-unit `perItem` row asked for pages of 500 chars: every page fits the
+/// A 12-unit `each` row asked for pages of 500 chars: every page fits the
 /// budget or discloses `oversized`, and the pages together carry all 12 units.
 #[tokio::test]
 async fn a_twelve_unit_row_pages_within_response_chars_or_says_oversized() {
@@ -24,9 +24,9 @@ async fn check(shape: &str) {
     let budget = 500;
     let items: Vec<_> = (0..12).map(|at| json!(format!("comment {at}"))).collect();
     let row = match shape {
-        "units" => json!({"operation":"evaluate","view":"details","perItem":true,
+        "units" => json!({"operation":"evaluate","view":"details","each":true,
             "content":items,"questions":{"keep":noul("The comment is marked to keep.")}}),
-        "summary-units" => json!({"operation":"evaluate","view":"summary","perItem":true,
+        "summary-units" => json!({"operation":"evaluate","view":"summary","each":true,
             "content":items,"questions":{"keep":noul("The comment is marked to keep.")}}),
         _ => {
             let questions: serde_json::Map<_, _> = (0..12)

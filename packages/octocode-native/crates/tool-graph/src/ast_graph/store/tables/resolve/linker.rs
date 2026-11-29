@@ -7,6 +7,7 @@ pub(super) type Linked = (Vec<u32>, &'static str, Confidence);
 
 /// Graph-wide lookups a call or base-type link needs.
 pub(crate) struct Linker<'r> {
+    pub(crate) arities: &'r HashMap<u32, octocode_engine::graph::GraphArity>,
     pub(crate) resolver: &'r ExportResolver<'r>,
     pub(crate) nodes: &'r [NodeRec],
     pub(crate) strings: &'r [String],

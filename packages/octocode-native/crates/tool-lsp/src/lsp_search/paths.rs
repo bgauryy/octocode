@@ -20,8 +20,13 @@ pub(super) fn set_path(query: &mut LspSearchQuery, path: String) {
         LspSearchQuery::AnchoredSubtypes(q) => assign!(&mut q.path),
         LspSearchQuery::AnchoredHover(q) => assign!(&mut q.path),
         LspSearchQuery::LspDocument(q) => assign!(&mut q.path),
-        LspSearchQuery::LspWorkspacePath(q) => assign!(&mut q.path),
-        LspSearchQuery::LspWorkspaceRoot(_) => {}
+        LspSearchQuery::LspWorkspace(q) => {
+            if q.path.is_some()
+                && let Ok(value) = path.clone().try_into()
+            {
+                q.path = Some(value);
+            }
+        }
     }
 }
 
@@ -43,12 +48,7 @@ pub(super) fn set_workspace_root(query: &mut LspSearchQuery, root: String) {
         LspSearchQuery::AnchoredSubtypes(q) => optional!(&mut q.workspace_root),
         LspSearchQuery::AnchoredHover(q) => optional!(&mut q.workspace_root),
         LspSearchQuery::LspDocument(q) => optional!(&mut q.workspace_root),
-        LspSearchQuery::LspWorkspacePath(q) => optional!(&mut q.workspace_root),
-        LspSearchQuery::LspWorkspaceRoot(q) => {
-            if let Ok(root) = root.try_into() {
-                q.workspace_root = root;
-            }
-        }
+        LspSearchQuery::LspWorkspace(q) => optional!(&mut q.workspace_root),
     }
 }
 
@@ -91,10 +91,9 @@ pub(super) fn resolve_paths(
             }
             path
         }
+        // A workspace search names neither: it runs from the workspace root.
         None => paths
-            .validate(lsp_search_query::workspace_root(query).ok_or_else(|| {
-                LspFailure::invalid_query("lspSearch requires path or workspaceRoot")
-            })?)
+            .validate(lsp_search_query::workspace_root(query).unwrap_or("."))
             .map_err(LspFailure::path_denied)?
             .canonical
             .to_string_lossy()

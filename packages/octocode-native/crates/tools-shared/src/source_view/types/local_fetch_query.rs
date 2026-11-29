@@ -97,12 +97,18 @@ fn ranges(query: &LocalFetchQuery) -> &[SourceLineRange] {
     ranged_view!(query, q => &q.ranges, else => &[])
 }
 
+/// The end of a range sent without `endLine`: past any file, below overflow.
+const OPEN_END: usize = i32::MAX as usize;
+
 pub fn line_ranges(query: &LocalFetchQuery) -> Vec<LineRange> {
     ranges(query)
         .iter()
         .map(|range| LineRange {
             start: saturating_usize(range.start_line.get()),
-            end: saturating_usize(range.end_line.get()),
+            // No endLine: to the end of the file; the reader clips every range there.
+            end: range
+                .end_line
+                .map_or(OPEN_END, |end| saturating_usize(end.get())),
         })
         .collect()
 }
@@ -252,7 +258,7 @@ pub fn ranges_lead(path: &str, windows: &[(u64, u64)]) -> Option<LocalFetchQuery
         .map(|&(start, end)| {
             Some(SourceLineRange {
                 start_line: std::num::NonZeroU64::new(start)?,
-                end_line: std::num::NonZeroU64::new(end)?,
+                end_line: Some(std::num::NonZeroU64::new(end)?),
             })
         })
         .collect::<Option<Vec<_>>>()?;

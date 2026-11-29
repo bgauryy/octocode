@@ -3,7 +3,8 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { Payload, Session } from '../cdp-connection.mjs';
+import type { Session } from '../cdp-connection.mjs';
+import { navigationEvents } from '../navigation-events.mjs';
 
 export const MAX_STDOUT_ITEMS = Math.max(
   1,
@@ -50,33 +51,34 @@ export function sanitizeName(name: string, fallback = 'file'): string {
   return clean || fallback;
 }
 
-/** Navigates after the listeners attach and waits for the load event (bounded); returns whether it fired. */
+/** Navigates after listeners attach; null uses the whole-capture caller's deadline/cancellation. */
 export async function navigateAndWait(
   cdp: Session,
   url: string,
-  timeoutMs = 15000
+  timeoutMs: number | null = 15000
 ): Promise<{ loaded: boolean; errorText?: string }> {
   await cdp.send('Page.enable');
-  let fired = false;
-  let wake: () => void = () => {};
-  const loaded = new Promise<void>(resolve => {
-    wake = resolve;
-  });
-  const onLoad = () => {
-    fired = true;
-    wake();
-  };
-  cdp.on('Page.loadEventFired', onLoad);
-  const timer = setTimeout(wake, timeoutMs);
+  await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true });
+  const events = navigationEvents(cdp, 'load');
   try {
-    const nav: Payload = await cdp.send('Page.navigate', { url });
+    const nav = await cdp.send('Page.navigate', { url });
     if (nav.errorText) return { loaded: false, errorText: nav.errorText };
-    await loaded;
+    return { loaded: await events.wait(nav, timeoutMs) };
   } finally {
-    clearTimeout(timer);
-    cdp.off('Page.loadEventFired', onLoad);
+    events.dispose();
   }
-  return { loaded: fired };
+}
+
+/** Recipes that require a loaded document fail before reading or scoring an unavailable page. */
+export async function requireDocumentLoad(
+  cdp: Session,
+  url: string,
+  timeoutMs?: number
+): Promise<void> {
+  const navigation = await navigateAndWait(cdp, url, timeoutMs);
+  if (navigation.errorText)
+    throw new Error(`Navigation failed: ${navigation.errorText}`);
+  if (!navigation.loaded) throw new Error('Document load timed out');
 }
 
 /** The first `MAX_STDOUT_ITEMS` rows as lines, then a disclosure that names the file holding every row. */

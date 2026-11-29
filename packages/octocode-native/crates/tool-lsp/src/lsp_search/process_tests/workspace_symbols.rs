@@ -82,7 +82,7 @@ fn workspace_symbol_provider_coverage_is_unknown_without_losing_semantic_rows() 
             } else {
                 path.clone()
             };
-            let wire = json!({"operation":"workspaceSymbol","path":anchor,"symbolFuzzy":"Shared"});
+            let wire = json!({"operation":"workspaceSymbol","path":anchor,"symbolName":"Shared"});
             let query: LspSearchQuery = serde_json::from_value(wire.clone()).expect("query");
             let row = symbol_row(&client, (&root, &paths), &query, &anchor, root_only).await;
             if root_only {
@@ -108,9 +108,9 @@ fn workspace_symbol_provider_coverage_is_unknown_without_losing_semantic_rows() 
                         .into_iter()
                         .flatten()
                         .any(|warning| {
-                            warning
-                                .as_str()
-                                .is_some_and(|text| text.contains(&format!("project of {project}")))
+                            warning.as_str().is_some_and(|text| {
+                                text.contains(&format!("project that holds {project}"))
+                            })
                         }),
                     "{row}"
                 );
@@ -154,7 +154,7 @@ fn workspace_symbol_provider_coverage_is_unknown_without_losing_semantic_rows() 
         ] {
             let mut wire = json!({"operation":operation,"path":path});
             if let Some(name) = name {
-                wire["symbolFuzzy"] = json!(name);
+                wire["symbolName"] = json!(name);
             }
             let query: LspSearchQuery = serde_json::from_value(wire.clone()).expect("query");
             let row = symbol_row(&client, (&root, &paths), &query, &path, false).await;
@@ -222,7 +222,7 @@ fn directories_of_a_cargo_workspace_share_one_language_server() {
         "crates/runtime/src",
         ".",
     ] {
-        let wire = json!({"operation":"workspaceSymbol","symbolFuzzy":"f",
+        let wire = json!({"operation":"workspaceSymbol","symbolName":"f",
             "path": root.join(anchor).canonicalize().expect("anchor").to_string_lossy()});
         let row = runtime
             .block_on(crate::lsp_search::execute(
@@ -284,7 +284,7 @@ fn workspace_symbols_at_the_server_limit_say_capped() {
                 (format!("Cap{limit}"), true),
                 (format!("Cap{}", limit - 1), false),
             ] {
-                let wire = json!({"operation":"workspaceSymbol", "path":path, "symbolFuzzy":name});
+                let wire = json!({"operation":"workspaceSymbol", "path":path, "symbolName":name});
                 let query: LspSearchQuery = serde_json::from_value(wire.clone()).expect("query");
                 let row = symbol_row(&client, (&root, &paths), &query, &path, false).await;
                 let reasons = if capped {

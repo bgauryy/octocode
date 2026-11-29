@@ -44,6 +44,7 @@ import {
   loadSchema,
   lookupMember,
   nearestMethods,
+  SEARCH_PAGE,
   searchSchema,
 } from './cdp-schema.mjs';
 
@@ -142,6 +143,36 @@ async function connectionArgs(opts: CliOptions) {
     port: resolved.port,
   };
 }
+/** Save a protocol result once so every later page is reachable through the typed reader. */
+function protocolPage(
+  rows: unknown[],
+  key: 'domains' | 'hits',
+  offset: number,
+  metadata: Record<string, unknown> = {}
+) {
+  const end = offset + SEARCH_PAGE;
+  const page = {
+    ...metadata,
+    total: rows.length,
+    offset,
+    [key]: rows.slice(offset, end),
+  };
+  if (end >= rows.length) return page;
+  const directory = join(packageTmpDir(), 'protocol');
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const file = join(directory, `${key}-${randomUUID()}.json`);
+  writeFileSync(file, JSON.stringify({ ...metadata, [key]: rows }), {
+    mode: 0o600,
+    flag: 'wx',
+  });
+  return {
+    ...page,
+    next: {
+      tool: 'query',
+      query: { file, pointer: `/${key}`, cursor: end, limit: SEARCH_PAGE },
+    },
+  };
+}
 /** `protocol Domain[.member] [--search kw]`: the installed Chrome's own schema, answered inline as JSON. */
 async function protocolInline(
   port: string | number,
@@ -165,28 +196,14 @@ async function protocolInline(
       return fail(
         'protocol * lists domains; use protocol --search <keyword> to search'
       );
-    const offset = Number(offsetText ?? 0),
-      page = domainIndex(schema, { offset });
-    const next =
-      page.nextOffset === undefined
-        ? {}
-        : {
-            next: {
-              continue: {
-                command: process.execPath,
-                args: [
-                  fileURLToPath(import.meta.url),
-                  'protocol',
-                  '*',
-                  '--offset',
-                  String(page.nextOffset),
-                  '--port',
-                  String(port),
-                ],
-              },
-            },
-          };
-    console.log(JSON.stringify({ ...page, ...next }, null, 2));
+    const rows = domainIndex(schema, { limit: Infinity }).domains;
+    console.log(
+      JSON.stringify(
+        protocolPage(rows, 'domains', Number(offsetText ?? 0)),
+        null,
+        2
+      )
+    );
     return 0;
   }
   const [domainName] = (target ?? '').split('.');
@@ -199,32 +216,10 @@ async function protocolInline(
       : schema;
     if (domainName && !scoped.domains.length)
       return fail(`Unknown domain ${domainName} in the installed Chrome`);
-    const offset = Number(offsetText ?? 0),
-      page = searchSchema(scoped, search, { offset });
-    const next =
-      page.nextOffset === undefined
-        ? {}
-        : {
-            next: {
-              continue: {
-                command: process.execPath,
-                args: [
-                  fileURLToPath(import.meta.url),
-                  'protocol',
-                  ...(target ? [target] : []),
-                  '--search',
-                  search,
-                  '--offset',
-                  String(page.nextOffset),
-                  '--port',
-                  String(port),
-                ],
-              },
-            },
-          };
+    const rows = searchSchema(scoped, search, { limit: Infinity }).hits;
     console.log(
       JSON.stringify(
-        { query: search, total: page.total, offset, hits: page.hits, ...next },
+        protocolPage(rows, 'hits', Number(offsetText ?? 0), { query: search }),
         null,
         2
       )

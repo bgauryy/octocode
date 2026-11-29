@@ -144,7 +144,6 @@ pub(super) fn assess_and_save(
                 assessment,
                 main_goal: None,
                 operation: ClasifyQuerySectionsAssessmentOperation::Sections,
-                reasoning: None,
                 view: Some(ClasifyView::Details),
             }),
         };
@@ -169,7 +168,6 @@ pub(super) fn assess_and_save(
                 assessment,
                 main_goal: None,
                 operation: ClasifyQuerySectionsAssessmentOperation::Sections,
-                reasoning: None,
                 view: None,
             }),
         };

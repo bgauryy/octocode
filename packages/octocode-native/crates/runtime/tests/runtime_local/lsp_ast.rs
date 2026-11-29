@@ -359,7 +359,7 @@ async fn workspace_root_symbol_queries_infer_the_server_from_project_markers() {
         json!({
             "operation": "workspaceSymbol",
             "workspaceRoot": workspace.workspace,
-            "symbolFuzzy": "main"
+            "symbolName": "main"
         }),
     )
     .await

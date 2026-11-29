@@ -153,7 +153,7 @@ fn python_workspace_symbols_name_no_dynamic_dispatch() {
         r#"{
             "path": "/repo/pkg/a.py",
             "operation": "workspaceSymbol",
-            "symbolFuzzy": "get"
+            "symbolName": "get"
         }"#,
     ));
     let scope = Scope::new("/repo".into(), vec!["*.py".into()]);

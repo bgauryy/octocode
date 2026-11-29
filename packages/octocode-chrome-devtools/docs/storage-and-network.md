@@ -1,6 +1,6 @@
 # Storage and network capture recipes
 
-Three `check` recipes capture what a page stores and what it sends over the wire. Each writes evidence files under the run folder and prints `[ARTIFACT]` lines; stdout stays small and never carries a secret value.
+Three `check` recipes capture what a page stores and what it sends over the wire. Each writes evidence files under the run folder and prints `[ARTIFACT]` lines. Inline output is bounded; URLs and raw payload artifacts can contain sensitive data.
 
 | Recipe | Question it answers | Options |
 |---|---|---|
@@ -12,12 +12,36 @@ Booleans are `true`/`false` (the engine passes `1`/`0`); arrays and objects are 
 
 ## storage-dump
 
-Dumps the current page's origin (after loading `STORAGE_DUMP_URL` when given): localStorage and sessionStorage, IndexedDB (databases, object stores, key paths, indexes, exact entry counts), CacheStorage (cache names, request URL, method, status, header names), service worker registrations and cookies (name, domain, path, secure, httpOnly, sameSite, expires, size, partitionKey).
+Dumps storage visible to the selected root page (after loading `STORAGE_DUMP_URL` when given): localStorage and sessionStorage, IndexedDB, CacheStorage, scoped service worker registrations and cookies applicable to the current page URL. It prefers the root frame's storage key for IndexedDB/CacheStorage, with security-origin fallback; it does not inventory every browser partition, child frame or origin.
+
+| Data | Inventory and detail | Scope / completeness |
+|---|---|---|
+| localStorage / sessionStorage | Every exposed key, with redacted values by default | Current page realm; sessionStorage is tab/session scoped. |
+| IndexedDB | Every database/store/index, key paths and entry counts; optional first `STORAGE_DUMP_IDB_RECORDS` records per store | Records are a requested sample, omitted by default. Reported transport/serialization failures become area errors; arbitrary structured-clone types are not a lossless backup format. |
+| CacheStorage | Every cache and all provider pages of request URL/method/status/header metadata | No cached response-body download. A provider that stops before its declared total fails that area. |
+| Service workers | `navigator.serviceWorker.getRegistrations()` in the selected page; scope and installing/waiting/active versions | Membership follows that client's storage key. CDP IDs/running state are optional enrichment and may be null; no fixed sleep establishes completeness. |
+| Cookies | Name, domain/path, flags, expiry, size and partition key | `Network.getCookies` for the current page URL; not every origin/browser cookie. |
+
+`complete:true` means every requested inventory area succeeded in this observation, not that all values/records/bodies or browser-wide state were captured. Areas are sampled at different times. An origin change or failed registration inventory is an error, not an empty result. `storage-measure-check` has a different scope: its cookie inventory is browser-wide while its document storage is page-scoped.
 
 - Values are redacted by default: each becomes `{"redacted":true,"type":"string","bytes":21}`. Keys, names and flags stay visible.
-- IndexedDB records are saved only with `STORAGE_DUMP_IDB_RECORDS=N`: the first N per store in key order (their values redacted too). Counts are always exact.
+- IndexedDB records are saved only with `STORAGE_DUMP_IDB_RECORDS=N`: the first N per store in key order (their values redacted too). Counts are provider-reported; failed stores remain errors rather than complete counts.
 - `STORAGE_DUMP_INCLUDE_VALUES=true` writes values (storage values, cookie values, IndexedDB record values, cache header values) to `storage-dump.json` only, mode `0600`. Stdout never carries them; it prints `[FINDING] SECRET_VALUES_SAVED {"file":...}`. Treat that file as a secret.
 - An area Chrome refuses is listed in `errors[]` and as `[FINDING] STORAGE_DUMP_UNAVAILABLE`; the others still save and the exit code is 1.
+
+Use `check` `storage-dump` for that complete scoped inventory. The reusable `indexeddb-dump` flow reads only the first database's first store and one record page (`hasMore` signals more); `cache-storage-dump` reads only the first cache and one entry page (`returnCount` is the total). They are plan fragments to extend, not full inventories. Filter `storage-dump.json` arrays with `query`; inspect the saved object's `errors` and `complete` before an absence claim.
+
+## Request inventory, then detail
+
+Use `live-har-monitor` for request/status/timing inventory, `network-body-har-fetch-check` for matching HTTP response bodies, and `network-events` for HTTP event order plus WebSocket/SSE messages. Attach before the navigation or interaction being diagnosed; a capture of the current page cannot reconstruct old network events. An empty body, unavailable body, filtered request and unobserved request are different outcomes.
+
+These recipes, `network-measure-check`, and plan `observe.network` include the selected target and Chrome's protocol-related iframe, dedicated-worker, shared-worker and service-worker children recursively. They do not discover unrelated browser targets or infer ownership from a shared origin/URL. A shared/service worker that Chrome does not expose in that relationship needs explicit target selection. Automatic descendant capture requires a direct page, iframe or worker connection; browser-wide and generic scoped-session views disclose unavailable coverage.
+
+```json chrome=query
+{"file":"<returned-har-path>","pointer":"/log/entries","where":[{"path":"/request/url","op":"contains","value":"<observed-api-fragment>"}],"select":["/request/url","/response/status","/time"]}
+```
+
+Run that input with MCP `query` or `/cli query --input <file> --json`. Copy the selected row's `sourcePointer` into a fresh `query` with `offset:0` to inspect its full request/response record, or search the captured body file with Octocode. Keep the request identity and session/frame boundary: redirects and separate sessions can reuse request IDs. Read response bodies from the body capture or an explicitly enabled Network session's `Network.getResponseBody` after completion; metadata alone does not establish content. CDP body reads can fail after eviction, which remains unavailable evidence. [Capture and search commands](evidence-files.md#capture-once-then-search)
 
 ```
 [METRIC] STORAGE_DUMP origin=http://127.0.0.1:3000 localStorage=1 sessionStorage=1 idbDatabases=1 idbStores=1 idbEntries=5 idbRecordsSaved=0 caches=1 cacheEntries=1 serviceWorkers=0 cookies=1 valuesRedacted=true
@@ -26,13 +50,16 @@ Dumps the current page's origin (after loading `STORAGE_DUMP_URL` when given): l
 
 ## network-events
 
-Attaches listeners before the optional load, then observes for `NETEVENTS_MS`. A passive window on the current tab sees only sockets and requests that start inside it (Chrome does not replay `webSocketCreated` for earlier sockets).
+Attaches listeners before enabling Network and the optional load, then observes for `NETEVENTS_MS`. It includes related targets under the scope above. Existing targets may already have emitted events; Chrome does not replay `webSocketCreated` for earlier sockets. Newly attached children pause while requested domains are enabled, then resume; this setup can affect timing. Domain refusals and failed resume acknowledgements remain coverage errors.
 
-- `network-events.jsonl`: one event per line (`n`, `t` ms since start, `kind`, `type`, `requestId`, `url`, plus fields per type). Kinds: `websocket` (created, handshakeRequest, handshakeResponse, frame-sent, frame-received, frame-error, closed), `sse` (message), `http` (request, request-extra, response, response-extra, finished, failed; with initiator and timing).
-- `payloads/<n>.txt` (text) or `.bin` (binary frames, decoded) hold each frame or SSE message whole; the event line names it in `payloadFile` and `payloadBytes`. Nothing is truncated.
-- `NETEVENTS_MATCH` keeps events whose URL contains the substring; `NETEVENTS_KINDS` is a JSON array of `websocket|sse|http`. `filteredOut` in the metric counts events dropped by the filter.
+- `network-events.jsonl`: one event per line (`n`, `t` ms since start, `sessionId` null for root, `frameId` when known, `kind`, `type`, `requestId`, `url`, plus fields per type). Kinds: `websocket` (created, handshakeRequest, handshakeResponse, frame-sent, frame-received, frame-error, closed), `sse` (message), `http` (request, request-extra, response, response-extra, finished, failed; with initiator and timing). Join request events by session plus request ID; redirects can still reuse that pair.
+- `payloads/<n>.txt` (WebSocket opcode 1 or SSE text) or `.bin` (other WebSocket opcodes, decoded) hold each payload whole; the event line names it in `payloadFile` and `payloadBytes`. Nothing is truncated. Binary control frames are not UTF-8 text.
+- `NETEVENTS_MATCH` keeps events whose known URL contains the substring; `NETEVENTS_KINDS` is a JSON array of `websocket|sse|http`. `filteredOut` counts events dropped by the filter. ExtraInfo events with uncertain redirect association retain `url:null`, `urlAssociation:"unresolved-redirect-hop"` and, under a URL filter, `urlFilter:"unresolved"`; they are preserved as unresolved evidence rather than assigned to a guessed hop.
 - Header values for `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization` are saved and printed as `[redacted N chars]`; names stay. `request-extra` and `response-extra` rows add `cookies: [{direction, name, domain, path, blockedReasons}]`: the cookies a request carried or a response set, and why one was withheld, never a value. **Payload sidecars are raw evidence and may contain tokens**, like HAR bodies; handle them as secrets.
-- Stdout shows counts per kind and the first 10 events, then a `[NEXT]` call that pages the jsonl with `evidence-query` (`--format jsonl --cursor 10`). Add `--where` (for example `kind=websocket`) to filter.
+- Stdout shows counts per kind and the first 10 events, then a `[NEXT]` call for the remaining JSONL rows. Copy that continuation unchanged. To filter instead, start a fresh typed `query` with `format: "jsonl"` and `where: [{path:"/kind",op:"eq",value:"websocket"}]`; do not alter a continuation's filters. Search a matching row's `payloadFile` separately when the answer depends on message content.
+- `network-events-coverage.json` discloses whether the observation completed, its duration, selected kinds/filter, observed and unresolved-URL counts, missing earlier sockets and `workersRequireProtocolRelationship:true`. Its `targetEvents` includes each related target's session, parent session, ID, type, URL, enabled/unavailable domains, initial pause/resume state and attachment errors. The same target coverage accompanies the HAR/body/measurement captures. Inspect it before claiming an inventory is complete. Event listeners are removed at completion or failure; only the configured observation window is captured.
+
+HAR `_extraInfo` records whether cookie/header extras were associated to a known hop, with indexes/counts and their source. Unassociated extras remain in redacted `events.ndjson`; do not infer a header or cookie was absent from an unavailable association. HTTP cache revalidation may legitimately pair a cached logical status with an ExtraInfo wire status of 304. HAR timing fields are estimates from CDP events, not packet-level timing.
 
 ## network-conditions
 

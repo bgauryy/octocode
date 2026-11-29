@@ -14,7 +14,7 @@ Builds create a fresh directory under `.octocode/octocode-graph/` in the current
 | `data.json` | The stitched graph, each fact once: `files[]` (with `check` and `metrics`), `symbols[]`, `imports[]` and `calls[]` (lines, confidence, `resolution`, `via`, `crossChunk`), the weighted `fileEdges[]`, `metrics`, `coverage`, `verification`, `callStats`. Ask it with `octocode-graph query`; `jq` reads it too |
 | `previous.json` | The graph the last refresh replaced (a hard link until it differs): `octocode-graph diff <dir>` |
 | `events.jsonl` | Every event the viewer received, in order; `octocode-graph serve --replay <dir>` reopens it |
-| `chunks/<id>/data.json.gz`, `chunks/<id>/evidence/*.jsonl.gz` | Each chunk's section result (refresh reuses it) and its raw graph pages, one JSON line per page; read with `gzip -dc` |
+| `chunks/<id>/data.json.gz`, `chunks/<id>/evidence/*.jsonl.gz` | Each semantic snapshot's section result (normally one root snapshot) and its raw graph pages, one JSON line per page; read with `gzip -dc` |
 | `model.json` (optional) | Authored overlay: schema exported as `@octocodeai/octocode-graph/model-schema` |
 
 Report the coverage gaps that limit a reported claim, beside that claim. `render` writes them into `brief.txt` as the `COVERAGE`, `FILES` and `CALLS` lines: quote those lines instead of recounting `data.json`. They cover failed snapshot freshness checks (`verification.staleCheck`), files whose `check.status` differs from `ok`, unbuilt or split chunks, files in no chunk, unresolved imports between chunks, skipped LSP and its reason, and partial tool results. Label a count read from the graph as a graph count.
@@ -22,3 +22,5 @@ Report the coverage gaps that limit a reported claim, beside that claim. `render
 ## Viewer delivery
 
 For a file delivery, return the result directory or, after the build finishes, export a standalone page with the package CLI, `octocode-graph html <saved-run> <new.html>`. The page embeds the saved events, graph evidence, renderer and query engine; new AST and language-server requests need a live viewer. For live queries and chat, share the URL printed by `octocode-graph serve`. Use `--replay <result-dir>` to revisit a saved run.
+
+The saved graph’s `bindingScope` coverage field distinguishes a shared repository snapshot from `partitioned` fallback. The latter also states `isPartial` and `bindingScopePartitioned`. `exportPartitions` groups delivery work and does not imply separate binding scopes.

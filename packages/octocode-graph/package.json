@@ -39,6 +39,7 @@
     "bin",
     "skills",
     "README.md",
+    "ARCHITECTURE.md",
     "LICENSE"
   ],
   "scripts": {
@@ -46,7 +47,7 @@
     "clean": "rm -rf dist/",
     "prepack": "yarn build",
     "format": "prettier --write \"src/**/*.ts\" \"scripts/**/*.{mjs,js}\"",
-    "lint:own": "prettier --check \"src/**/*.ts\" \"scripts/**/*.{mjs,js}\" && node scripts/build.mjs --check-generated && node scripts/lint.mjs skills/octocode-graph",
+    "lint:own": "prettier --check \"src/**/*.ts\" \"scripts/**/*.{mjs,js}\" && node scripts/build.mjs --check-generated && node scripts/lint.mjs skills/octocode-graph && yarn docs:check",
     "lint:oxlint": "yarn run -T oxlint -c ../../.oxlintrc.json .",
     "lint": "yarn lint:own && yarn lint:oxlint",
     "typecheck": "yarn run -T tsgo -p tsconfig.json && yarn run -T tsgo -p tsconfig.browser.json",
@@ -54,7 +55,8 @@
     "test": "yarn build && yarn test:run",
     "verify:own": "yarn build && yarn lint:own && yarn typecheck && yarn test:run",
     "verify": "yarn verify:own && yarn lint:oxlint",
-    "test:e2e": "yarn build && node scripts/e2e.mjs"
+    "test:e2e": "yarn build && node scripts/e2e.mjs",
+    "docs:check": "node scripts/check-doc-examples.mjs"
   },
   "dependencies": {
     "octocode-mcp": "20.2.0"

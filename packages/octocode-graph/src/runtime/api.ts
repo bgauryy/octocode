@@ -11,6 +11,7 @@ import {
   readGraphFile,
   resultDir,
   runQuery,
+  withStaleness,
   type QueryResult,
 } from './query.ts';
 import { graphCli, shellArg } from './invocation.ts';
@@ -215,7 +216,8 @@ export function openGraph(path: string): SavedGraph {
     run: found.chosen,
     data,
     edited: editedSince(data, found.path),
-    query: text => runQuery(data, text),
+    query: text =>
+      withStaleness(runQuery(data, text), editedSince(data, found.path)),
     diffFrom: before =>
       diffGraphs(
         typeof before === 'string' ? openGraph(before).data : before.data,
@@ -230,19 +232,35 @@ export interface FreshGraph extends SavedGraph {
 }
 
 /**
- * Open a saved graph (as openGraph) up to date: when graph files changed or went missing since it was written, the
- * chunks holding them are refreshed first (refreshGraph) and the refreshed graph is returned; unchanged, it is the
- * graph as read, with no refresh.
+ * Open a saved graph after checking the native snapshots and current source inventory. Modification times alone
+ * cannot prove freshness: new files, resolver inputs and edits that retain their timestamp must be checked too.
+ * The refresh detector reuses unchanged chunks; `refreshed` is null when that check found no code changes.
  */
 export async function openFreshGraph(
   path: string,
   options: RefreshOptions = {}
 ): Promise<FreshGraph> {
   const opened = openGraph(path);
-  if (!opened.edited.length) return { ...opened, refreshed: null };
   const out = opened.run ?? dirname(opened.path);
   const refreshed = await refreshGraph(out, options);
-  return { ...openGraph(out), run: opened.run, refreshed };
+  const changed =
+    refreshed.plan ||
+    refreshed.chunks?.length ||
+    refreshed.changed?.length ||
+    refreshed.added?.length ||
+    refreshed.removed?.length;
+  const fresh = openGraph(out);
+  return {
+    ...fresh,
+    run: opened.run,
+    refreshed: changed ? refreshed : null,
+    query: text =>
+      withStaleness(
+        runQuery(fresh.data, text),
+        editedSince(fresh.data, fresh.path),
+        true
+      ),
+  };
 }
 
 /** The graph a run's last refresh replaced, kept as previous.json, opened like any saved graph. */

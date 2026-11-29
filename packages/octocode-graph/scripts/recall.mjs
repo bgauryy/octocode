@@ -2,10 +2,10 @@
 // Scores a saved graph's callers against hand-checked call sites and reports its build phases, so a change to
 // stitching, LSP probing or the engine is measured, not guessed.
 //
-//   node scripts/recall.mjs <result-dir> [--truth <dir>] [--sample N] [--seed S]
+//   node scripts/recall.mjs <result-dir> --truth <dir> [--sample N] [--seed S]
 //
 // <dir> holds functions.csv (target,function,declared_at,category) and ground_truth_sites.csv
-// (target,function,path,line,kind,caller,test,<target>_category); default: the 20.2.0 graph-vs-tools round.
+// (target,function,path,line,kind,caller,test,<target>_category). Provide a source-verified oracle explicitly.
 // Recall asks `callers <file#function> --tests` per function, as an agent does, and counts the ground-truth call
 // sites its rows cite. --sample N checks N stitched cross-chunk calls (seeded) against lspSearch `definition` at the
 // call site: agreement is the precision guardrail for bindings no ground truth covers. Run it from the
@@ -16,23 +16,17 @@ import { parseArgs } from 'node:util';
 import { openGraph } from '../src/runtime/api.ts';
 import { octocode } from '../src/runtime/lib.ts';
 
-const here = new URL('.', import.meta.url).pathname;
-const ROUND = resolve(
-  here,
-  '../../octocode-benchmark/results/rounds/20.2.0-2026-11-23-graph-vs-tools/data'
-);
-
 const { values, positionals } = parseArgs({
   options: {
-    truth: { type: 'string', default: ROUND },
+    truth: { type: 'string' },
     sample: { type: 'string', default: '0' },
     seed: { type: 'string', default: '7' },
   },
   allowPositionals: true,
 });
-if (positionals.length !== 1) {
+if (positionals.length !== 1 || !values.truth) {
   process.stderr.write(
-    'usage: node scripts/recall.mjs <result-dir> [--truth <dir>] [--sample N] [--seed S]\n'
+    'usage: node scripts/recall.mjs <result-dir> --truth <dir> [--sample N] [--seed S]\n'
   );
   process.exit(2);
 }

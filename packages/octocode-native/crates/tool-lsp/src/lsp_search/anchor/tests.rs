@@ -418,7 +418,10 @@ fn a_name_the_file_does_not_declare_is_refused() {
     let source = "fn main() {\n    run();\n}\n";
     let refusal = resolve_anchor(&named(""), "/w/a.rs", "file:///w/a.rs", Some(source))
         .expect_err("a use is no declaration");
-    assert!(refusal.contains("declares no `run`"), "{refusal}");
+    assert!(
+        refusal.contains("`run` was not found in /w/a.rs"),
+        "{refusal}"
+    );
     assert!(
         refusal.contains("line") && refusal.contains("localSearch"),
         "{refusal}"

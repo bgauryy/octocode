@@ -33,6 +33,17 @@ impl PartialEq for Strings {
 impl Eq for Strings {}
 
 impl Strings {
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        match &self.0 {
+            Store::Built(strings) => {
+                strings.capacity() * std::mem::size_of::<String>()
+                    + strings.iter().map(String::capacity).sum::<usize>()
+            }
+            Store::Packed { text, ends } => {
+                text.capacity() + ends.capacity() * std::mem::size_of::<usize>()
+            }
+        }
+    }
     pub(crate) fn len(&self) -> usize {
         match &self.0 {
             Store::Built(strings) => strings.len(),

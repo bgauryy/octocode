@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Payload, Session } from '../cdp-connection.mjs';
 import { errorMessage } from '../error-message.mjs';
+import { navigateAndWait } from './evidence-io.mjs';
 import {
   kbpsToBytes,
   parseConditions,
@@ -143,13 +144,11 @@ export async function run(cdp: Session) {
     });
   }
 
-  const loaded = new Promise<void>(resolve =>
-    cdp.on('Page.loadEventFired', () => resolve())
-  );
-  const nav = await cdp.send('Page.navigate', { url: c.url });
-  const loadReached = !nav.errorText;
+  // Deliberate throttling can make loading arbitrarily slow. The capture runner
+  // owns this deadline; readiness still requires this navigation's document.
+  const nav = await navigateAndWait(cdp, c.url, null);
+  const loadReached = nav.loaded;
   if (loadReached) {
-    await loaded;
     // Requests started by the page's own scripts finish after the load event.
     while (!settled()) await new Promise(r => setTimeout(r, 50));
   }

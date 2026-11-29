@@ -217,9 +217,9 @@ pub(crate) fn workspace_symbol_limit(config: &LspLanguageServerConfig) -> Option
 /// `lsp-servers.json` entry always wins ([`workspace_symbol_limit`]).
 pub(crate) fn workspace_symbol_cap_advice(config: &LspLanguageServerConfig) -> &'static str {
     if server_stem(&config.command).as_deref() == Some("tsgo") {
-        "narrow symbolFuzzy, or route .ts to typescript-language-server in lsp-servers.json"
+        "narrow symbolName, or route .ts to typescript-language-server in lsp-servers.json"
     } else {
-        "narrow symbolFuzzy"
+        "narrow symbolName"
     }
 }
 

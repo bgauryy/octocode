@@ -384,11 +384,23 @@ impl<'a> Projector<'a> {
         let is_macro = accepts(MACRO_TARGET);
         let empty_bases = BaseIndex::default();
         let rust_macros = self.rust_macro_names();
+        let arities = self
+            .built
+            .facts
+            .iter()
+            .filter_map(|(file, facts)| Some((symbols.indexes.get(file.as_str())?, facts)))
+            .flat_map(|(index, facts)| {
+                facts.declarations.iter().filter_map(|decl| {
+                    Some((*index.decl_nodes.get(decl.id.as_str())?, decl.arity?))
+                })
+            })
+            .collect();
         let return_types = self.return_types(symbols);
         let function_typed = self.function_typed(symbols);
         let no_declared = DeclaredTypes::default();
         let scip_index = scip.map(|input| self.bind_scip(input, symbols));
         let linker = Linker {
+            arities: &arities,
             resolver,
             nodes: &self.nodes,
             strings: &self.strings.strings,

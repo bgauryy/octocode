@@ -3,6 +3,7 @@ import type { FlowDefinition } from './flow-types.mjs';
 import { dataFlows } from './data-flows.mjs';
 import { emulationFlows } from './emulation-flows.mjs';
 import { inspectionFlows } from './inspection-flows.mjs';
+import { inputFlows } from './input-flows.mjs';
 import { windowFlows } from './window-flows.mjs';
 import consoleNetworkAudit from './console-network-audit.mjs';
 import extractLinks from './extract-links.mjs';
@@ -20,6 +21,7 @@ export const builtinFlows: FlowDefinition[] = [
   consoleNetworkAudit,
   ...emulationFlows,
   ...inspectionFlows,
+  ...inputFlows,
   ...dataFlows,
   ...windowFlows,
 ];

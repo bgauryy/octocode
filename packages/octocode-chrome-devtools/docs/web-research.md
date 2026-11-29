@@ -29,16 +29,13 @@ flowchart LR
 
 This typed `run` input works through MCP `{name:"run",arguments:input}` or CLI `run --input file --json`. Replace the URL and target with the chosen source. For delayed content, add `after` with an observed selector or literal text to `goto`. The example captures the full rendered body as a fallback; use an observed content selector for a focused capture and declare that scope. Frames require their own scoped extraction.
 
-```json
+```json chrome=run
 {
   "connection": {"port": 9222, "target": "<observed-target-id>"},
   "plan": {
     "steps": [
       {"op": "goto", "url": "https://example.com"},
-      {"op": "cdp", "method": "Runtime.evaluate", "params": {
-        "expression": "({url:location.href,title:document.title,capturedAt:new Date().toISOString()})",
-        "returnByValue": true
-      }},
+      {"op": "cdp", "method": "Page.getNavigationHistory"},
       {"op": "extract", "selector": "body", "fields": ["text"]},
       {"op": "extract", "selector": "a[href]", "fields": ["text", "href"], "allowEmpty": true}
     ]
@@ -46,7 +43,7 @@ This typed `run` input works through MCP `{name:"run",arguments:input}` or CLI `
 }
 ```
 
-`capturedAt` is observation time, not publication time. Read any claimed publication/update date from the source. An extraction covers the selected document/frame, not hidden pagination or every route on the site. Follow observed next-page links when the research needs their content; record blocked or unvisited scope.
+The navigation result's `currentIndex` selects the current URL/title entry; extraction step metadata also records its actual source. Capture timestamps describe observation, not publication. Read any claimed publication/update date from the source. An extraction covers the selected document/frame, not hidden pagination or every route on the site. Follow observed next-page links when the research needs their content; record blocked or unvisited scope.
 
 ## Evidence and continuation contract
 
@@ -62,7 +59,7 @@ Extract replies keep a small inline preview; their next query requests up to 50 
 
 Search the complete captured file before paging; do not filter only the preview. Pass this input to CLI `query --input file --json` or MCP `query`:
 
-```json
+```json chrome=query
 {"file":"<returned-extraction-file>","where":[{"path":"/text","op":"contains","value":"Network.getResponseBody"}]}
 ```
 

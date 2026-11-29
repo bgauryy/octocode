@@ -17,18 +17,13 @@
 //! or a memory-mode runtime that ended) is not an error: the page computes
 //! the rows again, as it always did, and retains them for the pages after it.
 use super::*;
-use octocode_runtime_base::cache::{CONTINUATION_RETENTION, CacheConfig, CacheKey, Store};
+use octocode_runtime_base::cache::rows::{RowStore, RowWork};
+use octocode_runtime_base::cache::{CONTINUATION_RETENTION, CacheConfig, CacheKey};
 use octocode_runtime_base::security::ContentSecurity;
-use serde::{Deserialize, Serialize};
-
-#[derive(Serialize, Deserialize)]
-struct Rows {
-    rows: Vec<Value>,
-}
 
 /// The retained row sets of one runtime.
 pub struct SavedRows {
-    store: Store<Rows>,
+    store: RowStore,
     policy: String,
 }
 
@@ -45,13 +40,18 @@ impl SavedRows {
     /// `disk: None` keeps the sets in this process only.
     pub fn new(config: CacheConfig, disk: Option<PathBuf>, policy: String) -> Self {
         Self {
-            store: Store::new(config, disk),
+            store: RowStore::new(config, disk),
             policy,
         }
     }
 
     pub fn clear_memory(&self) {
         self.store.clear_memory();
+    }
+
+    /// What reads of the retained sets have decoded.
+    pub fn work(&self) -> RowWork {
+        self.store.work()
     }
 
     /// The entry of the question `options` asks of snapshot `g`: its id and
@@ -63,7 +63,7 @@ impl SavedRows {
             row.remove(window);
         }
         CacheKey {
-            namespace: "graph-rows-v1".into(),
+            namespace: "graph-rows-v2".into(),
             scope: self.policy.clone(),
             resource: octocode_runtime_base::digest::json_sha256(&json!([
                 g.id,
@@ -86,9 +86,20 @@ impl Query<'_> {
         // Only a page after the first reads the store.
         if continues_walk(self.options)
             && let Some(saved) = &self.options.rows
-            && let Some(hit) = saved.store.get(&saved.key(self.g, self.options))
+            && let window = self.window()
+            && let Some(hit) =
+                saved
+                    .store
+                    .window(&saved.key(self.g, self.options), window.start, window.end)
         {
-            return Ok((Map::new(), self.slice(&hit.value.rows)));
+            return Ok((
+                Map::new(),
+                Page {
+                    rows: hit.rows,
+                    total: hit.total,
+                    start: hit.start,
+                },
+            ));
         }
         let (extra, rows) = compute()?;
         let page = self.slice(&rows);
@@ -123,20 +134,19 @@ impl Query<'_> {
         {
             return;
         }
-        let sealed = ContentSecurity::new()
+        let mut sealed = ContentSecurity::new()
             .seal_output(json!({"rows": rows}), false, || {
                 Ok::<_, std::convert::Infallible>(())
             })
             .unwrap_or_else(|never| match never {})
             .into_value();
-        let Ok(sealed) = serde_json::from_value::<Rows>(sealed) else {
+        let Some(Value::Array(sealed)) = sealed.as_object_mut().and_then(|map| map.remove("rows"))
+        else {
             return;
         };
-        let bytes = octocode_engine::json_size::bytes(&sealed).unwrap_or(usize::MAX);
-        saved.store.put_confirmed(
-            saved.key(self.g, self.options),
-            sealed,
-            bytes,
+        saved.store.put(
+            &saved.key(self.g, self.options),
+            &sealed,
             CONTINUATION_RETENTION,
         );
     }

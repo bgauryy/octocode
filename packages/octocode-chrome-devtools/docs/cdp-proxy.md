@@ -38,11 +38,11 @@ calls forwarded), `events` (events delivered) and `logFile`. Counters refresh ab
 ## Example
 
 ```bash
-octocode-chrome-devtools open --port 9222 --headless
-octocode-chrome-devtools proxy start --port 9222 --log   # prints the ws:// URL once
+octocode-chrome-devtools /cli open --port 9222 --headless true
+octocode-chrome-devtools /cli proxy --action start --port 9222 --log true   # prints the ws:// URL once
 # any CDP client: connect to that URL, send {"id":1,"method":"Browser.getVersion"}
-octocode-chrome-devtools proxy status --port 9222
-octocode-chrome-devtools proxy stop --port 9222
+octocode-chrome-devtools /cli proxy --action status --port 9222
+octocode-chrome-devtools /cli proxy --action stop --port 9222
 ```
 
 ## Failures

@@ -198,6 +198,26 @@ fn a_long_line_is_served_as_a_read_judges_it_in_every_charset() {
     }
 }
 
+/// A large binary source serves no lines, and is known so from its bytes up
+/// to the first NUL: a NUL near its start costs one read, not the file.
+#[test]
+fn a_large_binary_source_is_known_from_its_bytes_up_to_the_first_nul() {
+    let mut bytes = b"\x7fELF\0\0\0".to_vec();
+    bytes.resize(48 * 1024 * 1024, b'x');
+    let file = source(&bytes);
+    let handle = file.as_file();
+    let meta = handle.metadata().expect("meta");
+    let judged = changed_lines(file.path(), handle, &meta, &Hiding, &NeverCancel);
+    // The handle's position is how far the judgment read.
+    let read = usize::try_from((&mut &*handle).stream_position().expect("position")).expect("fits");
+    assert!(judged.expect("judged").is_none(), "binary serves no lines");
+    assert!(
+        read < bytes.len() / 8,
+        "read {read} of the {} bytes of a binary source",
+        bytes.len()
+    );
+}
+
 /// Judging a line, and serving it, holds a few windows whatever the line's
 /// length: a line four times as long holds no more, and neither holds a
 /// fraction of the shorter line.

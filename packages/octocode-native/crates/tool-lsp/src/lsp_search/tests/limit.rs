@@ -48,7 +48,7 @@ fn a_limit_bounds_each_page_and_the_walk_reaches_every_row_once() {
         r#"{
             "operation": "workspaceSymbol",
             "path": "file:///repo",
-            "symbolFuzzy": "s"
+            "symbolName": "s"
         }"#,
     );
     let unlimited = pages(&query(row.clone()), &items, TEST_BUDGET);

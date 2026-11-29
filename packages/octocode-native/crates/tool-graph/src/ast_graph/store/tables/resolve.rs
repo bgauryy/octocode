@@ -184,6 +184,26 @@ pub(super) fn link_calls(
         };
         // The precise tier confirms, replaces or supplies the syntax link of
         // a site the facts recorded as a call; it never adds a site.
+        // Filter only the chosen lexical/type scope. Filtering during name
+        // lookup would incorrectly fall through to an unrelated scope. A
+        // constructed type is not a selected constructor overload.
+        let resolved = resolved.and_then(|(mut targets, resolution, confidence)| {
+            if call.binding == GraphCallBinding::SyntaxLookup
+                && let Some(arguments) = call.argument_count
+            {
+                targets.retain(|id| {
+                    linker
+                        .arities
+                        .get(id)
+                        .is_none_or(|arity| arity.accepts(arguments))
+                });
+            }
+            if targets.is_empty() {
+                Err("other")
+            } else {
+                Ok((targets, resolution, confidence))
+            }
+        });
         let precise = linker.scip_target(unit, call, callable, method);
         let (resolved, constructs) = match precise {
             Some(dst) => (Ok((vec![dst], "scip", Confidence::High)), false),

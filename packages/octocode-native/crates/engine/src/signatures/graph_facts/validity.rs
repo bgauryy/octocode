@@ -9,6 +9,18 @@ use crate::signatures::nodes::declaration_extent_from_parents;
 
 use super::positions::NodePositions;
 
+#[cfg(feature = "tree-sitter-c-sharp")]
+fn is_csharp(node: Node<'_>) -> bool {
+    static LANGUAGE: std::sync::LazyLock<tree_sitter::Language> =
+        std::sync::LazyLock::new(|| tree_sitter_c_sharp::LANGUAGE.into());
+    *node.language() == *LANGUAGE
+}
+
+#[cfg(not(feature = "tree-sitter-c-sharp"))]
+fn is_csharp(_: Node<'_>) -> bool {
+    false
+}
+
 pub(super) fn byte_range(node: Node<'_>) -> ObservedSpan {
     ObservedSpan::root(
         saturating_u32(node.start_byte()),
@@ -61,6 +73,25 @@ pub(super) fn assess<'t>(
         // followed by `#ifdef`) is an error in that one statement, and its
         // clean sibling statements keep their parse.
         if kind_of(parent) == "compound_statement" {
+            break;
+        }
+        // C# has preprocessor branches at case labels which its grammar can
+        // recover inside an otherwise valid body. The owner names its body,
+        // but we encounter that container first: isolate clean siblings here.
+        // Expression bodies are not sibling containers; missing body
+        // delimiters still make the enclosing extent uncertain.
+        if matches!(kind_of(parent), "block" | "declaration_list")
+            && is_csharp(parent)
+            && index
+                .checked_sub(1)
+                .and_then(|at| ancestors.get(at))
+                .and_then(|owner| owner.child_by_field_name("body"))
+                .is_some_and(|body| body.id() == parent.id())
+            && !parent.child(0).is_some_and(|node| node.is_missing())
+            && !parent
+                .child(parent.child_count().saturating_sub(1))
+                .is_some_and(|node| node.is_missing())
+        {
             break;
         }
         if parent.child_by_field_name("body").is_some_and(|body| {

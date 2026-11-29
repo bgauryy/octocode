@@ -11,8 +11,8 @@ Without installing, replace `npx octocode-graph` with `npx -y @octocodeai/octoco
 
 For an agent, add one stdio MCP server that runs `octocode-graph mcp`
 ([server entry](../packages/octocode-graph/README.md#connect-an-mcp-client)). It serves the saved-graph tools
-(`build_graph`, `query_graph`, `refresh_graph`, `diff_graph`, `check_graph`, `link_graph`) and the engine's
-`graphBuild` and `graphQuery`. `octocode-graph channel` adds the live viewer for Claude Code.
+(`build_graph`, `query_graph`, `refresh_graph`, `diff_graph`, `check_graph`, `link_graph`). The engine's
+`graphBuild` and `graphQuery` are graph CLI commands only. `octocode-graph channel` adds the live viewer for Claude Code.
 
 Saved graphs go under `.octocode/octocode-graph/` in the project. Engine snapshots live under `.octocode/graph/`
 by default ([change the location](CONFIGURATION.md#all-settings-and-defaults)).
@@ -30,8 +30,14 @@ npx octocode-graph diff .                                # what that refresh cha
 
 The build checks selected calls with the language server (`--lsp smart`); `--lsp all` checks every function, method
 and constructor, and `--lsp off` skips the language server. `query .` answers from the newest saved graph of the
-directory and warns when files changed since. Several questions answer from one load with `--stdin`. Queries can be
+directory. Add `--refresh` to check the current source inventory and native snapshot identities before answering,
+including added files and edits with preserved timestamps. Plain queries work offline and disclose that freshness
+is unverified; their modification-time warnings alone cannot establish that a graph is current. Several questions answer from one load with `--stdin`. Queries can be
 written naturally (`callers of x`, `top pr`, a typo): the answer says how it was read.
+
+Saved answers use a delivery budget (default: about 4096 tokens). Run every `next.query` (`more:` in text)
+unchanged against the same result to retrieve the remaining rows and evidence. A whole value too large for the
+budget is kept and marked oversized; a graph change refuses the old cursor.
 
 | Question | Query |
 |---|---|

@@ -170,6 +170,19 @@ fn paths(out: &Value) -> Vec<String> {
         .collect()
 }
 
+/// A files row naming no `sort` ranked by path: the whole scope walked. The
+/// contract default (`traversal`) stops at the limit, which the tests of
+/// ranked listing windows do not exercise: they name this sort.
+fn ranked(mut query: Value) -> Value {
+    if let Some(row) = query.as_object_mut()
+        && row.get("operation").and_then(Value::as_str) == Some("files")
+        && !row.contains_key("sort")
+    {
+        row.insert("sort".into(), json!({"by": "path", "order": "asc"}));
+    }
+    query
+}
+
 fn run(root: &std::path::Path, query: Value) -> Result<Value, ToolError> {
     let (paths, security) = simple_policy(root);
     execute_row(query, &paths, &security, &NeverCancel)

@@ -7,6 +7,13 @@
     { "file": "skills/octocode-agentic/references/skill-activation.md", "token": "input.skill", "reason": "Input of the host's Skill tool call, not an Octocode field." },
     { "file": "packages/octocode-graph/skills/octocode-graph/references/build-pipeline.md", "token": "files[].metrics", "reason": "Field of the graph-view data.json model." },
     { "file": "packages/octocode-graph/skills/octocode-graph/references/modeling.md", "token": "meta.summary", "reason": "Field of the graph-view data.json model." },
+    { "file": "docs/OCTOCODE_GRAPH.md", "token": "next.query", "reason": "Saved-graph query continuation owned by packages/octocode-graph/src/runtime/paging/index.ts, not the native tool contract." },
+    { "file": "packages/octocode-graph/README.md", "token": "next.query", "reason": "Saved-graph query continuation owned by packages/octocode-graph/src/runtime/paging/index.ts, not the native tool contract." },
+    { "file": "packages/octocode-graph/skills/octocode-graph/SKILL.md", "token": "next.query", "reason": "Saved-graph query continuation owned by packages/octocode-graph/src/runtime/paging/index.ts, not the native tool contract." },
+    { "file": "packages/octocode-graph/skills/octocode-graph/references/query.md", "token": "next.query", "reason": "Saved-graph query continuation owned by packages/octocode-graph/src/runtime/paging/index.ts, not the native tool contract." },
+    { "file": "packages/octocode-graph/skills/octocode-graph/references/query-search.md", "token": "next.query", "reason": "Saved-graph query continuation owned by packages/octocode-graph/src/runtime/paging/index.ts, not the native tool contract." },
+    { "file": "packages/octocode-graph/skills/octocode-graph/references/query-surfaces.md", "token": "next.query", "reason": "Saved-graph query continuation owned by packages/octocode-graph/src/runtime/paging/index.ts, not the native tool contract." },
+    { "file": "packages/octocode-graph/skills/octocode-graph/references/query.md", "token": "pagination.from", "reason": "Saved-graph evidence-unit offset owned by packages/octocode-graph/src/runtime/paging/index.ts, not the native tool contract's pagination." },
     { "file": "skills/octocode-scraping/references/corpus.md", "token": "next.page", "reason": "Continuation of the scraping corpus scripts (scripts/corpus-find.mjs), not of an Octocode tool." },
     { "file": "skills/octocode-scraping/references/recovery.md", "token": "next.route", "reason": "Field of the scraping fetch script output (scripts/fetch.mjs)." },
     { "file": "skills/octocode-scraping/SKILL.md", "token": "next.route", "reason": "Field of the scraping fetch script output (scripts/fetch.mjs)." }

@@ -32,7 +32,7 @@ import {
 } from './query-index.ts';
 import * as ops from './query-ops.ts';
 import { about, search } from './query-search.ts';
-import { context } from './query-context.ts';
+import { context, CONTEXT_TOKENS } from './query-context.ts';
 import { critical } from './query-critical.ts';
 import { region } from './query-flow.ts';
 import { nearest, readQuery } from './query-forgiving.ts';
@@ -43,6 +43,8 @@ import { hot } from './profile.ts';
 import { formatBytes, grouped, isGroupRow } from './query-group.ts';
 import type { NextCalls, Op, OpResult, QueryArgs, Row } from './query-ops.ts';
 import type { LoadMode } from '../loads.ts';
+import { parsePage, PageError } from './paging/index.ts';
+import { replayQuery } from './query-replay.ts';
 
 export type { QueryData } from './query-index.ts';
 export type { OpResult, Row } from './query-ops.ts';
@@ -248,9 +250,26 @@ export function runQuery(D: QueryData, text: unknown): QueryResult {
       baseSha256: D.enrichment.baseSha256,
     }),
   };
-  const reading = readQuery(tokenize(q), Object.keys(OPS));
+  let page;
+  try {
+    page = parsePage(tokenize(q));
+  } catch (error) {
+    if (!(error instanceof PageError)) throw error;
+    return {
+      ok: false,
+      op: tokenize(q)[0] ?? '',
+      text: q,
+      scope,
+      ...empty(),
+      error: error.message,
+      summary: error.message,
+    };
+  }
+  const reading = readQuery(page.tokens, Object.keys(OPS));
   const tokens = reading.tokens;
   const op = (tokens[0] ?? '').toLowerCase();
+  if (op === 'context' && !page.request.explicit)
+    page.request.tokens = CONTEXT_TOKENS;
   const base = {
     op,
     text: q,
@@ -307,28 +326,45 @@ export function runQuery(D: QueryData, text: unknown): QueryResult {
       path: op === 'path',
       trace: op === 'trace',
     });
-    const I = indexOf(D, {
-      tests: p.tests,
-      imports: p.imports,
-      weak: p.weak,
-      load: p.load,
+    // Search ranking selects every match; delivery paging, rather than a top-20 cutoff, owns the window.
+    if (op === 'search' && !p.args.includes('--all')) p.args.push('--all');
+    if (op === 'context') {
+      p.complete = true;
+      p.args.push('--tokens', String(page.request.tokens));
+    }
+    return replayQuery(D, words, page.request, () => {
+      const I = indexOf(D, {
+        tests: p.tests,
+        imports: p.imports,
+        weak: p.weak,
+        load: p.load,
+      });
+      const r = grouped(I, operation(I, p), p);
+      const full: QueryResult = {
+        ok: true,
+        ...base,
+        ...(notes.length && { readAs: { query: words.join(' '), notes } }),
+        ...empty(),
+        ...r,
+        ...(p.tests ? { tests: true as const } : {}),
+        ...(p.imports ? { imports: true as const } : {}),
+        ...(p.weak ? { weak: true as const } : {}),
+        ...(p.load ? { load: p.load } : {}),
+      };
+      return full;
     });
-    const r = grouped(I, operation(I, p), p);
-    return {
-      ok: true,
-      ...base,
-      ...(notes.length && { readAs: { query: words.join(' '), notes } }),
-      ...empty(),
-      ...r,
-      ...(p.tests ? { tests: true as const } : {}),
-      ...(p.imports ? { imports: true as const } : {}),
-      ...(p.weak ? { weak: true as const } : {}),
-      ...(p.load ? { load: p.load } : {}),
-    };
   };
   try {
     return answer(run, tokens, reading.notes);
   } catch (error) {
+    if (error instanceof PageError)
+      return {
+        ok: false,
+        ...base,
+        ...empty(),
+        error: error.message,
+        summary: error.message,
+      };
     if (!(error instanceof QueryError)) throw error;
     // An unknown name nothing contains may be misspelled: one near name is read in its place, several are offered.
     const near =
@@ -503,6 +539,15 @@ export function formatResult(r: QueryResult) {
       `Partial graph coverage. ${r.scope.partialReasons.join(', ')}`.trim()
     );
   if (r.lspStatus === 'pending') lines.push('LSP confirmation pending.');
+  const freshness = r.freshness as { status?: string } | undefined;
+  if (freshness?.status === 'unverified')
+    lines.push(
+      'Source freshness unverified; refresh before relying on current code.'
+    );
+  if (freshness?.status === 'stale')
+    lines.push(
+      'Source files changed or are missing; this answer uses the saved graph.'
+    );
   for (const w of asList<string>(r.warnings)) lines.push(`warning: ${w}`);
   const next = r.next as NextCalls | undefined;
   if (next?.read)
@@ -514,6 +559,45 @@ export function formatResult(r: QueryResult) {
       `confirm: octocode-mcp lspSearch '${JSON.stringify(next.confirm.input)}'`
     );
   if (next?.query) lines.push(`more: ${next.query}`);
+  if (r.pagination) {
+    // A delivery page can contain only nodes, edges or operation-specific metadata. Print each evidence value
+    // exactly, including witnesses nested in a row, rather than relying on a row-only presentation.
+    const described = new Set([
+      'ok',
+      'op',
+      'text',
+      'scope',
+      'summary',
+      'readAs',
+      'lspStatus',
+      'tests',
+      'imports',
+      'weak',
+      'load',
+      'failed',
+      'next',
+      'pagination',
+      'freshness',
+      'warnings',
+    ]);
+    for (const [field, value] of Object.entries(r)) {
+      if (described.has(field) || value === undefined) continue;
+      if (Array.isArray(value)) {
+        for (const entry of value)
+          lines.push(`  ${field}: ${JSON.stringify(entry)}`);
+      } else lines.push(`  ${field}: ${JSON.stringify(value)}`);
+    }
+    const page = r.pagination as {
+      from: number;
+      shown: number;
+      total: number;
+      oversized?: boolean;
+    };
+    lines.push(
+      `evidence: ${page.from + (page.shown ? 1 : 0)}–${page.from + page.shown} of ${page.total}${page.oversized ? '; indivisible value or routing metadata exceeds the token budget' : ''}`
+    );
+    return lines.join('\n');
+  }
   for (const x of r.rows ?? []) lines.push(`  ${rowLine(x)}`);
   for (const step of asList(r.steps)) lines.push(`  ${JSON.stringify(step)}`);
   for (const c of asList<{ source: string; target: string; evidence: unknown }>(

@@ -18,7 +18,7 @@ flowchart LR
 
 - Clones at their pinned commits ([README.md](README.md#repositories)), clean tracked trees.
 - One pinned Octocode binary: version, SHA-256, commit. The CLI and MCP surfaces both, or say which.
-- `rg`, `ast-grep`, `fd` and `git` versions; graphify only if the owner installed it.
+- `rg`, `ast-grep`, `fd` and `git` versions.
 - The previous round's flow rows (calls, characters, time per flow) from its scorecard or from
   [results/baselines/local-core30.md](../results/baselines/local-core30.md).
 
@@ -41,7 +41,7 @@ calls. "Feeds" names the questions whose answers depend on the flow.
 | 10 | **Same name, other languages** | localSearch `include` by language → lspSearch / astSearch per language | `rg -w` with `-g` per extension | core Q20 | each language's symbol kept apart |
 | 11 | **Across repositories** | the same calls per clone, batched | the same `rg` per clone | core Q24 | one batch; per-clone answers kept apart |
 | 12 | **Described target**: behavior described, name unknown | localSearch on likely terms → clasify over the candidates → localFetch the deciding lines | reading the candidates | core Q23, Q25–Q30; goals; scenarios | the deciding lines in fewer main-agent characters; billed requests counted |
-| 13 | **Importers, unused exports, cycles, impact** | graphBuild → graphQuery `dependents`, `issues`, `cycles`, `impact` | `rg -o "from '…'" \| sort \| uniq -c`; graphify when installed | capability pass only | edges confirmed on a sample against source; claims marked as hypotheses |
+| 13 | **Importers, unused exports, cycles, impact** | graphBuild → graphQuery `dependents`, `issues`, `cycles`, `impact` | `rg -o "from '…'" \| sort \| uniq -c` | capability pass only | edges confirmed on a sample against source; claims marked as hypotheses |
 | 14 | **Many searches after a clone** | ghCloneRepo → localSearch ×3 | `gh repo clone -- --depth 1` → `rg` ×3 | capability pass only | time to the first local answer, then flow 1 rows |
 | 15 | **Root-cause scenario**: a symptom, several questions | any of the above, led by responses | the lean shell arm | scenarios | correct causal chain with cited lines; exploratory, not one fresh agent per question |
 
@@ -64,8 +64,8 @@ calls. "Feeds" names the questions whose answers depend on the flow.
    [Octocode arm brief](../briefs/arms/octocode.md); about 10 questions spread over the flows unless the round
    asks for all 30. Judge blind per [METHOD.md](../METHOD.md#judge). Don't rerun the lean shell: compare
    against its stored numbers.
-3. **Graph.** Flow 13 against graphify only when installed; otherwise record "graphify not installed" and the
-   shell fallback.
+3. **Graph.** Check flow 13 against an independently verified source-incidence oracle and record
+   the shell commands used.
 
 ## Record
 

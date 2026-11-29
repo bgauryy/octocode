@@ -293,6 +293,9 @@ impl ToolRuntime {
                 .then(|| octocode_runtime_base::cache::Directory::LspAnswers.path(&config.home)),
             page_replays.policy.clone(),
         ));
+        let graph_snapshots = Arc::new(octocode_tool_graph::ast_graph::store::SnapshotReads::new(
+            page_replays.policy.clone(),
+        ));
         let graph_rows = Arc::new(octocode_tool_graph::ast_graph::store::SavedRows::new(
             octocode_runtime_base::cache::CacheConfig::derived(),
             persistent
@@ -328,6 +331,7 @@ impl ToolRuntime {
             lsp_execution_config,
             lsp_answers,
             graph_rows,
+            graph_snapshots,
             workspace_root,
             maintenance: super::super::maintenance::Periodic::default(),
         })

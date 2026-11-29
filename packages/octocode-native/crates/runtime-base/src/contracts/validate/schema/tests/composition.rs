@@ -65,6 +65,42 @@ fn ordered_bounds_use_inclusive_values_and_absolute_instants() {
     }
 }
 
+/// A lexicographic order (`line`, then `column`) lets a later coordinate be
+/// omitted (a column reads as the line's start or end); the first never is,
+/// and a reversed pair is refused whichever coordinates are given.
+#[test]
+fn a_lexicographic_order_places_an_omitted_later_coordinate_only() {
+    let schema = json!({"type":"object","x-order":{
+        "lower":"start","upper":"end","kind":"lexicographic","keys":["line","column"],"exclusive":true
+    }});
+    let ok = |value: serde_json::Value| {
+        validate_schema(&schema, &schema, &mut value.clone(), &mut vec![]).is_ok()
+    };
+    // The start column omitted, the end column omitted, both omitted.
+    assert!(ok(json!({"start":{"line":3},"end":{"line":3,"column":4}})));
+    assert!(ok(json!({"start":{"line":3,"column":9},"end":{"line":3}})));
+    assert!(ok(json!({"start":{"line":3},"end":{"line":5}})));
+    // Both given: compared as ever.
+    assert!(ok(
+        json!({"start":{"line":3,"column":1},"end":{"line":3,"column":2}})
+    ));
+    assert!(!ok(
+        json!({"start":{"line":3,"column":2},"end":{"line":3,"column":2}})
+    ));
+    // A reversed range is refused, columns or not.
+    assert!(!ok(json!({"start":{"line":5},"end":{"line":3}})));
+    assert!(!ok(
+        json!({"start":{"line":5,"column":1},"end":{"line":3,"column":9}})
+    ));
+    // The first coordinate orders the pair: omitted, nothing is compared.
+    assert!(!ok(
+        json!({"start":{"column":1},"end":{"line":3,"column":2}})
+    ));
+    assert!(!ok(
+        json!({"start":{"line":3,"column":1},"end":{"column":2}})
+    ));
+}
+
 #[test]
 fn nested_refinement_does_not_hide_the_question_discriminator() {
     let schema = json_fixture(

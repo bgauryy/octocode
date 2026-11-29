@@ -18,7 +18,8 @@ Every direct dependency of the native crates and the job it owns. A passing unus
 | `serde`, `serde_json` | Typed DTOs, LSP and graph JSON, and structural rule objects |
 | `sha2`, `hex` | Content digests |
 | `tokio` | Language-server processes, I/O, timeouts, and synchronization |
-| `tree-sitter` and the grammars `-asm`, `-c`, `-c-sharp`, `-cpp`, `-cuda`, `-go`, `-java`, `-javascript`, `-python`, `-rust`, `-scala`, `-typescript` | The parser API and the 12 grammar families in the default build. Assembly, C++, C#, CUDA, and Scala are optional dependencies that the default `portable-default` feature enables (CUDA's size: [Footprint](#footprint-interpretation)) |
+| `tree-sitter` and the grammars `-asm`, `-c`, `-c-sharp`, `-cpp`, `-cuda`, `-go`, `-java`, `-javascript`, `-python`, `-rust`, `-scala`, `-typescript` | The parser API and the 12 graph/search grammar families in the default build. Assembly, C++, C#, CUDA, and Scala are optional dependencies that the default `portable-default` feature enables (CUDA's size: [Footprint](#footprint-interpretation)) |
+| `tree-sitter-css`, `tree-sitter-scss` | Compact file reads only (`minify/grammars.rs`); these parsers do not register graph facts, symbols or AST-search capabilities |
 | `url` | LSP and file-URI handling |
 | `which` | Language-server executable discovery |
 | `libc` (Unix), `windows-sys` (Windows) | Language-server memory limits, process groups, and module paths |

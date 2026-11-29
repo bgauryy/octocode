@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { errorMessage, fail } from './lib/fail.mjs';
 import { isMainModule } from './lib/entrypoint.mjs';
 import { nonCodeMask } from './lib/lexical.mjs';
+import { readAllPages } from '../../../packages/octocode-graph/src/runtime/all-pages.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(here, '../../..');
@@ -22,8 +23,9 @@ const HELP = `Usage: node battery.mjs --bin <frozen binary> --out <new dir> [--r
 Runs the rows of references/battery.md (all, or --rows ids from its Row column) one at a time:
 graphBuild refresh, stats details, find (every page), callers per definition (confidence low, view
 files, every page), the ripgrep oracle (declaration sites, exclude globs and strings/comments
-dropped), unresolved on missed files, impact/issues/cycles/unresolved, and a second graphBuild
-that must reuse the snapshot. Calls go through
+dropped), unresolved on missed files, first-response smoke checks for impact/issues/cycles/unresolved,
+and a second graphBuild that must reuse the snapshot. Smoke receipts retain unread continuations;
+their remaining pages are not validated. Calls go through
   NODE_ENV=development OCTOCODE_NATIVE_BIN=<bin> node packages/octocode-graph/bin/octocode-graph.mjs
 with the clone as cwd. --repos defaults to packages/octocode-benchmark/local/repos.
 
@@ -144,7 +146,10 @@ export function missedSiteReasons({ dir, probe, kept, missed, unresolvedRows }) 
   const byLine = new Map();
   for (const row of unresolvedRows) {
     if (calledName(row.targetName) !== probe) continue;
-    const key = `${underDir(dir, row.path)}\0${row.line}`;
+    // Native witness rows omit duplicate `path` when `from` already names the file holding the site.
+    const file = row.path ?? row.from;
+    if (typeof file !== 'string' || !file) throw new Error('unresolved row needs path or file-scope from');
+    const key = `${underDir(dir, file)}\0${row.line}`;
     if (!byLine.has(key)) byLine.set(key, row);
   }
   return kept.filter((site) => missedSet.has(site.file)).map((site) => {
@@ -240,8 +245,9 @@ export function renderReport({ rows, comparison, binary, date, before }) {
     '',
     `Binary \`${binary.path}\`, sha256 \`${binary.sha256}\`. Rows: ${rows.map((row) => row.lang).join(', ')}.`,
     comparison ? `Verdicts mark what to read, not acceptance: ${['regression', 'changed', 'same'].map((verdict) => `${comparison.rows.filter((entry) => entry.verdict === verdict).length} ${verdict}`).join(', ')}.` : 'No --before: one run, no verdicts.',
+    'Recall and precision compare caller files against a lexical oracle, not semantic ground truth. Find, callers and missed-site unresolved queries follow every continuation. Workflow is a first-response smoke check only: bench.json retains its next calls and unread scope; those remaining pages are not validated.',
     '',
-    '| Row | Recall | Precision | Link rate | Missed | Extra | Workflow | Reuse | Build ms | Verdict |',
+    '| Row | Recall | Precision | Link rate | Missed | Extra | Workflow smoke | Reuse | Build ms | Verdict |',
     '|---|---|---|---|---|---|---|---|---|---|',
   ];
   for (const row of rows) {
@@ -316,32 +322,65 @@ function graphCall(ctx, tag, tool, input) {
   const failed = reply?.results?.find((result) => result?.status === 'error');
   if (failed) error = `${failed.data?.errorCode ?? 'error'}: ${failed.data?.error ?? 'error row'}`;
   ctx.calls.push({ seq: ctx.calls.length + 1, tag, tool, input, exit: run.status, ms, error });
-  return { reply, data: reply?.results?.[0]?.data ?? null, next: reply?.next?.input ?? null, exit: run.status, ms, error };
+  return { reply, data: reply?.results?.[0]?.data ?? null, next: reply?.next ?? null, exit: run.status, ms, error };
 }
 
 /** A query and every page after it: the rows, the page count, whether the chain ended, and errors. */
-function pagedQuery(ctx, tag, input) {
-  const rows = [];
-  const errors = [];
+export async function collectQuery(input, run, options = {}) {
   let pages = 0;
   let ms = 0;
   let total = null;
-  let call = graphCall(ctx, tag, 'graphQuery', input);
-  for (;;) {
-    pages += 1;
-    ms += call.ms;
-    if (call.error) { errors.push(call.error); break; }
-    rows.push(...(call.data?.rows ?? []));
-    total ??= call.data?.pagination?.total ?? null;
-    if (!call.next) break;
-    call = graphCall(ctx, `${tag}-next`, 'graphQuery', call.next);
+  try {
+    const reply = await readAllPages(input, { ...options, run: async (tool, request) => {
+      const start = Date.now();
+      const page = await run(tool, request);
+      ms += Date.now() - start;
+      pages++;
+      total ??= page.results?.[0]?.data?.pagination?.total ?? null;
+      return page;
+    } });
+    const result = reply.results[0];
+    const error = result?.status === 'error' || result?.data?.error ? result.data?.error ?? 'graph query failed' : null;
+    return { rows: result?.data?.rows ?? [], pages, ms, total, errors: error ? [error] : [], pagesComplete: !error };
+  } catch (error) {
+    return { rows: [], pages, ms, total, errors: [errorMessage(error)], pagesComplete: false };
   }
-  return { rows, pages, ms, total, errors, pagesComplete: errors.length === 0 };
+}
+
+async function pagedQuery(ctx, tag, input) {
+  // Fragment collection uses the schema of the same frozen executable as the measured calls.
+  if (!ctx.collections) {
+    const schema = spawnSync(process.execPath, [GRAPH_CLI, 'schema', 'graphQuery', '--view', 'output'], {
+      cwd: ctx.cwd, env: { ...process.env, NODE_ENV: 'development', OCTOCODE_NATIVE_BIN: ctx.bin }, encoding: 'utf8', maxBuffer: 1 << 26,
+    });
+    if (schema.status !== 0) throw new Error(`graphQuery output schema failed: ${schema.stderr}`);
+    ctx.collections = JSON.parse(schema.stdout);
+    if (!Array.isArray(ctx.collections.collectionPaths)) throw new Error('graphQuery output schema has no collectionPaths');
+  }
+  let page = 0;
+  return collectQuery(input, async (tool, request) => {
+    const call = graphCall(ctx, page++ ? `${tag}-next` : tag, tool, request);
+    if (call.error) throw new Error(call.error);
+    return call.reply;
+  }, ctx.collections);
 }
 
 function git(cwd, args) {
   const run = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 1 << 26 });
   return run.status === 0 ? run.stdout : null;
+}
+
+/** Workflow probes check one response, not every result; retain the calls that reach the unread scope. */
+export function workflowResult(answer) {
+  const shown = answer.data?.rows?.length ?? 0;
+  const total = answer.data?.pagination?.total ?? null;
+  return {
+    ms: answer.ms, exit: answer.exit, error: answer.error,
+    scope: 'first-response-smoke', shown, total,
+    unreadRows: total === null ? null : Math.max(0, total - shown),
+    next: { response: answer.next ?? null, collections: answer.data?.next ?? null },
+    ...(answer.reply?.results?.[0]?.rowPart && { rowPart: answer.reply.results[0].rowPart }),
+  };
 }
 
 /** ripgrep sites of the probe's call pattern under the ingest dir, each with its byte offset and a strings/comments flag. */
@@ -374,12 +413,14 @@ function oracleSites(cloneDir, row) {
 }
 
 /** Every step of one battery row. */
-export function runRow(row, { bin, binary, repos }) {
+export async function runRow(row, { bin, binary, repos, readGit = git }) {
   const cloneDir = path.join(repos, row.repo);
   const record = { lang: row.lang, repo: row.repo, dir: row.dir, probe: row.probe, ext: row.ext, exclude: row.exclude, binary };
   if (!existsSync(path.join(cloneDir, row.dir))) return { ...record, error: `clone dir missing: ${path.join(cloneDir, row.dir)}`, calls: [] };
-  const head = git(cloneDir, ['rev-parse', 'HEAD']);
-  record.clone = { head: head?.trim() ?? null, statusShort: (git(cloneDir, ['status', '--short']) ?? '').split('\n').filter(Boolean).slice(0, 20) };
+  const head = readGit(cloneDir, ['rev-parse', 'HEAD']);
+  const tracked = (readGit(cloneDir, ['status', '--porcelain', '--untracked-files=no']) ?? '').split('\n').filter(Boolean);
+  record.clone = { head: head?.trim() ?? null, statusShort: tracked };
+  if (tracked.length) return { ...record, error: 'dirty tracked tree: use a clean pinned checkout or verified source archive', calls: [] };
   const ctx = { cwd: cloneDir, bin, calls: [] };
   const build = graphCall(ctx, 'build-refresh', 'graphBuild', { queries: [{ path: row.dir, refresh: true }] });
   if (build.error || !build.data?.graph) return { ...record, error: build.error ?? 'graphBuild returned no graph', calls: ctx.calls };
@@ -395,7 +436,7 @@ export function runRow(row, { bin, binary, repos }) {
     unresolvedByReason: stats.data?.calls?.unresolvedByReason ?? null, imports: stats.data?.imports ?? null,
   };
   record.stats = { ms: stats.ms, exit: stats.exit, error: stats.error, body: stats.data };
-  const find = pagedQuery(ctx, 'find', { queries: [{ ...base, operation: 'find', target: row.probe, kind: 'symbol', limit: PAGE.limit, includeProvenance: true }], responseChars: PAGE.responseChars });
+  const find = await pagedQuery(ctx, 'find', { queries: [{ ...base, operation: 'find', target: row.probe, kind: 'symbol', limit: PAGE.limit, includeProvenance: true }], responseChars: PAGE.responseChars });
   const definitions = find.rows.filter((found) => found.symbolName === row.probe).map(({ id, kind, path: file, line, selectionByteRange, params, returns }) => ({ id, kind, path: file, line, selectionByteRange, params, returns }));
   record.find = { ms: find.ms, total: find.total ?? find.rows.length, pages: find.pages, pagesComplete: find.pagesComplete, errors: find.errors, definitions };
   const perDefinition = {};
@@ -405,7 +446,7 @@ export function runRow(row, { bin, binary, repos }) {
   let callerMs = 0;
   const callerErrors = [...find.errors];
   for (const definition of definitions) {
-    const callers = pagedQuery(ctx, 'callers', { queries: [{ ...base, operation: 'callers', target: definition.id, confidence: 'low', limit: PAGE.limit, view: 'files' }], responseChars: PAGE.responseChars });
+    const callers = await pagedQuery(ctx, 'callers', { queries: [{ ...base, operation: 'callers', target: definition.id, confidence: 'low', limit: PAGE.limit, view: 'files' }], responseChars: PAGE.responseChars });
     const files = callers.rows.map((caller) => caller.path).filter(Boolean);
     perDefinition[definition.id] = { files: new Set(files).size, pages: callers.pages, total: callers.total ?? callers.rows.length };
     callerFiles.push(...files);
@@ -420,7 +461,7 @@ export function runRow(row, { bin, binary, repos }) {
   const { kept, ...score } = scoreOracle({ dir: row.dir, exclude: row.exclude, sites: oracle.sites, definitions, graphFiles: fileList });
   let missedSites = [];
   if (score.missed.length) {
-    const unresolved = pagedQuery(ctx, 'unresolved-missed', { queries: [{ ...base, operation: 'unresolved', target: score.missed.map((file) => inClone(row.dir, file)), edges: ['calls'], limit: PAGE.limit }], responseChars: PAGE.responseChars });
+    const unresolved = await pagedQuery(ctx, 'unresolved-missed', { queries: [{ ...base, operation: 'unresolved', target: score.missed.map((file) => inClone(row.dir, file)), edges: ['calls'], limit: PAGE.limit }], responseChars: PAGE.responseChars });
     missedSites = missedSiteReasons({ dir: row.dir, probe: row.probe, kept, missed: score.missed, unresolvedRows: unresolved.rows });
     if (unresolved.errors.length) score.missedSitesErrors = unresolved.errors;
   }
@@ -435,7 +476,7 @@ export function runRow(row, { bin, binary, repos }) {
   for (const name of WORKFLOW) {
     if (!workflowInputs[name]) { record.workflow[name] = { ms: 0, exit: null, error: `no definition of ${row.probe} to query`, total: null }; continue; }
     const answer = graphCall(ctx, name, 'graphQuery', { queries: [workflowInputs[name]] });
-    record.workflow[name] = { ms: answer.ms, exit: answer.exit, error: answer.error, total: answer.data?.pagination?.total ?? answer.data?.rows?.length ?? null };
+    record.workflow[name] = workflowResult(answer);
   }
   record.workflowOk = WORKFLOW.every((name) => !record.workflow[name].error);
   const reuse = graphCall(ctx, 'build-reuse', 'graphBuild', { queries: [{ path: row.dir }] });
@@ -458,7 +499,7 @@ function parseArgs(argv) {
   return options;
 }
 
-function main(argv) {
+async function main(argv) {
   const options = parseArgs(argv);
   if (options.help) { console.log(HELP); return; }
   if (!options.bin || !options.out) fail('invalidInput', '--bin and --out are required; see --help', 2);
@@ -487,7 +528,7 @@ function main(argv) {
     const row = all.find((candidate) => candidate.lang === id);
     let record;
     try {
-      record = runRow(row, { bin, binary, repos });
+      record = await runRow(row, { bin, binary, repos });
     } catch (error) {
       record = { lang: row.lang, repo: row.repo, dir: row.dir, probe: row.probe, binary, error: errorMessage(error), calls: [] };
     }
@@ -518,7 +559,7 @@ function main(argv) {
 
 if (isMainModule(import.meta.url)) {
   try {
-    main(process.argv.slice(2));
+    await main(process.argv.slice(2));
   } catch (error) {
     fail('batteryFailed', errorMessage(error), 1);
   }

@@ -181,6 +181,13 @@ fn malformed_declarations_do_not_mark_healthy_siblings_as_recovered() {
             "broken",
             "healthy",
         ),
+        #[cfg(feature = "tree-sitter-c-sharp")]
+        (
+            "a.cs",
+            "class Example { void Broken(int) {} void Healthy() {} }\n",
+            "Broken",
+            "Healthy",
+        ),
     ] {
         let value = facts(source, path);
         let declarations = value["declarations"].as_array().unwrap();
@@ -200,6 +207,110 @@ fn malformed_declarations_do_not_mark_healthy_siblings_as_recovered() {
             healthy["parseAssessment"]["status"], "parsed",
             "{path}: {healthy}"
         );
+    }
+}
+
+#[cfg(feature = "tree-sitter-c-sharp")]
+#[test]
+fn csharp_indexer_conditional_case_recovery_keeps_clean_calls_parsed() {
+    let source = r#"class Example {
+    public object this[object key] {
+        get {
+            Guard.Target(key);
+            switch (key) {
+                case int number: return number;
+#if FEATURE
+                case string text: return text;
+#endif
+                default: return null;
+            }
+        }
+        set {
+            Guard.Target(key);
+            switch (key) {
+                case int number: break;
+#if FEATURE
+                case string text: break;
+#endif
+                default: break;
+            }
+        }
+    }
+}
+"#;
+    let value = facts(source, "indexer.cs");
+    assert!(
+        value["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "recoveredParse"),
+        "fixture must exercise parser recovery: {value}"
+    );
+    let calls: Vec<_> = value["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|call| call["callee"] == "Guard.Target")
+        .collect();
+    assert_eq!(calls.len(), source.matches("Guard.Target(key)").count());
+    for call in calls {
+        assert_eq!(call["parseAssessment"]["status"], "parsed", "{call}");
+        assert_eq!(call["parseAssessment"]["range"], call["range"]);
+    }
+}
+
+#[test]
+fn rust_body_recovery_keeps_its_conservative_sibling_policy() {
+    let value = facts("fn run() { target(); let = 1; }\n", "siblings.rs");
+    assert!(
+        value["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "recoveredParse"),
+        "fixture must exercise parser recovery: {value}"
+    );
+    let call = value["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|call| call["callee"] == "target")
+        .expect("clean sibling call retained");
+    assert_eq!(call["parseAssessment"]["status"], "recovered", "{call}");
+    assert_eq!(call["parseAssessment"]["scope"], "enclosingDeclaration");
+    assert_eq!(
+        value["declarations"][0]["parseAssessment"]["status"],
+        "recovered"
+    );
+}
+
+#[cfg(feature = "tree-sitter-c-sharp")]
+#[test]
+fn csharp_malformed_call_and_body_delimiters_keep_recovery() {
+    for (source, scope) in [
+        (
+            "class Example { void Run(object value) { Guard.Target(, value); } }\n",
+            "declaration",
+        ),
+        (
+            "class Example { void Run(object value) { Guard.Target(value);\n",
+            "enclosingDeclaration",
+        ),
+        (
+            "class Example { object Run() => Wrap(Guard.Target(), Broken(,)); }\n",
+            "enclosingDeclaration",
+        ),
+    ] {
+        let value = facts(source, "malformed.cs");
+        let call = value["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|call| call["callee"] == "Guard.Target")
+            .expect("call occurrence retained");
+        assert_eq!(call["parseAssessment"]["status"], "recovered", "{call}");
+        assert_eq!(call["parseAssessment"]["scope"], scope);
     }
 }
 

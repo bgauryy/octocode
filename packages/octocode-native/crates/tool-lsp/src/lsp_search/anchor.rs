@@ -154,7 +154,7 @@ fn declared_line(path: &str, source: &str, name: &str) -> Result<u32, String> {
     match declared.as_slice() {
         [one] => Ok(one.selection_range.start.line.saturating_add(1)),
         [] => Err(format!(
-            "path declares no `{name}`, and without line symbolName anchors at its one declaration: send the line of a use (find it with localSearch)."
+            "`{name}` was not found in {path}: the file declares no such name. Without line, symbolName anchors at its one declaration; to anchor on a use, send its line (find it with localSearch)."
         )),
         several => {
             let candidates = several

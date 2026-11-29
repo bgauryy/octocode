@@ -2,8 +2,7 @@ use super::*;
 use octocode_contract_types::{
     AnchoredCallers, AnchoredHierarchy, AnchoredHover, AnchoredLocations, AnchoredLocationsFiles,
     AnchoredReferences, AnchoredReferencesFiles, AnchoredSubtypes, LspDocument,
-    LspDocumentOperation, LspSearchQuery as Q, LspWorkspacePath, LspWorkspacePathOperation,
-    LspWorkspaceRoot,
+    LspDocumentOperation, LspSearchQuery as Q, LspWorkspace, WorkspaceSymbolOperation,
 };
 use octocode_tools_shared::variant_field::variant_field;
 
@@ -28,8 +27,7 @@ macro_rules! each_shape {
             Q::AnchoredReferences => AnchoredReferences, Q::AnchoredReferencesFiles => AnchoredReferencesFiles,
             Q::AnchoredCallers => AnchoredCallers, Q::AnchoredHierarchy => AnchoredHierarchy,
             Q::AnchoredSubtypes => AnchoredSubtypes, Q::AnchoredHover => AnchoredHover,
-            Q::LspDocument => LspDocument, Q::LspWorkspacePath => LspWorkspacePath,
-            Q::LspWorkspaceRoot => LspWorkspaceRoot,
+            Q::LspDocument => LspDocument, Q::LspWorkspace => LspWorkspace,
         ] $field => $value)
     };
 }
@@ -66,7 +64,7 @@ pub(crate) fn op(query: &Q) -> Op {
             LspDocumentOperation::DocumentSymbols => Op::DocumentSymbols,
             LspDocumentOperation::Diagnostic => Op::Diagnostic,
         },
-        Q::LspWorkspacePath(_) | Q::LspWorkspaceRoot(_) => Op::WorkspaceSymbol,
+        Q::LspWorkspace(_) => Op::WorkspaceSymbol,
     }
 }
 pub(crate) fn operation(q: &Q) -> &'static str {
@@ -74,21 +72,23 @@ pub(crate) fn operation(q: &Q) -> &'static str {
 }
 pub fn path(q: &Q) -> Option<&str> {
     anchored_shape!(q, path => Some(path.as_str()), else => variant_field!(q,
-        newtype [Q::LspDocument => LspDocument, Q::LspWorkspacePath => LspWorkspacePath] path => Some(path.as_str()), else => None))
+        newtype [Q::LspDocument => LspDocument] path => Some(path.as_str()),
+            else => variant_field!(q, newtype [Q::LspWorkspace => LspWorkspace]
+                path => path.as_ref().map(|value| value.as_str()), else => None)))
 }
 pub(crate) fn workspace_root(q: &Q) -> Option<&str> {
     anchored_shape!(q, workspace_root => workspace_root.as_ref().map(|value| value.as_str()),
-        else => variant_field!(q, newtype [Q::LspDocument => LspDocument, Q::LspWorkspacePath => LspWorkspacePath]
-            workspace_root => workspace_root.as_ref().map(|value| value.as_str()),
-            else => variant_field!(q, newtype [Q::LspWorkspaceRoot => LspWorkspaceRoot]
-                workspace_root => Some(workspace_root.as_str()), else => None)))
+        else => variant_field!(q, newtype [Q::LspDocument => LspDocument, Q::LspWorkspace => LspWorkspace]
+            workspace_root => workspace_root.as_ref().map(|value| value.as_str()), else => None))
 }
 pub(crate) fn symbol_name(q: &Q) -> Option<&str> {
     anchored_shape!(q, symbol_name => Some(symbol_name.as_str()), else => None)
 }
+/// The `symbolName` of a `workspaceSymbol` query: a name to search by, not an
+/// anchor, so [`symbol_name`] answers for the anchored shapes alone.
 pub(crate) fn symbol_fuzzy(q: &Q) -> Option<&str> {
-    variant_field!(q, newtype [Q::LspWorkspacePath => LspWorkspacePath, Q::LspWorkspaceRoot => LspWorkspaceRoot]
-        symbol_fuzzy => Some(symbol_fuzzy.as_str()), else => None)
+    variant_field!(q, newtype [Q::LspWorkspace => LspWorkspace]
+        symbol_name => Some(symbol_name.as_str()), else => None)
 }
 pub(crate) fn anchor_line(q: &Q) -> Option<u32> {
     anchored_shape!(q, line => line.map(|line| saturating_u32(line.get())), else => None)
@@ -186,13 +186,13 @@ pub(crate) fn document_lead(
 /// `path`, in the workspace `workspace` ran in (none: the default one).
 /// `None` when a value is not representable.
 pub(crate) fn workspace_symbol_lead(term: &str, path: &str, workspace: Option<&Q>) -> Option<Q> {
-    Some(Q::LspWorkspacePath(LspWorkspacePath {
+    Some(Q::LspWorkspace(LspWorkspace {
         limit: None,
-        operation: LspWorkspacePathOperation::WorkspaceSymbol,
+        operation: WorkspaceSymbolOperation::WorkspaceSymbol,
         page: std::num::NonZeroU64::MIN,
-        path: path.try_into().ok()?,
+        path: Some(path.try_into().ok()?),
         snapshot: None,
-        symbol_fuzzy: term.try_into().ok()?,
+        symbol_name: term.try_into().ok()?,
         workspace_root: workspace
             .and_then(workspace_root)
             .map(TryInto::try_into)

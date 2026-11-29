@@ -134,6 +134,8 @@ function validateStep(step: DomStep, waitText: string) {
       `Unsupported action "${step.action}" (step ${step.index}). Use ${DOM_ACTIONS.join(', ')}.`
     );
   if (step.action === 'press') buildKeyPressEvents(step.key); // fail fast on an unknown key
+  if (step.action === 'scroll' && !Number.isFinite(Number(step.value)))
+    throw new Error('scroll needs a finite numeric distance');
   if (step.action === 'drag' && !step.toRef && !step.toSelector)
     throw new Error(
       'drag needs DOM_TO_REF or DOM_TO_SELECTOR (toRef/toSelector in DOM_STEPS)'

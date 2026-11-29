@@ -49,7 +49,7 @@ impl NameFilter {
                     Regex::new(pattern).map_err(|err| {
                         Error::with_kind(
                             ErrorKind::InvalidPattern,
-                            format!("Invalid regex for local filesystem query: {err}"),
+                            format!("nameRegex is not a valid regex: {err}"),
                         )
                     })
                 })

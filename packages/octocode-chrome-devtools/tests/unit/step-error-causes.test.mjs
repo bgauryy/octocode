@@ -20,8 +20,14 @@ const pageReporting = (cdp, state) => {
     ...state,
   };
   cdp.send = async (method, params) => {
-    if (params?.expression === 'globalThis.__octoTarget')
-      return { result: { objectId: 'target' } };
+    if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+    if (method === 'DOM.querySelectorAll')
+      return { nodeIds: target.found ? [2] : [] };
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'target' } };
+    if (params?.expression?.includes('const matches ='))
+      return {
+        result: target.found ? { objectId: 'target' } : { value: null },
+      };
     if (
       `${params?.expression}${params?.functionDeclaration}`.includes(
         'const texts'
@@ -132,9 +138,16 @@ const causeCases = [
   [
     'a verify mismatch',
     { op: 'act', action: 'select', selector: '#status', value: 'In progress' },
-    { operation: 'selected', state: { selected: 'To do' } },
-    /VERIFY_MISMATCH.*action:"type"/s,
-    /DOM_ACTION|DOM_INPUT/,
+    {
+      operation: 'selected',
+      selectedOption: { value: 'doing', label: 'In progress' },
+      state: {
+        selected: 'To do',
+        selectedOptions: [{ value: 'todo', label: 'To do' }],
+      },
+    },
+    /VERIFY_MISMATCH.*inspect the actual and expected state/s,
+    /DOM_ACTION|DOM_INPUT|action:"type"|retry/i,
   ],
   [
     'a click with no visible effect and a missed after.text',
@@ -158,4 +171,11 @@ for (const [name, step, details, cause, forbidden] of causeCases)
       const failure = await failureOf(cdp, read, { steps: [step] });
       assert.match(failure.error, cause);
       assert.doesNotMatch(failure.error, forbidden);
+      if (step.action === 'select') {
+        const expected = JSON.parse(
+          failure.error.match(/expected=(\{.*\}) —/s)[1]
+        );
+        assert.deepEqual(expected.selectedOptions, [details.selectedOption]);
+        assert.deepEqual(expected.got, details.state.selectedOptions);
+      }
     }));

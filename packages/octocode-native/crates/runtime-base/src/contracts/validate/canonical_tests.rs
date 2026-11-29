@@ -200,7 +200,7 @@ fn only_clasify_rows_take_the_brief_and_bound_it() {
         for field in BRIEF_FIELDS {
             assert_eq!(
                 declared.contains(field),
-                id == ToolId::Clasify,
+                id == ToolId::Clasify && field != "reasoning",
                 "{id} {field}"
             );
         }
@@ -208,14 +208,21 @@ fn only_clasify_rows_take_the_brief_and_bound_it() {
     let row = json_fixture(
         r#"{
             "operation": "models",
-            "mainGoal": "Find the retry policy",
-            "reasoning": "The reader owns it"
+            "mainGoal": "Find the retry policy"
         }"#,
     );
     let parsed = validate("clasify", json!({"queries":[row.clone()]})).expect("brief accepted");
-    for field in BRIEF_FIELDS {
-        assert_eq!(parsed["queries"][0][field], row[field], "{field}");
-    }
+    assert_eq!(parsed["queries"][0]["mainGoal"], row["mainGoal"]);
+    // `reasoning` is read and dropped before validation, never judged.
+    let (read, notes) = crate::contracts::normalized_input(
+        "clasify",
+        json!({"queries":[{"operation":"models","reasoning":"x"}]}),
+    );
+    assert!(read["queries"][0].get("reasoning").is_none(), "{read}");
+    assert!(
+        notes.iter().any(|note| note.contains("reasoning dropped")),
+        "{notes:?}"
+    );
     // A saved request keeps the brief beside its private progress.
     let saved = json_fixture(
         r#"{
@@ -225,8 +232,7 @@ fn only_clasify_rows_take_the_brief_and_bound_it() {
                     "source": {"tool": "ghSearchCode", "query": {"keywords": ["useState"], "owner": "vercel", "repo": "next.js"}},
                     "sourceProgress": {"page": 2, "listed": "0123456789abcdef"},
                     "questions": {"hook": {"type": "noul", "instructions": "Calls a React hook."}},
-                    "mainGoal": "Find the retry policy",
-                    "reasoning": "The reader owns it"
+                    "mainGoal": "Find the retry policy"
                 }
             ]
         }"#,
@@ -234,9 +240,8 @@ fn only_clasify_rows_take_the_brief_and_bound_it() {
     let rows = prepare_saved_rows("clasify", saved).expect("saved brief accepted");
     let row = rows[0].as_ref().expect("row");
     assert_eq!(row["mainGoal"], "Find the retry policy");
-    assert_eq!(row["reasoning"], "The reader owns it");
     assert_eq!(row["sourceProgress"]["page"], 2);
-    let long = json!({"operation":"models","reasoning":"x".repeat(501)});
+    let long = json!({"operation":"models","mainGoal":"x".repeat(501)});
     assert!(validate("clasify", json!({"queries":[long]})).is_err());
     let elsewhere = json_fixture(
         r#"{"path": "/tmp/source.rs", "mainGoal": "Find the retry policy", "reasoning": "The reader owns it"}"#,

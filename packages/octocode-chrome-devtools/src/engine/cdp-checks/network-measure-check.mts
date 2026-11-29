@@ -5,7 +5,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Session } from '../cdp-connection.mjs';
-import { observeFrameEvents } from '../frame-events.mjs';
+import { observeTargetEvents } from '../target-events.mjs';
 
 /** One request (or redirect hop) seen through CDP Network events. */
 type RequestRecord = {
@@ -209,7 +209,7 @@ export async function run(cdp: Session) {
     1000
   );
 
-  const frameEvents = await observeFrameEvents(cdp);
+  const targetEvents = await observeTargetEvents(cdp);
   const navUrl = measureUrl || (useFixture ? FIXTURE : null);
   try {
     if (navUrl) {
@@ -225,7 +225,7 @@ export async function run(cdp: Session) {
     }
   } finally {
     clearInterval(progress);
-    await frameEvents.stop();
+    await targetEvents.stop();
   }
   const rows = [...history, ...records.values()];
   for (const row of rows) if (!row.complete) row.ms = Date.now() - row.start;
@@ -276,12 +276,12 @@ export async function run(cdp: Session) {
       pending: pending.length,
       redirects: history.length,
       monitorMs: Date.now() - startedAt,
-      iframeEvents: frameEvents.coverage(),
+      targetEvents: targetEvents.coverage(),
     },
     byKind,
     byStatus,
     health:
-      rows.length && !pending.length && !frameEvents.coverage().errors.length
+      rows.length && !pending.length && !targetEvents.coverage().errors.length
         ? health
         : null,
     findings,

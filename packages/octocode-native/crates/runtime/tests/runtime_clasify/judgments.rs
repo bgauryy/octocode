@@ -319,7 +319,7 @@ async fn egress_preview_of_nested_sources_and_images_only_names_their_destinatio
     let mut image = content_row();
     image["preview"] = json!(true);
     image["assets"] = json!({"frame":{"source":{"tool":"ghGetFileContent","query":{"owner":"octo","repo":"example","path":"private.png"}}}});
-    let registry = json!({"operation":"evaluate","preview":true,"perHit":true,
+    let registry = json!({"operation":"evaluate","preview":true,"each":true,
       "source":{"tool":"artifactSearch","query":{"operation":"resolve","ecosystem":"npm","packageName":"@internal/example","registryUrl":sources.uri()}},
       "questions":{"read":noul("Is this the selected release?")}});
     let out = clasify(

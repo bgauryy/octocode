@@ -32,6 +32,7 @@ const place = (file, args, input) =>
   spawnSync(process.execPath, [engine(file), ...args], {
     encoding: 'utf8',
     input,
+    cwd: directory,
   });
 const plan = { steps: [{ op: 'snapshot' }] };
 
@@ -180,9 +181,33 @@ test('the mapped argv reaches the real proxy and flow engines', () => {
   assert.equal(JSON.parse(proxy.stdout).status, 'PROXY_NOT_RUNNING');
   const flow = place('flow-command.mjs', argv('flow', { action: 'list' }).args);
   assert.equal(flow.status, 0, flow.stderr);
-  const flowNames = Object.values(JSON.parse(flow.stdout).areas)
+  const listed = JSON.parse(flow.stdout);
+  const flowNames = Object.values(listed.areas)
     .flat()
     .map(row => row.name);
+  const first = listed.next?.flows;
+  let next = first
+    ? {
+        command: process.execPath,
+        args: [
+          engine('evidence-query.mjs'),
+          ...Object.entries(first.query).flatMap(([key, value]) => [
+            `--${key}`,
+            String(value),
+          ]),
+        ],
+      }
+    : undefined;
+  while (next) {
+    const result = spawnSync(next.command, next.args, {
+      encoding: 'utf8',
+      cwd: directory,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const page = JSON.parse(result.stdout);
+    flowNames.push(...page.rows.map(row => row.value.name));
+    next = page.next?.continue;
+  }
   assert.ok(flowNames.includes('login-form'));
 });
 

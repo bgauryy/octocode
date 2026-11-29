@@ -48,7 +48,7 @@ fn success_rows_carry_no_receipt_and_name_their_workspace_root() {
                 r#"{
                     "operation": "workspaceSymbol",
                     "workspaceRoot": "/repo",
-                    "symbolFuzzy": "run"
+                    "symbolName": "run"
                 }"#,
             ),
             "workspaceSymbolProvider",

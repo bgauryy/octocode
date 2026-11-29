@@ -191,6 +191,7 @@ impl FileLink<'_, '_> {
         }
         for d in declarations {
             self.facts.declarations.push(Declaration {
+                arity: d.arity,
                 id: d.id,
                 test_identity: d.test_identity,
                 source_range: d.source_range,

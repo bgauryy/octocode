@@ -27,7 +27,7 @@ fn graph(names: &[(&str, &str, NodeKind, u32)]) -> Graph {
     Graph {
         id: "window-fixture".into(),
         manifest: json_fixture(r#"{"root": "/fixture", "scan": {}}"#),
-        t,
+        t: t.into(),
         ..Default::default()
     }
 }

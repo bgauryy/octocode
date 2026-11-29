@@ -103,7 +103,7 @@ fn a_saved_answer_round_trips_on_disk_and_memory_storage_keeps_nothing() {
     let key = outline(&config, "fn a() {}\n");
     let saved = Saved {
         answer: json!([{"name": "a", "kind": 12}]),
-        capped_at: Some((128, "narrow symbolFuzzy".to_owned())),
+        capped_at: Some((128, "narrow symbolName".to_owned())),
     };
     let store_dir = root.join("home/cache/lsp-symbols-v1");
     assert!(SavedSymbols::new(Some(store_dir.clone())).save(&key, saved.clone()));

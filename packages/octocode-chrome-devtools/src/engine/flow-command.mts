@@ -1,11 +1,21 @@
 #!/usr/bin/env node
 // `flow list|show|run|save [name] [--params JSON] [--plan -|file]` plus connection flags: named, parametrized plans (see flows/flow-core.mts).
 import { spawn } from 'node:child_process';
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromeCommands } from './chrome-contract.mjs';
+import { chromeCommands, chromeOutputLimits } from './chrome-contract.mjs';
 import { errorMessage } from './error-message.mjs';
+import { INLINE_STDOUT_BYTES } from './capture-result.mjs';
+import { capturePath } from './capture-path.mjs';
+import { packageTmpDir } from './engine-io.mjs';
 import {
   describe,
   summarize,
@@ -154,18 +164,59 @@ export async function flowMain(args: string[], workspace = process.cwd()) {
         row: summarize(def, source),
       }))
       .sort((a, b) => rank(a.area) - rank(b.area));
-    const areas: Record<string, unknown[]> = {};
-    for (const { area, row } of sorted)
-      (areas[area ?? 'custom'] ??= []).push(row);
-    // Compact on purpose: the whole list is one inline reply; params live in `flow show`.
-    process.stdout.write(
-      `${JSON.stringify({
-        areas,
-        source: 'built-in unless a row says workspace',
-        next: 'flow show <name> returns params, expects and the steps to splice',
-        ...(invalid.length ? { invalid } : {}),
-      })}\n`
+    const rows = sorted.map(({ area, row }) => ({
+      area: area ?? 'custom',
+      ...row,
+    }));
+    const directory = join(
+      packageTmpDir(join(workspace, '.octocode')),
+      'flow-catalog'
     );
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const file = join(directory, `${randomUUID()}.json`);
+    const evidence = JSON.stringify({ flows: rows, invalid });
+    writeFileSync(file, evidence, { mode: 0o600, flag: 'wx' });
+    const catalog = capturePath(file, workspace);
+    const sha256 = createHash('sha256').update(evidence).digest('hex');
+    const continuation = (pointer: string, cursor = 0) => ({
+      tool: 'query',
+      query: {
+        file: catalog,
+        pointer,
+        cursor,
+        limit: chromeOutputLimits.continuationRows,
+        sha256,
+      },
+    });
+    const page = (returned: number) => {
+      const areas: Record<string, unknown[]> = Object.create(null);
+      for (const { area, ...row } of rows.slice(0, returned))
+        (areas[area] ??= []).push(row);
+      const next = {
+        ...(returned < rows.length
+          ? { flows: continuation('/flows', returned) }
+          : {}),
+        ...(invalid.length ? { invalid: continuation('/invalid') } : {}),
+      };
+      return {
+        areas,
+        total: rows.length,
+        returned,
+        source: 'built-in unless a row says workspace',
+        hint: 'flow show <name> returns params, expects and the complete plan to compose',
+        catalog,
+        ...(invalid.length ? { invalid: invalid.length } : {}),
+        ...(Object.keys(next).length ? { next } : {}),
+      };
+    };
+    const encode = (value: unknown) => `${JSON.stringify(value)}\n`;
+    let output = encode(page(0));
+    for (let count = 1; count <= rows.length; count++) {
+      const candidate = encode(page(count));
+      if (Buffer.byteLength(candidate) > INLINE_STDOUT_BYTES) break;
+      output = candidate;
+    }
+    process.stdout.write(output);
     return 0;
   }
   if (action === 'save') {
@@ -215,9 +266,9 @@ export async function flowMain(args: string[], workspace = process.cwd()) {
       // True only when no required param is missing and the expanded steps pass the plan validator.
       valid: missing.length === 0 && expandedOk,
       missing,
-      // Paste `steps` into a larger run plan; $step numbers count from the first step of that plan.
+      // Preserve every expanded plan option; $step numbers count from the first step of the composed plan.
       spliceable: true,
-      steps: (plan as { steps?: unknown }).steps,
+      plan,
       ...(error ? { error } : {}),
     });
     return 0;

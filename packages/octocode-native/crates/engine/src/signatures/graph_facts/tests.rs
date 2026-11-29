@@ -50,6 +50,49 @@ fn facts(src: &str, path: &str) -> Value {
     serde_json::from_str(&raw).expect("valid graph json")
 }
 
+#[test]
+fn java_arity_counts_syntax_children_not_commas_in_types_or_expressions() {
+    let parsed = facts(
+        r#"class Use {
+      void accept(Use this, java.util.Map<String, Integer> value, String... rest) {}
+      void run() { accept(java.util.Map.of("a,b", 1), /* comment, */ "x,y"); }
+    }"#,
+        "Use.java",
+    );
+    let accept = parsed["declarations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "accept")
+        .unwrap();
+    assert_eq!(
+        accept["arity"],
+        serde_json::json!({"required": 1, "variadic": true})
+    );
+    let call = parsed["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["callee"] == "accept")
+        .unwrap();
+    assert_eq!(call["argumentCount"], 2);
+    let other = facts("function f(a, b) { f(a); }", "use.js");
+    assert!(
+        other["declarations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d.get("arity").is_none())
+    );
+    assert!(
+        other["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c.get("argumentCount").is_none())
+    );
+}
+
 /// Facts under a wall-clock deadline that a loaded machine cannot reach, for
 /// the complexity tests: they bound the work by thread CPU time instead
 /// (`crate::test_cpu`), so scheduler delay neither cuts the walk short nor

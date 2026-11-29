@@ -13,9 +13,29 @@ pub struct GraphRange {
     pub end: GraphPosition,
 }
 
+/// A complete Java parameter list: fixed count, or the minimum before a
+/// trailing varargs parameter. This excludes the explicit receiver parameter.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct GraphArity {
+    pub required: u32,
+    pub variadic: bool,
+}
+
+impl GraphArity {
+    pub fn accepts(self, arguments: u32) -> bool {
+        if self.variadic {
+            arguments >= self.required
+        } else {
+            arguments == self.required
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GraphFactDeclaration {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arity: Option<GraphArity>,
     pub id: String,
     pub name: String,
     pub kind: String,
@@ -186,6 +206,9 @@ pub enum GraphCallBoundary {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GraphFactCall {
+    /// Count of arguments in a complete Java invocation; unknown stays unfiltered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub argument_count: Option<u32>,
     pub binding: GraphCallBinding,
     pub id: String,
     pub caller: String,

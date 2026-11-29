@@ -1,4 +1,5 @@
 import { runQuery } from '../runtime/query-api.ts';
+import { mapDelivery } from '../runtime/query-delivery.ts';
 import {
   attachSearchIndex,
   type SearchSidecar,
@@ -51,7 +52,17 @@ scope.addEventListener('message', async ({ data }) => {
     return;
   }
   try {
-    scope.postMessage(runQuery(await graph, data.text), []);
+    scope.postMessage(
+      mapDelivery(runQuery(await graph, data.text), full => ({
+        ...full,
+        freshness: {
+          status: 'unverified',
+          basis: 'offline-snapshot',
+          note: 'Offline snapshot; source freshness cannot be checked here.',
+        },
+      })),
+      []
+    );
   } catch (error) {
     scope.postMessage(
       { ok: false, text: data.text, error: (error as Error).message },

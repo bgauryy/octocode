@@ -266,7 +266,9 @@ pub fn selected_ranges(
                 .map(|range| {
                     (
                         octocode_engine::num::saturating_usize(range.start_line.get()),
-                        octocode_engine::num::saturating_usize(range.end_line.get()),
+                        range.end_line.map_or(i32::MAX as usize, |end| {
+                            octocode_engine::num::saturating_usize(end.get())
+                        }),
                     )
                 })
                 .filter(|(start, end)| start <= end)

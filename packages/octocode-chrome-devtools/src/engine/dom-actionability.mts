@@ -1,15 +1,29 @@
 import type { Payload, Session } from './cdp-connection.mjs';
 
+// A slotted node belongs to its slot in the composed tree before its light-DOM parent.
+export const COMPOSED_PARENT_JS = `
+  function composedParent(node) { return node.assignedSlot || node.parentNode || node.host || null; }
+`;
+
 // Shared browser-side actionability checks, interpolated into Runtime.evaluate
 // expressions across the DOM-inspection checks.
 export const ACTIONABILITY_HELPERS_JS = `
+  ${COMPOSED_PARENT_JS}
+  function containsComposed(parent, node) {
+    for (let current = node; current; current = composedParent(current))
+      if (current === parent) return true;
+    return false;
+  }
   function isVisible(el, rect, style) {
     const r = rect ?? el.getBoundingClientRect();
     const st = style ?? getComputedStyle(el);
     return Boolean(r.width && r.height && st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity || '1') > 0);
   }
   function isDisabled(el) {
-    return Boolean(el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true' || el.closest('[inert]'));
+    if (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') return true;
+    for (let node = el; node; node = composedParent(node))
+      if (node.hasAttribute?.('inert')) return true;
+    return false;
   }
 `;
 

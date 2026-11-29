@@ -12,8 +12,8 @@ an easier one or claim that an invalid request proves the positive path works.
 | structureSearch | [structureSearch.md](structureSearch.md) | fd/stat/wc with the same scope and ordering |
 | astSearch | [astSearch.md](astSearch.md) | ast-grep structural/relational rules |
 | lspSearch | [lspSearch.md](lspSearch.md) | Same server through direct LSP; rg only as a spelling baseline |
-| graphBuild | [graphBuild.md](graphBuild.md) | Graphify code-only build, or an explicitly scoped source oracle |
-| graphQuery | [graphQuery.md](graphQuery.md) | Graphify or equivalent projection of source-confirmed edges |
+| graphBuild | [graphBuild.md](graphBuild.md) | An explicitly scoped source oracle |
+| graphQuery | [graphQuery.md](graphQuery.md) | Projection of source-confirmed edges |
 | clasify | [clasify.md](clasify.md) | Reading the same complete candidate evidence; count provider use |
 | ghSearchRepo | [ghSearchRepo.md](ghSearchRepo.md) | gh search/repos with targeted fields |
 | ghSearchCode | [ghSearchCode.md](ghSearchCode.md) | gh code search plus immutable source proof |

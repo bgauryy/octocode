@@ -18,6 +18,7 @@ import { withProvider } from './search-provider.ts';
 import type { RunEvent } from './types.ts';
 import type { LintIssue, WikiPage } from './wiki.ts';
 import { errorMessage } from './lib.ts';
+import { mapDelivery } from './query-delivery.ts';
 
 /** The graph the answers read: the run's live snapshot while it finishes, else <out>/data.json. */
 export type ReadLive = () => QueryData;
@@ -25,7 +26,10 @@ export type ReadLive = () => QueryData;
 /** The event log's emit (serve.ts): numbers and times the event, saves it when asked, and returns it. */
 export type LogEmit = <E extends RunEvent>(
   event: E,
-  save?: boolean
+  save?: boolean,
+  shape?: (
+    event: E & RunEvent & { seq: number; t: number }
+  ) => E & RunEvent & { seq: number; t: number }
 ) => E & RunEvent & { seq: number; t: number };
 
 /** What dataLoader reads from the server's context; the channel passes only `out`. */
@@ -254,17 +258,31 @@ function createWiki(ctx: AnswerContext, data: () => Promise<QueryData>) {
 export function createAnswers(ctx: AnswerContext) {
   const data = dataLoader(ctx);
   const wiki = createWiki(ctx, data);
-  async function query(text: unknown, from: string) {
+  async function query(text: unknown, from: string, checked = false) {
     if (typeof text !== 'string' || !text.trim())
       throw new HttpError(400, 'query must be a non-empty string');
     const D = await data();
     const r = await withProvider(
       withStaleness(
         runQuery(D, text),
-        editedSince(D, join(ctx.out, 'data.json'))
+        editedSince(D, join(ctx.out, 'data.json')),
+        checked
       )
     );
-    return ctx.L.emit({ type: 'query', from, at: Date.now(), ...r }, true);
+    return ctx.L.emit(
+      { type: 'query', from, at: Date.now(), ...r },
+      true,
+      event =>
+        mapDelivery(r, full => ({
+          ...full,
+          type: event.type,
+          from: event.from,
+          at: event.at,
+          id: event.id,
+          seq: event.seq,
+          t: event.t,
+        })) as typeof event
+    );
   }
   async function nodes(list: unknown) {
     if (list == null) return [];

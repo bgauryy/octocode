@@ -139,6 +139,7 @@ impl FileLink<'_, '_> {
             self.note_unbound_path(&c.callee, c.line);
         }
         self.facts.calls.push(Call {
+            argument_count: c.argument_count,
             id: c.id,
             binding: c.binding,
             source_range: c.source_range,

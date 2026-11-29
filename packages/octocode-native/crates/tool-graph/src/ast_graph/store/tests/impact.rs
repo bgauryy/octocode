@@ -732,6 +732,12 @@ fn a_depth_limited_impact_leads_to_the_depth_that_lists_every_file() {
         "{}",
         bounded.value
     );
+    // The call's field is `depth`: the warning names that, not `maxDepth`.
+    assert!(
+        warnings.contains(&format!("depth {} left", summary["maxDepth"]))
+            && !warnings.contains("maxDepth"),
+        "{warnings}"
+    );
     let lead = bounded.value["related"]
         .as_array()
         .into_iter()

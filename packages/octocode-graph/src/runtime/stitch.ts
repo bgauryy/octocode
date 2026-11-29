@@ -517,11 +517,12 @@ export interface BindInput {
 // A call site a chunk left unbound binds into another chunk when exactly one declaration matches, looked up only
 // where the caller's file reaches (`medium`, `stitched-import`):
 // - a bare name (`read_config`): a top-level declaration in a file it imports from another chunk, then one re-export
-//   hop inside the target chunk (NameIndex.lookupThrough). A name the engine saw imported (`other`: an import that
-//   did not link) is also looked up through the modules of the caller's own chunk that it imports
+//   hop inside the target chunk (NameIndex.lookupThrough). An eligible gap (`other`, among the reasons below)
+//   is also looked up through the modules of the caller's own chunk that it imports
 //   (`use crate::config::read` where config re-exports another crate's `read`); a name nothing imported
 //   (`not-declared-in-repo`: a std macro such as `format!`, a prelude name) is not, since those modules reach much
-//   more. A macro invocation `name!` binds only a macro, a call `name(..)` only a function (NameIndex `spelling`);
+//   more. `other` alone does not identify an imported package's owner. A macro invocation `name!` binds only a macro,
+//   a call `name(..)` only a function (NameIndex `spelling`);
 // - `Type::member` (`Continuation::related_input`, a type imported from another crate): the member declared as
 //   `file#Type.member` there;
 // - a workspace crate path (`octocode_io::memo::fresh`, the engine spells imported names so): the item the module
@@ -647,7 +648,7 @@ function callSites(rows: readonly UnresolvedCall[]) {
 // Arc, which declares nothing here, so it binds nothing).
 function typedReceiver(u: UnresolvedCall): UnresolvedCall {
   if (!u.receiverType || u.targetName.includes('(')) return u;
-  const member = /^[^.:]+\.([^.:]+)$/.exec(u.targetName);
+  const member = /^(?:[^.:]+\.)+([^.:]+)$/.exec(u.targetName);
   const type = u.receiverType.split('<')[0].trim();
   return member && type ? { ...u, targetName: `${type}::${member[1]}` } : u;
 }
@@ -679,7 +680,8 @@ interface Reach {
   chunkFiles: Map<string | undefined, string[]>;
 }
 
-// Reasons that mean the caller imported the name or its type: the engine saw the `use` and could not follow it.
+// Reasons eligible for the existing one-hop local-module lookup. `other` can also mean a generic unresolved
+// name: none of these reasons alone proves which workspace package owns a named import.
 const IMPORTED = new Set([
   'other',
   'type-qualified-unmatched',
@@ -687,8 +689,9 @@ const IMPORTED = new Set([
 ]);
 
 // The declarations an unbound call can name from what its file reaches:
-// - `external-package`: the name came through a `use`/import of a package; it may bind into the imported workspace
-//   packages' chunks, and a qualified call (`crate_x::path::f`) only into the package its first segment names.
+// - `external-package`, and a member whose native receiverType supplies its type, may produce a medium candidate
+//   in imported workspace packages. An `external-package` qualified call reaches only its named package.
+//   An undeclared bare name does not acquire package ownership just because the file imports a package.
 // - any other reason (`not-declared-in-repo`, `other`: an import that did not link, `type-qualified-unmatched`,
 //   `constructor-target-unavailable`): a bare name or `Type::member` in the files the caller reaches in other
 //   chunks, and for an imported name (IMPORTED) also through the modules of its own chunk.
@@ -704,21 +707,7 @@ function candidates(
   // split returns at least one part.
   const name = parts.at(-1)!;
   if (name.includes('.')) return none;
-  if (u.reason === 'external-package') {
-    const chunkIds =
-      parts.length > 1
-        ? [reach.packages.get(packageKey(parts[0]))].filter(Boolean)
-        : [...reach.packages.values()];
-    return {
-      found: index.lookup(
-        chunkIds.flatMap(id => reach.chunkFiles.get(id) ?? []),
-        name
-      ),
-      rule: 'package',
-    };
-  }
   const member = parts.length === 2 && isTypeName(parts[0]);
-  if (parts.length !== 1 && !member) return none;
   const lookup = (files: readonly string[]) => {
     if (!member) return index.lookupThrough(files, name);
     const near = index.membersThrough(files, parts[0], name);
@@ -726,11 +715,35 @@ function candidates(
       ? near
       : index.crateMembers(files, parts[0], name, crateFiles);
   };
+  const packageLookup = (qualified = false) => {
+    const owners =
+      qualified && parts.length > 1
+        ? [reach.packages.get(packageKey(parts[0]))].filter(Boolean)
+        : [...reach.packages.values()];
+    const files = owners.flatMap(id => reach.chunkFiles.get(id) ?? []);
+    return member && !qualified ? lookup(files) : index.lookup(files, name);
+  };
+  // Preserve native package-qualified ownership; receiverType instead supplies a type/member identity.
+  if (u.reason === 'external-package' && !u.receiverType)
+    return { found: packageLookup(true), rule: 'package' };
+  if (parts.length !== 1 && !member) return none;
   // Files the caller imports from other chunks first; an imported name then through its own chunk's modules.
   const direct = lookup(reach.files);
+  const through =
+    !direct.length && IMPORTED.has(u.reason) ? lookup(reach.through) : [];
+  const packages = member && u.receiverType ? packageLookup() : [];
+  if (packages.length)
+    return {
+      found: [
+        ...new Map(
+          [...direct, ...through, ...packages].map(d => [d.id, d])
+        ).values(),
+      ],
+      rule: 'package',
+    };
   if (direct.length || !IMPORTED.has(u.reason) || !reach.through.length)
     return { found: direct, rule: 'import' };
-  return { found: lookup(reach.through), rule: 'own-module' };
+  return { found: through, rule: 'own-module' };
 }
 
 // A Rust or TypeScript type name: `Type::member` qualifies a member, `module::f` a module path.
@@ -776,7 +789,10 @@ class NameIndex {
     return (
       (this.byFile.get(file)?.has(name) ?? false) ||
       (parts.length >= 2 &&
-        (this.membersByFile.get(file)?.has(`${parts.at(-2)}.${name}`) ?? false))
+        ((this.membersByFile.get(file)?.has(`${parts.at(-2)}.${name}`) ??
+          false) ||
+          (parts.length === 2 &&
+            (this.typesByFile.get(file)?.has(parts[0]) ?? false))))
     );
   }
   /** The members `type.name` declared in the files, then (none there) the exported ones one import hop away. */
@@ -1239,7 +1255,7 @@ function whole({
       calls: m.calls.length,
       crossChunkCalls: m.calls.filter(c => c.crossChunk).length,
       callsOutside: m.callsOutside,
-      note: 'Stitched from built chunk snapshots. Imports between chunks come from out-of-root relative imports, Rust paths into other workspace crates (crate-path) and workspace package imports. Calls between chunks bind when exactly one declaration matches where the caller reaches (resolution stitched-import plus its rule): crate-path (a workspace crate path names the module file and item; high), import (a name or Type::member declared in a file it imports from another chunk, or one re-export hop away; medium), own-module (an imported name reached through a module of its own chunk; medium), package (a name from a workspace package import; medium). Calls on a receiver, names the caller declares itself and ambiguous names stay unbound in the evidence of each chunk. Cycles and findings are per chunk.',
+      note: 'Stitched from built chunk snapshots. Imports between chunks come from out-of-root relative imports, Rust paths into other workspace crates (crate-path) and workspace package imports. Calls between chunks bind when exactly one declaration matches where the caller reaches (resolution stitched-import plus its rule): crate-path (a workspace crate path names the module file and item; high), import (a name or Type::member declared in a file it imports from another chunk, or one re-export hop away; medium), own-module (an imported name reached through a module of its own chunk; medium), package (an external-package name or a Type::member with native receiverType matched within imported workspace packages; medium candidate). Calls on an unknown receiver, names or receiver types the caller declares itself and ambiguous names stay unbound in the evidence of each chunk. Cycles and findings are per chunk.',
     },
     snapshot: {
       ...partial,

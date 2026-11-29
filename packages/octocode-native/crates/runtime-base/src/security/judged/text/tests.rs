@@ -150,3 +150,49 @@ fn a_column_places_a_fragment_at_its_bytes_and_nowhere_else() {
         assert!(judged.exposes(&unplaced), "{lead:?}");
     }
 }
+
+/// The text [`searched_text`] judges is its lines joined by `\n`, borrowed
+/// from the source exactly when it is the source's own bytes.
+#[test]
+fn the_judged_text_is_the_lines_joined_and_borrowed_only_when_unchanged() {
+    let cases: [(&[u8], bool); 8] = [
+        (b"a\nbc\n\nd\n", true),
+        (b"a\nbc", true),
+        (b"", true),
+        (b"\n\n", true),
+        (b"a\r\nb\n", false),
+        // A last line's dropped `\r` ends the text: still a prefix of the source.
+        (b"a\nb\r", true),
+        (b"a\n\xff\nb\n", false),
+        ("\u{feff}x\ny\n".as_bytes(), true),
+    ];
+    for (source, borrowed) in cases {
+        let mut seen = None;
+        let _ = searched_text(source, |text| {
+            seen = Some(text.to_owned());
+            None
+        });
+        let own: Vec<&[u8]> = source.split_inclusive(|byte| *byte == b'\n').collect();
+        let lines: Vec<std::borrow::Cow<'_, str>> = own
+            .iter()
+            .map(
+                |line| match octocode_engine::text::Decoded::interior(line).text {
+                    std::borrow::Cow::Borrowed(text) => {
+                        std::borrow::Cow::Borrowed(text.trim_end_matches(['\n', '\r']))
+                    }
+                    std::borrow::Cow::Owned(text) => {
+                        std::borrow::Cow::Owned(text.trim_end_matches(['\n', '\r']).to_owned())
+                    }
+                },
+            )
+            .collect();
+        let joined = joined_lines(source, &lines);
+        assert_eq!(joined, lines.join("\n"), "{source:?}");
+        assert_eq!(seen.as_deref(), Some(&*joined), "{source:?}");
+        assert_eq!(
+            matches!(joined, std::borrow::Cow::Borrowed(_)),
+            borrowed,
+            "{source:?}"
+        );
+    }
+}

@@ -25,7 +25,7 @@ fn listing(root: &Fixture, operation: &str, extra: &Value) -> Value {
     row.as_object_mut()
         .expect("row")
         .extend(extra.as_object().expect("extra").clone());
-    row
+    super::ranked(row)
 }
 
 /// Listings that walk their whole scope: an outline, and every sort that ranks.

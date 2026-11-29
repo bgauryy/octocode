@@ -1,6 +1,74 @@
 // Page-side JavaScript the DOM operations evaluate: element checks, state reads and text waits.
 import { ACTIONABILITY_HELPERS_JS } from '../dom-actionability.mjs';
 
+// Scoped interaction metadata only: this is neither a recording of every DOM/system event nor
+// a collection of typed text, clipboard contents or transferred files.
+const USER_EVENT_TYPES = [
+  'pointerover',
+  'pointerenter',
+  'pointerdown',
+  'pointermove',
+  'pointerup',
+  'pointercancel',
+  'pointerout',
+  'pointerleave',
+  'gotpointercapture',
+  'lostpointercapture',
+  'mouseover',
+  'mouseenter',
+  'mousedown',
+  'mousemove',
+  'mouseup',
+  'mouseout',
+  'mouseleave',
+  'click',
+  'dblclick',
+  'auxclick',
+  'contextmenu',
+  'wheel',
+  'scroll',
+  'scrollend',
+  'keydown',
+  'keypress',
+  'keyup',
+  'beforeinput',
+  'input',
+  'change',
+  'focus',
+  'blur',
+  'focusin',
+  'focusout',
+  'dragstart',
+  'drag',
+  'dragenter',
+  'dragleave',
+  'dragover',
+  'drop',
+  'dragend',
+  'touchstart',
+  'touchmove',
+  'touchend',
+  'touchcancel',
+  'compositionstart',
+  'compositionupdate',
+  'compositionend',
+  'copy',
+  'cut',
+  'paste',
+  'submit',
+  'reset',
+  'select',
+  'selectionchange',
+  'invalid',
+];
+
+const FOCUS_JS = `
+  function isFocused(el) {
+    const active = el.getRootNode().activeElement ?? el.ownerDocument.activeElement;
+    return active === el || Boolean(el.isContentEditable && active && el.contains(active));
+  }
+`;
+
 // Page-side helpers shared by the act and verify phases.
 const STATE_JS = `
   function shortText(value) { return String(value ?? '').replace(/\\s+/g, ' ').trim().slice(0, 160); }
@@ -15,7 +83,10 @@ const STATE_JS = `
     else if ('value' in el && !['button', 'li', 'option'].includes(el.localName) && el.type !== 'checkbox' && el.type !== 'radio') s.value = String(el.value);
     if (el.type === 'checkbox' || el.type === 'radio') s.checked = el.checked;
     else if (el.hasAttribute('aria-checked')) s.checked = el.getAttribute('aria-checked') === 'true';
-    if (el.localName === 'select') s.selected = [...el.selectedOptions].map(o => o.label.trim()).join(', ');
+    if (el.localName === 'select') {
+      s.selectedOptions = [...el.selectedOptions].map(o => ({ value: o.value, label: o.label.trim() }));
+      s.selected = s.selectedOptions.map(o => o.label).join(', ');
+    }
     if (el.hasAttribute('aria-expanded')) s.expanded = el.getAttribute('aria-expanded') === 'true';
     return s;
   }
@@ -29,6 +100,7 @@ const STATE_JS = `
 const CORE_BODY_TEMPLATE = `
   ${ACTIONABILITY_HELPERS_JS}
   ${STATE_JS}
+  ${FOCUS_JS}
   const cssEscape = globalThis.CSS?.escape ?? ((value) => String(value).replace(/[^a-zA-Z0-9_-]/g, '\\$&'));
   function elementPath(element) {
     const parts = [];
@@ -76,7 +148,7 @@ const CORE_BODY_TEMPLATE = `
     return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color', 'hidden'].includes((el.type || 'text').toLowerCase());
   }
   function isCheckable(el) {
-    return el.type === 'checkbox' || el.type === 'radio' || ['checkbox', 'radio', 'switch', 'menuitemcheckbox'].includes(el.getAttribute('role'));
+    return el.type === 'checkbox' || el.type === 'radio' || ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(el.getAttribute('role'));
   }
   function setNativeValue(el, value) {
     if (el.isContentEditable) { el.textContent = value; return; }
@@ -87,11 +159,10 @@ const CORE_BODY_TEMPLATE = `
     if (setter) setter.call(el, value); else el.value = value;
   }
   async function checkElement(element, action, value, stabilityMs, mode, key) {
-    globalThis.__octoTarget = element;
     if (__OCTO_TRACE_EVENTS__ && !globalThis.__octoTrace) {
       const events = [];
       const root = element.getRootNode();
-      const types = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'keydown', 'keyup', 'beforeinput', 'input', 'change', 'focus', 'blur', 'dragstart', 'drop', 'compositionstart', 'compositionend'];
+      const types = ${JSON.stringify(USER_EVENT_TYPES)};
       const handler = event => {
         const target = event.composedPath()[0] || event.target;
         events.push({ type: event.type, trusted: event.isTrusted, at: event.timeStamp, wallTime: performance.timeOrigin + event.timeStamp, frameURL: location.href, target: elementPath(target), inputType: event.inputType || null });
@@ -104,16 +175,12 @@ const CORE_BODY_TEMPLATE = `
       new MutationObserver(list => { globalThis.__octoMut.n += list.length; })
         .observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     }
-    if (!['upload', 'wait'].includes(action)) element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     const style = getComputedStyle(element);
     const rectCheck = await stableRect(element, stabilityMs);
     const rect = rectCheck.second;
     const doc = element.ownerDocument;
     const hit = doc.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    let shadowHost = element.getRootNode()?.host;
-    let hitIsShadowHost = false;
-    while (shadowHost) { if (hit === shadowHost) hitIsShadowHost = true; shadowHost = shadowHost.getRootNode()?.host; }
-    const coveredBy = hit && !hitIsShadowHost && hit !== element && !element.contains(hit) && !hit.contains(element) ? elementPath(hit) : null;
+    const coveredBy = hit && !containsComposed(element, hit) && !containsComposed(hit, element) ? elementPath(hit) : null;
     const details = {
       found: true, action, mode, location: location.href,
       tag: element.localName, path: elementPath(element), id: element.id || null,
@@ -130,15 +197,16 @@ const CORE_BODY_TEMPLATE = `
     };
     const pointer = ['click', 'dblclick', 'check', 'uncheck', 'hover', 'fill', 'type', 'drag'].includes(action);
     // File inputs are usually visually hidden behind a styled button; upload sets files directly.
-    details.canOperate = action === 'scroll' || action === 'upload' || (details.visible && !details.disabled && (!pointer || (!details.covered && details.stable && style.pointerEvents !== 'none')));
+    details.canOperate = action === 'scroll' || (action === 'upload' ? !details.disabled : (details.visible && !details.disabled && (!pointer || (!details.covered && details.stable && style.pointerEvents !== 'none'))));
 
     if (action === 'inspect' || action === 'wait') {
       details.operation = 'inspected';
       details.waitTextMatches = !value || (element.innerText || '').includes(value);
     }
     else if (action === 'upload') {
-      if (element.localName === 'input' && element.type === 'file') details.pending = true;
-      else details.operation = 'not-file-input';
+      if (element.localName !== 'input' || element.type !== 'file') details.operation = 'not-file-input';
+      else if (!details.canOperate) details.operation = 'blocked-by-actionability';
+      else details.pending = true;
     }
     else if (!details.canOperate) details.operation = 'blocked-by-actionability';
     else if ((action === 'fill' || action === 'type') && !isEditable(element)) details.operation = 'not-fillable';
@@ -150,7 +218,12 @@ const CORE_BODY_TEMPLATE = `
         const opts = [...element.options];
         const opt = opts.find(o => o.label.trim() === want) || opts.find(o => o.value === want) || opts.find(o => o.label.trim().toLowerCase() === want.toLowerCase());
         if (!opt) { details.operation = 'option-not-found'; details.options = opts.map(o => o.label.trim()); }
+        else if (isDisabled(opt)) {
+          details.operation = 'blocked-by-actionability'; details.canOperate = false; details.disabled = true;
+          details.error = 'Option ' + JSON.stringify(want) + ' is disabled';
+        }
         else {
+          details.selectedOption = { value: opt.value, label: opt.label.trim() };
           element.focus();
           element.selectedIndex = opt.index;
           element.dispatchEvent(new Event('input', { bubbles: true }));
@@ -160,9 +233,14 @@ const CORE_BODY_TEMPLATE = `
       }
     } else if ((action === 'check' || action === 'uncheck') && stateOf(element).checked === (action === 'check')) {
       details.operation = 'already-' + action + 'ed';
-    } else if (action === 'focus') { element.focus(); details.operation = 'focused'; }
+    } else if (action === 'focus') {
+      if (mode === 'trusted') details.pending = true;
+      else { element.focus(); details.operation = isFocused(element) ? 'focused' : 'not-focused'; }
+    }
     else if (action === 'scroll' && !Number(value)) details.operation = 'scrolled';
-    else if (mode === 'trusted' || action === 'drag') { if (action === 'press') element.focus(); details.pending = true; }
+    else if (mode === 'trusted' || action === 'drag') {
+      details.pending = true;
+    }
     else if (action === 'click' || action === 'check' || action === 'uncheck') { element.click(); details.operation = action === 'click' ? 'clicked' : action + 'ed'; }
     else if (action === 'dblclick') {
       element.click(); element.click();
@@ -181,6 +259,7 @@ const CORE_BODY_TEMPLATE = `
       details.operation = 'hovered';
     } else if (action === 'press') {
       element.focus();
+      if (!isFocused(element)) { details.operation = 'not-focused'; return details; }
       const k = String(key).split('+').pop();
       for (const type of ['keydown', 'keyup']) element.dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true, composed: true }));
       details.operation = 'pressed';
@@ -194,18 +273,25 @@ const TRACE_SLOT = '__OCTO_TRACE_EVENTS__';
 export const coreBodyJs = (traceEvents: boolean) =>
   CORE_BODY_TEMPLATE.replace(TRACE_SLOT, () => `${traceEvents}`);
 
-/** Focuses the element and selects its whole value, so typed text replaces it. */
+/** Reads focus in the node's own document or shadow root, without changing it. */
+export const FOCUSED_FN = `function() {
+  ${FOCUS_JS}
+  return Boolean(this?.isConnected && isFocused(this));
+}`;
+
+/** Selects an already focused element's whole value, so typed text replaces it. */
 export const SELECT_ALL_FN = `function() {
+  ${FOCUS_JS}
   const el = this;
   if (!el?.isConnected) return false;
-  el.focus();
+  if (!isFocused(el)) return false;
   const doc = el.ownerDocument;
   if (el.isContentEditable) {
     const range = doc.createRange();
     range.selectNodeContents(el);
     const sel = doc.getSelection(); sel.removeAllRanges(); sel.addRange(range);
   } else { try { el.select(); } catch { el.setSelectionRange?.(0, String(el.value).length); } }
-  return doc.activeElement === el || el.getRootNode().activeElement === el || el.contains(doc.activeElement);
+  return true;
 }`;
 
 /** The element and page state after an action. */

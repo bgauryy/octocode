@@ -191,6 +191,7 @@ export interface WorkspaceExternals {
 }
 
 export interface Coverage extends Partial {
+  bindingScope?: 'repository' | 'partitioned';
   files: number;
   imports: number;
   calls: number;
@@ -421,6 +422,8 @@ export interface GraphData extends Omit<
   mode?: 'whole';
   hubFiles?: string[];
   chunks?: ChunkRow[];
+  /** Delivery groups over the shared semantic snapshot, not independent graphs. */
+  exportPartitions?: Pick<Chunk, 'id' | 'path' | 'files'>[];
   uncoveredFiles?: string[];
   legends?: Record<string, string[]>;
   callStats?: CallStats;

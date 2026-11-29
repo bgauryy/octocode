@@ -134,3 +134,85 @@ async fn owner_and_repo_case_variants_share_one_checkout() {
     assert_eq!(upper.location.path, lower.location.path);
     assert!(upper.warnings.is_empty(), "{upper:?}");
 }
+
+/// Mount `git/trees/{reference}` of the fixture repository answering `entries`
+/// (names of the folder's blobs), or 404 when `None`.
+async fn answer_tree(server: &wiremock::MockServer, reference: &str, entries: Option<&[&str]>) {
+    use wiremock::matchers::{method, path};
+    let response = match entries {
+        None => not_found(),
+        Some(names) => wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "sha": "tree",
+            "truncated": false,
+            "tree": names
+                .iter()
+                .map(|name| serde_json::json!({"path": name, "type": "blob", "mode": "100644"}))
+                .collect::<Vec<_>>(),
+        })),
+    };
+    wiremock::Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v3/repos/fixture-owner/fixture-repo/git/trees/{reference}"
+        )))
+        .respond_with(response)
+        .mount(server)
+        .await;
+}
+
+/// A scope none of whose paths the pinned commit has is refused from the
+/// API's trees before git runs, naming the ref and the commit it resolved to.
+#[tokio::test]
+async fn a_scope_the_commit_lacks_fails_before_any_fetch() {
+    let server = wiremock::MockServer::builder().start().await;
+    let bench = Bench::at(mock_endpoint(&server));
+    let provider = one_shot_provider(&server);
+    let first = bench.fixture.first_commit.clone();
+    answer_commit(&server, "main", ALICE, commit(&first)).await;
+    answer_tree(&server, &first, Some(&["README.md"])).await;
+    answer_tree(&server, &format!("{first}:src"), None).await;
+    let Err(CloneFailure::Clone(error)) = clone_as(
+        &bench,
+        &provider,
+        &GhCloneRepoQuery {
+            paths: many(&["src/compiler", "nope"]),
+            ..query()
+        },
+        ALICE,
+    )
+    .await
+    else {
+        panic!("a scope with no existing path must fail");
+    };
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(error.message.contains(&first[..7]), "{error:?}");
+    assert!(error.message.contains("main"), "{error:?}");
+    assert!(
+        error
+            .calls
+            .is_some_and(|calls| calls["viewTree"].is_object())
+    );
+    assert_eq!(bench.clones_seen(), 0, "git must not have fetched");
+}
+
+/// One existing path keeps the clone going: the scope narrows as before.
+#[tokio::test]
+async fn a_scope_with_an_existing_path_still_clones() {
+    let server = wiremock::MockServer::builder().start().await;
+    let bench = Bench::at(mock_endpoint(&server));
+    let provider = one_shot_provider(&server);
+    let first = bench.fixture.first_commit.clone();
+    answer_commit(&server, "main", ALICE, commit(&first)).await;
+    answer_tree(&server, &first, Some(&["src", "other"])).await;
+    let cloned = clone_as(
+        &bench,
+        &provider,
+        &GhCloneRepoQuery {
+            paths: many(&["src", "nope"]),
+            ..query()
+        },
+        ALICE,
+    )
+    .await
+    .unwrap_or_else(|failure| panic!("clone: {failure:?}"));
+    assert_eq!(cloned.location.paths, Some(vec!["src".to_owned()]));
+}

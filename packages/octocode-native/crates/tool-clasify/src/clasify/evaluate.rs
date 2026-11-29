@@ -550,7 +550,7 @@ pub(super) fn judge_prepared(
     }
 }
 
-/// The refusal of `perHit` on a source judged whole: a file or page read has
+/// The refusal of `each` on a source judged whole: a file or page read has
 /// no hits to send alone, so nothing was read or sent.
 fn no_hits(source: &serde_json::Value) -> ClassificationError {
     let what = source["tool"].as_str().map_or_else(
@@ -560,9 +560,9 @@ fn no_hits(source: &serde_json::Value) -> ClassificationError {
     ClassificationError::new(
         ErrorCode::InvalidClassificationContext,
         format!(
-            "perHit sends each hit of a search or listing source alone; {what} is one text with no hits, so nothing was read or sent."
+            "each sends each hit of a search or listing source alone; {what} is one text with no hits, so nothing was read or sent."
         ),
-        "Drop perHit to judge the text whole, or name a search tool as source.tool.",
+        "Drop each to judge the text whole, or name a search tool as source.tool.",
     )
 }
 

@@ -37,21 +37,27 @@ use tokio::process::Command;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) const MEMORY_WATCHDOG_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Floor of the default cap (4 GiB): large enough for heavyweight servers
-/// such as rust-analyzer on sizable workspaces.
+/// Floor of the default cap (4 GiB) on a host that can hold it: large enough
+/// for heavyweight servers such as rust-analyzer on sizable workspaces.
 pub(crate) const MIN_DEFAULT_LSP_MEMORY_CAP_MB: u32 = 4_096;
 /// Ceiling of the default cap (8 GiB): what a huge monorepo's TypeScript
 /// program needs on a large host, still bounded for the machine.
 pub(crate) const MAX_DEFAULT_LSP_MEMORY_CAP_MB: u32 = 8_192;
 
-/// The default cap: a quarter of host memory, within
-/// [`MIN_DEFAULT_LSP_MEMORY_CAP_MB`]..=[`MAX_DEFAULT_LSP_MEMORY_CAP_MB`]. A
-/// host whose memory cannot be read keeps the floor.
+/// The default cap: a quarter of the memory this process may use
+/// ([`crate::host::memory_mb`]), within
+/// [`MIN_DEFAULT_LSP_MEMORY_CAP_MB`]..=[`MAX_DEFAULT_LSP_MEMORY_CAP_MB`], and
+/// never over half of it: a host or container under 8 GiB gets half its
+/// memory (2 GiB: 1 GiB) instead of a floor it cannot hold. At least 1 MiB,
+/// since 0 means "no cap". A host whose memory cannot be read keeps the
+/// floor.
 pub(crate) fn default_memory_cap_mb(host_memory_mb: Option<u64>) -> u32 {
     host_memory_mb.map_or(MIN_DEFAULT_LSP_MEMORY_CAP_MB, |host| {
-        u32::try_from(host / 4)
-            .unwrap_or(u32::MAX)
+        let mb = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
+        mb(host / 4)
             .clamp(MIN_DEFAULT_LSP_MEMORY_CAP_MB, MAX_DEFAULT_LSP_MEMORY_CAP_MB)
+            .min(mb(host / 2))
+            .max(1)
     })
 }
 
@@ -72,8 +78,11 @@ pub(crate) fn memory_cap_bytes(max_memory_mb: Option<u32>) -> Option<u64> {
 /// What all pooled servers may hold together before the pool stops idle
 /// ones (`LspPoolOptions::max_resident_bytes`): half the host's memory,
 /// never under one server's default cap (a single server must fit) and
-/// never over `max_entries` such caps (more than the pool holds). A host
-/// whose memory cannot be read keeps one cap.
+/// never over `max_entries` such caps (more than the pool holds). Since a
+/// default cap is at most half the host's memory, so is this budget (a
+/// host under 2 MiB aside, which gets its 1 MiB cap). A host whose memory
+/// cannot be read keeps one cap. Busy servers are never stopped, so while
+/// work runs the budget is a target, not a bound.
 pub(crate) fn default_pool_memory_budget_bytes(max_entries: usize) -> u64 {
     pool_memory_budget_bytes(crate::host::memory_mb(), max_entries)
 }

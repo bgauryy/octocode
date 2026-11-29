@@ -1,4 +1,4 @@
-// Dependency rules over a saved graph in dependency-cruiser's vocabulary (rules.ts): forbidden, allowed and required
+// Dependency rules over a saved graph (rules.ts): forbidden, allowed and required
 // sets; path captures; reachable true and false; circular with via and viaOnly; dependency types; a load per rule;
 // a misspelled path or package is an error; a baseline marks known violations. Every graph here is built by hand.
 import assert from 'node:assert/strict';

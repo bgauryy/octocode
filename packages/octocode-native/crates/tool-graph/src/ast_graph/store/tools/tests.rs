@@ -37,7 +37,7 @@ fn execute(
             &Store::default(),
         )
     } else {
-        execute_query(row, &paths, context, None, None)
+        execute_query(row, &paths, context, None, None, None)
     }
 }
 

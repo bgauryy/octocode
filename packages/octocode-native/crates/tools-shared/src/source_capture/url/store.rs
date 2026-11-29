@@ -107,7 +107,7 @@ impl<'a> Store<'a> {
                 .map_err(|error| unreadable(format!("{error}")))?,
             ranges: vec![SourceLineRange {
                 start_line: NonZeroU64::MIN,
-                end_line,
+                end_line: Some(end_line),
             }],
             read_progress: None,
             snapshot: Some(

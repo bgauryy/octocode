@@ -23,37 +23,30 @@ import {
 import { bytesOf, formatBytes } from './query-group.ts';
 import { fileOf } from '../ids.ts';
 import { keeps, loadOfKind } from '../loads.ts';
+import { reachTotals } from './ranking-reach.ts';
 
 /** Rows `hubs` shows unless asked for `all` or a count. */
 const SHOWN = 20;
 
 /** Files and bytes a file loads at run time: itself and every file its kept imports reach. */
-function closures(R: QueryIndex) {
+function closures(R: QueryIndex, all = false) {
   const { G } = R;
-  const stamp = new Int32Array(G.n).fill(-1);
-  const queue = new Int32Array(G.n);
+  const weights = Float64Array.from(
+    G.ids,
+    id => bytesOf(R, id) ?? (id.startsWith('pkg:') ? 0 : NaN)
+  );
+  const totals = all ? reachTotals(G, weights) : null;
+  const cached = new Map<number, { files: number; bytes: number | null }>();
   return (start: number) => {
-    let head = 0,
-      tail = 0,
-      bytes = 0,
-      known = true;
-    queue[tail++] = start;
-    stamp[start] = start;
-    while (head < tail) {
-      const u = queue[head++];
-      const b = bytesOf(R, G.ids[u]);
-      if (b == null) {
-        if (!G.ids[u].startsWith('pkg:')) known = false;
-      } else bytes += b;
-      for (let k = G.out.offsets[u]; k < G.out.offsets[u + 1]; k++) {
-        const v = G.out.targets[k];
-        if (stamp[v] !== start) {
-          stamp[v] = start;
-          queue[tail++] = v;
-        }
-      }
-    }
-    return { files: tail, bytes: known ? bytes : null };
+    const previous = cached.get(start);
+    if (previous) return previous;
+    const reached = totals ?? reachTotals(G, weights, [start]);
+    const result = {
+      files: reached.counts[start],
+      bytes: Number.isFinite(reached.sums[start]) ? reached.sums[start] : null,
+    };
+    cached.set(start, result);
+    return result;
   };
 }
 
@@ -62,7 +55,7 @@ const runtimeIndex = (I: QueryIndex) =>
 
 function ranking(I: QueryIndex, args: string[], dir: string | null): OpResult {
   const R = runtimeIndex(I);
-  const closure = closures(R);
+  const closure = closures(R, true);
   const ranked: Row[] = [];
   for (let v = 0; v < R.G.n; v++) {
     const id = R.G.ids[v];

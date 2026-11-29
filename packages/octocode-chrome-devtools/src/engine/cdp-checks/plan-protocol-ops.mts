@@ -7,15 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { jsonPointer } from './plan-validate.mjs';
 import { exceptionMessage, waitCondition } from './plan-condition.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Handler, Payload } from '../cdp-connection.mjs';
+import type { Handler, Payload, Session } from '../cdp-connection.mjs';
 import { gateCdpCall, trySchema } from '../cdp-schema.mjs';
 import { BrowserHub, CdpRouter } from '../cdp-scope.mjs';
 import { connectCDP } from '../cdp-connection.mjs';
 import { cdpHttp } from '../engine-io.mjs';
 import { errorMessage } from '../error-message.mjs';
-import type { CheckSession } from '../cdp-runner-session.mjs';
 import type {
   EventStream,
+  PendingListener,
   PlanOp,
   PlanScope,
   PlanState,
@@ -72,7 +72,7 @@ async function readChunks(
 
 // Cleanup has its own bounded deadline, even if the step timed out.
 async function closeStream(
-  connection: CheckSession,
+  connection: Session,
   handle: string,
   { step, row, target }: StepContext
 ) {
@@ -106,7 +106,10 @@ async function readStream(state: PlanState, current: StepContext) {
     readFailed = true;
     readError = error;
   }
-  const cleanupError = await closeStream(state.connection, handle, current);
+  const owner =
+    state.sessionOwners.get(current.target.targetInfo.sessionId) ??
+    state.connection;
+  const cleanupError = await closeStream(owner, handle, current);
   closeSync(fd);
   logQueryContinuation(state.log, 'STREAM', file);
   if (readFailed) throw readError;
@@ -151,9 +154,10 @@ async function routerFor(state: PlanState, target: PlanScope) {
         targetInfo: { type: 'browser' },
         timeoutMs: commandMs,
       });
+      const scoped = state.bindConnection(connection);
+      state.browserConnection = connection;
       return {
-        send: (method, params) =>
-          connection.send(method, params, undefined, { timeoutMs: commandMs }),
+        send: (method, params) => scoped.send(method, params),
         close: () => connection.close(),
       };
     });
@@ -193,16 +197,41 @@ export async function enablePlanDomains(state: PlanState) {
   for (const note of notes) state.log(`[NOTE] ${note}`);
 }
 
-async function listen(state: PlanState, { step, row, target }: StepContext) {
+/** Activate one installed subscription; unavailable domains remain disclosed on that listener. */
+export async function enableListener(
+  state: PlanState,
+  { stream, row }: PendingListener
+) {
+  try {
+    const events = await (
+      await routerFor(state, stream.target)
+    ).ensureEvents(stream.event);
+    if (events.enabled.length) row.enabled = events.enabled;
+    if (events.note) row.note = events.note;
+  } catch (error) {
+    row.note = `${stream.event}: enabling its domain failed: ${errorMessage(error)}`;
+  }
+  if (row.note) state.log(`[WARNING] ${row.note}`);
+}
+
+async function listen(
+  state: PlanState,
+  { step, row, target, timeout }: StepContext
+) {
   const { id, event } = step;
   if (id === undefined || event === undefined)
     throw new Error('listen needs id and event'); // validatePlan requires both
-  const events = await (await routerFor(state, target)).ensureEvents(event);
-  if (events.enabled.length) row.enabled = events.enabled;
-  if (events.note) row.note = events.note;
   const file = join(state.cdp.outputDir, `events-${id}.jsonl`),
     fd = openSync(file, 'wx', 0o600);
   const handler: Handler = (params, meta: { sessionId?: string } = {}) => {
+    if (
+      event === 'Target.attachedToTarget' &&
+      typeof params.sessionId === 'string'
+    )
+      state.sessionOwners.set(
+        params.sessionId,
+        state.sessionOwners.get(target.targetInfo.sessionId) ?? state.connection
+      );
     writeAll(
       fd,
       Buffer.from(
@@ -233,9 +262,21 @@ async function listen(state: PlanState, { step, row, target }: StepContext) {
     event,
     handler,
   };
-  target.on(event, handler);
-  state.streams.set(id, stream);
   row.artifact = file;
+  try {
+    target.on(event, handler);
+    state.streams.set(id, stream);
+    row.status = 'pending';
+    state.pendingListeners.push({
+      stream,
+      row,
+      deadline: Date.parse(row.startedAt) + timeout,
+    });
+  } catch (error) {
+    target.off(event, handler);
+    closeSync(fd);
+    throw error;
+  }
 }
 
 async function waitEvent(
@@ -278,6 +319,23 @@ async function cdpCommand(state: PlanState, current: StepContext) {
     : { enabled: [], notes: [] };
   const outcome = await router.route(step.method, params, scope);
   const result = outcome.result;
+  if (
+    ['Target.attachToTarget', 'Target.attachToBrowserTarget'].includes(
+      step.method
+    ) &&
+    typeof result.sessionId === 'string'
+  ) {
+    const owner =
+      outcome.scope === 'browser'
+        ? target.targetInfo.type === 'browser'
+          ? state.connection
+          : state.browserConnection
+        : (state.sessionOwners.get(target.targetInfo.sessionId) ??
+          state.connection);
+    if (!owner)
+      throw new Error('Attached session has no owning browser connection');
+    state.sessionOwners.set(result.sessionId, owner);
+  }
   const enabled = [...explicit.enabled, ...outcome.enabled];
   if (outcome.scope === 'browser') row.scope = 'browser';
   if (enabled.length) row.enabled = enabled;

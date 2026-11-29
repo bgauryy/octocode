@@ -255,6 +255,7 @@ pub(super) fn named_declaration(
                     written_signature(node, content)
                 };
             GraphFactDeclaration {
+                arity: super::java_arity::declaration(node, &acc.ext),
                 id,
                 name,
                 kind: kind.to_owned(),

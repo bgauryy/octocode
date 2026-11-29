@@ -534,11 +534,12 @@ impl JudgedText {
 
 /// What a text search matches of a file whose bytes are `bytes`, with the
 /// ranges of it the pass wrote ([`octocode_engine::types::ServedText`]):
-/// `None` when `judge` replaced nothing of its text, so the bytes are
-/// searched as they are. `judge` judges the source's text whole, as a read of it is, and
+/// `None` when `judge` replaced nothing of its text (it returns `None`), so
+/// the bytes are searched as they are. `judge` judges the source's text whole, as a read of it is, and
 /// is given that text as a row's whole-source check reads it (each line
 /// decoded alone, its line break dropped, the lines joined by `\n`), so one
-/// kept pass of that text serves both. Otherwise every line the pass
+/// kept pass of that text serves both. Where that text is the source's own
+/// bytes (UTF-8, `\n` breaks), `judge` is given them, not a copy. Otherwise every line the pass
 /// replaced any byte of is the line as a read serves it, and every other
 /// line keeps its own bytes and terminator, so a hit's line, and its column
 /// on a line the pass left whole, are the file's. A hit is then never made by
@@ -552,7 +553,7 @@ impl JudgedText {
 /// unchanged.
 pub fn searched_text(
     bytes: &[u8],
-    judge: impl FnOnce(&str) -> JudgedText,
+    judge: impl FnOnce(&str) -> Option<JudgedText>,
 ) -> Option<octocode_engine::types::ServedText> {
     let end = memchr::memchr(0, bytes).unwrap_or(bytes.len());
     let (head, tail) = bytes.split_at(end);
@@ -580,7 +581,8 @@ pub fn searched_text(
             },
         )
         .collect();
-    let judged = judge(&lines.join("\n"));
+    let source = decoded.as_ref().map_or(head, |text| text.as_bytes());
+    let judged = judge(&joined_lines(source, &lines))?;
     if !judged.is_redacted() {
         return None;
     }
@@ -627,6 +629,36 @@ pub fn searched_text(
     }
     out.extend_from_slice(tail);
     Some(octocode_engine::types::ServedText { text: out, written })
+}
+
+/// `lines`, each cut from its own line of `source` (split after each `\n`)
+/// with its end trimmed, joined by `\n`: borrowed from `source` when that is
+/// the same text, every line its own bytes with only its `\n` dropped;
+/// otherwise (a decoded line, a dropped `\r`) a copy.
+fn joined_lines<'a>(
+    source: &'a [u8],
+    lines: &[std::borrow::Cow<'a, str>],
+) -> std::borrow::Cow<'a, str> {
+    // Each line starts where its source line does, the byte after the one
+    // before it and that line's `\n`: then nothing but that `\n` was dropped.
+    let mut end = 0;
+    for (index, line) in lines.iter().enumerate() {
+        let start = if index == 0 { 0 } else { end + 1 };
+        match line {
+            std::borrow::Cow::Borrowed(line)
+                if source
+                    .get(start..)
+                    .is_some_and(|rest| rest.as_ptr() == line.as_ptr()) =>
+            {
+                end = start + line.len();
+            }
+            _ => return lines.join("\n").into(),
+        }
+    }
+    match source.get(..end).map(std::str::from_utf8) {
+        Some(Ok(text)) => text.into(),
+        _ => lines.join("\n").into(),
+    }
 }
 
 /// Whether a match of `literal` (compared ignoring case when `fold`) could

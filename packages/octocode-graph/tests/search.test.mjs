@@ -272,11 +272,11 @@ test('context: the named file first, rows in rank order within the token budget,
   const seen = [];
   let r = runQuery(D, 'context src/net.ts --tokens 12');
   for (;;) {
-    assert.ok(r.stats.tokens <= 12 || r.rows.length === 1, 'within the budget, or one oversized row');
+    assert.ok(r.pagination.tokens <= 12 || r.pagination.oversized, 'within the delivery budget, or one disclosed oversized value');
     seen.push(...r.rows.map(x => x.symbol ?? x.id));
-    if (!r.next) break;
-    assert.match(r.summary, /cut by the budget/);
+    if (!r.next?.query) break;
     r = runQuery(D, r.next.query);
+    assert.equal(r.ok, true, r.error);
   }
   assert.deepEqual(seen, ranked, 'every row exactly once, in rank order');
   assert.ok(ranked.includes('src/log.ts#log') && !ranked.includes('src/cycles.py#count_cycles'), 'what it uses ranks; what it never touches does not');
@@ -290,12 +290,12 @@ test('--provider: reranks the best rows by the provider answer; with no provider
   const asked = runQuery(D, 'search send request --provider');
   assert.equal(asked.stats.provider, 'requested');
   const calls = [];
-  const plain = await withProvider(runQuery(D, 'search send request'), async args => calls.push(args));
+  const plain = await withProvider(runQuery(D, 'search send request'), async args => calls.push(args), cache());
   assert.deepEqual(calls, [], 'not requested: no call');
   assert.equal(plain.stats.provider, undefined);
   const refused = await withProvider(asked, async () => {
     throw new Error('octocode-mcp clasify --json: {"error":"Tool clasify is off: it needs classification.api","errorCode":"missingConfiguration"}');
-  });
+  }, cache());
   assert.deepEqual(refused.rows, asked.rows);
   assert.equal(refused.stats.provider, 'not configured');
   assert.match(refused.warnings.at(-1), /nothing was sent/);
@@ -306,7 +306,7 @@ test('--provider: reranks the best rows by the provider answer; with no provider
     request = JSON.parse(args[2]);
     const resources = Object.fromEntries(Array.from({ length: n }, (_, i) => [`r${i + 1}`, { answers: { answers: { score: i === n - 1 ? 3 : 0 } }, usage: { calls: 1 } }]));
     return { results: [{ data: { model: 'test-model', resources } }] };
-  });
+  }, cache());
   assert.equal(args0(request).mainGoal, 'Code search: send request');
   assert.equal(Object.keys(args0(request).resources).length, n);
   assert.equal(reranked.rows.length, asked.rows.length);

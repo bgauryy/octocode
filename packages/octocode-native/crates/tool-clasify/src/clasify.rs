@@ -68,7 +68,7 @@ struct Row {
     long_context: Option<bool>,
     /// `view: "details"`: the whole row; otherwise the summary ([`view`]).
     details: bool,
-    /// `perItem`: each item of a `content` array is one unit ([`units`]).
+    /// `each` on content: each item of a `content` array is one unit ([`units`]).
     per_item: bool,
     /// `sourceProgress`: a tool source's private progress on a page after its
     /// first, which only an issued cursor carries ([`units`]).
@@ -84,7 +84,7 @@ struct Row {
     /// Only an issued cursor carries it.
     saved_page: Option<Value>,
     /// Each search hit in its own request instead of its file's shared one
-    /// ([`rows::PER_HIT`]).
+    /// ([`rows::EACH`]).
     per_hit: bool,
     /// `collapse`: a text source judged one line per kind ([`kinds`]).
     collapse: bool,

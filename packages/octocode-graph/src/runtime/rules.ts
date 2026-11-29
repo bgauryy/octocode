@@ -1,4 +1,4 @@
-// Dependency rules over a saved graph, in dependency-cruiser's vocabulary (rules-reference.md): `forbidden` rules (a
+// Dependency rules over a saved graph (rules-reference.md): `forbidden` rules (a
 // direct dependency, a target `reachable` through any chain or not reachable at all, a `circular` dependency with `via`
 // and `viaOnly`), `allowed` rules (any other dependency is `not-in-allowed`) and `required` rules (a module must
 // depend on a target). `from.path` captures groups that `to.path` and `to.pathNot` take as $1…$9;
@@ -87,7 +87,7 @@ export class RulesError extends Error {
   }
 }
 
-/** The rule `allowed` violations carry, as dependency-cruiser names it. */
+/** The rule identifier attached to `allowed` violations. */
 export const NOT_IN_ALLOWED = 'not-in-allowed';
 
 // The JSON Schema subset scheme/rules.json uses: $ref, anyOf, enum, type, properties, required,

@@ -47,26 +47,17 @@ impl<M: Matcher> FileSearcher<'_, M> {
         file: &std::fs::File,
         len: u64,
     ) -> std::io::Result<(crate::memory::Region, usize)> {
-        use std::io::{Read, Seek, SeekFrom};
-        const CHUNK: usize = 8 * 1024 * 1024;
+        use std::io::{Seek, SeekFrom};
         let mut handle = file;
         handle.seek(SeekFrom::Start(0))?;
-        let mut region = crate::memory::Region::new(usize::try_from(len).unwrap_or(0))?;
-        let mut filled = 0;
-        let room = region.as_mut_slice();
-        while filled < room.len() {
+        let stopped = || {
             if self.cancelled.is_some_and(|gone| gone()) {
-                return Err(super::stopped_read());
+                Err(super::stopped_read())
+            } else {
+                Ok(())
             }
-            let end = room.len().min(filled + CHUNK);
-            match handle.read(&mut room[filled..end]) {
-                Ok(0) => break,
-                Ok(read) => filled += read,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok((region, filled))
+        };
+        crate::memory::Region::read_from(handle, usize::try_from(len).unwrap_or(0), &stopped)
     }
 
     /// [`Self::search`] of a file's text held whole: its bytes, or the text

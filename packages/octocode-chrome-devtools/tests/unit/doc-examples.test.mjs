@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  examplesIn,
+  readExamples,
+  shellWords,
+  validateExample,
+  validateExamples,
+} from '../../tools/doc-examples.mjs';
+
+test('documented typed inputs validate against the shipped contracts without running commands', async t => {
+  const report = await validateExamples();
+  assert.deepEqual(report.failures, []);
+  assert.ok(report.checked > 0);
+  t.diagnostic(
+    `${report.blocks} blocks; ${report.checked} validated inputs; ${report.unchecked.length} explicitly unvalidated examples`
+  );
+});
+
+test('example extraction preserves locations, quotes and complete adjacent JSON inputs', async () => {
+  const [example] = examplesIn(
+    'Title\n\n```json chrome=query\n{"file":"one.json"}\n{"file":"two.json"}\n```\n',
+    'guide.md'
+  );
+  assert.equal(example.file, 'guide.md');
+  assert.equal(example.line, 4);
+  assert.equal((await validateExample(example)).checked, 2);
+  assert.deepEqual(shellWords('cmd --value \'a # b\' "c d" # note'), [
+    'cmd',
+    '--value',
+    'a # b',
+    'c d',
+  ]);
+  assert.throws(() => shellWords("cmd 'unfinished"), /Unterminated/);
+  assert.throws(
+    () => examplesIn('```json chrome=run\n{}'),
+    /Unclosed example fence/
+  );
+});
+
+test('changes to real examples fail for stale fields and invalid plan operations', async () => {
+  const examples = readExamples();
+  const native = examples.find(row =>
+    row.body.includes('octocode-mcp localSearch')
+  );
+  assert.ok(native);
+  await assert.rejects(
+    validateExample({
+      ...native,
+      body: native.body.replaceAll('matchString', 'pattern'),
+    })
+  );
+  const run = examples.find(
+    row => row.tags.includes('chrome=run') && row.body.includes('"op":')
+  );
+  assert.ok(run);
+  await assert.rejects(
+    validateExample({
+      ...run,
+      body: run.body.replace(/"op"\s*:\s*"[^"]+"/, '"op":"nonexistent"'),
+    })
+  );
+});
+
+test('a new raw, configuration or unclassified example cannot be counted as schema validated', async () => {
+  const report = await validateExamples(
+    examplesIn(
+      '```json config\n{"mcpServers":{}}\n```\n```sh\noctocode-chrome-devtools /raw targets\n```\n'
+    )
+  );
+  assert.equal(report.checked, 0);
+  assert.equal(report.unchecked.length, 2);
+  assert.deepEqual(report.failures, []);
+  const [unknown] = examplesIn('```json chrome=does-not-exist\n{}\n```\n');
+  await assert.rejects(validateExample(unknown), /Unknown Chrome command/);
+  const [help] = examplesIn(
+    '```sh\noctocode-chrome-devtools /cli --help\n```\n'
+  );
+  assert.equal((await validateExample(help)).checked, 0);
+  const [unknownShell] = examplesIn('```sh typo=route\ntrue\n```\n');
+  await assert.rejects(
+    validateExample(unknownShell),
+    /Unknown shell example route/
+  );
+});

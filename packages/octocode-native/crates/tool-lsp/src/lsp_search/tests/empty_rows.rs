@@ -65,7 +65,7 @@ fn empty_and_failed_rows_keep_acquisition_separate_from_retry() {
         r#"{
             "operation": "workspaceSymbol",
             "workspaceRoot": "/repo",
-            "symbolFuzzy": "run"
+            "symbolName": "run"
         }"#,
     ));
     let row = with_next(

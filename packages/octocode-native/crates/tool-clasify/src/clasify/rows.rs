@@ -3,7 +3,8 @@ use super::{Input, Row, Target};
 use serde_json::Value;
 
 /// The evaluate field that sends each search hit in its own request.
-pub(super) const PER_HIT: &str = "perHit";
+/// The one flag: each item of a content array, or each hit of a tool source, alone.
+pub(super) const EACH: &str = "each";
 
 /// The private field of a units row's `next.retry`: the unit keys it asks
 /// again.
@@ -69,7 +70,7 @@ fn parse(row: &Value) -> Row {
         assets: row.get("assets").cloned(),
         long_context: row["longContext"].as_bool(),
         details: row["view"] == "details",
-        per_item: row["perItem"] == true,
+        per_item: row[EACH] == true && row["content"].is_array(),
         source_progress: row["sourceProgress"].as_object().cloned(),
         max_requests: row["maxRequests"].as_u64(),
         walk_requests: row["walkRequests"].as_u64().unwrap_or(0),
@@ -77,7 +78,7 @@ fn parse(row: &Value) -> Row {
             .get("savedPage")
             .filter(|page| page.is_object())
             .cloned(),
-        per_hit: row[PER_HIT] == true,
+        per_hit: row[EACH] == true && row.get("source").is_some(),
         collapse: row["collapse"] == true,
         retry_units: row[RETRY_UNITS].as_array().map(|keys| {
             keys.iter()

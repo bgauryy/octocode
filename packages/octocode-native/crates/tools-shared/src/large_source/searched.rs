@@ -95,7 +95,11 @@ pub fn changed_lines(
     }
     let limits = security.limits();
     let room = (limits.window / 2).max(1);
-    let (planned, digest) = plan(file, room, cancel).map_err(failed)?;
+    // A source with a NUL is binary: it serves no lines, and the plan stops
+    // at the first NUL, however large the source is.
+    let Some((planned, digest)) = plan(file, room, cancel).map_err(failed)? else {
+        return Ok(None);
+    };
     let key = format!("{}\n{}", hex::encode(digest), path.to_string_lossy());
     let policy = format!("{limits:?} {}", std::any::type_name_of_val(security));
     if let Some(kept) = JUDGED.get(&key, &policy, std::sync::Arc::clone) {
@@ -212,12 +216,13 @@ fn served_line(text: &str, shown: &str) -> Shown {
 
 /// The line windows covering every line of `file`, in order: consecutive
 /// lines while they fit `room` bytes, and a longer line alone; with the
-/// digest of every byte read. A cancel ends it after the read it came during.
+/// digest of every byte read. A cancel ends it after the read it came during;
+/// `None` for a source with a NUL, found at the read that holds it.
 fn plan(
     file: &std::fs::File,
     room: usize,
     cancel: &impl CancellationCheck,
-) -> std::io::Result<(Vec<Planned>, [u8; 32])> {
+) -> std::io::Result<Option<(Vec<Planned>, [u8; 32])>> {
     let mut hasher = octocode_engine::digest::HashWriter::default();
     let mut handle = file;
     handle.seek(SeekFrom::Start(0))?;
@@ -246,6 +251,9 @@ fn plan(
             break;
         }
         let read = piece.len();
+        if memchr::memchr(0, piece).is_some() {
+            return Ok(None);
+        }
         hasher.update(piece);
         let mut rest = piece;
         while let Some(at) = memchr::memchr(b'\n', rest) {
@@ -259,7 +267,7 @@ fn plan(
         reader.consume(read);
         cancel.check().map_err(std::io::Error::other)?;
     }
-    Ok((planned, hasher.finalize()))
+    Ok(Some((planned, hasher.finalize())))
 }
 
 /// `text`, one line no window of the read holds whole, as a read judges it

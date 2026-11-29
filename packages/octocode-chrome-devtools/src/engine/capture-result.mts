@@ -15,7 +15,7 @@ import { flowPage, readerRoute } from './flow-page.mjs';
 // A snapshot page at most this large rides in the reply; larger pages stay behind `next`.
 export const INLINE_SNAPSHOT_BYTES = 4000;
 
-// Plain output with no artifacts at most this large rides in the reply whole (the built-in `flow list` fits).
+// Plain output at most this large rides in the reply whole; discovery producers page whole rows to this budget.
 export const INLINE_STDOUT_BYTES = 3000;
 
 export type ExitStatus = {
@@ -195,9 +195,10 @@ function successReply(
   if (parts.manifest && (listed.length || parts.flow || parts.findings.length))
     reply.evidence = rel(parts.manifest);
   // A finding the summary already carries verbatim is not repeated as a warning.
-  const warned = parts.findings.filter(
-    line => !parts.summary?.lines.includes(line)
+  const summarized = new Set(
+    parts.findings.filter(line => parts.summary?.lines.includes(line))
   );
+  const warned = parts.findings.filter(line => !summarized.has(line));
   if (warned.length) {
     reply.warnings = warned.slice(0, REPLY_WARNINGS);
     if (parts.manifest && warned.length > REPLY_WARNINGS)
@@ -208,6 +209,17 @@ function successReply(
           pointer: '/findings',
           cursor: REPLY_WARNINGS,
           limit: 8,
+          // cursor counts the filtered rows, just like the inline warnings.
+          // The manifest still retains every original finding.
+          ...(summarized.size
+            ? {
+                where: [...summarized].map(value => ({
+                  path: '',
+                  op: 'ne',
+                  value,
+                })),
+              }
+            : {}),
         },
       };
   }

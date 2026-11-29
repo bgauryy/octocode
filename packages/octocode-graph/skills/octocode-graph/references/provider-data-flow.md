@@ -1,10 +1,10 @@
-Load when attaching CodeQL SARIF or Joern flows and tracing `FLOWS_TO`.
+Load when attaching SARIF or analyzer path flows and tracing `FLOWS_TO`.
 
 # Data-flow evidence
 
 ## Data flow
 
-Data flow arrives as evidence from the tools that compute it. Run a CodeQL path query (`@kind path-problem`, such as `js/sql-injection`) and attach its SARIF as `codeql-sarif`; the provider's `revision` must be the commit the log names in `versionControlProvenance` (an abbreviation of it agrees), or the import is refused. Relative URIs are relative to the analyzed checkout (`%SRCROOT%`): set `sourceRoot` when that is not the graph's root on this machine. Joern flows attach as `joern-flows`: a list of flows, each `{ "name": "<query>", "elements": [{ "nodeType", "tracked", "lineNumber", "columnNumber"?, "method", "file" }] }`.
+Data flow arrives as evidence from the tools that compute it. Export analyzer path results as SARIF 2.1.0 and attach them as `sarif`; the provider's `revision` must be the commit the log names in `versionControlProvenance` (an abbreviation of it agrees), or the import is refused. Relative URIs are relative to the analyzed checkout (`%SRCROOT%`): set `sourceRoot` when that is not the graph's root on this machine. Analyzer path flows attach as `path-flows`: a list of flows, each `{ "name": "<query>", "elements": [{ "nodeType", "tracked", "lineNumber", "columnNumber"?, "method", "file" }] }`.
 
 Each step is a node `<file>#L<line>:<column>`, so two flows meet only at one program point. Its file starts the flow, and each step `FLOWS_TO` the next, carrying the rule id, the result's message and both steps' locations and messages (`details.from`, `details.to`, `role`: `source`, `step` or `sink`).
 

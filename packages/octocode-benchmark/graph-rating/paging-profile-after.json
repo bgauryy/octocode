@@ -1,0 +1,61 @@
+{
+  "observedAt": "2026-11-28T21:20:05.089Z",
+  "runtime": "v26.4.0",
+  "method": "Same synthetic file records, warm-up, high-budget full-answer and complete pagination walk as prior paging-profile.json; one process for all sizes, no disk/provider/network in timed section. Single observations, no peak memory measurement.",
+  "sourceSha256": {
+    "query-api.ts": "73fd6cef9c2c84893ae5fef2661d8c78e2d7604120a9a6498daac159437eb226",
+    "query-replay.ts": "bd1a2a87b68fdb1b5d871a26e932c2c91c7fe1c8c5be642dce8898d1b50f541b",
+    "paging/index.ts": "9871b46d0a18fdbc6b99ed9a9a22240770144024061cc76b362c9f317fd7f05f",
+    "query-delivery.ts": "99d67a0bd892bd2eb1f2b11bad6fa9bc1e979f8f76b5eaaf86de26a30d0edffe"
+  },
+  "results": [
+    {
+      "files": 100,
+      "budgetTokens": 512,
+      "fullAnswerMs": 4.214500000000001,
+      "firstPageMs": 3.499750000000006,
+      "walkMs": 12.383750000000006,
+      "pages": 16,
+      "reconstructedRows": 100,
+      "reconstructedNodes": 100,
+      "outputBytes": 32151,
+      "fullAnswerBytes": 19829
+    },
+    {
+      "files": 400,
+      "budgetTokens": 512,
+      "fullAnswerMs": 9.474583999999993,
+      "firstPageMs": 6.867249999999984,
+      "walkMs": 70.13437499999998,
+      "pages": 71,
+      "reconstructedRows": 400,
+      "reconstructedNodes": 400,
+      "outputBytes": 135676,
+      "fullAnswerBytes": 78030
+    },
+    {
+      "files": 1000,
+      "budgetTokens": 512,
+      "fullAnswerMs": 22.556999999999988,
+      "firstPageMs": 16.387583000000006,
+      "walkMs": 337.392042,
+      "pages": 180,
+      "reconstructedRows": 1000,
+      "reconstructedNodes": 1000,
+      "outputBytes": 342478,
+      "fullAnswerBytes": 194441
+    },
+    {
+      "files": 1000,
+      "budgetTokens": 4096,
+      "fullAnswerMs": 25.891000000000076,
+      "firstPageMs": 20.683791999999926,
+      "walkMs": 73.86950000000002,
+      "pages": 13,
+      "reconstructedRows": 1000,
+      "reconstructedNodes": 1000,
+      "outputBytes": 204420,
+      "fullAnswerBytes": 194441
+    }
+  ]
+}

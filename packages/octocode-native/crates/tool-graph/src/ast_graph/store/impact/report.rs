@@ -172,7 +172,7 @@ pub(super) fn impact_row(
 ) -> Value {
     let key = |id: u32| t.str(t.nodes[id as usize].key);
     let flags = t.nodes[id as usize].flags;
-    // GitNexus-style buckets: d1 depends directly (inspect first; not proof of
+    // Distance buckets: d1 depends directly (inspect first; not proof of
     // breakage), d2 likely affected, d3+ test;
     // a module-level candidate binds no linked changed name, so it is no
     // breakage until a reference proves it.

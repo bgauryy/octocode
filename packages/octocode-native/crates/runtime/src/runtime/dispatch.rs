@@ -30,6 +30,8 @@ pub(super) struct LocalEnv<'a> {
     pub clasify: bool,
     /// The retained rows graph continuation pages replay; `None`: they compute.
     pub graph_rows: Option<&'a std::sync::Arc<octocode_tool_graph::ast_graph::store::SavedRows>>,
+    pub graph_snapshots:
+        Option<&'a std::sync::Arc<octocode_tool_graph::ast_graph::store::SnapshotReads>>,
 }
 
 /// Execute one local-filesystem row. The caller routes by [`ToolId`]; a tool
@@ -49,6 +51,7 @@ pub(super) fn execute_local(
         clasify,
         cargo,
         graph_rows,
+        graph_snapshots,
     } = env;
     // Generated query types carry the meta fields, so every tool parses the
     // validated row as-is through `parse_query`.
@@ -83,6 +86,7 @@ pub(super) fn execute_local(
                 paths,
                 context,
                 graph_rows.cloned(),
+                graph_snapshots.cloned(),
                 graph_home,
             )
         }

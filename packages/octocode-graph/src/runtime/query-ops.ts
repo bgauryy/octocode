@@ -44,6 +44,8 @@ export interface QueryArgs {
   count?: boolean;
   /** Group file rows by `dir`, `dir:N` (the first N path segments), `chunk`, `package` or `depth`. */
   group?: string;
+  /** The shared delivery pager owns row windows; an operation returns the complete requested evidence. */
+  complete?: boolean;
 }
 
 /** Every row names a file (its id and location) plus the fields of its op. */

@@ -13,6 +13,7 @@ import {
   originalPositionFor,
   parseSourceMap,
   readScriptMapText,
+  sourceMapBaseUrl,
 } from '../sourcemap-resolver.mjs';
 import { collectScripts, type ScriptRow } from './script-collect.mjs';
 import {
@@ -39,8 +40,15 @@ export function parsePositions(text: string) {
     .map(p => p.trim())
     .filter(Boolean)) {
     const m = /^(\d+):(\d+)$/.exec(raw);
-    if (m && Number(m[1]) >= 1)
-      ok.push({ line: Number(m[1]), column: Number(m[2]) });
+    const line = Number(m?.[1]),
+      column = Number(m?.[2]);
+    if (
+      Number.isSafeInteger(line) &&
+      line >= 1 &&
+      Number.isSafeInteger(column) &&
+      column >= 0
+    )
+      ok.push({ line, column });
     else bad.push(raw);
   }
   return { ok, bad };
@@ -113,8 +121,16 @@ export async function run(cdp: CheckSession) {
   let mapText: string;
   let parsed;
   try {
-    mapText = await readScriptMapText(cdp, script.sourceMapURL, script.url);
-    parsed = parseSourceMap(mapText);
+    mapText = await readScriptMapText(
+      cdp,
+      script.sourceMapURL,
+      script.url,
+      script.frameId
+    );
+    parsed = parseSourceMap(
+      mapText,
+      sourceMapBaseUrl(script.sourceMapURL, script.url)
+    );
   } catch (error) {
     const message = errorMessage(error);
     const code = message.startsWith('Refused')
@@ -129,30 +145,30 @@ export async function run(cdp: CheckSession) {
     return;
   }
 
-  const raw = JSON.parse(mapText) as { sourcesContent?: unknown };
-  const contents = Array.isArray(raw.sourcesContent) ? raw.sourcesContent : [];
+  const contents = parsed.sourcesContent;
   const stem = fileStem(script.url, `script-${script.scriptId}`);
   const mapName = `${stem}.map.json`;
-  const used = new Set<string>();
   const sources = parsed.sources.map((source, i) => {
     const hasContent = typeof contents[i] === 'string';
     const row: {
       index: number;
       source: string | null;
+      sourceUrl: string | null;
       hasContent: boolean;
       savedAs?: string;
     } = {
       index: i,
       source: source ?? null,
+      sourceUrl: parsed.sourceUrls[i],
       hasContent,
     };
     if (saveSources && hasContent) {
-      let safe = sanitizeSourcePath(source ?? '', i);
-      if (used.has(safe)) safe = `${i}-${safe.replace(/\//g, '_')}`;
-      used.add(safe);
+      // A source index is unique even when names sanitize to the same path or
+      // one source's filename is another source's parent directory.
+      const safe = `${i}/${sanitizeSourcePath(source ?? '', i)}`;
       const target = confinedPath(`${cdp.outputDir}/sources`, safe);
       if (target) {
-        mkdirSync(dirname(target), { recursive: true });
+        mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
         writeFileSync(target, contents[i] as string, { mode: 0o600 });
         row.savedAs = `sources/${safe}`;
       }
@@ -166,7 +182,9 @@ export async function run(cdp: CheckSession) {
       generated: `${p.line}:${p.column}`,
       original: hit
         ? {
+            sourceIndex: hit.sourceIndex,
             source: hit.source,
+            sourceUrl: parsed.sourceUrls[hit.sourceIndex],
             line: hit.line,
             column: hit.col,
             name: hit.name,
@@ -178,6 +196,7 @@ export async function run(cdp: CheckSession) {
   const map = cdp.saveArtifact(mapName, mapText, 'text');
   const index = cdp.saveArtifact('source-map-index.json', {
     scriptId: script.scriptId,
+    frameId: script.frameId ?? null,
     url: script.url,
     sourceMapURL: script.sourceMapURL.startsWith('data:')
       ? 'data: URI'
@@ -212,6 +231,7 @@ export async function run(cdp: CheckSession) {
         `[SOURCE] ${MAX_STDOUT_ITEMS} of ${sources.length} sources shown; every row is in ${index.file}`
       );
   }
-  if (saveSources) out(`[ARTIFACT] SOURCEMAP_SOURCES ${cdp.outputDir}/sources`);
+  if (sources.some(source => source.savedAs))
+    out(`[ARTIFACT] SOURCEMAP_SOURCES ${cdp.outputDir}/sources`);
   void map;
 }

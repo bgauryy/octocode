@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 #[derive(Clone, Debug, Default)]
 pub struct QueryOptions {
+    pub snapshots: Option<std::sync::Arc<super::SnapshotReads>>,
     pub op: String,
     /// The graphQuery `path` that selected the snapshot: every
     /// continuation and hint repeats it with the snapshot id.

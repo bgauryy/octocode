@@ -17,7 +17,7 @@ fn symbol_root(
     paths: &octocode_runtime_base::policy::path::PathPolicy,
 ) -> String {
     let mut row = serde_json::json!({
-        "operation": "workspaceSymbol", "symbolFuzzy": "f",
+        "operation": "workspaceSymbol", "symbolName": "f",
         "path": directory.to_string_lossy()
     });
     row.as_object_mut()

@@ -8,6 +8,7 @@ import { locateWhenReady } from './dom-locate.mjs';
 import { runStep, waitForText } from './dom-act.mjs';
 import { actionabilityReason } from './dom-failure.mjs';
 import { recordNewRefs } from './dom-ref-diff.mjs';
+import { errorMessage } from '../error-message.mjs';
 import type { Session } from '../cdp-connection.mjs';
 import type { RunnerSession } from '../cdp-runner-session.mjs';
 import type {
@@ -47,7 +48,7 @@ const REASONS: Record<string, (details: StepDetails, step: DomStep) => string> =
     'option-not-found': (d, s) =>
       `DOM_OPTION_NOT_FOUND ${JSON.stringify(s.value)}; options: ${JSON.stringify(d.options ?? [])}`,
     'not-focused': () =>
-      'DOM_NOT_FOCUSED click did not focus the field (overlay or focus trap); retry with DOM_INPUT=js',
+      'DOM_NOT_FOCUSED target did not acquire focus (nonfocusable control or focus trap); inspect the active element before another action',
     'not-file-input': d =>
       `DOM_NOT_FILE_INPUT ${d.role} is not <input type=file>; target the file input (often hidden next to the styled button)`,
     'no-files': () =>
@@ -114,6 +115,13 @@ export function createDomOperations(options: DomOptions = {}) {
       );
       return false;
     }
+    if (effects.dialog?.error) {
+      details.effects = { ...effects };
+      details.error = `JS_DIALOG_FAILED ${effects.dialog.type}: ${effects.dialog.error}; inspect the dialog before retrying`;
+      details.outcomeUncertain = true;
+      emit(`[FINDING] ${prefix}${details.error}`);
+      return false;
+    }
     if (details.acted) {
       const how =
         MODE === 'trusted' &&
@@ -162,10 +170,10 @@ export function createDomOperations(options: DomOptions = {}) {
         );
       if (effects.dialog)
         emit(
-          `[FINDING] ${prefix}JS_DIALOG ${effects.dialog.type} ${JSON.stringify(effects.dialog.message)} ${ACCEPT_DIALOG ? 'accepted' : 'dismissed (DOM_DIALOG=accept to accept)'}`
+          `[FINDING] ${prefix}JS_DIALOG ${effects.dialog.type} ${JSON.stringify(effects.dialog.message)} ${effects.dialog.accepted ? 'accepted' : 'dismissed (DOM_DIALOG=accept to accept)'}`
         );
       if (details.verified === false) {
-        const finding = `VERIFY_MISMATCH expected=${JSON.stringify(details.expected)}${MODE === 'trusted' ? ' — retry with action:"type" (keystrokes)' : ''}`;
+        const finding = `VERIFY_MISMATCH expected=${JSON.stringify(details.expected)} — inspect the actual and expected state before deciding whether another action is needed`;
         details.error = finding;
         emit(`[FINDING] ${prefix}${finding}`);
       }
@@ -252,15 +260,24 @@ export function createDomOperations(options: DomOptions = {}) {
         navigatedAny = true;
       }
     };
-    const onDialog = async ({ type, message }: DialogEvent) => {
-      effects.dialog = {
+    const dialogResponses = new Set<Promise<void>>();
+    const onDialog = ({ type, message }: DialogEvent) => {
+      const dialog: NonNullable<DomEffects['dialog']> = {
         type,
         message,
-        accepted: ACCEPT_DIALOG,
+        accepted: null,
       };
-      await cdp
+      effects.dialog = dialog;
+      const response = cdp
         .send('Page.handleJavaScriptDialog', { accept: ACCEPT_DIALOG })
-        .catch(() => {});
+        .then(() => {
+          dialog.accepted = ACCEPT_DIALOG;
+        })
+        .catch(error => {
+          dialog.error = errorMessage(error);
+        });
+      dialogResponses.add(response);
+      void response.finally(() => dialogResponses.delete(response));
     };
     const onPopup = ({ url }: { url: string }) => {
       effects.popup = url;
@@ -316,6 +333,7 @@ export function createDomOperations(options: DomOptions = {}) {
         effects,
         ctx
       );
+      while (dialogResponses.size) await Promise.all(dialogResponses);
       results.push({ step, label, details, objectId });
       if (!reportStep(step, label, details, effects, prefix)) {
         ok = false;

@@ -7,8 +7,10 @@ import {
   runEventSequence,
 } from '../human-input.mjs';
 import { DONE } from './dom-config.mjs';
-import { SELECT_ALL_FN } from './dom-page-scripts.mjs';
+import { FOCUSED_FN, SELECT_ALL_FN } from './dom-page-scripts.mjs';
 import { resolveRefEntry } from './dom-locate.mjs';
+import { errorMessage } from '../error-message.mjs';
+import { COMPOSED_PARENT_JS } from '../dom-actionability.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Payload, Session } from '../cdp-connection.mjs';
 import type { DomStep, StepDetails } from './dom-types.mjs';
@@ -61,13 +63,20 @@ async function dropPoint(cdp: Session, step: DomStep) {
       backendNodeId: resolveRefEntry(cdp, step.toRef).backendDOMNodeId,
     });
   const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
-  const { nodeId } = await cdp.send('DOM.querySelector', {
+  const { nodeIds } = await cdp.send('DOM.querySelectorAll', {
     nodeId: root.nodeId,
     selector: step.toSelector,
   });
-  if (!nodeId)
-    throw new Error(`drag destination ${step.toSelector} matched nothing`);
-  return centerOf(cdp, { nodeId });
+  if (nodeIds.length !== 1)
+    throw Object.assign(
+      new Error(
+        nodeIds.length
+          ? `Ambiguous drag destination ${step.toSelector}: ${nodeIds.length} matches; select one destination`
+          : `drag destination ${step.toSelector} matched nothing`
+      ),
+      { inputNotDispatched: true }
+    );
+  return centerOf(cdp, { nodeId: nodeIds[0] });
 }
 
 async function dragPath(
@@ -130,47 +139,58 @@ async function performDrag(cdp: Session, from: Point, to: Point) {
   return dragData ? 'html5' : 'pointer';
 }
 
-// Real CDP input: isTrusted events with mousedown/up, keydown/up, hover.
-// The page keeps the last trusted mouse position, so the next approach starts where the pointer is.
-async function rememberMouse(cdp: Session, x: number, y: number) {
-  await cdp
-    .send('Runtime.evaluate', {
-      expression: `globalThis.__octoMouse = { x: ${x}, y: ${y} }`,
-    })
-    .catch(() => {});
-}
-
-// Is the element under (x, y) the target or inside it? Unknown (e.g. cross-frame) counts as yes.
+// Resolve the actual viewport hit into the target's realm (the frame scope supplies its context).
+// Never recompute a local rect center: wrapped inline targets can have several content quads.
 async function hitsTarget(
   cdp: Session,
   objectId: string,
   x: number,
   y: number
 ) {
-  const loc = await cdp
-    .send('DOM.getNodeForLocation', {
+  let hitObjectId: string | undefined;
+  try {
+    const loc = await cdp.send('DOM.getNodeForLocation', {
       x: Math.round(x),
       y: Math.round(y),
-      includeUserAgentShadowDOM: true,
-      ignorePointerEventsNone: true,
-    })
-    .catch(() => null);
-  const hit = loc?.backendNodeId
-    ? await cdp
-        .send('DOM.resolveNode', { backendNodeId: loc.backendNodeId })
-        .catch(() => null)
-    : null;
-  if (!hit?.object?.objectId) return true;
-  const res = await cdp
-    .send('Runtime.callFunctionOn', {
+      includeUserAgentShadowDOM: false,
+      ignorePointerEventsNone: false,
+    });
+    if (!loc.backendNodeId) throw new Error('Hit test returned no node');
+    const resolved = await cdp.send('DOM.resolveNode', {
+      backendNodeId: loc.backendNodeId,
+    });
+    hitObjectId = resolved.object?.objectId;
+    if (!hitObjectId) throw new Error('Hit node could not be resolved');
+    const hit = await cdp.send('Runtime.callFunctionOn', {
       objectId,
-      functionDeclaration:
-        'function (h) { return this === h || this.contains(h) || h.control === this || (h.closest && h.closest("label")?.control === this); }',
-      arguments: [{ objectId: hit.object.objectId }],
+      functionDeclaration: `function (hit) {
+        ${COMPOSED_PARENT_JS}
+        if (!this.isConnected) return false;
+        for (let node = hit; node; node = composedParent(node))
+          if (node === this || node.control === this) return true;
+        return false;
+      }`,
+      arguments: [{ objectId: hitObjectId }],
       returnByValue: true,
-    })
-    .catch(() => null);
-  return res?.result?.value ?? true;
+    });
+    if (hit.exceptionDetails)
+      throw new Error(
+        hit.exceptionDetails.exception?.description || hit.exceptionDetails.text
+      );
+    if (typeof hit.result?.value !== 'boolean')
+      throw new Error('Target hit test returned no ownership result');
+    return hit.result.value;
+  } catch (error) {
+    throw Object.assign(
+      new Error(`Cannot verify pointer target: ${errorMessage(error)}`),
+      { inputNotDispatched: true }
+    );
+  } finally {
+    if (hitObjectId && hitObjectId !== objectId)
+      await cdp
+        .send('Runtime.releaseObject', { objectId: hitObjectId })
+        .catch(() => {});
+  }
 }
 
 // Move directly to the observed point, then re-aim with straight moves until the point under
@@ -182,28 +202,35 @@ async function approach(
     target,
     objectId,
     details,
+    deadlineAt,
   }: {
     target: NodeTarget | null;
     objectId: string | null;
     details: StepDetails;
+    deadlineAt: number;
   }
 ) {
   let at = start;
   await mouse(cdp, { type: 'mouseMoved', x: at.cx, y: at.cy });
-  for (let attempt = 0; attempt < 3; attempt++) {
+  do {
     const again = (await centerOf(cdp, target, null)) ?? at;
     const moved = Math.abs(again.cx - at.cx) + Math.abs(again.cy - at.cy) > 2;
     if (
       !moved &&
       (!objectId || (await hitsTarget(cdp, objectId, again.cx, again.cy)))
     )
-      break;
+      return again;
     details.reaimed = true;
     await mouse(cdp, { type: 'mouseMoved', x: again.cx, y: again.cy });
     await sleep(50);
     at = again;
-  }
-  return at;
+  } while (Date.now() < deadlineAt);
+  throw Object.assign(
+    new Error(
+      'Target remained covered or moved during pointer approach; no click was dispatched'
+    ),
+    { inputNotDispatched: true }
+  );
 }
 
 async function click(cdp: Session, { cx, cy }: Point, clickCount: number) {
@@ -219,7 +246,10 @@ async function dispatchAction(
   at: Point
 ) {
   const action = step.action;
-  if (action === 'hover') return; // already there
+  if (action === 'hover') {
+    await mouse(cdp, { type: 'mouseMoved', x: at.cx, y: at.cy });
+    return;
+  }
   if (action === 'press')
     await runEventSequence(cdp, buildKeyPressEvents(step.key));
   else if (action === 'scroll')
@@ -230,7 +260,6 @@ async function dispatchAction(
   else if (action === 'drag') {
     const to = await dropPoint(cdp, step);
     details.dragKind = await performDrag(cdp, at, to);
-    await rememberMouse(cdp, to.cx, to.cy);
   } else
     for (const clickCount of action === 'dblclick' ? [1, 2] : [1])
       await click(cdp, at, clickCount);
@@ -243,17 +272,17 @@ async function enterText(
   details: StepDetails,
   objectId: string | null
 ) {
-  const focused = objectId
-    ? (
-        await cdp
-          .send('Runtime.callFunctionOn', {
-            objectId,
-            functionDeclaration: SELECT_ALL_FN,
-            returnByValue: true,
-          })
-          .catch(() => null)
-      )?.result?.value
-    : false;
+  if (!objectId) return false;
+  await cdp.send('DOM.focus', { objectId });
+  const focused = (
+    await cdp
+      .send('Runtime.callFunctionOn', {
+        objectId,
+        functionDeclaration: SELECT_ALL_FN,
+        returnByValue: true,
+      })
+      .catch(() => null)
+  )?.result?.value;
   if (!focused) return false;
   const hadText = (details.before?.value ?? '') !== '';
   if (hadText || step.value === '')
@@ -285,15 +314,29 @@ export async function performTrusted(
   cdp: Session,
   step: DomStep,
   details: StepDetails,
-  objectId: string | null
+  objectId: string | null,
+  deadlineAt: number
 ) {
   const action = step.action;
   if (action === 'upload') return upload(cdp, step, objectId);
+  if (action === 'focus' || action === 'press') {
+    if (!objectId) return 'not-focused';
+    await cdp.send('DOM.focus', { objectId });
+    const focused = await cdp.send('Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: FOCUSED_FN,
+      returnByValue: true,
+    });
+    if (focused.exceptionDetails || focused.result?.value !== true)
+      return 'not-focused';
+    if (action === 'press')
+      await runEventSequence(cdp, buildKeyPressEvents(step.key));
+    return DONE[action];
+  }
   const target = objectId ? { objectId } : null;
   let at = await centerOf(cdp, target, details.bbox);
-  if (!['press', 'scroll', 'drag'].includes(action))
-    at = await approach(cdp, at, { target, objectId, details });
-  await rememberMouse(cdp, at.cx, at.cy);
+  if (!['press', 'scroll', 'drag', 'hover'].includes(action))
+    at = await approach(cdp, at, { target, objectId, details, deadlineAt });
   await dispatchAction(cdp, step, details, at);
   if (
     (action === 'fill' || action === 'type') &&

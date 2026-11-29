@@ -116,9 +116,9 @@ used less.
 |---|---|---|---|---|---|---|---|
 | vs previous version | … | … | … | … | … | … | Accept / Reject / Regression / Inconclusive / Invalid |
 | vs gh-lean (stored answers, blind) | … | … | … | … | … | not measured | … |
-| vs plain gh, RTK, Headroom (stored numbers) | … | … | … | … | … | not measured | … |
+| vs plain gh (stored numbers) | … | … | … | … | … | not measured | … |
 | vs lean shell (local) | … | … | … | … | … | … | … |
-| Capability rounds (rg, ast-grep, fd, sed, registries, OSV, graphify) | tasks | rows right on both | Octocode / expert / even | … | … | … | … |
+| Capability rounds (rg, ast-grep, fd, sed, registries, OSV) | tasks | rows right on both | Octocode / expert / even | … | … | … | … |
 
 ## Defects
 

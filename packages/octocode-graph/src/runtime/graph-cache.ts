@@ -414,6 +414,7 @@ interface LspGroupParts {
   engine: string;
   server: string;
   configs: string;
+  context: string;
   digest: string | null;
 }
 
@@ -746,7 +747,10 @@ export class RunCache {
   }
 
   /** The LSP answers cache for probes under `root` (lsp.ts ProbeCache); null when it is off or cannot key. */
-  async probes(root: string): Promise<ProbeCache | null> {
+  async probes(
+    root: string,
+    snapshots: readonly string[]
+  ): Promise<ProbeCache | null> {
     if (!this.settings.enabled) return null;
     const [ids, routes] = await Promise.all([
       this.identities(),
@@ -772,6 +776,7 @@ export class RunCache {
               engine: ids.engine,
               server: routes.get(ext) ?? `none:${ext}`,
               configs: await this.configsOf(dirname(abs), ids.workspace),
+              context: cacheKey([...snapshots].sort()),
               digest: await fileDigest(abs),
             },
             hits: 0,
@@ -811,6 +816,11 @@ export class RunCache {
             return {
               part: 'file',
               detail: `${abs} ${short(String(last.digest))} → ${short(parts.digest)}`,
+            };
+          if (last.context !== parts.context)
+            return {
+              part: 'context',
+              detail: 'the repository binding context changed',
             };
           return {
             part: 'declaration',

@@ -33,8 +33,7 @@ and a Unicode-containing line. Materialize it in an isolated allowed scope. The 
 | GQ-15 | Reconstruct symbols, witnesses, callers, cycles and issues with `limit:1` and the smallest supported response window. Follow every required response page before tool continuations; mixed rows and fresh/cross-surface cursors must preserve identity. | complete pagination |
 | GQ-16 | How are an unknown operation, missing path endpoint, missing baseline, wrong limit, unsupported view, mutated cursor and unknown target repaired or refused? | near-miss/error contracts |
 
-Compare source-confirmed selected edges and call sites first. Graphify's code-only CLI is the
-rival where available; project module imports before comparing degrees, and label custom cycle
-projection as custom work. An expert source incidence table is an oracle, not a timed end-user
+Compare source-confirmed selected edges and call sites first. Project module imports before
+comparing degrees, and label custom cycle projection as custom work. An expert source incidence table is an oracle, not a timed end-user
 competitor. Record each operation/view actually exercised and any unverified operation rather than
 calling a small fixture complete language coverage.

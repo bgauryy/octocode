@@ -1,6 +1,8 @@
 # Evidence files: put page data in a file, then search it
 
-Every capture is a file in the run folder (the `evidence` path of a reply; `files` lists each file). Search the files; do not read them whole.
+Captures stay in the run folder. The reply's `evidence` path names the JSON manifest, not a directory; `files` lists artifact paths relative to the workspace. Search those files or their containing run folder before reading content. Keep the workspace unchanged when resolving a returned relative path.
+
+`check` is available in the full MCP preset, with `--tools check`, or through `/cli`. Discover a recipe's exact option names with `schema --command check --recipe <name> --json`; typed `check` inputs put these names under `options`.
 
 ## What saves what
 
@@ -8,7 +10,7 @@ Every capture is a file in the run folder (the `evidence` path of a reply; `file
 |---|---|---|
 | Network traffic (HAR) | `check live-har-monitor` | `live-network.har` (Cookie and Set-Cookie header names stay with values redacted; `_cookies` lists cookie names, domain, path and block reasons, never values), `network-summary.json`, `resource-timing.json`, `events.ndjson` |
 | Response bodies and HAR | `check network-body-har-fetch-check` | `network-bodies.json`, `network-body.har` |
-| WebSocket, SSE, HTTP events | `check network-events` | `network-events.jsonl`, `payloads/<n>.txt\|.bin` |
+| WebSocket, SSE, HTTP events | `check network-events` | `network-events.jsonl`, `network-events-coverage.json`, `payloads/<n>.txt\|.bin` |
 | Storage, cookies, IndexedDB | `check storage-dump` | `storage-dump.json` |
 | Page controls and text | `snapshot` step or `check page-snapshot` | `page-snapshot.json`, `page-nodes.txt`, `page-text.txt` |
 | DOM tree | `script` template run | `dom-snapshot.json` |
@@ -18,7 +20,7 @@ Every capture is a file in the run folder (the `evidence` path of a reply; `file
 | Scripts and source | `check script-sources` | `scripts.json`, `scripts/` |
 | Source maps | `check source-map` | `source-map-index.json`, map files |
 | Console messages | `check console-log` | `console.jsonl` |
-| Downloads (user consent) | `check downloads` | `downloads/<file>`, `downloads-index.json` |
+| Browser downloads (authorized by the user) | `check downloads` | `downloads/<file>`, `downloads-index.json` |
 | Listened CDP events | `listen` + `waitEvent` steps | `events.ndjson` |
 | A CDP domain: getters and events | `check cdp-domain` | `domain-<Domain>.json`, `domain-<Domain>/<method>.json` (results over 64 KB), `domain-<Domain>-index.json`, `domain-<Domain>.jsonl` |
 | Any step result | `cdp` / `extract` steps; `evaluate` | `cdp-<n>.json`, `extract-<n>.json`; with `save?: name`: `saved/<name>` (HTML stays HTML) |
@@ -36,16 +38,38 @@ Each recipe loads its URL after its listeners attach (or reads the current page)
 | `page-archive` | `page.mhtml`, `archive-index.json` | `Page.captureSnapshot` MHTML (Chrome writes `From`/`Subject` headers before `MIME-Version`). A refusal (experimental method, some headless builds) is a finding and exit 1. |
 | `page-resources` | `resources/<n>-<name>`, `resources-index.json` | Documents, stylesheets, scripts, images, fonts, media from the resource tree of every frame. xhr/fetch bodies need `url`: Network is listened to before the load. `types` and `match` (URL substring) narrow; binaries (base64 bodies) are saved only with `binary`, otherwise counted in `skippedBinary` and noted. Index rows: `{n,url,type,mime,bytes,sha256,file,source:'resourceTree'|'network',frame}`. A resource Chrome never cached (a 404 image, a cross-origin iframe document) keeps a row with `error` and a `[FINDING] PAGE_RESOURCE_UNAVAILABLE`. |
 | `console-log` | `console.jsonl` | One event per line: `{ts,level,source,type?,text,url,line,column,stack?}` from `Runtime.consoleAPICalled`, `Runtime.exceptionThrown` (level `error`, source `exception`) and `Log.entryAdded` (browser messages such as failed loads). `levels` filters (`warn` is `warning`). The file holds every selected event for the whole `ms` window. |
-| `downloads` | `downloads/<file>`, `downloads-index.json` | Refused (exit 1, before the browser is touched) without `acknowledge`: downloading files needs the user's consent, so ask them first. With it, downloads go to `downloads/` (mode 0700) under a sanitized `suggestedFilename` (collisions get a numeric prefix); index rows `{url,suggestedFilename,file,bytes,sha256,state:completed|canceled|timeout}`. A `clickSelector` clicks after the load. The default download behavior is restored afterwards. Files are untrusted data: never opened or executed. |
+| `downloads` | `downloads/<file>`, `downloads-index.json` | Requires `DL_ACKNOWLEDGE: true` to record the user's authorization; ask only when that authorization is missing. `DL_URL` and `DL_MS` are required; `DL_CLICK_SELECTOR` clicks an observed control after navigation. Downloads go to `downloads/` (mode 0700) under a sanitized `suggestedFilename` (collisions get a numeric prefix); index rows contain `url`, `suggestedFilename`, `file`, `bytes`, `sha256`, `state` and any `error`. Require state `completed`, a saved `file`, and no `error` before using the bytes. No download, cancellation, timeout or a save failure fails the recipe. Default download behavior is restored afterwards. The recipe does not open or execute downloaded files. |
 
 Limits: console events from out-of-process iframes need attach before they fire; a cross-origin iframe document is not cached by Chrome, so `page-resources` can only report it.
 
-## Search recipe
+## Capture once, then search
 
-1. Take the `evidence` folder from the reply.
-2. Octocode `localSearch` with `path` = that folder, `includeHidden: true`, `includeIgnored: true`, `defaultExcludes: false`, a literal `pattern`; then `localFetch` a line range.
-3. Shell equivalents: `rg -n -F 'text' <folder>`; `jq '.log.entries[] | select(.request.url|test("api"))' live-network.har`; `rg -c` for counts.
-4. Rows of JSON or JSONL: the `query` tool (`file`, `where`, `select`, `cursor`) pages without loading the file.
+Saving HAR, script source, HTML or traces is a capture; it does not require a browser download. Use `downloads` when the site sends a file attachment or an observed control starts a download. Listeners must attach before the event being diagnosed: use `MONITOR_URL`, `BODY_URL` or `SCRIPTS_URL` for a fresh load. Existing-page captures cannot reconstruct earlier network events, and lazy scripts require the interaction that loads them.
+
+| Need | Typed `check` input shape |
+|---|---|
+| Network metadata for one load | `{"recipe":"live-har-monitor","options":{"MONITOR_URL":"<observed-url>","MONITOR_MS":5000}}` |
+| Matching response bodies | `{"recipe":"network-body-har-fetch-check","options":{"BODY_URL":"<observed-url>","BODY_MATCH":"<observed-url-fragment>","BODY_WAIT_MS":5000}}` |
+| Script source, including inline scripts | `{"recipe":"script-sources","options":{"SCRIPTS_INLINE":true}}` |
+| An authorized file download | `{"recipe":"downloads","options":{"DL_URL":"<observed-url>","DL_MS":15000,"DL_ACKNOWLEDGE":true}}` |
+
+Add `connection: {port, target}` from the selected browser. These durations are example observation windows, not proof that the application finished. Inspect pending requests, unreadable scripts and incomplete download rows; retain that scope in the answer. Add `DL_CLICK_SELECTOR` only when the observed page needs a click to start its download. [Script capture boundaries](scripts-and-sourcemaps.md#script-sources)
+
+1. Locate artifacts from `files`. When the inventory is incomplete, copy `next.artifacts` unchanged, or filter the manifest's `/artifacts` array in a new `query`. Its rows contain `label` and `path`.
+2. For JSON/JSONL arrays, filter with `query` before paging. HAR entries live under `/log/entries`; script inventory is the root array in `scripts.json`. Keep each source index/pointer so a projected hit can be read in full.
+3. For a literal in source, HTML, text or logs, use Octocode `localSearch` with `matchString` and `view: "files"` to locate files, then search the selected file for line anchors and read those with `localFetch`. Hidden and ignored capture paths need the three flags below.
+
+```sh
+npx -y @octocodeai/octocode-chrome-devtools /cli query --file '<returned-evidence-manifest>' --pointer /artifacts --where '[{"path":"/path","op":"contains","value":".har"}]' --json
+npx -y @octocodeai/octocode-chrome-devtools /cli query --file '<returned-har-path>' --pointer /log/entries --where '[{"path":"/response/status","op":"gte","value":400}]' --select '["/request/url","/response/status"]' --json
+npx -y octocode-mcp localSearch '{"queries":[{"path":"<returned-capture-directory>","matchString":["<task-anchor>"],"view":"files","includeHidden":true,"includeIgnored":true,"defaultExcludes":false}]}'
+npx -y octocode-mcp localSearch '{"queries":[{"path":"<observed-matching-file>","matchString":["<task-anchor>"],"contextLines":{"before":2,"after":2},"includeHidden":true,"includeIgnored":true,"defaultExcludes":false}]}'
+npx -y octocode-mcp localFetch '{"queries":[{"path":"<observed-matching-file>","ranges":[{"startLine":1,"endLine":40}]}]}'
+```
+
+Replace the example range with the returned hit's range. Without local Octocode tools, use the installed `octocode-mcp` CLI; shell fallbacks are `rg -n -F` and `jq`. Inspect `octocode-mcp schema localSearch --view query` for unfamiliar inputs. A no-match covers only the searched spelling and scope.
+
+Rows mode builds an offset index by streaming JSON arrays or JSONL, then reuses it for continuations; it still hashes the source for integrity and materializes each selected row. JSON-pointer windows stream the selected value into a private normalized format index, then reuse that index; they do not load a large selected string/object into memory. JSON-window offsets use the returned UTF-16 `unit`, while text/binary windows use source bytes. Follow the returned offset and length unchanged instead of converting units. Source hashes are verified again on every page. `select` narrows requested row fields without changing the saved source; changing filters starts a fresh query. Oversized rows have a full-value continuation. Search hits and previews do not establish absence or complete counts.
 
 ## When to classify
 

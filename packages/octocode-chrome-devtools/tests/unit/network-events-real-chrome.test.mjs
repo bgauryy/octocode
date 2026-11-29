@@ -195,7 +195,11 @@ test(
       });
       assert.ok(
         matched.events.length > 0 &&
-          matched.events.every(e => e.url.includes('/api'))
+          matched.events.every(
+            e =>
+              e.url?.includes('/api') ||
+              (e.url === null && e.urlFilter === 'unresolved')
+          )
       );
 
       // Bad input fails before observing anything.

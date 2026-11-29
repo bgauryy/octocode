@@ -22,16 +22,16 @@ before a release; a release round usually runs all three and records them in one
 ## Arms
 
 An arm is the toolset an agent gets. The arms are Octocode (CLI or MCP, one pinned build), plain
-gh, gh-lean, gh + RTK, gh + Headroom and the lean local shell; their briefs are in
+gh, gh-lean and the lean local shell; their briefs are in
 [briefs/arms/](briefs/arms/).
 
-- **Reuse or refresh deliberately.** Stored gh, gh-lean, RTK, Headroom and old-version answers
+- **Reuse or refresh deliberately.** Stored gh, gh-lean and old-version answers
   remain useful historical baselines (see the [results index](results/README.md)). Rerun the
   relevant competitors when the user requests a fresh comparison, inputs/provider behavior have
   changed, or a current speed/cache claim needs paired observations. Label historical and fresh
   evidence separately. Do not pool different questions, representations or cache states.
 - **What is stored where.** gh-lean answers are stored in full, so a new Octocode answer can be
-  judged blind against them. Plain gh, RTK and Headroom survive only as per-question numbers
+  judged blind against them. Plain gh survives only as per-question numbers
   from August 2026 (characters and correctness from another judge and date): compare against
   them as numbers and say so.
 - **Pin the build.** One binary per Octocode arm: record its version and SHA-256, and don't let a
@@ -53,7 +53,7 @@ Setting up the agents, tool allowlists, Octocode home, clones and cleanup is in 
 - **Leanest legitimate path for every arm.** Each brief asks for it. A whole-tree or whole-file
   dump where a targeted read answers inflates that arm: mention it next to the number.
 - **Format asymmetry.** Octocode returns shaped output; gh returns raw output unless the arm
-  projects it (gh-lean) or compresses it (RTK, Headroom). That difference is the product, but
+  projects it (gh-lean). That difference is the product, but
   state it beside the ratio.
 - **Protect source and upstream state.** Research arms do not edit the source repositories or
   write to GitHub. Capability questions may create owned disposable fixtures, checkouts and
@@ -171,7 +171,7 @@ comparisons use the same questions and the same per-question pairing.
    - For a capability round, repeat the previous scorecard's tasks with the same targets and compare row by
      row: rating, characters, calls and time.
 3. **Against the stored baselines.** Use the per-question tables in [results/baselines](results/baselines/):
-   gh-lean blind (its answers are stored), plain gh, RTK and Headroom as numbers, the lean shell for local.
+   gh-lean blind (its answers are stored), plain gh as numbers, the lean shell for local.
    Refresh the relevant arms when required by the current question or the user's request, and
    keep the refreshed measurements distinct from stored numbers.
 4. **Per tool across versions.** Match tools by name; where a tool was renamed, use the

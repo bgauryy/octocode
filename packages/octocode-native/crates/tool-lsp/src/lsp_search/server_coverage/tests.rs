@@ -17,7 +17,7 @@ mod text_leads;
 fn an_empty_workspace_symbol_answer_leads_only_to_the_text_search() {
     let scope = Scope::new("/w".into(), vec!["*.ts".into()]);
     let query: LspSearchQuery = serde_json::from_value(json!({
-        "operation": "workspaceSymbol", "symbolFuzzy": "walkSkipLedger", "path": "/w/a.ts"
+        "operation": "workspaceSymbol", "symbolName": "walkSkipLedger", "path": "/w/a.ts"
     }))
     .expect("query");
     let mut empty = json_fixture(r#"{"status": "empty", "category": "noLocations"}"#);
@@ -91,7 +91,7 @@ fn workspace_coverage_preserves_errors_and_avoids_a_directory_document_hint() {
 /// A first-page workspaceSymbol query for `term`.
 fn first_page(term: &str) -> LspSearchQuery {
     serde_json::from_value(json!({
-        "operation": "workspaceSymbol", "symbolFuzzy": term, "workspaceRoot": "/w"
+        "operation": "workspaceSymbol", "symbolName": term, "workspaceRoot": "/w"
     }))
     .expect("query")
 }
@@ -105,7 +105,7 @@ fn a_later_workspace_symbol_page_repeats_no_note_or_lead() {
     let later: LspSearchQuery = serde_json::from_value(json_fixture(
         r#"{
             "operation": "workspaceSymbol",
-            "symbolFuzzy": "Shared",
+            "symbolName": "Shared",
             "workspaceRoot": "/w",
             "page": 2,
             "snapshot": "lsp-v3:abc"
@@ -152,7 +152,7 @@ fn a_capped_list_without_the_exact_name_leads_to_its_declarations() {
         "{first}"
     );
     let later: LspSearchQuery = serde_json::from_value(json!({
-        "operation": "workspaceSymbol", "symbolFuzzy": "settle", "workspaceRoot": "/w",
+        "operation": "workspaceSymbol", "symbolName": "settle", "workspaceRoot": "/w",
         "page": 2, "snapshot": "lsp-v3:abc"
     }))
     .expect("query");
@@ -388,7 +388,7 @@ async fn rust_row_configured(
             .expect("query")
             .remove("symbolName")
             .expect("name");
-        q["symbolFuzzy"] = name;
+        q["symbolName"] = name;
     }
     let mut row = json_fixture(
         r#"{

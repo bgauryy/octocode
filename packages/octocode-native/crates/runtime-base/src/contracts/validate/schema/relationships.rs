@@ -220,16 +220,20 @@ fn validate_order(
             .map(|(a, b)| a.cmp(&b)),
         Some("lexicographic") => {
             let mut result = Some(Ordering::Equal);
-            for key in strings(&order["keys"])? {
+            for (index, key) in strings(&order["keys"])?.into_iter().enumerate() {
                 if result != Some(Ordering::Equal) {
                     break;
                 }
-                if let (Some(a), Some(b)) = (left.get(key), right.get(key)) {
-                    result = a
+                result = match (left.get(key), right.get(key)) {
+                    (Some(a), Some(b)) => a
                         .as_f64()
                         .zip(b.as_f64())
-                        .and_then(|(a, b)| a.partial_cmp(&b));
-                }
+                        .and_then(|(a, b)| a.partial_cmp(&b)),
+                    // The first coordinate orders the pair: never omitted. A later
+                    // one (a column) either side omits is the reader's to place.
+                    _ if index == 0 => None,
+                    _ => Some(Ordering::Less),
+                };
             }
             result
         }

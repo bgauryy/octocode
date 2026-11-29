@@ -80,12 +80,38 @@ const hostProbe = {
 // What a page target answers; anything else succeeds with an empty result.
 function pageResult(tab, method, params, socket) {
   if (method === 'Page.navigate') {
+    const previous = new URL(tab.url);
+    const next = new URL(params.url);
+    const sameDocument =
+      previous.hash !== next.hash &&
+      previous.href.split('#')[0] === next.href.split('#')[0];
     tab.url = params.url;
-    setTimeout(
-      () => socket.send(JSON.stringify({ method: 'Page.loadEventFired' })),
-      5
-    );
-    return { frameId: tab.id };
+    if (sameDocument) {
+      socket.send(
+        JSON.stringify({
+          method: 'Page.navigatedWithinDocument',
+          params: { frameId: tab.id, url: tab.url },
+        })
+      );
+      return { frameId: tab.id };
+    }
+    const loaderId = `${tab.id}-${log.length}`;
+    setTimeout(() => {
+      if (socket.readyState !== socket.OPEN) return;
+      for (const event of [
+        {
+          method: 'Page.frameNavigated',
+          params: { frame: { id: tab.id, loaderId, url: tab.url } },
+        },
+        {
+          method: 'Page.lifecycleEvent',
+          params: { frameId: tab.id, loaderId, name: 'load' },
+        },
+        { method: 'Page.loadEventFired' },
+      ])
+        socket.send(JSON.stringify(event));
+    }, 5);
+    return { frameId: tab.id, loaderId };
   }
   if (method === 'Target.createTarget') return { targetId: 'probe-target' };
   if (method === 'Target.attachToTarget') return { sessionId: 'probe-session' };

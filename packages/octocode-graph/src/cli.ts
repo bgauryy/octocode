@@ -11,7 +11,7 @@ const COMMANDS = {
   query:
     'Ask a saved graph: search, about, callers, impact, path, cycle, critical, region, top…',
   refresh:
-    'Update a saved graph after edits (only changed chunks rebuild); keeps previous.json',
+    'Update a saved graph after edits (rebuilds changed snapshot context); keeps previous.json',
   diff: 'Compare two saved graphs, or a refresh with the graph it replaced: review findings first',
   serve: 'Build or replay a graph in the live browser viewer',
   mcp: 'Run the MCP server over stdio, as an agent client launches it: the saved-graph tools',

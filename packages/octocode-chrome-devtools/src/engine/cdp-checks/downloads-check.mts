@@ -6,13 +6,15 @@
  * This recipe is the one consented path to Browser.setDownloadBehavior; the policy gate stays on elsewhere.
  */
 import {
+  chmodSync,
+  createReadStream,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   renameSync,
   rmSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { Payload, Session } from '../cdp-connection.mjs';
 import { errorMessage } from '../error-message.mjs';
@@ -20,7 +22,6 @@ import { run as clickStep } from './dom-operations-check.mjs';
 import {
   navigateAndWait,
   out,
-  saveEvidence,
   saveIndex,
   sanitizeName,
   showRows,
@@ -181,8 +182,21 @@ export async function run(cdp: Session) {
           name = `${i}-${sanitizeName(d.suggestedFilename, 'download')}`;
         taken.add(name);
         if (stored !== join(dir, name)) renameSync(stored, join(dir, name));
-        const saved = saveEvidence(dir, name, readFileSync(join(dir, name)));
-        Object.assign(row, { ...saved, file: `downloads/${name}` });
+        // Chrome already wrote the complete file. Hash it with bounded memory
+        // instead of reading and rewriting a potentially multi-gigabyte download.
+        const file = join(dir, name);
+        chmodSync(file, 0o600);
+        const hash = createHash('sha256');
+        let bytes = 0;
+        for await (const chunk of createReadStream(file)) {
+          hash.update(chunk);
+          bytes += chunk.length;
+        }
+        Object.assign(row, {
+          file: `downloads/${name}`,
+          bytes,
+          sha256: hash.digest('hex'),
+        });
       } catch (error) {
         row.error = errorMessage(error);
       }

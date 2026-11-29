@@ -14,7 +14,7 @@ fn callers(dir: &Path, target: &str) -> Vec<String> {
 
 /// A syntax error in one method leaves its sibling declarations' own
 /// extents intact, so they stay call targets; a static call through the
-/// type name links every overload of that one type, never a same-named
+/// type name links compatible arities of that one type, never a same-named
 /// type in another package.
 #[test]
 fn java_members_beside_a_recovered_sibling_link_static_and_imported_calls() {
@@ -42,19 +42,20 @@ fn java_members_beside_a_recovered_sibling_link_static_and_imported_calls() {
     ]);
     let built = ingest_fixture(dir.0.as_path(), None);
     assert_eq!(built.class, ExitClass::Success, "{}", built.value);
-    for overload in [
-        "com/x/Preconditions.java#Preconditions.checkNotNull@1",
-        "com/x/Preconditions.java#Preconditions.checkNotNull@2",
-    ] {
-        assert_eq!(
-            callers(dir.0.as_path(), overload),
+    for (overload, expected) in [
+        (
+            "com/x/Preconditions.java#Preconditions.checkNotNull@1",
             vec![
                 "app/com/x/Static.java#Static.run",
                 "app/com/x/User.java#User.run",
-                "app/com/x/Wild.java#Wild.run",
             ],
-            "{overload}"
-        );
+        ),
+        (
+            "com/x/Preconditions.java#Preconditions.checkNotNull@2",
+            vec!["app/com/x/Wild.java#Wild.run"],
+        ),
+    ] {
+        assert_eq!(callers(dir.0.as_path(), overload), expected, "{overload}");
     }
     for decoy in [
         "com/y/Preconditions.java#Preconditions.checkNotNull@1",

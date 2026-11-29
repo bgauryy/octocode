@@ -1,16 +1,11 @@
 #!/usr/bin/env node
-import {
-  readFileSync,
-  openSync,
-  readSync,
-  closeSync,
-  fstatSync,
-} from 'node:fs';
+import { openSync, readSync, closeSync, fstatSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { validateFlags } from './cli-flags.mjs';
 import { errorMessage } from './error-message.mjs';
+import { jsonPointerWindow } from './json-pointer-index.mjs';
 
 const args = process.argv.slice(2);
 const get = (flag: string) =>
@@ -179,53 +174,9 @@ try {
     );
     process.exit(0);
   }
-  let value: string;
-  if (format === 'json') {
-    const bytes = readFileSync(file);
-    if (createHash('sha256').update(bytes).digest('hex') !== sha256)
-      throw new Error('Capture changed while reading');
-    let node: unknown = JSON.parse(
-      bytes.toString('utf8'),
-      (_key, item, context) =>
-        typeof item === 'number' && context?.source
-          ? JSON.rawJSON(context.source)
-          : item
-    );
-    if (pointer && !pointer.startsWith('/'))
-      throw new Error('JSON pointer must start with /');
-    for (const part of pointer ? pointer.slice(1).split('/') : []) {
-      if (/~(?![01])/u.test(part))
-        throw new Error('Invalid JSON pointer escape');
-      const key = part.replace(/~1/g, '/').replace(/~0/g, '~');
-      if (
-        node === null ||
-        typeof node !== 'object' ||
-        JSON.isRawJSON(node) ||
-        !Object.hasOwn(node, key)
-      )
-        throw new Error('JSON pointer not found');
-      node = Reflect.get(node, key);
-    }
-    value = JSON.stringify(node, null, 2);
-  } else {
-    throw new Error('--pointer requires --format json');
-  }
-  if (offset > value.length) throw new Error('Offset exceeds selected value');
-  // Keep surrogate pairs together without allocating an array for the whole capture.
-  if (
-    offset > 0 &&
-    /[\uDC00-\uDFFF]/u.test(value[offset] || '') &&
-    /[\uD800-\uDBFF]/u.test(value[offset - 1])
-  )
-    throw new Error('Offset splits a Unicode surrogate pair');
-  let end = Math.min(offset + length, value.length);
-  if (
-    end > 0 &&
-    /[\uD800-\uDBFF]/u.test(value[end - 1]) &&
-    /[\uDC00-\uDFFF]/u.test(value[end] || '')
-  )
-    end++;
-  const content = fitText(value.slice(offset, end)),
+  if (format !== 'json') throw new Error('--pointer requires --format json');
+  const page = await jsonPointerWindow(file, pointer, sha256, offset, length);
+  const content = fitText(page.content),
     nextOffset = offset + content.length;
   const nextArgs = [
     fileURLToPath(import.meta.url),
@@ -251,10 +202,10 @@ try {
       unit: 'utf16-code-unit',
       offset,
       length: content.length,
-      totalUnits: value.length,
+      totalUnits: page.totalUnits,
       sourceBytes,
       content,
-      ...(nextOffset < value.length
+      ...(nextOffset < page.totalUnits
         ? { next: { continue: { command: process.execPath, args: nextArgs } } }
         : {}),
     })

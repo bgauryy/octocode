@@ -68,7 +68,7 @@ pub(super) fn unlisted_read(
         .map(|(start, end)| {
             Some(SourceLineRange {
                 start_line: NonZeroU64::new(u64::from(start))?,
-                end_line: NonZeroU64::new(u64::from(end))?,
+                end_line: Some(NonZeroU64::new(u64::from(end))?),
             })
         })
         .collect::<Option<Vec<_>>>()?;

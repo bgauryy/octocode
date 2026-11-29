@@ -47,7 +47,7 @@ pub use ingest::ingest;
 use manifest::*;
 #[cfg(test)]
 pub(crate) use query::query;
-pub use query::{QueryOptions, SavedRows};
+pub use query::{QueryOptions, SavedRows, SnapshotReads};
 use snapshots::*;
 pub use snapshots::{configured_graph_home, default_workspace, graph_home};
 use staleness::*;

@@ -128,7 +128,7 @@ function checkAnchor(root: string, a: Anchor): Checked {
   const here = at.filter(n => n >= a.line && n <= end);
   if (here.length && at.length === 1)
     return { anchor: { ...a, hash }, state: 'ok' };
-  // Swimm's re-sync: the same text, found once elsewhere, moves the anchor.
+  // Anchor relocation: the same text, found once elsewhere, moves the anchor.
   if (at.length === 1) {
     const length = end - a.line;
     return {

@@ -67,5 +67,5 @@ answers not comparable with stored ones.
 
 ## Tools to install for the comparisons
 
-`rg`, `ast-grep` (`sg`), `fd`, `git`; graphify for the graph comparison (owner installs it). Check versions at
+`rg`, `ast-grep` (`sg`), `fd`, `git`. Check versions at
 the start of a round ([COMPARISONS.md](../COMPARISONS.md#map) lists the last known ones).

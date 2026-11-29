@@ -192,15 +192,20 @@ function createLog({ out, persistAll }: { out: string; persistAll: boolean }) {
   const stream = eventStream<WsClient>(log);
   let nextSeq = 0;
   let t0 = Date.now();
-  const emit: LogEmit = (event, save = persistAll || event.type === 'chat') => {
+  const emit: LogEmit = (
+    event,
+    save = persistAll || event.type === 'chat',
+    shape
+  ) => {
     const seq = nextSeq++;
     const prefix = ID_PREFIX[event.type];
-    const e = {
+    const envelope = {
       t: Date.now() - t0,
       ...(prefix && !event.id ? { id: `${prefix}${seq}` } : {}),
       ...event,
       seq,
     };
+    const e = shape ? shape(envelope) : envelope;
     log.push(e);
     if (save) appendFileSync(join(out, 'events.jsonl'), `${logLine(e)}\n`);
     stream.schedule();
@@ -809,7 +814,8 @@ export async function startServer({
     emit: (event: RunEvent) => L.emit(event, true),
     reply: (body: ReplyBody) => ctx.chat.reply(body),
     refresh: () => refresh(ctx),
-    query: (text: unknown) => ctx.answers.query(text, 'agent'),
+    query: (text: unknown, checked = false) =>
+      ctx.answers.query(text, 'agent', checked),
     wiki: (body: WikiBody) => ctx.answers.wiki(body),
     close: () => closeServer(ctx, server),
   };
