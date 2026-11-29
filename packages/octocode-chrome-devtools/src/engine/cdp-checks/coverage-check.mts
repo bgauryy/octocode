@@ -26,6 +26,7 @@ type Entry = {
   usedBytes: number;
   unusedBytes: number;
   percentUsed: number;
+  percentUnused: number;
 };
 type Saver = Session & {
   saveArtifact?: (name: string, data: unknown) => unknown;
@@ -104,6 +105,9 @@ function entry(
 ): Entry {
   const unusedBytes = sum(unused);
   const usedBytes = total - unusedBytes;
+  const percentUsed = total
+    ? Number(((usedBytes / total) * 100).toFixed(2))
+    : 100;
   return {
     url,
     type,
@@ -111,7 +115,8 @@ function entry(
     totalBytes: total,
     usedBytes,
     unusedBytes,
-    percentUsed: total ? Number(((usedBytes / total) * 100).toFixed(2)) : 100,
+    percentUsed,
+    percentUnused: total ? Number(((unusedBytes / total) * 100).toFixed(2)) : 0,
   };
 }
 
@@ -234,6 +239,9 @@ export async function run(cdp: Session) {
                 (((totalBytes - unusedBytes) / totalBytes) * 100).toFixed(2)
               )
             : 100,
+          percentUnused: totalBytes
+            ? Number(((unusedBytes / totalBytes) * 100).toFixed(2))
+            : 0,
         },
       ];
     })
@@ -268,15 +276,19 @@ export async function run(cdp: Session) {
   for (const [type, row] of Object.entries(totals))
     if (measured(type, wantJs, wantCss))
       say(
-        `[METRIC] COVERAGE ${type} files=${row.files} total=${row.totalBytes} used=${row.usedBytes} unused=${row.unusedBytes} percentUsed=${row.percentUsed}`
+        `[METRIC] COVERAGE ${type} files=${row.files} total=${row.totalBytes} used=${row.usedBytes} unused=${row.unusedBytes} percentUsed=${row.percentUsed} percentUnused=${row.percentUnused}`
       );
   const top = entries
     .filter(row => row.unusedBytes > 0)
     .toSorted((a, b) => b.unusedBytes - a.unusedBytes)
     .slice(0, 20);
+  for (const row of top.slice(0, 6))
+    say(
+      `[METRIC] COVERAGE_TOP ${row.type} unused=${row.unusedBytes} total=${row.totalBytes} percentUnused=${row.percentUnused} percentUsed=${row.percentUsed} url=${row.url}`
+    );
   for (const row of top)
     say(
-      `[COVERAGE] ${row.type} unused=${row.unusedBytes} total=${row.totalBytes} percentUsed=${row.percentUsed} ${row.url}`
+      `[COVERAGE] ${row.type} unused=${row.unusedBytes} total=${row.totalBytes} percentUsed=${row.percentUsed} percentUnused=${row.percentUnused} ${row.url}`
     );
   say(
     `[PAGE] shown=${top.length} of=${entries.filter(row => row.unusedBytes > 0).length} with unused bytes; every entry is in coverage.json and every unused range in coverage-ranges.json (read them with the artifact continuation)`

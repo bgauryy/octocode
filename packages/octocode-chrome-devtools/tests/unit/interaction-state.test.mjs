@@ -1508,3 +1508,69 @@ for (const placement of ['document', 'shadow', 'slot'])
       1
     );
   });
+
+test('scrolled viewport offsets DOM.getNodeForLocation while keeping mouse dispatch in viewport coords', async () => {
+  const sent = [];
+  const target = { isConnected: true };
+  const cdp = {
+    send: async (method, params) => {
+      sent.push({ method, params });
+      if (method === 'DOM.getContentQuads')
+        return { quads: [[430, 592, 510, 592, 510, 612, 430, 612]] };
+      if (method === 'Page.getLayoutMetrics')
+        return { cssVisualViewport: { pageX: 0, pageY: 517 } };
+      if (method === 'DOM.getNodeForLocation') {
+        assert.equal(params.x, 470);
+        assert.equal(params.y, 1119);
+        return { backendNodeId: 19 };
+      }
+      if (method === 'DOM.resolveNode')
+        return { object: { objectId: 'next-btn' } };
+      if (method === 'Runtime.callFunctionOn') {
+        const fn = vm.runInNewContext(`(${params.functionDeclaration})`);
+        return { result: { value: fn.call(target, target) } };
+      }
+      return {};
+    },
+  };
+  const step = readSteps(
+    { steps: [{ action: 'click', selector: '#next-btn' }] },
+    ''
+  )[0];
+  assert.equal(
+    await performTrusted(cdp, step, {}, 'next-btn', Date.now() + 2000),
+    'clicked'
+  );
+  const press = sent.find(
+    row =>
+      row.method === 'Input.dispatchMouseEvent' &&
+      row.params.type === 'mousePressed'
+  );
+  assert.equal(press.params.x, 470);
+  assert.equal(press.params.y, 602);
+});
+
+test('untargeted press dispatches page-level key events without requiring a selector', async () => {
+  const sent = [];
+  const cdp = {
+    send: async (method, params) => {
+      sent.push({ method, params });
+      return {};
+    },
+  };
+  const step = readSteps(
+    { steps: [{ action: 'press', key: 'Escape' }] },
+    ''
+  )[0];
+  assert.equal(step.selector, '');
+  assert.equal(
+    await performTrusted(cdp, step, {}, null, Date.now() + 1000),
+    'pressed'
+  );
+  assert.ok(
+    sent.some(
+      row =>
+        row.method === 'Input.dispatchKeyEvent' && row.params.key === 'Escape'
+    )
+  );
+});

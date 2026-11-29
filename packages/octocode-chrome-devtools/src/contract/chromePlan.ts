@@ -139,7 +139,7 @@ const act = z
     timeoutMs,
     optional,
   })
-  .describe('Needs ref, selector, role or name.');
+  .describe('Needs ref, selector, role or name (optional for press with key).');
 const wait = z
   .strictObject({
     op: z.literal('wait'),
@@ -218,7 +218,7 @@ const listen = z.strictObject({
   op: z.literal('listen'),
   id: z
     .string()
-    .regex(/^[a-zA-Z][a-zA-Z0-9-]*$/)
+    .regex(/^[a-zA-Z][a-zA-Z0-9_-]*$/)
     .describe('Listener id for waitEvent.'),
   event: member.describe('Domain.event.'),
   where: z

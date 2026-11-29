@@ -13,7 +13,7 @@ import { helpers } from './cli-catalog.mjs';
 import { flowPage, readerRoute } from './flow-page.mjs';
 
 // A snapshot page at most this large rides in the reply; larger pages stay behind `next`.
-export const INLINE_SNAPSHOT_BYTES = 4000;
+export const INLINE_SNAPSHOT_BYTES = 6000;
 
 // Plain output at most this large rides in the reply whole; discovery producers page whole rows to this budget.
 export const INLINE_STDOUT_BYTES = 3000;
@@ -398,6 +398,10 @@ export async function captureResult(
         {
           flow: page.flow,
           snapshot: inlineSnapshot,
+          summary:
+            !inlineSnapshot && metricLines.length
+              ? replySummary(metricLines)
+              : undefined,
           artifacts,
           findings,
           manifest: file,

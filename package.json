@@ -21,7 +21,6 @@
   "type": "module",
   "workspaces": [
     "packages/*",
-    "packages/octocode-native/npm/*",
     "skills/common",
     "skills/octocode-brainstorming",
     "skills/octocode-scraping"

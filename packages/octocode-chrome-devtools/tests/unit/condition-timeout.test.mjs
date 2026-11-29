@@ -98,6 +98,14 @@ test('after.url matches exact full URLs and resolves relative paths, queries, an
   );
   assert.equal(hashMatch.matched, true);
 
+  const localeSubpathMatch = await waitCondition(
+    domMock('https://nodejs.org/en/download'),
+    { url: '/download' },
+    100,
+    () => {}
+  );
+  assert.equal(localeSubpathMatch.matched, true);
+
   // Full URLs stay exact and never match cross-origin or partial paths.
   await assert.rejects(
     waitCondition(

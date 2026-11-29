@@ -130,3 +130,65 @@ test('HAR never assigns extra-info across an unknown redirect availability bound
     }
   );
 });
+
+test('HAR captures small 4xx/5xx JSON error bodies while redacting credential fields', async () => {
+  const outputDir = mkdtempSync(join(tmpdir(), 'har-error-body-'));
+  const cdp = new EventEmitter();
+  cdp.outputDir = outputDir;
+  cdp.targetInfo = { url: 'https://page.test/', title: 'fixture' };
+  cdp.send = async method => {
+    if (method === 'Network.getResponseBody') {
+      return {
+        body: JSON.stringify({
+          error: 'UPSTREAM_RATE_LIMIT',
+          retryAfterSec: 30,
+          api_key: 'sk_secret_do_not_expose',
+        }),
+        base64Encoded: false,
+      };
+    }
+    return {};
+  };
+  try {
+    await run(cdp, {
+      monitorMs: 0,
+      onReady: async () => {
+        cdp.emit('Network.requestWillBeSent', {
+          requestId: 'err1',
+          request: { url: 'https://page.test/api/verify', method: 'POST' },
+        });
+        cdp.emit('Network.responseReceived', {
+          requestId: 'err1',
+          response: {
+            url: 'https://page.test/api/verify',
+            status: 503,
+            mimeType: 'application/json',
+          },
+        });
+        cdp.emit('Network.loadingFinished', {
+          requestId: 'err1',
+          encodedDataLength: 96,
+        });
+      },
+    });
+    const entries = JSON.parse(
+      readFileSync(join(outputDir, 'live-network.har'), 'utf8')
+    ).log.entries;
+    const summary = JSON.parse(
+      readFileSync(join(outputDir, 'network-summary.json'), 'utf8')
+    );
+    assert.equal(entries[0].response.status, 503);
+    assert.deepEqual(JSON.parse(entries[0].response.content.text), {
+      error: 'UPSTREAM_RATE_LIMIT',
+      retryAfterSec: 30,
+      api_key: '[REDACTED]',
+    });
+    assert.ok(!entries[0].response.content.text.includes('sk_secret'));
+    assert.equal(
+      JSON.parse(summary.failures[0].responseBody).error,
+      'UPSTREAM_RATE_LIMIT'
+    );
+  } finally {
+    rmSync(outputDir, { recursive: true, force: true });
+  }
+});

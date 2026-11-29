@@ -149,9 +149,15 @@ async function hitsTarget(
 ) {
   let hitObjectId: string | undefined;
   try {
+    // DOM.getContentQuads and Input.dispatchMouseEvent use visual-viewport CSS coordinates,
+    // whereas DOM.getNodeForLocation hit-tests in root-document page coordinates (viewport + pageX/pageY).
+    const layout = await cdp.send('Page.getLayoutMetrics').catch(() => null);
+    const vp = layout?.cssVisualViewport ?? layout?.cssLayoutViewport;
+    const pageX = Number(vp?.pageX ?? 0);
+    const pageY = Number(vp?.pageY ?? 0);
     const loc = await cdp.send('DOM.getNodeForLocation', {
-      x: Math.round(x),
-      y: Math.round(y),
+      x: Math.round(x + (Number.isFinite(pageX) ? pageX : 0)),
+      y: Math.round(y + (Number.isFinite(pageY) ? pageY : 0)),
       includeUserAgentShadowDOM: false,
       ignorePointerEventsNone: false,
     });
@@ -398,6 +404,17 @@ export async function performTrusted(
   const action = step.action;
   if (action === 'upload')
     return upload(cdp, step, details, objectId, deadlineAt);
+  if (
+    action === 'press' &&
+    !objectId &&
+    !step.ref &&
+    !step.role &&
+    !step.name &&
+    !step.selector
+  ) {
+    await runEventSequence(cdp, buildKeyPressEvents(step.key));
+    return DONE.press;
+  }
   if (action === 'focus' || action === 'press') {
     if (!objectId) return 'not-focused';
     await cdp.send('DOM.focus', { objectId });

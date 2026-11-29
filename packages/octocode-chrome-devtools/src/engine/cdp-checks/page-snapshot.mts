@@ -30,8 +30,8 @@ type SavedRef = Pick<RefUnit, 'backendDOMNodeId' | 'role' | 'name'> & {
 // Every ref of the run is saved to page-snapshot.json; stdout shows one page of them.
 //
 // Env:
-//   SNAPSHOT_MAX       refs per printed page (default 60, max 300)
-//   SNAPSHOT_PAGE      page to print (default 1); refs keep global numbers e61…
+//   SNAPSHOT_MAX       refs per printed page (default 90, max 300)
+//   SNAPSHOT_PAGE      page to print (default 1); refs keep global numbers e91…
 //   SNAPSHOT_ROOT      only this region: CSS selector, eN ref, or rN region from the outline
 //   SNAPSHOT_VIEWPORT  1 keeps only elements intersecting the current viewport
 //   SNAPSHOT_OUTLINE   1 prints landmarks/headings with ref spans instead of refs
@@ -50,7 +50,7 @@ function readConfig(env: Env) {
     Number.parseInt(env[name] ?? String(fallback), 10);
   return {
     DEPTH: int('SNAPSHOT_DEPTH', -1),
-    MAX_REFS: Math.max(1, Math.min(300, int('SNAPSHOT_MAX', 60) || 60)),
+    MAX_REFS: Math.max(1, Math.min(300, int('SNAPSHOT_MAX', 90) || 90)),
     PAGE: Math.max(1, int('SNAPSHOT_PAGE', 1) || 1),
     ROOT: (env.SNAPSHOT_ROOT ?? '').trim(),
     VIEWPORT: env.SNAPSHOT_VIEWPORT === '1',
@@ -344,6 +344,29 @@ export async function run(cdp: CheckSession, env: Env = process.env) {
   console.log(
     `[METRIC] SNAPSHOT refs=${useful.length}${span}${OUTLINE ? '' : ` page=${PAGE}/${pages}`} totalAxNodes=${totalNodes}`
   );
+  if (!OUTLINE && pages > 1 && regions.length > 0) {
+    const regionSummary = regions
+      .slice(0, 6)
+      .map(
+        (r, idx) =>
+          `r${idx + 1} ${r.role}${r.name ? ` "${clip(r.name, 30)}"` : ''} e${r.start + 1}-e${r.end} (${r.end - r.start})`
+      )
+      .join(' | ');
+    const mainReg = regions.find(r => r.role === 'main');
+    const mainControls =
+      mainReg && mainReg.end - mainReg.start <= 12
+        ? `: ${useful
+            .slice(mainReg.start, mainReg.end)
+            .map(
+              (n, idx) =>
+                `[e${mainReg.start + idx + 1}] ${n.role === 'heading' && n.level ? `h${n.level}` : n.role}${n.name ? ` "${clip(n.name, 40)}"` : ''}`
+            )
+            .join(', ')}`
+        : '';
+    console.log(
+      `[METRIC] SNAPSHOT_OUTLINE ${regionSummary}${mainControls} (narrow with options: {"SNAPSHOT_ROOT":"main"})`
+    );
+  }
   if (!ROOT && PAGE === 1) {
     const webmcpTools = await probeWebMcpTools(cdp);
     if (webmcpTools.length > 0) {

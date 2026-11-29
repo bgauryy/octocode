@@ -113,12 +113,13 @@ function stepSource(options: DomOptions) {
 
 function normalizeStep(s: RawStep, i: number): DomStep {
   const targeted = Boolean(s.selector || s.ref || s.role || s.name);
+  const pageKeyPress = !targeted && s.action === 'press' && Boolean(s.key);
   return {
     ref: s.ref || '',
     role: s.role || '',
     name: s.name || '',
     waitTarget: targeted,
-    selector: s.selector || (targeted ? '' : DEFAULT_SELECTOR),
+    selector: s.selector || (targeted || pageKeyPress ? '' : DEFAULT_SELECTOR),
     ...(typeof s.nth === 'number' ? { nth: s.nth } : {}),
     ...(typeof s.exact === 'boolean' ? { exact: s.exact } : {}),
     action: s.action ?? 'inspect',

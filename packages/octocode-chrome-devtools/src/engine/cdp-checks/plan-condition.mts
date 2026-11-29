@@ -14,7 +14,13 @@ const conditionExpression = (condition: PageCondition) => `(() => {
           if (!want) return true;
           if (location.href === want) return true;
           if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(want) || want.startsWith('//')) return false;
-          try { return new URL(want, location.href).href === location.href; } catch { return false; }
+          try {
+            if (new URL(want, location.href).href === location.href) return true;
+            if (!want.includes('?') && !want.includes('#')) {
+              return new URL(location.href).pathname.includes(want);
+            }
+            return false;
+          } catch { return false; }
         };
         const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || '1') > 0; };
         return { ready: document.readyState !== 'loading', url: location.href, title: document.title,

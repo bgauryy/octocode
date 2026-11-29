@@ -1,7 +1,7 @@
 // Finding a step's element (snapshot ref, role + name, or CSS selector) and checking it in the page.
 import { readTargetSnapshot } from './snapshot-resource.mjs';
 import { collectRefs } from '../ax-snapshot.mjs';
-import { coreBodyJs } from './dom-page-scripts.mjs';
+import { PAGE_STATE_JS, coreBodyJs } from './dom-page-scripts.mjs';
 import { observedDomFailure } from './dom-failure.mjs';
 import { waitEndsAt } from './dom-config.mjs';
 import { ACTIONABILITY_HELPERS_JS } from '../dom-actionability.mjs';
@@ -311,6 +311,57 @@ export async function locateAndCheck(
   step: DomStep,
   { cfg, log }: DomContext
 ): Promise<LocatedStep> {
+  if (
+    !step.ref &&
+    !step.role &&
+    !step.name &&
+    !step.selector &&
+    step.action === 'press'
+  ) {
+    const beforeState =
+      (
+        await cdp
+          .send('Runtime.evaluate', {
+            expression: PAGE_STATE_JS,
+            returnByValue: true,
+          })
+          .catch(() => null)
+      )?.result?.value ?? {};
+    if (cfg.mode !== 'trusted') {
+      await cdp
+        .send('Runtime.evaluate', {
+          expression: `(() => {
+            const target = document.activeElement || document.body || document.documentElement;
+            const key = ${JSON.stringify(step.key)};
+            for (const type of ['keydown', 'keyup']) {
+              target?.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, cancelable: true, composed: true }));
+            }
+          })()`,
+          returnByValue: true,
+        })
+        .catch(() => null);
+    }
+    return {
+      label: `key:${step.key}`,
+      details: {
+        found: true,
+        action: 'press',
+        mode: cfg.mode,
+        location: String(beforeState?.url ?? ''),
+        tag: 'document',
+        path: String(beforeState?.focus ?? 'document'),
+        role: 'document',
+        accessibleNameGuess: String(beforeState?.focus ?? 'activeElement'),
+        visible: true,
+        disabled: false,
+        canOperate: true,
+        pending: cfg.mode === 'trusted',
+        operation: cfg.mode === 'trusted' ? null : 'pressed',
+        mutationsBefore: Number(beforeState?.mutations ?? 0),
+      },
+      objectId: null,
+    };
+  }
   if (!step.ref && !step.role && !step.name)
     return locateBySelector(cdp, step, cfg);
   const label = step.ref

@@ -60,6 +60,7 @@ export type NetworkRecord = {
     encodedDataLength?: number;
   };
   encodedDataLength?: number;
+  responseBody?: string;
   errorText?: string;
   blockedReason?: string;
 };
@@ -139,7 +140,45 @@ function cookieEvidence(record: NetworkRecord): CookieRow[] {
   return [...sent, ...set, ...blocked];
 }
 
-function mimeToContent(mimeType = '') {
+function redactJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactJsonValue);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([k, v]) => [
+      k,
+      CREDENTIAL_NAME.test(k) ||
+      /(?:^|_|-)(?:api_?key|secret|password|token)$/i.test(k)
+        ? '[REDACTED]'
+        : redactJsonValue(v),
+    ])
+  );
+}
+
+/** Redacts credential fields inside small captured error response bodies. */
+export function redactBodyText(raw: string, mimeType = ''): string {
+  const trimmed = raw.trim();
+  if (
+    /json/i.test(mimeType) ||
+    trimmed.startsWith('{') ||
+    trimmed.startsWith('[')
+  ) {
+    try {
+      return JSON.stringify(redactJsonValue(JSON.parse(raw)));
+    } catch {
+      // Fall through to plain text redaction.
+    }
+  }
+  return raw.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
+}
+
+function mimeToContent(mimeType = '', responseBody?: string) {
+  if (responseBody !== undefined) {
+    return {
+      size: Buffer.byteLength(responseBody, 'utf8'),
+      mimeType: mimeType || 'application/octet-stream',
+      text: responseBody,
+    };
+  }
   return {
     size: -1,
     mimeType: mimeType || 'application/octet-stream',
@@ -196,7 +235,7 @@ function harResponse(record: NetworkRecord) {
     httpVersion: response.protocol ?? 'HTTP/2',
     cookies: harCookies('response', headers),
     headers: headerPairs(headers),
-    content: mimeToContent(response.mimeType),
+    content: mimeToContent(response.mimeType, record.responseBody),
     redirectURL: response.headers?.location ?? '',
     headersSize: -1,
     bodySize: response.encodedDataLength ?? record.encodedDataLength ?? -1,
@@ -311,6 +350,7 @@ const failureRow = (r: NetworkRecord) => ({
   status: r.response?.status ?? 0,
   errorText: r.errorText ?? null,
   blockedReason: r.blockedReason ?? null,
+  ...(r.responseBody !== undefined ? { responseBody: r.responseBody } : {}),
 });
 
 function eventCounts(events: MonitorEvent[]) {

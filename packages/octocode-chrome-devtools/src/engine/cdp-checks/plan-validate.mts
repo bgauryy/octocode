@@ -436,7 +436,7 @@ function validateSession(step: StepRecord, scope: ReferenceScope) {
 function validateListen(step: StepRecord, listeners: Set<unknown>) {
   if (
     typeof step.id !== 'string' ||
-    !/^[a-zA-Z][a-zA-Z0-9-]*$/.test(step.id) ||
+    !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(step.id) ||
     listeners.has(step.id)
   )
     throw new Error('listen needs a unique safe id');
@@ -480,7 +480,11 @@ function validateDomTarget(step: StepRecord) {
     throw new Error(
       'wait needs after: {text|selector|url} (or value for text)'
     );
-  if (!target && step.op !== 'wait')
+  if (
+    !target &&
+    step.op !== 'wait' &&
+    !(step.action === 'press' && nonemptyText(step.key))
+  )
     throw new Error('Action needs an explicit target');
   for (const key of TEXT_FIELDS)
     if (step[key] !== undefined && !nonemptyText(step[key]))

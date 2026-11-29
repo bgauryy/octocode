@@ -19,10 +19,12 @@ import {
   redactHeaders,
 } from './net-headers.mjs';
 import type { NavigationOutcome } from './navigation-outcome.mjs';
+import { createSourceMapResolver } from '../sourcemap-resolver.mjs';
 import {
   LONG_TASK_OBSERVER_JS,
   collectPerformanceSnapshot,
   harDocument,
+  redactBodyText,
   safeUrl,
   summarize,
 } from './live-har-format.mjs';
@@ -98,9 +100,11 @@ function watchPageErrors(
 
 /** Records every request on `records` and reports failures and slow responses. */
 function watchNetwork(
+  cdp: Session,
   on: Session['on'],
   records: Map<string, NetworkRecord>,
-  pushEvent: (event: MonitorEvent) => void
+  pushEvent: (event: MonitorEvent) => void,
+  bodyReads: Promise<unknown>[]
 ) {
   const requestKey = (requestId: string, meta: { sessionId?: string }) =>
     JSON.stringify([meta.sessionId || null, requestId]);
@@ -251,6 +255,32 @@ function watchNetwork(
       record.complete = true;
       record.encodedDataLength = encodedDataLength;
       record.end = Date.now();
+      const status = record.response?.status ?? 0;
+      const mime = record.response?.mimeType ?? '';
+      if (
+        status >= 400 &&
+        (encodedDataLength ?? 0) <= 16384 &&
+        (!mime || /json|text|xml|javascript/i.test(mime))
+      ) {
+        bodyReads.push(
+          cdp
+            .send(
+              'Network.getResponseBody',
+              { requestId },
+              record.sessionId || undefined
+            )
+            .then(res => {
+              if (typeof res?.body !== 'string' || !res.body) return;
+              const decoded = res.base64Encoded
+                ? Buffer.from(res.body, 'base64').toString('utf8')
+                : res.body;
+              if (Buffer.byteLength(decoded, 'utf8') <= 16384) {
+                record.responseBody = redactBodyText(decoded, mime);
+              }
+            })
+            .catch(() => {})
+        );
+      }
     }
   );
 
@@ -324,6 +354,7 @@ export async function run(
 
   const subscriptions = captureSubscriptions(cdp);
   let targetEvents: Awaited<ReturnType<typeof observeTargetEvents>> | undefined;
+  const bodyReads: Promise<unknown>[] = [];
   let loaded = !url;
   const onLoad = () => {
     loaded = true;
@@ -334,7 +365,7 @@ export async function run(
   let settled = false;
   let progress: ReturnType<typeof setInterval> | undefined;
   try {
-    watchNetwork(subscriptions.on, records, pushEvent);
+    watchNetwork(cdp, subscriptions.on, records, pushEvent, bodyReads);
     watchPageErrors(subscriptions.on, pushEvent);
     subscriptions.on('Page.loadEventFired', onLoad);
     await cdp.send('Runtime.enable');
@@ -376,6 +407,58 @@ export async function run(
       () => loaded,
       pending
     );
+    if (bodyReads.length) await Promise.allSettled(bodyReads);
+    const hasMappedCandidates = events.some(e => {
+      const f = e.frame as
+        { scriptId?: string; lineNumber?: number } | undefined;
+      return (
+        e.kind === 'exception' &&
+        typeof f?.scriptId === 'string' &&
+        typeof f?.lineNumber === 'number'
+      );
+    });
+    if (hasMappedCandidates) {
+      try {
+        const maps = await createSourceMapResolver(cdp);
+        await maps.settle(400);
+        let enriched = false;
+        for (const ev of events) {
+          if (ev.kind !== 'exception') continue;
+          const f = ev.frame as
+            | { scriptId?: string; lineNumber?: number; columnNumber?: number }
+            | undefined;
+          if (
+            typeof f?.scriptId === 'string' &&
+            typeof f?.lineNumber === 'number'
+          ) {
+            const orig = maps.resolve(
+              f.scriptId,
+              f.lineNumber,
+              f.columnNumber ?? 0
+            );
+            if (orig?.source) {
+              ev.sourceMapped = {
+                source: orig.source,
+                line: orig.line,
+                column: orig.col,
+                ...(orig.name ? { name: orig.name } : {}),
+              };
+              enriched = true;
+            }
+          }
+        }
+        if (enriched) {
+          writeFileSync(
+            eventsPath,
+            `${events.map(ev => JSON.stringify(ev)).join('\n')}\n`,
+            { mode: 0o600 }
+          );
+        }
+        await cdp.send('Debugger.disable').catch(() => {});
+      } catch {
+        // Keep unmapped exception events if source-map resolution is unavailable.
+      }
+    }
   } finally {
     clearInterval(progress);
     try {
@@ -437,6 +520,38 @@ export async function run(
     `[METRIC] requests=${summary.counts.requests} failed=${summary.counts.failed} slow=${summary.counts.slow} exceptions=${summary.counts.exceptions} consoleErrors=${summary.counts.consoleErrors} longTasks=${summary.counts.longTasks}`
   );
   printFindings(summary, MAX_STDOUT_ITEMS);
+  for (const failure of summary.failures.slice(0, 3)) {
+    const bodyNote =
+      typeof failure.responseBody === 'string' && failure.responseBody
+        ? ` body=${failure.responseBody.replace(/\s+/g, ' ').slice(0, 240)}`
+        : '';
+    console.log(
+      `[FINDING] HTTP_ERROR status=${failure.status} method=${failure.method} url=${failure.url}${bodyNote}`
+    );
+  }
+  for (const ev of events
+    .filter(e => e.kind === 'console' && e.type === 'error')
+    .slice(0, 3)) {
+    const msg = typeof ev.message === 'string' ? ev.message : '';
+    console.log(
+      `[FINDING] CONSOLE_ERROR ${msg.replace(/\s+/g, ' ').slice(0, 220)}`
+    );
+  }
+  for (const ev of events.filter(e => e.kind === 'exception').slice(0, 3)) {
+    const msg = typeof ev.message === 'string' ? ev.message : '';
+    const firstLine = msg.split('\n')[0].slice(0, 200);
+    const mapped = ev.sourceMapped as
+      | { source?: string; line?: number; column?: number; name?: string }
+      | undefined;
+    const rawFrame = ev.frame as
+      { url?: string; lineNumber?: number; columnNumber?: number } | undefined;
+    const origin = mapped?.source
+      ? ` sourceMapped=${mapped.source}:${mapped.line}:${mapped.column}${mapped.name ? ` (${mapped.name})` : ''}`
+      : rawFrame?.url
+        ? ` location=${safeUrl(rawFrame.url)}:${(rawFrame.lineNumber ?? 0) + 1}:${(rawFrame.columnNumber ?? 0) + 1}`
+        : '';
+    console.log(`[FINDING] UNCAUGHT_EXCEPTION ${firstLine}${origin}`);
+  }
   console.log(`[ARTIFACT] HAR ${harPath}`);
   console.log(`[ARTIFACT] EVENTS ${eventsPath}`);
   console.log(`[ARTIFACT] SUMMARY ${summaryPath}`);

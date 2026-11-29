@@ -306,7 +306,7 @@ const advertisedPlan = z
       ),
   })
   .describe(
-    'Typed plan. Also accepts observe, traceEvents, commandMs and settleMs; schema with command run lists them.'
+    'Plan object {steps: [{op, ...}], observe?: {network?, downloads?, afterMs?}, enable?, waitMs?}.'
   );
 export const chromeShapes = {
   open: {

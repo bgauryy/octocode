@@ -35,16 +35,16 @@ export const chromeCommands = {
   cleanup: 'Stop only the browsers or bridges this package launched',
   targets:
     'Only lists (reads) tabs; select an exact id for later calls; urls may contain tokens',
-  run: 'Execute known transitions in one typed plan (steps + observe.network/downloads); stops on failure with auto diagnostics.',
+  run: 'Execute steps in one call: {connection?, plan: {steps: [{op, ...}], observe?}}; stops on failure with diagnostics.',
   cdp: 'Raw Domain.method, bypasses plan guards: use typed ops and recipes first; ask the user before sensitive methods; raw Runtime.evaluate and callFunctionOn need acknowledge. some methods are refused. protocol discovers the installed contract.',
   protocol:
-    "Read the INSTALLED Chrome's live protocol schema (params, enums, flags, docs link) by Domain, Domain.member or keyword search, so you look methods up instead of guessing",
+    "Read Chrome's live CDP schema: pass member ('Domain', 'Domain.method', or '*') or search ('keyword') to look up exact params/enums instead of guessing",
   snapshot:
     'Capture current controls, regions and frame refs; may include personal data',
   screenshot:
     'Capture viewport, element or all full-page tiles; may include personal data',
   check:
-    'Run a named capture recipe such as coverage or trace-capture; schema with command: check lists all',
+    'Run a capture recipe: coverage (unused JS/CSS bytes & %; options: {COVERAGE_URL?}), webmcp-tools, page-html, storage-dump, trace-capture',
   script:
     "Run a custom module with full CDP access in a sandbox: only for the user's task; get user consent for anything sensitive",
   schema:
@@ -155,7 +155,7 @@ const chromeInstructionParts: readonly [
   [
     'run',
     () =>
-      `Batch known transitions with \`run\` (\`observe: {network?, downloads?, afterMs?}\`); plans stop at the first failing non-optional step (attaching failure diagnostics for uncaught exceptions, console errors and 4xx/5xx requests), end with a read step to get the result in one call, and inspect before retrying uncertain mutations. An act step reports input dispatch, not page effect: read outcomes with extract or evaluate.\nPlan ops: goto {url}; act {action: ${chromeDomActions.join('|')}, role+name | ref | selector, nth?, exact?, value?, key?, after?}; wait {role+name | ref | selector | value, nth?, exact?, after: {text|selector|url}}; extract {selector, fields?: names array, ${chromeExtractionFields.join('|')}, e.g. ["text","href"]}; snapshot {options?}; screenshot {options?}; pdf {options?} (options: env-style, see schema); evaluate {expression}; cdp {method, params?, acknowledge?}. Every step takes {timeoutMs?, optional?, frame?, session?}; frame is an object, {url:'substr'} or {selector:'css'}, never a bare string. evaluate, extract and cdp take save?: name to write the step result to a searchable file. A cdp param may reference an earlier cdp result: {"$step":N,"pointer":"/root/nodeId"} (the result is not wrapped in /result). Other ops: schema --command run.`,
+      `Batch known transitions with \`run\` (\`plan: {steps: [...], observe?: {network?, downloads?, afterMs?}}\`); plans stop at the first failing step (unless optional: true, attaching failure diagnostics for uncaught exceptions, console errors and 4xx/5xx requests), end with a read step to get the result in one call, and inspect before retrying uncertain mutations. An act step reports input dispatch, not page effect: read outcomes with extract or evaluate.\nPlan ops: goto {url}; act {action: ${chromeDomActions.join('|')}, role+name | ref | selector, nth?, exact?, value?, key?, after?}; wait {role+name | ref | selector | value, nth?, exact?, after: {text|selector|url}}; extract {selector, fields?: names array, ${chromeExtractionFields.join('|')}, e.g. ["text","href"]}; snapshot {options?}; screenshot {options?}; pdf {options?} (options: env-style, see schema); evaluate {expression}; cdp {method, params?, acknowledge?}. Every step takes {timeoutMs?, optional?, frame?, session?}; frame is an object, {url:'substr'} or {selector:'css'}, never a bare string. evaluate, extract and cdp take save?: name to write the step result to a searchable file. A cdp param may reference an earlier cdp result: {"$step":N,"pointer":"/root/nodeId"} (the result is not wrapped in /result). Other ops: schema --command run.`,
   ],
   [
     'group',
@@ -178,7 +178,7 @@ const chromeCommonJobs: readonly [string, string][] = [
   ['run', 'HAR: run observe.network'],
   [
     'check',
-    'check recipes: live-har-monitor (HAR), storage-dump (storage), page-html, page-resources, page-archive (page)',
+    'check recipes: coverage (unused JS/CSS bytes & %, options: {COVERAGE_URL}), live-har-monitor (HAR), storage-dump, page-html, page-resources, page-archive',
   ],
   ['open', 'mobile or dark mode: open emulation'],
   ['cdp', 'raw CDP: cdp'],
