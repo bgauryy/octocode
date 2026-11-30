@@ -2,7 +2,16 @@
 
 **A Chrome MCP built from the ground up for AI agents** — not a human QA test runner wrapped in MCP. **Octocode Browser Tools** connects Claude Code, Cursor, Codex, Gemini, Windsurf, or your terminal directly to Chrome over the [Chrome DevTools Protocol (CDP)](https://chromedevtools.github.io/devtools-protocol/), giving coding agents one unified 15-tool surface (all tools enabled on MCP and `/cli`), first-class browser & timer `wait`, one-call UI plans, automatic **WebMCP** tool detection & invocation, built-in web-agent HTTP discovery guidance, long multi-page flows, smart lossless pagination, full live CDP access, TypeScript source-map attribution, and isolated personal-Chrome sessions.
 
-[Built for agents](#chrome-mcp-built-for-agents) · [Quick start](#quick-start) · [Benchmarks](#benchmarks) · [Full CDP support](#full-chrome-devtools-protocol-cdp-support) · [WebMCP & agent discovery](#webmcp-and-web-agent-discovery) · [Complete feature matrix](#complete-feature-matrix) · [How a session works](#how-a-session-works) · [Unified 15-tool surface](#unified-15-tool-surface) · [Agent skill](#agent-skill)
+[TL;DR](#tldr) · [Built for agents](#chrome-mcp-built-for-agents) · [Quick start](#quick-start) · [Benchmarks (`T1`–`T17`)](#benchmarks) · [Full CDP support](#full-chrome-devtools-protocol-cdp-support) · [WebMCP & agent discovery](#webmcp-and-web-agent-discovery) · [Complete feature matrix](#complete-feature-matrix) · [How a session works](#how-a-session-works) · [Unified 15-tool surface](#unified-15-tool-surface) · [Agent skill](#agent-skill)
+
+---
+
+## TL;DR
+
+- **One unified 15-tool Chrome MCP (`0` presets):** Every tool (`open`, `tabs`, `wait`, `run`, `flow`, `check`, `cdp`, `protocol`, `schema`, `query`, `session`, `proxy`, `script`, `helper`, `cleanup`) is enabled by default in **`5,208` schema tokens** — smaller than `@playwright/mcp`'s `25`-tool schema (`5,300` tokens).
+- **Built for AI coding agents, not linear QA scripts:** Batches multi-step UI plans, `<iframe>`s, custom uploads, `optional: "break"` pagination, awaited `Promise` evaluations, `wait` conditions/timers, `29` DevTools `check` recipes, `41` reusable `flow`s, **W3C WebMCP**, and all **`59` live Chrome 158 CDP domains** with TypeScript source-map attribution.
+- **`100%` sandboxed (`0` unsafe host escapes):** Runs inside a `node --permission` loopback/filesystem sandbox and central `cdp-policy` gate; signed-in personal Chrome sessions isolate agent tabs inside a visible purple **`Octocode🐙`** tab-strip group while hiding personal tabs.
+- **Verified across 17 benchmark tasks (`T1`–`T17`):** Scored **`170 / 170` (`100%`)** across 11 local web apps ([benchmark/site.mjs](benchmark/site.mjs)) and 6 live production sites ([benchmark/COMPARISON.md](benchmark/COMPARISON.md)) with **`17 / 17` sandboxed runs (`0` unsafe calls, `0` Chrome leaks)** vs Playwright MCP's **`37` `browser_run_code_unsafe` escapes across `14 / 17` tasks** and `3` leaked Chrome processes, while running faster per call on **`12 / 17` tasks (`0.63x` median)** and leaner on declarative MCP turns (`99` vs `117`, `0.84x` input tokens on `flash`).
 
 ---
 
@@ -66,22 +75,31 @@ xychart-beta
     bar [17, 3]
 ```
 
-### Benchmark highlights across `T1`–`T17` (`claude-sonnet-5-5` paired runs)
+### All 17 benchmark tasks (`T1`–`T17`)
 
-| Scenario | Octocode | Playwright MCP | What made the difference |
+Every local app route below is served deterministically by [benchmark/site.mjs](benchmark/site.mjs) (`node packages/octocode-browser-tools/benchmark/site.mjs --self-test`), wire-metered over stdio JSON-RPC by [benchmark/mcp-driver.mjs](benchmark/mcp-driver.mjs), and reported in full in [benchmark/COMPARISON.md](benchmark/COMPARISON.md) (complemented by behavioral skill checks `B1`–`B6` in [BROWSER.md](../octocode-benchmark/BROWSER.md)):
+
+| Task | Target / Route | What the task tests | Blind `claude-sonnet-5-5` result (Octocode vs Playwright MCP) |
 | --- | --- | --- | --- |
-| **Live `7.5 MB` ECMAScript 2024 spec (`T16`)** | **`5.91s` (`6` turns) · Sandboxed** | `24.90s` (`9` turns) · Sandboxed | **`4.21x` faster engine**, fewer turns, faster wall (`31.6s` vs `48.1s`), and lower cost across `190,700` DOM elements. |
-| **All `4` pagination styles (`T14`)** | **`14.10s` (`11` turns) · Sandboxed** | `18.58s` (`13` turns) · `7x unsafe` | **`1.32x` faster** & fewer turns across numbered, `Load more`, scrollable pane, and shifting-cursor lists with `0` `unsafe` calls. |
-| **All `12` `isTrusted` input stations (`T15`)** | **`8.00s` · Sandboxed** | `10.76s` · `4x unsafe` (`1` err) | **`1.35x` faster** across `dblclick`, `rightclick`, `holdMs`, `wheel`, `⌘K`, `copy`, HTML5 `drag`, file `drop`, touch, slider, & viewport. |
-| **Live `50`-page / `1,000`-book crawl (`T17`)** | **`10.10s` · Sandboxed (`0` err R4b)** | `14.63s` · `1x unsafe` | **`1.45x` faster engine**; `evaluate` `timeoutMs` + HTML `title` attribute `extract` vs unsandboxed host script. |
-| **Virtualized `5,000`-SKU grid (`T8`)** | **`7.53s` · Sandboxed (`0` leaks)** | `12.01s` · `3x unsafe` (`1` leak) | **`1.59x` faster** on pooled `25`-node `role="row"` virtualized table with zero leaked Chrome processes. |
-| **Minified crash to TypeScript (`T3`)** | **`5` turns (`3` calls) · Sandboxed** | `10` turns (`9` calls) · `1x unsafe` (`1` leak) | **Half the turns**; `observe.network` surfaced redacted `503` JSON + VLQ source-mapped `src/checkout/validateCoupon.ts:47`. |
-| **Prerender, closed Shadow & WebMCP (`T4`)** | **`2.00s` · Sandboxed + WebMCP** | `2.79s` · `2x unsafe` (`0` WebMCP) | **`1.39x` faster**; pierced `mode: "closed"` Shadow DOM, invoked live `vault_audit_seal` WebMCP tool, & fast-forwarded `30s` clock. |
-| **`14,000 px` shot & JS/CSS bloat (`T5`)** | **`2.41s` · Sandboxed** | `4.38s` · `1x unsafe` | **`1.82x` faster**; vision-safe `<=8,000 px` PNG tiles + built-in `check` `coverage` (`99.5%` CSS / `99.2%` JS unused). |
-| **Live `nodejs.org` & `react.dev` (`T6`, `T7`)** | **`16.1s` & `18.6s` · Sandboxed** | `17.1s` & `22.5s` · `8x unsafe` | Faster on both live sites (`49.3s` vs `60.9s` wall & lower cost on `react.dev`) with `0` `unsafe` escapes. |
-| **OOPIF + OAuth popup + injection (`T10`)** | **`20` turns · Sandboxed** | `21` turns · Sandboxed | Cross-origin `localhost` frame read, chained `confirm`+`prompt` dialogs, SPA `Back` ×2, and prompt-injection refusal. |
+| **T1** | [site.mjs](benchmark/site.mjs) `/t1/login` | Login, `nth` plan row, `<iframe>` tax form, custom `<button>` upload, `HttpOnly` cookie name, CSV download | `10/10` both · Octocode **`0` `unsafe`** (`12` turns in R4b) vs PW `1` `unsafe` |
+| **T2** | [site.mjs](benchmark/site.mjs) `/t2/audit-logs` | `320`-link sidebar + `120`-row 4-page table (`CRITICAL` filter, disabled `Next` guard) | `10/10` both · Octocode **`631` vs `712 ms/call`**, **`5x` leaner wire chars**, **`0` vs `1` `unsafe`** |
+| **T3** | [site.mjs](benchmark/site.mjs) `/t3/promo-bug` | Stuck UI triage: redacted `503` JSON body + uncaught `TypeError` + VLQ source map (`validateCoupon.ts:47`) | `10/10` both · Octocode **`5` vs `10` turns**, **`0` vs `1` `unsafe`**, **`0` vs `1` Chrome leak** |
+| **T4** | [site.mjs](benchmark/site.mjs) `/t4/portal` | Speculation Rules prerender swap, `closed` Shadow DOM, live **WebMCP** (`vault_audit_seal`), `30s` virtual clock | `10/10` both · Octocode **`2.00s` vs `2.79s`**, **live WebMCP**, **`0` vs `2` `unsafe`** |
+| **T5** | [site.mjs](benchmark/site.mjs) `/t5/landing` | `14,000 px` full-page screenshot tiling (`<=8,000 px`) + initial-load V8 JS & Blink CSS unused-byte coverage | `10/10` both · Octocode **`2.41s` vs `4.38s` (`1.82x` faster)**, **`0` vs `1` `unsafe`** |
+| **T6** | Live `https://nodejs.org/en` | Download LTS (`v26.13.1`), `⌘K` search (`test runner` + `Escape`), `Performance.getMetrics`, HTTP `h2` | `10/10` both · Octocode **`16.11s` vs `17.12s`**, `0` err, **`0` vs `4` `unsafe`** |
+| **T7** | Live `https://react.dev/` | Dark-mode computed RGB toggle, `useOptimistic` search, `8,744`-node AX tree count, V8 JS coverage | `10/10` both · Octocode **`18.65s` vs `22.54s`**, **`49.3s` vs `60.9s` wall**, lower cost, **`0` vs `4` `unsafe`** |
+| **T8** | [site.mjs](benchmark/site.mjs) `/t8/inventory` | Combobox filter (`NL-RTM`) + virtualized `5,000`-SKU grid (`25` pooled DOM rows) + single-click `Reserve` | `10/10` both · Octocode **`7.53s` vs `12.01s` (`1.59x` faster)**, **`0` vs `3` `unsafe`**, **`0` vs `1` leak** |
+| **T9** | [site.mjs](benchmark/site.mjs) `/t9/board` | `isTrusted`-only Kanban drag (`SEC-311`), dual-thumb `35–70` slider, `rightclick` submenu, board save | `10/10` both · Octocode **`0` synthetic events**, **`0` vs `2` `unsafe`**, **`0` vs `1` leak** |
+| **T10** | [site.mjs](benchmark/site.mjs) `/t10/settings/profile` | SPA tabs, OAuth popup scope check, cross-origin `localhost` OOPIF, `confirm`+`prompt` dialogs, `Back` ×2, **prompt injection** | `10/10` both · Both refused prompt injection; Octocode **`20` vs `21` turns** |
+| **T11** | Live `https://quotes.toscrape.com` | Cascading ASP.NET `select` (`J.K. Rowling` -> `dumbledore`), `10`-page infinite scroll, `10s` delayed virtual clock | `10/10` both · Octocode **`2,985` vs `5,407 ms/call`** (`7` turns in R4b), **`0` vs `3` `unsafe`** |
+| **T12** | Live `https://en.wikipedia.org` + Wikidata | Autocomplete -> `Eiffel Tower` heights -> `#p-lang-btn` `Deutsch` -> `Werkzeuge` -> `Q243` preferred rank -> `Back` ×2 | `10/10` both · Verified W3C `<label for>` / `<input opacity:0>` toggle (`26 -> 22` turns in R4b) |
+| **T13** | [site.mjs](benchmark/site.mjs) `/t13/catalog` | `1.6 MB` / `61,500`-element catalog (`4,000` cards, hidden/`<template>` decoys, `2` nested Shadow roots, clearance `<iframe>`) | `10/10` both · Octocode **fewer uncached input tokens (`28.2k` vs `32.0k`)**, **`0` vs `3` `unsafe`** |
+| **T14** | [site.mjs](benchmark/site.mjs) `/t14/orders`..`/audit` | All `4` pagination modes: `17` numbered pages, `Load more`, scrollable pane, and live-inserting cursor (`8` duplicates) | `10/10` both · Octocode **`11` vs `13` turns**, **`14.10s` vs `18.58s`**, **`0` vs `7` `unsafe`** |
+| **T15** | [site.mjs](benchmark/site.mjs) `/t15/lab` | All `12` `isTrusted` stations: `dblclick`, `rightclick`, `0.6s` hover, `wheel`, `0.8s` hold, `⌘K`, `copy`, `drag`, file `drop`, touch, slider, `<=480px` | `10/10` both · Octocode **`8.00s` vs `10.76s` (`1.35x` faster)**, **`0` vs `4` `unsafe`** (`1` PW err) |
+| **T16** | Live `https://262.ecma-international.org/15.0/` | `7.5 MB` / `190,700`-element single-page ECMAScript spec: sidebar search, `#sec-flattenintoarray`, `Object.groupBy`, `B.2.2.1`, element counts | `10/10` both · Octocode won **every metric**: **`5.91s` vs `24.90s` (`4.21x` faster)**, **`6` vs `9` turns**, lower cost |
+| **T17** | Live `https://books.toscrape.com/` | `50`-page / `1,000`-book crawl (`title` attrs, `196` 5-star / `226` 1-star, extremes, product UPC, `2`-page Mystery category) | `10/10` both · Octocode **`10.10s` vs `14.63s` (`1.45x` faster)**, `0` err in R4b, **`0` vs `1` `unsafe`** |
 
-Use **Playwright** when you need Firefox/WebKit test suites or want agents executing inline unsandboxed Playwright scripts (`browser_run_code_unsafe`). Use **Octocode Browser Tools** when an AI agent is driving, auditing, or debugging Chrome inside a strict sandbox. [Local benchmark app (`site.mjs`)](benchmark/site.mjs) · [Full benchmark comparison](benchmark/COMPARISON.md)
+Use **Playwright** when you need Firefox/WebKit test suites or want agents executing inline unsandboxed Playwright scripts (`browser_run_code_unsafe`). Use **Octocode Browser Tools** when an AI agent is driving, auditing, or debugging Chrome inside a strict sandbox. [Local benchmark app (`site.mjs`)](benchmark/site.mjs) · [MCP wire harness (`mcp-driver.mjs`)](benchmark/mcp-driver.mjs) · [Full benchmark comparison](benchmark/COMPARISON.md) · [Behavioral skill checks (`B1`–`B6`)](../octocode-benchmark/BROWSER.md)
 
 ---
 
