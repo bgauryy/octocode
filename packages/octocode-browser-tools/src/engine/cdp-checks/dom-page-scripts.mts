@@ -180,7 +180,7 @@ const CORE_BODY_TEMPLATE = `
     const rect = rectCheck.second;
     const doc = element.ownerDocument;
     const hit = doc.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    const coveredBy = hit && !containsComposed(element, hit) && !containsComposed(hit, element) ? elementPath(hit) : null;
+    const coveredBy = hit && !sameHitTarget(element, hit) ? elementPath(hit) : null;
     const details = {
       found: true, action, mode, location: location.href,
       tag: element.localName, path: elementPath(element), id: element.id || null,

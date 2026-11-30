@@ -10,15 +10,15 @@
 
 import * as esbuild from 'esbuild';
 import { rm } from 'node:fs/promises';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { dirname, resolve } from 'node:path';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
-// Resolve tsc from the workspace root node_modules, not global PATH.
-const tscBin = resolve(__dirname, '../../node_modules/.bin/tsc');
+// The workspace's own tsc, never a global one.
+const tscBin = require.resolve('typescript/bin/tsc');
 
 await rm('dist', { recursive: true, force: true });
 
@@ -51,6 +51,6 @@ await esbuild.build({
 });
 
 // Generate TypeScript declarations (uses workspace tsc, not global PATH).
-execSync(`${tscBin} --emitDeclarationOnly --outDir dist -p tsconfig.build.json`, { stdio: 'inherit', cwd: __dirname });
+execFileSync(process.execPath, [tscBin, '--emitDeclarationOnly', '--outDir', 'dist', '-p', 'tsconfig.build.json'], { stdio: 'inherit', cwd: __dirname });
 
 console.log('✓ @octocodeai/config built → dist/');

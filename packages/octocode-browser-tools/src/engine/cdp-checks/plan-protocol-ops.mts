@@ -413,11 +413,16 @@ async function protocol(state: PlanState, { step, index, row }: StepContext) {
 /** Typed page-state read: Runtime.evaluate by value in the step's target, frame or session. */
 async function evaluate(state: PlanState, current: StepContext) {
   const { step, index, timeout, row, target } = current;
-  const evaluated = await target.send('Runtime.evaluate', {
-    expression: step.expression,
-    returnByValue: true,
-    awaitPromise: step.awaitPromise !== false,
-  });
+  const evaluated = await target.send(
+    'Runtime.evaluate',
+    {
+      expression: step.expression,
+      returnByValue: true,
+      awaitPromise: step.awaitPromise !== false,
+    },
+    undefined,
+    { timeoutMs: timeout }
+  );
   if (evaluated.exceptionDetails) {
     row.artifact = state.cdp.saveArtifact(
       `evaluate-error-${index + 1}.json`,

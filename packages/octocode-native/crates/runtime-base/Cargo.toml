@@ -37,8 +37,7 @@ regex = { workspace = true }
 regress = "0.12"
 url = { workspace = true }
 base64 = { workspace = true }
-getrandom = { workspace = true }
-aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "getrandom", "zeroize"] }
 reqwest = { workspace = true }
 bytes = { workspace = true }
 secrecy = { workspace = true }

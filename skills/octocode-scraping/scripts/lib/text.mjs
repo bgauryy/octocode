@@ -14,15 +14,19 @@ export function chunkTextByBytes(text, maxBytes) {
   return chunks.length ? chunks : [''];
 }
 
+const ENTITIES = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
+
+/** Decodes in one pass: a decoded `&` never starts a second entity. */
 export function decodeEntities(s) {
-  return (s || '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+  return (s || '').replace(/&(nbsp|amp|lt|gt|quot|#39);/g, (_, name) => ENTITIES[name]);
 }
 
+// Markup goes first and entities last, so escaped markup stays text.
 export function stripTags(html) {
-  return decodeEntities(html || '')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
+  return decodeEntities((html || '')
+    .replace(/<script\b[\s\S]*?<\/script\b[^>]*>/gi, ' ')
+    .replace(/<style\b[\s\S]*?<\/style\b[^>]*>/gi, ' ')
+    .replace(/<[^>]+>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -49,7 +53,7 @@ export function htmlToText(html) {
   const blocks = [];
   const text = (html || '')
     .replace(/[\uE000\uE001]/g, '')
-    .replace(/<(script|style|noscript|svg|template)\b[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<(script|style|noscript|svg|template)\b[\s\S]*?<\/\1\b[^>]*>/gi, ' ')
     .replace(/(?:<div\b[^>]*\bclass\s*=\s*["'][^"']*?\bhighlight-(?:source|text)-([\w+#.-]+)[^>]*>\s*)?<pre\b([^>]*)>([\s\S]*?)<\/pre>/gi, (_, wrapper, preAttrs, inner) => {
       blocks.push(preFence(wrapper, preAttrs, inner));
       return `\n\n\uE000${blocks.length - 1}\uE001\n\n`;

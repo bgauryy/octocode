@@ -427,7 +427,7 @@ describe('Chrome unified contract, instructions, and advertised surface', () => 
       assert.ok(section.includes(phrase));
     }
     assert.ok(section.split(/\s+/).length <= 130);
-    assert.ok(text.includes(reference));
+    assert.ok(text.split(/\s+/).includes(`${reference}.`));
 
     const marker = 'CDP map:';
     const block = text.slice(text.indexOf(marker), text.indexOf(heading));

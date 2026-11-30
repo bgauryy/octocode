@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanForAgent, detectTargetError, detectBrowserNeed } from '../lib/text.mjs';
+import { cleanForAgent, decodeEntities, detectTargetError, detectBrowserNeed, htmlToText, stripTags } from '../lib/text.mjs';
 import { classifyWorkflow } from '../lib/analyzers.mjs';
 
 const prose = (n) => Array.from({ length: n }, (_, i) => `Paragraph ${i} explains how the API pages results and what each field means in detail for readers.`).join('\n\n');
@@ -60,4 +60,15 @@ test('workflow rules match whole words only', () => {
   assert.equal(classifyWorkflow('/docs/getting-started'), 'docs');
   assert.equal(classifyWorkflow('See pricing plans'), 'pricing');
   assert.equal(classifyWorkflow('/api/v1/users'), 'api-reference');
+});
+
+test('entities decode once, so escaped markup stays literal text', () => {
+  assert.equal(decodeEntities('&amp;lt;b&amp;gt; &lt;i&gt; &amp;amp;'), '&lt;b&gt; <i> &amp;');
+  assert.equal(stripTags('<p>use &lt;br&gt; here</p>'), 'use <br> here');
+});
+
+test('script and style blocks are dropped whatever their end tag carries', () => {
+  const html = '<p>a</p><SCRIPT>x()</script ><style>y{}</style\n bad><p>b</p>';
+  assert.equal(stripTags(html), 'a b');
+  assert.equal(htmlToText(html).replace(/\s+/g, ' ').trim(), 'a b');
 });

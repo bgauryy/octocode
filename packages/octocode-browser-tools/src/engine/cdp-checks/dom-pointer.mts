@@ -171,9 +171,20 @@ async function hitsTarget(
       objectId,
       functionDeclaration: `function (hit) {
         ${COMPOSED_PARENT_JS}
-        if (!this.isConnected) return false;
-        for (let node = hit; node; node = composedParent(node))
-          if (node === this || node.control === this) return true;
+        function containsComposed(parent, node) {
+          for (let current = node; current; current = composedParent(current))
+            if (current === parent) return true;
+          return false;
+        }
+        if (!this.isConnected || !hit) return false;
+        if (containsComposed(this, hit) || containsComposed(hit, this)) return true;
+        for (let node = hit; node; node = composedParent(node)) {
+          if (node.control && containsComposed(this, node.control)) return true;
+          if (this.control && containsComposed(node, this.control)) return true;
+        }
+        for (let node = this; node; node = composedParent(node)) {
+          if (node.control && containsComposed(hit, node.control)) return true;
+        }
         return false;
       }`,
       arguments: [{ objectId: hitObjectId }],

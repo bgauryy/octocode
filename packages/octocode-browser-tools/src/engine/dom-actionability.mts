@@ -14,10 +14,24 @@ export const ACTIONABILITY_HELPERS_JS = `
       if (current === parent) return true;
     return false;
   }
+  function sameHitTarget(target, hit) {
+    if (!target || !hit) return false;
+    if (containsComposed(target, hit) || containsComposed(hit, target)) return true;
+    for (let node = hit; node; node = composedParent(node)) {
+      if (node.control && containsComposed(target, node.control)) return true;
+      if (target.control && containsComposed(node, target.control)) return true;
+    }
+    for (let node = target; node; node = composedParent(node)) {
+      if (node.control && containsComposed(hit, node.control)) return true;
+    }
+    return false;
+  }
   function isVisible(el, rect, style) {
     const r = rect ?? el.getBoundingClientRect();
     const st = style ?? getComputedStyle(el);
-    return Boolean(r.width && r.height && st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity || '1') > 0);
+    if (!r.width || !r.height || st.display === 'none' || st.visibility === 'hidden') return false;
+    if (Number(st.opacity || '1') > 0) return true;
+    return Boolean(el.labels?.length && [...el.labels].some(l => l !== el && isVisible(l)));
   }
   function isDisabled(el) {
     if (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') return true;

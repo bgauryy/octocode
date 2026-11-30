@@ -119,6 +119,33 @@ test('pending requests reject on deadline, unexpected close and explicit cleanup
       /CDP timeout.*Test.pending/
     );
   });
+  // Explicit per-call timeoutMs larger than connectCDP's default is honored instead of clamped.
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise(resolve => wss.once('listening', resolve));
+  wss.on('connection', ws =>
+    ws.on('message', raw => {
+      const call = JSON.parse(String(raw));
+      setTimeout(
+        () =>
+          ws.send(JSON.stringify({ id: call.id, result: { waited: true } })),
+        90
+      );
+    })
+  );
+  const shortDefaultSession = await connectCDP(
+    `ws://127.0.0.1:${wss.address().port}`,
+    { timeoutMs: 40 }
+  );
+  try {
+    const ok = await shortDefaultSession.send('Test.slow', {}, undefined, {
+      timeoutMs: 300,
+    });
+    assert.deepEqual(ok, { waited: true });
+  } finally {
+    shortDefaultSession.close();
+    for (const s of wss.clients) s.terminate();
+    await new Promise(resolve => wss.close(resolve));
+  }
   await fixture(async session => {
     await assert.rejects(
       session.send('Test.close'),

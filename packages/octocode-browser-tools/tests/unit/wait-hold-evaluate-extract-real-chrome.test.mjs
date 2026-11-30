@@ -83,6 +83,10 @@ test(
   <article class="book" data-sku="P-03117" data-price="59.99">
     <h3><a href="/books/perfect-play" title="The Perfect Play">The Perfect P...</a></h3>
   </article>
+  <div id="p-lang-btn" style="position:relative;width:160px;height:32px">
+    <input type="checkbox" id="p-lang-btn-checkbox" style="opacity:0;position:absolute;inset:0;width:100%;height:100%;margin:0;z-index:2;cursor:pointer" />
+    <label id="p-lang-btn-label" for="p-lang-btn-checkbox" style="display:flex;align-items:center;width:100%;height:100%">175 languages</label>
+  </div>
   <script>
     window.__asyncReady = 'pending';
     window.__slowFetched = false;
@@ -185,6 +189,24 @@ test(
         ['step-1', 'step-2', 'step-3']
       );
 
+      // 2b. evaluate honors explicit step.timeoutMs above plan.commandMs (T17 90s Promise regression check)
+      const longEval = await chrome.run({
+        connection: { port },
+        plan: {
+          commandMs: 100,
+          steps: [
+            {
+              op: 'evaluate',
+              timeoutMs: 800,
+              expression:
+                'new Promise(resolve => setTimeout(() => resolve("long-eval-ok"), 250))',
+            },
+          ],
+        },
+      });
+      assert.equal(longEval.ok, true);
+      assert.equal(longEval.flow.steps[0].data.result, 'long-eval-ok');
+
       // 3. act.holdMs for 0.8s press-and-hold (click) and 0.6s hover-and-hold (hover), plus HTML attribute extraction
       const gestures = await chrome.run({
         connection: { port },
@@ -273,6 +295,34 @@ test(
         'data-sku': 'P-03117',
         'data-price': '59.99',
       });
+
+      // 4. CSS checkbox-hack dropdown (<input opacity:0> overlaid on <label for="...">, T12 Wikipedia regression check)
+      const labelToggle = await chrome.run({
+        connection: { port },
+        plan: {
+          steps: [
+            { op: 'act', action: 'click', selector: '#p-lang-btn-label' },
+            {
+              op: 'evaluate',
+              expression:
+                'document.getElementById("p-lang-btn-checkbox").checked',
+            },
+            { op: 'act', action: 'click', selector: '#p-lang-btn-checkbox' },
+            {
+              op: 'evaluate',
+              expression:
+                'document.getElementById("p-lang-btn-checkbox").checked',
+            },
+          ],
+        },
+      });
+      assert.equal(labelToggle.ok, true);
+      assert.deepEqual(
+        labelToggle.flow.steps
+          .filter(s => s.op === 'evaluate')
+          .map(s => s.data.result),
+        [true, false]
+      );
     } finally {
       await chrome.cleanup({ port }).catch(() => {});
       closeChrome();

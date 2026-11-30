@@ -188,3 +188,32 @@ test('stderr with only a banner yields to a coded finding in the stdout or summa
     );
   }
 });
+
+test('stderr with only port-selection banners yields to flow.failure or [POLICY] error lines', () => {
+  const portBanner =
+    '[CDP_CLI] No port given: using port 9222, the newest live browser opened by this workspace. Pass connection.port to choose another.';
+  assert.match(
+    failureSummary({
+      error: portBanner,
+      exitCode: 2,
+      flow: {
+        failure: {
+          step: 5,
+          error:
+            "[POLICY] Network.getCookies reads cookie values, secrets included and needs the user's permission: ask them, then retry with acknowledge: true",
+        },
+      },
+    }),
+    /^Failed: step 5: \[POLICY\] Network\.getCookies/
+  );
+  assert.match(
+    failureSummary({
+      error: [
+        portBanner,
+        "[CDP_CLI] [POLICY] Input.dispatchMouseEvent needs the user's permission: ask them, then retry with acknowledge: true",
+      ].join('\n'),
+      exitCode: 2,
+    }),
+    /^Failed: \[CDP_CLI\] \[POLICY\] Input\.dispatchMouseEvent/
+  );
+});

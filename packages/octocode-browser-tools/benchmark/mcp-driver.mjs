@@ -679,7 +679,9 @@ function cmdTally(args) {
   const surfaceChars = surface.surfaceChars;
   const calls = lines.length;
   const failedCalls = lines.filter(l => l.isError).length;
-  const unsafeCalls = lines.filter(l => l.isUnsafe || isUnsafeTool(l.tool)).length;
+  const unsafeCalls = lines.filter(
+    l => l.isUnsafe || isUnsafeTool(l.tool)
+  ).length;
   const totalArgChars = lines.reduce((s, l) => s + l.callChars, 0);
   const totalResultChars = lines.reduce((s, l) => s + l.resultTextChars, 0);
   const totalPayloadChars = totalArgChars + totalResultChars;
