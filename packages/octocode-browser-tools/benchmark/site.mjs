@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Deterministic local multi-page SaaS web application ("OctoCloud Console") for the local tasks
-// (`T1`–`T5`, `T8`–`T10`) of the Chrome web agent benchmark (`TASKS.md`):
+// (`T1`–`T5`, `T8`–`T10`, `T13`–`T15`) of the Chrome web agent benchmark (`COMPARISON.md`):
 // - T1: Auth + duplicate `nth` buttons + nested Tax `<iframe>` + custom `<button>` file-chooser upload + CSV download
 // - T2: Heavy-DOM (`320` chrome controls) + 4-page x 30-row (`120` rows) client-rendered Audit Log table
 // - T3: Silent promo-code bug with minified `app.min.js` + valid VLQ ECMA-426 `app.min.js.map` (`src/checkout/validateCoupon.ts:47`) + HTTP 503 JSON + secret query param

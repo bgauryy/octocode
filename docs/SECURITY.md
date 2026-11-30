@@ -24,7 +24,7 @@ Octocode withholds credential files such as `.env`, private keys and npm credent
 
 ## Secrets in results
 
-Recognized secrets are replaced with a redaction marker in text results, and the row carries `redacted: true`. Line numbers stay the same. Pattern matching can miss unfamiliar formats. Enable `output.redactEmails` or `output.redactUuid` if you also want those values masked.
+Recognized secrets are replaced with a redaction marker in text results, and the row carries `redacted: true`. Line numbers stay the same. Pattern matching can miss unfamiliar formats. Enable `output.redactUuid` to mask UUIDs in every result, or `output.redactEmails` to mask email addresses in GitHub tool results and in sources `clasify` captures; local tool results keep email addresses.
 
 ## Trust for project code
 

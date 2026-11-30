@@ -5,8 +5,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("manifest directory is missing")?);
     let repository = crate_dir.join("../../../..");
     let generator = repository.join("packages/octocode-native/scripts/embed-skills.mjs");
+    // The skill roots are watched by the generator, which knows them.
     for path in [
-        repository.join("skills"),
         repository.join("packages/octocode-mcp/scripts/stage-skills.mjs"),
         repository.join("packages/octocode-config/src"),
         generator.clone(),

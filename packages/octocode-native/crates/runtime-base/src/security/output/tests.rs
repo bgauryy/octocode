@@ -506,3 +506,32 @@ fn a_refused_request_value_is_never_admitted_text() {
         ))])
     );
 }
+
+/// A `name@version` spec is not an address: masking it would destroy the
+/// manifest line or release tag a read was for.
+#[test]
+fn email_redaction_keeps_version_specs() {
+    let security = ContentSecurity::new();
+    let emails = crate::security::Pii {
+        emails: true,
+        uuids: false,
+    };
+    for spec in [
+        "\"packageManager\": \"pnpm@12.23.0\"",
+        "npm i lodash@4.17.20 yarn@4.9.1+sha512.ab12",
+        "released create-vite@8.0.0-rc.1",
+    ] {
+        assert_eq!(security.redact_pii(spec, emails), None, "{spec}");
+    }
+    for address in [
+        "a@b.io",
+        "dev.one+git@sub.example.co.uk",
+        "u@domain.xn--p1ai",
+    ] {
+        assert_eq!(
+            security.redact_pii(&format!("by {address}."), emails),
+            Some("by [REDACTED-EMAIL].".to_owned()),
+            "{address}"
+        );
+    }
+}

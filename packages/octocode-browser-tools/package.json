@@ -1,8 +1,31 @@
 {
   "name": "@octocodeai/octocode-browser-tools",
   "version": "0.4.2",
+  "author": "Guy Bary <bgauryy@octocodeai.com>",
   "license": "MIT",
-  "description": "Control Chrome over MCP or CLI. Inspect pages, run browser plans, and save screenshots, network captures, and traces.",
+  "description": "Chrome DevTools & WebMCP server and CLI for AI agents: unified 15-tool surface for UI plans, browser/timer waits, reusable flows, source-mapped debugging, coverage/network/storage audits, and full live CDP.",
+  "homepage": "https://octocode.ai",
+  "bugs": "https://github.com/bgauryy/octocode/issues",
+  "mcpName": "io.github.bgauryy/octocode-browser-tools",
+  "keywords": [
+    "ai-tools",
+    "automation",
+    "browser",
+    "browser-automation",
+    "cdp",
+    "chrome",
+    "chrome-devtools",
+    "claude",
+    "claude-code",
+    "cli",
+    "codex",
+    "cursor",
+    "devtools",
+    "mcp",
+    "model-context-protocol",
+    "octocode",
+    "webmcp"
+  ],
   "type": "module",
   "bin": "./bin/octocode-browser-tools.mjs",
   "exports": {
@@ -60,7 +83,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/bgauryy/octocode.git",
+    "url": "git+https://github.com/bgauryy/octocode.git",
     "directory": "packages/octocode-browser-tools"
   }
 }

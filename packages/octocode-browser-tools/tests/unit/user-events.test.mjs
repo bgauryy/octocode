@@ -9,7 +9,7 @@ import {
 import { readSteps } from '../../dist/engine/cdp-checks/dom-config.mjs';
 import { validatePlan } from '../../dist/engine/cdp-checks/browser-execute.mjs';
 
-test('keyboard aliases emit canonical DOM modifier key identities', () => {
+test('keyboard aliases emit canonical DOM modifier key identities and editing commands', () => {
   for (const [alias, canonical] of [
     ['Ctrl', 'Control'],
     ['Cmd', 'Meta'],
@@ -17,7 +17,16 @@ test('keyboard aliases emit canonical DOM modifier key identities', () => {
     const events = buildKeyPressEvents(`${alias}+a`);
     assert.equal(events[0].params.key, canonical);
     assert.equal(events.at(-1).params.key, canonical);
+    assert.deepEqual(events[1].params.commands, ['selectAll']);
   }
+  assert.deepEqual(buildKeyPressEvents('Meta+c')[1].params.commands, ['copy']);
+  assert.deepEqual(buildKeyPressEvents('Control+c')[1].params.commands, [
+    'copy',
+  ]);
+  assert.deepEqual(buildKeyPressEvents('Meta+Shift+z')[2].params.commands, [
+    'redo',
+  ]);
+  assert.equal(buildKeyPressEvents('Meta+k')[1].params.commands, undefined);
 });
 
 test('modifier masks follow each press and release rather than remaining latched', () => {

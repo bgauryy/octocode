@@ -1,12 +1,15 @@
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stageSkills } from '../../octocode-mcp/scripts/stage-skills.mjs';
+import { skillRoots, stageSkills } from '../../octocode-mcp/scripts/stage-skills.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const output = resolve(process.argv[2]);
 const staged = join(output, 'skills');
-stageSkills(join(repository, 'skills'), staged);
+const source = join(repository, 'skills');
+stageSkills(source, staged);
+// build.rs runs this script: cargo rebuilds the bundle when any root it embeds changes.
+for (const root of skillRoots(source)) console.log(`cargo::rerun-if-changed=${root}`);
 
 // Rust raw strings accept paths from every build host without JSON escape rules.
 function literal(value) {

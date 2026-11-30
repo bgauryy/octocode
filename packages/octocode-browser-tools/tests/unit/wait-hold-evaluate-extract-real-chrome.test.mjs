@@ -78,6 +78,8 @@ test(
   <div id="hover-zone" role="button" tabindex="0" aria-label="Hover station" style="width:140px;height:48px;background:#eee">Hover 0.6s</div>
   <div id="hold-status">idle</div>
   <div id="hover-status">idle</div>
+  <p id="copy-source">The vault passphrase is PELICAN today.</p>
+  <div id="copy-status">idle</div>
   <article class="book" data-sku="P-03117" data-price="59.99">
     <h3><a href="/books/perfect-play" title="The Perfect Play">The Perfect P...</a></h3>
   </article>
@@ -116,6 +118,12 @@ test(
     });
     hoverZone.addEventListener('pointerleave', () => {
       if (hoverTimer) clearTimeout(hoverTimer);
+    });
+    document.addEventListener('copy', e => {
+      if (!e.isTrusted) return;
+      const text = String(window.getSelection()).trim();
+      document.getElementById('copy-status').textContent =
+        text === 'PELICAN' ? 'COPY_PASS' : 'COPY_WRONG:' + text;
     });
   </script>
 </body>
@@ -203,9 +211,29 @@ test(
               role: 'button',
               name: 'Press and hold 0.8s',
             },
+            // Select PELICAN and press Meta+c to verify trusted copy editing command (T15 station 7)
+            {
+              op: 'evaluate',
+              expression: `(() => {
+                const textNode = document.getElementById('copy-source').firstChild;
+                const range = document.createRange();
+                const start = textNode.textContent.indexOf('PELICAN');
+                range.setStart(textNode, start);
+                range.setEnd(textNode, start + 'PELICAN'.length);
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+                return sel.toString();
+              })()`,
+            },
+            {
+              op: 'act',
+              action: 'press',
+              key: 'Meta+c',
+            },
             {
               op: 'extract',
-              selector: '#hold-status, #hover-status',
+              selector: '#hold-status, #hover-status, #copy-status',
               fields: ['text'],
             },
             {
@@ -235,6 +263,7 @@ test(
         /^HOVER_PASS:/,
         `hover status was ${statuses[1]}`
       );
+      assert.equal(statuses[2], 'COPY_PASS');
       assert.deepEqual(extractSteps[1].data.rows[0].value, {
         text: 'The Perfect P...',
         title: 'The Perfect Play',

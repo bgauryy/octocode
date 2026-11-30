@@ -51,3 +51,19 @@ test('resource counters, GC count and loop utilization are differenced per inter
   assert.equal(bad.status, 2);
   assert.equal(JSON.parse(bad.stdout).ok, false);
 });
+
+// An installed skill is a symlink by default: argv keeps the link, import.meta.url resolves it.
+test('the CLI runs when the skill folder is reached through a symlink', async (t) => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, rmSync, symlinkSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'metrics-link-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const linked = join(dir, 'scripts');
+  symlinkSync(fileURLToPath(new URL('..', import.meta.url)), linked, 'junction');
+  const run = spawnSync(process.execPath, [join(linked, 'metrics-report.mjs'), '--help'], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /^Usage: node metrics-report\.mjs/);
+});

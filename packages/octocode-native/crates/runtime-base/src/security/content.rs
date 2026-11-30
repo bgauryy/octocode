@@ -557,12 +557,14 @@ fn uuid_pattern() -> &'static regex::Regex {
 
 /// Conservative email shape for opt-in masking of gh outputs. Local-part
 /// and domain are both masked; the match is intentionally simple (no
-/// quoted local-parts) — commit metadata uses plain addresses.
+/// quoted local-parts) — commit metadata uses plain addresses. The last
+/// label is a top-level domain (letters, or `xn--`), so a `name@1.2.3`
+/// version spec is not one.
 fn email_pattern() -> &'static regex::Regex {
     static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     PATTERN.get_or_init(|| {
         #[expect(clippy::expect_used, reason = "static pattern, valid by construction")]
-        regex::Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+")
+        regex::Regex::new(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+(?:xn--[A-Za-z0-9-]*[A-Za-z0-9]|[A-Za-z]{2,})")
             .expect("static email pattern compiles")
     })
 }

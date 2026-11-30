@@ -45,40 +45,41 @@ Then ask your agent in plain English:
 
 ## Benchmarks
 
-Evaluated head-to-head against `@playwright/mcp@0.0.86` across **[7 end-to-end web tasks](benchmark/TASKS.md)** — **5 deterministic SaaS web apps** ([benchmark/site.mjs](benchmark/site.mjs)) plus **2 live production websites** (**`nodejs.org`** and **`react.dev`**) — on Chrome `158` across `14` isolated medium-model (`flash`) sessions ([full methodology, wire ledgers, and reproduction scripts](benchmark/COMPARISON.md)).
+Built against a **17-task end-to-end Chrome benchmark suite** (**11 deterministic local web apps** in [benchmark/site.mjs](benchmark/site.mjs) + **6 live production websites**). In paired head-to-head evaluation against `@playwright/mcp@0.0.86` across **`T1`–`T7`** (`5` SaaS apps + live **`nodejs.org`** & **`react.dev`**) on Chrome `158` (`14` isolated cold `flash` sessions; [full methodology, Round 1–3 optimization ledger, and wire metrics](benchmark/COMPARISON.md)):
 
-### Performance, context, and safety scorecard
+### Performance, context, and safety scorecard (`T1`–`T7` paired head-to-head)
 
-| Metric (`7` tasks, `35` ground-truth checks)  | Octocode Browser Tools (`v0.4.2`)               | Playwright MCP (`v0.0.86`)            | Result                                                               |
-| --------------------------------------------- | ----------------------------------------- | ------------------------------------- | -------------------------------------------------------------------- |
-| **Factual accuracy**                          | `██████████` **`70 / 70` (`100%`)**       | `██████████` **`70 / 70` (`100%`)**   | Tied (`100%` across SaaS, `nodejs.org`, and `react.dev`)             |
-| **Per-call engine speed** _(lower is faster)_ | `█████░░░░░` **`336 ms/call`**            | `██████████` `656 ms/call`            | **`2.14x` faster** (`0.47x` geomean; **`27.9s` vs `42.6s`**)         |
-| **Cold `flash` input & turns** _(no skill)_   | `████████░░` **`382k` tok (`99` turns)**  | `██████████` `457k` tok (`117` turns) | **`16.4%` leaner & `18` fewer turns** (`781k` vs `913k` billed)      |
-| **Served tool schemas (`15` unified tools)**  | `█████████░` **`5,205` tok**              | `██████████` `5,300` tok              | **Smaller than Playwright (`25` tools) with all `15` tools enabled** |
-| **Sandboxed tasks (`0` unsafe host code)**    | `██████████` **`7 / 7` (`100%`)**         | `████░░░░░░` `3 / 7` (`43%`)          | **`0` vs `6` `browser_run_code_unsafe` escapes**                     |
-| **`react.dev` `8,742`-node AX audit**         | `█░░░░░░░░░` **`~600 B` (`query`)**       | `██████████` `~3 MB` (`+30` reads)    | Disk-backed pagination keeps model context clean                     |
+| Metric (`7` paired tasks, `35` checks)        | Octocode Browser Tools                    | Playwright MCP (`v0.0.86`)            | Result                                                                 |
+| --------------------------------------------- | ----------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------- |
+| **Factual accuracy**                          | `██████████` **`70 / 70` (`100%`)**       | `██████████` **`70 / 70` (`100%`)**   | Tied (`100%` across SaaS, `nodejs.org`, and `react.dev`)               |
+| **Per-call engine speed** _(lower is faster)_ | `█████░░░░░` **`336 ms/call`**            | `██████████` `656 ms/call`            | **`2.14x` faster** (`0.47x` geomean; **`27.9s` vs `42.6s`**)           |
+| **Cold `flash` input & turns** _(no skill)_   | `████████░░` **`382k` tok (`99` turns)**  | `██████████` `457k` tok (`117` turns) | **`16.4%` leaner & `18` fewer turns** (`781k` vs `913k` billed)        |
+| **Served `tools/list` schema (`15` vs `25`)** | `█████████░` **`5,208` tok (`15` tools)** | `██████████` `5,300` tok (`25` tools) | **Smaller than Playwright with all `15` tools enabled (`0` presets)**  |
+| **Sandboxed tasks (`0` unsafe host code)**    | `██████████` **`7 / 7` (`100%`)**         | `████░░░░░░` `3 / 7` (`43%`)          | **`0` vs `6` `browser_run_code_unsafe` escapes**                       |
+| **`react.dev` `8,744`-node AX audit**         | `█░░░░░░░░░` **`~600 B` (`query`)**       | `██████████` `~3 MB` (`+30` reads)    | Disk-backed pagination keeps model context clean                       |
 
 ```mermaid
 xychart-beta
-    title "Served MCP tool schema tokens on connect (lower is leaner)"
+    title "Served MCP tools/list schema tokens on connect (lower is leaner)"
     x-axis ["Octocode unified (15 tools)", "Playwright MCP (25 tools)"]
     y-axis "estimated tokens (chars / 4)" 0 --> 6000
-    bar [5205, 5300]
+    bar [5208, 5300]
 ```
 
-### Benchmark tasks at a glance
+### Benchmark tasks at a glance (`T1`–`T17`)
 
-| Scenario                                                                                                                                     | Octocode                    | Playwright MCP            | What made the difference                                                                                                      |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| **[Multi-step SaaS checkout](benchmark/TASKS.md#t1-checkout-nested-iframe-custom-file-chooser-upload-and-invoice-download)**                 | **`4.68s`** · **Sandboxed** | `5.43s` · Sandboxed       | Fewer turns (`17` vs `22`) and input tokens (`60.1k` vs `74.6k`); handled custom `<button>` upload without folder errors.     |
-| **[120-row enterprise table](benchmark/TASKS.md#t2-heavy-dom-4-page-audit-log-pagination-and-filtering)**                                    | **`2.07s`** · **Sandboxed** | `3.67s` · Sandboxed       | **`1.77x` faster** & **`42%` fewer input tokens** (`45.4k` vs `78.1k`); `SNAPSHOT_OUTLINE` skipped `320` sidebar links.       |
-| **[Minified crash to TypeScript](benchmark/TASKS.md#t3-silent-promo-code-failure-minified-bundle-ecma-426-source-map-and-503-api-triage)**   | **`2.33s`** · **Sandboxed** | `4.80s` · Sandboxed       | **`2.06x` faster**; `observe.network` surfaced redacted `503` JSON + source-mapped `src/checkout/validateCoupon.ts:47`.       |
-| **[Closed Shadow DOM & `30s` timer](benchmark/TASKS.md#t4-speculation-rules-prerender-swap-closed-shadow-dom-and-30-second-rotation-timer)** | `7.67s` · **Sandboxed**     | **`4.81s`** · `unsafe` JS | Pierced `mode: "closed"` Shadow DOM and fast-forwarded the `30s` clock over CDP; Playwright needed PNG OCR + `unsafe` code.   |
-| **[`14,000 px` page & JS/CSS bloat](benchmark/TASKS.md#t5-14000-px-full-page-capture-and-unused-jscss-byte-coverage-audit)**                 | **`1.85s`** · **Sandboxed** | `6.27s` · `3x unsafe`     | **`3.39x` faster** (`9` vs `14` turns, `46s` vs `77s` wall); tiled PNGs (`<=8,000 px`) + `coverage` recipe vs `3` `unsafe`.   |
-| **[Live `nodejs.org`](benchmark/TASKS.md#t6-live-httpsnodejsorgen-interactive-search--download-user-events--cdp-runtime-metrics)**           | **`4.26s`** · **Sandboxed** | `6.53s` · `unsafe` JS     | **`1.53x` faster** (`17` vs `19` turns, `61.3k` vs `67.1k` tok); batched `⌘K` search, modal `Escape`, and CDP metrics.        |
-| **[Live `react.dev`](benchmark/TASKS.md#t7-live-httpsreactdev-theme--search-user-events-api-understanding-and-cdp-axcoverage-audit)**        | **`5.06s`** · **Sandboxed** | `11.12s` · `unsafe` JS    | **`2.20x` faster** (`14` vs `21` turns, `53.8k` vs `74.4k` tok); inline `66`-ref snapshot, `600 B` AX `query`, & JS coverage. |
+| Scenario | Octocode | Playwright MCP | What made the difference |
+| --- | --- | --- | --- |
+| **Multi-step SaaS checkout (`T1`)** | **`4.68s`** · **Sandboxed** | `5.43s` · Sandboxed | Fewer turns (`17` vs `22`) and input tokens (`60.1k` vs `74.6k`); handled custom `<button>` upload without folder errors. |
+| **120-row enterprise table (`T2`)** | **`2.07s`** · **Sandboxed** | `3.67s` · Sandboxed | **`1.77x` faster** & **`42%` fewer input tokens** (`45.4k` vs `78.1k`); `SNAPSHOT_OUTLINE` skipped `320` sidebar links. |
+| **Minified crash to TypeScript (`T3`)** | **`2.33s`** · **Sandboxed** | `4.80s` · Sandboxed | **`2.06x` faster**; `observe.network` surfaced redacted `503` JSON + source-mapped `src/checkout/validateCoupon.ts:47`. |
+| **Closed Shadow DOM & `30s` timer (`T4`)** | `7.67s` · **Sandboxed** | **`4.81s`** · `unsafe` JS | Pierced `mode: "closed"` Shadow DOM and fast-forwarded the `30s` clock over CDP; Playwright needed PNG OCR + `unsafe` code. |
+| **`14,000 px` page & JS/CSS bloat (`T5`)** | **`1.85s`** · **Sandboxed** | `6.27s` · `3x unsafe` | **`3.39x` faster** (`9` vs `14` turns, `46s` vs `77s` wall); tiled PNGs (`<=8,000 px`) + `coverage` recipe vs `3` `unsafe`. |
+| **Live `nodejs.org` (`T6`)** | **`4.26s`** · **Sandboxed** | `6.53s` · `unsafe` JS | **`1.53x` faster** (`17` vs `19` turns, `61.3k` vs `67.1k` tok); batched `⌘K` search, modal `Escape`, and CDP metrics. |
+| **Live `react.dev` (`T7`)** | **`5.06s`** · **Sandboxed** | `11.12s` · `unsafe` JS | **`2.20x` faster** (`14` vs `21` turns, `53.8k` vs `74.4k` tok); inline `66`-ref snapshot, `600 B` AX `query`, & JS coverage. |
+| **Stress suite (`T8`–`T17`)**: `5k`-row virtual grid, `61.5k`–`190.7k`-node DOMs, `50`-page pagination, `12` `isTrusted` input stations & OOPIF/popups | **Verified on Chrome `158`** | _Paired run queued_ | First-class `wait` (`ms` + `expression` + `networkIdle`), `evaluate` Promise awaiting, `act` `rightclick` & `holdMs` & `Meta+c` `copy`, `aria-label` ARIA role lookup, and HTML attribute `extract`. |
 
-Use **Playwright** when you need cross-browser test suites across Firefox and WebKit. Use **Octocode Browser Tools** when an AI agent is driving, auditing, or debugging web apps in Chrome. [Benchmark tasks](benchmark/TASKS.md) · [Full benchmark comparison](benchmark/COMPARISON.md)
+Use **Playwright** when you need cross-browser test suites across Firefox and WebKit. Use **Octocode Browser Tools** when an AI agent is driving, auditing, or debugging web apps in Chrome. [Local benchmark app (`site.mjs`)](benchmark/site.mjs) · [Full benchmark comparison](benchmark/COMPARISON.md)
 
 ---
 
@@ -171,7 +172,7 @@ flowchart LR
 
 ## Unified 15-tool surface
 
-Every tool is enabled on both MCP and `/cli` (`5,205` served tool tokens total — zero presets or opt-in flags needed):
+Every tool is enabled on both MCP and `/cli` (`5,208` served `tools/list` schema tokens total — zero presets or opt-in flags needed):
 
 | Family | Tools | What they do |
 | --- | --- | --- |

@@ -13,16 +13,19 @@ const EXCLUDED = new Set([
  */
 export const PACKAGE_SKILLS = ['packages/octocode-browser-tools/skills'];
 
+/** Every folder staging reads skills from: `source`, then the package skills beside it. */
+export function skillRoots(source) {
+  const root = resolve(source, '..');
+  // A root without a package skill (a synthetic checkout in tests) stages only its own skills.
+  return [source, ...PACKAGE_SKILLS.map(dir => join(root, dir)).filter(existsSync)];
+}
+
 /** The only skill staging path used by build and prepack. */
 export function stageSkills(source, target) {
   if (!existsSync(source)) throw new Error(`Skills source not found: ${source}`);
-  const root = resolve(source, '..');
-  buildCommon({ root });
+  buildCommon({ root: resolve(source, '..') });
   rmSync(target, { recursive: true, force: true });
-  for (const base of [source, ...PACKAGE_SKILLS.map(dir => join(root, dir))]) {
-    // A root without a package skill (a synthetic checkout in tests) stages only its own skills.
-    if (base === source || existsSync(base)) copyInto(base, target);
-  }
+  for (const base of skillRoots(source)) copyInto(base, target);
 }
 
 function copyInto(source, target) {

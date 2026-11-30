@@ -196,7 +196,8 @@ export const sections: ContractInput['sections'] = {
       redactEmails: {
         type: 'boolean',
         default: false,
-        description: 'Mask email addresses such as GitHub commit authors.',
+        description:
+          "Mask email addresses in GitHub tool results, such as commit authors, and in sources clasify captures. Local tool results keep them.",
         env: {
           name: 'OCTOCODE_REDACT_EMAILS',
           dotenv: 'home',

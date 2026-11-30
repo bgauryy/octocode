@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Render node-metrics JSONL without uploading captures or loading external assets.
 import { readFileSync, writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { isMainModule } from './lib/entrypoint.mjs';
 import { errorMessage, fail } from './lib/fail.mjs';
 
 const USAGE = `Usage: node metrics-report.mjs <capture.metrics.jsonl> <new-report.html>
@@ -80,7 +80,7 @@ export function render(rows) {
 ${figures}<details><summary>All interval measurements</summary><table><tr>${Object.keys(rows[0]).map((k) => `<th>${k}</th>`).join('')}</tr>${rows.map((r) => `<tr>${Object.values(r).map((v) => `<td>${v === null ? 'unavailable' : v.toFixed(3)}</td>`).join('')}</tr>`).join('')}</table></details>`;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
   if (args.includes('--help')) console.log(USAGE);
   else if (args.includes('--json')) {

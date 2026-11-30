@@ -239,6 +239,15 @@ function keyFields(def: KeyDefinition) {
   };
 }
 
+const EDITING_COMMANDS: Partial<Record<string, string>> = {
+  a: 'selectAll',
+  c: 'copy',
+  x: 'cut',
+  v: 'paste',
+  z: 'undo',
+  y: 'redo',
+};
+
 /** Press a key or combo ("Enter", "Control+A", "Shift+Tab"): array of {method, params, delayMs}. */
 export function buildKeyPressEvents(combo: unknown): InputEvent[] {
   const text = String(combo);
@@ -259,6 +268,14 @@ export function buildKeyPressEvents(combo: unknown): InputEvent[] {
   const heldModifiers = mods.reduce((s, [, d]) => s | d[0], 0);
   const def = keyDefinition(main);
   const printable = def.text && !(heldModifiers & (1 | 2 | 4));
+  const lower = main.toLowerCase();
+  const editingCommand =
+    heldModifiers === 2 || heldModifiers === 4
+      ? EDITING_COMMANDS[lower]
+      : (heldModifiers === (2 | 8) || heldModifiers === (4 | 8)) &&
+          lower === 'z'
+        ? 'redo'
+        : undefined;
   const ev = (type: string, p: Record<string, unknown>, delayMs = 15) => ({
     method: 'Input.dispatchKeyEvent',
     params: { type, modifiers, ...p },
@@ -278,6 +295,7 @@ export function buildKeyPressEvents(combo: unknown): InputEvent[] {
       {
         ...keyFields(def),
         ...(printable ? { text: def.text, unmodifiedText: def.text } : {}),
+        ...(editingCommand ? { commands: [editingCommand] } : {}),
       },
       40
     ),

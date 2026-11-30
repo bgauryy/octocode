@@ -340,3 +340,16 @@ test('each platform package ships exactly the staged binary', () => {
     assert.deepEqual([...files].sort(), [executableName(os), 'README.md'].sort(), platform);
   }
 });
+
+// A skill root cargo does not watch leaves the old skill embedded in an incremental build.
+test('the skill generator tells cargo to watch every root it embeds', async t => {
+  const { PACKAGE_SKILLS } = await import('../../octocode-mcp/scripts/stage-skills.mjs');
+  const repository = join(__dirname, '..', '..', '..');
+  const output = mkdtempSync(join(tmpdir(), 'embed-skills-'));
+  t.after(() => rmSync(output, { recursive: true, force: true }));
+  const run = require('node:child_process').spawnSync(
+    process.execPath, [join(__dirname, '..', 'scripts', 'embed-skills.mjs'), output], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  const watched = run.stdout.split('\n').filter(line => line.startsWith('cargo::rerun-if-changed=')).map(line => line.slice('cargo::rerun-if-changed='.length));
+  for (const root of ['skills', ...PACKAGE_SKILLS]) assert.ok(watched.includes(join(repository, root)), `${root} is not watched`);
+});

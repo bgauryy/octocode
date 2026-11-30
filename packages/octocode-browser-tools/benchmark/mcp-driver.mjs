@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Live stdio MCP JSON-RPC harness + exact token/byte/latency ledger for paired browser benchmarks.
-// Supports both `@playwright/mcp` and `@octocodeai/octocode-browser-tools` (`slim`, `research`, `full`).
+// Supports both `@playwright/mcp` and `@octocodeai/octocode-browser-tools` (unified `--mcp`).
 //
 // Commands:
-//   surface --arm <playwright|octocode-slim|octocode-research|octocode-full>
-//   daemon  --arm <...> --dir <sessionDir> [--port <cdpPort>]
+//   surface --arm <playwright|octocode>
+//   proxy   --arm <playwright|octocode> --dir <sessionDir>
+//   daemon  --arm <playwright|octocode> --dir <sessionDir> [--port <cdpPort>]
 //   tools   --dir <sessionDir>
 //   call    --dir <sessionDir> --tool <name> [--args '<json>' | --args-file <path>]
 //   stop    --dir <sessionDir>
@@ -51,27 +52,32 @@ function estTokens(chars) {
 
 function spawnSpecForArm(arm, sessionDir) {
   const outDir = join(sessionDir, 'artifacts');
+  const octoHome = join(sessionDir, '.octocode-home');
   mkdirSync(outDir, { recursive: true, mode: 0o700 });
+  mkdirSync(octoHome, { recursive: true, mode: 0o700 });
   if (arm === 'playwright') {
-    return {
-      command: 'npx',
-      args: [
-        '-y',
-        '@playwright/mcp@0.0.86',
-        '--headless',
-        '--isolated',
-        '--output-dir',
-        outDir,
-      ],
-      cwd: sessionDir,
-      env: { ...process.env },
-    };
+    const cachedCli =
+      '/Users/bgaryy/.npm/_npx/9833c18b2d85bc59/node_modules/@playwright/mcp/cli.js';
+    const tailArgs = ['--headless', '--isolated', '--output-dir', outDir];
+    return existsSync(cachedCli)
+      ? {
+          command: process.execPath,
+          args: [cachedCli, ...tailArgs],
+          cwd: sessionDir,
+          env: { ...process.env },
+        }
+      : {
+          command: 'npx',
+          args: ['-y', '@playwright/mcp@0.0.86', ...tailArgs],
+          cwd: sessionDir,
+          env: { ...process.env },
+        };
   }
   return {
     command: process.execPath,
     args: [join(PKG_ROOT, 'bin/octocode-browser-tools.mjs'), '--mcp'],
     cwd: sessionDir,
-    env: { ...process.env },
+    env: { ...process.env, OCTOCODE_HOME: octoHome },
   };
 }
 
@@ -238,7 +244,7 @@ function renderResultText(result) {
 }
 
 async function cmdSurface(args) {
-  const arm = getArg(args, '--arm', 'octocode-research');
+  const arm = getArg(args, '--arm', 'octocode');
   const tmp = join(
     REPO_ROOT,
     '.octocode/tmp/chrome-bench-surface',
@@ -485,6 +491,180 @@ async function cmdStop(args) {
   writeOut(JSON.stringify({ stopped: true, dir }));
 }
 
+function isUnsafeTool(toolName) {
+  return (
+    toolName === 'browser_run_code_unsafe' ||
+    toolName === 'browser_run_code' ||
+    toolName === 'script'
+  );
+}
+
+async function cmdProxy(args) {
+  const arm = getArg(args, '--arm');
+  const dir = resolve(getArg(args, '--dir'));
+  if (!arm || !dir) {
+    throw new Error('proxy requires --arm and --dir');
+  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const ledgerPath = join(dir, 'ledger.jsonl');
+  if (!existsSync(ledgerPath)) writeFileSync(ledgerPath, '', { mode: 0o600 });
+
+  const spec = spawnSpecForArm(arm, dir);
+  const child = spawn(spec.command, spec.args, {
+    cwd: spec.cwd,
+    env: spec.env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+
+  const pendingReqs = new Map();
+  const surfaceState = {
+    serverInfo: {},
+    instructions: '',
+    tools: [],
+  };
+  let turn = 0;
+  let inBuf = '';
+  let outBuf = '';
+
+  const flushSurface = () => {
+    const stats = computeSurfaceStats(surfaceState);
+    writeFileSync(
+      join(dir, 'surface.json'),
+      JSON.stringify(
+        {
+          arm,
+          ...stats,
+          instructions: surfaceState.instructions,
+          tools: surfaceState.tools,
+        },
+        null,
+        2
+      ),
+      { mode: 0o600 }
+    );
+  };
+
+  process.stdin.on('data', chunk => {
+    child.stdin.write(chunk);
+    inBuf += chunk.toString('utf8');
+    let nl;
+    while ((nl = inBuf.indexOf('\n')) >= 0) {
+      const line = inBuf.slice(0, nl).trim();
+      inBuf = inBuf.slice(nl + 1);
+      if (!line) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.id !== undefined && msg.method) {
+          pendingReqs.set(msg.id, {
+            method: msg.method,
+            params: msg.params ?? {},
+            t0: Date.now(),
+          });
+        }
+      } catch {
+        // Forward untouched even if non-JSON.
+      }
+    }
+  });
+
+  child.stdout.on('data', chunk => {
+    process.stdout.write(chunk);
+    outBuf += chunk.toString('utf8');
+    let nl;
+    while ((nl = outBuf.indexOf('\n')) >= 0) {
+      const line = outBuf.slice(0, nl).trim();
+      outBuf = outBuf.slice(nl + 1);
+      if (!line) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.id === undefined || !pendingReqs.has(msg.id)) continue;
+        const req = pendingReqs.get(msg.id);
+        pendingReqs.delete(msg.id);
+        const elapsedMs = Date.now() - req.t0;
+        if (req.method === 'initialize' && msg.result) {
+          surfaceState.serverInfo = msg.result.serverInfo ?? {};
+          surfaceState.instructions = String(msg.result.instructions ?? '');
+          flushSurface();
+        } else if (req.method === 'tools/list' && msg.result) {
+          surfaceState.tools = Array.isArray(msg.result.tools)
+            ? msg.result.tools
+            : [];
+          flushSurface();
+        } else if (req.method === 'tools/call') {
+          turn++;
+          const toolName = String(req.params?.name ?? '');
+          const toolArgs = req.params?.arguments ?? {};
+          const compactArgs = JSON.stringify(toolArgs);
+          const callEnvelope = JSON.stringify({
+            name: toolName,
+            arguments: toolArgs,
+          });
+          const isError = Boolean(msg.error || msg.result?.isError);
+          const renderedText = msg.error
+            ? `MCP_ERROR: ${msg.error.message || JSON.stringify(msg.error)}`
+            : renderResultText(msg.result);
+          const rawWireOut = msg.result
+            ? JSON.stringify(msg.result)
+            : renderedText;
+          const row = {
+            turn,
+            id: String(msg.id),
+            tool: toolName,
+            isError,
+            isUnsafe: isUnsafeTool(toolName),
+            elapsedMs,
+            argChars: codePoints(compactArgs),
+            argBytes: Buffer.byteLength(compactArgs, 'utf8'),
+            callChars: codePoints(callEnvelope),
+            resultTextChars: codePoints(renderedText),
+            resultTextBytes: Buffer.byteLength(renderedText, 'utf8'),
+            resultWireChars: codePoints(rawWireOut),
+            resultWireBytes: Buffer.byteLength(rawWireOut, 'utf8'),
+            timestamp: new Date().toISOString(),
+          };
+          appendFileSync(ledgerPath, `${JSON.stringify(row)}\n`);
+        }
+      } catch {
+        // Ignore non-JSON diagnostic lines.
+      }
+    }
+  });
+
+  child.stderr.on('data', chunk => {
+    appendFileSync(join(dir, 'mcp-stderr.log'), chunk);
+  });
+
+  let closing = false;
+  const shutdown = () => {
+    if (closing) return;
+    closing = true;
+    try {
+      child.stdin.end();
+      child.kill('SIGTERM');
+    } catch {
+      // Ignore.
+    }
+    setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Child already exited.
+      }
+      process.exit(0);
+    }, 1500).unref();
+  };
+
+  process.stdin.on('end', shutdown);
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+  await new Promise(resolveExit => {
+    child.on('exit', code => {
+      process.exitCode = code ?? 0;
+      resolveExit();
+    });
+  });
+}
+
 function cmdTally(args) {
   const dir = resolve(getArg(args, '--dir'));
   const promptChars = Number(getArg(args, '--prompt-chars', '500'));
@@ -499,6 +679,7 @@ function cmdTally(args) {
   const surfaceChars = surface.surfaceChars;
   const calls = lines.length;
   const failedCalls = lines.filter(l => l.isError).length;
+  const unsafeCalls = lines.filter(l => l.isUnsafe || isUnsafeTool(l.tool)).length;
   const totalArgChars = lines.reduce((s, l) => s + l.callChars, 0);
   const totalResultChars = lines.reduce((s, l) => s + l.resultTextChars, 0);
   const totalPayloadChars = totalArgChars + totalResultChars;
@@ -525,10 +706,12 @@ function cmdTally(args) {
         surfaceTokensEst: estTokens(surfaceChars),
         calls,
         failedCalls,
+        unsafeCalls,
         toolSequence: lines.map(l => ({
           turn: l.turn,
           tool: l.tool,
           isError: l.isError,
+          isUnsafe: Boolean(l.isUnsafe || isUnsafeTool(l.tool)),
           elapsedMs: l.elapsedMs,
           callChars: l.callChars,
           resultChars: l.resultTextChars,
@@ -553,6 +736,7 @@ function cmdTally(args) {
 
 const [sub, ...rest] = process.argv.slice(2);
 if (sub === 'surface') await cmdSurface(rest);
+else if (sub === 'proxy') await cmdProxy(rest);
 else if (sub === 'daemon') await cmdDaemon(rest);
 else if (sub === 'tools') cmdTools(rest);
 else if (sub === 'call') await cmdCall(rest);
@@ -560,7 +744,7 @@ else if (sub === 'stop') await cmdStop(rest);
 else if (sub === 'tally') cmdTally(rest);
 else {
   writeErr(
-    'Usage: mcp-driver.mjs <surface|daemon|tools|call|stop|tally> [options]'
+    'Usage: mcp-driver.mjs <surface|proxy|daemon|tools|call|stop|tally> [options]'
   );
   process.exit(2);
 }
