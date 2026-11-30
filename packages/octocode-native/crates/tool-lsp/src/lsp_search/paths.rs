@@ -22,7 +22,7 @@ pub(super) fn set_path(query: &mut LspSearchQuery, path: String) {
         LspSearchQuery::LspDocument(q) => assign!(&mut q.path),
         LspSearchQuery::LspWorkspace(q) => {
             if q.path.is_some()
-                && let Ok(value) = path.clone().try_into()
+                && let Ok(value) = path.try_into()
             {
                 q.path = Some(value);
             }
@@ -157,7 +157,7 @@ pub(super) fn directory_as_workspace_root(
             .as_deref()
             .and_then(rust_workspace_of)
             .into_iter()
-            .chain(project.clone())
+            .chain(project)
             .filter_map(|root| paths.validate(&root).ok())
             .find(|valid| valid.canonical.is_dir())
             .map_or_else(

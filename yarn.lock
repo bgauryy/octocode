@@ -403,9 +403,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@octocodeai/octocode-chrome-devtools@workspace:packages/octocode-chrome-devtools":
+"@octocodeai/octocode-browser-tools@workspace:packages/octocode-browser-tools":
   version: 0.0.0-use.local
-  resolution: "@octocodeai/octocode-chrome-devtools@workspace:packages/octocode-chrome-devtools"
+  resolution: "@octocodeai/octocode-browser-tools@workspace:packages/octocode-browser-tools"
   dependencies:
     "@modelcontextprotocol/server": "npm:^2.3.1"
     "@octocodeai/config": "workspace:*"
@@ -416,7 +416,7 @@ __metadata:
     ws: "npm:^8.22.0"
     zod: "npm:^4.6.7"
   bin:
-    octocode-chrome-devtools: ./bin/octocode-chrome-devtools.mjs
+    octocode-browser-tools: ./bin/octocode-browser-tools.mjs
   languageName: unknown
   linkType: soft
 

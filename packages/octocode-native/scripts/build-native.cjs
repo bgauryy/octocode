@@ -245,6 +245,21 @@ function buildDirToDrop(platform, explicitTarget, options) {
   return explicitTarget && options.all && options.release && !options.check ? targetDir(platform) : null;
 }
 
+/**
+ * cargo-xwin keeps one cache for every target and process (the MSVC CRT and
+ * SDK, cmake toolchain files, and a `clang-cl` symlink to clang that it deletes
+ * and recreates on every run: rust-cross/cargo-xwin src/compiler/clang_cl.rs).
+ * Two runs at once fail ("Failed to setup clang-cl symlink ... File exists"),
+ * or one deletes the compiler the other's C build scripts call, so each
+ * cargo-xwin job holds this machine-wide lock for its whole run.
+ */
+const XWIN_LOCK = { kind: 'xwin', count: 1 };
+
+/** The machine-wide lock a job's cross tool needs beside its build slot, else null. */
+function crossToolLock({ command, args }) {
+  return command === 'cargo' && args[0] === 'xwin' ? XWIN_LOCK : null;
+}
+
 async function buildPlatform(platform, explicitTarget, options) {
   const label = explicitTarget ? platform : 'host';
   const target = explicitTarget ? platform : null;
@@ -252,7 +267,7 @@ async function buildPlatform(platform, explicitTarget, options) {
   const { command, args, env } = hostsCommand(target, options, dir);
   const mode = options.check ? 'check' : options.release ? 'build-release' : 'build-dev';
   const selection = `${mode}-${target ?? 'host'}`;
-  await withSlot(`build-native ${selection}`, async slot => {
+  const build = () => withSlot(`build-native ${selection}`, async slot => {
     const messages = [];
     const startedMs = Date.now();
     let success = false;
@@ -263,6 +278,9 @@ async function buildPlatform(platform, explicitTarget, options) {
       finishCargoRun({ selection, messages, success, startedMs, targetRoot: targetDir(null), log: line => console.log(`[${label}] ${line}`) });
     }
   });
+  // The cross-tool lock comes first, so a job waiting on it holds no build slot.
+  const lock = crossToolLock({ command, args });
+  await (lock ? withSlot(`build-native ${selection}`, build, lock) : build());
   if (options.check) return;
 
   const staged = stageBinary(platform, explicitTarget, options.release, dir);
@@ -320,4 +338,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-else module.exports = { GLIBC_FLOOR, MACOS_FLOOR, buildDirToDrop, hostsCommand, stageBinary, targetDir };
+else module.exports = { GLIBC_FLOOR, MACOS_FLOOR, buildDirToDrop, crossToolLock, hostsCommand, stageBinary, targetDir };

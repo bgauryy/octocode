@@ -334,9 +334,6 @@
   "clippy::redundant_clone": {
     "runtime-base": {
       "crates/runtime-base/src/providers/github/login.rs": 1
-    },
-    "tool-lsp": {
-      "crates/tool-lsp/src/lsp_search/paths.rs": 1
     }
   },
   "clippy::string_slice": {

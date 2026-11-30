@@ -1,7 +1,7 @@
 {
   "name": "@octocodeai/octocode-native-win32-arm64-msvc",
   "description": "Octocode native binary — win32-arm64-msvc",
-  "version": "20.2.0",
+  "version": "20.3.0",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
   "license": "MIT",
   "repository": {

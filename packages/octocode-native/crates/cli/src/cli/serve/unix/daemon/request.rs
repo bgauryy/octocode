@@ -252,7 +252,7 @@ async fn served(
         }
     };
     if request["process"].as_str() != Some(own_process_identity().as_str()) {
-        return Err("it runs under another process environment than this call".into());
+        return Err("it runs under another process environment or sandbox than this call".into());
     }
     let served = daemon.runtime_for(surface, &cwd, env, &identity).await?;
     Ok((served, surface, asked))

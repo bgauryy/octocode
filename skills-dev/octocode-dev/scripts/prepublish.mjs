@@ -22,7 +22,7 @@
  *   node ./skills-dev/octocode-dev/scripts/prepublish.mjs            # check only (exit 1 on issues)
  *   node ./skills-dev/octocode-dev/scripts/prepublish.mjs --fix      # remove offending resolutions and write
  *   node ./skills-dev/octocode-dev/scripts/prepublish.mjs --dry-run  # preview fixes without writing
- *   node ./skills-dev/octocode-dev/scripts/prepublish.mjs --package @octocodeai/octocode-chrome-devtools
+ *   node ./skills-dev/octocode-dev/scripts/prepublish.mjs --package @octocodeai/octocode-browser-tools
  */
 
 import { isMainModule } from './lib/entrypoint.mjs';

@@ -246,7 +246,7 @@ async function writeGraphs(sessionDir, config, { pageMaps, sources, linksAll, he
 }
 
 function agentIndexFor(config, startedAt, { sources, pageMaps, linksAll, headingsAll, elementsAll, resourcesAll, knownTotal, warnings, slices, workflowIndex }) {
-  const browserRecommendations = sources.filter((source) => source.browserRecommended).map((source) => ({ pageId: source.pageId, url: source.url, route: 'octocode-chrome-devtools', reason: source.browserReason }));
+  const browserRecommendations = sources.filter((source) => source.browserRecommended).map((source) => ({ pageId: source.pageId, url: source.url, route: 'octocode-browser-tools', reason: source.browserReason }));
   return {
     schemaVersion: 1,
     sessionId: config.sessionId,

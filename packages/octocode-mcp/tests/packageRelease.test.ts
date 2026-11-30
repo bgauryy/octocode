@@ -65,7 +65,8 @@ describe('published package release contract', () => {
   });
 
   it('advertises the API prerequisite for clasify and the presets that list each gated tool', async () => {
-    const { configFieldEnvName, TOOL_PRESETS } = await import('@octocodeai/config');
+    const { configFieldEnvName, TOOL_PRESETS } =
+      await import('@octocodeai/config');
     const { TOOL_NAMES } = await import('@octocodeai/config/schema');
     const descriptions = new Map(
       dxtManifest.tools.map(tool => [tool.name, tool.description])
@@ -84,7 +85,9 @@ describe('published package release contract', () => {
         .filter(([, tools]) => tools.includes(name))
         .map(([preset]) => preset);
       expect(presets.length, name).toBeGreaterThan(0);
-      expect(description).toContain(`, or ${presetEnv}=${presets.join(' or ')})`);
+      expect(description).toContain(
+        `, or ${presetEnv}=${presets.join(' or ')})`
+      );
     }
   });
 

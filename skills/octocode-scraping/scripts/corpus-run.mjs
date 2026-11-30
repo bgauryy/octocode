@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
  * Local-iterate bridge: regex or trusted script over scrape corpus and/or CDP artifact dirs.
- * Best of scrape (corpus roots) + chrome-devtools (search disk before re-browser).
+ * Best of scrape (corpus roots) + octocode-browser-tools (search disk before re-browser).
  *
  * Usage:
  *   corpus-run.mjs --session-dir <scrapeSession> --regex 'offerId|productId' [--roots raw,text,extracts,cdp]
- *   corpus-run.mjs --artifact-dir <.octocode/octocode-chrome-devtools/tmp/...> --regex 'items'
+ *   corpus-run.mjs --artifact-dir <.octocode/octocode-browser-tools/tmp/...> --regex 'items'
  *   corpus-run.mjs --session-dir <dir> --concat-parts --write-full-clean --regex 'headline'
  *   corpus-run.mjs --session-dir <dir> --script ./my-check.mjs [--script-arg k=v]
  *
@@ -34,7 +34,7 @@ import { fail } from './lib/fail.mjs';
 function usage(code = 2) {
   console.error(`Usage:
   corpus-run.mjs --session-dir <scrapeSession> --regex <pattern> [--flags <gimsu>] [--roots text,extracts,cdp,snippets,reports,indexes,graph,sources] [--limit 50] [--concat-parts] [--write-full-clean]
-  corpus-run.mjs --artifact-dir <chrome-devtools-run> --regex <pattern> [...]
+  corpus-run.mjs --artifact-dir <octocode-browser-tools-run> --regex <pattern> [...]
   corpus-run.mjs --session-dir <dir> --script <file.mjs> [--script-arg key=value]
 
 --script runs a trusted module that exports async function run(ctx); ctx = { root, roots, files [{rel, abs, root}],

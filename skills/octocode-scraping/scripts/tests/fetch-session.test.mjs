@@ -66,7 +66,7 @@ test('workspaceRootFor anchors above the first .octocode segment', () => {
   assert.equal(workspaceRootFor('/a/.octocode/x/.octocode/y'), '/a');
 });
 
-test('auto-selected html route is direct even when chrome-devtools is installed', () => {
+test('auto-selected html route is direct even when octocode-browser-tools is installed', () => {
   // Installing the live-browser skill must not make static HTML fetches launch Chrome.
   const res = run(['--url', 'https://ex.test/a', '--mock-status', '0', '--mock-body-file', join(root, 'body.html'), '--mock-content-type', 'text/html']);
   assert.ok(res.parsed, res.stderr);
@@ -78,7 +78,7 @@ test('thin application shell recommends one Chrome escalation without launching 
   const res = run(['--url', 'https://ex.test/app', '--mock-status', '200', '--mock-body-file', join(root, 'body.html'), '--mock-content-type', 'text/html']);
   assert.equal(res.status, 0, res.stderr);
   assert.equal(res.parsed.route, 'direct:html');
-  assert.equal(res.parsed.next.route, 'octocode-chrome-devtools');
+  assert.equal(res.parsed.next.route, 'octocode-browser-tools');
   assert.match(res.parsed.next.reason, /application shell/);
 });
 

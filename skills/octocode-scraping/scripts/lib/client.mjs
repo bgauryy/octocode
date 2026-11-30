@@ -207,11 +207,11 @@ export async function fetchRobotsPolicy(targetUrl, { allowOrigin = null } = {}) 
 // `script`, `cleanup`); this skill never imports package internals. Resolve a workspace
 // checkout first, then an installed npm package; a missing package yields a fetchError.
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
-const CHROME_BIN = 'bin/octocode-chrome-devtools.mjs';
+const CHROME_BIN = 'bin/octocode-browser-tools.mjs';
 function chromePackageRoot() {
-  const workspace = resolve(LIB_DIR, '../../../../packages/octocode-chrome-devtools');
+  const workspace = resolve(LIB_DIR, '../../../../packages/octocode-browser-tools');
   if (existsSync(join(workspace, CHROME_BIN))) return workspace;
-  try { return dirname(createRequire(import.meta.url).resolve('@octocodeai/octocode-chrome-devtools/package.json')); }
+  try { return dirname(createRequire(import.meta.url).resolve('@octocodeai/octocode-browser-tools/package.json')); }
   catch { return workspace; }
 }
 export const CHROME_DEVTOOLS_DIR = chromePackageRoot();
@@ -239,8 +239,8 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolvedUrlProblem } from ${JSON.stringify(netGuardUrl)};
 export async function run(cdp) {
-  // The Chrome sandbox stages its helpers under <cwd>/.octocode/octocode-chrome-devtools/tmp/helpers.
-  const { waitForPageReady } = await import(pathToFileURL(resolve(process.cwd(), '.octocode', 'octocode-chrome-devtools', 'tmp', 'helpers', 'dom-actionability.mjs')).href);
+  // The Chrome sandbox stages its helpers under <cwd>/.octocode/octocode-browser-tools/tmp/helpers.
+  const { waitForPageReady } = await import(pathToFileURL(resolve(process.cwd(), '.octocode', 'octocode-browser-tools', 'tmp', 'helpers', 'dom-actionability.mjs')).href);
   // Chrome follows redirects and runs page scripts itself, so every request it makes is paused here and
   // failed when it targets a private, local, or link-local host (only the --allow-private-host origin is exempt).
   const refused = [];
@@ -308,7 +308,7 @@ export async function fetchCdp({ url, pageId, config }) {
   if (config.mockStatus) return mockCdpResult({ url, pageId, config }, fetchedAt);
   const failed = (fetchError) => ({ pageId, url, status: 0, contentType: '', body: '', fetchError, creditCost: null, fetchedAt });
   if (!existsSync(join(CHROME_DEVTOOLS_DIR, CHROME_BIN))) {
-    return failed(`Chrome runtime not found at ${CHROME_DEVTOOLS_DIR} — install @octocodeai/octocode-chrome-devtools to use --provider cdp`);
+    return failed(`Chrome runtime not found at ${CHROME_DEVTOOLS_DIR} — install @octocodeai/octocode-browser-tools to use --provider cdp`);
   }
   const port = config.cdpPort || '9331';
   const launch = await ensureCdpBrowser(port);
@@ -317,9 +317,9 @@ export async function fetchCdp({ url, pageId, config }) {
   const runnerDir = resolve(process.cwd(), '.octocode', 'octocode-scraping', 'tmp', 'cdp-provider');
   await mkdir(runnerDir, { recursive: true });
   const runnerPath = join(runnerDir, `${pageId}-${randomUUID()}-runner.mjs`);
-  // The sandbox writes only below .octocode/octocode-chrome-devtools/tmp; its TMPDIR is there, so the body goes to TMPDIR.
+  // The sandbox writes only below .octocode/octocode-browser-tools/tmp; its TMPDIR is there, so the body goes to TMPDIR.
   const bodyName = `${pageId}-${randomUUID()}-body.html`;
-  const sandboxTree = resolve(process.cwd(), '.octocode', 'octocode-chrome-devtools', 'tmp');
+  const sandboxTree = resolve(process.cwd(), '.octocode', 'octocode-browser-tools', 'tmp');
   const waitMs = config.cdpWaitMs ?? 8000;
   // The runner's sandbox reads only its own folder, so the guard is staged beside it.
   const netGuardPath = join(runnerDir, `${pageId}-${randomUUID()}-net-guard.mjs`);
@@ -350,7 +350,7 @@ export async function cleanupCdp(config = {}) {
   const owned = cdpBrowserLaunched && cdpBrowserOwned;
   cdpBrowserLaunched = false;
   cdpBrowserOwned = false;
-  // A reused browser (e.g. a logged-in chrome-devtools session on --cdp-port) is the caller's.
+  // A reused browser (e.g. a logged-in octocode-browser-tools session on --cdp-port) is the caller's.
   if (!owned) return;
   // Cleanup finds the tracked session from the browser on the port, whichever cwd launched it.
   chrome(['cleanup', '--port', port]);

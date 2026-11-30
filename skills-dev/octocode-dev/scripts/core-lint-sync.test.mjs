@@ -9,7 +9,7 @@ const canonical = {
   rules: { 'max-lines': ['error', { max: 400 }] },
   overrides: [
     { files: ['**/tests/**'], rules: { 'no-console': 'off' } },
-    { files: ['packages/octocode-chrome-devtools/**'], rules: { 'typescript/no-useless-default-assignment': 'off' } },
+    { files: ['packages/octocode-browser-tools/**'], rules: { 'typescript/no-useless-default-assignment': 'off' } },
   ],
 };
 

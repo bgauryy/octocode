@@ -23,8 +23,8 @@ Do not pool results across different request wordings.
 | octocode-workflows | Design a multi-step process with retries and rollback · Resume this checkpointed pipeline | Assign work among agents live (→ orchestrator) |
 | octocode-messages-proxy | Ask Codex what it thinks of this plan and bring back its answer | Split a task across several agents (→ orchestrator) |
 | octocode-brainstorming | Give me alternatives to this approach, checked against sources · Challenge this proposal | Pick the data structure for this workload (→ engineer) |
-| octocode-scraping | Extract the pricing table from this public page · Crawl these docs into a local folder | Click through a logged-in dashboard (→ chrome-devtools) |
-| octocode-chrome-devtools | Log in and screenshot this page, show console errors · Record network calls for this flow | Pull text from a public static page (→ scraping) |
+| octocode-scraping | Extract the pricing table from this public page · Crawl these docs into a local folder | Click through a logged-in dashboard (→ octocode-browser-tools) |
+| octocode-browser-tools | Log in and screenshot this page, show console errors · Record network calls for this flow | Pull text from a public static page (→ scraping) |
 | octocode-get-started | Install Octocode in my editor · Set up GitHub login for the CLI | How does the code search tool work internally (→ research) |
 | octocode-skills | Create a skill for X · Check this SKILL.md for trigger problems · Find a skill that does Y | Write a README (→ documentation) |
 

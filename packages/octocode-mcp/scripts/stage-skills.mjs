@@ -11,7 +11,7 @@ const EXCLUDED = new Set([
  * Skills owned by the package whose tool they guide, as repo-root-relative folders that each hold
  * `<skill>/SKILL.md`. They are self-contained (no shared bundles) and stage beside the `skills/` ones.
  */
-export const PACKAGE_SKILLS = ['packages/octocode-chrome-devtools/skills'];
+export const PACKAGE_SKILLS = ['packages/octocode-browser-tools/skills'];
 
 /** The only skill staging path used by build and prepack. */
 export function stageSkills(source, target) {

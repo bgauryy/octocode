@@ -102,6 +102,28 @@ test('host build selects the CLI crate in one locked cargo invocation', () => {
   }
 });
 
+test('every cargo-xwin job, build or check, holds one exclusive machine-wide lock', () => {
+  const { PLATFORMS } = require('../bin/platform.cjs');
+  const { crossToolLock, hostsCommand } = require('../scripts/build-native.cjs');
+  const kinds = new Set();
+  for (const platform of [null, ...Object.keys(PLATFORMS)]) {
+    for (const mode of [{ release: true }, { check: true }, {}]) {
+      const command = hostsCommand(platform, mode, '/tmp/hosts');
+      const lock = crossToolLock(command);
+      const label = `${platform} ${JSON.stringify(mode)}: ${command.command} ${command.args[0]}`;
+      // cargo-xwin rewrites its one shared cache (the clang-cl symlink) on every run.
+      if (command.args[0] === 'xwin') {
+        assert.equal(lock?.count, 1, label);
+        kinds.add(lock.kind);
+      } else {
+        assert.equal(lock, null, label);
+      }
+    }
+  }
+  // Two Windows CPUs: at least one is a cross build on any host, and every xwin job shares the one lock.
+  assert.equal(kinds.size, 1, [...kinds].join(', '));
+});
+
 test('only a staged release --all build drops its platform build dir; target/ itself never', () => {
   const { buildDirToDrop, targetDir } = require('../scripts/build-native.cjs');
   const all = { all: true, release: true, check: false };

@@ -31,7 +31,7 @@ lean](briefs/check-github.md), and the [local flows benchmark](local/FLOWS.md).
 | **Benchmark** | version against version and against stored baselines | [METHOD.md](METHOD.md), [local flows](local/FLOWS.md) |
 | Acceptance criteria per tool | what "passes" means for schema, output, pagination, efficiency | [tool quality](../../skills-dev/octocode-dev/docs/TOOL_QUALITY.md) |
 | Credentials, packaged | auth flows on the packaged binary | [packaged auth checks](../octocode-native/docs/GITHUB_AUTH_TESTS.md#packaged-checks) |
-| Browser | the Chrome DevTools package | [browser checks](../octocode-chrome-devtools/README.md#browser-checks) |
+| Browser | the Chrome DevTools package | [browser checks](../octocode-browser-tools/README.md#browser-checks) |
 | Graph languages | the grammar battery over the pinned clones | [graph battery](../../skills-dev/octocode-graph-dev/references/battery.md) |
 | Agents communication | concurrent native workers | [worker checks](../octocode-agents-communication/docs/OPERATIONS.md#verify-concurrent-native-workers) |
 

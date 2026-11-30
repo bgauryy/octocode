@@ -120,7 +120,7 @@ fn entries_equal_the_search_on_real_source() {
     for dir in [
         "engine/src/text",
         "tool-lsp/src/lsp_search/scope",
-        "../../octocode-chrome-devtools/src/engine",
+        "../../octocode-browser-tools/src/engine",
     ] {
         for entry in ignore::Walk::new(crates.join(dir)).flatten() {
             if entry.file_type().is_some_and(|kind| kind.is_file()) {

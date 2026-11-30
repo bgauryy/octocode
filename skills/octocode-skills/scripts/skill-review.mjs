@@ -352,7 +352,7 @@ function checkTells({ texts, add }) {
 
 // Allowed backticked names in the Octocode family: hosts, executables and packages; the repo-only dev skill; and
 // the package-owned skills staged beside the public ones, which a single-skill run in this repository cannot see.
-const NOT_SKILLS = new Set(['octocode-code', 'octocode-mcp', 'octocode-native', 'octocode-agents-communication', 'octocode-dev', 'octocode-graph', 'octocode-chrome-devtools']);
+const NOT_SKILLS = new Set(['octocode-code', 'octocode-mcp', 'octocode-native', 'octocode-agents-communication', 'octocode-dev', 'octocode-graph', 'octocode-browser-tools']);
 const SKILL_MENTION = /`([a-z0-9]+(?:-[a-z0-9]+)+)`/g;
 
 const skillsIn = (folder) => readdirSync(folder, { withFileTypes: true })

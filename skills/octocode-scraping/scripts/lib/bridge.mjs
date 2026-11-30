@@ -160,7 +160,7 @@ function redactHarResponse(response, stripBodies) {
   return cookies;
 }
 
-/** Best of chrome-devtools har-redact: mutate a HAR object in place and return counts. */
+/** Best of octocode-browser-tools har-redact: mutate a HAR object in place and return counts. */
 export function redactHarObject(har, { stripBodies = false } = {}) {
   const entries = har?.log?.entries || [];
   let headerRowsTouched = 0;

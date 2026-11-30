@@ -21,7 +21,7 @@ Every stored round, newest first, with its build and headline: the [version time
 | [RATINGS.md](RATINGS.md) | The 1–10 tool rubric, weighted dimensions, confidence and completeness gates, and the 12-dimension agent-experience rubric |
 | [TESTING_ENV.md](TESTING_ENV.md) | How to set up the testing environment: which agent for which job, tool allowlists per arm, fresh context, pinned build, Octocode home, clones, cleanup |
 | [SKILLS.md](SKILLS.md) | Benchmark and improve each public skill by requests, with [questions/skills](questions/skills/README.md) |
-| [BROWSER.md](BROWSER.md) | Browser-skill evals for `octocode-chrome-devtools`: local fixtures, tool routes, pass rules, negative triggers, safety checks, per-model metrics |
+| [BROWSER.md](BROWSER.md) | Browser-skill evals for `octocode-browser-tools`: local fixtures, tool routes, pass rules, negative triggers, safety checks, per-model metrics |
 | [results/README.md](results/README.md) | The version timeline, per-question [baselines](results/baselines/) and the index of every stored round |
 | [local/](local/README.md) | The pinned clones (repositories, commits, clone form) and the [local flows benchmark](local/FLOWS.md) |
 

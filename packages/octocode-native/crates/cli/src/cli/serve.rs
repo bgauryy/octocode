@@ -7,10 +7,17 @@
 //! - A socket name hashes `KEY_VERSION`, `exe_identity` (the executable's
 //!   device and inode, version, size and modification time: no path),
 //!   `workspace_of` and `process_identity` (what the engine reads from the
-//!   server's own process, [`PROCESS_ENV`], and [`NETWORK_ENV`], which a call
-//!   cannot bring), so any change of them reaches a fresh server and no
-//!   secret appears in a name. The configuration (`call_identity`, which
-//!   covers every declared `OCTOCODE_*` name) keys a runtime, not the socket.
+//!   server's own process, [`PROCESS_ENV`], and [`NETWORK_ENV`], and the
+//!   process's OS sandbox, `sandbox::current`: none of which a call can
+//!   bring) and the config files the client was denied (`config_access`),
+//!   so any change of them reaches a fresh server and no secret appears in
+//!   a name. A client in a sandbox the OS cannot identify
+//!   (`sandbox::identifiable`) uses no server. The denied files split
+//!   servers by socket name alone, not by a check in the server: a server
+//!   that reads a file a client was denied resolves another
+//!   `call_identity`, so `Daemon::runtime_for` refuses the call. The
+//!   configuration (`call_identity`, which covers every declared
+//!   `OCTOCODE_*` name) keys a runtime, not the socket.
 //!   A request carries the client's process identity; a server under another
 //!   answers `fallback`.
 //! - A request carries the client's surface (`Surface`: the CLI, or an MCP

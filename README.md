@@ -114,7 +114,7 @@ npx -y octocode-mcp skill install octocode-research --platform codex --project-d
 | Explore dependencies and visualize a repository | [octocode-graph](packages/octocode-graph/skills/octocode-graph/SKILL.md) |
 | Evaluate ideas and design changes | [octocode-brainstorming](skills/octocode-brainstorming/SKILL.md), [octocode-engineer](skills/octocode-engineer/SKILL.md), [octocode-rfc-generator](skills/octocode-rfc-generator/SKILL.md), [octocode-generate](skills/octocode-generate/SKILL.md) |
 | Review, test and document code | [octocode-pr-review](skills/octocode-pr-review/SKILL.md), [octocode-test-plan](skills/octocode-test-plan/SKILL.md), [octocode-roast](skills/octocode-roast/SKILL.md), [octocode-clean-agentic-code](skills/octocode-clean-agentic-code/SKILL.md), [octocode-documentation](skills/octocode-documentation/SKILL.md) |
-| Research the web or operate a browser | [octocode-scraping](skills/octocode-scraping/SKILL.md), [octocode-chrome-devtools](packages/octocode-chrome-devtools/skills/octocode-chrome-devtools/SKILL.md) |
+| Research the web or operate a browser | [octocode-scraping](skills/octocode-scraping/SKILL.md), [octocode-browser-tools](packages/octocode-browser-tools/skills/octocode-browser-tools/SKILL.md) |
 | Build agent workflows and coordinate work | [octocode-agentic](skills/octocode-agentic/SKILL.md), [octocode-skills](skills/octocode-skills/SKILL.md), [octocode-workflows](skills/octocode-workflows/SKILL.md), [octocode-orchestrator](skills/octocode-orchestrator/SKILL.md), [octocode-messages-proxy](skills/octocode-messages-proxy/SKILL.md) |
 
 [Skill descriptions and installation options](skills/README.md)

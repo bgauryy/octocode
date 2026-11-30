@@ -32,7 +32,7 @@ Choose the domain owner separately from the execution pattern. Use installed ski
 | New app or project scaffold | `octocode-generate` |
 | Diff review / cleanup / blunt critique | `octocode-pr-review` / `octocode-clean-agentic-code` / `octocode-roast`, respectively |
 | Ideas or comparisons / design proposal | `octocode-brainstorming` / `octocode-rfc-generator`, respectively |
-| Public-page extraction / live browser work | `octocode-scraping` / `octocode-chrome-devtools`, respectively |
+| Public-page extraction / live browser work | `octocode-scraping` / `octocode-browser-tools`, respectively |
 | Documentation / skill maintenance | `octocode-documentation` / `octocode-skills`, respectively |
 | Prompts, evaluation, one agent's harness or agent messaging setup | `octocode-agentic` |
 

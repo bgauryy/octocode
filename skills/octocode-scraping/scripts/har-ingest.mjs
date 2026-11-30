@@ -7,7 +7,7 @@
  *
  * Usage:
  *   node har-ingest.mjs --session-dir <scrapeSession> --har <file.har> [--bodies <network-bodies.json>]
- *   node har-ingest.mjs --session-dir <scrapeSession> --from-cdp-dir <.octocode/octocode-chrome-devtools/tmp/...>
+ *   node har-ingest.mjs --session-dir <scrapeSession> --from-cdp-dir <.octocode/octocode-browser-tools/tmp/...>
  *   node har-ingest.mjs --session-dir <scrapeSession> --export-packet
  *   node har-ingest.mjs --session-dir <scrapeSession> --har <file.har> --filter api --domain walmart.com
  */
@@ -32,7 +32,7 @@ import { fail } from './lib/fail.mjs';
 function usage(code = 2) {
   console.error(`Usage:
   har-ingest.mjs --session-dir <dir> --har <file.har> [--bodies <network-bodies.json>] [--filter all|failures|slow|api|json|domain:<host>] [--min-ms 1000] [--strip-bodies] [--no-redact]
-  har-ingest.mjs --session-dir <dir> --from-cdp-dir <chrome-devtools-run-dir> [same filters]
+  har-ingest.mjs --session-dir <dir> --from-cdp-dir <octocode-browser-tools-run-dir> [same filters]
   har-ingest.mjs --session-dir <dir> --export-packet
 
 Writes under <session>/cdp/ and appends extracts/cdp-*.jsonl + sources.jsonl; patches AGENT_INDEX.json.`);

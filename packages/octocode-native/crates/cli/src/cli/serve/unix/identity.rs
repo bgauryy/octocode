@@ -1,6 +1,6 @@
-//! What keys a server: the build, the workspace and the process
-//! environment. What keys a runtime inside it: the configuration identity
-//! and the call's whole environment.
+//! What keys a server: the build, the workspace, the process environment
+//! and the process's sandbox. What keys a runtime inside it: the
+//! configuration identity and the call's whole environment.
 
 use octocode_runtime_base::config::SHELL_DIRECTORY_ENV;
 use std::collections::BTreeMap;
@@ -26,14 +26,24 @@ pub(super) fn call_identity(config: &octocode_runtime_base::config::ConfigOutput
 
 /// A digest of the variables the engine reads from a server's own process
 /// ([`PROCESS_ENV`]) and from the environment the HTTP clients are built
-/// from ([`octocode_io::http::NETWORK_ENV`]) that are set in `env`. A call
-/// cannot bring its own values of these, so another value is another
-/// server; the server checks it against its own ([`own_process_identity`]).
+/// from ([`octocode_io::http::NETWORK_ENV`]) that are set in `env`, and of
+/// this process's sandbox ([`super::sandbox::current`]). A call cannot bring
+/// its own values of these: a server reads files with its own access, which
+/// it inherits from the client that started it. So another value is another
+/// server, and the server checks it against its own
+/// ([`own_process_identity`]): a sandboxed client never reads through a
+/// server outside its sandbox, and a server inside one never answers a
+/// client that can read more.
 ///
 /// [`PROCESS_ENV`]: octocode_engine::process_env::PROCESS_ENV
 pub(super) fn process_identity(env: &BTreeMap<String, String>) -> String {
+    process_identity_in(env, super::sandbox::current())
+}
+
+/// [`process_identity`] of a process under `sandbox`.
+pub(super) fn process_identity_in(env: &BTreeMap<String, String>, sandbox: &str) -> String {
     use std::fmt::Write as _;
-    let mut identity = String::new();
+    let mut identity = format!("sandbox={sandbox}\n");
     for (name, value) in env {
         let name = name.as_str();
         if octocode_io::http::NETWORK_ENV.contains(&name)
@@ -43,6 +53,26 @@ pub(super) fn process_identity(env: &BTreeMap<String, String>) -> String {
         }
     }
     octocode_engine::digest::sha256(identity.as_bytes())
+}
+
+/// Which of the configuration files `input` names this process was denied:
+/// a sandbox or an OS privacy control that hides one makes the client
+/// resolve another configuration, which a shared server would refuse. Keyed
+/// in the server name, such a client gets a server of its own instead of
+/// falling back. Only a denial counts: a file read or missing is what every
+/// client of the workspace sees alike, so it splits no server.
+pub(super) fn config_access(input: &octocode_runtime_base::config::ConfigInput) -> String {
+    use octocode_runtime_base::config::FileInput;
+    [
+        ("home .env", &input.global_env),
+        ("workspace .env", &input.project_env),
+        ("home .octocoderc", &input.config_file),
+        ("workspace .octocoderc", &input.project_config_file),
+    ]
+    .into_iter()
+    .filter(|(_, file)| matches!(file, FileInput::Unreadable { .. }))
+    .map(|(name, _)| format!("denied {name}\n"))
+    .collect()
 }
 
 /// [`process_identity`] of this process.
@@ -106,7 +136,7 @@ pub(super) fn file_identity(meta: &std::fs::Metadata, version: &str) -> Option<S
 
 /// Salt of [`server_key`]: a change of what the key means bumps it, so a
 /// new client never reaches a server of the old meaning, which idles out.
-const KEY_VERSION: &str = "serve-key-2";
+const KEY_VERSION: &str = "serve-key-3";
 
 /// 16 hex digits over the build, the workspace and the process identity
 /// ([`process_identity`]).

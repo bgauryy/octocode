@@ -259,7 +259,7 @@ console.log(JSON.stringify({
   providerRequest: hostedRequest(),
   warnings: outputWarnings,
   next: browserCandidate ? {
-    route: 'octocode-chrome-devtools',
+    route: 'octocode-browser-tools',
     reason: browserCandidate.browserReason,
     pageId: browserCandidate.pageId,
     instruction: 'Reuse this scrape session; capture the live page once, then bridge the retained CDP artifact back with har-ingest.mjs.',

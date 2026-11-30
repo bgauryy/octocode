@@ -214,10 +214,22 @@ client asks.
   another build with its own server (copying a binary gives it new servers; link
   it instead). The process environment is every variable the engine reads
   from the server's own process (`PROCESS_ENV`: `HOME` and `USERPROFILE`) and
-  the proxy and trust-store variables (`NETWORK_ENV`). A call
-  cannot bring its own value of these, so another value reaches another
-  server, and a server answers `fallback` to a request made under a process
-  environment other than its own. The socket name is a hash (with
+  the proxy and trust-store variables (`NETWORK_ENV`), plus the process's
+  sandbox: on Linux its seccomp mode, no-new-privileges flag, mount
+  namespace and AppArmor/SELinux label. A call cannot bring its own value of
+  these (a server reads files with the access of the client that started
+  it), so another value reaches another server, and a server answers
+  `fallback` to a request made under a process environment or sandbox other
+  than its own: a sandboxed client never reads through a server outside its
+  sandbox, and an unsandboxed one never falls back because a sandboxed one
+  started the workspace's server. Which configuration files the client was
+  denied (home and workspace `.env` and `.octocoderc`) is in the key too.
+- **Sandboxes the OS cannot identify run in process.** A macOS Seatbelt
+  profile (`sandbox-exec`, the App Sandbox) and a Linux Landlock ruleset
+  cannot be read back, so two different sandboxes would look alike: a client
+  inside one (on Linux: no-new-privileges set, as Landlock and bubblewrap
+  need, or `/proc` unreadable) uses no warm server, silently, and keeps its
+  own sandbox. Windows has no warm server: every call runs in process. The socket name is a hash (with
   `KEY_VERSION`, bumped when the key's meaning changes, so a newer client
   never meets an older server), so it holds no secret.
 - **Call environment.** `PATH`, `LANG`, `TMPDIR`, the rustup, Go, Python,

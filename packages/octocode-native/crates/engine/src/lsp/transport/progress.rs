@@ -64,9 +64,10 @@ impl Work {
             self.message = Some(message);
         }
         if let Some(percentage) = notice.get("percentage").and_then(Value::as_f64) {
-            // The clamp keeps a server's 140 % at 100.
+            // The clamp keeps a server's 140 % at 100. The cast lints are on in
+            // production code (lib.rs) and, under the ratchet, in tests too.
             #[cfg_attr(
-                octocode_clippy_ratchet,
+                any(octocode_clippy_ratchet, not(test)),
                 expect(
                     clippy::cast_possible_truncation,
                     clippy::cast_sign_loss,

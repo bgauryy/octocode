@@ -18,7 +18,7 @@ The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, w
 - "Extract the table on this page as CSV and cite where each row came from."
 - "Page two of that session is missing text; find it in the browser capture."
 
-For claims about code or packages, use `octocode-research`. For live browser work, such as clicks and logins, the agent uses `octocode-chrome-devtools` and feeds the capture back into the session.
+For claims about code or packages, use `octocode-research`. For live browser work, such as clicks and logins, the agent uses `octocode-browser-tools` and feeds the capture back into the session.
 
 ## Install
 
@@ -36,7 +36,7 @@ npx -y octocode-mcp skill install octocode-scraping --platform codex --project-d
 |---|---|---|
 | Node.js | Yes | Runs the scripts in `scripts/`. |
 | ScrapingAnt API key (`SCRAPING_ANT`) | No | Only for the hosted provider and for the `markdown`, `extended` and `extract` modes. Direct and local-browser fetches need no key. |
-| A local Chrome with remote debugging | No | For `--provider cdp` (local render) and the [browser handoff](references/browser-scraping.md). The `octocode-chrome-devtools` skill owns the live browser; this skill keeps the corpus. |
+| A local Chrome with remote debugging | No | For `--provider cdp` (local render) and the [browser handoff](references/browser-scraping.md). The `octocode-browser-tools` skill owns the live browser; this skill keeps the corpus. |
 | `clasify` tool and a TypeSafe key | No | Lets the agent triage large captures by meaning ([classify captures](references/classify-captures.md)). |
 | GitHub access | No | The scripts do not use GitHub. |
 

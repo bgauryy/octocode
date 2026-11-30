@@ -11,7 +11,7 @@ function fixture(failedChecks) {
   // Spaces and quotes catch unsafe interpolation into the generated module.
   const root = realpathSync(mkdtempSync(join(tmpdir(), "octocode-cdp 'runner ")));
   const lib = join(root, 'skills/octocode-scraping/scripts/lib');
-  const bin = join(root, 'packages/octocode-chrome-devtools/bin');
+  const bin = join(root, 'packages/octocode-browser-tools/bin');
   mkdirSync(lib, { recursive: true });
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(root, 'node_modules'));
@@ -19,13 +19,13 @@ function fixture(failedChecks) {
   // Only the Chrome package's public executable is a fixture. The client generates and
   // executes its real runner through real child processes; the fake executable plays the
   // package's `/raw open|script|cleanup` contract, including the --stealth gate.
-  mkdirSync(join(root, '.octocode/octocode-chrome-devtools/tmp/helpers'), { recursive: true });
-  writeFileSync(join(root, '.octocode/octocode-chrome-devtools/tmp/helpers/dom-actionability.mjs'), 'export async function waitForPageReady() { return true; }\n');
+  mkdirSync(join(root, '.octocode/octocode-browser-tools/tmp/helpers'), { recursive: true });
+  writeFileSync(join(root, '.octocode/octocode-browser-tools/tmp/helpers/dom-actionability.mjs'), 'export async function waitForPageReady() { return true; }\n');
   const workspace = join(root, 'caller-workspace');
   mkdirSync(workspace);
   const tracePath = join(root, 'trace.json');
   const commandsPath = join(root, 'commands.json');
-  writeFileSync(join(bin, 'octocode-chrome-devtools.mjs'), `
+  writeFileSync(join(bin, 'octocode-browser-tools.mjs'), `
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const [, , mode, command, ...args] = process.argv;
@@ -34,8 +34,8 @@ const log = ${JSON.stringify(commandsPath)};
 writeFileSync(log, JSON.stringify([...(existsSync(log) ? JSON.parse(readFileSync(log, 'utf8')) : []), [mode, command, ...args]]));
 if (command === 'open') { console.log(JSON.stringify({ status: 'BROWSER_READY', reused: false })); process.exit(0); }
 if (command === 'cleanup') { console.log(JSON.stringify({ status: 'CLEANED_UP' })); process.exit(0); }
-// The real sandbox points TMPDIR at .octocode/octocode-chrome-devtools/tmp/tmp, the only place the runner may write.
-process.env.TMPDIR = ${JSON.stringify(join(workspace, '.octocode/octocode-chrome-devtools/tmp/tmp'))};
+// The real sandbox points TMPDIR at .octocode/octocode-browser-tools/tmp/tmp, the only place the runner may write.
+process.env.TMPDIR = ${JSON.stringify(join(workspace, '.octocode/octocode-browser-tools/tmp/tmp'))};
 mkdirSync(process.env.TMPDIR, { recursive: true });
 const { run } = await import(pathToFileURL(args[0]));
 const listeners = new Map();
@@ -63,8 +63,8 @@ try {
 } catch (error) { console.error('[CDP_RUNNER] ' + error.message); process.exitCode = 1; }
 finally { writeFileSync(${JSON.stringify(tracePath)}, JSON.stringify(calls)); }
 `);
-  mkdirSync(join(workspace, '.octocode/octocode-chrome-devtools/tmp/helpers'), { recursive: true });
-  copyFileSync(join(root, '.octocode/octocode-chrome-devtools/tmp/helpers/dom-actionability.mjs'), join(workspace, '.octocode/octocode-chrome-devtools/tmp/helpers/dom-actionability.mjs'));
+  mkdirSync(join(workspace, '.octocode/octocode-browser-tools/tmp/helpers'), { recursive: true });
+  copyFileSync(join(root, '.octocode/octocode-browser-tools/tmp/helpers/dom-actionability.mjs'), join(workspace, '.octocode/octocode-browser-tools/tmp/helpers/dom-actionability.mjs'));
   return { root, workspace, lib, tracePath, commandsPath };
 }
 

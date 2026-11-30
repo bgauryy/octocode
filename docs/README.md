@@ -22,4 +22,4 @@ Start with a local file from your terminal or coding agent. [Install Octocode an
 
 - [Supported languages](../packages/octocode-native/docs/engine/SUPPORTED_LANGUAGES_AND_FEATURES.md) and [language server setup](OCTOCODE_CLI.md#language-servers).
 - [VS Code extension](../packages/octocode-vscode/README.md), [Claude Code plugin](../packages/octocode-claude-plugin/README.md) and [Codex plugin](../packages/octocode-codex-plugin/README.md).
-- [Agent skills](../skills/README.md), [browser tools](../packages/octocode-chrome-devtools/README.md) and [agent communication](../packages/octocode-agents-communication/README.md).
+- [Agent skills](../skills/README.md), [browser tools](../packages/octocode-browser-tools/README.md) and [agent communication](../packages/octocode-agents-communication/README.md).

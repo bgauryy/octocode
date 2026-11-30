@@ -2,7 +2,7 @@
 
 Private library that builds a CLI from an MCP server. Connect with the MCP client, read `initialize` and `tools/list`, and run each tool as a command. A command call sends `tools/call`.
 
-This package does not execute Octocode tools and does not replace the `octocode-mcp` command. `@octocodeai/octocode-chrome-devtools` and `@octocodeai/octocode-agents-communication` build their `/cli` and MCP surfaces with it.
+This package does not execute Octocode tools and does not replace the `octocode-mcp` command. `@octocodeai/octocode-browser-tools` and `@octocodeai/octocode-agents-communication` build their `/cli` and MCP surfaces with it.
 
 ## MCP server to CLI
 

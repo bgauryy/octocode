@@ -400,6 +400,188 @@ fn clients_differing_only_in_call_environment_share_a_server() {
     assert!(persistent.stop(), "the test's server is stopped");
 }
 
+/// `command` run under a macOS sandbox profile that denies reading `denied`
+/// (as `sandbox-exec` confines an agent's shell).
+#[cfg(target_os = "macos")]
+fn sandboxed(command: &std::process::Command, denied: &std::path::Path) -> std::process::Command {
+    let denied = std::fs::canonicalize(denied).expect("denied path");
+    let profile = format!(
+        "(version 1)(allow default)(deny file-read* (literal \"{}\"))",
+        denied.display()
+    );
+    let mut wrapped = std::process::Command::new("/usr/bin/sandbox-exec");
+    wrapped
+        .arg("-p")
+        .arg(profile)
+        .arg(command.get_program())
+        .args(command.get_args())
+        .env_clear();
+    for (name, value) in command.get_envs() {
+        if let Some(value) = value {
+            wrapped.env(name, value);
+        }
+    }
+    if let Some(dir) = command.get_current_dir() {
+        wrapped.current_dir(dir);
+    }
+    wrapped
+}
+
+/// A sandboxed client on macOS runs in process and starts no server, so a
+/// client outside the sandbox, which reads the home `.env` the sandbox
+/// hides, starts and reaches a server of its own instead of falling back.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_sandboxed_client_runs_in_process_and_an_unsandboxed_one_keeps_its_server() {
+    let workspace = Workspace::new();
+    workspace.write("lib.rs", "fn alpha() {}\n");
+    let env_file = workspace.home.join(".env");
+    std::fs::write(&env_file, "OCTOCODE_REDACT_EMAILS=true\n").expect("home .env");
+    let persistent = workspace.persistent_cli();
+    let query = r#"{"queries":[{"matchString": ["alpha"],"path":"."}]}"#;
+    let call = || {
+        let mut command = persistent.cli();
+        command.args(["localSearch", query, "--json"]);
+        command
+    };
+    let inside = sandboxed(&call(), &env_file)
+        .output()
+        .expect("sandboxed localSearch");
+    assert_eq!(inside.status.code(), Some(0), "{inside:?}");
+    assert_eq!(
+        persistent.server_pids().len(),
+        0,
+        "a sandboxed client starts no server"
+    );
+    for attempt in ["starts its own server", "reaches it"] {
+        let outside = call().output().expect("localSearch");
+        assert_eq!(outside.status.code(), Some(0), "{attempt}: {outside:?}");
+        let stderr = String::from_utf8_lossy(&outside.stderr);
+        assert!(!stderr.contains("warm server"), "{attempt}: {stderr}");
+    }
+    assert_eq!(
+        persistent.server_pids().len(),
+        1,
+        "one server, outside the sandbox"
+    );
+    assert!(persistent.stop(), "the test's servers are stopped");
+}
+
+/// A client the OS denies a configuration file, with no sandbox (here: the
+/// home `.env` made unreadable), reaches a server of its own; a client that
+/// reads it keeps another. Neither falls back to in process.
+#[cfg(unix)]
+#[test]
+fn a_client_denied_a_configuration_file_reaches_a_server_of_its_own() {
+    use std::os::unix::fs::PermissionsExt;
+    let workspace = Workspace::new();
+    workspace.write("lib.rs", "fn alpha() {}\n");
+    let env_file = workspace.home.join(".env");
+    std::fs::write(&env_file, "OCTOCODE_REDACT_EMAILS=true\n").expect("home .env");
+    let persistent = workspace.persistent_cli();
+    let query = r#"{"queries":[{"matchString": ["alpha"],"path":"."}]}"#;
+    let call = |what: &str| {
+        let output = persistent
+            .cli()
+            .args(["localSearch", query, "--json"])
+            .output()
+            .expect("localSearch");
+        assert_eq!(output.status.code(), Some(0), "{what}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("warm server"), "{what}: {stderr}");
+    };
+    call("reads .env: starts a server");
+    let mode = |mode| {
+        std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    mode(0o000);
+    if std::fs::read(&env_file).is_ok() {
+        // Running as root: permissions deny nothing to test.
+        mode(0o600);
+        assert!(persistent.stop(), "the test's servers are stopped");
+        return;
+    }
+    call("denied .env: starts its own");
+    call("denied .env: reaches it");
+    mode(0o600);
+    call("reads .env again: reaches the first");
+    assert_eq!(persistent.server_pids().len(), 2, "one server per access");
+    assert!(persistent.stop(), "the test's servers are stopped");
+}
+
+/// Two sandboxes macOS cannot tell apart never share a server: a wider one
+/// reads a file, then a narrower one that denies it still cannot read it.
+#[cfg(target_os = "macos")]
+#[test]
+fn differently_sandboxed_clients_never_read_through_each_other() {
+    let workspace = Workspace::new();
+    let other = workspace.write("lib.rs", "fn alpha() {}\n");
+    let secret = workspace.write("secret.txt", "classified-marker\n");
+    let persistent = workspace.persistent_cli();
+    let fetch = || {
+        let mut command = persistent.cli();
+        command.args([
+            "localFetch",
+            r#"{"queries":[{"path":"secret.txt"}]}"#,
+            "--json",
+        ]);
+        command
+    };
+    let wider = sandboxed(&fetch(), &other).output().expect("wider sandbox");
+    assert!(
+        String::from_utf8_lossy(&wider.stdout).contains("classified-marker"),
+        "the wider sandbox reads it: {wider:?}"
+    );
+    let narrower = sandboxed(&fetch(), &secret)
+        .output()
+        .expect("narrower sandbox");
+    let stdout = String::from_utf8_lossy(&narrower.stdout);
+    assert!(!stdout.contains("classified-marker"), "{stdout}");
+    assert_eq!(
+        persistent.server_pids().len(),
+        0,
+        "sandboxed clients start no server"
+    );
+    assert!(persistent.stop(), "the test's servers are stopped");
+}
+
+/// A sandboxed client never reads through a server started outside its
+/// sandbox: a file the sandbox denies stays unread, though that server could
+/// read it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_sandboxed_client_cannot_read_through_an_unsandboxed_server() {
+    let workspace = Workspace::new();
+    workspace.write("lib.rs", "fn alpha() {}\n");
+    let secret = workspace.write("secret.txt", "classified-marker\n");
+    let persistent = workspace.persistent_cli();
+    let fetch = |path: &str| {
+        let mut command = persistent.cli();
+        command.args([
+            "localFetch",
+            &format!(r#"{{"queries":[{{"path":"{path}"}}]}}"#),
+            "--json",
+        ]);
+        command
+    };
+    let outside = fetch("secret.txt").output().expect("localFetch outside");
+    assert!(
+        String::from_utf8_lossy(&outside.stdout).contains("classified-marker"),
+        "the unsandboxed client reads it: {outside:?}"
+    );
+    assert_eq!(
+        persistent.server_pids().len(),
+        1,
+        "an unsandboxed server runs"
+    );
+    let inside = sandboxed(&fetch("secret.txt"), &secret)
+        .output()
+        .expect("localFetch inside");
+    let stdout = String::from_utf8_lossy(&inside.stdout);
+    assert!(!stdout.contains("classified-marker"), "{stdout}");
+    assert!(persistent.stop(), "the test's servers are stopped");
+}
+
 /// A server started under one `PATH` finds a language server on the `PATH`
 /// of the client it answers, and starts it under that `PATH`: discovery and
 /// start read the call's environment, never the server process's.

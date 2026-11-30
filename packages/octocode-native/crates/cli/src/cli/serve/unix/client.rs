@@ -4,7 +4,8 @@
 use super::daemon::{remove_if_ours, socket_identity};
 use super::frames::{ALIVE, MCP, MCP_ERROR, PREWARM, PROGRESS};
 use super::identity::{
-    call_identity, exe_identity, process_identity, served_env, server_key, workspace_of,
+    call_identity, config_access, exe_identity, process_identity, served_env, server_key,
+    workspace_of,
 };
 use super::sockets::socket_in;
 use super::startup::{Unstarted, start};
@@ -490,8 +491,10 @@ pub(super) struct Target {
 }
 
 /// The server for this call, or `None` when it must not be used: memory
-/// storage (by choice, silent), or a location that is unsafe or too long
-/// for a socket (stated on stderr, then in process). `loaded` then holds the
+/// storage (by choice, silent), a sandbox whose profile the OS cannot
+/// identify ([`super::sandbox::identifiable`], silent: the call keeps its own
+/// sandbox in process), or a location that is unsafe or too long for a
+/// socket (stated on stderr, then in process). `loaded` then holds the
 /// config files read for it, unless the working directory was reached through
 /// a symbolic link: the in-process runtime keys files by the directory as given.
 pub(super) fn target(
@@ -507,14 +510,18 @@ pub(super) fn target(
     let env = served_env(octocode_io::env::vars_lossy());
     let input = acquire_config_input(env.clone(), cwd.clone(), os_home, surface.runtime());
     let config = resolve_config(&input);
-    if !is_persistent_storage_enabled(&config.resolved) {
+    if !is_persistent_storage_enabled(&config.resolved) || !super::sandbox::identifiable() {
         *loaded = (given == cwd).then_some(input);
         return None;
     }
     let identity = call_identity(&config);
     let process = process_identity(&env);
     let workspace = workspace_of(&cwd);
-    let key = server_key(&exe_identity()?, &workspace, &process);
+    let key = server_key(
+        &exe_identity()?,
+        &workspace,
+        &format!("{process}\n{}", config_access(&input)),
+    );
     let socket = match socket_in(&std::env::temp_dir(), &key) {
         Ok(socket) => socket,
         Err(reason) => {

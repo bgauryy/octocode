@@ -59,7 +59,7 @@
     "docs:check": "node scripts/check-doc-examples.mjs"
   },
   "dependencies": {
-    "octocode-mcp": "20.2.0"
+    "octocode-mcp": "20.3.0"
   },
   "publishConfig": {
     "access": "public"

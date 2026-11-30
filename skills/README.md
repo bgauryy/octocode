@@ -18,7 +18,7 @@ Choose a skill by the task you want your agent to complete. Run `npx -y octocode
 | [octocode-clean-agentic-code](octocode-clean-agentic-code/SKILL.md) | Remove verified dead code, duplicate helpers, debug leftovers, and unused agent instructions while preserving behavior. |
 | [octocode-documentation](octocode-documentation/SKILL.md) | Write, shorten, or review technical docs and check their commands and links. |
 | [octocode-scraping](octocode-scraping/SKILL.md) | Extract text, tables, or links from public pages, or save a site for repeated searches. |
-| [octocode-chrome-devtools](../packages/octocode-chrome-devtools/skills/octocode-chrome-devtools/SKILL.md) | Operate a live Chrome page, inspect console or network activity, or capture a screenshot or trace. |
+| [octocode-browser-tools](../packages/octocode-browser-tools/skills/octocode-browser-tools/SKILL.md) | Operate a live Chrome page, inspect console or network activity, or capture a screenshot or trace. |
 | [octocode-agentic](octocode-agentic/SKILL.md) | Design or debug an AI agent and evaluate its prompts, context, tool calls, and behavior. |
 | [octocode-skills](octocode-skills/SKILL.md) | Find, author, audit, install, or sync Agent Skills and check their standalone references. |
 | [octocode-workflows](octocode-workflows/SKILL.md) | Design or resume a multi-step process with handoffs, retries, and completion checks. |

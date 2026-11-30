@@ -120,6 +120,111 @@ fn the_server_key_covers_the_build_the_workspace_and_the_process_environment() {
     );
 }
 
+/// A process's sandbox is part of its process identity, so of its server's
+/// key: a sandboxed client and an unsandboxed one never share a server, and
+/// one sandbox keeps one server.
+#[test]
+fn the_sandbox_keys_the_server() {
+    let env: BTreeMap<String, String> = [("HOME".to_owned(), "/home/a".to_owned())].into();
+    let key = |sandbox: &str| {
+        server_key(
+            "exe|1|2",
+            Path::new("/w"),
+            &process_identity_in(&env, sandbox),
+        )
+    };
+    assert_eq!(key("seatbelt=1"), key("seatbelt=1"));
+    assert_ne!(key("seatbelt=1"), key("seatbelt=0"));
+    assert_ne!(key("mounts=mnt:[1]"), key("mounts=mnt:[2]"));
+    assert_eq!(
+        process_identity(&env),
+        process_identity_in(&env, super::super::sandbox::current()),
+        "a process keys by its own sandbox"
+    );
+}
+
+/// Linux confinement from `/proc`: a plain host and a container's default
+/// seccomp profile share warm servers by their key; no-new-privileges
+/// (Landlock, bubblewrap) or an unreadable `/proc` runs in process; another
+/// mount namespace or security label is another key.
+#[test]
+fn linux_confinement_decides_the_key_and_whether_a_server_is_shared() {
+    use super::super::sandbox::from_proc;
+    let status = |seccomp: &str, nnp: &str| {
+        format!("Name:\toctocode-mcp\nNoNewPrivs:\t{nnp}\nSeccomp:\t{seccomp}\n")
+    };
+    let host = from_proc(&status("0", "0"), "mnt:[4026531841]", "unconfined\n");
+    assert!(host.identifiable, "{host:?}");
+    let container = from_proc(
+        &status("2", "0"),
+        "mnt:[4026532200]",
+        "docker-default (enforce)",
+    );
+    assert!(container.identifiable, "{container:?}");
+    for (what, sandbox) in [
+        (
+            "Landlock",
+            from_proc(&status("2", "1"), "mnt:[4026531841]", ""),
+        ),
+        (
+            "bubblewrap",
+            from_proc(&status("2", "1"), "mnt:[4026532300]", ""),
+        ),
+        ("no /proc", from_proc("", "", "")),
+    ] {
+        assert!(!sandbox.identifiable, "{what}: {sandbox:?}");
+    }
+    let other_mounts = from_proc(&status("0", "0"), "mnt:[4026532999]", "unconfined\n");
+    let other_label = from_proc(&status("0", "0"), "mnt:[4026531841]", "snap.x (enforce)");
+    assert_ne!(host.key, other_mounts.key, "mount namespace");
+    assert_ne!(host.key, other_label.key, "security label");
+    assert_ne!(host.key, container.key, "seccomp mode");
+    assert_eq!(
+        host.key,
+        from_proc(&status("0", "0"), "mnt:[4026531841]", "unconfined").key,
+        "one confinement, one key"
+    );
+}
+
+/// Only a denied configuration file splits a server: a file read or missing
+/// leaves the key alone, and which file is denied matters.
+#[test]
+fn a_denied_configuration_file_and_only_that_splits_the_server() {
+    use octocode_runtime_base::config::{FileInput, acquire_config_input};
+    let home = tempfile::tempdir().expect("home");
+    let cwd = tempfile::tempdir().expect("cwd");
+    let env: BTreeMap<String, String> = [(
+        "OCTOCODE_HOME".to_owned(),
+        home.path().to_string_lossy().into_owned(),
+    )]
+    .into();
+    let input = || {
+        acquire_config_input(
+            env.clone(),
+            cwd.path().to_path_buf(),
+            home.path().to_path_buf(),
+            Surface::Cli.runtime(),
+        )
+    };
+    assert_eq!(config_access(&input()), "", "every file missing");
+    std::fs::write(home.path().join(".env"), "OCTOCODE_REDACT_EMAILS=true\n").expect(".env");
+    assert_eq!(config_access(&input()), "", "a file read");
+    let denied = |pick: fn(&mut octocode_runtime_base::config::ConfigInput) -> &mut FileInput| {
+        let mut input = input();
+        let file = pick(&mut input);
+        *file = FileInput::Unreadable {
+            path: file.path().clone(),
+            kind: "Operation not permitted".into(),
+        };
+        config_access(&input)
+    };
+    let home_env = denied(|input| &mut input.global_env);
+    let home_rc = denied(|input| &mut input.config_file);
+    assert_ne!(home_env, "");
+    assert_ne!(home_rc, "");
+    assert_ne!(home_env, home_rc, "which file is denied");
+}
+
 /// The configuration (token, `OCTOCODE_*` settings, the home `.env`, the
 /// home and workspace `.octocoderc` files) is the runtime's identity: each
 /// changes it, and none changes the server's key.
