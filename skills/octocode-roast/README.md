@@ -1,50 +1,88 @@
 # Octocode Roast
 
-`octocode-roast` gives an agent permission to make code critique memorable without making it careless. It is blunt, funny, evidence-backed, and aimed at code patterns rather than people.
+Ask your agent to roast code or a design. It returns the verified defects ranked by impact, and each one gets a pointed critique, the smallest repair and a check that proves it. The humor targets the code, never the coder.
 
-Use it when the user explicitly wants a roast, brutal review, code-quality critique, or a sharp explanation of what is wrong with a codebase.
+The agent works in steps:
 
-## The Problem
+1. Pins the files, diff, PR or branch to a revision.
+2. Hunts for what the code promises and which ordinary situation breaks it, tracing input, guards, callers and outcome.
+3. Tries the strongest innocent explanation and drops findings that do not survive.
+4. Ranks by severity, then gives one row per finding and a fix order.
 
-Normal review can be too polite to land. But harsh feedback without citations is just noise. A roast needs both edge and receipts: every major jab should point to code, explain impact, and offer a repair path.
+The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, what you get and where it is saved.
 
-This skill gives the agent a tone-controlled critique mode that stays useful, safe, and fixable.
+## When to use it
 
-## Capabilities
+- "Roast src/auth/middleware.ts."
+- "Brutally critique this design doc."
+- "No mercy: roast the changes on this branch."
+- "Roast our retry logic and tell me how to fix it."
 
-- Explicit target precedence, so user-specified files are reviewed before staged or branch-wide changes.
-- Evidence-backed findings with `file:line` citations, impact, confidence, and repair paths.
-- Severity tiers that keep security, data loss, correctness, and production impact above style noise.
-- Tone calibration from gentle to savage based on the user's wording and the sensitivity of the code.
-- Secret-safe handling for credentials, security findings, and production-sensitive paths.
-- Language-specific smell patterns and code-search strategies.
-- A top-offender autopsy when one pattern explains many issues.
-- Redemption paths and a checkpoint before edits are made.
+The skill runs only when you ask for a roast. For a merge verdict on a PR, use `octocode-pr-review`.
 
-## Operating Model
+## Install
 
-The workflow is:
-
-```text
-TARGET -> INSPECT -> INVENTORY -> AUTOPSY -> CHECKPOINT -> REDEEM
+```sh
+npx -y octocode-mcp skill install octocode-roast --platform codex --project-dir .
 ```
 
-The agent scopes the target, inspects enough code to cite major issues, builds an issue inventory, ranks the most damaging patterns, and writes the roast after the evidence is in. Pattern matches are leads until exact code evidence upgrades them. The humor is seasoning, not the proof.
+- `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.
+- `--global` installs for every project, and `--dry-run` previews the install.
+- See the [skills overview](https://github.com/bgauryy/octocode/blob/main/skills/README.md) and the [CLI guide](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_CLI.md).
 
-## User Experience
+## Requirements
 
-Users get critique that is hard to ignore and easy to act on. The answer should lead with the strongest roast, then group findings by severity, explain why they matter, and show repair paths.
+| Need | Required | Notes |
+|---|---|---|
+| Node.js | Yes | Runs the scripts in `scripts/`. |
+| Octocode MCP or CLI | Recommended | The hunt uses structure, text and AST search, LSP callers and history. |
 
-The skill waits at a fix checkpoint. It can point toward remediation, but it should not silently switch from roast mode into edit mode without the user choosing that path.
+## Configuration
 
-## Installation
+This skill has no settings of its own; it uses Octocode's [configuration](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md). Its scripts read no environment variables except `CI`, `DISPLAY` and `WAYLAND_DISPLAY`, which `render-report.mjs` checks to decide whether it may open a browser (it stays closed in CI, or on Linux without a display; `--open` asks it to open).
 
-Install the published skill with:
 
-```bash
-npx octocode skill --name octocode-roast
-```
+Tone is set in the request: sharp and dry by default; "brutal", "harsh" or "no mercy" switches to aggressive stand-up. Whole-repository scope needs a request; otherwise name the paths. The agent stays read-only unless you ask for repairs.
 
-## Maintainer Notes
+## What you get
 
-Keep this README focused on the balance: memorable critique, real citations, tone safety, and repairability. Keep detailed issue catalogs, tone personas, language-specific checks, and redemption flow in the agent-facing skill file and references.
+The answer leads with the worst proven finding and a scope-qualified assessment. Each finding is one row:
+
+`**<severity> · <path:line>.** <trigger> → <mechanism> → <consequence>. Evidence: … Repair: … Check: … Confidence: … <punchline>`
+
+Severity is `Critical`, `High`, `Medium` or `Low`. A fix order follows. If no finding holds, the agent names the scope it reviewed. When you ask for fixes, it applies the smallest repair per finding, runs the relevant checks and reports repaired, failed and outstanding items.
+
+A saved report has the status `Blocking`, `Needs work` or `Acceptable`, with `## Findings` and `## Fix order`.
+
+### Where files go
+
+| Path | Contents |
+|---|---|
+| `<project>/.octocode/octocode-roast/<date>-<slug>.md` | A saved report, made when you ask or when the roast outgrows chat. |
+| `<project>/.octocode/tmp/octocode-roast/` | Scratch files. Safe to delete. |
+
+To view saved reports as HTML, run `node <skill-folder>/scripts/render-report.mjs <project>/.octocode --open`.
+
+## Scripts
+
+Each takes `--help`.
+
+| Script | Purpose |
+|---|---|
+| `render-report.mjs` | Renders saved reports as one self-contained HTML page; `--check` validates a report's header and sections; `--manifest` lists saved reports. |
+| `residue-scan.mjs` | Finds leftover tool markers, tracking parameters and placeholders in a draft. |
+
+## Troubleshooting
+
+| You see | Fix |
+|---|---|
+| `render-report.mjs <file.md> --check` exits 2 | The status or the `Findings` and `Fix order` sections break the contract; each `violation:` line names the fix. |
+| `render-report.mjs --check` exits 1 | The check could not run: missing file, bad option or malformed contract. |
+| `residue-scan.mjs` exits 1 | Findings are candidates; keep quotations and documented examples. Exit 2 means invalid input. |
+
+## Learn more
+
+- [SKILL.md](SKILL.md): the steps the agent follows.
+- [output.md](output.md): the finding format and saved reports.
+- [references/](references/): the hunt catalog, ranking and writing rules, and evidence rules.
+- [Octocode documentation](https://github.com/bgauryy/octocode/blob/main/docs/README.md).

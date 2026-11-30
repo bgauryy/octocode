@@ -1,0 +1,306 @@
+{
+  "scope": "Current packages/octocode-graph saved MCP and CLI source; not whole monorepo/native tool-operation audit",
+  "rubric": {
+    "D": "Description: routing, truthful scope, fields, next action",
+    "I": "Implementation: correctness, validation, architecture and covered cases",
+    "E": "Efficiency: design-based judgment of runtime and interaction cost, not measured comparative performance",
+    "Q": "Quality: evidence fidelity, failure behavior, tests and verified interfaces"
+  },
+  "scale": "Subjective 0-10 review judgments; 8 strong, 9 notably robust, 10 not established; no aggregate accuracy claim",
+  "savedTools": [
+    {
+      "tool": "build_graph",
+      "D": 9,
+      "I": 8,
+      "E": 8,
+      "Q": 7,
+      "evidence": "runtime/api.ts; runtime/pipeline.ts; runtime/graph-cache.ts",
+      "limitation": "Content-keyed chunk/LSP reuse and faster schema startup. Complete chunk coverage does not establish cross-package call completeness; compare whole-scope extraction for caller audits."
+    },
+    {
+      "tool": "query_graph",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "evidence": "runtime/query-api.ts; runtime/paging/index.ts; runtime/provider-replay/index.ts",
+      "limitation": "Retains complete computations across continuation processes and in memory. Current graph identity is checked; each new process still decodes and validates its complete compressed receipt."
+    },
+    {
+      "tool": "refresh_graph",
+      "D": 8,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "evidence": "runtime/refresh.ts; runtime/verify.ts; runtime/api.ts",
+      "limitation": "Authoritative inventory/snapshot checks reuse unchanged chunks; inventory and native checks still scan the scope."
+    },
+    {
+      "tool": "diff_graph",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "evidence": "runtime/diff.ts; runtime/diff-evidence.ts; runtime/diff-delivery.ts",
+      "limitation": "Retained structural diff, whole witnesses, content identities and uncertainty fields. Body-only changes require source/native evidence; native cross-root drift remains unavailable."
+    },
+    {
+      "tool": "check_graph",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "evidence": "runtime/check.ts; runtime/rules.ts; runtime/sarif.ts",
+      "limitation": "Retained whole violations and SARIF witnesses, stable full-result failure status and once-only baseline writes. Cold reachable rules may still traverse repeatedly."
+    },
+    {
+      "tool": "link_graph",
+      "D": 9,
+      "I": 8,
+      "E": 8,
+      "Q": 9,
+      "evidence": "runtime/links-proposed.ts; runtime/mcp-server.ts",
+      "limitation": "Lists page whole proposals and quoted anchors; mutations verify evidence and reviewers. Quote validation still reads source files in full; nested proposal schema remains broad."
+    },
+    {
+      "tool": "open_graph",
+      "D": 8,
+      "I": 8,
+      "E": 8,
+      "Q": 7,
+      "evidence": "runtime/mcp-server.ts; runtime/serve.ts",
+      "limitation": "Reuses viewer by root/options and supports saved replay. Viewer integration not fully revalidated: socket-dependent tests blocked in this environment."
+    },
+    {
+      "tool": "reply",
+      "D": 9,
+      "I": 8,
+      "E": 8,
+      "Q": 7,
+      "evidence": "runtime/mcp-server.ts; runtime/serve.ts; runtime/serve-answers.ts",
+      "limitation": "Explicit chat routing and node ambiguity checks. Socket-dependent end-to-end behavior remains environment-blocked."
+    },
+    {
+      "tool": "wiki_read",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "evidence": "runtime/wiki.ts; runtime/serve-answers.ts",
+      "limitation": "Saved-result and viewer reads retain exact markdown across pages. Whole lines remain indivisible, including oversized lines."
+    },
+    {
+      "tool": "wiki_note",
+      "D": 9,
+      "I": 8,
+      "E": 7,
+      "Q": 8,
+      "evidence": "runtime/wiki.ts; runtime/wiki-store.ts",
+      "limitation": "Clear replacement semantics and source-member content baseline. Writes page/map/index/log synchronously; no multi-writer transaction claim."
+    },
+    {
+      "tool": "wiki_promote",
+      "D": 9,
+      "I": 8,
+      "E": 7,
+      "Q": 8,
+      "evidence": "runtime/wiki.ts; runtime/serve-answers.ts",
+      "limitation": "Appends source/date and preserves stale-note baseline. Resolves latest chat answer; several synchronous file writes."
+    },
+    {
+      "tool": "wiki_lint",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "evidence": "runtime/wiki-lint.ts; runtime/wiki-store.ts",
+      "limitation": "Retained issue pages preserve full issue count and failure state. Checks structure, freshness and citations; does not infer prose contradictions."
+    }
+  ],
+  "cliCommands": [
+    {
+      "command": "build",
+      "mapping": "build_graph",
+      "D": 9,
+      "I": 8,
+      "E": 8,
+      "Q": 7,
+      "evidence": "runtime/commands/build.ts; runtime/api.ts"
+    },
+    {
+      "command": "query",
+      "mapping": "query_graph",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "evidence": "runtime/commands/query.ts; runtime/query.ts"
+    },
+    {
+      "command": "refresh",
+      "mapping": "refresh_graph",
+      "D": 8,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "evidence": "runtime/commands/refresh.ts; runtime/api.ts"
+    },
+    {
+      "command": "diff",
+      "mapping": "diff_graph",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "evidence": "runtime/commands/diff.ts; runtime/diff.ts"
+    },
+    {
+      "command": "serve",
+      "mapping": "open_graph + viewer runtime",
+      "D": 8,
+      "I": 8,
+      "E": 7,
+      "Q": 7,
+      "evidence": "runtime/commands/serve.ts; runtime/serve.ts"
+    },
+    {
+      "command": "mcp",
+      "mapping": "six saved tools transport",
+      "D": 9,
+      "I": 8,
+      "E": 8,
+      "Q": 8,
+      "evidence": "runtime/commands/mcp.ts; runtime/mcp-server.ts"
+    },
+    {
+      "command": "channel",
+      "mapping": "six saved + six viewer/wiki tools transport",
+      "D": 8,
+      "I": 8,
+      "E": 7,
+      "Q": 7,
+      "evidence": "runtime/commands/channel.ts; runtime/mcp-server.ts"
+    },
+    {
+      "command": "reply",
+      "mapping": "reply + query_graph + wiki endpoints",
+      "D": 8,
+      "I": 8,
+      "E": 8,
+      "Q": 7,
+      "evidence": "runtime/commands/reply.ts; runtime/lib/served.ts"
+    },
+    {
+      "command": "wiki",
+      "mapping": "wiki_read/note/promote/lint plus wiki build",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "evidence": "runtime/commands/wiki.ts; runtime/wiki.ts"
+    },
+    {
+      "command": "link",
+      "mapping": "link_graph",
+      "D": 9,
+      "I": 8,
+      "E": 8,
+      "Q": 9,
+      "evidence": "runtime/commands/link.ts; runtime/links-proposed.ts"
+    },
+    {
+      "command": "render",
+      "mapping": "unique brief renderer",
+      "D": 8,
+      "I": 8,
+      "E": 8,
+      "Q": 8,
+      "evidence": "runtime/commands/render.ts; runtime/render.ts"
+    },
+    {
+      "command": "preflight",
+      "mapping": "unique diagnostic",
+      "D": 7,
+      "I": 7,
+      "E": 6,
+      "Q": 7,
+      "evidence": "runtime/preflight.ts"
+    },
+    {
+      "command": "html",
+      "mapping": "unique offline export",
+      "D": 9,
+      "I": 8,
+      "E": 7,
+      "Q": 8,
+      "evidence": "html.ts; browser/worker.ts; browser/offline.ts"
+    },
+    {
+      "command": "enrich",
+      "mapping": "unique provider-evidence importer",
+      "D": 8,
+      "I": 9,
+      "E": 7,
+      "Q": 9,
+      "evidence": "enrich.ts; providers.ts"
+    },
+    {
+      "command": "locate",
+      "mapping": "unique source-map locator",
+      "D": 9,
+      "I": 8,
+      "E": 8,
+      "Q": 8,
+      "evidence": "runtime/commands/locate.ts; runtime/sourcemap.ts"
+    },
+    {
+      "command": "cache",
+      "mapping": "unique cache stats/prune",
+      "D": 9,
+      "I": 8,
+      "E": 7,
+      "Q": 8,
+      "evidence": "runtime/commands/cache.ts; runtime/graph-cache.ts"
+    },
+    {
+      "command": "events",
+      "mapping": "unique build event summarizer",
+      "D": 9,
+      "I": 8,
+      "E": 7,
+      "Q": 8,
+      "evidence": "runtime/commands/events.ts; runtime/events.ts"
+    },
+    {
+      "command": "check",
+      "mapping": "check_graph",
+      "D": 9,
+      "I": 9,
+      "E": 8,
+      "Q": 9,
+      "evidence": "runtime/commands/check.ts; runtime/check.ts"
+    }
+  ],
+  "skill": {
+    "D": 9,
+    "I": 9,
+    "E": 8,
+    "Q": 9,
+    "evidence": "skills/octocode-graph/SKILL.md and references/",
+    "notes": "Executable validation runs 22 marked Markdown examples through 25 source CLI pages. Native builds, provider integrations and live viewer workflows remain separate integration checks."
+  },
+  "uniqueCliNotes": {
+    "preflight": "Several sequential schema/tool subprocess probes; language-server presence is advertised-tool check rather than actual language-server execution, which result text discloses.",
+    "html": "Streams compression/writing and checks export consistency, but reconstructs whole event log in memory and embeds graph/search index; independent actual-worker cloneability/paging probes passed.",
+    "enrich": "Snapshot/provider SHA-256 and revision binding; all provider artifacts parsed in memory and adapters have format-specific coverage.",
+    "locate": "Source map and generated-function ranges cached per bundle for one invocation; name-only fallback explicitly distinguished from exact mapping.",
+    "cache": "Content-addressed cache and LRU pruning; stats/pruning recursively inspect store. No current scale benchmark.",
+    "events": "Distinguishes summed tool time from wall time, counts failures/unfinished calls/cursor pages; reads stored log into memory.",
+    "render": "Purpose-built summary artifact, not a full-evidence query; walks graph output once."
+  },
+  "validation": "See REPORT.md for the final validation receipt. Scores are review judgments, not measured accuracy percentages.",
+  "metadataFile": "tools.json",
+  "overallEngineeringAssessment": 8,
+  "skillEngineeringAssessment": 9,
+  "updatedAt": "2026-11-29"
+}

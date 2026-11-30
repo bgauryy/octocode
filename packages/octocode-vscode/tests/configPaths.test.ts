@@ -1,3 +1,5 @@
+import * as fs from 'fs/promises';
+import * as os from 'os';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 
@@ -41,7 +43,7 @@ describe('detectEditorInfo', () => {
   it('detects Cursor on macOS', () => {
     expect(detectEditorInfo('Cursor', baseOptions)).toEqual({
       name: 'Cursor',
-      scheme: 'cursor',
+      configKey: 'mcpServers',
       mcpConfigPath: '/Users/tester/.cursor/mcp.json',
     });
   });
@@ -55,7 +57,7 @@ describe('detectEditorInfo', () => {
       })
     ).toEqual({
       name: 'Cursor',
-      scheme: 'cursor',
+      configKey: 'mcpServers',
       mcpConfigPath: 'C:\\Users\\tester\\AppData\\Roaming/Cursor/mcp.json',
     });
   });
@@ -63,7 +65,7 @@ describe('detectEditorInfo', () => {
   it('detects Windsurf', () => {
     expect(detectEditorInfo('Windsurf', baseOptions)).toEqual({
       name: 'Windsurf',
-      scheme: 'windsurf',
+      configKey: 'mcpServers',
       mcpConfigPath: '/Users/tester/.codeium/windsurf/mcp_config.json',
     });
   });
@@ -71,9 +73,9 @@ describe('detectEditorInfo', () => {
   it('falls back to VS Code', () => {
     expect(detectEditorInfo('Code - Insiders', baseOptions)).toEqual({
       name: 'VS Code',
-      scheme: 'vscode',
       mcpConfigPath:
-        '/Users/tester/Library/Application Support/Claude/claude_desktop_config.json',
+        '/Users/tester/Library/Application Support/Code - Insiders/User/mcp.json',
+      configKey: 'servers',
     });
   });
 });
@@ -99,5 +101,32 @@ describe('createMcpClients', () => {
     expect(clients.trae.getConfigPath()).toBe(
       '/Users/tester/Library/Application Support/Trae/mcp.json'
     );
+  });
+
+  it("puts Cline and Roo Code under the running editor's global storage", () => {
+    // Cursor, Windsurf and VS Code Insiders keep each extension's settings under their own User folder.
+    const globalStorage = '/Users/tester/Library/Application Support/Cursor/User/globalStorage';
+    const clients = createMcpClients({ homeDir: '/Users/tester', platform: 'darwin', globalStorage });
+    expect(clients.cline.getConfigPath()).toBe(
+      path.join(globalStorage, 'saoudrizwan.claude-dev', 'settings', 'cline_mcp_settings.json')
+    );
+    expect(clients.rooCode.getConfigPath()).toBe(
+      path.join(globalStorage, 'rooveterinaryinc.roo-cline', 'settings', 'mcp_settings.json')
+    );
+  });
+
+  it('reports a client present when its extension is installed or its editor folder exists', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'octocode-clients-'));
+    try {
+      const installed = new Set(['saoudrizwan.claude-dev']);
+      const clients = createMcpClients({ homeDir, platform: 'linux', hasExtension: id => installed.has(id) });
+      expect(clients.cline.isPresent?.()).toBe(true);
+      expect(clients.rooCode.isPresent?.()).toBe(false);
+      expect(clients.trae.isPresent?.()).toBe(false);
+      await fs.mkdir(path.join(homeDir, '.config', 'Trae'), { recursive: true });
+      expect(clients.trae.isPresent?.()).toBe(true);
+    } finally {
+      await fs.rm(homeDir, { recursive: true, force: true });
+    }
   });
 });

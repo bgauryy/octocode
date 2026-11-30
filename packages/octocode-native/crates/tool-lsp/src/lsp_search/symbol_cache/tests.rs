@@ -1,0 +1,261 @@
+//! The saved symbol answers' key, store and workspace fingerprint.
+use super::fingerprint::{Bound, Fingerprint};
+use super::*;
+use octocode_runtime_base::test_support::Fixture;
+
+/// Set `path`'s modification time `ago` before now: a file the fingerprint
+/// no longer counts as just written.
+fn age(path: &Path, ago: Duration) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .expect("open")
+        .set_modified(SystemTime::now() - ago)
+        .expect("set mtime");
+}
+
+/// Write `text` to `relative` under `root`, written long ago.
+fn write_old(root: &Path, relative: &str, text: &str) -> PathBuf {
+    let path = root.join(relative);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+    std::fs::write(&path, text).expect("write");
+    age(&path, Duration::from_secs(3_600));
+    path
+}
+
+/// A server configuration whose program is an executable file in `root`
+/// (never run here).
+fn server(root: &Path) -> LspLanguageServerConfig {
+    let program = root.join("server");
+    crate::lsp_search::tests::write_executable(&program, "#!/bin/sh\n");
+    age(&program, Duration::from_secs(3_600));
+    serde_json::from_value(json!({
+        "command": program.to_string_lossy(),
+        "args": ["--stdio"],
+        "workspace_root": root.to_string_lossy(),
+        "language_id": "plaintext",
+    }))
+    .expect("server config")
+}
+
+fn outline(config: &LspLanguageServerConfig, text: &str) -> Key {
+    let identity = server_identity(config).expect("the program is found");
+    outline_key(&identity, config, "/w/a.ts", text)
+}
+
+/// The key names the server's build, its arguments and options and the
+/// file's text, and nothing else changes it: an unchanged request keys
+/// alike, any one of these changing keys otherwise.
+#[test]
+fn the_key_names_the_server_build_its_options_and_the_text() {
+    let dir = Fixture::new();
+    let root = dir.0.canonicalize().expect("root");
+    let config = server(&root);
+    let base = outline(&config, "fn a() {}\n");
+    assert_eq!(
+        outline(&config, "fn a() {}\n"),
+        base,
+        "an unchanged request"
+    );
+    assert_ne!(outline(&config, "fn b() {}\n"), base, "the file's text");
+    let args = LspLanguageServerConfig {
+        args: Some(vec!["--stdio".to_owned(), "--log".to_owned()]),
+        ..config.clone()
+    };
+    assert_ne!(outline(&args, "fn a() {}\n"), base, "the arguments");
+    let options = LspLanguageServerConfig {
+        initialization_options: Some(json!({"cargo": {"noDeps": true}})),
+        ..config.clone()
+    };
+    assert_ne!(outline(&options, "fn a() {}\n"), base, "the options");
+    // A new build of the same program at the same path.
+    age(Path::new(&config.command), Duration::from_secs(60));
+    assert_ne!(outline(&config, "fn a() {}\n"), base, "the server binary");
+    // A script the server runs is part of its build too.
+    let script = write_old(&root, "cli.mjs", "export {}\n");
+    let scripted = LspLanguageServerConfig {
+        args: Some(vec![script.to_string_lossy().into_owned()]),
+        ..config.clone()
+    };
+    let before = outline(&scripted, "fn a() {}\n");
+    std::fs::write(&script, "export const changed = 1;\n").expect("rewrite");
+    age(&script, Duration::from_secs(60));
+    assert_ne!(
+        outline(&scripted, "fn a() {}\n"),
+        before,
+        "the script it runs"
+    );
+    let missing = LspLanguageServerConfig {
+        command: root.join("absent").to_string_lossy().into_owned(),
+        ..config
+    };
+    assert!(server_identity(&missing).is_none(), "no program, no key");
+}
+
+/// A saved answer is read back by a later store over the same directory, as
+/// another process would, in an owner-only file; a store without a
+/// directory (memory storage) keeps and reads nothing.
+#[test]
+fn a_saved_answer_round_trips_on_disk_and_memory_storage_keeps_nothing() {
+    let dir = Fixture::new();
+    let root = dir.0.canonicalize().expect("root");
+    let config = server(&root);
+    let key = outline(&config, "fn a() {}\n");
+    let saved = Saved {
+        answer: json!([{"name": "a", "kind": 12}]),
+        capped_at: Some((128, "narrow symbolName".to_owned())),
+    };
+    let store_dir = root.join("home/cache/lsp-symbols-v2");
+    assert!(SavedSymbols::new(Some(store_dir.clone())).save(&key, saved.clone()));
+    let restarted = SavedSymbols::new(Some(store_dir.clone()));
+    assert_eq!(restarted.load(&key), Some(saved.clone()));
+    assert_eq!(restarted.load(&outline(&config, "fn b() {}\n")), None);
+    #[cfg(unix)]
+    for entry in std::fs::read_dir(&store_dir).expect("store").flatten() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = entry.metadata().expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode & 0o077, 0, "{} is owner-only", entry.path().display());
+    }
+    let memory = SavedSymbols::new(None);
+    assert!(!memory.save(&key, saved));
+    assert_eq!(memory.load(&key), None);
+    assert!(memory.directory().is_none());
+}
+
+fn fingerprint(root: &Path, bound: Bound) -> Option<Fingerprint> {
+    workspace_fingerprint(
+        root,
+        &["*.ts".to_owned(), "*.js".to_owned()],
+        GlobalIgnore::default(),
+        bound,
+        &|| false,
+    )
+}
+
+/// Dependency and build trees and generated files are no part of the
+/// workspace fingerprint: changing them changes nothing, while a source
+/// file's change, addition or removal does.
+#[test]
+fn the_workspace_fingerprint_leaves_out_dependencies_and_build_output() {
+    let dir = Fixture::new();
+    let root = dir.0.canonicalize().expect("root");
+    let source = write_old(&root, "src/a.ts", "export const a = 1;\n");
+    let dependency = write_old(&root, "node_modules/x/index.ts", "export const x = 1;\n");
+    write_old(&root, "target/debug/build.ts", "export const t = 1;\n");
+    write_old(&root, "dist/bundle.js", "var b;\n");
+    let minified = write_old(&root, "src/vendor.min.js", "var m;\n");
+    let base = fingerprint(&root, WALK_BOUND).expect("fingerprint");
+    assert!(base.covered.contains(&source), "{:?}", base.covered);
+    assert!(!base.covered.contains(&dependency));
+    assert!(!base.covered.contains(&minified));
+    for changed in [&dependency, &minified] {
+        std::fs::write(changed, "changed();\n").expect("rewrite");
+        age(changed, Duration::from_secs(120));
+    }
+    write_old(&root, "target/debug/new.ts", "export const n = 1;\n");
+    write_old(&root, "node_modules/y/index.ts", "export const y = 1;\n");
+    assert_eq!(
+        fingerprint(&root, WALK_BOUND).expect("fingerprint").digest,
+        base.digest,
+        "dependency and build changes keep the fingerprint"
+    );
+    std::fs::write(&source, "export const a = 2;\n").expect("edit");
+    age(&source, Duration::from_secs(120));
+    let edited = fingerprint(&root, WALK_BOUND).expect("fingerprint").digest;
+    assert_ne!(edited, base.digest, "a source edit");
+    write_old(&root, "src/b.ts", "export const b = 1;\n");
+    assert_ne!(
+        fingerprint(&root, WALK_BOUND).expect("fingerprint").digest,
+        edited,
+        "a source added"
+    );
+}
+
+/// Past its file bound, when stopped, or with a file just written, the walk
+/// gives no fingerprint: nothing is cached for that workspace.
+#[test]
+fn past_the_walk_bound_there_is_no_fingerprint() {
+    let dir = Fixture::new();
+    let root = dir.0.canonicalize().expect("root");
+    for name in ["a", "b", "c"] {
+        write_old(&root, &format!("src/{name}.ts"), "export {};\n");
+    }
+    let bound = |files| Bound {
+        files,
+        time: WALK_BOUND.time,
+    };
+    assert!(fingerprint(&root, bound(3)).is_some());
+    assert!(fingerprint(&root, bound(2)).is_none(), "one file past it");
+    let stopped = workspace_fingerprint(
+        &root,
+        &["*.ts".to_owned()],
+        GlobalIgnore::default(),
+        WALK_BOUND,
+        &|| true,
+    );
+    assert!(stopped.is_none(), "a stopped walk");
+    std::fs::write(root.join("src/fresh.ts"), "export {};\n").expect("write");
+    assert!(
+        fingerprint(&root, WALK_BOUND).is_none(),
+        "a file written within the settle window"
+    );
+}
+
+/// An answer about a file in a dependency or build tree, or a generated
+/// one, is never saved; a source file's is.
+#[test]
+fn a_file_in_a_dependency_tree_is_never_saved() {
+    let dir = Fixture::new();
+    let root = dir.0.canonicalize().expect("root");
+    let server_root = root.join("packages/app");
+    let roots = [root.as_path(), server_root.as_path()];
+    let global = GlobalIgnore::default();
+    assert!(savable_file(&server_root.join("src/a.ts"), &roots, global));
+    for refused in [
+        "node_modules/x/index.d.ts",
+        "packages/app/node_modules/x/index.d.ts",
+        "target/debug/build/out/gen.rs",
+        "packages/app/dist/a.js",
+        "packages/app/src/bundle.min.js",
+    ] {
+        assert!(
+            !savable_file(&root.join(refused), &roots, global),
+            "{refused} is not saved"
+        );
+    }
+    let outside = Fixture::new();
+    assert!(
+        !savable_file(&outside.0.join("a.ts"), &roots, global),
+        "a file under neither root"
+    );
+}
+
+/// A workspace answer is saved only when every symbol it names lies in a
+/// file the fingerprint covers.
+#[test]
+fn a_workspace_answer_naming_an_uncovered_file_is_not_saved() {
+    let covered = HashSet::from([PathBuf::from("/w/src/a.ts")]);
+    let symbol = |path: &str| json!({"name": "a", "kind": 12, "location": {"uri": format!("file://{path}")}});
+    assert!(names_only(&json!([symbol("/w/src/a.ts")]), &covered));
+    assert!(names_only(&Value::Null, &covered), "an empty answer");
+    assert!(!names_only(
+        &json!([
+            symbol("/w/src/a.ts"),
+            symbol("/w/node_modules/x/index.d.ts")
+        ]),
+        &covered
+    ));
+    assert!(
+        !names_only(&json!([{"name": "a", "kind": 12}]), &covered),
+        "no location"
+    );
+}
+
+/// An empty workspace answer is never kept: it may come from a project that
+/// had not loaded, and would then answer every later request as an absence.
+#[test]
+fn an_empty_workspace_answer_is_not_a_saved_absence() {
+    assert!(no_symbols(&Value::Null));
+    assert!(no_symbols(&json!([])));
+    assert!(!no_symbols(&json!([{"name": "a", "kind": 12}])));
+}

@@ -1,0 +1,59 @@
+# Read tool results
+
+Use `--json` in the CLI to get structured results. MCP returns JSON in its text block by default. To look up a field, run `octocode-mcp schema <tool> --view output`.
+
+## Requests
+
+Send independent questions to one tool in `queries`. Each result's `index` is the position of its question, starting at zero. Most tools accept up to five queries per call. `graphBuild` accepts one.
+
+```bash
+octocode-mcp localFetch '{"queries":[{"path":"README.md","ranges":[{"startLine":1,"endLine":1}]}]}' --json
+```
+
+The reply's first row starts with `{"index":0,"data":{` and holds the line it read.
+
+## Result rows
+
+Every row carries `data`. Its `status` says when the row is not plain evidence:
+
+| `status` | Meaning |
+|---|---|
+| absent | The row holds evidence. |
+| `empty` | Nothing in the requested scope matched; the row's other facts still hold. |
+| `error` | `errorCode` and `error` say why; the row can include a recovery call. |
+| `outOfRange` | The page starts past the end; `pagination.total` states the size. |
+
+A batch can contain both successful and failed rows.
+
+## Shared facts
+
+If a row omits a repository, revision or other repeated field, look in the containing group, the row's `data`, `shared.data` and the original request. For grouped file names, join the directory and file name to get the path.
+
+## Executable continuations
+
+| In the response | How to use it |
+|---|---|
+| Top-level `next` | Fetch the next page. Send its `input` unchanged to its `tool`. Repeat until the response has no top-level `next`. |
+| A row's `next.*` | Open the branch you need, such as a patch, a source read, or a retry. A classifier confirmation can authorize additional paid work. |
+| `related` | Start a suggested follow-up query. |
+| `warnings`, `isPartial`, `skippedPaths` | Check what the tool established and which parts of the requested scope it missed. |
+
+For example, a top-level `next` of `{"tool":"localSearch","input":{"cursor":"…"}}` means: call `localSearch` with `{"cursor":"…"}`. The CLI's text output prints the same call as a ready-to-run `# next:` line, and `--all-pages` follows every top-level `next` for you and prints one joined reply. A later page can contain the first result for another query in the same batch. Match it to the question by `index`.
+
+## Pages and size
+
+Set `responseChars` beside `queries` on the first call to request a page size, for example `{"queries":[…],"responseChars":8000}`. A `limit` you set cuts the list too, so the reply also carries a top-level `next`: it holds only the rows past your limit. Follow it when your claim needs those rows; a stated `pagination.total` already counts every row. An indivisible value can exceed the target and sets `oversized`. Fixed envelope fields, repeated context and the executable `next` call can also take the delivered page above the target. When a row spans pages, `rowPart` gives the order of its pieces. Append collection items, keep repeated identifiers once and join split text at the returned JSON pointer. Use the output schema's `collectionPaths` when joining results in a script. For source byte windows, use `offset` to put the text in file order.
+
+## Errors and recovery
+
+An error row's `errorClass` names the recovery:
+
+| `errorClass` | What to do |
+|---|---|
+| `correctInput` | Fix the field the error names, then send the call again. |
+| `refused` | Stop and tell the user: a setting, path policy, credential or quota blocks the call, and the error names it. |
+| `unservable` | Use another tool or source; this one cannot answer the request. |
+| `transient` | Send the call again unchanged when `retryable` is true, then report what stays unread. |
+| `restart` | The snapshot expired or the source changed (`staleSnapshot`): drop the pages you have and send `next.restart` unchanged. |
+
+[CLI exit codes](OCTOCODE_CLI.md#exit-codes) · [Storage and cursor lifetime](STORAGE_AND_LIMITS.md#cache-storage-and-lifecycle)

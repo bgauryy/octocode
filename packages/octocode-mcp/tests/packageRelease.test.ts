@@ -1,0 +1,187 @@
+import { spawnSync } from 'node:child_process';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+interface PackageManifest {
+  name: string;
+  version: string;
+  bin: string;
+  main?: unknown;
+  files: string[];
+  exports: Record<string, string>;
+  scripts: { prepack: string; postinstall: string };
+  dependencies: Record<string, string>;
+  optionalDependencies: Record<string, string>;
+}
+
+interface DxtManifest {
+  version: string;
+  icon: string;
+  server: { entry_point: string; mcp_config: { args: string[] } };
+  tools: Array<{ name: string; description: string }>;
+}
+
+interface McpRegistryManifest {
+  version: string;
+  packages: Array<{
+    identifier: string;
+    version: string;
+  }>;
+}
+
+const packageRoot = resolve(import.meta.dirname, '..');
+
+function readJson<T>(relativePath: string): T {
+  return JSON.parse(
+    readFileSync(resolve(packageRoot, relativePath), 'utf8')
+  ) as T;
+}
+
+describe('published package release contract', () => {
+  const packageJson = readJson<PackageManifest>('package.json');
+  const dxtManifest = readJson<DxtManifest>('manifest.json');
+  const registryManifest = readJson<McpRegistryManifest>('server.json');
+
+  it('advertises canonical MCP tool names without client prefixes', async () => {
+    const { DIRECT_TOOL_DEFINITIONS } =
+      await import('@octocodeai/config/schema');
+    // The manifest lists every tool MCP can register, opt-in tools included:
+    // ghCloneRepo stays here and is hidden at runtime unless tools.enableClone is on.
+    expect(dxtManifest.tools.map(tool => tool.name).sort()).toEqual(
+      DIRECT_TOOL_DEFINITIONS.map(tool => tool.name)
+        .filter(name => name !== 'graphBuild' && name !== 'graphQuery')
+        .sort()
+    );
+  });
+
+  it('advertises the API prerequisite for clasify and the presets that list each gated tool', async () => {
+    const { configFieldEnvName, TOOL_PRESETS } =
+      await import('@octocodeai/config');
+    const { TOOL_NAMES } = await import('@octocodeai/config/schema');
+    const descriptions = new Map(
+      dxtManifest.tools.map(tool => [tool.name, tool.description])
+    );
+    const apiEnv = configFieldEnvName('classification.api');
+    const presetEnv = configFieldEnvName('tools.preset');
+
+    // A preset never stands in for the classification key.
+    expect(descriptions.get(TOOL_NAMES.CLASIFY)).toContain(
+      `(conditional: requires ${apiEnv})`
+    );
+    for (const [name, description] of descriptions) {
+      if (name === TOOL_NAMES.CLASIFY || !description.includes('(conditional:'))
+        continue;
+      const presets = Object.entries(TOOL_PRESETS)
+        .filter(([, tools]) => tools.includes(name))
+        .map(([preset]) => preset);
+      expect(presets.length, name).toBeGreaterThan(0);
+      expect(description).toContain(
+        `, or ${presetEnv}=${presets.join(' or ')})`
+      );
+    }
+  });
+
+  it('keeps all published release versions synchronized', () => {
+    expect(dxtManifest.version).toBe(packageJson.version);
+    expect(registryManifest.version).toBe(packageJson.version);
+    expect(registryManifest.packages).toContainEqual(
+      expect.objectContaining({
+        identifier: 'octocode-mcp',
+        version: packageJson.version,
+      })
+    );
+  });
+
+  it('ships the DXT icon at the declared path', () => {
+    expect(packageJson.files).toContain(dxtManifest.icon);
+    expect(existsSync(resolve(packageRoot, dxtManifest.icon))).toBe(true);
+  });
+});
+
+describe('published launcher package', () => {
+  const packageJson = readJson<PackageManifest>('package.json');
+
+  it('refuses to pack a missing launcher entry', () => {
+    const dxt = readJson<DxtManifest>('manifest.json');
+    const entries = [
+      packageJson.bin,
+      packageJson.exports['./native']!,
+      dxt.server.entry_point,
+      'dist/install.js',
+    ];
+    const dir = mkdtempSync(resolve(tmpdir(), 'mcp-prepack-'));
+    try {
+      for (const file of ['package.json', 'manifest.json']) {
+        cpSync(resolve(packageRoot, file), resolve(dir, file));
+      }
+      cpSync(resolve(packageRoot, 'scripts'), resolve(dir, 'scripts'), {
+        recursive: true,
+      });
+      const [node, script] = packageJson.scripts.prepack.split(' ');
+      expect(node).toBe('node');
+      const run = () =>
+        spawnSync(process.execPath, [script!], { cwd: dir, encoding: 'utf8' });
+      for (const [index, entry] of entries.entries()) {
+        const missing = run();
+        expect(missing.status, entry).toBe(1);
+        expect(missing.stderr).toContain(
+          `missing ${entries.slice(index).join(', ')}`
+        );
+        mkdirSync(resolve(dir, entry, '..'), { recursive: true });
+        writeFileSync(resolve(dir, entry), '');
+      }
+      expect(run().status).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ships one command: the bin stub, the Node entry of the desktop extension, the native export', () => {
+    const dxt = readJson<DxtManifest>('manifest.json');
+    // A string bin installs the command under the package name.
+    expect(packageJson.name).toBe('octocode-mcp');
+    expect(packageJson.bin).toBe('./out/octocode-mcp');
+    expect(packageJson.main).toBeUndefined();
+    expect(packageJson.scripts.postinstall).toBe(
+      'node scripts/postinstall.mjs'
+    );
+    // The postinstall may replace the bin with the native binary; the desktop
+    // extension runs the Node entry with node, so the two are different files.
+    expect(dxt.server.entry_point).toBe('dist/index.js');
+    expect(dxt.server.mcp_config.args).toEqual(['${__dirname}/dist/index.js']);
+    expect(packageJson.bin).not.toContain(dxt.server.entry_point);
+    for (const entry of [
+      'out/octocode-mcp',
+      dxt.server.entry_point,
+      'dist/native.js',
+      'dist/install.js',
+      'scripts/postinstall.mjs',
+    ]) {
+      expect(packageJson.files, entry).toContain(entry);
+    }
+    // One command (the bin) and one import, the engine locator the graph package uses: no internal file is public.
+    expect(packageJson.exports).toEqual({ './native': './dist/native.js' });
+    expect(Object.keys(packageJson.dependencies)).toEqual([
+      '@typescript/native-preview',
+    ]);
+    expect(
+      Object.keys(packageJson.optionalDependencies).length
+    ).toBeGreaterThan(0);
+    for (const [name, version] of Object.entries(
+      packageJson.optionalDependencies
+    )) {
+      expect(name).toMatch(/^@octocodeai\/octocode-native-/);
+      expect(version).toBe(packageJson.version);
+    }
+  });
+});

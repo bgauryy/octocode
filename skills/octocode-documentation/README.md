@@ -1,69 +1,84 @@
-# Octocode Documentation Skill
+# Octocode Documentation
 
-Evidence-backed documentation skill for humans and coding agents, with the Google developer documentation style guide built in.
+Ask your agent to write, shorten or review a README, guide, runbook, docstring or comment. It builds the page around the reader's next action and checks every command, link and claim against its source.
 
-## Features
+The agent works in steps:
 
-- Modes: agent-docs (`AGENTS.md`), human-docs (Diátaxis), ADRs, codebase-pack (multi-file set), style-pass (copyedit or style review)
-- Complete Google style guide coverage: 23 `references/style-*.md` files own every topic in the guide, mapped page by page in `references/style-sources.md`, with a drift check against the guide's own changelog
-- Every reference links the guide pages it restates, `assets/google-style-pages.tsv` maps all 69 pages to their owner, and `references/style-sources.md` says when to open the live page, how to cite it, and what to do when it disagrees with the snapshot
-- Full 597-entry word list as data in `assets/google-word-list.tsv` (term, verdict, guidance), rebuildable from the live guide
-- `scripts/style-lint.mjs` — 36 deterministic Markdown checks in three levels (ERROR gates, WARN mechanical, INFO judgment): sentence case, heading hierarchy, vague link text, missing alt text, non-inclusive terms, time-anchored wording, placeholders, passive voice, serial comma, plus word-list terms
-- `scripts/refresh-word-list.mjs` — rebuild the word-list data from the live guide (`--dry-run` reports the diff)
-- `scripts/style-lint.mjs --self-test` — built-in good/bad fixtures prove every rule still fires, including that no ERROR gate has gone inert
-- Suppression is per file (`<!-- style-lint: ignore-file -->`) or per line (`<!-- style-lint: ignore-line rule-id -->`), for the pages that must quote a term the rules ban
-- Durable cross-refs — no brittle line citations or code dumps by default
-- Outline gate before writes; style gate before done
+1. Reads the page and nearby conventions, and identifies the reader and the destination.
+2. Writes or edits, or reviews and returns findings (location, issue, correction, severity, verified).
+3. Checks facts against their owning source, contract or test.
+4. Runs `doc-check.mjs` on the changed Markdown for broken links, missing anchors and missing commands.
 
-## How it works
+The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, what you get and where it is saved.
 
-1. Choose mode (`references/modes.md`)
-2. Research with durable evidence (`references/evidence-research.md`)
-3. Classify and draft using mode refs + `references/agent-readable.md`
-4. Gate outline, write, verify (`references/write-verify.md`)
-5. Style pass: `node scripts/style-lint.mjs <paths>`, then fix each hit with the reference named in the message (`references/style-index.md`)
+## When to use it
 
-The linter covers Markdown; docstrings, HTML, and UI strings are hand-checked against the same references.
+- "Write a README for this package."
+- "Shorten this runbook without losing steps."
+- "Review our setup guide and tell me which commands are wrong."
+- "Add docstrings to this module."
 
-## Style lookups
+For a design proposal with open decisions, use `octocode-rfc-generator`. For code or package claims that are still unproven, use `octocode-research`.
 
-| Question | Answer |
-|----------|--------|
-| Which reference owns a topic? | `references/style-index.md` |
-| Which guide page backs a rule? | `references/style-sources.md`, or the Upstream pages section of the owning reference |
-| Is the rule still what the guide says? | Open the linked page; `references/style-sources.md` has the verify procedure |
-| Is this word allowed? | `grep -iP "^term\t" assets/google-word-list.tsv` |
-| What breaks the build? | `node scripts/style-lint.mjs docs/` — exit 1 on ERROR |
-| Is the word list current? | `node scripts/refresh-word-list.mjs --dry-run` |
-| Has the guide changed since? | [What's new](https://developers.google.com/style/whats-new), then `references/style-sources.md` |
+## Install
 
-## Resources
-
-Every rule in `references/style-*.md` restates a page of Google's guide and links it from the reference's Upstream line; `assets/google-style-pages.tsv` maps all 69 pages to their owning reference; `references/style-sources.md` says when and how to check the live page. Start at one of these:
-
-| Resource | Use for |
-|---|---|
-| [Google developer documentation style guide](https://developers.google.com/style) | The upstream guide these references restate |
-| [Highlights](https://developers.google.com/style/highlights) | The short list of rules that cover most reviews |
-| [What's new](https://developers.google.com/style/whats-new) | The guide's changelog — the drift check for every reference here |
-| [Word list](https://developers.google.com/style/word-list) | The upstream source of `assets/google-word-list.tsv` |
-| [Diátaxis](https://diataxis.fr/) | The doc-type framework behind `references/diataxis.md` |
-| [agents.md](https://agents.md/) | The spec behind `references/agents-md.md` |
-
-## Audiences
-
-| Audience | Use for |
-|----------|---------|
-| Users / maintainers | README, API docs, runbooks, ADRs, AGENTS.md index, style reviews |
-| Developers extending the skill | refs under `references/`, review with `octocode-skills` |
-| Coding agents | activation through description triggers; follow lobby routes |
-
-## Installation
-
-```bash
-npx octocode skill install octocode-documentation
+```sh
+npx -y octocode-mcp skill install octocode-documentation --platform codex --project-dir .
 ```
 
-Install from a checkout of this repository with `npx octocode skill install octocode-documentation --path <dir>`, or copy or symlink the folder into `.cursor/skills/octocode-documentation` or `.agents/skills/octocode-documentation`.
+- `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.
+- `--global` installs for every project, and `--dry-run` previews the install.
+- See the [skills overview](https://github.com/bgauryy/octocode/blob/main/skills/README.md) and the [CLI guide](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_CLI.md).
 
-This repository vendors the skill at `skills/octocode-documentation`. Google publishes its style guide content under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); this skill restates the rules and keeps the word-list guidance strings as data, sourced page by page in `references/style-sources.md`.
+## Requirements
+
+| Need | Required | Notes |
+|---|---|---|
+| Node.js | Yes | Runs the scripts in `scripts/`. |
+| Octocode MCP or CLI | No | The skill points to `octocode-research` for unresolved code claims; that skill uses the Octocode tools. |
+
+## Configuration
+
+This skill has no settings of its own; it uses Octocode's [configuration](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md). Its scripts read no environment variables except `CI`, `DISPLAY` and `WAYLAND_DISPLAY`, which `render-report.mjs` checks to decide whether it may open a browser (it stays closed in CI, or on Linux without a display; `--open` asks it to open).
+
+`doc-check.mjs` takes flags per run: `--checks <list>` picks a subset of `links`, `anchors`, `headings`, `words`, `style`, `commands`; `--root <dir>` sets the base for links; `--renamed <old>=<new>` with `--write` rewrites stale inbound links; `--lookup <word>` shows word-list guidance.
+
+## What you get
+
+A document in the requested format and repository style, or a Markdown review: verdict (`Needs work` or `Ready`), review comments, claim and link checks, and the facts still unverified.
+
+### Where files go
+
+| Path | Contents |
+|---|---|
+| The path you name, or the project's docs location | A shipped document such as a README, guide or ADR. |
+| `<project>/.octocode/octocode-documentation/<date>-<slug>.md` | A review, audit or draft with no named destination. Saved when you ask, or when the artifact is worth keeping. |
+
+To view saved reports as HTML, run `node <skill-folder>/scripts/render-report.mjs <project>/.octocode --open`.
+
+## Scripts
+
+Each takes `--help`.
+
+| Script | Purpose |
+|---|---|
+| `doc-check.mjs` | Checks Markdown for broken links, missing anchors, heading and style issues, word-list hits and missing commands. Reads only, unless `--write`. |
+| `render-report.mjs` | Renders saved reports as one self-contained HTML page; `--check` validates a report's header and sections; `--manifest` lists saved reports. |
+| `residue-scan.mjs` | Finds leftover tool markers, tracking parameters and placeholders in a draft. |
+
+## Troubleshooting
+
+| You see | Fix |
+|---|---|
+| `brokenLinks` or `missingAnchors` | Fix each entry; `suggestion` names the anchor you probably meant. |
+| `missingCommands` | Fix the script path or name. Ignore it when the command runs your own file or a folder the text names. `counts.commands: 0` means no command was checked. |
+| `staleInboundAnchors` without `written: true` | Replace the `link` with `replacement` yourself, or rerun with `--write`. `replacementOk: false` means the renamed heading or file does not exist yet. |
+| `headingIssues`, `wordListHits`, `styleIssues` | Judge each in context; keep names and quoted examples as written. |
+| Exit 2 | Fix the arguments the error names; `--help` lists the options. |
+
+## Learn more
+
+- [SKILL.md](SKILL.md): the steps the agent follows.
+- [output.md](output.md): the answer format and saved reports.
+- [references/](references/): writing rules, style guide, agent-readable docs and evidence rules.
+- [Octocode documentation](https://github.com/bgauryy/octocode/blob/main/docs/README.md).

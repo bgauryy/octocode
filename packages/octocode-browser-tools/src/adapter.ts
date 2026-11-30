@@ -1,0 +1,190 @@
+import { readFileSync } from 'node:fs';
+import {
+  defineCli,
+  defineCommand,
+  runCli,
+  cliView,
+  registerOn,
+  mcpServerOptions,
+} from '@octocodeai/mcp-to-cli';
+import { McpServer } from '@modelcontextprotocol/server';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import {
+  chromeAdvertisedSchemaFor,
+  chromeCommands,
+  chromeInstructions,
+  chromeSchemaFor,
+} from './contract/chrome.js';
+import manifest from '../package.json' with { type: 'json' };
+import { closeChromeSession, invoke } from './invocation.js';
+import { annotationRules } from './command-policy.js';
+export { annotationRules } from './command-policy.js';
+export { connectStdio, cliFromMcp, runCli } from '@octocodeai/mcp-to-cli';
+export { call, chrome, closeChrome } from './functions.js';
+export type { ChromeCommandName, CallOptions } from './functions.js';
+
+const annotationsFor = (name: keyof typeof annotationRules) => {
+  const { kind, openWorld } = annotationRules[name];
+  return {
+    readOnlyHint: kind === 'readOnly',
+    idempotentHint: kind === 'readOnly',
+    destructiveHint: kind === 'destructive',
+    openWorldHint: openWorld,
+  };
+};
+
+export const spec = defineCli({
+  name: 'octocode-browser-tools',
+  version: manifest.version,
+  instructions: chromeInstructions,
+  commands: Object.entries(chromeCommands).map(([name, description]) => {
+    return defineCommand({
+      name,
+      description,
+      schema: chromeSchemaFor(name),
+      annotations: annotationsFor(name as keyof typeof annotationRules),
+      run: async (input, context) => {
+        const result = await invoke(
+          name,
+          chromeSchemaFor(name).parse(input),
+          context?.signal
+        );
+        // invoke() throws on failure (isError, text from failureSummary); only successes reach here.
+        // The compact reply is the text and the structured content: a text-only client sees it all.
+        return cliView(JSON.stringify(result), { structuredContent: result });
+      },
+    });
+  }),
+});
+
+type Registrar = Parameters<typeof registerOn>[0];
+type JsonSchema = Record<string, unknown>;
+const SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
+/** The advertised JSON Schema without what costs tokens and tells a client nothing: `$schema`, and the safe-integer bounds of every integer (the runtime still validates them). */
+const trimJsonSchema = (node: unknown, root = true): unknown => {
+  if (Array.isArray(node)) return node.map(item => trimJsonSchema(item, false));
+  if (node === null || typeof node !== 'object') return node;
+  return Object.fromEntries(
+    Object.entries(node)
+      .filter(
+        ([key, value]) =>
+          !(root && key === '$schema') &&
+          !(
+            (key === 'maximum' && value === SAFE_INTEGER) ||
+            (key === 'minimum' && value === -SAFE_INTEGER)
+          )
+      )
+      .map(([key, value]) => [key, trimJsonSchema(value, false)])
+  );
+};
+type Standard = {
+  validate: (value: unknown) => unknown;
+  jsonSchema: { input: (options: unknown) => JsonSchema };
+};
+const standardOf = (schema: unknown) =>
+  (schema as { '~standard': Standard })['~standard'];
+/** Registers each tool with its trimmed advertised schema while the command's own schema still validates every call. */
+const advertising = (server: Registrar): Registrar => ({
+  registerTool: (name, config, callback) => {
+    const advertised = standardOf(chromeAdvertisedSchemaFor(name));
+    const own = standardOf(config.inputSchema);
+    const input = (options: unknown) =>
+      trimJsonSchema(advertised.jsonSchema.input(options)) as JsonSchema;
+    return server.registerTool(
+      name,
+      {
+        ...config,
+        inputSchema: {
+          '~standard': { ...own, jsonSchema: { input, output: input } },
+        },
+      },
+      callback
+    );
+  },
+});
+
+export async function main(argv = process.argv.slice(2)) {
+  if (argv[0] !== '--mcp') {
+    // Whole-input files/stdin avoid OS argument-size limits for large typed plans.
+    if (argv.includes('--input')) {
+      const at = argv.indexOf('--input'),
+        path = argv[at + 1],
+        name = argv[0];
+      if (at !== 1 || !path || argv.slice(3).some(value => value !== '--json'))
+        throw Error(
+          'Usage: octocode-browser-tools /cli <command> --input <file|-> [--json]'
+        );
+      const command = spec.commands.find(command => command.name === name);
+      if (!command) throw Error(`Unknown command ${name}`);
+      const input = JSON.parse(readFileSync(path === '-' ? 0 : path, 'utf8'));
+      command.schema!.parse(input);
+      argv = [
+        name,
+        ...command.flags
+          .filter(flag => Object.hasOwn(input, flag.property))
+          .flatMap(flag => [
+            `--${flag.name}`,
+            typeof input[flag.property] === 'object'
+              ? JSON.stringify(input[flag.property])
+              : String(input[flag.property]),
+          ]),
+        ...(argv.includes('--json') ? ['--json'] : []),
+      ];
+    }
+    const compact = argv.includes('--json');
+    return runCli(
+      { ...spec, name: `${spec.name} /cli` },
+      argv,
+      compact
+        ? {
+            stdout: text =>
+              process.stdout.write(
+                `${JSON.stringify(
+                  JSON.parse(text, (_key, value, context) =>
+                    typeof value === 'number' && context?.source
+                      ? JSON.rawJSON(context.source)
+                      : value
+                  )
+                )}\n`
+              ),
+            stderr: text => process.stderr.write(text),
+          }
+        : undefined
+    );
+  }
+  const usage =
+    'Usage: octocode-browser-tools --mcp (all tools enabled; start from the workspace cwd)';
+  if (argv.length > 1) throw Error(usage);
+  // Stdio MCP speaks JSON-RPC on process.stdout; route console.log/info/debug/warn to stderr so no stray log can corrupt framing.
+  const writeStderr = (...items: unknown[]) => {
+    process.stderr.write(
+      `${items.map(v => (typeof v === 'string' ? v : JSON.stringify(v))).join(' ')}\n`
+    );
+  };
+  Object.assign(globalThis.console, {
+    log: writeStderr,
+    info: writeStderr,
+    debug: writeStderr,
+    warn: writeStderr,
+  });
+  const server = new McpServer(
+    { name: spec.name, version: spec.version },
+    mcpServerOptions(spec)
+  );
+  registerOn(advertising(server), spec);
+  let stopping: Promise<void> | undefined;
+  const stop = () => {
+    stopping ??= (async () => {
+      await closeChromeSession();
+      await server.close().catch(() => {});
+      process.exit(0);
+    })();
+    return stopping;
+  };
+  process.once('SIGINT', () => void stop());
+  process.once('SIGTERM', () => void stop());
+  await server.connect(new StdioServerTransport());
+  process.stdin.once('end', () => void stop());
+  process.stdin.once('close', () => void stop());
+  return 0;
+}

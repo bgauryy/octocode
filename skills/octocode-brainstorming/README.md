@@ -1,81 +1,86 @@
 # Octocode Brainstorming
 
-`octocode-brainstorming` gives an agent a disciplined way to explore fuzzy ideas before anyone commits to a feature, library, workflow, or product direction.
+The agent brainstorms options for a decision or tries to refute a plan. It searches for and against each claim, checks every quote on its source page, and recommends one option. Each answer shows a confidence level, the strongest objection and the cheapest next test. The agent's instructions are in [SKILL.md](SKILL.md).
 
-The skill is built for the moment when a user asks, "Is this worth building?", "Has anyone already tried this?", or "What is the sharper version of this idea?" It keeps the conversation creative, but it makes the final answer answerable to evidence.
+Use it for: "brainstorm ways to cut CI time", "challenge our move to Kafka", "which of these libraries is best supported?". For one fact, just ask. For a choice inside your own code, use `octocode-engineer`.
 
-## The Problem
+## Install
 
-Early ideas are fragile. If the agent searches only for the user's first wording, it may miss better framings. If it jumps straight to enthusiasm, it can turn a vague hunch into roadmap debt. If it only lists prior art, it can still avoid the harder question: what should we do next?
-
-This skill makes the agent diverge before it converges. It frames the idea several ways, checks evidence across the right surfaces, notices conflict, and then recommends one practical next move.
-
-## Capabilities
-
-- Alternative framings that prevent the first wording from anchoring the whole search.
-- A surface plan that explains which sources matter: local code, web resources, GitHub, packages, and exact code reads.
-- Top-resource-first prior-art mapping, so articles, docs, papers, and official sources seed repo and package research.
-- Claim tracking, with confidence and next-query thinking instead of unsupported assertions.
-- Cross-surface loops where web findings lead to code reads and code findings send the agent back to resources.
-- Perspective review through critical, entrepreneurial, and product lenses.
-- Conflict handling that concedes weak or contradictory evidence before the verdict.
-- A final decision shape such as build RFC, prototype, narrow, park, or do not build.
-
-## Operating Model
-
-The workflow is:
-
-```text
-FRAME -> DIVERGE -> RESEARCH -> CROSS-POLLINATE -> STRESS-TEST -> SYNTHESIZE -> DECIDE
+```sh
+npx -y octocode-mcp skill install octocode-brainstorming --platform codex --project-dir .
 ```
 
-The agent first turns the idea into testable framings. It then researches the strongest surfaces, follows leads from one surface into another, and stress-tests the emerging thesis. The answer is not complete until the agent has stated what survived review, what was weakened, and what next step would change the decision.
+`--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`. Add `--global` to install for every project. Requirements: Node.js. Optional: `pdftotext`, to check quotes in PDFs, and GitHub sign-in (`npx -y octocode-mcp auth login`).
 
-## User Experience
+## Add search keys (optional)
 
-For users, this skill feels like a product-minded technical partner. It does not merely say "yes" or "no." It names the better angle, shows which evidence supports it, marks uncertainty, and gives a next action that is small enough to be useful.
+Without keys, the agent uses its own web tools. Each key you add brings another search engine, and searches run on all of them at once.
 
-The output is a decision brief rather than code or design. When the idea becomes ready for architecture or implementation planning, it can hand off cleanly to research or RFC work.
+| Key | Get one |
+|---|---|
+| `TAVILY_API_KEY` | [app.tavily.com](https://app.tavily.com/) |
+| `EXA_API_KEY` | [dashboard.exa.ai](https://dashboard.exa.ai/) |
+| `SERPER_API_KEY` | [serper.dev](https://serper.dev/) |
+| `DEEPSEEK_API_KEY` | [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys) |
 
-## Installation
+Save a key one of these ways. Humans and agents use the same commands; an agent asks you to paste the value and never prints it.
 
-Install the published skill with:
+| Where | How | Applies to |
+|---|---|---|
+| Home `.env` (recommended) | `npx -y octocode-mcp config set TAVILY_API_KEY --stdin`, then paste the key | All projects |
+| Project `.env` | Add the line `TAVILY_API_KEY=...` to `<project>/.octocode/.env` | This project, if the key is not in your home `.env` |
+| MCP client config | `"env": {"TAVILY_API_KEY": "..."}` in the Octocode server entry | That client |
+| One command | `TAVILY_API_KEY=... node <skill-folder>/scripts/search.mjs --query "..."` | That run |
 
-```bash
-npx octocode skill --name octocode-brainstorming
+Your home `.env` is `~/.octocode/.env`, or `$OCTOCODE_HOME/.env` when that variable is set. Without the CLI, `node <skill-folder>/scripts/keys.mjs set TAVILY_API_KEY --stdin` writes the same file; add `--workspace` to write the project `.env` instead. Keep `.octocode/.env` out of version control.
+
+If one key is set in several places, the first wins: process environment, then home `.env`, then project `.env`. A project can therefore never replace your own key. Run commands from the project root, so the scripts find `.octocode/.env`.
+
+Check which keys are set, and where each comes from, without showing values:
+
+```sh
+node <skill-folder>/scripts/keys.mjs list TAVILY_API_KEY EXA_API_KEY SERPER_API_KEY DEEPSEEK_API_KEY
 ```
 
-## Configuration — web search keys
+To remove a key from the home `.env`, run `npx -y octocode-mcp config unset TAVILY_API_KEY`.
 
-The skill runs web research via Tavily, Serper, and/or Exa. Put your keys in the **unified Octocode env file**, at `<octocode-home>/.env` — not in a skill-local `.env`. The Octocode home directory is resolved by `getOctocodeHome()` from the vendored `scripts/octocode-config.mjs`: by default it is `~/.octocode` on every platform (`path.join(homedir(), '.octocode')`), or `$OCTOCODE_HOME` when that override is set.
+`<skill-folder>` is where `skill install` put the skill, for example `.agents/skills/octocode-brainstorming`.
 
-```bash
-# example content, regardless of which path above applies to your platform:
-TAVILY_API_KEY=tvly-...
-SERPER_API_KEY=...
-EXA_API_KEY=...
-```
+### Proxy endpoints (advanced)
 
-Use `~/.octocode` by default; if `OCTOCODE_HOME` may be set, resolve the effective path with `npx @octocodeai/config` or `getOctocodeHome()` before reading or writing this file.
+To send a vendor's requests through your own gateway, set `TAVILY_BASE_URL`, `EXA_BASE_URL`, `SERPER_BASE_URL` or `DEEPSEEK_BASE_URL`. Set these only in the process environment or your home `.env`, for example with `npx -y octocode-mcp config set EXA_BASE_URL https://gateway.example.com`. A project `.env` cannot set them, so a cloned repository cannot redirect your key. Each vendor's default URL, request fields and costs: [search APIs](references/search-apis.md).
 
-Get keys: [Tavily](https://app.tavily.com/) · [Serper](https://serper.dev/) · [Exa](https://dashboard.exa.ai/) · any one is enough, more gives redundancy/fallback.
+## What you get
 
-**How the keys reach the skill:**
-- Under the `octocode-agent` / Pi extension — `propagateOctocodeEnv` runs at session start and injects `<octocode-home>/.env` into `process.env`. Every subprocess (bash calls, hooks, script invocations) inherits the full env automatically.
-- When the scripts are run standalone — `scripts/octocode-config.mjs` is vendored inside this folder, imported relatively by every script, and loads the same file directly using the same `getOctocodeHome()` resolution. The folder therefore needs no npm install and no `@octocodeai/config` dependency.
+- **The answer:** a recommendation, a table of the deciding claims (`proven`, `contradicted` or `unresolved`, with sources on each side), the strongest objection, the next test and the gaps left open.
+- **Working files:** `<project>/.octocode/tmp/octocode-brainstorming/<run>/` holds the plan, the evidence ledgers and downloads. Safe to delete.
+- **Saved report:** `<project>/.octocode/octocode-brainstorming/<date>-<slug>.md`, when you ask for one. View your saved reports as HTML with `node <skill-folder>/scripts/render-report.mjs <project>/.octocode --open`.
 
-**Key priority (highest to lowest):** `process.env` (shell / agent session) > `<project>/.octocode/.env` (project, when trusted) > `<octocode-home>/.env` (global). The search scripts never overwrite an already-set value.
+## Troubleshooting
 
-Verify a key is working:
+| You see | Fix |
+|---|---|
+| `missingKey` | No key was found. Save one as above, or run from the project root. |
+| `keyRejected` | The key is wrong or revoked. Save a new one. |
+| `quotaExceeded` | That vendor is out of credits. Top up; the others keep working. |
+| `rateLimited` | Wait `retryAfterSeconds`, then retry with fewer queries. |
+| DeepSeek HTTP 400 | The query, with its filters, is over 128 characters. Shorten it. |
+| A quote is `blocked` or `fetch-failed` | The site refused the fetch. With an Exa or Tavily key, the verifier retries through that vendor's copy of the page. |
 
-```bash
-node <skill_dir>/scripts/tavily-search.mjs --check
-node <skill_dir>/scripts/serper-search.mjs --check
-node <skill_dir>/scripts/exa-search.mjs --check
-```
+More: [search errors](references/research-keys.md), [Octocode configuration](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md).
 
-**Default is consolidation, not a ladder:** for real research (not a single spot-check), the skill queries every engine that passes `--check` — Tavily, Serper, and Exa each surface different results for the same query — and reconciles them (dedupe by URL, cross-confirm claims seen across engines, flag single-engine claims for verification). Engines are dispatched in parallel via `octocode-subagent` (one Web Search Scout per engine); see `references/tools.md`. DuckDuckGo (no key needed, lower quality) is the fallback only when no key validates at all, and is reported as a coverage limitation, not a silent substitute.
+## Scripts
 
-## Maintainer Notes
+Each script takes `--help`.
 
-Keep the README focused on the reasoning model: divergent framing, resource-first research, surface loops, conflict concessions, and decision usefulness. Keep operational details, eval mechanics, and web adapter behavior in the agent-facing skill file and references.
+| Script | What it does |
+|---|---|
+| `keys.mjs` | Lists, checks and saves the search keys. |
+| `search.mjs` | Searches every configured vendor and merges the results. |
+| `read-page.mjs` | Finds phrases on a page, so quotes are copied exactly. |
+| `verify-claims.mjs` | Checks that each quote is on its page. |
+| `fetch-asset.mjs` | Shows a download plan, then saves PDF or data evidence once approved. |
+| `pool-options.mjs`, `research-tree.mjs` | Merge options; check the research plan and its coverage. |
+| `render-report.mjs`, `residue-scan.mjs` | Render reports as HTML; find tool leftovers in a draft. |
+
+Maintainers: this folder's `package.json` builds `scripts/keys.mjs` from `@octocodeai/config` (`yarn build`). Edit `src/keys.mjs`, not the built file. Run `yarn test` to test.

@@ -1,64 +1,112 @@
 # Octocode Research
 
-Answers technical questions with evidence instead of vibes. Investigation, review, implementation, refactor analysis, prior-art mapping, and loops when one pass isn't enough.
+Ask your agent how code works or why it changed. The answer cites exact lines, commits or package versions, so you can check each claim.
+
+The agent works in steps:
+
+1. Frames the question, the code and revision to read, and the evidence that can settle it.
+2. Picks the source: your local checkout, GitHub or a package registry.
+3. Traces behavior from entry point to output and callers, reading the deciding lines.
+4. Tries to disprove each important finding with its strongest rival.
+5. Answers with the conclusion and confidence first, then each claim beside its source.
+
+The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, what you get and where it is saved.
 
 ## When to use it
 
-Reach for it when code must be checked, not assumed:
+- "How does request routing work in this repo?"
+- "Why did this function change? Find the commit and the pull request."
+- "Who calls `parseConfig`, and what breaks if I change its return type?"
+- "Which version of this dependency added the option, and is it affected by a known CVE?"
 
-- **Connections** — who calls this, what imports it, what breaks if I change it?
-- Where does this behavior live? How does this system work? Why does it fail?
-- Safe to delete? Dependency still used? Has someone already solved this?
-- **Outward** — external repositories, npm packages, cross-repo connections, general research.
-- **Before writing** — plan the flow: touch points, blast radius, patterns to copy.
-- **After writing** — validate it landed: callers hold, tests cover it, diff is safe to merge.
-- Anytime someone asks to **research** something, or asks for **octocode**.
+For dependency paths, cycles or graph-wide impact, use `octocode-graph`. For a reproducible runtime failure, use `octocode-debugging`. For a merge verdict on a pull request, use `octocode-pr-review`.
 
-**Skip it** for a trivial edit whose blast radius is already known. Blunt critique → `octocode-roast`; decision before coding → `octocode-rfc-generator`; worth building at all → `octocode-brainstorming`.
+## Install
 
-## The problem it solves
-
-Technical work fails when an agent treats a search snippet as proof, edits before understanding blast radius, or reports confidence without showing where it came from. A codebase rarely rewards a single lucky query.
-
-It also fails when everything labeled "bug" gets debugged as a defect, features are assigned fictional root causes, or enhancements start with no baseline. This skill defines actual versus desired behavior first and classifies the work as bug, feature, enhancement, or unknown — then searches cheaply, reads exact evidence, and either recommends a path or makes a scoped change with verification.
-
-## Operating model
-
-```text
-FRAME -> CLASSIFY -> MODEL -> SEARCH -> READ EXACT -> PROVE -> DECIDE/PATCH -> VERIFY
+```sh
+npx -y octocode-mcp skill install octocode-research --platform codex --project-dir .
 ```
 
-That's the shape, not a checklist. Depth scales to the claim: a small lookup gets a cheap read and an honest confidence label; a delete, a merge verdict, or a root cause earns the whole ladder.
+- `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.
+- `--global` installs for every project, and `--dry-run` previews the install.
+- See the [skills overview](https://github.com/bgauryy/octocode/blob/main/skills/README.md) and the [CLI guide](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_CLI.md).
 
-Every claim carries an exact anchor (`file:line`, repo path, package id, PR number, commit, URL) and a confidence label (confirmed / likely / uncertain / weak). Alternate explanations stay alive until evidence kills them. Empty results are reported as "this lane can't see it," never as "it isn't there."
+## Requirements
 
-## Workflows
+| Need | Required | Notes |
+|---|---|---|
+| Octocode MCP server or CLI | Yes | The skill's search, read, symbol and history tools come from Octocode. See [Octocode MCP](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_MCP.md). |
+| Node.js | For the scripts | `render-report.mjs` and `residue-scan.mjs` run on Node. |
+| GitHub sign-in | For GitHub sources | Use `npx -y octocode-mcp auth login`. See [authentication](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md). Local code needs no sign-in. |
 
-Seven routes, one per situation: local checkout, remote repo, local↔remote combination, debug/root-cause, change, refactor, and PR/diff review. Rare paths cover ecosystem ranking, durable decision briefs, and convergence loops. The agent loads one route plus the proof ladder — not everything.
+## Configuration
 
-## Tooling
+This skill has no settings of its own. It uses Octocode's [configuration](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md) and ships no `keys.mjs`. A missing credential or capability is reported as a gap. The agent does not change settings on its own, enable beta tools or replace credentials.
 
-Uses Octocode **MCP tools** when they're exposed, and falls back to the **`npx octocode` CLI** otherwise — same 15 tools, same schemas, no loss of capability:
+For each setting, the first place that sets it wins:
 
-- local: search, find, read, tree, dead-code
-- semantics: LSP definitions, references, callers, callees, symbols, diagnostics
-- GitHub: code, repos, files, structure, PRs, issues, commits, clone
-- packages: npm lookup
+1. The process environment, or the `env` block of your MCP client.
+2. The workspace `.env`: `<project>/.octocode/.env`.
+3. Your home `.env`: `<home>/.env`, where `<home>` is `OCTOCODE_HOME` (default `~/.octocode`).
+4. The workspace `.octocoderc`, then the home `.octocoderc`.
+5. The setting's default.
 
-Opt-in extras (`ghListReleases` via `ENABLE_RELEASES=1`) and MCP-side gates (`ENABLE_LOCAL`, `ENABLE_CLONE`) are documented in `references/octocode.md`. A disabled surface is reported as skipped, never faked.
+API keys (GitHub tokens, Tavily, Exa, Serper, DeepSeek, ScrapingAnt) are read in a different order: process environment, then home `.env`, then workspace `.env`, so a repository cannot replace your key. A workspace file cannot set a home-only value: the classification key `OCTOCODE_TYPESAFE_KEY`, `classification.apiHost` or `github.apiUrl`. Provider keys live in `.env` files, not `.octocoderc`.
 
-## Installation
+Check and change values with the Octocode CLI:
 
-```bash
-npx octocode skill --name octocode-research
+```sh
+npx -y octocode-mcp config home            # the Octocode home folder
+npx -y octocode-mcp config check KEY       # exit 0 if set, 1 if not; never prints the value
+npx -y octocode-mcp config list            # every setting: value, source, default
+npx -y octocode-mcp config set KEY --stdin # a secret; keeps it out of shell history
+npx -y octocode-mcp config unset KEY       # fall back to the next source
 ```
 
-## Maintainer notes
+`set` and `unset` write the home `.env`. Details: [configuration reference](references/configuration.md).
 
-Keep this README about the discipline users should expect. Mode-specific tactics, tool routing, and report formats belong in `SKILL.md` and the focused references.
+## What you get
 
-Before publishing a change:
+The answer leads with the conclusion and its confidence. Each claim sits beside its exact source link. Material coverage gaps and a next check follow when needed.
 
-```bash
-node scripts/check-description.mjs      # description contract (--help, --json)
-```
+| Result | Also includes |
+|---|---|
+| Decision | Verdict, risk, verification |
+| Root cause | Cause, affected contract, fix, verification |
+| Refactor | Scope, preserved invariants, changes, verification commands with exit codes |
+
+A saved report uses the status `Confirmed`, `Likely`, `Refuted` or `Open`, with the sections Answer, Scope, Evidence, Gaps and Checks.
+
+### Where files go
+
+| Path | Contents |
+|---|---|
+| `<project>/.octocode/octocode-research/<YYYY-MM-DD>-<slug>.md` | A saved report. A path you name wins. |
+| `<project>/.octocode/tmp/octocode-research/` | Intermediate files. Safe to delete. |
+
+`<project>` is the repository root, else the current directory. To view saved reports as HTML, run `node <skill-folder>/scripts/render-report.mjs <project>/.octocode --open`. `<skill-folder>` is where `skill install` put the skill.
+
+## Scripts
+
+Each takes `--help`.
+
+| Script | Purpose |
+|---|---|
+| `render-report.mjs` | Renders saved Markdown output as one self-contained HTML report, or lists reports. |
+| `residue-scan.mjs` | Finds leftover AI tool markers, tracking parameters and placeholders in a draft. |
+
+## Troubleshooting
+
+| You see | Fix |
+|---|---|
+| A tool reply says a credential or capability is missing | Treat it as a gap. Set the key with `config set KEY --stdin` if you want it filled. |
+| `lspSearch` refuses fetched code with `errorCode: "policy"` | Language servers can run repository code, so Octocode blocks them on fetched trees. Search the text or AST, or check out the code locally. See [carry across sources](references/tool-flow-carry.md). |
+| A reply has `next` | The result has more pages. In the CLI, add `--all-pages` to follow every page. |
+| A GitHub tool fails to authenticate | Run `npx -y octocode-mcp auth status`, then `auth login`. |
+
+## Learn more
+
+- [SKILL.md](SKILL.md): the steps the agent follows.
+- [output.md](output.md): the answer format and saved reports.
+- [references/](references/): tool routes, evidence rules, proof rules and report formats.
+- [Octocode documentation](https://github.com/bgauryy/octocode/blob/main/docs/README.md), [tools](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_TOOLS.md) and [graph](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_GRAPH.md).

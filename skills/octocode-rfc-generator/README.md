@@ -1,65 +1,86 @@
 # Octocode RFC Generator
 
-`octocode-rfc-generator` gives an agent the structure to turn research into a reviewable technical decision. It writes RFCs, design docs, migration plans, implementation plans, architecture proposals, and decision briefs before risky work begins.
+Ask your agent to write, revise or review an RFC, design proposal or migration plan. It weighs alternatives, records each decision with its evidence, and traces every feature to tasks, checks and sources.
 
-Use it when the cost of being wrong is higher than the cost of writing the reasoning down.
+The agent works in steps:
 
-## The Problem
+1. Frames the problem, users, current behavior, goals and constraints from the source.
+2. Compares viable alternatives and records what was rejected and what would reverse the choice.
+3. Plans features, tasks with dependencies, rollout and rollback.
+4. Runs `rfc-trace.mjs` to find features without tasks or checks, broken links, cycles and uncited sources.
 
-Complex changes fail when the decision lives only in chat. Alternatives disappear, assumptions go untested, rollout order becomes vibes, and rollback is discovered too late.
+The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, what you get and where it is saved.
 
-This skill makes the agent capture current-state evidence, compare viable options, explain tradeoffs, and produce a document another engineer can review or implement.
+## When to use it
 
-## Capabilities
+- "Write an RFC for moving our queue from Redis to Kafka."
+- "Review this RFC against the current code."
+- "Turn this settled decision into an implementation plan with rollout and rollback."
+- "Draft a migration plan for the auth service."
 
-- Current-state evidence from local code, GitHub paths, PRs, commits, packages, or formal sources.
-- Alternative comparison before recommendation, unless the user explicitly asks for a single plan.
-- Decision language tied to constraints, evidence, tradeoffs, and non-goals.
-- Risk, pre-mortem, unresolved-question, migration, rollout, and rollback sections.
-- Implementation steps ordered by dependency rather than preference.
-- Open questions closed with Octocode citations, not guesses.
-- Success criteria and post-ship verification derived from the RFC's goals.
-- Resources and references appendices for local refs, prior art, papers, packages, research artifacts, and search prompts.
-- Saved RFC flow when the user wants a durable artifact in the repo.
+With no option to propose yet, use `octocode-brainstorming` (web evidence) or `octocode-engineer` (codebase trade-offs) first. Implementation needs its own authorization.
 
-## Operating Model
+## Install
 
-The workflow is:
-
-```text
-UNDERSTAND -> RESEARCH -> PREREQUISITES -> COMPARE -> WRITE -> CLOSE QUESTIONS -> KPI -> VALIDATE -> DELIVER
+```sh
+npx -y octocode-mcp skill install octocode-rfc-generator --platform codex --project-dir .
 ```
 
-The agent first clarifies the decision and the evidence surfaces. It gathers proof with Octocode, compares options, writes the RFC, closes every open question with a citation, derives measurable success criteria, validates, then delivers in chat or as an approved repo artifact.
+- `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.
+- `--global` installs for every project, and `--dry-run` previews the install.
+- See the [skills overview](https://github.com/bgauryy/octocode/blob/main/skills/README.md) and the [CLI guide](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_CLI.md).
 
-## Output
+## Requirements
 
-On an approved save the skill writes a folder `\.octocode/rfc/{name}/` with a document set for different readers and lifecycles:
+| Need | Required | Notes |
+|---|---|---|
+| Node.js | Yes | Runs the scripts in `scripts/`. |
+| Octocode MCP or CLI | Recommended | The agent traces entities and flows from source and cites `path:line` at a commit; the Octocode tools do this. |
 
-- **`RFC.md`** — the decision. Reviewer-facing, frozen at decision, and the single source of truth for goals and scope.
-- **`PREREQUISITES.md`** — existing-code RFCs only. Written before the implementation plan with current-state evidence, baseline checks, blockers, owners, setup, and migration constraints.
-- **`IMPLEMENTATION.md`** — the build. Closes every RFC open question via Octocode research, then a dependency-ordered plan with a test/verification plan and rollback.
-- **`KPI.md`** ("Success & Verification") — how to check the RFC and its implementation after shipping: user stories, Gherkin acceptance criteria, measurable signals, a decision rule, and a traceability matrix that binds the document set and detects drift.
-- **`RESOURCES.md`** — the refs appendix. Local code refs, external prior art, papers, package links, research artifacts, and useful search prompts; decisive claims are still cited where they appear.
+## Configuration
 
-For a small, reversible, single-package change, the skill produces only `RFC.md` with an inline plan, acceptance criteria, and references.
+This skill has no settings of its own; it uses Octocode's [configuration](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md). Its scripts read no environment variables except `CI`, `DISPLAY` and `WAYLAND_DISPLAY`, which `render-report.mjs` checks to decide whether it may open a browser (it stays closed in CI, or on Linux without a display; `--open` asks it to open).
 
-## User Experience
+Run `rfc-trace.mjs` with these flags when needed: `--workspace <dir>` sets a second base for local links (default: the folder holding `.octocode/`, else the git root, else the current directory); `--not-id <ID>` marks a token that looks like an RFC ID but is not one (for example `P99`); `--mermaid` prints only the task graph.
 
-Users should get a document set that feels ready for review: summary, goals/non-goals, evidence, options, recommendation, resources/refs, risks, rollout, rollback, implementation order, and a way to verify success. The skill is not meant to replace engineering judgment; it makes that judgment visible.
+## What you get
 
-It pairs well with `octocode-brainstorming` before the decision exists and `octocode-research` when the decision needs more proof or implementation.
+One file, `RFC.md`, led by the answer. Required sections, in order: Summary, Features, Proposed design, Tasks and rollout, Validation and success, Open questions, Sources. Optional sections (Glossary, Problem and context, Goals and scope, Prerequisites, Entities and flows, Decisions and reasoning, Risks and mitigations) appear when they carry content. IDs link features (`F`), tasks (`T`), checks (`V`), decisions (`D`), prerequisites (`P`) and questions (`Q`).
 
-## Installation
+The header `status` is `Proposed`, `Accepted`, `Implemented`, `Rejected` or `Superseded`. It stays `Proposed` until the owner accepts.
 
-Install the published skill with:
+### Where files go
 
-```bash
-npx octocode skill --name octocode-rfc-generator
-```
+| Path | Contents |
+|---|---|
+| `<project>/.octocode/octocode-rfc-generator/<date>-<slug>/RFC.md` | The RFC. A path you name wins, including your repository's RFC folder. |
+| `<project>/.octocode/tmp/octocode-rfc-generator/` | Scratch notes and long requests. Safe to delete. |
 
-## Maintainer Notes
+To view saved reports as HTML, run `node <skill-folder>/scripts/render-report.mjs <project>/.octocode --open`.
 
-Keep this README focused on the decision-document story. Keep the detailed RFC structure, migration mechanics, and validation behavior in the agent-facing skill file and references.
+## Scripts
 
-When changing this skill, edit the repo-root `skills/octocode-rfc-generator/` copy (canonical source), then run `node packages/octocode-pi-extension/scripts/build.mjs` to sync the pi-extension mirrors. Before reporting done, run the skill linter until it reports 0 errors.
+Each takes `--help`.
+
+| Script | Purpose |
+|---|---|
+| `rfc-trace.mjs` | Traces an RFC: undefined or duplicate IDs, features without tasks or checks, forward dependencies, cycles, the critical path, uncited links and broken local links. Reads only. |
+| `render-report.mjs` | Renders saved reports as one self-contained HTML page; `--check` validates a report's header and sections; `--manifest` lists saved reports. |
+| `residue-scan.mjs` | Finds leftover tool markers, tracking parameters and placeholders in a draft. |
+
+## Troubleshooting
+
+| You see | Fix |
+|---|---|
+| `rfc-trace.mjs` exit 1 | A finding list is not empty. Fix each entry or report it; see the [trace rules](references/trace.md). |
+| `rfc-trace.mjs` exit 2 | Invalid input: unreadable file, a missing required section, a Tasks table without `Serves` or `Depends on` columns, no `F` or `T` rows, or a bad argument. |
+| `citationsNotInSources` | A linked source is not listed in Sources. Add it there. |
+| `brokenLocalLinks` | The target is missing (`notFound`, `anchorNotFound`, `lineBeyondEnd`, `referenceUndefined` or `footnoteUndefined`). Fix the link. |
+| `render-report.mjs --check` exit 2 | A header or section violates the report contract; each `violation:` line names the fix. |
+
+## Learn more
+
+- [SKILL.md](SKILL.md): the steps the agent follows.
+- [output.md](output.md): the RFC structure and language rules.
+- [references/](references/): workflow, trace rules, diagrams, questions and checklist.
+- [Octocode documentation](https://github.com/bgauryy/octocode/blob/main/docs/README.md).

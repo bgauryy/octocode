@@ -1,0 +1,114 @@
+{
+  "round": "20.2.0-2026-11-28-tool-diet-lite",
+  "passes": 1,
+  "jobs": 3,
+  "neutralCwd": "~/.cache/octocode-bench/neutral",
+  "models": {
+    "runner": "claude-sonnet-5-5",
+    "judge": "claude-opus-5-5"
+  },
+  "timeouts": {
+    "runSeconds": 900,
+    "judgeSeconds": 1500
+  },
+  "pins": {
+    "native": {
+      "path": "/Users/bgaryy/code/octocode/.octocode/octocode-dev/pins/20.2.0+7c7b6895-d26d4c97b00c/octocode-mcp",
+      "sha256": "d26d4c97b00c0e5493359b8253c290a05da641a2b2dcdd0b1282cb5f7867dfef"
+    }
+  },
+  "arms": {
+    "base": {
+      "kind": "mcp",
+      "pin": "native",
+      "instruction": "Answer using only your Octocode tools. Cite the repository, file, line and commit SHA behind each claim.",
+      "server": {
+        "command": "node",
+        "args": [
+          "{repo}/packages/octocode-benchmark/campaigns/20.2.0-2026-11-28-tool-diet/surface-proxy.mjs",
+          "node",
+          "{repo}/packages/octocode-mcp/dist/index.js",
+          "mcp"
+        ],
+        "env": {
+          "NODE_ENV": "development",
+          "OCTOCODE_NATIVE_BIN": "{pin}",
+          "OCTOCODE_HOME": "{home}",
+          "SURFACE": "{repo}/packages/octocode-benchmark/campaigns/20.2.0-2026-11-28-tool-diet/surface-base.json"
+        }
+      }
+    },
+    "cand": {
+      "kind": "mcp",
+      "pin": "native",
+      "instruction": "Answer using only your Octocode tools. Cite the repository, file, line and commit SHA behind each claim.",
+      "server": {
+        "command": "node",
+        "args": [
+          "{repo}/packages/octocode-benchmark/campaigns/20.2.0-2026-11-28-tool-diet/surface-proxy.mjs",
+          "node",
+          "{repo}/packages/octocode-mcp/dist/index.js",
+          "mcp"
+        ],
+        "env": {
+          "NODE_ENV": "development",
+          "OCTOCODE_NATIVE_BIN": "{pin}",
+          "OCTOCODE_HOME": "{home}",
+          "SURFACE": "{repo}/packages/octocode-benchmark/campaigns/20.2.0-2026-11-28-tool-diet/surface-cand.json"
+        }
+      }
+    }
+  },
+  "sets": {
+    "gh": {
+      "questions": "packages/octocode-benchmark/questions/github",
+      "ids": [
+        "Q1",
+        "Q3",
+        "Q5",
+        "Q7",
+        "Q9",
+        "Q12",
+        "Q15",
+        "Q18",
+        "Q21",
+        "Q24"
+      ],
+      "arms": {
+        "base": "all",
+        "cand": "all"
+      }
+    },
+    "lc": {
+      "questions": "packages/octocode-benchmark/questions/local-core",
+      "ids": [
+        "Q1",
+        "Q4",
+        "Q7",
+        "Q9",
+        "Q11",
+        "Q15",
+        "Q17",
+        "Q20",
+        "Q23",
+        "Q25"
+      ],
+      "arms": {
+        "base": "all",
+        "cand": "all"
+      }
+    }
+  },
+  "compare": [
+    [
+      "cand",
+      "base"
+    ]
+  ],
+  "judge": {
+    "arms": [
+      "base",
+      "cand"
+    ]
+  }
+}
