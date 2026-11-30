@@ -1,6 +1,6 @@
 # Custom script patterns
 
-> MCP note: the default `--mcp` surface is the research preset. Outside it (`script`), use `--mcp --preset full` or the typed `/cli` and `/raw` commands. Typed `script` input is `{file, acknowledge: true, connection?}`: the module runs custom code with full CDP access, so run it only for the user's task and with their consent.
+> MCP note: `script` is enabled on both MCP and `/cli`. Typed `script` input is `{file, acknowledge: true, connection?}`: the module runs custom code with full CDP access, so run it only for the user's task and with their consent.
 
 Use a script when a task needs runtime branching, traversal or an algorithm that an ordinary plan cannot express. Known dependent commands already compose with `cdp`, `$step`, `listen`, `$event` and `readStream`; use those before adding custom code. Host-side `script` runs a module; page-side `evaluate` runs an expression in the selected page realm. They have different access and scope.
 

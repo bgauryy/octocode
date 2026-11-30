@@ -287,9 +287,25 @@ test(
         );
 
         await t.test(
-          'skill returns the topic text starting at its first heading',
+          'wait supports standalone timers and live browser conditions',
           async () => {
-            const reply = await toolOk('skill', {
+            const timer = await toolOk('wait', { ms: 20 });
+            assert.equal(timer.data.waitedMs, 20);
+            const inPage = await toolOk('wait', {
+              connection,
+              role: 'button',
+              name: 'Go',
+              expression: 'document.title === "depth-fixture"',
+            });
+            assert.equal(inPage.ok, true);
+            assert.equal(inPage.flow.steps[0].data.result, true);
+          }
+        );
+
+        await t.test(
+          'schema topic returns the guide text starting at its first heading',
+          async () => {
+            const reply = await toolOk('schema', {
               topic: 'recovery',
               length: 2000,
             });

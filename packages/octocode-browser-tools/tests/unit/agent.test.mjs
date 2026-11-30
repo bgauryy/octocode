@@ -2,62 +2,57 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { chromeExtractionFields } from '../../dist/engine/chrome-contract.mjs';
 import { fixture, data, typedCli } from './agent-fixture.mjs';
 
 test('shared input validation rejects invalid windows and recipe discovery in CLI and MCP', () =>
-  fixture(
-    async ({ client, cwd, skill }) => {
-      for (const [name, input] of [
-        ['skill', { length: 20001 }],
-        ['schema', { recipe: 'page-snapshot' }],
-        ['open', { args: ['--port', '9222'], headless: false }], // legacy args field is gone
-      ]) {
-        const reply = await client.callTool({ name, arguments: input });
-        assert.equal(reply.isError, true);
-        const cli = typedCli(skill, [name, '--input', '-', '--json'], {
-          cwd,
-          input: JSON.stringify(input),
-        });
-        assert.notEqual(cli.status, 0, cli.stdout);
-        assert.equal(
-          existsSync(join(cwd, '.octocode')),
-          false,
-          'invalid input spawned an engine capture'
-        );
-      }
-      const cleanup = data(
-        await client.callTool({
-          name: 'cleanup',
-          arguments: { port: 19499, dryRun: true },
-        })
-      );
-      assert.equal(cleanup.ok, true);
-    },
-    { tools: ['devtools'] }
-  ));
-
-test('missing requested measurement evidence fails through CLI and MCP', () =>
-  fixture(
-    async ({ client, cwd, skill }) => {
-      const input = {
-        name: 'measure-query',
-        args: ['--perf', join(cwd, 'missing.json')],
-      };
-      const reply = await client.callTool({
-        name: 'helper',
-        arguments: input,
-      });
+  fixture(async ({ client, cwd, skill }) => {
+    for (const [name, input] of [
+      ['schema', { topic: 'operating', length: 20001 }],
+      ['schema', { recipe: 'page-snapshot' }],
+      ['open', { args: ['--port', '9222'], headless: false }], // legacy args field is gone
+    ]) {
+      const reply = await client.callTool({ name, arguments: input });
       assert.equal(reply.isError, true);
-      assert.match(JSON.stringify(reply), /Cannot read measurement artifact/);
-      const cli = typedCli(skill, ['helper', '--input', '-', '--json'], {
+      const cli = typedCli(skill, [name, '--input', '-', '--json'], {
         cwd,
         input: JSON.stringify(input),
       });
-      assert.notEqual(cli.status, 0);
-      assert.match(cli.stdout + cli.stderr, /Cannot read measurement artifact/);
-    },
-    { full: true, tools: ['devtools'] }
-  ));
+      assert.notEqual(cli.status, 0, cli.stdout);
+      assert.equal(
+        existsSync(join(cwd, '.octocode')),
+        false,
+        'invalid input spawned an engine capture'
+      );
+    }
+    const cleanup = data(
+      await client.callTool({
+        name: 'cleanup',
+        arguments: { port: 19499, dryRun: true },
+      })
+    );
+    assert.equal(cleanup.ok, true);
+  }));
+
+test('missing requested measurement evidence fails through CLI and MCP', () =>
+  fixture(async ({ client, cwd, skill }) => {
+    const input = {
+      name: 'measure-query',
+      args: ['--perf', join(cwd, 'missing.json')],
+    };
+    const reply = await client.callTool({
+      name: 'helper',
+      arguments: input,
+    });
+    assert.equal(reply.isError, true);
+    assert.match(JSON.stringify(reply), /Cannot read measurement artifact/);
+    const cli = typedCli(skill, ['helper', '--input', '-', '--json'], {
+      cwd,
+      input: JSON.stringify(input),
+    });
+    assert.notEqual(cli.status, 0);
+    assert.match(cli.stdout + cli.stderr, /Cannot read measurement artifact/);
+  }));
 
 test('focused public schema agrees across transports and rejects conflicting connection inputs before captures', () =>
   fixture(async ({ client, cwd, skill }) => {
@@ -101,11 +96,7 @@ test('focused public schema agrees across transports and rejects conflicting con
     assert.equal(cli.status, 0, cli.stderr);
     assert.deepEqual(JSON.parse(cli.stdout).structuredContent.data, reply.data);
     assert.deepEqual(reply.data.plan.extraction.fields, [
-      'text',
-      'href',
-      'value',
-      'role',
-      'name',
+      ...chromeExtractionFields,
     ]);
     for (const [name, example] of Object.entries(reply.data.inputExamples)) {
       if (name !== 'run') continue;

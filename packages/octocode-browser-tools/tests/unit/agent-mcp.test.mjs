@@ -3,14 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import {
-  connectStdio,
-  cliFromMcp,
-  runCli,
-  spec,
-  researchSpec,
-  presets,
-} from '../../dist/runtime.js';
+import { connectStdio, cliFromMcp, runCli, spec } from '../../dist/runtime.js';
 import { chromeCommands } from '../../dist/engine/chrome-contract.mjs';
 import { fixture, data, typedCli } from './agent-fixture.mjs';
 
@@ -30,58 +23,43 @@ const listNames = async args => {
     throw error;
   }
 };
-test('default MCP surface is the research preset; slim is a subset of it and --preset full exports the registry except the CLI-only snapshot and screenshot', async () => {
-  const research = await listNames([]);
+test('MCP surface exposes all 15 unified tools with zero presets, matching /cli spec 1:1', async () => {
+  const surface = await listNames([]);
   try {
     assert.deepEqual(
-      research.tools.map(tool => tool.name),
-      researchSpec.commands.map(command => command.name)
+      surface.tools.map(tool => tool.name),
+      spec.commands.map(command => command.name)
     );
-    assert(research.tools.length < Object.keys(chromeCommands).length);
+    assert.deepEqual(
+      surface.tools.map(tool => tool.name),
+      Object.keys(chromeCommands)
+    );
     assert.match(
-      research.client.getInstructions(),
+      surface.client.getInstructions(),
       /plans stop at the first failing step/
     );
-  } finally {
-    await research.client.close();
-  }
-  const slim = await listNames(['--mcp', '--preset', 'slim']);
-  try {
-    const names = slim.tools.map(tool => tool.name);
-    assert.deepEqual(
-      names,
-      presets.slim.commands.map(command => command.name)
-    );
-    const researchNames = researchSpec.commands.map(command => command.name);
-    assert(names.length < researchNames.length);
-    for (const name of names) assert(researchNames.includes(name), name);
-  } finally {
-    await slim.client.close();
-  }
-  const full = await listNames(['--preset', 'full']);
-  try {
-    assert.deepEqual(
-      full.tools.map(tool => tool.name),
-      presets.full.commands.map(command => command.name)
-    );
-    assert(!full.tools.some(tool => tool.name === 'snapshot'));
-    const command = full.tools.find(tool => tool.name === 'cdp');
+    assert(!surface.tools.some(tool => tool.name === 'snapshot'));
+    const command = surface.tools.find(tool => tool.name === 'cdp');
     assert(command.inputSchema.properties.method);
     assert(command.inputSchema.properties.connection);
     assert.equal(command.annotations.readOnlyHint, false);
   } finally {
-    await full.client.close();
+    await surface.client.close();
   }
 });
-test('an unknown MCP preset is refused with usage text naming every preset', async () => {
-  const result = spawnSync(process.execPath, [bin, '--preset', 'nope'], {
-    encoding: 'utf8',
-    timeout: 10000,
-  });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /Usage/);
-  for (const preset of Object.keys(presets))
-    assert.match(result.stderr, new RegExp(preset));
+test('legacy --preset and --tools flags are refused with unified MCP usage text', () => {
+  for (const args of [
+    ['--preset', 'slim'],
+    ['--mcp', '--preset', 'full'],
+    ['--mcp', '--tools', 'flows'],
+  ]) {
+    const result = spawnSync(process.execPath, [bin, ...args], {
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Usage: octocode-browser-tools --mcp/);
+  }
 });
 test('success text is the one-line compact reply itself; failure text leads with cause and next call', async () =>
   fixture(async ({ client }) => {
@@ -199,7 +177,7 @@ test('a policy refusal fails with a small payload that keeps one continuation', 
 test('MCP-to-CLI discovery and success retain structure; MCP failures retain evidence', async () =>
   fixture(async ({ client }) => {
     const imported = await cliFromMcp(client);
-    assert.equal(imported.commands.length, researchSpec.commands.length);
+    assert.equal(imported.commands.length, spec.commands.length);
     const output = [],
       errors = [];
     const ok = await runCli(
@@ -303,33 +281,48 @@ test('closing the MCP session cancels the active CLI child', async () =>
     assert.equal(readFileSync(join(cwd, 'stopped'), 'utf8'), 'yes');
   }));
 
-test('research preset exports exactly the research registry with typed filters and leaves the spec registry whole', async () => {
+test('unified MCP surface exports every contract command once with typed query filters and zero retired aliases', async () => {
   const client = await connectStdio({
     command: process.execPath,
-    args: [
-      resolve(import.meta.dirname, '../../bin/octocode-browser-tools.mjs'),
-      '--preset',
-      'research',
-    ],
+    args: [bin, '--mcp'],
   });
   try {
     const tools = (await client.listTools()).tools;
     const names = tools.map(tool => tool.name);
     assert.deepEqual(
       new Set(names),
-      new Set(researchSpec.commands.map(command => command.name))
+      new Set(spec.commands.map(command => command.name))
     );
     assert.equal(names.length, new Set(names).size);
-    assert(names.length < Object.keys(chromeCommands).length);
+    assert.equal(names.length, Object.keys(chromeCommands).length);
     assert(names.every(name => Object.hasOwn(chromeCommands, name)));
-    assert(!names.includes('cookies'));
+    for (const retired of [
+      'cookies',
+      'artifact',
+      'targets',
+      'group',
+      'dev-check',
+      'skill',
+      'snapshot',
+      'screenshot',
+    ])
+      assert(!names.includes(retired), retired);
+    for (const present of [
+      'wait',
+      'flow',
+      'check',
+      'helper',
+      'session',
+      'proxy',
+      'script',
+    ])
+      assert(names.includes(present), present);
     assert(
       tools.find(tool => tool.name === 'query').inputSchema.properties.where
     );
     assert(
       tools.find(tool => tool.name === 'query').inputSchema.properties.offset
     );
-    assert(!names.includes('artifact') && !names.includes('flow'));
     assert.deepEqual(
       spec.commands.map(command => command.name),
       Object.keys(chromeCommands)

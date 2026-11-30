@@ -67,20 +67,9 @@ function spawnSpecForArm(arm, sessionDir) {
       env: { ...process.env },
     };
   }
-  const preset =
-    arm === 'octocode-slim'
-      ? 'slim'
-      : arm === 'octocode-research'
-        ? 'research'
-        : 'full';
   return {
     command: process.execPath,
-    args: [
-      join(PKG_ROOT, 'bin/octocode-browser-tools.mjs'),
-      '--mcp',
-      '--preset',
-      preset,
-    ],
+    args: [join(PKG_ROOT, 'bin/octocode-browser-tools.mjs'), '--mcp'],
     cwd: sessionDir,
     env: { ...process.env },
   };

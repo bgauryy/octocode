@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as chromeContract from '../../dist/engine/chrome-contract.mjs';
-const { chromeCommands } = chromeContract;
+const { chromeCommands, chromeExtractionFields } = chromeContract;
 import { copyPackage } from '../copy-package.mjs';
 const skill = join(dirname(fileURLToPath(import.meta.url)), '../..');
 function fixture(fn) {
@@ -39,7 +39,7 @@ test('help and schema discover generic operations without creating browser state
     assert(schema.plan.operations.listen);
     assert(schema.plan.operations.readStream);
     // Served through typed MCP/CLI: no raw flag names beside typed examples.
-    for (const name of ['run', 'cdp', 'snapshot']) {
+    for (const name of ['run', 'cdp', 'wait', 'check']) {
       const focused = JSON.parse(call(['schema', name]).stdout);
       assert.equal(focused.connection, undefined);
       assert.equal(focused.inputs, undefined);
@@ -285,27 +285,21 @@ test('operation discovery exposes extraction vocabulary and executable public ex
     assert.equal(focused.status, 0, focused.stderr);
     const data = JSON.parse(focused.stdout);
     assert.deepEqual(Object.keys(data.plan.operations), ['extract']);
-    assert.deepEqual(data.plan.extraction.fields, [
-      'text',
-      'href',
-      'value',
-      'role',
-      'name',
-    ]);
+    assert.deepEqual(data.plan.extraction.fields, [...chromeExtractionFields]);
     assert.deepEqual(data.plan.extraction.defaults, ['text', 'href']);
     assert(data.inputExamples.run.plan.steps.length);
     const invalid = call([
       'run',
       '--json',
       JSON.stringify({
-        steps: [{ op: 'extract', selector: 'main', fields: ['html'] }],
+        steps: [{ op: 'extract', selector: 'main', fields: ['123-bad'] }],
       }),
       '--dry-run',
     ]);
     assert.equal(invalid.status, 2);
     assert.match(
       invalid.stderr,
-      /supported fields: text, href, value, role, name/
+      /Invalid extraction fields; use text, href, src, value, role, name, title, html or valid HTML attribute names/
     );
     assert(!existsSync(join(cwd, '.octocode')));
   }));

@@ -58,11 +58,7 @@ require('node:http').createServer((req, res) => {
 
 export const withSite = async (
   body,
-  {
-    startBrowser = true,
-    routes = {},
-    tools = ['flows', 'data', 'devtools'],
-  } = {}
+  { startBrowser = true, routes = {} } = {}
 ) => {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'octo-depth-')));
   mkdirSync(join(cwd, '.octocode'), { recursive: true });
@@ -87,13 +83,7 @@ export const withSite = async (
     const connection = { port };
     client = await connectStdio({
       command: process.execPath,
-      args: [
-        bin,
-        '--mcp',
-        '--preset',
-        'full',
-        ...(tools.length ? ['--tools', tools.join(',')] : []),
-      ],
+      args: [bin, '--mcp'],
       cwd,
     });
     const text = reply =>

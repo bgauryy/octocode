@@ -1,6 +1,6 @@
 # Choose a browser tool
 
-Use `run` for page interactions. For specialized captures, add `check` to your MCP preset or use the typed CLI. [Capture recipes](cdp-checks.md) · [Tool availability](../README.md#tools-and-presets)
+Use `run` for page interactions, `wait` for timers or in-browser conditions, and `check` for specialized captures (all enabled on MCP and `/cli`). [Capture recipes](cdp-checks.md) · [Unified 15-tool surface](../README.md#unified-15-tool-surface)
 
 ## Debug
 
@@ -52,12 +52,12 @@ octocode-browser-tools /raw cookies --i-understand-secrets --confirm-domains app
 octocode-browser-tools /raw cookies --i-understand-secrets --confirm-domains app.example.com --from-port 9333 --export-storage-state .octocode/octocode-browser-tools/tmp/auth.json --dry-run
 ```
 
-Typed MCP and `/cli` input for the same transfers (`acknowledgeSecrets: true` is required; `confirmDomains` needs at least one domain for `from.port` and `from.profile`; there is no `args` field):
+Typed MCP and `/cli` input for cookie transfers through `open.cookies` (`acknowledge: true` is required; `domains` needs at least one domain unless importing from `storageState`):
 
-```json chrome=cookies
-{"from":{"port":9333},"to":{"port":9222},"confirmDomains":["app.example.com"],"urls":["https://app.example.com"],"acknowledgeSecrets":true}
-{"from":{"port":9333},"confirmDomains":["app.example.com"],"exportStorageState":".octocode/octocode-browser-tools/tmp/auth.json","dryRun":true,"acknowledgeSecrets":true}
-{"from":{"storageState":".octocode/octocode-browser-tools/tmp/auth.json"},"to":{"port":9222},"acknowledgeSecrets":true}
+```json chrome=open
+{"port":9222,"url":"https://app.example.com","cookies":{"from":{"port":9333},"domains":["app.example.com"]},"acknowledge":true}
+{"port":9222,"cookies":{"from":{"port":9333},"domains":["app.example.com"],"exportStorageState":".octocode/octocode-browser-tools/tmp/auth.json","dryRun":true},"acknowledge":true}
+{"port":9222,"cookies":{"from":{"storageState":".octocode/octocode-browser-tools/tmp/auth.json"}},"acknowledge":true}
 ```
 
 Attachment requires a Chrome instance already exposing a remote-debugging endpoint. An ordinary Chrome session must be relaunched with remote debugging before attachment. After injecting, run the smallest check on `--to-port` with `--keep-tab`.

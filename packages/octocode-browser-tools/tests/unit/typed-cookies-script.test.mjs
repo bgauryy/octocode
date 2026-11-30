@@ -17,86 +17,90 @@ await build({
   format: 'esm',
   target: 'node24',
 });
-const { cookieArgs } = await import(pathToFileURL(outfile).href);
+const { engineArgs } = await import(pathToFileURL(outfile).href);
 test.after(() => rmSync(directory, { recursive: true, force: true }));
 
 const schema = name => spec.commands.find(c => c.name === name).schema;
-const typed = {
-  from: { port: 9333 },
-  to: { port: 9222 },
-  confirmDomains: ['a.example.com', 'b.example.com'],
-  urls: ['https://a.example.com'],
-  exportStorageState: 'out.json',
-  dryRun: true,
-  acknowledgeSecrets: true,
-};
 
-test('typed cookies input becomes the exact engine argv', () => {
-  assert.deepEqual(cookieArgs(typed), [
-    '--i-understand-secrets',
-    '--from-port',
-    '9333',
-    '--to-port',
+test('open.cookies, wait, and schema.topic produce the exact engine argv and stdin', () => {
+  const cookiesPayload = {
+    from: { port: 9333 },
+    domains: ['a.example.com', 'b.example.com'],
+    exportStorageState: 'out.json',
+    dryRun: true,
+  };
+  const openTransfer = engineArgs('open', {
+    port: 9222,
+    cookies: cookiesPayload,
+    acknowledge: true,
+  });
+  assert.equal(openTransfer.command, 'open');
+  assert.deepEqual(openTransfer.args, [
+    '--port',
     '9222',
-    '--confirm-domains',
-    'a.example.com,b.example.com',
-    '--urls',
-    'https://a.example.com',
-    '--export-storage-state',
-    'out.json',
-    '--dry-run',
+    '--cookies',
+    JSON.stringify(cookiesPayload),
+    '--acknowledge',
   ]);
-  assert.deepEqual(
-    cookieArgs({
-      from: { profile: 'Default', sourcePort: 9444, chromePath: '/c/chrome' },
-      to: { port: 9222 },
-      confirmDomains: ['a.example.com'],
-      acknowledgeSecrets: true,
-    }),
-    [
-      '--i-understand-secrets',
-      '--from-profile',
-      'Default',
-      '--source-port',
-      '9444',
-      '--to-port',
-      '9222',
-      '--confirm-domains',
-      'a.example.com',
-      '--chromePath',
-      '/c/chrome',
-    ]
-  );
-  assert.deepEqual(
-    cookieArgs({
-      from: { storageState: 's.json' },
-      to: { port: 9222 },
-      acknowledgeSecrets: true,
-    }),
-    [
-      '--i-understand-secrets',
-      '--from-storage-state',
-      's.json',
-      '--to-port',
-      '9222',
-    ]
-  );
+
+  const waitBrowser = engineArgs('wait', {
+    connection: { port: 9222 },
+    role: 'table',
+    name: 'API keys',
+    ms: 100,
+    timeoutMs: 4000,
+  });
+  assert.equal(waitBrowser.command, 'run');
+  assert.deepEqual(waitBrowser.args, ['--port', '9222', '--plan', '-']);
+  assert.deepEqual(JSON.parse(waitBrowser.stdin), {
+    waitMs: 4000,
+    steps: [
+      {
+        op: 'wait',
+        role: 'table',
+        name: 'API keys',
+        ms: 100,
+        timeoutMs: 4000,
+      },
+    ],
+  });
+
+  const guide = engineArgs('schema', {
+    topic: 'browser-execution',
+    offset: 100,
+    length: 500,
+  });
+  assert.deepEqual(guide, {
+    command: 'skill',
+    args: ['browser-execution', '--offset', '100', '--length', '500'],
+    stdin: undefined,
+  });
 });
 
-test('cookies has no legacy args, and refuses a missing acknowledgement and missing confirmDomains', () => {
-  const cookies = schema('cookies');
-  assert.equal(cookies.safeParse(typed).success, true);
+test('open.cookies requires acknowledge: true and domains when not using storageState', () => {
+  const open = schema('open');
+  const valid = {
+    port: 9222,
+    cookies: {
+      from: { port: 9333 },
+      domains: ['a.example.com', 'b.example.com'],
+      exportStorageState: 'out.json',
+      dryRun: true,
+    },
+    acknowledge: true,
+  };
+  assert.equal(open.safeParse(valid).success, true);
   assert.equal(
-    cookies.safeParse({ ...typed, args: ['--dry-run'] }).success,
+    open.safeParse({ ...valid, acknowledge: undefined }).success,
     false
   );
-  for (const bad of [
-    { acknowledgeSecrets: undefined },
-    { acknowledgeSecrets: false },
-    { confirmDomains: undefined },
-    { confirmDomains: [] },
-  ])
-    assert.equal(cookies.safeParse({ ...typed, ...bad }).success, false);
+  assert.equal(
+    open.safeParse({
+      ...valid,
+      cookies: { from: { port: 9333 }, domains: [] },
+    }).success,
+    false
+  );
 });
 
 test('script accepts an acknowledged typed file with connection, has no args and refuses an unacknowledged file', () => {
@@ -110,7 +114,6 @@ test('script accepts an acknowledged typed file with connection, has no args and
     true
   );
   assert.equal(script.safeParse({ file: 'probe.mjs' }).success, false);
-  // Engine-only connection flags are not typed; they stay reachable through /raw.
   for (const field of ['scriptTimeout', 'dryRun', 'noReload', 'browser'])
     assert.equal(
       script.safeParse({
@@ -122,8 +125,11 @@ test('script accepts an acknowledged typed file with connection, has no args and
       field
     );
   assert.equal(
-    script.safeParse({ file: 'probe.mjs', args: ['probe.mjs'] }).success,
+    script.safeParse({
+      file: 'probe.mjs',
+      acknowledge: true,
+      args: ['--dry-run'],
+    }).success,
     false
   );
-  assert.equal(script.safeParse({}).success, false);
 });

@@ -64,7 +64,7 @@ test(
     const connection = { port };
     const client = await connectStdio({
       command: process.execPath,
-      args: [bin, '--mcp', '--preset', 'full'],
+      args: [bin, '--mcp'],
       cwd,
     });
     // recipe, options, and a pattern the recipe's own stdout must contain only if the options arrived.

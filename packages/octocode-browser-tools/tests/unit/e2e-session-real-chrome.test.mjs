@@ -62,7 +62,10 @@ test(
     };
     try {
       assert.equal(cli('open', { port: from, headless: true, url }).ok, true);
-      const snapshot = cli('snapshot', { connection: { port: from } });
+      const snapshot = cli('run', {
+        connection: { port: from },
+        plan: { steps: [{ op: 'snapshot' }] },
+      });
       assert.match(snapshot.snapshot, /textbox "User"/);
       assert.match(snapshot.snapshot, /button "Sign in"/);
 

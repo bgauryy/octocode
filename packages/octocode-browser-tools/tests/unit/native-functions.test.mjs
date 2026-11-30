@@ -16,7 +16,9 @@ test('every command is a native function, named exactly as in MCP and /cli', () 
   );
   for (const fn of Object.values(chrome)) assert.equal(typeof fn, 'function');
   assert.equal(typeof chrome.helper, 'function');
-  assert.equal(typeof chrome.group, 'function');
+  assert.equal(typeof chrome.tabs, 'function');
+  assert.equal(typeof chrome.wait, 'function');
+  assert.equal(chrome.group, undefined);
   assert.equal(chrome['har-pager'], undefined);
 });
 
@@ -25,8 +27,11 @@ test('a native call validates input with the command schema and runs the engine'
   const previous = process.cwd();
   process.chdir(cwd);
   try {
-    await assert.rejects(() => call('targets', { extra: true }));
+    await assert.rejects(() => call('tabs', { extra: true }));
     await assert.rejects(() => call('helper', { name: 'cookies' }));
+    const timer = await chrome.wait({ ms: 10 });
+    assert.equal(timer.ok, true);
+    assert.equal(timer.data.waitedMs, 10);
     // A helper runs through the gateway: its usage is the reply.
     const usage = await chrome.helper({ name: 'prune', args: ['--help'] });
     assert.equal(usage.ok, true);

@@ -1,6 +1,6 @@
 # Browser capture recipes
 
-Use `check` in the typed CLI, the full MCP preset, or a preset with `--tools capture`. List recipes with `/cli schema --command check`. Inspect one with `/cli schema --command check --recipe page-snapshot`. In the default MCP preset you can also capture a snapshot or screenshot as a step in `run`.
+Use `check` on MCP or `/cli` (enabled on the unified tool surface). List recipes with `/cli schema --command check`. Inspect one with `/cli schema --command check --recipe page-snapshot`. You can also capture a `snapshot`, `screenshot`, or `pdf` directly as a step inside `run`.
 
 Recipes write artifacts under the workspace’s `.octocode/octocode-browser-tools/tmp/` directory. Use the paths returned in the reply.
 

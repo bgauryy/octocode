@@ -34,7 +34,7 @@ const withPage = (cdp, answers) => {
 };
 const stepsOf = read => read('browser-result.json').steps;
 
-test('evaluate records the page value in the step data and asks for by-value results', async () =>
+test('evaluate records the page value in the step data, asks for by-value results, and awaits Promises by default', async () =>
   fixture(async ({ cdp, read, sent }) => {
     withPage(cdp, { 'document.title': 'Fixture' });
     await run(cdp, {
@@ -46,13 +46,13 @@ test('evaluate records the page value in the step data and asks for by-value res
     assert.deepEqual(sent[0].params, {
       expression: 'document.title',
       returnByValue: true,
-      awaitPromise: false,
+      awaitPromise: true,
     });
   }));
 
-test('awaitPromise is passed through so a promise resolves to its value', async () =>
+test('awaitPromise can be explicitly disabled with awaitPromise: false', async () =>
   fixture(async ({ cdp, read, sent }) => {
-    withPage(cdp, { 'Promise.resolve(7)': 7 });
+    withPage(cdp, { 'Promise.resolve(7)': 7, '1 + 1': 2 });
     await run(cdp, {
       steps: [
         {
@@ -60,10 +60,17 @@ test('awaitPromise is passed through so a promise resolves to its value', async 
           expression: 'Promise.resolve(7)',
           awaitPromise: true,
         },
+        {
+          op: 'evaluate',
+          expression: '1 + 1',
+          awaitPromise: false,
+        },
       ],
     });
     assert.equal(stepsOf(read)[0].data.result, 7);
     assert.equal(sent[0].params.awaitPromise, true);
+    assert.equal(stepsOf(read)[1].data.result, 2);
+    assert.equal(sent[1].params.awaitPromise, false);
   }));
 
 test('an exception fails the step with its message; optional failure continues', async () => {

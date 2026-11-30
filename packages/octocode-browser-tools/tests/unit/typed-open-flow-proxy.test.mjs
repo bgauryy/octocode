@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { presets, researchSpec, spec } from '../../dist/runtime.js';
+import { spec } from '../../dist/runtime.js';
 import { chromePlanOperations } from '../../dist/engine/chrome-contract.mjs';
 
 const names = surface => surface.commands.map(c => c.name);
@@ -234,60 +234,67 @@ test('the engines refuse argv the typed schema never produces', () => {
   }
 });
 
-test('presets nest (slim < default < full < cli); check is in full; flow, proxy and dev-check stay on CLI / opt-in; cdp and protocol are in default', () => {
-  const [slim, research, full, cli] = [
-    presets.slim,
-    researchSpec,
-    presets.full,
-    spec,
-  ].map(names);
-  for (const [small, large] of [
-    [slim, research],
-    [research, full],
-    [full, cli],
+test('unified spec enables all 15 tools (open, tabs, wait, run, flow, check, cdp, protocol, schema, query, session, proxy, script, helper, cleanup)', () => {
+  const unified = names(spec);
+  for (const name of [
+    'open',
+    'tabs',
+    'wait',
+    'run',
+    'flow',
+    'check',
+    'cdp',
+    'protocol',
+    'schema',
+    'query',
+    'session',
+    'proxy',
+    'script',
+    'helper',
+    'cleanup',
   ]) {
-    assert.ok(small.length < large.length);
-    for (const name of small) assert.ok(large.includes(name), name);
+    assert.ok(unified.includes(name), name);
   }
-  assert.ok(!research.includes('check') && full.includes('check'));
-  assert.ok(!full.includes('flow') && cli.includes('flow'));
-  for (const name of ['proxy', 'dev-check']) {
-    assert.ok(!full.includes(name), name);
-    assert.ok(cli.includes(name), name);
-  }
-  for (const name of ['cdp', 'protocol', 'tabs']) {
-    assert.ok(research.includes(name), name);
-    assert.ok(!names(presets.slim).includes(name), name);
+  for (const retired of [
+    'dev-check',
+    'snapshot',
+    'screenshot',
+    'targets',
+    'group',
+    'cookies',
+    'artifact',
+    'skill',
+  ]) {
+    assert.ok(!unified.includes(retired), retired);
   }
 });
-test('the skill quickstart and shared instructions name only tools the default surface holds', () => {
+test('the skill quickstart references valid unified tools and plan operations', () => {
   const skill = readFileSync(
     new URL('../../skills/octocode-browser-tools/SKILL.md', import.meta.url),
     'utf8'
   );
-  // The first task section is the entry point, regardless of its heading or prose.
   const firstFlow = skill.split(/^## .+$/m)[1];
   assert.ok(firstFlow?.trim(), 'the skill needs a starting task section');
-  const research = names(researchSpec);
-  const named = (text, list) =>
-    list.filter(name => new RegExp(`(^|[^\\w-])${name}([^\\w-]|$)`).test(text));
-  const entryPoints = [...firstFlow.matchAll(/`([\w-]+)`(\s+steps?\b)?/g)];
-  assert.ok(
-    entryPoints.length,
-    'the starting section names concrete capabilities'
-  );
-  for (const [, name, step] of entryPoints) {
-    if (step) assert.ok(Object.hasOwn(chromePlanOperations, name), name);
-    else assert.ok(research.includes(name), name);
+  const unified = names(spec);
+  assert.ok(!unified.includes('snapshot') && !unified.includes('screenshot'));
+  for (const tool of [
+    'open',
+    'wait',
+    'run',
+    'check',
+    'flow',
+    'schema',
+    'query',
+    'protocol',
+    'cdp',
+    'tabs',
+  ]) {
+    assert.ok(
+      skill.includes(`\`${tool}\``) || skill.includes(`\`${tool} `),
+      tool
+    );
   }
-  // Capture operations are available through plans, not standalone MCP tools.
-  assert.ok(!research.includes('snapshot') && !research.includes('screenshot'));
-  // Hyphenated names cannot be confused with ordinary words (step, check, script).
-  const outside = names(spec).filter(
-    name => !research.includes(name) && name.includes('-')
-  );
-  // The default preset's own instructions name no tool outside the default surface.
-  assert.deepEqual(named(researchSpec.instructions, outside), []);
+  assert.ok(Object.keys(chromePlanOperations).length >= 16);
 });
 
 test('open emulation travels as one JSON flag; geolocation needs acknowledge; reset stands alone', () => {

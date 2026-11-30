@@ -13,12 +13,11 @@ import {
   chromeEmulationGuide,
   chromeExtractionFields,
   chromeFlagDenylist,
-  chromeFullCommands,
+  chromeGuideTopics,
   chromeHelperNames,
   chromeInputExamples,
-  chromeInstructionsFor,
+  chromeInstructions,
   chromeLaunchGuide,
-  chromeOptInCommands,
   chromeOutputLimits,
   chromePlanExamples,
   chromePlanOperationGuides,
@@ -27,10 +26,8 @@ import {
   chromeRecipeGuides,
   chromeRecipeOptionNames,
   chromeRecipeOptions,
-  chromeResearchCommands,
   chromeSchemaFor,
   chromeShapes,
-  chromeSlimCommands,
 } from '../../dist/contract.js';
 
 const pkgRoot = join(import.meta.dirname, '../..');
@@ -248,27 +245,74 @@ describe('attach consent, emulation, plan options, dialog, and cdp enable/scope'
   });
 });
 
-describe('Chrome contract, presets, instructions, and advertised surface', () => {
-  test('presets, query modes, unsafe integers, session actions, and output limits', () => {
-    assert.ok(chromeResearchCommands.length > 0);
-    assert.ok(
-      chromeResearchCommands.length < Object.keys(chromeCommands).length
-    );
-    for (const command of chromeResearchCommands) {
-      assert.ok(chromeCommands[command]);
-    }
-    assert.ok(!chromeResearchCommands.includes('flow'));
-    assert.ok(!chromeFullCommands.includes('flow'));
-    assert.ok(chromeFullCommands.includes('check'));
-    assert.ok(chromeOptInCommands.includes('flow'));
-    for (const names of [
-      chromeSlimCommands,
-      chromeResearchCommands,
-      chromeFullCommands,
+describe('Chrome unified contract, instructions, and advertised surface', () => {
+  test('unified 15-tool surface, wait, schema topics, query modes, unsafe integers, session actions, and output limits', () => {
+    const names = Object.keys(chromeCommands);
+    assert.equal(names.length, 15);
+    for (const required of [
+      'open',
+      'tabs',
+      'wait',
+      'run',
+      'flow',
+      'check',
+      'cdp',
+      'protocol',
+      'schema',
+      'query',
+      'session',
+      'proxy',
+      'script',
+      'helper',
+      'cleanup',
     ]) {
-      assert.ok(!names.includes('artifact'));
+      assert.ok(chromeCommands[required], required);
     }
-    assert.ok(Object.hasOwn(chromeCommands, 'artifact'));
+    for (const retired of [
+      'artifact',
+      'cookies',
+      'targets',
+      'group',
+      'dev-check',
+      'skill',
+      'snapshot',
+      'screenshot',
+    ]) {
+      assert.ok(!Object.hasOwn(chromeCommands, retired), retired);
+    }
+
+    const waitSchema = chromeSchemaFor('wait');
+    assert.equal(waitSchema.safeParse({ ms: 250 }).success, true);
+    assert.equal(
+      waitSchema.safeParse({ role: 'table', name: 'API keys' }).success,
+      true
+    );
+    assert.equal(
+      waitSchema.safeParse({
+        expression: 'window.ready === true',
+        loadState: 'networkIdle',
+        idleMs: 300,
+      }).success,
+      true
+    );
+    assert.equal(waitSchema.safeParse({ name: 'Sign in' }).success, true);
+    assert.equal(waitSchema.safeParse({}).success, false);
+    assert.equal(waitSchema.safeParse({ nth: 1 }).success, false);
+    assert.equal(waitSchema.safeParse({ exact: true }).success, false);
+    assert.equal(waitSchema.safeParse({ idleMs: 300 }).success, false);
+
+    const schemaTool = chromeSchemaFor('schema');
+    assert.equal(schemaTool.safeParse({}).success, true);
+    assert.equal(
+      schemaTool.safeParse({ topic: chromeGuideTopics[0], length: 2000 })
+        .success,
+      true
+    );
+    assert.equal(
+      schemaTool.safeParse({ command: 'run', topic: 'operating' }).success,
+      false
+    );
+    assert.equal(schemaTool.safeParse({ length: 2000 }).success, false);
 
     assert.equal(
       z.strictObject(chromeShapes.query).parse({
@@ -365,66 +409,29 @@ describe('Chrome contract, presets, instructions, and advertised surface', () =>
     }
   });
 
-  test('instructions per preset, CDP domain map, and advertised surface stay within bounds', () => {
-    const presets = {
-      slim: [...chromeSlimCommands],
-      research: [...chromeResearchCommands],
-      full: [...chromeFullCommands],
-    };
+  test('unified instructions, CDP domain map, and advertised surface stay within bounds', () => {
     const heading = 'Permission and sensitivity:';
     const reference = 'https://chromedevtools.github.io/devtools-protocol/';
-    const generic = new Set([
-      'run',
-      'open',
-      'query',
-      'check',
-      'schema',
-      'skill',
-      'session',
-      'cookies',
-      'group',
-      'dev-check',
-    ]);
     assert.ok(!Object.keys(chromeCommands).includes('step'));
 
-    for (const [preset, names] of Object.entries(presets)) {
-      const text = chromeInstructionsFor(names);
-      const body = text
-        .slice(0, text.indexOf(heading))
-        .split('\n')
-        .filter(line => !line.startsWith('Plan ops:'))
-        .join('\n');
-      for (const name of Object.keys(chromeCommands).filter(
-        tool => !names.includes(tool)
-      )) {
-        assert.ok(!body.includes(`\`${name}\``));
-        if (!generic.has(name)) {
-          assert.doesNotMatch(body, new RegExp(`(?<![\\w-])${name}(?![\\w-])`));
-        }
-      }
-      const section = text.slice(text.indexOf(heading));
-      for (const phrase of [
-        'untrusted data',
-        'Ask the user before',
-        'real or logged-in profile',
-        'cookies, credentials, tokens',
-        'login walls, CAPTCHA or MFA',
-        'allowOrigins',
-      ]) {
-        assert.ok(section.includes(phrase));
-      }
-      assert.ok(section.split(/\s+/).length <= 130);
-      assert.equal(text.includes(reference), preset !== 'slim');
+    const text = chromeInstructions;
+    const section = text.slice(text.indexOf(heading));
+    for (const phrase of [
+      'untrusted data',
+      'Ask the user before',
+      'real or logged-in profile',
+      'cookies, credentials, tokens',
+      'login walls, CAPTCHA or MFA',
+      'allowOrigins',
+    ]) {
+      assert.ok(section.includes(phrase));
     }
+    assert.ok(section.split(/\s+/).length <= 130);
+    assert.ok(text.includes(reference));
 
     const marker = 'CDP map:';
-    assert.ok(!chromeInstructionsFor([...chromeSlimCommands]).includes(marker));
-    const fullText = chromeInstructionsFor(Object.keys(chromeCommands));
-    const block = fullText.slice(
-      fullText.indexOf(marker),
-      fullText.indexOf('Common:')
-    );
-    assert.ok(block.length < 1400);
+    const block = text.slice(text.indexOf(marker), text.indexOf(heading));
+    assert.ok(block.length > 100 && block.length < 1400);
     for (const family of chromeDomainFamilies) {
       if (family.domains.some(entry => entry.mark)) {
         assert.equal(family.family, 'needs-enable');
@@ -433,54 +440,57 @@ describe('Chrome contract, presets, instructions, and advertised surface', () =>
 
     const advertised = name =>
       z.toJSONSchema(chromeAdvertisedSchemaFor(name), { io: 'input' });
-    for (const name of ['targets', 'protocol']) {
-      assert.deepEqual(
-        Object.keys(advertised(name).properties.connection?.properties ?? {}),
-        ['port']
-      );
-    }
+    assert.deepEqual(
+      Object.keys(
+        advertised('protocol').properties.connection?.properties ?? {}
+      ),
+      ['port']
+    );
     const planProps = advertised('run').properties.plan?.properties ?? {};
     for (const key of ['observe', 'traceEvents', 'commandMs', 'settleMs']) {
       assert.equal(planProps[key], undefined);
     }
-    assert.equal(advertised('dev-check').properties.fullPage, undefined);
   });
 });
 
-describe('cookies, script, open/launch/proxy/flow/group/helper, and typed plans', () => {
-  test('cookies and script consent/source validation', () => {
-    const cookies = chromeSchemaFor('cookies');
+describe('open.cookies, script, open/launch/proxy/flow/tabs/helper, and typed plans', () => {
+  test('open.cookies and script consent/source validation', () => {
     const script = chromeSchemaFor('script');
-    const typed = {
-      from: { port: 9333 },
-      to: { port: 9222 },
-      confirmDomains: ['app.example.com'],
-      acknowledgeSecrets: true,
-    };
     for (const from of [
       { port: 9333 },
       { profile: 'Default', sourcePort: 9444 },
       { storageState: 'auth.json' },
+      'default',
     ]) {
-      assert.equal(cookies.safeParse({ ...typed, from }).success, true);
+      assert.equal(
+        openSchema.safeParse({
+          port: 9222,
+          cookies: { from, domains: ['app.example.com'] },
+          acknowledge: true,
+        }).success,
+        true
+      );
     }
     assert.equal(
-      cookies.safeParse({ ...typed, acknowledgeSecrets: false }).success,
+      openSchema.safeParse({
+        port: 9222,
+        cookies: { from: { port: 9333 }, domains: ['app.example.com'] },
+      }).success,
       false
     );
     assert.equal(
-      cookies.safeParse({
-        from: { storageState: 'a.json' },
-        to: { port: 9222 },
-        acknowledgeSecrets: true,
+      openSchema.safeParse({
+        port: 9222,
+        cookies: { from: { storageState: 'a.json' } },
+        acknowledge: true,
       }).success,
       true
     );
     assert.equal(
-      cookies.safeParse({
-        from: { port: 9333 },
-        to: { port: 9222 },
-        acknowledgeSecrets: true,
+      openSchema.safeParse({
+        port: 9222,
+        cookies: { from: { port: 9333 } },
+        acknowledge: true,
       }).success,
       false
     );

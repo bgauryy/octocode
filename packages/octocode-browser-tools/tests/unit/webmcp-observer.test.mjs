@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
-import { connectStdio, presets } from '../../dist/runtime.js';
+import { connectStdio } from '../../dist/runtime.js';
 import {
   formatWebMcpLine,
   isConsequentialWebMcpTool,
@@ -26,41 +26,39 @@ const chromeCandidates = [
 ];
 const skipChrome = !chromeCandidates.some(existsSync) && 'no Chrome installed';
 
-test('MCP instructions embed Web Agent Discovery Paths and WebMCP across every preset', async () => {
-  for (const preset of Object.keys(presets)) {
-    const client = await connectStdio({
-      command: process.execPath,
-      args: [bin, '--mcp', '--preset', preset],
-    });
-    try {
-      const instructions = client.getInstructions() ?? '';
-      for (const expected of [
-        '/.well-known/agent-card.json (A2A v1.0 | Prod)',
-        '/.well-known/mcp.json (MCP | Active)',
-        '/.well-known/agents.json | /agents.json (Arazzo/A2A | Emerging)',
-        '/.well-known/ard.json (ARD v0.91 | Proposal)',
-        '/llms.txt | /llms-full.txt (llms.txt | De facto)',
-        '/agents.txt (agents.txt | Draft)',
-        '/robots.txt (RFC 9309 | Standard)',
-        '/.well-known/ai-plugin.json (OpenAI | Deprecated)',
-        'WebMCP (In-Browser Client Tools — W3C Draft)',
-        'document.modelContext',
-        'form[toolname][tooldescription]',
-        'WebMCP.enable',
-        'WebMCP.invokeTool',
-        'op: "webmcp"',
-        'readOnlyHint',
-        'consequentialHint',
-        'toolautosubmit',
-      ]) {
-        assert.ok(
-          instructions.includes(expected),
-          `${preset} instructions missing: ${expected}`
-        );
-      }
-    } finally {
-      await client.close();
+test('MCP instructions embed Web Agent Discovery Paths and WebMCP on the unified surface', async () => {
+  const client = await connectStdio({
+    command: process.execPath,
+    args: [bin, '--mcp'],
+  });
+  try {
+    const instructions = client.getInstructions() ?? '';
+    for (const expected of [
+      '/.well-known/agent-card.json (A2A v1.0 | Prod)',
+      '/.well-known/mcp.json (MCP | Active)',
+      '/.well-known/agents.json | /agents.json (Arazzo/A2A | Emerging)',
+      '/.well-known/ard.json (ARD v0.91 | Proposal)',
+      '/llms.txt | /llms-full.txt (llms.txt | De facto)',
+      '/agents.txt (agents.txt | Draft)',
+      '/robots.txt (RFC 9309 | Standard)',
+      '/.well-known/ai-plugin.json (OpenAI | Deprecated)',
+      'WebMCP (In-Browser Client Tools — W3C Draft)',
+      'document.modelContext',
+      'form[toolname][tooldescription]',
+      'WebMCP.enable',
+      'WebMCP.invokeTool',
+      'op: "webmcp"',
+      'readOnlyHint',
+      'consequentialHint',
+      'toolautosubmit',
+    ]) {
+      assert.ok(
+        instructions.includes(expected),
+        `instructions missing: ${expected}`
+      );
     }
+  } finally {
+    await client.close();
   }
 });
 

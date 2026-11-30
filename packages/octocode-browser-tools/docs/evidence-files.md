@@ -2,7 +2,7 @@
 
 Captures stay in the run folder. The reply's `evidence` path names the JSON manifest, not a directory; `files` lists artifact paths relative to the workspace. Search those files or their containing run folder before reading content. Keep the workspace unchanged when resolving a returned relative path.
 
-`check` is available in the full MCP preset, with `--tools check`, or through `/cli`. Discover a recipe's exact option names with `schema --command check --recipe <name> --json`; typed `check` inputs put these names under `options`.
+`check` is enabled on both MCP and `/cli`. Discover a recipe's exact option names with `/cli schema --command check --recipe <name> --json`; typed `check` inputs put these names under `options`.
 
 ## What saves what
 

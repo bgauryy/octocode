@@ -16,14 +16,14 @@ const run = args =>
 
 test('a command word runs the CLI command, the same as with /cli', () => {
   for (const args of [
-    ['dev-check', '--help'],
-    ['help', 'dev-check'],
+    ['wait', '--help'],
+    ['help', 'wait'],
   ]) {
     const bare = run(args);
     const prefixed = run(['/cli', ...args]);
     assert.equal(bare.status, 0, bare.stderr);
     assert.equal(bare.stdout, prefixed.stdout);
-    assert.match(bare.stdout, /dev-check --url/);
+    assert.match(bare.stdout, /wait.*--ms/s);
   }
 });
 
@@ -31,11 +31,14 @@ test('an unknown command word is refused by the CLI, not answered with the MCP u
   const r = run(['nosuch']);
   assert.equal(r.status, 2);
   assert.match(r.stderr + r.stdout, /Unknown command: nosuch/);
-  assert.doesNotMatch(r.stderr + r.stdout, /Usage: --mcp/);
+  assert.doesNotMatch(
+    r.stderr + r.stdout,
+    /Usage: octocode-browser-tools --mcp/
+  );
 });
 
 test('flags still start the MCP server and a bad flag gets the MCP usage', () => {
   const r = run(['--preset', 'nosuch']);
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /Usage: --mcp/);
+  assert.match(r.stderr, /Usage: octocode-browser-tools --mcp/);
 });

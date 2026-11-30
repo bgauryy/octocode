@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { presets, spec, withTools } from '../../dist/runtime.js';
+import { spec } from '../../dist/runtime.js';
 import {
   chromeCommands,
   chromeHelperNames,
@@ -34,7 +34,7 @@ const run = (file, args) =>
   spawnSync(process.execPath, [engine(file), ...args], { encoding: 'utf8' });
 const names = surface => surface.commands.map(c => c.name);
 
-test('the helper gateway replaces the nine args-only tools and is opt-in via --tools devtools', () => {
+test('the helper gateway replaces the nine args-only tools and is enabled on the unified surface', () => {
   assert.ok(chromeHelperNames.length > 0);
   for (const name of chromeHelperNames) {
     assert.ok(!names(spec).includes(name), name);
@@ -47,10 +47,7 @@ test('the helper gateway replaces the nine args-only tools and is opt-in via --t
       name
     );
   }
-  assert.ok(names(withTools('full', ['devtools'])).includes('helper'));
-  assert.ok(!names(presets.full).includes('helper'));
-  assert.ok(!names(presets.research).includes('helper'));
-  assert.ok(!names(presets.slim).includes('helper'));
+  assert.ok(names(spec).includes('helper'));
 });
 
 test('helper runs the named engine command with its own arguments', () => {
@@ -65,9 +62,9 @@ test('helper runs the named engine command with its own arguments', () => {
     assert.equal(schema('helper').safeParse(bad).success, false);
 });
 
-test('group maps to its action then name, urls, flags and the port', () => {
+test('tabs group actions map to engine group action, name, urls, flags and port', () => {
   assert.deepEqual(
-    argv('group', {
+    argv('tabs', {
       action: 'open',
       name: 'g1',
       urls: ['https://a.example.com', 'about:blank'],
@@ -91,28 +88,28 @@ test('group maps to its action then name, urls, flags and the port', () => {
       stdin: undefined,
     }
   );
-  assert.deepEqual(argv('group', { action: 'open', port: 9222 }).args, [
+  assert.deepEqual(argv('tabs', { action: 'open', port: 9222 }).args, [
     'open',
     '--port',
     '9222',
   ]);
   assert.deepEqual(
-    argv('group', { action: 'open', private: false, port: 9222 }).args,
+    argv('tabs', { action: 'open', private: false, port: 9222 }).args,
     ['open', '--no-private', '--port', '9222']
   );
   assert.deepEqual(
-    argv('group', { action: 'close', name: 'g1', tab: 'T1', port: 9222 }).args,
+    argv('tabs', { action: 'close', name: 'g1', tab: 'T1', port: 9222 }).args,
     ['close', '--name', 'g1', '--tab', 'T1', '--port', '9222']
   );
-  assert.deepEqual(argv('group', { action: 'list', port: 9222 }).args, [
+  assert.deepEqual(argv('tabs', { action: 'groups', port: 9222 }).args, [
     'list',
     '--port',
     '9222',
   ]);
 });
 
-test('the mapped group argv passes the engine parser and reaches the group engine', () => {
-  const { args } = argv('group', {
+test('the mapped tabs group argv passes the engine parser and reaches the group engine', () => {
+  const { args } = argv('tabs', {
     action: 'add',
     name: 'g1',
     urls: ['https://a.example.com'],

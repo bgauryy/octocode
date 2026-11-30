@@ -98,7 +98,7 @@ test(
     const connection = { port };
     const client = await connectStdio({
       command: process.execPath,
-      args: [bin, '--mcp', '--preset', 'full', '--tools', 'flows,devtools'],
+      args: [bin, '--mcp'],
       cwd,
     });
     const read = file => readFileSync(join(cwd, file), 'utf8');
@@ -334,7 +334,7 @@ test('browser-free success replies are compact and name only existing workspace 
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'octo-reply-free-')));
   const client = await connectStdio({
     command: process.execPath,
-    args: [bin, '--mcp', '--preset', 'full', '--tools', 'flows,devtools'],
+    args: [bin, '--mcp'],
     cwd,
   });
   try {

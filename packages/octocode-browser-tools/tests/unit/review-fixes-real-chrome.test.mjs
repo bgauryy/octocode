@@ -181,7 +181,7 @@ test('next-step help on a real Chrome', { skip, timeout: 280000 }, async t => {
         });
         assert.match(
           neither.refused ?? JSON.stringify(neither),
-          /wait needs after: \{text\|selector\|url\} \(or value for text\)/
+          /wait needs a target .* condition .* or timer \(ms\)/
         );
       }
     );

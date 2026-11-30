@@ -178,6 +178,7 @@ export async function flowPage(
     if (
       source.status === 'complete' &&
       !source.condition &&
+      !(source.op === 'wait' && source.data) &&
       typeof source.op === 'string' &&
       ['act', 'wait', 'waitEvent', 'listen'].includes(source.op)
     )

@@ -61,8 +61,14 @@ test(
       const calls = {
         protocol: () =>
           ok('protocol', { member: 'DOM.querySelector', connection }),
-        schema: () => ok('schema', { command: 'run' }),
-        skill: () => ok('skill', { topic: 'recovery', length: 500 }),
+        wait: async () => {
+          await ok('wait', { ms: 10 });
+          return ok('wait', { connection, role: 'button', name: 'Go' });
+        },
+        schema: async () => {
+          await ok('schema', { command: 'run' });
+          return ok('schema', { topic: 'recovery', length: 500 });
+        },
         query: async () => {
           await ok('query', {
             file: seed.evidence,

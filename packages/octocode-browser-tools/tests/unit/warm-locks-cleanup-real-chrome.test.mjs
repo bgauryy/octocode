@@ -310,8 +310,8 @@ test(
 
         // First call warms the sandboxed worker; subsequent calls run over IPC with zero spawns.
         const tCold0 = performance.now();
-        const firstTargets = await chrome.targets({
-          connection: { port: portA },
+        const firstTargets = await chrome.tabs({
+          port: portA,
         });
         const coldMs = performance.now() - tCold0;
         assert.equal(firstTargets.ok, true);
@@ -319,7 +319,7 @@ test(
         const warmLatencies = [];
         for (let i = 0; i < 4; i++) {
           const t0 = performance.now();
-          const tReply = await chrome.targets({ connection: { port: portA } });
+          const tReply = await chrome.tabs({ port: portA });
           warmLatencies.push(performance.now() - t0);
           assert.equal(tReply.ok, true);
         }
@@ -379,12 +379,14 @@ test(
         });
         assert.equal(cdpReply.ok, true);
 
-        const snapReply = await chrome.snapshot({
+        const snapReply = await chrome.check({
+          recipe: 'page-snapshot',
           connection: { port: portA },
         });
         assert.equal(snapReply.ok, true);
 
-        const shotReply = await chrome.screenshot({
+        const shotReply = await chrome.check({
+          recipe: 'page-screenshot',
           connection: { port: portA },
         });
         assert.equal(shotReply.ok, true);

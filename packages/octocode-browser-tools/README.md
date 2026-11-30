@@ -1,8 +1,8 @@
 # @octocodeai/octocode-browser-tools
 
-**A Chrome MCP built from the ground up for AI agents** — not a human QA test runner wrapped in MCP. **Octocode Browser Tools** connects Claude Code, Cursor, Codex, Gemini, Windsurf, or your terminal directly to Chrome over the [Chrome DevTools Protocol (CDP)](https://chromedevtools.github.io/devtools-protocol/), giving coding agents a lean 8-tool default surface, one-call UI plans, automatic **WebMCP** tool detection & invocation, built-in web-agent HTTP discovery guidance, long multi-page flows, smart lossless pagination, full live CDP access, TypeScript source-map attribution, and isolated personal-Chrome sessions.
+**A Chrome MCP built from the ground up for AI agents** — not a human QA test runner wrapped in MCP. **Octocode Browser Tools** connects Claude Code, Cursor, Codex, Gemini, Windsurf, or your terminal directly to Chrome over the [Chrome DevTools Protocol (CDP)](https://chromedevtools.github.io/devtools-protocol/), giving coding agents one unified 15-tool surface (all tools enabled on MCP and `/cli`), first-class browser & timer `wait`, one-call UI plans, automatic **WebMCP** tool detection & invocation, built-in web-agent HTTP discovery guidance, long multi-page flows, smart lossless pagination, full live CDP access, TypeScript source-map attribution, and isolated personal-Chrome sessions.
 
-[Built for agents](#chrome-mcp-built-for-agents) · [Quick start](#quick-start) · [Benchmarks](#benchmarks) · [Full CDP support](#full-chrome-devtools-protocol-cdp-support) · [WebMCP & agent discovery](#webmcp-and-web-agent-discovery) · [Complete feature matrix](#complete-feature-matrix) · [How a session works](#how-a-session-works) · [Tools and presets](#tools-and-presets) · [Agent skill](#agent-skill)
+[Built for agents](#chrome-mcp-built-for-agents) · [Quick start](#quick-start) · [Benchmarks](#benchmarks) · [Full CDP support](#full-chrome-devtools-protocol-cdp-support) · [WebMCP & agent discovery](#webmcp-and-web-agent-discovery) · [Complete feature matrix](#complete-feature-matrix) · [How a session works](#how-a-session-works) · [Unified 15-tool surface](#unified-15-tool-surface) · [Agent skill](#agent-skill)
 
 ---
 
@@ -54,16 +54,16 @@ Evaluated head-to-head against `@playwright/mcp@0.0.86` across **[7 end-to-end w
 | **Factual accuracy**                          | `██████████` **`70 / 70` (`100%`)**       | `██████████` **`70 / 70` (`100%`)**   | Tied (`100%` across SaaS, `nodejs.org`, and `react.dev`)             |
 | **Per-call engine speed** _(lower is faster)_ | `█████░░░░░` **`336 ms/call`**            | `██████████` `656 ms/call`            | **`2.14x` faster** (`0.47x` geomean; **`27.9s` vs `42.6s`**)         |
 | **Cold `flash` input & turns** _(no skill)_   | `████████░░` **`382k` tok (`99` turns)**  | `██████████` `457k` tok (`117` turns) | **`16.4%` leaner & `18` fewer turns** (`781k` vs `913k` billed)      |
-| **Connect schema (`slim`/`research`/`full`)** | `█████░░░░░` **`2,913`–`4,878` tok**      | `██████████` `5,300` tok              | **`45%` / `18%` / `8%` smaller** (leaner even on `full`, incl. docs) |
+| **Served tool schemas (`15` unified tools)**  | `█████████░` **`5,205` tok**              | `██████████` `5,300` tok              | **Smaller than Playwright (`25` tools) with all `15` tools enabled** |
 | **Sandboxed tasks (`0` unsafe host code)**    | `██████████` **`7 / 7` (`100%`)**         | `████░░░░░░` `3 / 7` (`43%`)          | **`0` vs `6` `browser_run_code_unsafe` escapes**                     |
 | **`react.dev` `8,742`-node AX audit**         | `█░░░░░░░░░` **`~600 B` (`query`)**       | `██████████` `~3 MB` (`+30` reads)    | Disk-backed pagination keeps model context clean                     |
 
 ```mermaid
 xychart-beta
-    title "Served MCP schema tokens on connect (lower is leaner)"
-    x-axis ["Octocode slim (4)", "Octocode research (8)", "Octocode full (9)", "Playwright MCP (25)"]
+    title "Served MCP tool schema tokens on connect (lower is leaner)"
+    x-axis ["Octocode unified (15 tools)", "Playwright MCP (25 tools)"]
     y-axis "estimated tokens (chars / 4)" 0 --> 6000
-    bar [2913, 4368, 4878, 5300]
+    bar [5205, 5300]
 ```
 
 ### Benchmark tasks at a glance
@@ -107,7 +107,7 @@ Before scraping brittle DOM elements, agents connected to Octocode receive built
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **WebMCP enabled by default (`open`)**   | Fresh `open` launches Chrome with `--enable-features=WebMCP`; Origin-Trial tabs (`document.modelContext`) and declarative HTML `form[toolname][tooldescription]` also work on attached browsers.          |
 | **Automatic check & agent notification** | `open` (`webmcpTools`), `run` (`flow.webmcpTools` + `warnings`), `snapshot` (`[WEBMCP]`), and `dev-check` report registered page tools and parameter signatures without extra probe calls.                |
-| **1-call `{ op: "webmcp" }` in `run`**   | Available in **all presets** (`slim`, `research`, `full`): omit `name` to list tools + `inputSchema`, or pass `name` + `input` (`$step`/`$event` refs supported) to invoke over `WebMCP.invokeTool`.      |
+| **1-call `{ op: "webmcp" }` in `run`**   | Always enabled: omit `name` to list tools + `inputSchema`, or pass `name` + `input` (`$step`/`$event` refs supported) to invoke over `WebMCP.invokeTool`.                                                 |
 | **Session-aware consent & form rules**   | Page tools inherit the active login session: outputs are marked `untrustedContent: true`, non-`readOnlyHint` / `consequentialHint` tools require `acknowledge: true`, and manual forms report `prefilled`. |
 | **HTTP agent discovery in MCP prompt**   | Server `instructions` index `/.well-known/agent-card.json` (A2A v1.0), `/.well-known/mcp.json`, `/.well-known/agents.json` (Arazzo), `/.well-known/ard.json`, `/llms.txt`, `/agents.txt`, & `/robots.txt`. |
 
@@ -119,7 +119,7 @@ Before scraping brittle DOM elements, agents connected to Octocode receive built
 
 | Capability                              | What is included                                                                                                                                                                                                 | Guide                                      |
 | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| **16-op `run` plans**                   | `goto`, `history` (`back`/`forward`), `reload`, `act` (`13` actions), `wait`, `extract`, `webmcp`, `evaluate`, `cdp`, `protocol`, `listen`, `waitEvent`, `readStream`, `snapshot`, `screenshot`, `pdf`.          | [Browser plans](docs/browser-execution.md) |
+| **16-op `run` plans & `wait`**          | `goto`, `history` (`back`/`forward`), `reload`, `act` (`15` actions incl. `rightclick` & `holdMs`), `wait` (timer `ms` + conditions), `extract` (incl. HTML attrs), `webmcp`, `evaluate` (awaits Promises), `cdp`, `protocol`, `listen`, `waitEvent`, `readStream`, `snapshot`, `screenshot`, `pdf`. | [Browser plans](docs/browser-execution.md) |
 | **Verified user events & frames**       | Actionability + scroll-offset hit testing, `nth` & `exact` locators, untargeted modal keys (`Escape`), custom `<button>` file-chooser uploads, drag-and-drop, and same-origin or cross-origin OOPIF `<iframe>`s. | [Browser plans](docs/browser-execution.md) |
 | **Prerender swaps, FedCM & triage**     | Automatic WebSocket rebinding across Speculation Rules prerender target swaps, passive native FedCM sign-in chooser detection, and 1-turn failure diagnostics (`.ts`-mapped exceptions, console, `4xx`/`5xx`).   | [Error recovery](docs/recovery.md)         |
 | **Long flows without rigid caps**       | Step-governed deadlines with **no arbitrary whole-plan timer**; `optional: true` skips non-critical steps while `optional: "break"` cleanly ends multi-page loops (`paginate-list`) with zero duplicate reads.   | [Reusable flows](docs/flows.md)            |
@@ -169,17 +169,18 @@ flowchart LR
 
 ---
 
-## Tools and presets
+## Unified 15-tool surface
 
-Pick the preset that matches how much surface you want the model to load:
+Every tool is enabled on both MCP and `/cli` (`5,205` served tool tokens total — zero presets or opt-in flags needed):
 
-| Preset                     | Tools | Best for                                                     | What is included                                                                                                                  |
-| -------------------------- | ----: | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| **`slim`**                 |     4 | Fast everyday UI, WebMCP & reading (`2,913` tok)             | `open` (headless isolated by default; approved `cookies` + `Octocode🐙` group when signed in), `run`, `query`, `cleanup`          |
-| **`research`** _(default)_ |     8 | UI + WebMCP + unified `tabs` + live CDP (`4,368` tok)        | `slim` + `tabs` (list tabs or manage `'Octocode🐙'` & private groups), `protocol`, `cdp`, `schema`                                |
-| **`full`**                 |     9 | Full DevTools suite, `dev-check` & 29 recipes (`4,878` tok)  | `research` + `check` (29 recipes: `dev-check`, `coverage`, `webmcp-tools`, `source-map`, `storage-dump`, `trace-capture`, & more) |
+| Family | Tools | What they do |
+| --- | --- | --- |
+| **Browser & tabs** | `open`, `tabs`, `cleanup` | Launch/reuse headless or visible Chrome (plus approved `cookies` & `'Octocode🐙'`), list tabs or manage isolated tab groups, and stop/prune session resources. |
+| **Wait, plans & flows** | `wait`, `run`, `flow` | Standalone or in-browser condition & timer `wait`, 16-op `run` plans (`act` `rightclick`/`holdMs`, `evaluate` Promise awaiting, `extract` HTML attributes, `webmcp`), and 41 reusable `flow`s. |
+| **DevTools & live CDP** | `check`, `cdp`, `protocol`, `schema` | 29 DevTools `check` recipes (`dev-check`, `coverage`, `source-map`, `storage-dump`, `trace-capture`), single `cdp` calls, live Chrome `protocol` reflection, and `schema` (inputs + 19 `topic` guides). |
+| **Evidence & sessions** | `query`, `session`, `proxy`, `script`, `helper` | Lossless `query` pagination (rows & byte windows), durable `.octocode/browser/<id>` `session`s, loopback `proxy`, consent-gated `script`, and offline saved-evidence `helper`s. |
 
-Switch presets by adding `"--mcp", "--preset", "slim"` (or `"full"`) to your MCP `args`, or opt in to specialist tool groups (`capture` -> `check`, `flows` -> `flow`, `data` -> `session,script`, `devtools` -> `proxy,helper,skill`) onto any preset with `"--mcp", "--tools", "capture,flows"`. Every tool and CLI-only shortcut (`dev-check`, `snapshot`, `screenshot`, `cookies`, `targets`, `group`, `artifact`) also runs directly from `/cli`. [CLI inputs and MCP flags](docs/mcp-cli.md) · [Choosing the right tool](docs/intents.md)
+[CLI inputs and output envelopes](docs/mcp-cli.md) · [Choosing the right tool](docs/intents.md)
 
 ---
 
@@ -201,7 +202,8 @@ Every MCP tool is also available directly from your terminal (`/cli` is optional
 
 ```sh
 npx -y @octocodeai/octocode-browser-tools --help
-npx -y @octocodeai/octocode-browser-tools dev-check --url http://127.0.0.1:3000 --wait-until networkIdle --json
+npx -y @octocodeai/octocode-browser-tools wait --ms 250 --json
+npx -y @octocodeai/octocode-browser-tools check --recipe dev-check --options '{"DEV_URL":"http://127.0.0.1:3000","DEV_WAIT_UNTIL":"networkIdle"}' --json
 ```
 
 ```js

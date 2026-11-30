@@ -399,9 +399,7 @@ export const chromeShapes = {
     ...core,
     ms: positive
       .optional()
-      .describe(
-        'Timer pause in ms (runs without a browser when used alone; settles after condition when combined).'
-      ),
+      .describe('Timer pause in ms (standalone or after condition).'),
     ref: z.string().min(1).optional().describe('eN ref from latest snapshot.'),
     selector: z
       .string()
@@ -423,53 +421,38 @@ export const chromeShapes = {
       .int()
       .nonnegative()
       .optional()
-      .describe('0-based index when multiple elements match.'),
-    exact: z
-      .boolean()
-      .optional()
-      .describe('Require exact accessible name match.'),
+      .describe('0-based match index.'),
+    exact: z.boolean().optional().describe('Exact name match.'),
     value: z
       .union([z.string(), z.number(), z.boolean()])
       .optional()
-      .describe('Visible text inside target or page.'),
-    text: z
-      .string()
-      .min(1)
-      .optional()
-      .describe('Visible text anywhere on the page.'),
-    url: z
-      .string()
-      .min(1)
-      .optional()
-      .describe('Exact URL, path or pathname substring.'),
+      .describe('Expected element/page text.'),
+    text: z.string().min(1).optional().describe('Visible page text.'),
+    url: z.string().min(1).optional().describe('URL, path or substring.'),
     expression: z
       .string()
       .min(1)
       .optional()
-      .describe('JS predicate evaluated (awaiting Promises) until truthy.'),
+      .describe('JS predicate (awaits Promises) until truthy.'),
     loadState: z
       .enum(['load', 'networkIdle'])
       .optional()
-      .describe('Wait for document load or networkIdle.'),
+      .describe('Document load or networkIdle.'),
     idleMs: z
       .number()
       .int()
       .nonnegative()
       .optional()
-      .describe('Quiet network window in ms for networkIdle (default 500).'),
+      .describe('Quiet ms for networkIdle (default 500).'),
     frame: z
       .strictObject({
-        id: z.string().min(1).optional(),
-        url: z.string().min(1).optional(),
-        selector: z.string().min(1).optional(),
+        id: z.string().min(1).optional().describe('Frame target ID.'),
+        url: z.string().min(1).optional().describe('Frame URL substring.'),
+        selector: z.string().min(1).optional().describe('iframe CSS selector.'),
       })
       .optional()
-      .describe(
-        "Frame scope object: {url:'substr'}, {id}, or {selector:'css'}."
-      ),
-    timeoutMs: positive
-      .optional()
-      .describe('Condition deadline in ms (default 8000).'),
+      .describe('Frame scope: {url}, {selector} or {id}.'),
+    timeoutMs: positive.optional().describe('Deadline in ms (default 8000).'),
   },
   cleanup: {
     port: portField,
@@ -490,15 +473,11 @@ export const chromeShapes = {
     format: z
       .enum(['json', 'jsonl', 'text', 'binary'])
       .optional()
-      .describe(
-        'Rows mode: json (one document) or jsonl (one row per line). Window mode: text, json (parsed) or binary (base64).'
-      ),
+      .describe('Rows: json|jsonl. Window: text|json|binary.'),
     pointer: z
       .string()
       .optional()
-      .describe(
-        'JSON pointer: rows mode, to the row array; window mode, to the value to read.'
-      ),
+      .describe('JSON pointer to row array or window target.'),
     cursor: z
       .number()
       .int()
@@ -515,9 +494,7 @@ export const chromeShapes = {
           path: z.string().describe('Dotted path or JSON pointer in a row.'),
           op: z
             .enum(['eq', 'ne', 'contains', 'gte', 'lte', 'exists'])
-            .describe(
-              'Comparison; ne is eq negated; exists needs no value (value false means absent).'
-            ),
+            .describe('Comparison (exists omits value; false means absent).'),
           value: z
             .unknown()
             .optional()
@@ -547,11 +524,11 @@ export const chromeShapes = {
       .int()
       .nonnegative()
       .optional()
-      .describe('Window mode: start position, in source bytes.'),
+      .describe('Window mode: byte offset.'),
     length: positive
       .max(20000)
       .optional()
-      .describe('Window mode: window size in source bytes; max 20000.'),
+      .describe('Window mode: byte length (max 20000).'),
     sha256: z
       .string()
       .regex(/^[a-f0-9]{64}$/)
@@ -568,9 +545,7 @@ export const chromeShapes = {
     acknowledge: z
       .literal(true)
       .optional()
-      .describe(
-        "Required with file: true. Runs custom code with full CDP access: only for the user's task and with the user's consent."
-      ),
+      .describe('Required user consent to run custom CDP module.'),
   },
   run: { ...core, plan: advertisedPlan },
   cdp: {
@@ -586,7 +561,7 @@ export const chromeShapes = {
       .describe('true after the user approves a sensitive method.'),
     enable: advertisedEnable,
     scope: cdpScope.describe(
-      'auto routes page vs browser target automatically; page or browser forces one.'
+      'auto routes page vs browser target; page or browser forces one.'
     ),
   },
   protocol: {
@@ -595,16 +570,12 @@ export const chromeShapes = {
       .string()
       .min(1)
       .optional()
-      .describe(
-        "Domain, Domain.member, or '*' to list every domain and the enable each needs."
-      ),
+      .describe("Domain, Domain.member, or '*' for domain index."),
     search: z
       .string()
       .min(1)
       .optional()
-      .describe(
-        "Keyword across domains, methods, events and types; for the domain index use member: '*'."
-      ),
+      .describe('Keyword across domains, methods, events and types.'),
   },
   check: {
     ...core,
@@ -613,57 +584,44 @@ export const chromeShapes = {
       .record(z.string(), z.unknown())
       .optional()
       .describe(
-        'Recipe options (e.g. {DEV_URL}, {COVERAGE_URL}); call schema {command:"check", recipe} for fields.'
+        'Recipe options (e.g. {DEV_URL}, {COVERAGE_URL}); schema {command:"check", recipe} lists fields.'
       ),
   },
   session: {
     action: z
       .enum(['start', 'list', 'show', 'close'])
-      .describe(
-        'start binds a new session to the Chrome on port; list, show and close read or end existing sessions.'
-      ),
+      .describe('start, list, show or close session.'),
     id: z
       .string()
       .regex(new RegExp(chromeSessionStore.sessionIdPattern))
       .optional()
-      .describe('Session id from start or list; required by show and close.'),
+      .describe('Session id (required for show/close).'),
     port: positive
       .max(65535)
       .optional()
-      .describe('Chrome debugging port start binds; default 9222.'),
+      .describe('Chrome port for start (default 9222).'),
   },
   proxy: {
     action: z
       .enum(['start', 'status', 'stop'])
-      .describe(
-        'start serves a loopback-only, token-protected CDP passthrough to the browser on port; status and stop read or end it.'
-      ),
-    port: positive
-      .max(65535)
-      .describe('Browser CDP port the proxy forwards to.'),
+      .describe('start, status or stop loopback CDP proxy.'),
+    port: positive.max(65535).describe('Browser CDP port to forward to.'),
     listenPort: positive
       .max(65535)
       .optional()
-      .describe(
-        'Loopback port the proxy listens on; start only; default any free port.'
-      ),
-    log: z
-      .boolean()
-      .optional()
-      .describe('start only: save the CDP method log as a capture.'),
+      .describe('Proxy listen port (start only).'),
+    log: z.boolean().optional().describe('Save CDP method log (start only).'),
   },
   flow: {
     ...core,
     action: z
       .enum(['list', 'show', 'run', 'save'])
-      .describe(
-        "list names built-in and saved flows; show returns one flow's params, postconditions and plan; run executes it; save stores plan under name in the workspace."
-      ),
+      .describe('list flows, show params/plan, run flow, or save plan.'),
     name: z
       .string()
       .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, 'Letters, digits, . _ -')
       .optional()
-      .describe('Flow name; required by show, run and save.'),
+      .describe('Flow name (required for show/run/save).'),
     params: z
       .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
       .optional()
@@ -671,36 +629,32 @@ export const chromeShapes = {
     plan: z
       .record(z.string(), z.unknown())
       .optional()
-      .describe(
-        "save only: a plan shaped like run's plan (schema --command run); the engine validates it before writing."
-      ),
+      .describe('Plan object (save only).'),
   },
   schema: {
     command: z
       .enum(Object.keys(commands))
       .optional()
-      .describe('Tool to describe; omit for the overview.'),
+      .describe('Tool to describe; omit for overview.'),
     operation: z
       .string()
       .optional()
-      .describe('Focus on one plan operation; requires command: "run".'),
+      .describe('Plan operation (requires command: "run").'),
     recipe: z.string().optional().describe('Requires command: "check".'),
     topic: z
       .enum(guideTopics)
       .optional()
-      .describe(
-        'Operating guide topic to read (operating indexes all 19); mutually exclusive with command.'
-      ),
+      .describe('Guide topic (operating indexes all 19; omit command).'),
     offset: z
       .number()
       .int()
       .nonnegative()
       .optional()
-      .describe('Byte offset when reading a guide topic.'),
+      .describe('Guide byte offset.'),
     length: positive
       .max(20000)
       .optional()
-      .describe('Byte window when reading a guide topic; max 20000.'),
+      .describe('Guide byte length (max 20000).'),
   },
 } satisfies Record<string, z.ZodRawShape>;
 /** The `helper` gateway: one of the named helpers, with its own CLI arguments. */
@@ -756,6 +710,10 @@ const refineSchemaInput = (input: RefineInput, ctx: RefineCtx) => {
       ['topic'],
       'Guide fields (topic, offset, length) cannot combine with contract fields (command, operation, recipe)'
     );
+    return;
+  }
+  if (hasGuide && input.topic === undefined) {
+    issue(ctx, ['topic'], 'topic is required with offset or length');
     return;
   }
   const named = (key: string, command: string, valid: readonly string[]) => {

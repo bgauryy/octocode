@@ -7,24 +7,16 @@ import { spawnSync } from 'node:child_process';
 import { connectStdio } from '../../dist/runtime.js';
 import { copyPackage } from '../copy-package.mjs';
 
-export async function fixture(fn, { full = false, tools = [] } = {}) {
+export async function fixture(fn) {
   const work = mkdtempSync(join(tmpdir(), 'octo-agent-'));
   const skill = join(work, 'skill');
   copyPackage(resolve(import.meta.dirname, '../..'), skill);
   const cwd = join(work, 'workspace');
   cpSync(join(skill, 'package.json'), join(work, 'package.json'));
   mkdirSync(cwd);
-  const mcpFlags =
-    full || tools.length
-      ? [
-          '--mcp',
-          ...(full ? ['--preset', 'full'] : []),
-          ...(tools.length ? ['--tools', tools.join(',')] : []),
-        ]
-      : [];
   const client = await connectStdio({
     command: process.execPath,
-    args: [join(skill, 'bin/octocode-browser-tools.mjs'), ...mcpFlags],
+    args: [join(skill, 'bin/octocode-browser-tools.mjs'), '--mcp'],
     cwd,
   });
   try {

@@ -157,10 +157,10 @@ test(
         targetCdp.close();
       }
 
-      // 3. Extend `'Octocode🐙'` with a second tab (`group add`) and verify visual tab group updates to 2 tabs!
+      // 3. Extend `'Octocode🐙'` with a second tab (`tabs add`) and verify visual tab group updates to 2 tabs!
       const added = JSON.parse(
         JSON.stringify(
-          await chrome.group({
+          await chrome.tabs({
             action: 'add',
             name: 'Octocode🐙',
             urls: [`${appOrigin}/settings`],
@@ -204,16 +204,18 @@ test(
       // `aria-hidden="true"` + `inert` keeps our visual automation badge out of agent `snapshot` refs!
       assert.ok(!JSON.stringify(extracted).includes('Octocode🐙 · Automated'));
 
-      // 5. Verify `group list` reports `'Octocode🐙'` cleanly, then close the group.
+      // 5. Verify `tabs groups` reports `'Octocode🐙'` cleanly, then close the group.
       const listed = JSON.parse(
-        JSON.stringify(await chrome.group({ action: 'list', port: targetPort }))
+        JSON.stringify(
+          await chrome.tabs({ action: 'groups', port: targetPort })
+        )
       );
       assert.equal(listed.ok, true);
       const octoGroup = listed.data.groups.find(g => g.name === 'Octocode🐙');
       assert.ok(octoGroup);
       assert.equal(octoGroup.tabCount, 2);
 
-      const closed = await chrome.group({
+      const closed = await chrome.tabs({
         action: 'close',
         name: 'Octocode🐙',
         port: targetPort,
@@ -288,11 +290,9 @@ test(
       assert.equal(bridged.data.isolated, false);
       assert.equal(bridged.data.group, 'Octocode🐙');
 
-      // Personal tabs outside `Octocode🐙` are NEVER exposed by `targets` or `/json/list`!
+      // Personal tabs outside `Octocode🐙` are NEVER exposed by `tabs` or `/json/list`!
       const bridgedTargets = JSON.parse(
-        JSON.stringify(
-          await chrome.targets({ connection: { port: bridgePort } })
-        )
+        JSON.stringify(await chrome.tabs({ port: bridgePort }))
       );
       assert.equal(bridgedTargets.ok, true);
       assert.ok(
@@ -304,7 +304,7 @@ test(
       // Creating a non-Octocode🐙 group on a defaultBrowser port is refused!
       await assert.rejects(
         () =>
-          chrome.group({
+          chrome.tabs({
             action: 'open',
             name: 'other',
             urls: [`${appOrigin}/other`],
@@ -313,10 +313,10 @@ test(
         /Octocode🐙/
       );
 
-      // Add a second page to `Octocode🐙` through the defaultBrowser bridge and verify `group list`!
+      // Add a second page to `Octocode🐙` through the defaultBrowser bridge and verify `tabs groups`!
       const bridgedAdd = JSON.parse(
         JSON.stringify(
-          await chrome.group({
+          await chrome.tabs({
             action: 'add',
             name: 'Octocode🐙',
             urls: [`${appOrigin}/bridged-second`],
@@ -328,7 +328,9 @@ test(
       assert.equal(bridgedAdd.data.group, 'Octocode🐙');
 
       const bridgedGroups = JSON.parse(
-        JSON.stringify(await chrome.group({ action: 'list', port: bridgePort }))
+        JSON.stringify(
+          await chrome.tabs({ action: 'groups', port: bridgePort })
+        )
       );
       assert.equal(bridgedGroups.ok, true);
       assert.equal(

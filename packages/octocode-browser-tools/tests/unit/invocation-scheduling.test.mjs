@@ -105,8 +105,8 @@ test('shared command effects drive public annotations and offline scheduling whi
       assert.equal(annotations.openWorldHint,annotationRules[name].openWorld,name);
       assert.equal(canRunOffline(name),annotations.readOnlyHint&&!annotations.openWorldHint,name);
     }
-    for(const name of ['snapshot-query','measure-query','har-pager']) assert.equal(canRunOffline(name),true,name);
-    for(const name of ['targets','protocol','snapshot','screenshot','api-replay','prune','har-redact','flow','session','not-a-command','toString','__proto__']) assert.equal(canRunOffline(name),false,name);
+    for(const name of ['snapshot-query','measure-query','har-pager','artifact','skill']) assert.equal(canRunOffline(name),true,name);
+    for(const name of ['targets','tabs','wait','protocol','snapshot','screenshot','api-replay','prune','har-redact','flow','session','not-a-command','toString','__proto__']) assert.equal(canRunOffline(name),false,name);
     console.log('scheduling verified');
   `);
 });
@@ -115,12 +115,12 @@ test('adapter offline readers complete while the browser queue is held and brows
   await adapterFixture(`
     const browser=call('run',{plan});
     await waitFor('run.ready');
-    const queued=[call('targets'),call('protocol',{search:'Page'}),call('helper',{name:'api-replay',args:['--help']})];
+    const queued=[call('tabs'),call('protocol',{search:'Page'}),call('helper',{name:'api-replay',args:['--help']})];
     const offline=[
       ['query',{file:'completed.json'}],
       ['query',{file:'completed.txt',format:'text',offset:0}],
-      ['artifact',{file:'completed.txt',format:'text'}],
-      ['schema',{}],['skill',{topic:'operating'}],
+      ['wait',{ms:15}],
+      ['schema',{}],['schema',{topic:'operating'}],
       ['helper',{name:'snapshot-query',args:['--file','snapshot.json']}],
       ['helper',{name:'measure-query',args:['--dir','capture']}],
       ['helper',{name:'har-pager',args:['--file','capture.har']}],
@@ -129,7 +129,7 @@ test('adapter offline readers complete while the browser queue is held and brows
     assert.ok(results.every(row=>row.ok));
     assert.equal(existsSync('release-run'),false);
     assert.equal(launches().some(row=>['targets','protocol','api-replay'].includes(row.command)),false);
-    assert.equal(launches().filter(row=>row.command==='artifact').length,2,'window query is classified after normalization');
+    assert.equal(launches().filter(row=>row.command==='artifact').length,1,'window query is classified after normalization');
     writeFileSync('release-run','release');
     await Promise.all([browser,...queued]);
     assert.deepEqual(launches().filter(row=>['run','targets','protocol','api-replay'].includes(row.command)).map(row=>row.command),['run','targets','protocol','api-replay']);
@@ -147,7 +147,7 @@ test('cancelling an offline reader preserves browser ownership and cancelled que
     await waitFor('run.ready');
     const active=new AbortController(),pending=new AbortController();
     const reader=call('query',{file:'completed.json'},active.signal).catch(error=>error);
-    const queued=call('targets',{},pending.signal).catch(error=>error);
+    const queued=call('tabs',{},pending.signal).catch(error=>error);
     await waitFor('query.ready');
     pending.abort();active.abort();
     const failure=JSON.parse((await reader).message);
@@ -169,7 +169,7 @@ test('queued browser cancellation settles before the active browser releases own
     const browser=call('run',{plan});
     await waitFor('run.ready');
     const controller=new AbortController();
-    const cancelled=call('targets',{},controller.signal).catch(error=>error);
+    const cancelled=call('tabs',{},controller.signal).catch(error=>error);
     const later=call('protocol',{search:'Page'});
     controller.abort();
     assert.equal((await cancelled).name,'AbortError');
@@ -198,7 +198,7 @@ test('shutdown owns simultaneous browser and offline engines and refuses all lat
       assert.ok(failure.next.query.file);
     }
     await assert.rejects(call('schema'),/shutting down/);
-    await assert.rejects(call('targets'),/shutting down/);
+    await assert.rejects(call('tabs'),/shutting down/);
     assert.deepEqual(launches().map(row=>row.command).sort(),['query','run']);
     console.log('scheduling verified');
   `);
@@ -230,7 +230,7 @@ test('separate browser ports run in parallel while cross-process callers on the 
     await waitFor('run-9222.ready');
 
     // Port 9223 runs in parallel without waiting for port 9222
-    const parallel9223 = await call('targets', { connection: { port: 9223 } });
+    const parallel9223 = await call('tabs', { port: 9223 });
     assert.equal(parallel9223.ok, true);
     assert.equal(existsSync('release-run-9222'), false);
 
@@ -240,7 +240,7 @@ test('separate browser ports run in parallel while cross-process callers on the 
       import { renameSync, writeFileSync } from 'node:fs';
       writeFileSync('peer.started.tmp', '1');
       renameSync('peer.started.tmp', 'peer.started');
-      const res = await spec.commands.find(r => r.name === 'targets').run({ connection: { port: 9222 } }, {});
+      const res = await spec.commands.find(r => r.name === 'tabs').run({ port: 9222 }, {});
       writeFileSync('peer.done.tmp', JSON.stringify(res.json.structuredContent));
       renameSync('peer.done.tmp', 'peer.done');
     \`);
@@ -269,9 +269,9 @@ test('helper and offline commands dispatch directly to their engine script witho
     writeFileSync('engine/cli.mjs', "console.error('cli.mjs should not be spawned'); process.exit(99);");
     writeFileSync('engine/guide.mjs', "import {appendFileSync} from 'node:fs'; appendFileSync('launches.jsonl', JSON.stringify({direct:'guide',argv:process.argv.slice(2)})+'\\\\n'); console.log(JSON.stringify({topic:process.argv[2]??'operating'}));");
     writeFileSync('engine/group-command.mjs', "import {appendFileSync} from 'node:fs'; appendFileSync('launches.jsonl', JSON.stringify({direct:'group',held:process.env.OCTO_PORT_LOCK_HELD,argv:process.argv.slice(2)})+'\\\\n'); console.log(JSON.stringify({action:process.argv[2]}));");
-    const skillRes = await call('skill', { topic: 'operating' });
+    const skillRes = await call('schema', { topic: 'operating' });
     assert.equal(skillRes.ok, true);
-    const groupRes = await call('group', { action: 'list', port: 9225 });
+    const groupRes = await call('tabs', { action: 'groups', port: 9225 });
     assert.equal(groupRes.ok, true);
     const rows = launches();
     assert.equal(rows.length, 2);
