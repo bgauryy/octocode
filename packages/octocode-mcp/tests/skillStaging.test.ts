@@ -43,6 +43,9 @@ it('stages skills cleanly and excludes local artifacts on every run', () => {
       join(source, 'research', '__pycache__', 'cache.pyc'),
       'cache'
     );
+    mkdirSync(join(source, 'orphan-dir', 'scripts', 'lib'), {
+      recursive: true,
+    });
     symlinkSync(join(source, 'research', 'SKILL.md'), join(source, 'linked'));
     execFileSync(process.execPath, [
       '--input-type=module',
@@ -61,6 +64,7 @@ it('stages skills cleanly and excludes local artifacts on every run', () => {
     expect(existsSync(join(target, 'compiled', 'SKILL.md'))).toBe(true);
     for (const path of [
       'removed-skill',
+      'orphan-dir',
       'linked',
       'research/.env',
       'research/.env.example',

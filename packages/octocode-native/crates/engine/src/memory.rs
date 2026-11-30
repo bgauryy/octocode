@@ -250,6 +250,14 @@ unsafe impl Send for Region {}
 #[cfg(unix)]
 unsafe impl Sync for Region {}
 
+/// Persistent per-thread scratch size (`512 KiB`) so routine source files are
+/// read off the Rust heap without per-file `mmap` + `munmap` VM lock traffic.
+const THREAD_SCRATCH_BYTES: usize = 512 * 1024;
+
+thread_local! {
+    static THREAD_SCRATCH: std::cell::RefCell<Option<Region>> = const { std::cell::RefCell::new(None) };
+}
+
 impl Region {
     /// A zeroed region of `len` bytes.
     pub fn new(len: usize) -> std::io::Result<Self> {
@@ -284,6 +292,62 @@ impl Region {
         {
             Ok(Self { heap: vec![0; len] })
         }
+    }
+
+    /// Reads up to `len` bytes from `reader` into a reusable per-thread
+    /// [`Region`] when `len < THREAD_SCRATCH_BYTES` (probing one extra byte to
+    /// report whether `reader` reached EOF at `filled <= len`), falling back to
+    /// a dedicated [`Self::read_from`] mapping for larger files or recursive
+    /// re-entry. Zero bytes are allocated on the Rust `GlobalAlloc` heap.
+    pub fn with_thread_read<R>(
+        mut reader: impl std::io::Read,
+        len: usize,
+        stopped: &dyn Fn() -> std::io::Result<()>,
+        f: impl FnOnce(&[u8], bool) -> std::io::Result<R>,
+    ) -> std::io::Result<R> {
+        const CHUNK: usize = 8 * 1024 * 1024;
+        let mut f_opt = Some(f);
+        if len < THREAD_SCRATCH_BYTES {
+            let borrowed = THREAD_SCRATCH.with(|cell| {
+                let Ok(mut guard) = cell.try_borrow_mut() else {
+                    return None;
+                };
+                if guard.is_none() {
+                    *guard = Self::new(THREAD_SCRATCH_BYTES).ok();
+                }
+                let region = guard.as_mut()?;
+                let cap = len + 1;
+                let room = &mut region.as_mut_slice()[..cap];
+                let mut filled = 0;
+                let eof = loop {
+                    if filled >= cap {
+                        break false;
+                    }
+                    if let Err(err) = stopped() {
+                        return Some(Err(err));
+                    }
+                    let end = cap.min(filled + CHUNK);
+                    match reader.read(&mut room[filled..end]) {
+                        Ok(0) => break true,
+                        Ok(read) => filled += read,
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(error) => return Some(Err(error)),
+                    }
+                };
+                let cb = f_opt.take()?;
+                Some(cb(&room[..filled], eof))
+            });
+            if let Some(result) = borrowed {
+                return result;
+            }
+        }
+        let Some(cb) = f_opt else {
+            return Err(std::io::Error::other("scratch callback already invoked"));
+        };
+        let probe_len = len.saturating_add(1);
+        let (region, filled) = Self::read_from(reader, probe_len, stopped)?;
+        let eof = filled <= len;
+        cb(&region.as_slice()[..filled], eof)
     }
 
     /// The first `len` bytes `reader` gives, in one region sized from them

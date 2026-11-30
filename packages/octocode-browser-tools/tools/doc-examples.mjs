@@ -2,8 +2,12 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import { defineCommand, parseCommandInput } from '@octocodeai/mcp-to-cli';
 import { spec, runCli } from '../dist/runtime.js';
+
+const { defineCommand, parseCommandInput } =
+  await import('@octocodeai/mcp-to-cli').catch(
+    () => import('../../mcp-to-cli/dist/index.js')
+  );
 import { validatePlan } from '../dist/engine/cdp-checks/plan-validate.mjs';
 import { rawCommands } from '../dist/engine/cli-catalog.mjs';
 import { builtinFlows } from '../dist/engine/flows/index.mjs';

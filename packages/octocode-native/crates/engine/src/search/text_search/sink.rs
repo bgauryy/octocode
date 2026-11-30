@@ -112,6 +112,8 @@ pub(super) struct CollectSink<'a, M: Matcher> {
     pub(super) not_utf8: bool,
     /// One matcher per searched term (empty: none counted).
     pub(super) terms: &'a [M],
+    /// Optional single-pass DFA pre-gate over `terms` (`len >= 4`).
+    pub(super) term_set: Option<&'a regex::bytes::RegexSet>,
     /// Per term of `terms`: its matches (when submatches are enumerated)
     /// or the matched lines holding it.
     pub(super) term_counts: Vec<u32>,
@@ -162,6 +164,7 @@ impl<'a, M: Matcher> CollectSink<'a, M> {
         Self {
             charge: Charge::new(held),
             terms,
+            term_set: None,
             term_counts: vec![0; terms.len()],
             test_code: None,
             line_scope: None,
@@ -360,9 +363,10 @@ impl<M: Matcher> CollectSink<'_, M> {
     ) -> std::io::Result<()> {
         let failed = |error: M::Error| std::io::Error::other(error.to_string());
         let terms = self.terms;
+        let candidates = self.term_set.map(|set| set.matches(bytes));
         if self.work.terms_by_line {
             let lines = saturating_u32(bytes.split_inclusive(|&b| b == b'\n').count().max(1));
-            for (index, term) in terms.iter().enumerate() {
+            let mut eval_line = |index: usize, term: &M| -> std::io::Result<()> {
                 let holds = if hidden.is_empty() {
                     term.is_match(bytes).map_err(failed)?
                 } else {
@@ -371,13 +375,23 @@ impl<M: Matcher> CollectSink<'_, M> {
                 if holds {
                     self.term_counts[index] = self.term_counts[index].saturating_add(lines);
                 }
+                Ok(())
+            };
+            if let Some(matched) = &candidates {
+                for index in matched.iter() {
+                    eval_line(index, &terms[index])?;
+                }
+            } else {
+                for (index, term) in terms.iter().enumerate() {
+                    eval_line(index, term)?;
+                }
             }
             return Ok(());
         }
         // A block's terms count whole, page cut or not; only the caller's
         // cancellation ends a long line's count early.
         let (stop, cancelled) = (self.stop, self.cancelled);
-        for (index, term) in terms.iter().enumerate() {
+        let mut eval_occurrences = |index: usize, term: &M| -> std::io::Result<()> {
             let mut found: u32 = 0;
             super::written::each_own(term, bytes, hidden, |matched| {
                 if past_block_end(bytes, matched) {
@@ -392,6 +406,16 @@ impl<M: Matcher> CollectSink<'_, M> {
             })
             .map_err(failed)?;
             self.term_counts[index] = self.term_counts[index].saturating_add(found);
+            Ok(())
+        };
+        if let Some(matched) = &candidates {
+            for index in matched.iter() {
+                eval_occurrences(index, &terms[index])?;
+            }
+        } else {
+            for (index, term) in terms.iter().enumerate() {
+                eval_occurrences(index, term)?;
+            }
         }
         Ok(())
     }

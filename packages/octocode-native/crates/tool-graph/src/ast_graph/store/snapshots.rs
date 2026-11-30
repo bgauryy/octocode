@@ -18,7 +18,7 @@ pub(super) const READ_LEASE_FILE: &str = "last-read";
 const CONFIGURED_HOME_DIR: &str = "octocode-graph";
 
 /// The snapshot home of a configured `local.graphHome`
-/// ([`CONFIGURED_HOME_DIR`] inside it).
+/// (`CONFIGURED_HOME_DIR` inside it).
 pub fn configured_graph_home(configured: &Path) -> PathBuf {
     configured.join(CONFIGURED_HOME_DIR)
 }

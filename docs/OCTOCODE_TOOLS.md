@@ -13,6 +13,8 @@ The catalog has 17 tools. Run `octocode-mcp schema` to list the ones your CLI ca
 | Find a package release or check it for known advisories | [Packages and advisories](#package-and-advisory-tools) |
 | Find passages by meaning | [Classification](#semantic-assessment-reference) |
 
+Within local code, pick the lightest layer that settles the question: `localSearch` matches literal strings and regular expressions across any text file; `astSearch` matches syntax trees (calls, declarations, patterns) without starting a server; `graphBuild` and `graphQuery` map module imports, cycles, hubs and change reach across a repository; `lspSearch` resolves symbol identity (definitions, references, callers, implementations, type hierarchy) through a language server, with labeled syntax fallback when none runs.
+
 For examples that connect multiple tools, see the [question-to-source workflows](../README.md#how-an-agent-uses-octocode). For a request you can adapt, run `octocode-mcp schema <tool> --view variants`. Use `--select operation=<value>` to narrow a schema and `--view output` to look up a result field. [Read a paged answer](TOOL_DATA_CONTRACT.md#executable-continuations)
 
 For AST match rules, run `octocode-mcp schema astSearch --select operation=match`. Over MCP, read the resource `octocode://contract/input/astSearch/match`; `resources/templates/list` returns its URI pattern. For a graph operation, run `octocode-graph schema graphQuery --select operation=impact`: graph tools are CLI commands, so no MCP resource serves their schemas.
@@ -53,16 +55,23 @@ Find calls or declarations by syntax. A rule can use `$X` to match a single node
 
 ### Graph package · `graphBuild` and `graphQuery`
 
-Build a snapshot of a directory, then query the same path for importers, cycles or the reach of a change. To reuse a specific snapshot, pass the build's `graph` value. Both are commands of the graph package's CLI (`npx -y @octocodeai/octocode-graph graphBuild '<json>'`), not MCP tools, and `octocode-mcp` does not run them. For agents, the graph package's MCP server (`octocode-graph mcp`) serves `build_graph` and `query_graph`. [Code graph examples](OCTOCODE_GRAPH.md)
+Build a snapshot of a directory, then query the same path for importers, cycles or the reach of a change. To reuse a specific snapshot, pass the build's `graph` value. Both are commands of the graph package's CLI (`npx -y @octocodeai/octocode-graph graphBuild '<json>'`), not MCP tools, and `octocode-mcp` does not run them. For agents, the graph package's MCP server (`octocode-graph mcp`) serves six saved-graph tools: `build_graph`, `query_graph`, `refresh_graph`, `diff_graph`, `check_graph` and `link_graph`. [Code graph examples](OCTOCODE_GRAPH.md)
 
 ### `lspSearch`
 
 Find a symbol's definition, references or callers. Start with its file and name. Without a `line`, the name anchors at its one declaration in that file. Add the line from a source read to anchor a use, or when the file declares the name more than once (the refusal lists each line). A `documentSymbols` outline lists declarations and their members and counts the symbols inside function and method bodies; `locals: true` lists those too. `octocode-mcp lsp-server status <file>` shows which language server handles the file.
 
-<a id="subtypes-and-implementations-without-an-answer-in-time"></a>
 <a id="typescript-backends"></a>
 
-A language-server result can resolve symbol identity. A syntax fallback gives candidate locations to check in source. [Language servers and custom configuration](OCTOCODE_CLI.md#language-servers)
+#### TypeScript and JavaScript servers
+
+`octocode-mcp` bundles `tsgo` (`@typescript/native-preview`) and resolves TypeScript 7 native LSP (`@typescript/native-<platform>` or `tsc --lsp` when trusted) for TypeScript (`.ts`, `.tsx`). JavaScript (`.js`, `.jsx`) uses `typescript-language-server` when installed, and TypeScript falls back to `typescript-language-server` if the native TypeScript server cannot start. A language-server result resolves symbol identity; when no server runs, a supported file returns partial syntax candidates (`lsp.level: "syntax"`) to check in source. [Language servers and custom configuration](OCTOCODE_CLI.md#language-servers)
+
+<a id="subtypes-and-implementations-without-an-answer-in-time"></a>
+
+#### Subtypes and implementations without an answer in time
+
+On a type declaration, `subtypes` and `implementation` race the language server against a syntax scan of workspace heritage clauses, giving the server 20 s after the scan finishes. If the server fails or misses that window, the row returns the partial syntax candidates (`isPartial: true`, `lsp.source: "native-graph-facts"`) with a warning and a `related` call to retry the server. When the server answers `implementation` and the scan finds declarations it left out, those extra rows are appended and flagged the same way.
 
 #### First call on a cold workspace
 
@@ -70,7 +79,7 @@ A language server loads the whole project before it answers, which can take most
 
 #### Fetched code
 
-Language servers are off by default for cloned repositories, materialized files and URL captures. You can still search their text and syntax. [Trust for project code](SECURITY.md#trust-for-project-code) With `lsp.trustFetchedCode` on, a server starts there without loading dependencies (rust-analyzer's `cargo.noDeps`; a custom server's `fetchedInitializationOptions`), so names defined in other packages may have no location; each answer says so.
+Language servers are off by default for cloned repositories, materialized files and URL captures. You can still search their text and syntax. [Trust for project code](SECURITY.md#trust-for-project-code) With `lsp.trustFetchedCode` on, a server starts there without loading dependencies (rust-analyzer's `cargo.noDeps`; a custom server's `fetchedInitializationOptions`), so names defined in other packages can have no location; each answer says so.
 
 ## GitHub tools reference
 

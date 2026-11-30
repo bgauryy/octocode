@@ -12,11 +12,20 @@
 
 use super::file_scan::Tally;
 use crate::stamp::SourceStamp;
-use crate::structural::types::{FileMatches, StructuralDemand, StructuralSearchDetailedFileResult};
+use crate::structural::types::StructuralDemand;
+use crate::structural::types::{FileMatches, StructuralSearchDetailedFileResult};
 use octocode_io::memo::Memo;
+use std::cell::RefCell;
+use std::fmt::Write as _;
 
 /// Every scan's kept outcomes, by [`Kept::key`].
 static OUTCOMES: Memo<String, Outcome> = Memo::new(&crate::memory::MEMORY);
+
+thread_local! {
+    /// Per-worker scratch key buffer so [`Kept::get`] probes [`OUTCOMES`] via
+    /// `&str` (`String: Borrow<str>`) with zero heap allocations on lookups.
+    static KEY_SCRATCH: RefCell<String> = const { RefCell::new(String::new()) };
+}
 
 /// One file's kept outcome and the stamp it was read at.
 struct Outcome {
@@ -74,10 +83,20 @@ impl Kept {
         })
     }
 
+    /// Format the key of `path` read as `ext` (each part's length first, so no
+    /// two keys share a spelling) into `buf`.
+    fn write_key(&self, buf: &mut String, ext: &str, path: &str) {
+        buf.clear();
+        buf.reserve(self.prefix.len() + ext.len() + path.len() + 24);
+        let _ = write!(buf, "{}\0{}:{ext}\0{path}", self.prefix, ext.len());
+    }
+
     /// The key of `path` read as `ext` (each part's length first, so no two
     /// keys share a spelling).
     fn key(&self, ext: &str, path: &str) -> String {
-        format!("{}\0{}:{ext}\0{path}", self.prefix, ext.len())
+        let mut buf = String::new();
+        self.write_key(&mut buf, ext, path);
+        buf
     }
 
     /// The outcome kept for `path` read as `ext`, while its stamp is still
@@ -88,7 +107,10 @@ impl Kept {
         ext: &str,
         stamp: SourceStamp,
     ) -> Option<(Tally, StructuralSearchDetailedFileResult)> {
-        let hit = OUTCOMES.get(&self.key(ext, path))?;
+        let hit = KEY_SCRATCH.with_borrow_mut(|buf| {
+            self.write_key(buf, ext, path);
+            OUTCOMES.get(buf.as_str())
+        })?;
         let kept = hit.value.as_ref();
         if kept.stamp != stamp {
             return None;

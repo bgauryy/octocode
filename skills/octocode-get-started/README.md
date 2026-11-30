@@ -52,7 +52,7 @@ The agent walks you through these settings. Full list: [configuration](https://g
 |---|---|---|
 | `OCTOCODE_ENABLE_LOCAL` (`local.enabled`) | Lists the tools that search and read code on this machine. Install writes it with `--enable-local true`. | `false` |
 | `OCTOCODE_TOOLS_PRESET` (`tools.preset`) | Picks a whole tool set: `default`, `full`, `local` or `github`. It overrides the other tool settings. Install takes `--preset full\|local\|github`. | `default` |
-| `WORKSPACE_ROOT` (`local.workspaceRoot`) | Absolute project path for local reads when the client starts the server elsewhere. Project settings still come from the launch directory. | the working directory |
+| `WORKSPACE_ROOT` (`local.workspaceRoot`) | Absolute project path for local reads when the client starts the server elsewhere. Workspace settings are still loaded from the server's launch folder. | the working directory |
 | `OCTOCODE_ENABLE_CLONE` (`tools.enableClone`) | Lists `ghCloneRepo` in MCP; needs local tools, Git and persistent storage. | `false` |
 | `OCTOCODE_ENABLE_SECURITY` (`tools.enableSecurity`) | Lists `securityCheck` in MCP. It sends each public package name and version to OSV (api.osv.dev). | `false` |
 | `OCTOCODE_TYPESAFE_KEY` (`classification.api`) | Turns on `clasify` and read-tool classifiers in the CLI and MCP. A classification call sends evidence to the provider and can cost money. | not set |

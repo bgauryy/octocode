@@ -213,7 +213,17 @@ async function handleRequest(msg) {
       (await chrome.debugger.sendCommand({ tabId }, method, cleanParams)) ?? {}
     );
   }
-  return {};
+  if (
+    method.endsWith('.enable') ||
+    method.endsWith('.disable') ||
+    method === 'Target.setDiscoverTargets' ||
+    method === 'Target.setAutoAttach'
+  ) {
+    return {};
+  }
+  throw new Error(
+    `${method} requires browser-level CDP: enable chrome://inspect/#remote-debugging in Chrome and re-run open.`
+  );
 }
 
 function connectPort(port) {

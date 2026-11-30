@@ -6,6 +6,7 @@
 //! - ghGetHistoryItem: the first pages of the pull requests GraphQL serves
 //!   (two or more) are read in one aliased request
 //!   ([`gh_get_history_item::warm_pull_requests`]).
+//! - ghStructure: a repository ref named by two or more tree rows resolves once.
 //!
 //! Rows read the answers through their request context, which falls back to
 //! its own request for anything the warm-up did not answer.
@@ -13,7 +14,7 @@ use super::{ExecutionContext, GitHubServices, ResponseAccess};
 use futures_util::future::join_all;
 use octocode_github::{RefMemo, SettleOnDrop};
 use octocode_runtime_base::{id::ToolId, policy::path::PathPolicy, security::CheckedQuery};
-use octocode_tool_github::{gh_get_file_content, gh_get_history_item};
+use octocode_tool_github::{gh_get_file_content, gh_get_history_item, gh_structure};
 use std::sync::Arc;
 
 /// One batch's warm-up: what its rows share and the memo they read it from.
@@ -33,8 +34,35 @@ impl BatchWarm {
         match tool {
             ToolId::GhGetFileContent => Self::file_reads(queries, paths),
             ToolId::GhGetHistoryItem => Self::pull_request_reads(queries),
+            ToolId::GhStructure => Self::structure_reads(queries),
             _ => None,
         }
+    }
+
+    fn structure_reads(queries: &[CheckedQuery]) -> Option<Self> {
+        if queries.len() < 2 {
+            return None;
+        }
+        let mut counts: Vec<(gh_get_file_content::WarmTarget, usize)> = Vec::new();
+        for target in queries
+            .iter()
+            .filter_map(|query| gh_structure::warm_target(query))
+        {
+            match counts.iter_mut().find(|(known, _)| known.same_ref(&target)) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((target, 1)),
+            }
+        }
+        let refs: Vec<_> = counts
+            .into_iter()
+            .filter_map(|(target, count)| (count > 1).then_some(target))
+            .collect();
+        (!refs.is_empty()).then(|| Self {
+            memo: Arc::new(RefMemo::new()),
+            refs,
+            files: Vec::new(),
+            pull_requests: Vec::new(),
+        })
     }
 
     fn file_reads(queries: &[CheckedQuery], paths: &PathPolicy) -> Option<Self> {
@@ -177,5 +205,47 @@ impl GitHubServices {
             warm.memo.refs_known();
         });
         access.collect(&request);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use octocode_runtime_base::policy::path::PathPolicyConfig;
+    use serde_json::json;
+
+    fn checked(rows: Vec<serde_json::Value>) -> Vec<CheckedQuery> {
+        rows.into_iter().map(CheckedQuery::checked).collect()
+    }
+
+    #[test]
+    fn structure_batch_warms_only_shared_unpinned_refs() {
+        let root = tempfile::tempdir().expect("root");
+        let paths = PathPolicy::new(PathPolicyConfig {
+            workspace_root: Some(root.path().to_path_buf()),
+            ..Default::default()
+        })
+        .expect("policy");
+        let single = checked(vec![json!({"owner": "a", "repo": "b", "path": "src"})]);
+        assert!(BatchWarm::plan(ToolId::GhStructure, &single, &paths).is_none());
+
+        let disjoint = checked(vec![
+            json!({"owner": "a", "repo": "b", "path": "src"}),
+            json!({"owner": "c", "repo": "d", "path": "docs"}),
+        ]);
+        assert!(BatchWarm::plan(ToolId::GhStructure, &disjoint, &paths).is_none());
+
+        let pinned = checked(vec![
+            json!({"owner": "a", "repo": "b", "ref": "0123456789abcdef0123456789abcdef01234567", "path": "src"}),
+            json!({"owner": "a", "repo": "b", "ref": "0123456789abcdef0123456789abcdef01234567", "path": "docs"}),
+        ]);
+        assert!(BatchWarm::plan(ToolId::GhStructure, &pinned, &paths).is_none());
+
+        let shared = checked(vec![
+            json!({"owner": "a", "repo": "b", "path": "src"}),
+            json!({"owner": "A", "repo": "B", "path": "docs"}),
+        ]);
+        let warm = BatchWarm::plan(ToolId::GhStructure, &shared, &paths).expect("shared ref warm");
+        assert_eq!(warm.refs.len(), 1);
     }
 }

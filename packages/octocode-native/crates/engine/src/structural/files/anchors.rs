@@ -21,6 +21,10 @@ pub(in crate::structural) struct AnchorFilter {
     /// The longest anchor's byte length: what a streamed chunk keeps of the
     /// previous one, so an anchor across the boundary is found.
     longest: usize,
+    /// Optional stamp-verified trigram candidate filter for settled sources.
+    trigrams: Option<crate::search::trigram_index::TrigramQuery>,
+    /// Settle clock reading captured on the scan's calling thread.
+    settle_now_ns: Option<u64>,
 }
 
 /// What the prefilter learned about one candidate.
@@ -103,11 +107,18 @@ impl AnchorFilter {
         } else {
             Some(aho_corasick::AhoCorasick::new(&anchors).map_err(|error| error.to_string())?)
         };
+        let trigrams = crate::search::trigram_index::TrigramQuery::for_anchor_groups(&groups);
+        let settle_now_ns = crate::stamp::settle_clock()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| u64::try_from(elapsed.as_nanos()).ok());
         Ok(Some(Self {
             automaton,
             groups_of,
             groups: groups.len(),
             longest: anchors.iter().map(|anchor| anchor.len()).max().unwrap_or(0),
+            trigrams,
+            settle_now_ns,
         }))
     }
 
@@ -132,15 +143,38 @@ impl AnchorFilter {
     /// Read `path` once. A file within `max_file_bytes` is read whole and its
     /// bytes kept for the parse; a larger one is streamed only until every
     /// group is hit, never held in memory, since the parse skips it anyway.
-    pub(super) fn check(&self, path: &Path, max_file_bytes: u64) -> Anchored {
+    pub(super) fn check(
+        &self,
+        path: &Path,
+        stamp: Option<crate::stamp::SourceStamp>,
+        max_file_bytes: u64,
+    ) -> Anchored {
+        if let Some((trigrams, stamp)) = self.trigrams.as_ref().zip(stamp)
+            && stamp.size <= max_file_bytes
+            && let Some(digest_hex) = trigrams.proven_absent_digest(path, stamp)
+        {
+            return Anchored::Miss(Some(digest_hex));
+        }
         let bytes = match read_source(path, max_file_bytes) {
             Ok(bytes) => bytes,
             Err(SourceSkip::Large(len)) => return self.check_large(path, len),
             Err(skip) => return Anchored::Unread(skip),
         };
+        let settled = stamp.filter(|s| {
+            self.settle_now_ns
+                .is_some_and(|now_ns| s.settled_by(now_ns))
+        });
         let absent = self.automaton.is_some() && self.absent(&bytes);
         if absent {
-            return Anchored::Miss(Some(crate::digest::sha256(&bytes)));
+            use sha2::{Digest as _, Sha256};
+            let raw_digest: [u8; 32] = Sha256::digest(&bytes).into();
+            if let Some(settled) = settled {
+                crate::search::trigram_index::record_bytes(path, settled, &bytes, Some(raw_digest));
+            }
+            return Anchored::Miss(Some(crate::search::trigram_index::hex_lower(&raw_digest)));
+        }
+        if let Some(settled) = settled {
+            crate::search::trigram_index::record_bytes(path, settled, &bytes, None);
         }
         Anchored::Hit(bytes)
     }

@@ -90,7 +90,18 @@ pub(super) fn git_changed(
             .map(|path| (path, Change::Added)),
     );
     files.sort();
-    files.dedup_by(|a, b| a.0 == b.0);
+    // A path both deleted from the index since `rev` and recreated as an
+    // untracked file on disk existed at `rev` and exists now: net Modified.
+    files.dedup_by(|a, b| {
+        if a.0 == b.0 {
+            if a.1 != b.1 {
+                b.1 = Change::Modified;
+            }
+            true
+        } else {
+            false
+        }
+    });
     Ok(files)
 }
 

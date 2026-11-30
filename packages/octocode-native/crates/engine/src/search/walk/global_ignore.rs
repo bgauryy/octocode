@@ -51,6 +51,16 @@ impl PerRepository {
     /// it is in, `None` outside one or with no rule to apply. Found once per
     /// directory, so a walk that keeps them for a directory asks once.
     pub(crate) fn for_entries_of(&self, dir: &Path) -> Option<Arc<Gitignore>> {
+        self.for_entries_of_known(dir, None)
+    }
+
+    /// [`Self::for_entries_of`] when the caller already knows whether `dir` is
+    /// a repository root (`known_root`), avoiding redundant `.git`/`.jj` stats.
+    pub(crate) fn for_entries_of_known(
+        &self,
+        dir: &Path,
+        known_root: Option<bool>,
+    ) -> Option<Arc<Gitignore>> {
         let file = self.file.as_ref()?;
         if let Some(known) = self
             .dirs
@@ -60,7 +70,8 @@ impl PerRepository {
         {
             return known.clone();
         }
-        let rules = if crate::search::repository::is_root(dir) {
+        let is_root = known_root.unwrap_or_else(|| crate::search::repository::is_root(dir));
+        let rules = if is_root {
             let mut builder = GitignoreBuilder::new(dir);
             let _ = builder.add(file);
             Some(Arc::new(

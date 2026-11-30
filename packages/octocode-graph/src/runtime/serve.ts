@@ -29,6 +29,7 @@ import {
   readEvents,
   reportTools,
   runPipeline,
+  safeRelativeFile,
   type LoggedRunEvent,
   type LspQuestion,
   type Publish,
@@ -434,15 +435,20 @@ function stringField(m: ViewerMessage, name: string) {
   return value;
 }
 
-function lspQuestion(m: ViewerMessage): LspQuestion {
+const LSP_OPS = new Set(['callers', 'callees', 'references', 'definition']);
+
+function lspQuestion(root: string, m: ViewerMessage): LspQuestion {
   const { line } = m;
   if (line !== undefined && typeof line !== 'number')
     throw new TypeError('line must be a number');
+  const operation = stringField(m, 'operation');
+  if (!LSP_OPS.has(operation))
+    throw new TypeError(`unsupported lsp operation: ${operation}`);
   return {
-    file: stringField(m, 'file'),
+    file: safeRelativeFile(root, stringField(m, 'file')),
     symbolName: stringField(m, 'symbolName'),
     line,
-    operation: stringField(m, 'operation'),
+    operation,
   };
 }
 
@@ -468,25 +474,58 @@ function createOps(
     query: m => answers.ops.query(m),
     wiki: m => answers.ops.wiki(m),
     ast: async m => {
-      emit({ type: 'ast', file: m.file, state: 'start' });
+      let root: string;
+      let file: string;
+      try {
+        root = questionRoot(ctx);
+        file = safeRelativeFile(root, stringField(m, 'file'));
+      } catch (error) {
+        emit({
+          type: 'ast',
+          file: typeof m.file === 'string' ? m.file.slice(0, 256) : '',
+          state: 'done',
+          symbols: [],
+          error: errorMessage(error),
+        });
+        return;
+      }
+      emit({ type: 'ast', file, state: 'start' });
       const r = await Promise.resolve()
-        .then(() => astOutline(questionRoot(ctx), stringField(m, 'file')))
+        .then(() => astOutline(root, file))
         .catch((error: unknown) => ({
           symbols: [],
           error: errorMessage(error),
         }));
-      emit({ type: 'ast', file: m.file, state: 'done', ...r });
+      emit({ type: 'ast', file, state: 'done', ...r });
     },
     lsp: async m => {
-      const req = {
-        file: m.file,
-        symbolName: m.symbolName,
-        line: m.line,
-        operation: m.operation,
-      };
+      let root: string;
+      let req: LspQuestion;
+      try {
+        root = questionRoot(ctx);
+        req = lspQuestion(root, m);
+      } catch (error) {
+        emit({
+          type: 'lspResult',
+          req: {
+            file: typeof m.file === 'string' ? m.file.slice(0, 256) : '',
+            symbolName:
+              typeof m.symbolName === 'string'
+                ? m.symbolName.slice(0, 256)
+                : '',
+            line: typeof m.line === 'number' ? m.line : undefined,
+            operation:
+              typeof m.operation === 'string' ? m.operation.slice(0, 64) : '',
+          },
+          state: 'done',
+          rows: [],
+          error: errorMessage(error),
+        });
+        return;
+      }
       emit({ type: 'lspResult', req, state: 'start' });
       const r = await Promise.resolve()
-        .then(() => lspQuery(questionRoot(ctx), lspQuestion(m)))
+        .then(() => lspQuery(root, req))
         .catch((error: unknown) => ({ rows: [], error: errorMessage(error) }));
       emit({ type: 'lspResult', req, state: 'done', ...r });
     },

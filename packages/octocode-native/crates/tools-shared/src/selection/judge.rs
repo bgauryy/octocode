@@ -16,7 +16,7 @@ fn template() -> Option<&'static Value> {
 /// The template's scope for a section question (core
 /// `CLASSIFIER_TEMPLATE.sectionQuestion`): answer about the target section,
 /// its context entries being background only. A section state carries it as
-/// its `question`, as a shared hit state carries [`target_question`].
+/// its `question`, as a shared hit state carries `target_question`.
 pub fn section_question() -> Option<&'static Value> {
     template()?
         .get("sectionQuestion")

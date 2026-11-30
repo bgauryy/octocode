@@ -155,3 +155,24 @@ fn a_thread_searches_each_pattern_through_its_own_handle() {
         assert_ne!(other, first);
     }
 }
+
+/// Patterns whose spelling uses none of `\w`, `\d` or `\s` share their ASCII
+/// compiled program and thread handle even when a text selects Unicode classes.
+#[test]
+fn unicode_free_patterns_share_their_ascii_program_and_handle() {
+    let unicode_free = (0..PATTERNS.len())
+        .find(|&idx| {
+            let wb = super::super::regex_forms::ascii_word_boundaries(PATTERNS[idx].regex);
+            ascii_classes(&wb) == wb
+        })
+        .expect("at least one pattern without Unicode character classes");
+    assert_eq!(
+        std::ptr::from_ref(pattern_regex(unicode_free)),
+        std::ptr::from_ref(ascii_pattern_regex(unicode_free)),
+    );
+    with_handles(|handles| {
+        let ascii_ptr = std::ptr::from_ref(handles.regex(Classes::Ascii, unicode_free));
+        let unicode_ptr = std::ptr::from_ref(handles.regex(Classes::Unicode, unicode_free));
+        assert_eq!(ascii_ptr, unicode_ptr);
+    });
+}

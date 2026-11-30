@@ -179,7 +179,7 @@ fn is_hidden(secret: &str) -> bool {
 
 /// The secrets of `text`, ascending and disjoint: every match of every
 /// pattern, its `secret` group's bytes when it names one, else the whole
-/// match ([`secret_of`]). Overlapping secrets join into one span, named by the pattern whose
+/// match (`secret_of`). Overlapping secrets join into one span, named by the pattern whose
 /// secret starts first (the earlier pattern on a tie).
 #[must_use]
 pub fn secret_spans(text: &str) -> Vec<SecretSpan> {

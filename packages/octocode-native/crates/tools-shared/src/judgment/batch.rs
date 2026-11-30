@@ -149,6 +149,16 @@ pub(crate) async fn answer_group(
 /// so a text request of at most that many bytes holds at most that many
 /// tokens; over it, nothing local tells. An image request has no such bound
 /// ([`EvaluationInput::long_window_takes`]).
+fn fits_long_window_bytes(
+    input: EvaluationInput<'_>,
+    all_bytes: usize,
+    provider: &dyn ClassificationProvider,
+) -> bool {
+    input.long_window_takes()
+        && u64::try_from(all_bytes)
+            .is_ok_and(|bytes| bytes <= provider.defaults().long_context_tokens)
+}
+
 fn fits_long_window(
     input: EvaluationInput<'_>,
     model: &str,
@@ -157,11 +167,8 @@ fn fits_long_window(
     if !input.long_window_takes() {
         return false;
     }
-    let questions: Vec<&Value> = input.questions.iter().collect();
-    serde_json::to_vec(&provider.build(input.state, &questions, model, None)).is_ok_and(|body| {
-        u64::try_from(body.len())
-            .is_ok_and(|bytes| bytes <= provider.defaults().long_context_tokens)
-    })
+    let (all, _) = provider.request_sizes(input.state, input.questions, model);
+    fits_long_window_bytes(input, all, provider)
 }
 
 /// A default-window refusal the runtime does not carry into the long window:
@@ -255,25 +262,28 @@ async fn answer_inner(
     // One request per asked question, concurrently; the gate bounds them.
     // Companions are not sent alone.
     let asked = input.asked();
-    let singles = stream::iter(asked.iter())
-        .map(|question| async move {
-            let assets = input.assets.and_then(Value::as_object).and_then(|assets| {
-                let selected = assets
-                    .iter()
-                    .filter(|(key, _)| {
-                        super::referenced(input.state, key) || super::referenced(question, key)
-                    })
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect::<serde_json::Map<String, Value>>();
-                (!selected.is_empty()).then_some(Value::Object(selected))
-            });
+    let assets_for = |question: &Value| {
+        input.assets.and_then(Value::as_object).and_then(|assets| {
+            let selected = assets
+                .iter()
+                .filter(|(key, _)| {
+                    super::referenced(input.state, key) || super::referenced(question, key)
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<serde_json::Map<String, Value>>();
+            (!selected.is_empty()).then_some(Value::Object(selected))
+        })
+    };
+    let built_requests = provider.build_singles(input.state, asked, model, &assets_for);
+    let singles = stream::iter(asked.iter().zip(built_requests))
+        .map(|(question, request)| async move {
+            let assets = request.get("assets").cloned();
             let single = EvaluationInput {
                 questions: std::slice::from_ref(question),
                 assets: assets.as_ref(),
                 companions: 0,
                 ..input
             };
-            let request = provider.build(single.state, &[question], model, single.assets);
             let body = serde_json::to_vec(&request)
                 .map_err(|_| request_error("Classification request could not be serialized."))?;
             if body.len() > MAX_REQUEST_BYTES {
@@ -342,16 +352,7 @@ pub(crate) fn request_sizes(
     model: &str,
     provider: &dyn ClassificationProvider,
 ) -> (usize, usize) {
-    let size = |questions: &[&Value]| {
-        serde_json::to_vec(&provider.build(state, questions, model, None))
-            .map_or(usize::MAX, |b| b.len())
-    };
-    let all = size(&questions.iter().collect::<Vec<_>>());
-    let largest = questions
-        .iter()
-        .max_by_key(|question| serde_json::to_vec(question).map_or(0, |b| b.len()));
-    let one = largest.map_or(all, |largest| size(&[largest]));
-    (all, one)
+    provider.request_sizes(state, questions, model)
 }
 
 /// What `input` sends ([`Sends`]).
@@ -385,7 +386,7 @@ pub(crate) fn sends(
     let (mut at_most, mut refusable) = window(input.long_context);
     if input.long_context == LongContext::OnRefusal
         && refusable
-        && fits_long_window(input, model, provider)
+        && fits_long_window_bytes(input, all, provider)
     {
         let (long, still) = window(LongContext::Always);
         at_most = at_most.saturating_add(long);
@@ -416,16 +417,16 @@ pub(crate) fn known_refused(
     if input.assets.is_some() {
         return false;
     }
-    let questions: Vec<&Value> = input.questions.iter().collect();
-    let Ok(body) = serde_json::to_vec(&provider.build(input.state, &questions, model, None)) else {
+    let (all, _) = provider.request_sizes(input.state, input.questions, model);
+    if all == usize::MAX {
         return false;
-    };
-    let refuses = |long| super::windows::refuses(base_url, model, long, body.len());
+    }
+    let refuses = |long| super::windows::refuses(base_url, model, long, all);
     match input.long_context {
         LongContext::Always => refuses(true),
         LongContext::Never => refuses(false),
         LongContext::OnRefusal => {
-            refuses(false) && (!fits_long_window(input, model, provider) || refuses(true))
+            refuses(false) && (!fits_long_window_bytes(input, all, provider) || refuses(true))
         }
     }
 }

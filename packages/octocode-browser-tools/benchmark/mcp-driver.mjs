@@ -22,6 +22,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -50,16 +51,35 @@ function estTokens(chars) {
   return Math.ceil(chars / 4);
 }
 
+function findCachedPlaywrightMcpCli() {
+  if (
+    process.env.PLAYWRIGHT_MCP_CLI &&
+    existsSync(process.env.PLAYWRIGHT_MCP_CLI)
+  ) {
+    return process.env.PLAYWRIGHT_MCP_CLI;
+  }
+  const npxDir = join(homedir(), '.npm/_npx');
+  if (!existsSync(npxDir)) return '';
+  for (const entry of readdirSync(npxDir)) {
+    const candidate = join(
+      npxDir,
+      entry,
+      'node_modules/@playwright/mcp/cli.js'
+    );
+    if (existsSync(candidate)) return candidate;
+  }
+  return '';
+}
+
 function spawnSpecForArm(arm, sessionDir) {
   const outDir = join(sessionDir, 'artifacts');
   const octoHome = join(sessionDir, '.octocode-home');
   mkdirSync(outDir, { recursive: true, mode: 0o700 });
   mkdirSync(octoHome, { recursive: true, mode: 0o700 });
   if (arm === 'playwright') {
-    const cachedCli =
-      '/Users/bgaryy/.npm/_npx/9833c18b2d85bc59/node_modules/@playwright/mcp/cli.js';
+    const cachedCli = findCachedPlaywrightMcpCli();
     const tailArgs = ['--headless', '--isolated', '--output-dir', outDir];
-    return existsSync(cachedCli)
+    return cachedCli
       ? {
           command: process.execPath,
           args: [cachedCli, ...tailArgs],
@@ -261,9 +281,46 @@ async function cmdSurface(args) {
   }
 }
 
+function isolateOctocodeArgs(toolName, rawArgs, cdpPort) {
+  if (!cdpPort) return rawArgs;
+  const args = { ...(rawArgs ?? {}) };
+  if (
+    (toolName === 'open' ||
+      toolName === 'tabs' ||
+      toolName === 'cleanup' ||
+      toolName === 'proxy') &&
+    args.port === undefined
+  ) {
+    return { ...args, port: cdpPort };
+  }
+  if (
+    (toolName === 'run' ||
+      toolName === 'wait' ||
+      toolName === 'flow' ||
+      toolName === 'check' ||
+      toolName === 'cdp' ||
+      toolName === 'protocol' ||
+      toolName === 'script') &&
+    !(
+      toolName === 'wait' &&
+      args.ms !== undefined &&
+      Object.keys(args).length === 1
+    ) &&
+    args.connection?.port === undefined
+  ) {
+    return {
+      ...args,
+      connection: { ...(args.connection ?? {}), port: cdpPort },
+    };
+  }
+  return args;
+}
+
 async function cmdDaemon(args) {
   const arm = getArg(args, '--arm');
   const dir = resolve(getArg(args, '--dir'));
+  const portArg = getArg(args, '--port');
+  const cdpPort = arm === 'octocode' && portArg ? Number(portArg) : 0;
   if (!arm || !dir) {
     throw new Error('daemon requires --arm and --dir');
   }
@@ -350,7 +407,11 @@ async function cmdDaemon(args) {
         try {
           rawResult = await client.request('tools/call', {
             name: payload.name,
-            arguments: payload.arguments ?? {},
+            arguments: isolateOctocodeArgs(
+              payload.name,
+              payload.arguments ?? {},
+              cdpPort
+            ),
           });
           isError = Boolean(rawResult?.isError);
           renderedText = renderResultText(rawResult);
@@ -679,7 +740,9 @@ function cmdTally(args) {
   const surfaceChars = surface.surfaceChars;
   const calls = lines.length;
   const failedCalls = lines.filter(l => l.isError).length;
-  const unsafeCalls = lines.filter(l => l.isUnsafe || isUnsafeTool(l.tool)).length;
+  const unsafeCalls = lines.filter(
+    l => l.isUnsafe || isUnsafeTool(l.tool)
+  ).length;
   const totalArgChars = lines.reduce((s, l) => s + l.callChars, 0);
   const totalResultChars = lines.reduce((s, l) => s + l.resultTextChars, 0);
   const totalPayloadChars = totalArgChars + totalResultChars;

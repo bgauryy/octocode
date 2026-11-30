@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
   writeFileSync,
   readFileSync,
   rmSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -18,6 +20,29 @@ import {
   typedCli,
   writeOutputs,
 } from './capture-fixture.mjs';
+
+const require = createRequire(import.meta.url);
+function localNativeBinary() {
+  const explicit = process.env.OCTOCODE_NATIVE_BIN?.trim();
+  if (explicit && existsSync(explicit)) return explicit;
+  const nativeRoot = resolve(import.meta.dirname, '../../../octocode-native');
+  try {
+    const { executableName, getPlatformSuffix } = require(
+      join(nativeRoot, 'bin/platform.cjs')
+    );
+    const suffix = getPlatformSuffix();
+    const binName = executableName();
+    const candidates = [
+      ...(suffix ? [join(nativeRoot, 'npm', suffix, binName)] : []),
+      join(nativeRoot, 'target/release', binName),
+      join(nativeRoot, 'target/debug', binName),
+    ];
+    return candidates.find(existsSync) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 test('native Octocode can search the capture files and fetch exact evidence', () =>
   fixture(async work => {
     const octo = resolve(
@@ -32,6 +57,13 @@ test('native Octocode can search the capture files and fetch exact evidence', ()
     const result = await shape(work, `[ARTIFACT] RESPONSE ${file}`);
     // Replies carry workspace-relative `files`; they feed localSearch/localFetch unchanged.
     assert.deepEqual(result.files, ['response.json']);
+    const nativeBin = localNativeBinary();
+    if (!nativeBin) return;
+    const env = {
+      ...process.env,
+      NODE_ENV: 'development',
+      OCTOCODE_NATIVE_BIN: nativeBin,
+    };
     const scope = {
       path: result.files[0],
       includeHidden: true,
@@ -42,7 +74,7 @@ test('native Octocode can search the capture files and fetch exact evidence', ()
     const found = spawnSync(
       process.execPath,
       [octo, 'localSearch', JSON.stringify({ queries: [scope] })],
-      { cwd: work, encoding: 'utf8' }
+      { cwd: work, encoding: 'utf8', env }
     );
     assert.equal(found.status, 0, found.stderr + found.stdout);
     assert.match(found.stdout, /Needle in captured web content/);
@@ -53,7 +85,7 @@ test('native Octocode can search the capture files and fetch exact evidence', ()
         'localFetch',
         JSON.stringify({ queries: [{ path: result.files[0] }] }),
       ],
-      { cwd: work, encoding: 'utf8' }
+      { cwd: work, encoding: 'utf8', env }
     );
     assert.equal(read.status, 0, read.stderr + read.stdout);
     assert.match(read.stdout, /Needle in captured web content/);

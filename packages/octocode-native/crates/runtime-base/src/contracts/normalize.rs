@@ -403,7 +403,7 @@ const PAGE_SIZE: &str = "responseChars";
 
 /// A cursor call sent as a row: the row's cursor lifted to the request. A
 /// page size beside a cursor is read once the cursor opens, against the walk
-/// it was issued for ([`beside_cursor::drop_lone_page_size`]). A query field
+/// it was issued for (`beside_cursor::drop_lone_page_size`). A query field
 /// beside a cursor is read against the query the cursor restores
 /// ([`read_beside_cursor`]); validation refuses any other.
 fn cursor_alone(input: Value) -> (Value, Option<(String, bool)>) {

@@ -38,7 +38,7 @@ impl OutlineUnavailable {
 /// its first row when annotations or decorators open it above the name
 /// (marked cut when more rows lie between); the rows of a member-listing body (a class, struct, impl or module) that no
 /// nested declaration spans, such as fields; and the file's import runs,
-/// one summary row each. A row longer than [`OUTLINE_MAX_LINE_CHARS`] (a
+/// one summary row each. A row longer than `OUTLINE_MAX_LINE_CHARS` (a
 /// minified or deeply nested line) lists the declaration heads it holds,
 /// each to the end of its name, so every declaration keeps a row and the
 /// row's line reads the rest.

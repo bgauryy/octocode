@@ -1,6 +1,40 @@
 //! How a hit fits a read: the covering window, goal terms, hit scores and the match anchors.
 use super::blob::Hit;
 
+/// Random-access lowercase source lines, either pre-built (`[String]`) or
+/// materialized lazily per line ([`super::blob::Lowered`]).
+pub(super) trait LoweredLines {
+    fn len(&self) -> usize;
+    fn line(&self, index: usize) -> &str;
+}
+
+impl LoweredLines for [String] {
+    fn len(&self) -> usize {
+        Self::len(self)
+    }
+    fn line(&self, index: usize) -> &str {
+        self[index].as_str()
+    }
+}
+
+impl<const N: usize> LoweredLines for [String; N] {
+    fn len(&self) -> usize {
+        N
+    }
+    fn line(&self, index: usize) -> &str {
+        self[index].as_str()
+    }
+}
+
+impl LoweredLines for Vec<String> {
+    fn len(&self) -> usize {
+        Self::len(self)
+    }
+    fn line(&self, index: usize) -> &str {
+        self[index].as_str()
+    }
+}
+
 /// Widest span (in lines) of a window that anchors a multi-keyword read.
 const MAX_WINDOW_LINES: usize = 60;
 
@@ -8,9 +42,9 @@ const MAX_WINDOW_LINES: usize = 60;
 /// most [`MAX_WINDOW_LINES`] lines holding every keyword, preferring one
 /// opened by a declaration (`declares`), then the narrowest, then the
 /// earliest. `None` when no such window exists.
-pub(super) fn covering_window(
+pub(super) fn covering_window<L: LoweredLines + ?Sized>(
     hits: &[Hit],
-    lowered: &[String],
+    lowered: &L,
     needles: &[String],
     declares: impl Fn(usize) -> bool,
 ) -> Option<(usize, usize)> {
@@ -73,12 +107,13 @@ struct KeywordCoverage {
 }
 
 impl KeywordCoverage {
-    fn new(hits: &[Hit], lowered: &[String], needles: &[String]) -> Self {
+    fn new<L: LoweredLines + ?Sized>(hits: &[Hit], lowered: &L, needles: &[String]) -> Self {
         let width = needles.len().div_ceil(u64::BITS as usize);
         let mut words = vec![0; hits.len() * width];
         for (hit, row) in hits.iter().zip(words.chunks_exact_mut(width)) {
+            let line = lowered.line(hit.index);
             for (index, needle) in needles.iter().enumerate() {
-                if lowered[hit.index].contains(needle.as_str()) {
+                if line.contains(needle.as_str()) {
                     row[index / u64::BITS as usize] |= 1 << (index % u64::BITS as usize);
                 }
             }
@@ -112,7 +147,14 @@ const GOAL_CONTEXT_LINES: usize = 8;
 /// [`COMMON_TERM_LINES`] (and at least one line allowed). A word on more
 /// lines (`the`, `use`, a type every line names) cannot tell one hit's
 /// neighborhood from another's.
-pub(super) fn goal_terms(goal: &str, needles: &[String], lowered: &[String]) -> Vec<String> {
+pub(super) fn goal_terms<L: LoweredLines + ?Sized>(
+    goal: &str,
+    needles: &[String],
+    lowered: &L,
+) -> Vec<String> {
+    if goal.trim().is_empty() {
+        return Vec::new();
+    }
     let mut terms: Vec<String> = goal
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
@@ -120,13 +162,15 @@ pub(super) fn goal_terms(goal: &str, needles: &[String], lowered: &[String]) -> 
         .filter(|word| !needles.iter().any(|needle| needle.contains(word)))
         .map(str::to_owned)
         .collect();
+    if terms.is_empty() {
+        return terms;
+    }
     terms.sort_unstable();
     terms.dedup();
     let common = (lowered.len() / COMMON_TERM_LINES).max(1);
     terms.retain(|term| {
-        lowered
-            .iter()
-            .filter(|line| line.contains(term.as_str()))
+        (0..lowered.len())
+            .filter(|&index| lowered.line(index).contains(term.as_str()))
             .count()
             <= common
     });
@@ -143,20 +187,24 @@ const COMMON_TERM_LINES: usize = 20;
 /// comment 0), then by the goal terms named within [`GOAL_CONTEXT_LINES`].
 /// Shape leads because neighboring prose names goal terms near uses and
 /// definitions alike.
-pub(super) fn hit_score(
-    lowered: &[String],
+pub(super) fn hit_score<L: LoweredLines + ?Sized>(
+    lowered: &L,
     index: usize,
     after: usize,
     declares: bool,
     terms: &[String],
 ) -> (usize, usize) {
-    let window = &lowered[index.saturating_sub(GOAL_CONTEXT_LINES)
-        ..(index + GOAL_CONTEXT_LINES + 1).min(lowered.len())];
-    let named = terms
-        .iter()
-        .filter(|term| window.iter().any(|line| line.contains(term.as_str())))
-        .count();
-    (hit_shape(&lowered[index], after, declares), named)
+    let named = if terms.is_empty() {
+        0
+    } else {
+        let from = index.saturating_sub(GOAL_CONTEXT_LINES);
+        let to = (index + GOAL_CONTEXT_LINES + 1).min(lowered.len());
+        terms
+            .iter()
+            .filter(|term| (from..to).any(|at| lowered.line(at).contains(term.as_str())))
+            .count()
+    };
+    (hit_shape(lowered.line(index), after, declares), named)
 }
 
 fn hit_shape(lower: &str, after: usize, declares: bool) -> usize {

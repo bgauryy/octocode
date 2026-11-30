@@ -188,7 +188,7 @@ prints JSON, indented on a terminal. `octocode-mcp schema` lists the CLI tools a
 | `help` | Help for the binary or a command; the binary run bare in a terminal prints it too |
 
 Hidden commands: `serve` (the [warm tool server](#warm-tool-server), started
-automatically) and `__graph` (`graphBuild`, `graphQuery` and `schema` for the
+automatically over a Unix socket or via `serve --stdio` as a persistent multiplexed NDJSON worker for `@octocodeai/octocode-graph`) and `__graph` (`graphBuild`, `graphQuery` and `schema` for the
 `@octocodeai/octocode-graph` launcher; [CODE_GRAPH.md](docs/engine/CODE_GRAPH.md)). Exit codes are printed by
 `octocode-mcp --help` and documented in the
 [CLI guide](../../docs/OCTOCODE_CLI.md#exit-codes).

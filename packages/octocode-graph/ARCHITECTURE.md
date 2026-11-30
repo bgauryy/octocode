@@ -8,7 +8,7 @@ This package turns native graph evidence into saved repository graphs and serves
 |---|---|
 | `src/cli.ts`, `src/index.ts` | Public CLI routing and JavaScript exports. Native `graphBuild` / `graphQuery` preserve the engine's envelopes |
 | `src/runtime/api.ts` | Saved graph build, open, refresh and comparison operations used by CLI, MCP and library callers |
-| `src/runtime/lib.ts`, `lib/pin-cli.ts`, `tools.ts`, `all-pages.ts` | Resolve and pin the native engine, load its published limits, execute calls and reconstruct paged evidence |
+| `src/runtime/lib.ts`, `lib/pin-cli.ts`, `tools.ts`, `all-pages.ts` | Resolve and pin the native engine, load its published limits, execute calls over a persistent multiplexed NDJSON `octocode-mcp serve --stdio` worker (with `execFile` fallback) and reconstruct paged evidence |
 | `pipeline.ts`, `build-plan.ts`, `plan.ts`, `section.ts`, `stitch.ts` | Plan work, extract and combine native evidence, then publish the graph |
 | `lsp.ts`, `verify.ts`, `metrics.ts` | Confirm selected calls, check source correspondence and derive structural measurements |
 | `refresh.ts`, `graph-cache.ts` | Detect changed inputs and reuse only matching extraction or confirmation results |
@@ -37,7 +37,7 @@ The run event stream records phases, native calls, coverage and publication. The
 
 Package boundaries partition export targets, not binding context. `build-plan.ts` keeps these plans separate. The root snapshot is the authority for callers, cycles and findings; its `SectionData` is stored once. A native scope refusal may refine the semantic plan, in which case `bindingScopePartitioned` discloses incomplete cross-snapshot binding.
 
-Export workers await compressed evidence persistence before advancing a page, so slow writes cannot retain an unbounded queue of page strings and compression jobs. A changed semantic snapshot invalidates cached LSP answers, including empty answers whose missing target may now exist.
+Export workers await compressed evidence persistence before advancing a page, so slow writes cannot retain an unbounded queue of page strings and compression jobs. Native read/search/AST calls inside `src/runtime/lib.ts` multiplex over one persistent `unref()`ed `octocode-mcp serve --stdio` worker per pinned binary and workspace so multi-step graph builds and queries avoid per-call subprocess startup while sharing warm in-memory engine memos. A changed semantic snapshot invalidates cached LSP answers, including empty answers whose missing target may now exist.
 
 ## Invariants when changing the package
 

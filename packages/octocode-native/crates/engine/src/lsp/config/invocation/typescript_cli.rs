@@ -110,20 +110,32 @@ pub(in crate::lsp::config) fn resolve_typescript_server_cli(
 /// typescript-language-server takes tsserver from the workspace's own
 /// `node_modules/typescript` before its own, which runs repository code on a
 /// JavaScript or TypeScript query. Unless the workspace is trusted (the rule of
-/// [`TypeScriptServerSearch::new`]), `tsserver.path` names the TypeScript that Node
-/// resolves from the server's CLI; a path the configuration already sets stays.
+/// [`TypeScriptServerSearch::new`]) AND actually ships `typescript/lib/tsserver.js`
+/// (TypeScript 7.0+ removes `lib/tsserver.js`), `tsserver.path` names a valid
+/// `tsserver.js` (`@typescript/typescript6` in a trusted TS 7 workspace, else
+/// the TypeScript resolved from the server's CLI); a path the configuration
+/// already sets stays.
 pub(in crate::lsp::config) fn pin_tsserver(
     config: &mut LspLanguageServerConfig,
     workspace_trusted: bool,
 ) {
-    if workspace_trusted {
+    let workspace_root = Path::new(&config.workspace_root);
+    if workspace_trusted
+        && find_node_module_file_from(workspace_root, "typescript/lib/tsserver.js").is_some()
+    {
         return;
     }
-    let Some(tsserver) = server_cli(config)
-        .as_deref()
-        .and_then(Path::parent)
-        .and_then(|dir| find_node_module_file_from(dir, "typescript/lib/tsserver.js"))
-    else {
+    let trusted_ts6 = workspace_trusted
+        .then(|| {
+            find_node_module_file_from(workspace_root, "@typescript/typescript6/lib/tsserver.js")
+        })
+        .flatten();
+    let Some(tsserver) = trusted_ts6.or_else(|| {
+        server_cli(config)
+            .as_deref()
+            .and_then(Path::parent)
+            .and_then(|dir| find_node_module_file_from(dir, "typescript/lib/tsserver.js"))
+    }) else {
         return;
     };
     let pin = serde_json::json!({ "tsserver": { "path": tsserver.to_string_lossy() } });

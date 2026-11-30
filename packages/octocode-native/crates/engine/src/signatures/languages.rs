@@ -257,7 +257,7 @@ fn names(entry: &LanguageEntry, selector: &str) -> bool {
             .any(|ext| ext.eq_ignore_ascii_case(selector))
 }
 
-/// Whether `selector` selects `entry`: [`names`] it, or names its family
+/// Whether `selector` selects `entry`: `names` it, or names its family
 /// through a selector alias (`typescript` also selects TSX).
 pub fn selects(entry: &LanguageEntry, selector: &str) -> bool {
     names(entry, selector)

@@ -150,6 +150,7 @@ impl IgnoreRules {
 
     /// The chain of `dir` with `level` its own rules, kept for the walk.
     fn chained(&self, dir: &Path, level: Level) -> Arc<Chain> {
+        let dir_is_root = level.has_git;
         let mut levels = vec![Arc::new(level)];
         if let Some(parent) = dir
             .parent()
@@ -158,7 +159,9 @@ impl IgnoreRules {
             levels.extend(self.chain(parent).levels.iter().cloned());
         }
         let any_git = self.outer_git || levels.iter().any(|level| level.has_git);
-        let global = any_git.then(|| self.global.for_entries_of(dir)).flatten();
+        let global = any_git
+            .then(|| self.global.for_entries_of_known(dir, Some(dir_is_root)))
+            .flatten();
         Arc::clone(
             self.inner
                 .write()

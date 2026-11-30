@@ -38,7 +38,7 @@ pub fn rows_room(tool: ToolId, page: usize, rows: usize) -> usize {
 /// Whether the rows of one `tool` call fill the response page together
 /// ([`widened`]) and continue together: rows that read sources, read again
 /// with a wider share at no provider request (`ToolId::rereads_free`). A
-/// row a provider judges is never read again ([`reads_again`]).
+/// row a provider judges is never read again (`reads_again`).
 #[must_use]
 pub fn fill_together(tool: ToolId) -> bool {
     tool.reads_source() && tool.rereads_free()
@@ -56,7 +56,7 @@ pub fn reads_on(row: &Value) -> bool {
 pub struct Filled {
     /// Response chars of the row's `data` ([`published_chars`]).
     pub chars: usize,
-    /// The row reads on ([`reads_on`]) and may be read again ([`reads_again`]).
+    /// The row reads on ([`reads_on`]) and may be read again (`reads_again`).
     pub open: bool,
 }
 

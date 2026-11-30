@@ -144,6 +144,45 @@ pub trait ClassificationProvider: Send + Sync {
         assets: Option<&Value>,
     ) -> Value;
 
+    /// Serialized UTF-8 byte sizes of `(all_questions, largest_single_question)`
+    /// over `state` without image assets. Vendors may override this to sanitize
+    /// and measure `state` once instead of building multiple full bodies.
+    fn request_sizes(&self, state: &Value, questions: &[Value], model: &str) -> (usize, usize) {
+        let size = |asked: &[&Value]| {
+            octocode_engine::json_size::bytes(&self.build(state, asked, model, None))
+                .unwrap_or(usize::MAX)
+        };
+        let all_refs: Vec<&Value> = questions.iter().collect();
+        let all = size(&all_refs);
+        if questions.len() <= 1 {
+            return (all, all);
+        }
+        let largest = questions
+            .iter()
+            .max_by_key(|question| octocode_engine::json_size::bytes(question).unwrap_or(0));
+        let one = largest.map_or(all, |largest| size(&[largest]));
+        (all, one)
+    }
+
+    /// Build one single-question request body per question over `state`,
+    /// selecting assets per question via `assets_for`. Vendors may override
+    /// this to sanitize `state` once across all split requests.
+    fn build_singles(
+        &self,
+        state: &Value,
+        questions: &[Value],
+        model: &str,
+        assets_for: &dyn Fn(&Value) -> Option<Value>,
+    ) -> Vec<Value> {
+        questions
+            .iter()
+            .map(|question| {
+                let assets = assets_for(question);
+                self.build(state, &[question], model, assets.as_ref())
+            })
+            .collect()
+    }
+
     /// Validate `response` against the `request` [`Self::build`] made: each
     /// answer against its question's rubric, plus the reported model and usage.
     fn read(&self, request: &Value, response: &Value) -> ProviderResponse;

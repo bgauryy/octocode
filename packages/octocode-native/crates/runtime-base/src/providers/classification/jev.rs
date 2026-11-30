@@ -87,6 +87,88 @@ impl ClassificationProvider for Jev {
         request
     }
 
+    fn request_sizes(&self, state: &Value, questions: &[Value], model: &str) -> (usize, usize) {
+        let security = crate::security::ContentSecurity::new();
+        let mut state = state.clone();
+        security.sanitize_data(&mut state);
+        let envelope = json!({"model": model, "state": state, "questions": {}});
+        let Some(base) =
+            octocode_engine::json_size::bytes(&envelope).and_then(|bytes| bytes.checked_sub(2))
+        else {
+            return (usize::MAX, usize::MAX);
+        };
+        match questions {
+            [] => (base.saturating_add(2), base.saturating_add(2)),
+            [question] => {
+                let mut single = json!({ SINGLE_ANSWER_KEY: question.clone() });
+                security.sanitize_request_data(&mut single);
+                let size = octocode_engine::json_size::bytes(&single)
+                    .map_or(usize::MAX, |bytes| base.saturating_add(bytes));
+                (size, size)
+            }
+            _ => {
+                let largest_raw_idx = questions
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(_, question)| {
+                        octocode_engine::json_size::bytes(*question).unwrap_or(0)
+                    })
+                    .map_or(0, |(idx, _)| idx);
+                let keyed: Map<String, Value> = questions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, question)| (batch_answer_key(index), question.clone()))
+                    .collect();
+                let mut all_questions = Value::Object(keyed);
+                security.sanitize_request_data(&mut all_questions);
+                let all = octocode_engine::json_size::bytes(&all_questions)
+                    .map_or(usize::MAX, |bytes| base.saturating_add(bytes));
+                let largest_key = batch_answer_key(largest_raw_idx);
+                let single_obj = json!({
+                    SINGLE_ANSWER_KEY: all_questions
+                        .get(&largest_key)
+                        .cloned()
+                        .unwrap_or(Value::Null)
+                });
+                let one = octocode_engine::json_size::bytes(&single_obj)
+                    .map_or(usize::MAX, |bytes| base.saturating_add(bytes));
+                (all, one)
+            }
+        }
+    }
+
+    fn build_singles(
+        &self,
+        state: &Value,
+        questions: &[Value],
+        model: &str,
+        assets_for: &dyn Fn(&Value) -> Option<Value>,
+    ) -> Vec<Value> {
+        let security = crate::security::ContentSecurity::new();
+        let mut sanitized_state = state.clone();
+        security.sanitize_data(&mut sanitized_state);
+        let total = questions.len();
+        let mut state_slot = Some(sanitized_state);
+        questions
+            .iter()
+            .enumerate()
+            .map(|(idx, question)| {
+                let mut keyed = json!({ SINGLE_ANSWER_KEY: question.clone() });
+                security.sanitize_request_data(&mut keyed);
+                let state_val = if idx + 1 == total {
+                    state_slot.take().unwrap_or(Value::Null)
+                } else {
+                    state_slot.as_ref().cloned().unwrap_or(Value::Null)
+                };
+                let mut request = json!({"model": model, "state": state_val, "questions": keyed});
+                if let Some(assets) = assets_for(question) {
+                    request["assets"] = assets;
+                }
+                request
+            })
+            .collect()
+    }
+
     fn read(&self, request: &Value, response: &Value) -> ProviderResponse {
         let usage = || {
             let tokens = |key: &str| response["usage"][key].as_u64();

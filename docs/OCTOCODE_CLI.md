@@ -32,7 +32,7 @@ The CLI lists 14 tools by default, including clone and security tools. A classif
 
 The default text view shows paths, hits and source lines. When paths share a directory, `# root` names it. Progress notes go to stderr. Use `--json` for exact values in a script.
 
-If the output ends with a `# next:` command, run it to read the next page. [Read tool results](TOOL_DATA_CONTRACT.md#executable-continuations)
+If the output ends with a `# next:` command, run it to read the next page, or pass `--all-pages` to follow every top-level `next` automatically and print one joined reply. [Read tool results](TOOL_DATA_CONTRACT.md#executable-continuations)
 
 ### Exit codes
 
@@ -56,10 +56,11 @@ For a batch, check each row's status. A mix of successful and empty rows exits 0
 | Check the active GitHub account and token source | `octocode-mcp auth status --json` |
 | See every setting, its value and its source, then a warning for each value or key Octocode ignores | `octocode-mcp config list` |
 | Read one value, or check whether a key is set | `octocode-mcp config get lsp.prewarm` or `octocode-mcp config check OCTOCODE_TYPESAFE_KEY` |
-| Open the settings page, or print its local URL | `octocode-mcp config view`, or `octocode-mcp config view --no-open` |
+| Open the settings page in your browser, or print its local URL | `octocode-mcp config` (interactive terminal), `octocode-mcp config view`, or `octocode-mcp config view --no-open` |
+| Print loaded configuration files, key names and diagnostics | `octocode-mcp config --json` |
 | Find the Octocode home | `octocode-mcp config home` |
 
-`config set KEY VALUE` and `config unset KEY` edit the global `.env`. Use `config set KEY --stdin` to keep a secret out of shell history. [Configuration](CONFIGURATION.md) · [Authentication](AUTHENTICATION.md)
+`config set KEY VALUE` and `config unset KEY` edit the user `.env`; `config unset <key>` also removes unknown or retired dotted keys from the user and workspace `.octocoderc`. Use `config set KEY --stdin` to keep a secret out of shell history. [Configuration](CONFIGURATION.md) · [Authentication](AUTHENTICATION.md)
 
 ## Language servers
 
@@ -69,9 +70,11 @@ If a symbol lookup returns no semantic results, check the server route for that 
 octocode-mcp lsp-server status src/main.rs
 octocode-mcp lsp-server list
 octocode-mcp lsp-server install rust-analyzer
+octocode-mcp lsp-server uninstall rust-analyzer
+octocode-mcp lsp-server clean --yes
 ```
 
-For a custom server, configure `lsp-servers.json` in your Octocode home. Use `lsp-server status --live` to check that the server starts. [Language server configuration](CONFIGURATION.md#set-a-value)
+`lsp-server clean` previews removable server workspaces and unused downloads; add `--yes` to delete them. For a custom server, configure `lsp-servers.json` in your Octocode home. Use `lsp-server status --live` to check that the server starts. [Language server configuration](CONFIGURATION.md#set-a-value)
 
 ## Agent skills
 
@@ -79,10 +82,11 @@ For a custom server, configure `lsp-servers.json` in your Octocode home. Use `ls
 octocode-mcp skill list
 octocode-mcp skill info octocode-research
 octocode-mcp skill install octocode-research --platform codex --project-dir .
+octocode-mcp skill remove octocode-research --platform codex --project-dir .
 octocode-mcp skill check --json
 ```
 
-Skills ship inside the binary. `skill install` links each one into the chosen agent's skills directory (`--mode symlink` is the default). Add `--global` for every project, and `--dry-run` to preview. `skill install --help` lists platforms, copy mode and `--upgrade`. [Skill catalog](../skills/README.md)
+The 19 bundled skills ship inside the binary (`octocode-graph` ships separately in `@octocodeai/octocode-graph`). `skill install` links each one into the chosen agent's skills directory (`--mode symlink` is the default). Add `--global` for every project, and `--dry-run` to preview. `skill install --help` lists platforms, copy mode and `--upgrade`. [Skill catalog](../skills/README.md)
 
 ## Clear tool caches
 

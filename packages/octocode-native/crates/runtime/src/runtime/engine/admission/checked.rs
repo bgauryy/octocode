@@ -8,6 +8,11 @@ use octocode_runtime_base::id::ToolId;
 use octocode_tools_shared::page_memo::PageMemo;
 use serde_json::Value;
 
+/// Largest serialized request input cached in [`Remembered`]. Larger inputs
+/// (inline `clasify` documents, base64 assets) are evaluated directly instead
+/// of serializing and retaining multi-megabyte request keys and clones.
+const MAX_REMEMBERED_INPUT_BYTES: usize = 16 * 1024;
+
 /// Results of one pure computation, by the scope it ran under (the tool and
 /// mode the input is checked for) and the input's text, in a [`PageMemo`]
 /// (the one process budget, dropped when idle).
@@ -32,10 +37,19 @@ impl<V: Clone + Send + Sync + 'static> Remembered<V> {
         compute: impl FnOnce() -> V,
         weight: impl FnOnce(&V) -> usize,
     ) -> V {
-        let Ok(text) = serde_json::to_string(input) else {
+        let input_bytes = octocode_engine::json_size::bytes_or(input, usize::MAX);
+        if input_bytes > MAX_REMEMBERED_INPUT_BYTES {
+            return compute();
+        }
+        let mut buf = Vec::with_capacity(scope.len().saturating_add(1).saturating_add(input_bytes));
+        buf.extend_from_slice(scope.as_bytes());
+        buf.push(b'\n');
+        if serde_json::to_writer(&mut buf, input).is_err() {
+            return compute();
+        }
+        let Ok(key) = String::from_utf8(buf) else {
             return compute();
         };
-        let key = format!("{scope}\n{text}");
         if let Some(value) = self.memo.get(&key, "", V::clone) {
             return value;
         }
@@ -79,6 +93,9 @@ pub(in crate::runtime::engine) fn normalized_input(
     input: Value,
 ) -> (Value, Vec<String>) {
     static NORMALIZED: Remembered<(Value, Vec<String>)> = Remembered::new();
+    if octocode_engine::json_size::bytes_or(&input, usize::MAX) > MAX_REMEMBERED_INPUT_BYTES {
+        return contracts::normalized_input(tool, input);
+    }
     NORMALIZED.get_or(
         tool,
         &input,

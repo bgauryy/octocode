@@ -33,6 +33,44 @@ fn line_counts_stop_at_the_deadline_as_a_prefix() {
     assert_eq!(cut, Some(3));
 }
 
+#[test]
+fn settled_line_counts_reuse_cached_stamp_and_invalidate_on_edit() {
+    let root = tempfile::tempdir().expect("root");
+    let file = root.path().join("settled.rs");
+    std::fs::write(&file, "a\nb\nc\n").expect("write");
+    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .expect("open")
+        .set_modified(past)
+        .expect("set past mtime");
+
+    let paths = octocode_runtime_base::test_support::workspace_policy(root.path());
+    let never = &octocode_runtime_base::execution::cancel::NeverCancel;
+    let before = line_count_reads(root.path());
+    assert_eq!(
+        line_count(&file, &paths, never).unwrap(),
+        Some(Lines::Counted(3))
+    );
+    assert_eq!(line_count_reads(root.path()) - before, 1);
+
+    // Repeat against unchanged settled stamp skips opening and reading the file.
+    assert_eq!(
+        line_count(&file, &paths, never).unwrap(),
+        Some(Lines::Counted(3))
+    );
+    assert_eq!(line_count_reads(root.path()) - before, 1);
+
+    // Modifying the file moves its stamp and forces a fresh read.
+    std::fs::write(&file, "a\nb\nc\nd\ne\n").expect("rewrite");
+    assert_eq!(
+        line_count(&file, &paths, never).unwrap(),
+        Some(Lines::Counted(5))
+    );
+    assert_eq!(line_count_reads(root.path()) - before, 2);
+}
+
 /// Line counting opens files on a bounded pool: at most
 /// [`FILE_OPEN_WORKERS`] at once whatever the core count, never more
 /// than there are entries, and always one.

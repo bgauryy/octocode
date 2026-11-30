@@ -63,7 +63,7 @@ tokio::task_local! {
 
 /// Runs `work` for a caller that gives up at `deadline`: every request wait
 /// it starts may extend, while its server progresses, up to that deadline
-/// less [`DEADLINE_RESERVE`], and never past it. With no deadline a wait
+/// less `DEADLINE_RESERVE`, and never past it. With no deadline a wait
 /// extends for as long as the server progresses; dropping `work` (the
 /// caller's cancel) ends it.
 pub async fn with_caller_deadline<F: Future>(deadline: Option<Instant>, work: F) -> F::Output {
@@ -71,7 +71,7 @@ pub async fn with_caller_deadline<F: Future>(deadline: Option<Instant>, work: F)
 }
 
 /// When the waits of work running inside [`with_caller_deadline`] end: the
-/// caller's deadline less [`DEADLINE_RESERVE`]. `None` for a caller with no
+/// caller's deadline less `DEADLINE_RESERVE`. `None` for a caller with no
 /// deadline, and for work outside every caller's scope.
 pub fn caller_wait_deadline() -> Option<Instant> {
     CALLER_DEADLINE

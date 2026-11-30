@@ -101,9 +101,10 @@ fn pool_memory_budget_bytes(host_memory_mb: Option<u64>, max_entries: usize) -> 
 /// [`watch_memory`] instead (see the module docs), so there this is a no-op.
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
 pub(crate) fn apply_pre_spawn_cap(command: &mut Command, cap_bytes: u64) {
+    let rlim = libc::rlim_t::try_from(cap_bytes).unwrap_or(libc::RLIM_INFINITY);
     let limit = libc::rlimit {
-        rlim_cur: cap_bytes as libc::rlim_t,
-        rlim_max: cap_bytes as libc::rlim_t,
+        rlim_cur: rlim,
+        rlim_max: rlim,
     };
     // SAFETY: the closure runs between fork and exec, so it must be
     // async-signal-safe: it performs no allocation and only calls setrlimit

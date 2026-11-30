@@ -32,6 +32,7 @@ An explicit environment token that GitHub rejects stops the request. Replace it 
 | Goal | Command | What to expect |
 |---|---|---|
 | Verify the active credential | `npx -y octocode-mcp auth status --json` | Reports host, account, source and verification. Available quota buckets include remaining requests and reset times. |
+| Refresh an expiring saved login | `npx -y octocode-mcp auth login --refresh` | Renews a saved OAuth token in place when it has a refresh token. |
 | Switch stored accounts | `npx -y octocode-mcp auth login --force` | Replaces the saved login after successful approval. An environment token still takes priority. |
 | Remove the host's saved login | `npx -y octocode-mcp auth logout` | Clears the Octocode and OS entries for the configured host. Manage environment tokens and `gh` logins at their source. |
 

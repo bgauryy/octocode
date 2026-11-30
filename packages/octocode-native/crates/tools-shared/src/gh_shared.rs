@@ -20,7 +20,8 @@ pub mod test_support;
 mod tests;
 pub mod text;
 pub use default_branch::{
-    DefaultBranchRetry, default_branch, default_branch_retry, unresolved_refs, with_default_branch,
+    DefaultBranchRetry, WarmTarget, default_branch, default_branch_retry, unresolved_refs,
+    with_default_branch,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use failed_read::hosted_repository;

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tempDir } from './test-tmp.mjs';
 
 // The schema callbacks are a barrier: none of the pinned requests finishes until all five start.
@@ -89,3 +90,65 @@ test('parallel schema discovery keeps the native error message from failed comma
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /selected schema refused/);
 });
+
+const nativeBin = fileURLToPath(
+  new URL(
+    `../../octocode-native/npm/${process.platform}-${process.arch}/octocode-mcp${process.platform === 'win32' ? '.exe' : ''}`,
+    import.meta.url
+  )
+);
+
+test(
+  'multiplexed serve --stdio worker answers concurrent tool calls and unrefs cleanly on idle',
+  { skip: !existsSync(nativeBin) },
+  () => {
+    const fixture = tempDir('graph-stdio-worker-');
+    writeFileSync(
+      join(fixture, 'sample.ts'),
+      'export const STDIO_PIPE_MARKER = 42;\n'
+    );
+    const entry = new URL('../src/runtime/lib.ts', import.meta.url).href;
+    const script = `
+      import { octocode, pool, withEngineRoot, withToolHook } from ${JSON.stringify(entry)};
+      const root = process.env.TEST_STDIO_ROOT;
+      const events = [];
+      const answers = await withToolHook(ev => events.push(ev.state), () =>
+        withEngineRoot(root, () =>
+          pool(['STDIO_PIPE_MARKER', 'ABSENT_MARKER_999'], 2, term =>
+            octocode([
+              'localSearch',
+              '--json',
+              JSON.stringify({ queries: [{ path: root, matchString: term }] }),
+            ])
+          )
+        )
+      );
+      console.log(JSON.stringify({
+        events: events.length,
+        firstFiles: answers[0]?.results?.[0]?.data?.files?.length ?? 0,
+        secondStatus: answers[1]?.results?.[0]?.status,
+      }));
+    `;
+    const result = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', script],
+      {
+        encoding: 'utf8',
+        timeout: 15000,
+        env: {
+          ...process.env,
+          OCTOCODE_CLI: nativeBin,
+          OCTOCODE_GRAPH_STDIO: '1',
+          TEST_STDIO_ROOT: fixture,
+          OCTOCODE_HOME: tempDir('graph-stdio-home-'),
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), {
+      events: 4,
+      firstFiles: 1,
+      secondStatus: 'empty',
+    });
+  }
+);

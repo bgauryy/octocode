@@ -58,17 +58,17 @@ impl NativeLspClient {
         }
     }
 
-    /// See [`crate::lsp::config::serves_requests_concurrently`].
+    /// See `crate::lsp::config::serves_requests_concurrently`.
     pub fn serves_requests_concurrently(&self) -> bool {
         crate::lsp::config::serves_requests_concurrently(&self.inner.config)
     }
 
-    /// See [`crate::lsp::config::workspace_symbol_cap_advice`].
+    /// See `crate::lsp::config::workspace_symbol_cap_advice`.
     pub fn workspace_symbol_cap_advice(&self) -> &'static str {
         crate::lsp::config::workspace_symbol_cap_advice(&self.inner.config)
     }
 
-    /// See [`crate::lsp::config::workspace_symbol_limit`].
+    /// See `crate::lsp::config::workspace_symbol_limit`.
     pub fn workspace_symbol_limit(&self) -> Option<usize> {
         crate::lsp::config::workspace_symbol_limit(&self.inner.config)
     }

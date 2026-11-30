@@ -97,7 +97,7 @@ impl FileScan<'_> {
         {
             return Ok(Some(outcome));
         }
-        let (tally, file) = self.read_and_match(file_path, path_string, &ext)?;
+        let (tally, file) = self.read_and_match(file_path, stamp, path_string, &ext)?;
         if let Some((kept, stamp)) = &kept {
             kept.keep(&ext, *stamp, &tally, &file);
         }
@@ -109,6 +109,7 @@ impl FileScan<'_> {
     fn read_and_match(
         &self,
         file_path: &Path,
+        stamp: Option<crate::stamp::SourceStamp>,
         path_string: String,
         ext: &str,
     ) -> Result<FileTally> {
@@ -116,7 +117,7 @@ impl FileScan<'_> {
         let prefiltered = self
             .anchors
             .as_ref()
-            .map(|anchors| anchors.check(file_path, self.max_file_bytes));
+            .map(|anchors| anchors.check(file_path, stamp, self.max_file_bytes));
         if let Some(Anchored::Miss(source_sha256)) = &prefiltered {
             let mut file = skipped_file(
                 path_string,

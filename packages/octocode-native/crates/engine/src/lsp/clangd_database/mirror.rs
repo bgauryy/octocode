@@ -5,6 +5,28 @@ use super::*;
 mod entry;
 use entry::{Scans, stays_in_project, without_secrets};
 
+/// Maximum compilation database size mirrored into the Octocode home (256 MiB).
+const MAX_DATABASE_BYTES: u64 = 256 * 1024 * 1024;
+
+fn read_database_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    read_database_bytes_bounded(path, MAX_DATABASE_BYTES)
+}
+
+fn read_database_bytes_bounded(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    crate::text::read_source_from(file, Vec::new(), max_bytes, || Ok(())).map_err(|error| {
+        match error {
+            crate::text::ReadError::Io(io) => io,
+            crate::text::ReadError::NotRegular => {
+                std::io::Error::other("compile_commands.json is not a regular file")
+            }
+            crate::text::ReadError::TooLarge(bytes) => std::io::Error::other(format!(
+                "compile_commands.json exceeds {max_bytes} bytes ({bytes} bytes)"
+            )),
+        }
+    })
+}
+
 /// Point clangd at a copy of the project's database under `home` and turn its
 /// background index on. No effect without such a database, when the user chose
 /// the index themselves, or when `compilationDatabasePath` overrides the flag.
@@ -27,7 +49,7 @@ pub(crate) fn mirror_database(config: &mut LspLanguageServerConfig, home: &Path)
     let mirror = home
         .join("lsp-workspaces")
         .join("clangd")
-        .join(&digest[..16]);
+        .join(digest.get(..16).unwrap_or(&digest));
     let mut kept = Vec::new();
     let mut args = config.args.take().unwrap_or_default().into_iter();
     while let Some(arg) = args.next() {
@@ -72,7 +94,8 @@ pub(crate) fn prepare_mirror(config: &LspLanguageServerConfig) -> std::io::Resul
     let root = Path::new(&config.workspace_root);
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut scans = Scans::default();
-    let entries = serde_json::from_slice::<Vec<serde_json::Value>>(&std::fs::read(database)?)
+    let raw = read_database_bytes(database)?;
+    let entries = serde_json::from_slice::<Vec<serde_json::Value>>(&raw)
         .unwrap_or_default()
         .into_iter()
         .filter(serde_json::Value::is_object)
@@ -88,7 +111,9 @@ pub(crate) fn prepare_mirror(config: &LspLanguageServerConfig) -> std::io::Resul
     let mirror = Path::new(&mirror);
     create_owner_only_dir(mirror)?;
     let target = mirror.join("compile_commands.json");
-    if is_owner_only_file(&target) && std::fs::read(&target).is_ok_and(|current| current == content)
+    if is_owner_only_file(&target)
+        && crate::text::read_source(&target, MAX_DATABASE_BYTES)
+            .is_ok_and(|current| current.bytes == content)
     {
         return Ok(());
     }

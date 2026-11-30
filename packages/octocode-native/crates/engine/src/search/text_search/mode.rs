@@ -53,6 +53,39 @@ pub(super) fn term_matchers<M>(
     }
 }
 
+/// Minimum term count at which a combined [`regex::bytes::RegexSet`] pre-gate
+/// screens matched lines before running individual term matchers.
+const TERM_SET_MIN_TERMS: usize = 4;
+
+/// Single-pass DFA pre-gate for multi-term `localSearch` term counting on the
+/// linear Rust-regex path. Conservative superset: every index returned by
+/// `RegexSet::matches` is still verified by its exact [`grep_regex::RegexMatcher`].
+pub(super) fn build_term_set(
+    opts: &TextSearchOptions,
+    mode: Mode,
+) -> Option<regex::bytes::RegexSet> {
+    use crate::types::{CaseRule, PatternSyntax};
+    if opts.syntax == PatternSyntax::Pcre2 || mode == Mode::FilesWithoutMatch {
+        return None;
+    }
+    let terms = opts.terms.as_deref()?;
+    if terms.len() < TERM_SET_MIN_TERMS {
+        return None;
+    }
+    let multiline = opts.multiline.unwrap_or(false);
+    let patterns = terms
+        .iter()
+        .map(|term| super::rust_spelling(opts, term))
+        .collect::<Vec<_>>();
+    regex::bytes::RegexSetBuilder::new(patterns)
+        .case_insensitive(opts.case != CaseRule::Sensitive)
+        .multi_line(true)
+        .dot_matches_new_line(multiline && opts.multiline_dotall.unwrap_or(false))
+        .crlf(!multiline)
+        .build()
+        .ok()
+}
+
 pub(super) fn resolve_mode(opts: &TextSearchOptions) -> Mode {
     match opts.output {
         SearchOutput::Lines | SearchOutput::Spans(_) => Mode::Normal,

@@ -163,7 +163,7 @@ pub(super) fn facts_from_tree(
     })
 }
 
-/// Where [`facts_from_tree`] would name `name` in a file: the zero-based lines
+/// Where `facts_from_tree` would name `name` in a file: the zero-based lines
 /// of its declarations' names, and every line a call whose callee ends in
 /// `name` spans (`None` when only the whole walk can tell).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

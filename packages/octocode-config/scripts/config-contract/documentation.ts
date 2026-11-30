@@ -113,7 +113,7 @@ function renderSettingsTable(contract: Contract, page: string): string {
         `| — | ${code(name)} | ${entry.type} | ${withLink(code(entry.displayDefault ?? 'unset'), entry.docsUrl)} | ${yesNo(entry.credential)} | ${entry.dotenv === 'home' || entry.dotenv === 'never' ? 'no' : 'yes'} | ${cell(entry.description ?? '')} |`
     );
   const table = [
-    '| `.octocoderc` setting | Environment variable | Type | Default | Sensitive | Workspace may set | What it does |',
+    '| `.octocoderc` setting | Environment variable | Type | Default | Sensitive | Workspace can set | What it does |',
     '|---|---|---|---|---|---|---|',
     ...settingRows,
     ...environmentRows,

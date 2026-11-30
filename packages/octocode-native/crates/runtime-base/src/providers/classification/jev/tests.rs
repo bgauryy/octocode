@@ -438,3 +438,36 @@ fn an_admitted_question_is_sent_as_written_and_the_state_is_judged() {
     // The armor holds no key and reads as written; the token beside it goes.
     assert!(request.contains("BEGIN RSA PRIVATE KEY"), "{request}");
 }
+
+#[test]
+fn request_sizes_and_build_singles_match_wire_builds_with_redaction() {
+    let token = format!("ghp_{}", "b".repeat(36));
+    let state = json!({
+        "source": {"path": "src/auth.rs"},
+        "text": format!("let secret = \"{token}\";\nfn check() -> bool {{ true }}\n")
+    });
+    let questions = vec![
+        json!({"type": "noul", "instructions": "Checks auth?"}),
+        json!({"type": "score", "instructions": "Detailed security posture across lines", "criteria": ["No hardcoded secrets", "Strict validation"]}),
+        json!({"type": "choice", "instructions": "Pick one", "criteria": {"a": "first", "b": "second"}}),
+    ];
+
+    let (all, one) = super::JEV.request_sizes(&state, &questions, "jev-latest");
+    let refs: Vec<&Value> = questions.iter().collect();
+    let expected_all = serde_json::to_vec(&super::JEV.build(&state, &refs, "jev-latest", None))
+        .unwrap()
+        .len();
+    let expected_one =
+        serde_json::to_vec(&super::JEV.build(&state, &[&questions[1]], "jev-latest", None))
+            .unwrap()
+            .len();
+    assert_eq!(all, expected_all);
+    assert_eq!(one, expected_one);
+
+    let singles = super::JEV.build_singles(&state, &questions, "jev-latest", &|_| None);
+    assert_eq!(singles.len(), questions.len());
+    for (built, question) in singles.iter().zip(&questions) {
+        let expected = super::JEV.build(&state, &[question], "jev-latest", None);
+        assert_eq!(built, &expected);
+    }
+}

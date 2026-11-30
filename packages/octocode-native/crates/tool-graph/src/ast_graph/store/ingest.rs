@@ -277,7 +277,7 @@ pub(super) fn project_graph(
     )
 }
 
-/// [`project_graph`] with the SCIP tier `scip`, whose cached indexes live
+/// `project_graph` with the SCIP tier `scip`, whose cached indexes live
 /// under `home`.
 fn project_graph_with(
     built: &mut super::super::types::BuiltGraph,

@@ -26,10 +26,14 @@ use lru::LruCache;
 use std::any::Any;
 use std::borrow::Borrow;
 use std::collections::BTreeSet;
-use std::hash::Hash;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
+
+/// Independent lock stripes per [`Memo`]: parallel workers hit disjoint shards
+/// while [`MemoryBudget`] still compares global `used` stamps across all of them.
+const SHARD_COUNT: usize = 32;
 
 /// A hit: the shared value, the metadata stored with it, and its age.
 #[derive(Debug)]
@@ -121,10 +125,45 @@ impl<K> Drop for Inner<K> {
     }
 }
 
+struct Shards<K> {
+    shards: [Mutex<Inner<K>>; SHARD_COUNT],
+}
+
+impl<K: Hash + Eq> Shards<K> {
+    fn new(budget: &'static MemoryBudget) -> Self {
+        Self {
+            shards: std::array::from_fn(|_| {
+                Mutex::new(Inner {
+                    entries: LruCache::unbounded(),
+                    expiry: BTreeSet::new(),
+                    weight: 0,
+                    budget,
+                })
+            }),
+        }
+    }
+
+    fn index_for<Q: Hash + ?Sized>(key: &Q) -> usize {
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        let hash = hasher.finish();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "masked to SHARD_COUNT - 1 (0..32)"
+        )]
+        let mixed = ((hash >> 32) ^ hash) as usize;
+        mixed & (SHARD_COUNT - 1)
+    }
+
+    fn shard_for<Q: Hash + ?Sized>(&self, key: &Q) -> &Mutex<Inner<K>> {
+        &self.shards[Self::index_for(key)]
+    }
+}
+
 /// One memo's entries, whatever its value and metadata types.
 struct Entries<K> {
     budget: &'static MemoryBudget,
-    inner: OnceLock<Arc<Mutex<Inner<K>>>>,
+    inner: OnceLock<Arc<Shards<K>>>,
 }
 
 impl<K: Hash + Eq + Ord + Clone + Send + 'static> Entries<K> {
@@ -135,20 +174,31 @@ impl<K: Hash + Eq + Ord + Clone + Send + 'static> Entries<K> {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Inner<K>> {
-        self.inner
-            .get_or_init(|| {
-                let inner = Arc::new(Mutex::new(Inner {
-                    entries: LruCache::unbounded(),
-                    expiry: BTreeSet::new(),
-                    weight: 0,
-                    budget: self.budget,
-                }));
-                self.budget.register(inner.clone());
-                inner
-            })
+    fn shards(&self) -> &Arc<Shards<K>> {
+        self.inner.get_or_init(|| {
+            let shards = Arc::new(Shards::new(self.budget));
+            self.budget.register(Arc::clone(&shards) as Arc<dyn Held>);
+            shards
+        })
+    }
+
+    fn lock_key<Q: Hash + ?Sized>(&self, key: &Q) -> MutexGuard<'_, Inner<K>> {
+        self.shards()
+            .shard_for(key)
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    fn all_unlocked(&self) -> bool {
+        self.inner
+            .get()
+            .is_none_or(|shards| shards.shards.iter().all(|shard| shard.try_lock().is_ok()))
+    }
+
+    #[cfg(test)]
+    fn shard_for<Q: Hash + ?Sized>(&self, key: &Q) -> &Mutex<Inner<K>> {
+        self.shards().shard_for(key)
     }
 
     /// The unexpired entry for `key`, now the most recently used: its value
@@ -162,7 +212,7 @@ impl<K: Hash + Eq + Ord + Clone + Send + 'static> Entries<K> {
     where
         K: Borrow<Q>,
     {
-        let mut inner = self.lock();
+        let mut inner = self.lock_key(key);
         if inner
             .entries
             .peek(key)?
@@ -188,7 +238,7 @@ impl<K: Hash + Eq + Ord + Clone + Send + 'static> Entries<K> {
         K: Borrow<Q>,
     {
         let now = Instant::now();
-        let mut inner = self.lock();
+        let mut inner = self.lock_key(key);
         let Some((key, mut entry)) = inner.entries.pop_entry(key) else {
             return;
         };
@@ -224,8 +274,9 @@ impl<K: Hash + Eq + Ord + Clone + Send + 'static> Entries<K> {
         ttl: Option<Duration>,
         stored_at: Instant,
     ) -> bool {
+        let shard = self.shards().shard_for(&key);
         let (expired, replaced, deadline) = {
-            let mut inner = self.lock();
+            let mut inner = shard.lock().unwrap_or_else(PoisonError::into_inner);
             let replaced = inner.remove(&key);
             let now = Instant::now();
             if weight > self.budget.limit()
@@ -264,7 +315,9 @@ impl<K: Hash + Eq + Ord + Clone + Send + 'static> Entries<K> {
         self.budget.reclaim();
         // Reclaim can evict this insertion; a concurrent writer can also
         // replace its key, so key presence alone does not prove retention.
-        self.lock()
+        shard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .entries
             .peek(&key)
             .is_some_and(|entry| Arc::ptr_eq(&entry.value, &value))
@@ -274,7 +327,7 @@ impl<K: Hash + Eq + Ord + Clone + Send + 'static> Entries<K> {
     where
         K: Borrow<Q>,
     {
-        let removed = self.lock().remove(key);
+        let removed = self.lock_key(key).remove(key);
         drop(removed);
     }
 
@@ -282,7 +335,7 @@ impl<K: Hash + Eq + Ord + Clone + Send + 'static> Entries<K> {
     where
         K: Borrow<Q>,
     {
-        let mut inner = self.lock();
+        let mut inner = self.lock_key(key);
         let now = Instant::now();
         let Some(entry) = inner.entries.peek_mut(key) else {
             return false;
@@ -298,24 +351,52 @@ impl<K: Hash + Eq + Ord + Clone + Send + 'static> Entries<K> {
     }
 
     fn clear(&self) {
-        let removed = self.lock().clear();
-        drop(removed);
+        let Some(shards) = self.inner.get() else {
+            return;
+        };
+        for shard in &shards.shards {
+            let removed = shard.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            drop(removed);
+        }
     }
 
     fn len(&self) -> usize {
-        self.lock().entries.len()
+        let Some(shards) = self.inner.get() else {
+            return 0;
+        };
+        shards
+            .shards
+            .iter()
+            .map(|shard| {
+                shard
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .entries
+                    .len()
+            })
+            .sum()
     }
 
     fn contents(&self) -> (Vec<K>, usize) {
-        let inner = self.lock();
+        let Some(shards) = self.inner.get() else {
+            return (Vec::new(), 0);
+        };
+        let mut keyed = Vec::new();
+        let mut total_weight = 0usize;
+        for shard in &shards.shards {
+            let inner = shard.lock().unwrap_or_else(PoisonError::into_inner);
+            total_weight = total_weight.saturating_add(inner.weight);
+            keyed.extend(
+                inner
+                    .entries
+                    .iter()
+                    .map(|(key, entry)| (entry.used, key.clone())),
+            );
+        }
+        keyed.sort_unstable_by_key(|(used, _)| *used);
         (
-            inner
-                .entries
-                .iter()
-                .rev()
-                .map(|(key, _)| key.clone())
-                .collect(),
-            inner.weight,
+            keyed.into_iter().map(|(_, key)| key).collect(),
+            total_weight,
         )
     }
 }
@@ -449,42 +530,60 @@ impl<
     }
 }
 
-impl<K: Hash + Eq + Ord + Clone + Send> Held for Mutex<Inner<K>> {
+impl<K: Hash + Eq + Ord + Clone + Send> Held for Shards<K> {
     fn clear(&self) {
-        let removed = self.lock().unwrap_or_else(PoisonError::into_inner).clear();
-        drop(removed);
+        for shard in &self.shards {
+            let removed = shard.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            drop(removed);
+        }
     }
 
     fn oldest(&self) -> Option<u64> {
-        let inner = self.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.entries.peek_lru().map(|(_, entry)| entry.used)
+        self.shards
+            .iter()
+            .filter_map(|shard| {
+                let inner = shard.lock().unwrap_or_else(PoisonError::into_inner);
+                inner.entries.peek_lru().map(|(_, entry)| entry.used)
+            })
+            .min()
     }
 
     fn evict_oldest(&self, used: u64) -> bool {
-        let mut inner = self.lock().unwrap_or_else(PoisonError::into_inner);
-        if inner
-            .entries
-            .peek_lru()
-            .is_none_or(|(_, entry)| entry.used != used)
-        {
-            return false;
+        for shard in &self.shards {
+            let mut inner = shard.lock().unwrap_or_else(PoisonError::into_inner);
+            if inner
+                .entries
+                .peek_lru()
+                .is_none_or(|(_, entry)| entry.used != used)
+            {
+                continue;
+            }
+            let Some((key, entry)) = inner.entries.pop_lru() else {
+                continue;
+            };
+            inner.forget(&key, &entry);
+            drop(inner);
+            drop((key, entry));
+            return true;
         }
-        let Some((key, entry)) = inner.entries.pop_lru() else {
-            return false;
-        };
-        inner.forget(&key, &entry);
-        drop(inner);
-        drop((key, entry));
-        true
+        false
     }
 
     fn sweep(&self, now: Instant) -> Option<Instant> {
-        let mut inner = self.lock().unwrap_or_else(PoisonError::into_inner);
-        let expired = inner.expire(now);
-        let next = inner.expiry.first().map(|(deadline, _)| *deadline);
-        drop(inner);
-        drop(expired);
-        next
+        let mut earliest: Option<Instant> = None;
+        for shard in &self.shards {
+            let (expired, next) = {
+                let mut inner = shard.lock().unwrap_or_else(PoisonError::into_inner);
+                let expired = inner.expire(now);
+                let next = inner.expiry.first().map(|(deadline, _)| *deadline);
+                (expired, next)
+            };
+            drop(expired);
+            if let Some(deadline) = next {
+                earliest = Some(earliest.map_or(deadline, |cur| cur.min(deadline)));
+            }
+        }
+        earliest
     }
 }
 

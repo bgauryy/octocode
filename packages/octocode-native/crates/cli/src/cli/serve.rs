@@ -88,10 +88,12 @@
 //! [`NETWORK_ENV`]: octocode_io::http::NETWORK_ENV
 //! [`Printed`]: super::output::Printed
 
+mod stdio;
 #[cfg(unix)]
 mod unix;
 
 use octocode_runtime_base::id::ToolId;
+pub(super) use stdio::run as run_stdio;
 #[cfg(unix)]
 pub(super) use unix::{Remote, Surface, Warm, call, run, stop_all, stop_all_and_wait};
 

@@ -144,12 +144,66 @@ pub fn judged_text(raw: &str, path: &Path, security: &ContentSecurity) -> Judged
     judged(raw, &digest, path, security)
 }
 
+#[derive(Clone)]
+struct StampedPass {
+    stamp: octocode_engine::stamp::SourceStamp,
+    limits: octocode_runtime_base::security::SourceLimits,
+    pass: Pass,
+}
+
+/// Settled-stamp shortcut over [`PASSES`] so repeated local searches on
+/// unchanged workspace files skip SHA-256 hashing and hex key formatting.
+static STAMPED_PASSES: PageMemo<StampedPass> = PageMemo::new();
+
 /// [`judged_text`] when its pass replaced any of `raw`; `None` when it
 /// replaced nothing, so no judgment (which owns a copy of `raw`) is made
 /// for a caller that serves such a text as it is.
 pub fn redacted_text(raw: &str, path: &Path, security: &ContentSecurity) -> Option<JudgedText> {
+    redacted_text_stamped(raw, path, None, security)
+}
+
+/// [`redacted_text`] with an optional settled [`octocode_engine::stamp::SourceStamp`]
+/// so unchanged files skip re-hashing `raw` across repeated searches.
+pub fn redacted_text_stamped(
+    raw: &str,
+    path: &Path,
+    settled: Option<octocode_engine::stamp::SourceStamp>,
+    security: &ContentSecurity,
+) -> Option<JudgedText> {
+    let limits = security.limits();
+    if let Some(stamp) = settled
+        && let Some(key) = path.to_str()
+        && let Some(Some(pass_hit)) = STAMPED_PASSES.get(key, "", |entry| {
+            (entry.stamp == stamp && entry.limits == limits).then(|| entry.pass.clone())
+        })
+    {
+        let kept = pass_hit?;
+        return Some(JudgedText::judged_as(
+            raw,
+            path,
+            Some((&kept.clean, &kept.edits)),
+        ));
+    }
     let digest = octocode_engine::digest::sha256_digest(raw.as_bytes());
-    let kept = pass(raw, &digest, path, security)?;
+    let found = pass(raw, &digest, path, security);
+    if let Some(stamp) = settled {
+        let key = path.to_string_lossy().into_owned();
+        let weight = std::mem::size_of::<StampedPass>()
+            + found
+                .as_ref()
+                .map_or(0, |kept| kept.clean.len() + kept.edits.heap_bytes());
+        STAMPED_PASSES.put(
+            key,
+            String::new(),
+            weight,
+            StampedPass {
+                stamp,
+                limits,
+                pass: found.clone(),
+            },
+        );
+    }
+    let kept = found?;
     Some(JudgedText::judged_as(
         raw,
         path,

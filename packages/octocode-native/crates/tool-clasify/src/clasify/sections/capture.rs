@@ -7,7 +7,7 @@ use octocode_tools_shared::source_capture::SourceReader;
 use octocode_tools_shared::{source_capture::resource, source_sections};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A `sections` plan's target text in the default window.
 const SECTION_CHARS: usize = 8_000;
@@ -29,26 +29,49 @@ pub(super) enum Grain {
     },
 }
 
+type RawCapture = Result<Arc<resource::TextResource>, ClassificationError>;
+
 #[derive(Default)]
 pub(super) struct Pool {
+    raw: Mutex<HashMap<String, Arc<OnceLock<RawCapture>>>>,
     inner: Mutex<Captures>,
 }
 
 #[derive(Default)]
 struct Captures {
-    sources: HashMap<String, Result<Arc<resource::TextResource>, ClassificationError>>,
+    sources: HashMap<String, RawCapture>,
     bytes: usize,
 }
 
 impl Pool {
-    fn get(
+    fn fetch_raw(
         &self,
+        key: &str,
         source: &Value,
         dispatcher: &dyn SourceReader,
         context: &ExecutionContext,
-        max_bytes: usize,
-    ) -> Result<Arc<resource::TextResource>, ClassificationError> {
-        let key = resource::acquisition_key(source, dispatcher)?;
+    ) -> RawCapture {
+        {
+            let captures = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(saved) = captures.sources.get(key) {
+                return saved.clone();
+            }
+        }
+        let cell = {
+            let mut raw = self
+                .raw
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(raw.entry(key.to_owned()).or_default())
+        };
+        cell.get_or_init(|| resource::capture(source, dispatcher, context).map(Arc::new))
+            .clone()
+    }
+
+    fn admit(&self, key: String, raw: RawCapture, max_bytes: usize) -> RawCapture {
         let mut captures = self
             .inner
             .lock()
@@ -56,16 +79,33 @@ impl Pool {
         if let Some(saved) = captures.sources.get(&key) {
             return saved.clone();
         }
-        let captured = resource::capture(source, dispatcher, context).and_then(|captured| {
+        let admitted = raw.and_then(|captured| {
             if captures.bytes.saturating_add(captured.text.len()) > max_bytes {
-                return Err(ClassificationError::new(ErrorCode::ClassificationContextTooLarge, "The complete source would exceed the aggregate capture budget; no source was truncated.", "Use raw readers or a smaller resource set."));
+                return Err(ClassificationError::new(
+                    ErrorCode::ClassificationContextTooLarge,
+                    "The complete source would exceed the aggregate capture budget; no source was truncated.",
+                    "Use raw readers or a smaller resource set.",
+                ));
             }
             captures.bytes += captured.text.len();
-            Ok(Arc::new(captured))
+            Ok(captured)
         });
-        captures.sources.insert(key, captured.clone());
-        captured
+        captures.sources.insert(key, admitted.clone());
+        admitted
     }
+}
+
+fn worker_width(dispatcher: &dyn SourceReader, items: usize) -> usize {
+    let gate_cap = octocode_runtime_base::providers::classification::gate::call_cap(
+        dispatcher.evaluator().max_concurrency,
+    );
+    let cpu = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+    gate_cap.max(cpu.min(8)).min(items.max(1))
+}
+
+enum CaptureStep<T> {
+    Stopped(ClassificationError),
+    Done(T),
 }
 
 pub(super) fn create(
@@ -88,30 +128,90 @@ pub(super) fn create(
             octocode_tools_shared::source_capture::glob::expand(requested, dispatcher, context);
         notices = expanded.notices;
         related = expanded.related;
-        for (key, expanded) in expanded.resources {
-            context.check().map_err(|_| {
-                super::unavailable(
+        let width = worker_width(dispatcher, expanded.resources.len());
+        let raw_step = |(key, expanded_source): (String, Result<Value, ClassificationError>)| {
+            let _enter = dispatcher.handle().enter();
+            if context.check().is_err() {
+                return CaptureStep::Stopped(super::unavailable(
                     "The call stopped while acquiring resource identities; no inference ran.",
-                )
-            })?;
-            let (source, acquired) = match expanded {
+                ));
+            }
+            let outcome = match expanded_source {
                 Ok(source) => {
-                    let acquired =
-                        pool.get(&source, dispatcher, context, max_bytes)
-                            .and_then(|captured| {
-                                prepare(
-                                    &captured,
-                                    &source,
-                                    row,
-                                    dispatcher,
-                                    context,
-                                    max_bytes.saturating_sub(retained),
-                                    grain.clone(),
-                                )
-                            });
-                    (source, acquired)
+                    let raw = resource::acquisition_key(&source, dispatcher).map(|acq_key| {
+                        let raw = pool.fetch_raw(&acq_key, &source, dispatcher, context);
+                        (acq_key, raw)
+                    });
+                    (key, source, raw, true)
                 }
-                Err(error) => (requested[&key].clone(), Err(error)),
+                Err(error) => {
+                    let fallback = requested.get(&key).cloned().unwrap_or(Value::Null);
+                    (key, fallback, Err(error), false)
+                }
+            };
+            CaptureStep::Done(outcome)
+        };
+        let raw_items = if expanded.resources.len() <= 1 {
+            expanded.resources.into_iter().map(raw_step).collect()
+        } else {
+            super::super::evaluate::each(expanded.resources, width, raw_step)
+        };
+
+        let mut admitted_items = Vec::with_capacity(raw_items.len());
+        for step in raw_items {
+            let (key, source, raw, was_expanded) = match step {
+                CaptureStep::Stopped(err) => return Err(err),
+                CaptureStep::Done(done) => done,
+            };
+            let acquired = if was_expanded {
+                raw.and_then(|(acq_key, raw_res)| pool.admit(acq_key, raw_res, max_bytes))
+            } else {
+                Err(raw.err().unwrap_or_else(|| {
+                    super::unavailable("Resource expansion failed without error detail.")
+                }))
+            };
+            admitted_items.push((key, source, acquired));
+        }
+
+        let prep_step = |(key, source, acquired): (
+            String,
+            Value,
+            Result<Arc<resource::TextResource>, ClassificationError>,
+        )| {
+            let _enter = dispatcher.handle().enter();
+            let prepared = acquired.and_then(|captured| {
+                prepare(
+                    &captured,
+                    &source,
+                    row,
+                    dispatcher,
+                    context,
+                    max_bytes,
+                    grain.clone(),
+                )
+            });
+            if matches!(
+                &prepared,
+                Err(err) if err.code == ErrorCode::ClassificationContextUnavailable && context.check().is_err()
+            ) {
+                return CaptureStep::Stopped(prepared.err().unwrap_or_else(|| {
+                    super::unavailable(
+                        "The call stopped while planning sections; no inference ran.",
+                    )
+                }));
+            }
+            CaptureStep::Done((key, source, prepared))
+        };
+        let prepared_items = if admitted_items.len() <= 1 {
+            admitted_items.into_iter().map(prep_step).collect()
+        } else {
+            super::super::evaluate::each(admitted_items, width, prep_step)
+        };
+
+        for step in prepared_items {
+            let (key, source, acquired) = match step {
+                CaptureStep::Stopped(err) => return Err(err),
+                CaptureStep::Done(done) => done,
             };
             let source = &source;
             let (metadata, units, local_check) = match acquired {
@@ -124,8 +224,8 @@ pub(super) fn create(
                         metadata["status"] = json!("unsupported");
                         metadata["error"] = error_value(&ClassificationError::new(
                             ErrorCode::ClassificationContextTooLarge,
-                            "This resource would exceed the aggregate retained-plan budget; none of its sections were assessed.",
-                            "Use its pinned raw reader or assess a narrower resource set.",
+                            "The complete section/question plan exceeds the remaining retained-plan budget; its sections were not assessed.",
+                            "Use the pinned raw reader or a smaller resource selection.",
                         ));
                         (metadata, Vec::new(), None)
                     } else {

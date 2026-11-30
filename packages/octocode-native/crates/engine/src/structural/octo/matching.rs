@@ -43,6 +43,60 @@ impl Deadline {
         self.0
             .unwrap_or_else(crate::signatures::extractor::whole_file_deadline)
     }
+    pub(in crate::structural) const fn is_unbounded(self) -> bool {
+        self.0.is_none()
+    }
+}
+
+struct HotTree {
+    language: Language,
+    tree: tree_sitter::Tree,
+}
+
+type HotTreeKey = ([u8; 32], usize, usize);
+
+/// Bounded cross-call tree cache drawing on [`crate::memory::MEMORY`]: keeps
+/// parsed syntax trees so consecutive `astSearch` queries over overlapping
+/// candidate files clone `tree_sitter::Tree` (`ts_tree_copy`, $O(1)$) instead
+/// of re-parsing unchanged bytes.
+static HOT_TREES: octocode_io::memo::Memo<HotTreeKey, HotTree> =
+    octocode_io::memo::Memo::new(&crate::memory::MEMORY);
+
+fn parse_with_hot_memo(
+    language: &Language,
+    content: &str,
+    deadline: Deadline,
+) -> Result<tree_sitter::Tree, ExecutionError> {
+    if !deadline.is_unbounded() {
+        return parse_tree_with_deadline(language, content, deadline.parse_by());
+    }
+    let bytes = content.as_bytes();
+    let cost = crate::structural::parse_cost(bytes);
+    let max_cached_cost = crate::memory::MEMORY.limit() / 16;
+    if cost > max_cached_cost {
+        return parse_tree_with_deadline(language, content, deadline.parse_by());
+    }
+    let key = (
+        crate::digest::sha256_digest(bytes),
+        bytes.len(),
+        crate::signatures::node_kinds::language_slot(language),
+    );
+    if let Some(hit) = HOT_TREES.get(&key)
+        && hit.value.language == *language
+    {
+        return Ok(hit.value.tree.clone());
+    }
+    let tree = parse_tree_with_deadline(language, content, deadline.parse_by())?;
+    HOT_TREES.insert(
+        key,
+        HotTree {
+            language: language.clone(),
+            tree: tree.clone(),
+        },
+        cost.max(64),
+        None,
+    );
+    Ok(tree)
 }
 
 impl ExecutionError {
@@ -201,7 +255,7 @@ impl<'a> Found<'a> {
         content: &str,
         deadline: super::Deadline,
     ) -> Result<tree_sitter::Tree, ExecutionError> {
-        let parse = || parse_tree_with_deadline(language, content, deadline.parse_by());
+        let parse = || parse_with_hot_memo(language, content, deadline);
         match self.trees {
             Some((trees, path, stop)) => trees.tree((path, language, content), stop, parse),
             None => parse(),
@@ -373,10 +427,12 @@ impl CandidatePlan {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn matches(&self, candidate: Node<'_>) -> bool {
         self.matches_kind(crate::signatures::node_kinds::kind_of(candidate))
     }
 
+    #[cfg(test)]
     pub(super) fn matches_kind(&self, kind: &str) -> bool {
         match self {
             Self::Any => true,
@@ -405,6 +461,71 @@ impl CandidatePlan {
             }
         }
         Self::from_kinds(kinds)
+    }
+
+    /// Compile this plan's kind strings once against `language` into a dense
+    /// `u16` `kind_id` bitset, avoiding per-node string lookup and scanning.
+    pub(super) fn compile(&self, language: &Language) -> CompiledCandidatePlan {
+        match self {
+            Self::Any => CompiledCandidatePlan::Any,
+            Self::Empty => CompiledCandidatePlan::Empty,
+            Self::Kinds(kinds) => {
+                let count = language.node_kind_count();
+                let mut words = vec![0_u64; count.div_ceil(64)];
+                let error = kinds
+                    .binary_search_by(|kind| kind.as_str().cmp("ERROR"))
+                    .is_ok();
+                let mut any_bit = error;
+                for id in 0..count {
+                    let Ok(id16) = u16::try_from(id) else { break };
+                    let Some(name) = language.node_kind_for_id(id16) else {
+                        continue;
+                    };
+                    if kinds
+                        .binary_search_by(|kind| kind.as_str().cmp(name))
+                        .is_ok()
+                    {
+                        words[id >> 6] |= 1_u64 << (id & 63);
+                        any_bit = true;
+                    }
+                }
+                if !any_bit {
+                    CompiledCandidatePlan::Empty
+                } else {
+                    CompiledCandidatePlan::Ids {
+                        words: words.into_boxed_slice(),
+                        error,
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum CompiledCandidatePlan {
+    Any,
+    Empty,
+    Ids { words: Box<[u64]>, error: bool },
+}
+
+impl CompiledCandidatePlan {
+    #[inline]
+    pub(super) fn matches(&self, candidate: Node<'_>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Empty => false,
+            Self::Ids { words, error } => {
+                let id = candidate.kind_id();
+                if id == u16::MAX {
+                    return *error;
+                }
+                let idx = usize::from(id);
+                words
+                    .get(idx >> 6)
+                    .is_some_and(|word| (word & (1_u64 << (idx & 63))) != 0)
+            }
+        }
     }
 }
 

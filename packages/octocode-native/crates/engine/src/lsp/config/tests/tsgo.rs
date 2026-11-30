@@ -297,3 +297,64 @@ fn tsserver_is_the_fallback_when_tsgo_is_absent_or_fails() {
         "an explicit user entry has no silent fallback"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn typescript_7_workspace_uses_native_tsc_lsp_and_pins_fallback_tsserver_for_js() {
+    use crate::lsp::config::catalog::default_server_for_file_from;
+    use std::os::unix::fs::PermissionsExt;
+
+    let workspace = TmpDir::new();
+    let ts_pkg = workspace.join("node_modules/typescript");
+    std::fs::create_dir_all(&ts_pkg).expect("ts pkg dir");
+    std::fs::write(
+        ts_pkg.join("package.json"),
+        r#"{"name":"typescript","version":"7.0.0"}"#,
+    )
+    .expect("ts7 package.json");
+    let bin = workspace.join("node_modules/.bin");
+    std::fs::create_dir_all(&bin).expect("bin dir");
+    let tsc = bin.join("tsc");
+    std::fs::write(&tsc, "#!/bin/sh\n").expect("tsc");
+    std::fs::set_permissions(&tsc, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    // Simulate @typescript/typescript6 installed for JS tsserver compatibility.
+    let ts6_lib = workspace.join("node_modules/@typescript/typescript6/lib");
+    std::fs::create_dir_all(&ts6_lib).expect("ts6 lib");
+    let ts6_server = ts6_lib.join("tsserver.js");
+    std::fs::write(&ts6_server, "// tsserver 6\n").expect("tsserver.js");
+
+    let root = workspace.to_str().expect("utf-8 root");
+    let trusted = LspDiscoveryOptions {
+        trust_project_config: true,
+        ..LspDiscoveryOptions::default()
+    };
+    let ts = default_server_for_file_from("a.ts", root, &trusted, None).expect("ts7 route");
+    assert_eq!(PathBuf::from(&ts.command), tsc);
+    assert_eq!(
+        ts.args.as_deref(),
+        Some(&["--lsp".to_owned(), "-stdio".to_owned()][..])
+    );
+    assert!(serves_requests_concurrently(&ts));
+    assert_eq!(crate::lsp::config::workspace_symbol_limit(&ts), Some(256));
+    assert!(
+        ts.env
+            .as_ref()
+            .and_then(|env| env.get("GOMEMLIMIT"))
+            .is_some(),
+        "tsc --lsp gets GOMEMLIMIT like tsgo: {ts:?}"
+    );
+
+    let js = default_server_for_file_from("a.js", root, &trusted, None).expect("js route");
+    assert_ne!(PathBuf::from(&js.command), tsc, "JS stays on tsserver");
+    let pinned = js
+        .initialization_options
+        .as_ref()
+        .and_then(|opts| opts.pointer("/tsserver/path"))
+        .and_then(serde_json::Value::as_str)
+        .expect("TS 7 workspace without typescript/lib/tsserver.js pins @typescript/typescript6");
+    assert_eq!(
+        PathBuf::from(pinned),
+        std::fs::canonicalize(&ts6_server).unwrap_or(ts6_server)
+    );
+}

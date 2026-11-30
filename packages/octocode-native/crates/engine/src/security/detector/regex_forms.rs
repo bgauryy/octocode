@@ -34,6 +34,18 @@ static FULL_CELLS: Cells = LazyLock::new(|| (0..PATTERNS.len()).map(|_| OnceLock
 static ASCII_CELLS: Cells =
     LazyLock::new(|| (0..PATTERNS.len()).map(|_| OnceLock::new()).collect());
 
+/// Which patterns actually rewrite `\w`, `\d` or `\s`: any pattern whose
+/// full and ASCII spellings are identical shares its ASCII regex and handle.
+static NEEDS_UNICODE: LazyLock<Box<[bool]>> = LazyLock::new(|| {
+    PATTERNS
+        .iter()
+        .map(|pattern| {
+            let wb = ascii_word_boundaries(pattern.regex);
+            ascii_classes(&wb) != wb
+        })
+        .collect()
+});
+
 /// Rewrite Unicode `\\b` to ASCII `(?-u:\\b)`. A Unicode word boundary makes the
 /// regex crate abandon its fast DFA on any non-ASCII haystack (12–20× slower on
 /// multi-MB files). The ASCII boundary also fires next to non-ASCII letters, so
@@ -111,10 +123,12 @@ fn compiled(cells: &'static Cells, idx: usize, source: impl FnOnce() -> String) 
         reason = "built-in patterns are valid by construction"
     )]
     // CRLF mode: a multi-line `$` also ends a line before `\r\n`, so a value
-    // in a CRLF file ends where it does in an LF one.
+    // in a CRLF file ends where it does in an LF one. Cap each per-thread lazy
+    // DFA at 256 KiB instead of the 2 MiB default so worker handles stay lean.
     cells[idx].get_or_init(|| {
         regex::RegexBuilder::new(&source())
             .crlf(true)
+            .dfa_size_limit(256 * 1024)
             .build()
             .expect(PATTERNS[idx].name)
     })
@@ -122,6 +136,9 @@ fn compiled(cells: &'static Cells, idx: usize, source: impl FnOnce() -> String) 
 
 /// The full Regex of pattern `idx`, for any text.
 pub(super) fn pattern_regex(idx: usize) -> &'static Regex {
+    if !NEEDS_UNICODE[idx] {
+        return ascii_pattern_regex(idx);
+    }
     compiled(&FULL_CELLS, idx, || {
         ascii_word_boundaries(PATTERNS[idx].regex)
     })
@@ -218,14 +235,19 @@ impl Handles {
 
     /// This thread's handle on pattern `idx` compiled as `classes` says.
     pub(super) fn regex(&mut self, classes: Classes, idx: usize) -> &Regex {
-        let handles = match classes {
+        let effective = if classes == Classes::Unicode && NEEDS_UNICODE[idx] {
+            Classes::Unicode
+        } else {
+            Classes::Ascii
+        };
+        let handles = match effective {
             Classes::Ascii => &mut self.ascii,
             Classes::Unicode => &mut self.unicode,
         };
         if handles.is_empty() {
             handles.resize_with(PATTERNS.len(), || None);
         }
-        handles[idx].get_or_insert_with(|| classes.regex(idx).clone())
+        handles[idx].get_or_insert_with(|| effective.regex(idx).clone())
     }
 }
 

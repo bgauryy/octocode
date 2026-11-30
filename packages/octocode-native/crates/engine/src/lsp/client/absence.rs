@@ -77,7 +77,7 @@ impl NativeLspClient {
     /// working (CPU, a new notice, any message) or a process tree using CPU.
     /// A server already shown idle when asked costs nothing; a token held
     /// open with no sign of work for a whole quiet window
-    /// ([`Self::load_quiet_ms`]) is a load that shows none, which ends the
+    /// (`Self::load_quiet_ms`) is a load that shows none, which ends the
     /// wait. Asking again forgets the answers the call recorded: they
     /// predate the load.
     pub async fn judge_empty_answer(

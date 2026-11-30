@@ -985,8 +985,17 @@ const isRequest = (msg: unknown): msg is JsonRpcRequest =>
   msg.id !== undefined &&
   msg.id !== null;
 
+const MAX_RPC_LINE_BYTES = 16 * 1024 * 1024;
+
 function onLine(line: string) {
   if (!line.trim()) return;
+  if (Buffer.byteLength(line, 'utf8') > MAX_RPC_LINE_BYTES) {
+    write({
+      id: null,
+      error: { code: -32600, message: 'request exceeds maximum line size' },
+    });
+    return;
+  }
   let msg: unknown;
   try {
     msg = JSON.parse(line);

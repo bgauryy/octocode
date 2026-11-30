@@ -38,7 +38,7 @@ impl Separator {
     }
 }
 
-/// See [`CompiledPattern::qualifier`].
+/// See `CompiledPattern::qualifier`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QualifiedPattern {
     /// The pattern as the caller wrote it.

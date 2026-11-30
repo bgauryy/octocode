@@ -9,7 +9,9 @@ use crate::structural::language::AgLanguage;
 
 use super::error::CompileError;
 use super::expanded::ExpandedTree;
-use super::matching::{CandidatePlan, CaptureEnv, ExecutionError, node_text};
+use super::matching::{
+    CandidatePlan, CaptureEnv, CompiledCandidatePlan, ExecutionError, node_text,
+};
 use super::pattern::CompiledPattern;
 use super::position::{ExactRange, Ordinal, RawOrdinal};
 
@@ -81,6 +83,7 @@ pub(super) struct CompiledRule {
     any: Vec<Self>,
     not: Option<Box<Self>>,
     pub(super) candidate_plan: CandidatePlan,
+    compiled_candidates: CompiledCandidatePlan,
 }
 
 /// The engine tag of a rule that does not decode as a rule (an unknown key,
@@ -159,6 +162,7 @@ impl CompiledRule {
             any,
             not,
             candidate_plan: CandidatePlan::Any,
+            compiled_candidates: CompiledCandidatePlan::Any,
         };
         if compiled.is_empty() {
             return Err(CompileError::rule(
@@ -166,6 +170,9 @@ impl CompiledRule {
             ));
         }
         compiled.candidate_plan = compiled.compute_candidate_plan();
+        compiled.compiled_candidates = compiled
+            .candidate_plan
+            .compile(&lang.tree_sitter_language());
         Ok(compiled)
     }
 
@@ -176,6 +183,34 @@ impl CompiledRule {
     pub(super) fn simple_kind(&self) -> Option<&str> {
         let kind = self.kind.as_deref()?;
         self.only_kind().then_some(kind)
+    }
+
+    /// Takes the sole concrete `pattern` matcher when no other matcher is set;
+    /// wildcard-root patterns (`CandidatePlan::Any`, e.g. `"$$$"` or `"$X"`)
+    /// stay on [`CompiledRule`] so every node matches.
+    pub(super) fn take_simple_pattern(&mut self) -> Option<CompiledPattern> {
+        let only_pattern = self.kind.is_none()
+            && self.nth_child.is_none()
+            && self.range.is_none()
+            && self.regex.is_none()
+            && self.relations.is_empty()
+            && self.all.is_empty()
+            && self.any.is_empty()
+            && self.not.is_none()
+            && self
+                .pattern
+                .as_ref()
+                .is_some_and(|p| !matches!(p.candidate_plan(), CandidatePlan::Any));
+        only_pattern.then(|| self.pattern.take()).flatten()
+    }
+
+    /// Literal required in the document by `pattern` or a top-level `all`
+    /// conjunct.
+    pub(super) fn active_required(&self) -> Option<&memchr::memmem::Finder<'static>> {
+        self.pattern
+            .as_ref()
+            .and_then(CompiledPattern::active_required)
+            .or_else(|| self.all.iter().find_map(Self::active_required))
     }
 
     /// No matcher besides `kind` is set.
@@ -209,8 +244,9 @@ impl CompiledRule {
         plan
     }
 
+    #[inline]
     pub(super) fn matches_candidate(&self, candidate: Node<'_>) -> bool {
-        self.candidate_plan.matches(candidate)
+        self.compiled_candidates.matches(candidate)
     }
 
     /// Whether this rule's answer for a node depends on nothing but the node

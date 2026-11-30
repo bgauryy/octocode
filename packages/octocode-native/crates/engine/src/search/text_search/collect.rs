@@ -100,6 +100,9 @@ pub(super) fn collect<M: Matcher + Sync>(
         }
     } else {
         walk_builder.build_parallel().run(|| Box::new(worker()));
+        // Worker threads drop their thread-local regex caches as `run` joins
+        // them, after the last file's memory ticket already released.
+        crate::memory::release_freed_memory();
     }
     scope.record_unreadable_ignore_files();
     Ok(())
@@ -116,6 +119,20 @@ pub(super) fn walk_scope<'a>(
     // The walk takes this call's share of the process CPU budget
     // (`walk_builder`, `cpu`); the result is put in its order afterwards.
     let (walk_builder, rule, selection) = build_walk_builder(opts)?;
+    let spelled = super::rust_spelling(opts, &opts.pattern);
+    let judge_gate = super::judge_gate::JudgeGate::of(opts, &spelled);
+    let trigrams = if super::file_search::read_race_active() {
+        None
+    } else {
+        let avoids_written = super::judge_gate::JudgeGate::pattern_avoids_written(opts, &spelled);
+        crate::search::trigram_index::TrigramQuery::for_text_search(
+            opts,
+            &spelled,
+            judge_gate.gates(),
+            avoids_written,
+        )
+    };
+    let term_set = super::mode::build_term_set(opts, mode);
     let scope = WalkScope {
         opts,
         rule: rule.map(Arc::new),
@@ -133,10 +150,10 @@ pub(super) fn walk_scope<'a>(
         max_file_bytes: byte_ceiling(opts),
         keep_unmatched: mode == Mode::FilesWithoutMatch,
         file_terms: FileTerms::new(opts),
-        judge_gate: super::judge_gate::JudgeGate::of(
-            opts,
-            &super::rust_spelling(opts, &opts.pattern),
-        ),
+        judge_gate,
+        trigrams,
+        term_set,
+        settle_now: crate::stamp::settle_clock(),
         drains: false,
         open_gate: None,
     };
@@ -185,6 +202,7 @@ pub(super) fn file_searcher<'a, M: Matcher>(
         cancelled: (!scope.drains).then_some(&*scope.cancelled),
         copy: scope.file_terms.is_some(),
         terms,
+        term_set: scope.term_set.as_ref(),
         gate: &scope.judge_gate,
         read: super::file_search::ReadDigest::new(opts.values.hashed()),
     }

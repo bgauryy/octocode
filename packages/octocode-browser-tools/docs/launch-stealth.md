@@ -1,33 +1,30 @@
 # Launch and stealth
 
-Load when launching with flags, a proxy, or tuning stealth. Why: Apply launch settings to the intended session. Launch flags only apply to a fresh browser process. If output says `"reused": true`, clean up or change port.
+Launch flags apply only when starting a fresh Chrome process (`"reused": true` keeps existing flags — call `cleanup` or switch `port`).
 
 ```bash
-octocode-browser-tools /raw open --headless --port 9222 --url "<url>"          # isolated profile; native viewport defaults to 1280x720
-octocode-browser-tools /raw open --port 9222 --url "<url>"                     # visible isolated profile, for user auth
-octocode-browser-tools /raw open --profile Default --port 9222 --chromePath "<Chromium>"   # real profile: approval first, browser quit
+octocode-browser-tools /raw open --headless --port 9222 --url "<url>"          # headless isolated default (1280x720)
+octocode-browser-tools /raw open --port 9222 --url "<url>"                     # visible isolated profile (/raw default)
+octocode-browser-tools /raw open --profile Default --port 9222 --chromePath "<Chromium>"   # unlocked Chromium/Brave profile
 octocode-browser-tools /raw open --headless --proxyServer "socks5://127.0.0.1:1080"
 ```
 
-- Every fresh launch passes `--enable-features=WebMCP` (Chrome 150+), so pages see `document.modelContext` and the `webmcp-tools` check can list their tools; `--enableFeatures <csv>` adds more features to the same switch.
-- Proxy config example: `dist/engine/octocode-browser-tools.vpn.example.json`. Other flags: `--windowSize WxH`, `--userAgent`, `--chromePath` (only for non-standard installs), `--proxyBypassList`, `--proxyPacUrl`, `--config <proxy.json>`.
-- Mobile: the window size sets only outer dimensions; also use CDP Emulation.
-- Real profile (`--profile <dir>`): opens the data dir of the browser that `--chromePath` (or auto-detect) selects: Chrome, Canary, Chrome for Testing, Chromium or Brave. It fails, with no isolated fallback, when that browser is running, when the profile dir does not exist (it never creates one), with `--headless`, and on Google Chrome 136+, which [ignores remote debugging on its default data dir](https://developer.chrome.com/blog/remote-debugging-port). For Google Chrome 144+, enable `chrome://inspect/#remote-debugging` and use `open` with `defaultBrowser: true, acknowledge: true` ([tabs-and-policy.md](tabs-and-policy.md#default-user-browser-and-attach)), or copy approved domain cookies into an isolated browser with `open` `cookies` (`intents.md#auth-and-browser-mode-choice`).
-- State lives under `<cwd>/.octocode/octocode-browser-tools/tmp/`: timestamped runs, `browser-state/` (profiles, session files), `session-meta/port-<N>/`.
+- **WebMCP on fresh launches**: Every fresh launch includes `--enable-features=WebMCP` (Chrome 150+); `launch.enableFeatures` appends to that switch ([typed `open.launch` fields](coverage-trace-flags.md#typed-openlaunch-flags)).
+- **Proxy & window flags**: Example proxy configuration: `dist/engine/octocode-browser-tools.vpn.example.json`. Window size sets outer dimensions; pair with `open.emulation` for mobile viewport/DPR/touch.
+- **Profiles vs personal Chrome**: `launch.profile` (`--profile <dir>`) works only on quit, unlocked profiles of Chromium, Chrome for Testing, Canary, or Brave; Google Chrome 136+ [ignores `--remote-debugging-port` on its default data dir](https://developer.chrome.com/blog/remote-debugging-port). For running personal Chrome, use `open` with `defaultBrowser: true, acknowledge: true` ([tabs-and-policy.md](tabs-and-policy.md#default-user-browser-and-attach)) or copy approved domain cookies with `open.cookies` ([intents.md](intents.md#auth-and-browser-mode-choice)).
 
-## Stealth
+## Stealth (`connection.stealth: true`)
 
-Native browser settings are the default. `--stealth` opts into `undercover.mjs`: CDP overrides only, with no script injected into pages. It presents the host browser as itself without headless markers: the user agent and UA Client Hints lose `HeadlessChrome` (in navigator, workers and request headers), the reported screen grows to contain the window when headless reports a smaller one, and focus emulation keeps `document.hasFocus()` true. Platform, GPU, locale, timezone and viewport stay the host's, so every surface agrees. The overrides follow child targets (cross-origin iframes, dedicated and shared workers) and end with the run; a kept tab is native again on its next run without `--stealth`. A custom `--userAgent` is kept, and the UA Client Hints follow it: a string naming another OS than the host (Windows, macOS, Linux, Android, iOS, Chrome OS) gets that OS's `Sec-CH-UA-Platform`, `navigator.userAgentData.platform`, mobile flag, form factor, and OS-bound hints (platform version, architecture, bitness, device model); the host's own are never mixed in. A string naming no known OS drops the hints (`userAgentData` reports none) instead of describing the host. `navigator.platform` stays the host's (Chrome applies that override to pages but not workers, so changing it would split a worker from its page). Without `--stealth`, `--userAgent` only sets the string: the hints stay the host's.
+Native Chrome settings are the default. Opt-in `stealth` (`undercover.mjs`) applies CDP-only overrides with zero injected page scripts:
 
-Twelve self-checks then run in an isolated world: `webdriver`, headless markers, the UA, UA-CH and platform against the override, worker consistency, screen size, focus, plugins, languages and notification permission. A software WebGL renderer (SwiftShader, llvmpipe) is reported as `STEALTH_WARN`, not faked. The checks verify the emulation, not that a website accepts it.
+- Strips `HeadlessChrome` from User-Agent and UA Client Hints across pages, workers, and HTTP headers; expands headless screen bounds to cover the window; and keeps `document.hasFocus()` `true`.
+- Follows custom `--userAgent` OS hints (Windows, macOS, Linux, Android, iOS, Chrome OS) consistently while keeping `navigator.platform` aligned between pages and workers so changing it never splits a worker from its page.
+- Runs 12 isolated-world self-checks (`webdriver`, headless markers, UA/UA-CH, worker parity, screen, focus, plugins, languages, notifications); software WebGL renderers (SwiftShader/llvmpipe) emit `STEALTH_WARN` rather than fake strings.
 
-| Case                           | Behavior                                                                                                                                                                                             |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--stealth --new-tab <url>`    | Opens `about:blank`, applies, verifies, then navigates                                                                                                                                               |
-| `--stealth` on an attached tab | Reloads so the document loads under the overrides, then verifies; `--no-reload` keeps page state, verifies, and reports `STEALTH_RELOAD_SKIPPED` (the current document kept its native load headers) |
-| `--no-stealth`                 | Disables opt-in emulation; combining it with `--stealth` is an error                                                                                                                                 |
-| Unsandboxed runner only        | `CDP_STEALTH_ALLOW_FAIL=1` logs failures; `CDP_SKIP_STEALTH_VERIFY=1` skips verify                                                                                                                   |
+| Mode | Behavior |
+| --- | --- |
+| `--stealth --new-tab <url>` | Opens `about:blank`, applies overrides, verifies, then navigates. |
+| `--stealth` on existing tab | Reloads under overrides and verifies (`--no-reload` skips reload and emits `STEALTH_RELOAD_SKIPPED`). |
+| `--no-stealth` | Explicit native mode (mutually exclusive with `--stealth`). |
 
-Not covered: popups opened with `window.open` or `target=_blank` start with the native UA (attach to them with `--stealth`), service workers, and engine-level probes (CreepJS still scores headless Chrome partly headless). Smoke tests: `stealth-check` (bot.sannysoft.com) and `affiliates-stealth-check`. `octocode-scraping --provider cdp` applies the same overrides only with `--cdp-stealth`.
-
-Next: launch problems → `recovery.md`; auth → `intents.md#auth-and-browser-mode-choice`.
+Scope limits: `window.open` / `target="_blank"` child windows start with native UA until attached with `stealth`, service workers are outside page attachment, and engine-level probes can still fingerprint headless rendering. Smoke checks: `check` `stealth-check` and `affiliates-stealth-check`. Next: [recovery.md](recovery.md).

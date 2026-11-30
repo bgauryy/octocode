@@ -166,7 +166,7 @@ fn package_scan(package: &Path, stopped: &dyn Fn() -> bool) -> Option<Arc<Packag
 }
 
 /// [`PackageIncludes`] of the Cargo package `file` belongs to, from every one of
-/// its `.rs` files (read once per state of the package, [`package_scan`]) unless
+/// its `.rs` files (read once per state of the package, `package_scan`) unless
 /// `stopped` (the request's cancellation or deadline) says to stop, which
 /// `has_more` discloses: no file count bounds it. `generated` is empty when the
 /// package has no build script: without one no build-script output exists to

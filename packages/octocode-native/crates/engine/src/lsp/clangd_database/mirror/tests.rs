@@ -212,4 +212,16 @@ fn entries_that_are_not_objects_are_left_out() {
     assert_eq!(kept_files(&entries), ["a.c"]);
 }
 
+#[test]
+fn an_oversized_database_is_refused_without_reading_past_the_limit() {
+    let root = TmpDir::new();
+    let db = root.join("compile_commands.json");
+    std::fs::write(&db, vec![b' '; 64]).expect("db");
+    let err = read_database_bytes_bounded(&db, 16).expect_err("oversized database must fail");
+    assert!(
+        err.to_string().contains("exceeds 16 bytes"),
+        "unexpected error: {err}"
+    );
+}
+
 mod flags;

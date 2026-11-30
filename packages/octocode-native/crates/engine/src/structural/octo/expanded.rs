@@ -332,6 +332,11 @@ impl<'f> ExpandedTree<'f> {
         self.frame_of(node).map(|body| &body.disclosed)
     }
 
+    /// Whether any macro bodies were expanded into this tree.
+    pub(super) fn has_bodies(&self) -> bool {
+        !self.bodies.is_empty()
+    }
+
     /// Name each macro body with text no re-parse read where a match of the
     /// query could start: a match inside it may be missing, though none of
     /// its nodes matched.

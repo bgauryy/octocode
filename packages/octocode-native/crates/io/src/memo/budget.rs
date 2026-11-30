@@ -144,6 +144,9 @@ impl MemoryBudget {
     /// Evict the least recently used entry across its memos until they fit.
     /// Each memo is locked alone, and never while its caller holds one.
     pub(super) fn reclaim(&self) {
+        if self.used() > self.limit() {
+            self.sweep(Instant::now());
+        }
         while self.used() > self.limit() {
             let oldest = self
                 .live()

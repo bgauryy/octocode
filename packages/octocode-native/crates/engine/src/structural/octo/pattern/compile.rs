@@ -232,6 +232,7 @@ impl CompiledPattern {
             .filter(|key| super::node_at(&tree, *key).is_some_and(|found| found.id() == root.id()));
         let declaring = super::declaring_nodes(&tree);
         let required = super::required_literal(root, &source, lang.expando());
+        let compiled_candidates = candidate_plan.compile(&language);
         Ok(Self {
             language,
             expando: lang.expando(),
@@ -245,6 +246,7 @@ impl CompiledPattern {
             selected_node: None,
             special: None,
             candidate_plan,
+            compiled_candidates,
             unwritten_terminator,
             alternates,
             written_terminator,
@@ -259,6 +261,8 @@ impl CompiledPattern {
         if let Some(capture) = tag_name_capture(pattern)
             && named_kind_id(&language, "jsx_opening_element").is_some()
         {
+            let candidate_plan = CandidatePlan::from_kinds(JSX_TAG_KINDS.map(str::to_owned));
+            let compiled_candidates = candidate_plan.compile(&language);
             return Some(Self {
                 language,
                 expando: lang.expando(),
@@ -273,7 +277,8 @@ impl CompiledPattern {
                 special: Some(SpecialPattern::JsxTagName {
                     capture: capture.to_owned(),
                 }),
-                candidate_plan: CandidatePlan::from_kinds(JSX_TAG_KINDS.map(str::to_owned)),
+                candidate_plan,
+                compiled_candidates,
                 unwritten_terminator: None,
                 alternates: Vec::new(),
                 written_terminator: None,
@@ -284,6 +289,8 @@ impl CompiledPattern {
         if let Some((key_capture, value_capture)) = key_value_pair_capture(pattern)
             && named_kind_id(&language, "pair").is_some()
         {
+            let candidate_plan = CandidatePlan::from_kind("pair");
+            let compiled_candidates = candidate_plan.compile(&language);
             return Some(Self {
                 language,
                 expando: lang.expando(),
@@ -299,7 +306,8 @@ impl CompiledPattern {
                     key_capture: key_capture.to_owned(),
                     value_capture: value_capture.to_owned(),
                 }),
-                candidate_plan: CandidatePlan::from_kind("pair"),
+                candidate_plan,
+                compiled_candidates,
                 unwritten_terminator: None,
                 alternates: Vec::new(),
                 written_terminator: None,
@@ -358,6 +366,8 @@ impl CompiledPattern {
             CompileError::grammar(format!("context contains no '{selector}' node"))
         })?;
         let declaring = super::declaring_nodes(&tree);
+        let candidate_plan = CandidatePlan::from_kind(selector);
+        let compiled_candidates = candidate_plan.compile(&language);
         Ok(Self {
             language,
             expando: lang.expando(),
@@ -369,7 +379,8 @@ impl CompiledPattern {
             probe: Default::default(),
             declaring,
             special: None,
-            candidate_plan: CandidatePlan::from_kind(selector),
+            candidate_plan,
+            compiled_candidates,
             selected_node: Some(selected_node),
             unwritten_terminator: None,
             alternates: Vec::new(),

@@ -91,13 +91,14 @@ fn a_candidate_without_the_required_literal_is_not_compared() {
     let _serial = SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    use crate::structural::octo::matching::{CaptureEnv, Deadline, visit_named};
+    use crate::structural::octo::matching::{
+        CaptureEnv, Deadline, parse_tree_with_deadline, visit_named,
+    };
     use std::sync::atomic::Ordering::Relaxed;
     let src = "fn main() {\n    a.b();\n    c.d(1);\n    e.f(2).g();\n    x.unwrap();\n    y.z.unwrap();\n}\n";
     let pattern = CompiledPattern::new(&lang("rs"), "$X.unwrap()").expect("pattern compiles");
-    let tree =
-        super::parse_tree_with_deadline(pattern.language(), src, Deadline::UNBOUNDED.parse_by())
-            .expect("parse");
+    let tree = parse_tree_with_deadline(pattern.language(), src, Deadline::UNBOUNDED.parse_by())
+        .expect("parse");
     let run = || {
         let mut hits = Vec::new();
         visit_named(tree.root_node(), Deadline::UNBOUNDED, &mut |candidate| {
@@ -180,4 +181,36 @@ fn pre_reject_keeps_the_match_set_over_the_crates() {
         }
     }
     assert!(total > 100, "{total}");
+}
+
+#[test]
+fn uppercase_identifier_skips_parse_without_anchor_and_bitset_matches_string_plan() {
+    use crate::structural::octo::matching::{Deadline, parse_tree_with_deadline};
+    let pattern = CompiledPattern::new(&lang("rs"), "SCAN_TIME_BUDGET").expect("compiles");
+    let sample = "const SCAN_TIME_BUDGET: u64 = 1;\nfn other() { let x = 2; }\n";
+    let tree = parse_tree_with_deadline(pattern.language(), sample, Deadline::UNBOUNDED.parse_by())
+        .expect("parse");
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        assert_eq!(
+            pattern.matches_candidate(node),
+            pattern.candidate_plan().matches(node),
+            "bitset must match string candidate plan on {}",
+            node.kind()
+        );
+        stack.extend(super::children(node));
+    }
+
+    let matcher = compile_matcher(
+        &lang("rs"),
+        &StructuralQuery::new(Some("JSON_ASSERT($$$A)"), None).expect("query"),
+    )
+    .expect("compile");
+    assert!(
+        all_matches(&matcher, "fn clean() { let y = 1 + 2; }\n")
+            .expect("clean miss")
+            .is_empty()
+    );
+    let hits = all_matches(&matcher, "fn hit() { JSON_ASSERT(a, b); }\n").expect("hit");
+    assert_eq!(hits.len(), 1);
 }

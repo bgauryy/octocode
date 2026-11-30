@@ -107,7 +107,9 @@ const short = (digest: string | null | undefined) =>
   digest ? digest.slice(0, 12) : 'absent';
 
 // File digests, remembered per process by the file's identity (device, inode, size, both times): an edit changes the
-// change time, so a remembered digest is never served for other content.
+// Process-wide digest memo keyed by path and full file stamp (device, inode, size, nanosecond modification and
+// change time), bounded so long-lived MCP processes cannot grow without bound.
+const MAX_DIGEST_MEMO = 50_000;
 const digests = new Map<string, { stamp: string; digest: string }>();
 
 /** The sha256 of a file's content; null when it is missing or not a file. */
@@ -129,6 +131,7 @@ export async function fileDigest(path: string): Promise<string | null> {
     return null;
   }
   const digest = createHash('sha256').update(bytes).digest('hex');
+  if (digests.size >= MAX_DIGEST_MEMO) digests.clear();
   digests.set(path, { stamp, digest });
   return digest;
 }
@@ -162,9 +165,7 @@ export function packageIdentity() {
   } catch {
     /* a package without a readable manifest keeps the code digest only */
   }
-  const files = here.endsWith('.ts')
-    ? importClosure([join(dirname(here), 'section.ts'), here])
-    : bundledModules(dir);
+  const files = here.endsWith('.ts') ? sourceModules(dir) : bundledModules(dir);
   const hash = createHash('sha256');
   for (const f of files.toSorted()) {
     hash.update(relative(dir, f));
@@ -176,19 +177,19 @@ export function packageIdentity() {
   return packageId;
 }
 
-function importClosure(roots: string[]) {
-  const seen = new Set<string>();
-  const queue = [...roots];
-  for (const file of queue) {
-    if (seen.has(file) || !existsSync(file)) continue;
-    seen.add(file);
-    const text = readFileSync(file, 'utf8');
-    for (const m of text.matchAll(
-      /\b(?:from|import)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g
-    ))
-      queue.push(resolve(dirname(file), m[1]));
-  }
-  return [...seen];
+function sourceModules(pkg: string) {
+  const src = join(pkg, 'src');
+  if (!existsSync(src)) return [];
+  return readdirSync(src, { recursive: true, withFileTypes: true })
+    .filter(
+      e =>
+        e.isFile() &&
+        /\.ts$/.test(e.name) &&
+        !/^(browser|assets)(\/|$)/.test(
+          relative(src, e.parentPath).split(sep).join('/')
+        )
+    )
+    .map(e => join(e.parentPath, e.name));
 }
 
 function bundledModules(pkg: string) {
@@ -207,9 +208,9 @@ function bundledModules(pkg: string) {
 }
 
 // Config files the engine and the language servers read beside the sources (package manifests, TypeScript and
-// JavaScript projects, Cargo, Go and Python projects). A superset is safe: a change only costs a miss.
+// JavaScript, Cargo, Go, Python, JVM, C#/dotnet and C/C++ projects). A superset is safe: a change only costs a miss.
 const CONFIG =
-  /^(package\.json|[tj]sconfig(\..*)?\.json|deno\.jsonc?|Cargo\.(toml|lock)|go\.(mod|work|sum)|pyproject\.toml|setup\.cfg|pnpm-workspace\.yaml)$/;
+  /^(package\.json|[tj]sconfig(\..*)?\.json|deno\.jsonc?|Cargo\.(toml|lock)|go\.(mod|work|sum)|pyproject\.toml|setup\.cfg|requirements\.txt|Pipfile|pyrightconfig\.json|pnpm-workspace\.yaml|pom\.xml|(build|settings)\.gradle(\.kts)?|build\.sbt|CMakeLists\.txt|compile_commands\.json|Directory\.Build\.(props|targets)|.*\.(csproj|fsproj|vbproj|sln|slnx))$/;
 const CONFIG_NAMES = [
   'package.json',
   'tsconfig.json',
@@ -222,7 +223,20 @@ const CONFIG_NAMES = [
   'go.work',
   'pyproject.toml',
   'setup.cfg',
+  'requirements.txt',
+  'Pipfile',
+  'pyrightconfig.json',
   'pnpm-workspace.yaml',
+  'pom.xml',
+  'build.gradle',
+  'build.gradle.kts',
+  'settings.gradle',
+  'settings.gradle.kts',
+  'build.sbt',
+  'CMakeLists.txt',
+  'compile_commands.json',
+  'Directory.Build.props',
+  'Directory.Build.targets',
 ];
 
 // Directories from `dir` up to `top` (inclusive) when `dir` lies inside it; else none.
@@ -552,7 +566,8 @@ export class RunCache {
     }
     const ids = await this.identities();
     const contentOf = (p: string) =>
-      request.extensions.has(extname(p).slice(1)) || CONFIG.test(basename(p));
+      request.extensions.has(extname(p).slice(1).toLowerCase()) ||
+      CONFIG.test(basename(p));
     const content = await fileDigests(
       request.files.filter(contentOf).map(p => join(request.sectionDir, p))
     );
@@ -663,6 +678,7 @@ export class RunCache {
       };
       const final = this.chunkDir(key);
       const tmp = join(this.home, 'tmp', randomUUID());
+      let displaced: string | null = null;
       mkdirSync(tmp, { recursive: true });
       try {
         copyFileSync(
@@ -673,11 +689,20 @@ export class RunCache {
         if (existsSync(join(out, 'evidence')))
           copyTree(join(out, 'evidence'), join(tmp, 'evidence'));
         writeFileSync(join(tmp, 'meta.json'), JSON.stringify(meta));
-        rmSync(final, { recursive: true, force: true });
         mkdirSync(dirname(final), { recursive: true });
+        if (existsSync(final)) {
+          displaced = join(this.home, 'tmp', randomUUID());
+          try {
+            renameSync(final, displaced);
+          } catch {
+            rmSync(final, { recursive: true, force: true });
+            displaced = null;
+          }
+        }
         renameSync(tmp, final);
       } finally {
         rmSync(tmp, { recursive: true, force: true });
+        if (displaced) rmSync(displaced, { recursive: true, force: true });
       }
       const index = this.sectionIndex(parts.section);
       let keys: string[] = [];

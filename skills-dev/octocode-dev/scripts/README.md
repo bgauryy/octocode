@@ -21,7 +21,7 @@
 | [artifact-freshness.mjs](artifact-freshness.mjs) | version and contract fingerprint of staged native artifacts |
 | [brew-formula.mjs](brew-formula.mjs), [lsp-lock.mjs](lsp-lock.mjs) | `brew:formula`, `lsp:lock` |
 | [package-build.mjs](package-build.mjs) | used by the `octocode-mcp` build: `node skills-dev/octocode-dev/scripts/package-build.mjs docs <outDir>`; prepack runs `stage <outDir>` (skills + docs) |
-| [profile/profile.py](profile/profile.py) | `profile` |
+| `profile/profile.py` (local, gitignored) | `profile` |
 | [providers/record.mjs](providers/record.mjs) | `answers:record`; cases in [recorded-plan.mjs](providers/recorded-plan.mjs) |
 
 Tests: [artifact-freshness](artifact-freshness.test.mjs), [brew-formula](brew-formula.test.mjs), [build-plans](build-plans.test.mjs), [check-vocabulary](check-vocabulary.test.mjs), [core-build](core-build.test.mjs), [core-lint-sync](core-lint-sync.test.mjs), [docs-pinned-links](docs-pinned-links.test.mjs), [entry-symlink](entry-symlink.test.mjs), [gates](gates.test.mjs), [github-token](github-token.test.mjs), [heading-slug](heading-slug.test.mjs), [lsp-lock](lsp-lock.test.mjs), [oxlint-baseline](oxlint-baseline.test.mjs), [package-build](package-build.test.mjs), [pin](pin.test.mjs), [prepublish](prepublish.test.mjs), [profile](profile.test.mjs), [rust-lint](rust-lint.test.mjs), [rust-quality](rust-quality.test.mjs), [skill-tests](skill-tests.test.mjs), [tool-inventory](tool-inventory.test.mjs), [walk](walk.test.mjs), [workspace-health](workspace-health.test.mjs).

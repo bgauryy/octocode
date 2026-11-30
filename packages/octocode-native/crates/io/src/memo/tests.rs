@@ -27,7 +27,7 @@ fn removal_paths_drop_values_after_releasing_the_memo_lock() {
     impl Drop for Probe {
         fn drop(&mut self) {
             if let Some(memo) = self.memo.upgrade() {
-                let unlocked = memo.entries.inner.get().unwrap().try_lock().is_ok();
+                let unlocked = memo.entries.all_unlocked();
                 self.observations.lock().unwrap().push(unlocked);
             }
         }
@@ -257,15 +257,42 @@ fn a_poisoned_lock_is_recovered_not_skipped() {
     memo.insert(1, 1, 1, None);
     let poisoner = Arc::clone(&memo);
     let _ = std::thread::spawn(move || {
-        let _guard = poisoner.entries.inner.get().unwrap().lock().unwrap();
+        let _guard = poisoner.entries.shard_for(&1).lock().unwrap();
         panic!("poison the memo");
     })
     .join();
-    assert!(memo.entries.inner.get().unwrap().is_poisoned());
+    assert!(memo.entries.shard_for(&1).is_poisoned());
     assert_eq!(memo.get(&1).map(|hit| *hit.value), Some(1));
     memo.insert(2, 2, 1, None);
     memo.remove(&1);
     assert_eq!(memo.contents().0, vec![2]);
+}
+
+#[test]
+fn concurrent_reads_and_inserts_across_shards_preserve_budget_and_borrowed_keys() {
+    let budget = budget!(640);
+    let memo = Arc::new(Memo::<String, usize>::new(budget));
+    std::thread::scope(|scope| {
+        for worker in 0..8usize {
+            let memo = Arc::clone(&memo);
+            scope.spawn(move || {
+                for step in 0..250usize {
+                    let id = (worker * 37 + step) % 96;
+                    let key = format!("shard-key-{id}");
+                    if step % 3 == 0 {
+                        memo.insert(key.clone(), id, 10, None);
+                    }
+                    if let Some(hit) = memo.get(key.as_str()) {
+                        assert_eq!(*hit.value, id);
+                    }
+                }
+            });
+        }
+    });
+    let (keys, weight) = memo.contents();
+    assert!(weight <= budget.limit(), "{weight} > {}", budget.limit());
+    assert_eq!(weight, budget.used());
+    assert_eq!(keys.len(), memo.len());
 }
 
 /// No call reaches either memo after its inserts: the sweep alone drops what
@@ -558,7 +585,7 @@ fn metadata_is_dropped_with_its_entry_outside_the_memo_lock() {
     impl Drop for Probe {
         fn drop(&mut self) {
             if let Some(memo) = self.memo.upgrade() {
-                let unlocked = memo.entries.inner.get().unwrap().try_lock().is_ok();
+                let unlocked = memo.entries.all_unlocked();
                 self.observations.lock().unwrap().push(unlocked);
             }
         }

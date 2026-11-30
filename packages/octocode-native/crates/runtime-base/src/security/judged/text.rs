@@ -557,35 +557,60 @@ pub fn searched_text(
 ) -> Option<octocode_engine::types::ServedText> {
     let end = memchr::memchr(0, bytes).unwrap_or(bytes.len());
     let (head, tail) = bytes.split_at(end);
-    // Each source line's own bytes, and its text: a UTF-16 source's lines are
-    // its decoded text's.
+    // Fast path for ordinary LF-delimited UTF-8 files (99.9% of source files):
+    // judge the borrowed slice directly without allocating per-line vectors
+    // unless the pass actually redacted something.
     let decoded = octocode_engine::text::has_utf16_bom(head)
         .then(|| octocode_engine::text::decode(head).text.into_owned());
-    let own: Vec<&[u8]> = match &decoded {
-        Some(text) => text
-            .as_bytes()
-            .split_inclusive(|byte| *byte == b'\n')
-            .collect(),
-        None => head.split_inclusive(|byte| *byte == b'\n').collect(),
+    let (own, lines, judged) = if decoded.is_none()
+        && memchr::memchr2(b'\r', 0, head).is_none()
+        && let Ok(raw) = std::str::from_utf8(head)
+    {
+        let joined = raw.strip_suffix('\n').unwrap_or(raw);
+        let judged = judge(joined)?;
+        if !judged.is_redacted() {
+            return None;
+        }
+        let own: Vec<&[u8]> = head.split_inclusive(|byte| *byte == b'\n').collect();
+        let lines: Vec<std::borrow::Cow<'_, str>> = own
+            .iter()
+            .map(|line| {
+                // SAFETY: `head` was validated UTF-8 above and split on ASCII `\n`.
+                let text = unsafe { std::str::from_utf8_unchecked(line) };
+                std::borrow::Cow::Borrowed(text.strip_suffix('\n').unwrap_or(text))
+            })
+            .collect();
+        (own, lines, judged)
+    } else {
+        // Each source line's own bytes, and its text: a UTF-16 source's lines are
+        // its decoded text's.
+        let own: Vec<&[u8]> = match &decoded {
+            Some(text) => text
+                .as_bytes()
+                .split_inclusive(|byte| *byte == b'\n')
+                .collect(),
+            None => head.split_inclusive(|byte| *byte == b'\n').collect(),
+        };
+        let lines: Vec<std::borrow::Cow<'_, str>> = own
+            .iter()
+            .map(
+                |line| match octocode_engine::text::Decoded::interior(line).text {
+                    std::borrow::Cow::Borrowed(text) => {
+                        std::borrow::Cow::Borrowed(text.trim_end_matches(['\n', '\r']))
+                    }
+                    std::borrow::Cow::Owned(text) => {
+                        std::borrow::Cow::Owned(text.trim_end_matches(['\n', '\r']).to_owned())
+                    }
+                },
+            )
+            .collect();
+        let source = decoded.as_ref().map_or(head, |text| text.as_bytes());
+        let judged = judge(&joined_lines(source, &lines))?;
+        if !judged.is_redacted() {
+            return None;
+        }
+        (own, lines, judged)
     };
-    let lines: Vec<std::borrow::Cow<'_, str>> = own
-        .iter()
-        .map(
-            |line| match octocode_engine::text::Decoded::interior(line).text {
-                std::borrow::Cow::Borrowed(text) => {
-                    std::borrow::Cow::Borrowed(text.trim_end_matches(['\n', '\r']))
-                }
-                std::borrow::Cow::Owned(text) => {
-                    std::borrow::Cow::Owned(text.trim_end_matches(['\n', '\r']).to_owned())
-                }
-            },
-        )
-        .collect();
-    let source = decoded.as_ref().map_or(head, |text| text.as_bytes());
-    let judged = judge(&joined_lines(source, &lines))?;
-    if !judged.is_redacted() {
-        return None;
-    }
     let mut out = Vec::with_capacity(head.len() + tail.len());
     let mut written: Vec<std::ops::Range<usize>> = Vec::new();
     let mut at = 0;

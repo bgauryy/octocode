@@ -1,4 +1,4 @@
-Load when mapping a `search.mjs` flag to what a vendor receives, or calling a vendor API directly for a parameter `search.mjs` does not expose. Keys and endpoints: [search APIs](search-apis.md).
+Load when mapping a `search.mjs` flag to what a vendor receives, or calling a vendor API directly for a parameter `search.mjs` does not expose. Key precedence and proxy base URLs: [search APIs](search-apis.md).
 
 # Search API requests
 

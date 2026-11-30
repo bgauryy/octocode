@@ -12,6 +12,16 @@ pub(super) use read_digest::ReadDigest;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use read_race::{DURING_SEARCH_READ, ReadRace};
 
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) fn read_race_active() -> bool {
+    read_race::is_active()
+}
+
+#[cfg(not(any(test, feature = "test-hooks")))]
+pub(super) const fn read_race_active() -> bool {
+    false
+}
+
 use super::file_terms::{CopiedRead, FILE_TERMS_MAX_BYTES};
 use super::mode::MatchWork;
 use super::sink::CollectSink;
@@ -347,6 +357,8 @@ pub(super) struct FileSearcher<'a, M: Matcher> {
     /// One matcher per searched term, counted per term by a count view
     /// (empty: no per-term counts).
     pub(super) terms: &'a [M],
+    /// Optional single-pass DFA pre-gate over `terms` (`len >= 4`).
+    pub(super) term_set: Option<&'a regex::bytes::RegexSet>,
     /// Which files the search's judge need not judge.
     pub(super) gate: &'a super::judge_gate::JudgeGate,
     /// What the search's read of the current file took of its bytes.
@@ -363,6 +375,110 @@ impl<M: Matcher> FileSearcher<'_, M> {
     /// first: a file they prove holds no match in the text its judge serves
     /// is not judged ([`super::judge_gate`]), and that search is the answer
     /// too when the judge replaces nothing.
+    pub(super) fn search_with_meta(
+        &mut self,
+        file: &std::fs::File,
+        meta: &std::fs::Metadata,
+        settle_now: std::time::SystemTime,
+        path: &Path,
+    ) -> std::io::Result<FileOutcome> {
+        self.read.clear();
+        // Fast single-read path for whole-judged files (the default `localSearch`
+        // configuration): read `file` once into the reusable off-heap thread
+        // scratch, judge + search in place, and avoid a second kernel read,
+        // `fstat`, `Seek`, and `read_prefix`.
+        if !self.gate.gates()
+            && !read_race_active()
+            && let Some(judge) = &self.opts.judge
+            && let Some(held) = &judge.held
+            && let Some(stamped) = &held.stamped
+            && meta.len() <= held.limit
+        {
+            let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+            let mut ticket = self.admit(len.saturating_mul(3))?;
+            let (stop_flag, cancelled_fn) = (self.stop, self.cancelled);
+            let stopped = || {
+                if stop_flag.load(std::sync::atomic::Ordering::Relaxed)
+                    || cancelled_fn.is_some_and(|gone| gone())
+                {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "the search was stopped",
+                    ))
+                } else {
+                    Ok(())
+                }
+            };
+            enum SingleRead {
+                Clean(FileOutcome),
+                Served(crate::types::ServedText, bool),
+                Fallback,
+            }
+            let stamped = std::sync::Arc::clone(stamped);
+            let settled = crate::stamp::SourceStamp::settled(meta, settle_now);
+            let keep_unmatched = self.opts.output == crate::types::SearchOutput::FilesWithoutMatch;
+            let pass =
+                crate::memory::Region::with_thread_read(file, len, &stopped, |raw_bytes, eof| {
+                    if !eof || raw_bytes.len() as u64 != meta.len() {
+                        return Ok(SingleRead::Fallback);
+                    }
+                    let utf16 = crate::text::has_utf16_bom(raw_bytes);
+                    let raw_utf8_bom = !utf16 && crate::text::bom_len(raw_bytes) > 0;
+                    if let Some(served) = stamped(path, settled, raw_bytes) {
+                        return Ok(SingleRead::Served(served, raw_utf8_bom));
+                    }
+                    let mut work = self.work;
+                    if utf16 {
+                        work.deferred_line = false;
+                    }
+                    let mut outcome = self.search_bytes(Searched::own(raw_bytes), path, work)?;
+                    if outcome.matched_lines > 0 {
+                        outcome.utf8_bom = raw_utf8_bom;
+                    }
+                    if outcome.matched_lines > 0 || keep_unmatched {
+                        self.read.restart();
+                        self.read.feed(raw_bytes);
+                        self.read.ended();
+                    } else if !outcome.binary
+                        && !outcome.opaque
+                        && let Some(settled_stamp) = settled
+                        && !crate::search::trigram_index::has_entry(path, settled_stamp, true)
+                        && crate::text::unchanged_since(file, meta)
+                    {
+                        crate::search::trigram_index::record_clean_judged(
+                            path,
+                            settled_stamp,
+                            raw_bytes,
+                        );
+                    }
+                    Ok(SingleRead::Clean(outcome))
+                })?;
+            match pass {
+                SingleRead::Clean(outcome) => return Ok(outcome),
+                SingleRead::Served(served, raw_utf8_bom) => {
+                    ticket.shrink_to(served.text.len());
+                    let mut work = self.work;
+                    if crate::text::has_utf16_bom(&served.text) {
+                        work.deferred_line = false;
+                    }
+                    let mut outcome = self.search_bytes((&served).into(), path, work)?;
+                    outcome.served = true;
+                    outcome.masked = served.masked_spans();
+                    if outcome.matched_lines > 0 {
+                        outcome.utf8_bom = raw_utf8_bom;
+                    }
+                    drop(ticket);
+                    return Ok(outcome);
+                }
+                SingleRead::Fallback => {
+                    drop(ticket);
+                    std::io::Seek::seek(&mut &*file, std::io::SeekFrom::Start(0))?;
+                }
+            }
+        }
+        self.search(file, path)
+    }
+
     pub(super) fn search(
         &mut self,
         file: &std::fs::File,
@@ -558,6 +674,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
         let work = self.work_for(file)?;
         let mut tap = SourceTap::new((file, path), self.copy, self.cancelled, &mut self.read);
         let mut sink = CollectSink::new(self.matcher, work, (self.stop, self.held), self.terms);
+        sink.term_set = self.term_set;
         sink.cancelled = self.cancelled;
         sink.test_code = self.opts.test_code.as_ref().map(|scope| (scope, path));
         sink.line_scope = self.opts.line_scope.as_ref().map(|scope| (scope, path));
@@ -611,6 +728,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
             .get_or_insert_with(|| build_searcher(opts, context, BinaryDetection::none()));
         let mut prefix_sink =
             CollectSink::new(self.matcher, self.work, (self.stop, self.held), self.terms);
+        prefix_sink.term_set = self.term_set;
         prefix_sink.cancelled = self.cancelled;
         prefix_sink.test_code = self.opts.test_code.as_ref().map(|scope| (scope, path));
         prefix_sink.line_scope = self.opts.line_scope.as_ref().map(|scope| (scope, path));
@@ -635,6 +753,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
         let Searched { bytes, written } = text;
         let mut sink =
             CollectSink::new(self.matcher, self.work, (self.stop, self.held), self.terms);
+        sink.term_set = self.term_set;
         sink.cancelled = self.cancelled;
         sink.written = written;
         // An inverted search keeps the lines the pattern does not match: over
@@ -662,6 +781,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
             .get_or_insert_with(|| build_searcher(opts, context, BinaryDetection::none()));
         let mut prefix_sink =
             CollectSink::new(self.matcher, self.work, (self.stop, self.held), self.terms);
+        prefix_sink.term_set = self.term_set;
         prefix_sink.cancelled = self.cancelled;
         prefix_sink.written = written;
         let filled_prefix = filled

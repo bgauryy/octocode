@@ -160,7 +160,7 @@ pub(super) fn received(answer: &Value, capped_at: Option<(usize, &str)>) {
 /// A key and, for workspace symbols, the files its fingerprint covers.
 struct Keyed {
     key: Key,
-    covered: Option<HashSet<PathBuf>>,
+    covered: Option<Arc<HashSet<PathBuf>>>,
 }
 
 /// The store's part in one `documentSymbols` or `workspaceSymbol` request:

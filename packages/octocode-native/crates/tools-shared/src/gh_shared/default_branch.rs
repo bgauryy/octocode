@@ -8,6 +8,35 @@ use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::restart_query;
 use serde_json::Value;
 
+/// The ref and optional path a first-page GitHub read or tree listing
+/// resolves before running, shared across batch warm-up callers.
+#[derive(Clone)]
+pub struct WarmTarget {
+    pub owner: String,
+    pub repo: String,
+    pub reference: Option<String>,
+    /// The repository path the row reads (empty for whole-ref warm-up).
+    pub path: String,
+}
+
+impl WarmTarget {
+    /// Whether the ref needs a request to resolve (a full SHA does not).
+    pub fn resolves(&self) -> bool {
+        !self
+            .reference
+            .as_deref()
+            .is_some_and(octocode_github::is_full_sha)
+    }
+
+    /// Whether `other` names the same repository ref (owner and repository
+    /// case-insensitively, the ref as spelled).
+    pub fn same_ref(&self, other: &Self) -> bool {
+        self.owner.eq_ignore_ascii_case(&other.owner)
+            && self.repo.eq_ignore_ascii_case(&other.repo)
+            && self.reference == other.reference
+    }
+}
+
 /// The repository's current default branch.
 pub async fn default_branch(
     provider: &GitHubProvider,

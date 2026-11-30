@@ -78,3 +78,24 @@ fn remembered_checks_answer_as_the_checks_they_stand_for() {
         }
     }
 }
+
+#[test]
+fn oversized_inputs_bypass_memo_and_recompute_directly() {
+    static MEMO: Remembered<usize> = Remembered::new();
+    let runs = Cell::new(0);
+    let large_text = "x".repeat(MAX_REMEMBERED_INPUT_BYTES + 1024);
+    let large = json!({"queries": [{"content": large_text}]});
+    for expected_runs in 1..=2 {
+        let out = MEMO.get_or(
+            "checked-tests-oversized",
+            &large,
+            || {
+                runs.set(runs.get() + 1);
+                42
+            },
+            |_| 8,
+        );
+        assert_eq!(out, 42);
+        assert_eq!(runs.get(), expected_runs);
+    }
+}

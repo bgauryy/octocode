@@ -8,7 +8,7 @@
 //! tag, each platform's asset name, and where the executable sits in it. No
 //! hash is typed here. `managed.lock.json` is generated from the GitHub
 //! release API by `node skills-dev/octocode-dev/scripts/dev.mjs lsp:lock`,
-//! which also reads [`SERVERS`] below: keep one string literal per field.
+//! which also reads `SERVERS` below: keep one string literal per field.
 mod lock;
 mod platform;
 

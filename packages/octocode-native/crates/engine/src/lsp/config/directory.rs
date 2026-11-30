@@ -11,7 +11,7 @@ use std::path::Path;
 
 /// Resolve the language server for a directory (the directory-path query
 /// shape) searched from `workspace_root`: the server of the file
-/// [`directory_probe_path`] names, routed as a file-anchored call on it would
+/// `directory_probe_path` names, routed as a file-anchored call on it would
 /// be. Returns `None` when neither the directory nor the root implies a
 /// language.
 pub fn default_server_for_directory(

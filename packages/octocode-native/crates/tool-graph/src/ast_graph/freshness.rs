@@ -138,6 +138,12 @@ fn fingerprint(path: &Path) -> Option<String> {
         Ok(bytes) => Some(octocode_engine::digest::sha256(&bytes)),
         Err(_) => {
             let meta = std::fs::metadata(path).ok()?;
+            if let Some(stamp) = octocode_engine::stamp::SourceStamp::of(&meta) {
+                return Some(format!(
+                    "size:{}:mtime:{}:ctime:{}:ino:{}",
+                    stamp.size, stamp.modified_ns, stamp.changed_ns, stamp.inode
+                ));
+            }
             let modified = meta
                 .modified()
                 .ok()?

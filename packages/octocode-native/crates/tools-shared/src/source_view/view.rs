@@ -76,6 +76,9 @@ pub fn process_fetched_content_as<S: ContentScan>(
         security,
     );
     let scanned = scan.as_ref().and_then(|scan| scan.get(q));
+    let had_offsets = scanned
+        .as_deref()
+        .is_some_and(|cached| cached.offsets.is_some());
     let mut source = match scanned.as_deref() {
         Some(scanned) if cancel.check().is_ok() => scanned.shared(),
         _ => match prepare_source(q, bytes, sha256, facts, source_path, security, cancel) {
@@ -83,14 +86,14 @@ pub fn process_fetched_content_as<S: ContentScan>(
             Err(result) => return *result,
         },
     };
-    if scanned.is_none()
-        && let Some(scan) = scan
-    {
-        scan.keep(&source);
-    }
     // A whole-text read moves the source into its view instead of copying
     // it: nothing after the extraction reads the source text of such a read.
     let extracted = if super::extraction::selects_whole(q) {
+        if scanned.is_none()
+            && let Some(scan) = scan
+        {
+            scan.keep(&source);
+        }
         Ok(super::extraction::Extraction::whole(
             std::mem::take(&mut source.text).into_owned(),
         ))
@@ -103,6 +106,11 @@ pub fn process_fetched_content_as<S: ContentScan>(
                 std::sync::Arc::new(super::extraction::LineOffsets::new(&source.text))
             })
             .clone();
+        if (scanned.is_none() || !had_offsets)
+            && let Some(scan) = scan
+        {
+            scan.keep(&source);
+        }
         super::extraction::extract_indexed(q, &source.text, &source.written(), &offsets)
     };
     let mut ext = match extracted {

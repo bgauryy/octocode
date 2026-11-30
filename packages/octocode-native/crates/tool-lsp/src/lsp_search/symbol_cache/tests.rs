@@ -259,3 +259,25 @@ fn an_empty_workspace_answer_is_not_a_saved_absence() {
     assert!(no_symbols(&json!([])));
     assert!(!no_symbols(&json!([{"name": "a", "kind": 12}])));
 }
+
+#[test]
+fn settled_workspace_fingerprint_shares_covered_set_and_invalidates_on_edit() {
+    let dir = Fixture::new();
+    let root = dir.0.canonicalize().expect("root");
+    let file = write_old(&root, "src/index.ts", "export const v = 1;\n");
+    // Wait past 2 * SourceStamp::COARSE_CLOCK_TICK (40ms) so directory stamps are settled.
+    std::thread::sleep(Duration::from_millis(60));
+
+    let first = fingerprint(&root, WALK_BOUND).expect("first");
+    let second = fingerprint(&root, WALK_BOUND).expect("second");
+    assert_eq!(first.digest, second.digest);
+    assert!(
+        Arc::ptr_eq(&first.covered, &second.covered),
+        "warm call reuses Proven<SettledWorkspaceFingerprint> without re-walking"
+    );
+
+    std::fs::write(&file, "export const v = 222;\n").expect("edit");
+    age(&file, Duration::from_secs(120));
+    let third = fingerprint(&root, WALK_BOUND).expect("third");
+    assert_ne!(third.digest, first.digest, "stamp change invalidates memo");
+}

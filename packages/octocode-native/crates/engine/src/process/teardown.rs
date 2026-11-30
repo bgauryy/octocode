@@ -59,10 +59,16 @@ pub fn kill_tree_with(root: u32, known: &TreeSnapshot) {
     tear_down(&LiveTable, root, &known.processes);
 }
 
+/// Upper bound on freeze+kill waves when a tree exceeds [`MAX_TREE_PROCESSES`].
+#[cfg(unix)]
+const MAX_TEARDOWN_WAVES: usize = 16;
+
 /// [`kill_tree`] over any [`ProcessTable`]. `root` is frozen first, so it
 /// cannot fork once the walk starts; each process of `known` that still is
 /// the process seen is frozen and walked as a root too. The tree is then
-/// frozen and killed while the parent links still hold.
+/// frozen and killed while the parent links still hold; if a wave reaches
+/// [`MAX_TREE_PROCESSES`] new descendants, killing those makes room for the
+/// next wave to sweep any remaining survivors.
 #[cfg(unix)]
 pub(super) fn tear_down(table: &impl ProcessTable, root: u32, known: &[Process]) {
     let Ok(root_pid) = libc::pid_t::try_from(root) else {
@@ -80,23 +86,33 @@ pub(super) fn tear_down(table: &impl ProcessTable, root: u32, known: &[Process])
             held.push(process);
         }
     }
-    let tree = freeze_descendants(table, &roots, &held);
-    // `root` leads its own process group (spawned with `process_group(0)`)
-    // and is not reaped, so `-root` names exactly that group.
-    table.signal_unreaped(-root_pid, libc::SIGKILL);
-    table.signal_unreaped(root_pid, libc::SIGKILL);
-    for process in tree {
-        signal_process(table, process, libc::SIGKILL);
+    for wave in 0..MAX_TEARDOWN_WAVES {
+        let initial: &[Process] = if wave == 0 { &held } else { &[] };
+        let (tree, saturated) = freeze_descendants(table, &roots, initial);
+        // `root` leads its own process group (spawned with `process_group(0)`)
+        // and is not reaped, so `-root` names exactly that group.
+        table.signal_unreaped(-root_pid, libc::SIGKILL);
+        table.signal_unreaped(root_pid, libc::SIGKILL);
+        for process in tree {
+            signal_process(table, process, libc::SIGKILL);
+        }
+        if !saturated {
+            break;
+        }
     }
 }
 
 /// SIGSTOP every descendant of the frozen `roots`, in walk order; `held`
 /// (already frozen) are not stopped again. A descendant can fork between a
-/// walk and its SIGSTOP, so the walk repeats until it finds no new process;
-/// every round adds one, and the tree is bounded by [`MAX_TREE_PROCESSES`].
-/// Returns every process found, after `held`.
+/// walk and its SIGSTOP, so the walk repeats until it finds no new process
+/// or reaches [`MAX_TREE_PROCESSES`] new processes in this wave.
+/// Returns `(processes, saturated)`.
 #[cfg(unix)]
-fn freeze_descendants(table: &impl ProcessTable, roots: &[u32], held: &[Process]) -> Vec<Process> {
+fn freeze_descendants(
+    table: &impl ProcessTable,
+    roots: &[u32],
+    held: &[Process],
+) -> (Vec<Process>, bool) {
     let mut seen = held
         .iter()
         .copied()
@@ -109,11 +125,14 @@ fn freeze_descendants(table: &impl ProcessTable, roots: &[u32], held: &[Process]
                 if seen.insert(process) {
                     signal_process(table, process, libc::SIGSTOP);
                     tree.push(process);
+                    if tree.len().saturating_sub(held.len()) >= MAX_TREE_PROCESSES {
+                        return (tree, true);
+                    }
                 }
             }
         }
-        if tree.len() == known || tree.len() >= MAX_TREE_PROCESSES {
-            return tree;
+        if tree.len() == known {
+            return (tree, false);
         }
     }
 }

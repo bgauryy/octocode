@@ -272,53 +272,11 @@ fn compile_matcher_here(
         (Some(pattern), None) => {
             let compiled = CompiledPattern::new(lang, pattern)?;
             Ok(Box::new(move |content, found| {
-                let deadline = Deadline::UNBOUNDED;
-                if compiled.is_special() {
-                    return compiled.find_special_matches(content, deadline, &recovery, found);
-                }
-
-                let tree = found.parse(compiled.language(), content, deadline)?;
-                if recovery.hides_match(&tree, content) {
-                    found.mark_recovered();
-                }
-                let expanded = ExpandedTree::new(
-                    tree.root_node(),
-                    content,
-                    compiled.language(),
-                    macros.as_ref(),
-                    deadline,
-                )?;
-                expanded.name_hiding_bodies(found);
-                // Built on the first match: most parsed files have none.
-                let line_index = std::cell::OnceCell::new();
-                expanded.visit_nodes(deadline, &mut |candidate, _, seen| {
-                    if !compiled.matches_candidate(candidate) {
-                        return Ok(());
-                    }
-                    let mut captures = CaptureEnv::default();
-                    if compiled.matches(candidate, content, &mut captures, deadline)? {
-                        if seen == Seen::Unreadable {
-                            return disclose(&expanded, candidate, found);
-                        }
-                        let source = expanded.source_for(candidate, captures.trees())?;
-                        found.push(candidate, || {
-                            let (values, ranges) = captures.into_maps();
-                            to_structural_match_with_context(
-                                &source,
-                                candidate,
-                                content,
-                                line_index.get_or_init(|| LineIndex::tree_sitter(content)),
-                                values,
-                                ranges,
-                            )
-                        });
-                    }
-                    Ok(())
-                })
+                run_compiled_pattern(&compiled, content, &recovery, macros.as_ref(), found)
             }))
         }
         (None, Some(_)) => {
-            let compiled = CompiledRule::compile(lang, query.parsed_rule()?)?;
+            let mut compiled = CompiledRule::compile(lang, query.parsed_rule()?)?;
             if let Some(kind) = compiled.simple_kind().map(str::to_owned) {
                 return Ok(Box::new(move |content, found| {
                     let deadline = Deadline::UNBOUNDED;
@@ -337,8 +295,19 @@ fn compile_matcher_here(
                     collect_kind_matches(&expanded, &kind, content, deadline, found)
                 }));
             }
+            if let Some(pattern) = compiled.take_simple_pattern() {
+                return Ok(Box::new(move |content, found| {
+                    run_compiled_pattern(&pattern, content, &recovery, macros.as_ref(), found)
+                }));
+            }
             Ok(Box::new(move |content, found| {
                 let deadline = Deadline::UNBOUNDED;
+                if let Some(required) = compiled.active_required()
+                    && required.find(content.as_bytes()).is_none()
+                    && !recovery.may_hide_in_content(content)
+                {
+                    return Ok(());
+                }
                 let tree = found.parse(&language, content, deadline)?;
                 if recovery.hides_match(&tree, content) {
                     found.mark_recovered();
@@ -389,6 +358,107 @@ fn compile_matcher_here(
         }
         _ => unreachable!("StructuralQuery validates the query shape"),
     }
+}
+
+fn run_compiled_pattern(
+    compiled: &CompiledPattern,
+    content: &str,
+    recovery: &Recovery,
+    macros: Option<&MacroBodies>,
+    found: &mut Found<'_>,
+) -> Result<(), ExecutionError> {
+    let deadline = Deadline::UNBOUNDED;
+    if compiled.is_special() {
+        return compiled.find_special_matches(content, deadline, recovery, found);
+    }
+    if let Some(required) = compiled.active_required()
+        && required.find(content.as_bytes()).is_none()
+        && !recovery.may_hide_in_content(content)
+    {
+        return Ok(());
+    }
+
+    let tree = found.parse(compiled.language(), content, deadline)?;
+    if recovery.hides_match(&tree, content) {
+        found.mark_recovered();
+    }
+    let expanded = ExpandedTree::new(
+        tree.root_node(),
+        content,
+        compiled.language(),
+        macros,
+        deadline,
+    )?;
+    expanded.name_hiding_bodies(found);
+    // Built on the first match: most parsed files have none.
+    let line_index = std::cell::OnceCell::new();
+    if !expanded.has_bodies()
+        && let Some(required) = compiled.active_required()
+    {
+        let needle_len = required.needle().len();
+        let root = tree.root_node();
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut candidates = Vec::new();
+        let mut segment = Vec::new();
+        for pos in required.find_iter(content.as_bytes()) {
+            ExecutionError::check(deadline)?;
+            segment.clear();
+            let mut cur = root.descendant_for_byte_range(pos, pos + needle_len);
+            while let Some(node) = cur {
+                if !seen_ids.insert(node.id()) {
+                    break;
+                }
+                if node.is_named() && compiled.matches_candidate(node) {
+                    segment.push(node);
+                }
+                cur = node.parent();
+            }
+            candidates.extend(segment.iter().rev().copied());
+        }
+        candidates.sort_by_key(|node| (node.start_byte(), std::cmp::Reverse(node.end_byte())));
+        for candidate in candidates {
+            let mut captures = CaptureEnv::default();
+            if compiled.matches(candidate, content, &mut captures, deadline)? {
+                let source = expanded.source_for(candidate, captures.trees())?;
+                found.push(candidate, || {
+                    let (values, ranges) = captures.into_maps();
+                    to_structural_match_with_context(
+                        &source,
+                        candidate,
+                        content,
+                        line_index.get_or_init(|| LineIndex::tree_sitter(content)),
+                        values,
+                        ranges,
+                    )
+                });
+            }
+        }
+        return Ok(());
+    }
+    expanded.visit_nodes(deadline, &mut |candidate, _, seen| {
+        if !compiled.matches_candidate(candidate) {
+            return Ok(());
+        }
+        let mut captures = CaptureEnv::default();
+        if compiled.matches(candidate, content, &mut captures, deadline)? {
+            if seen == Seen::Unreadable {
+                return disclose(&expanded, candidate, found);
+            }
+            let source = expanded.source_for(candidate, captures.trees())?;
+            found.push(candidate, || {
+                let (values, ranges) = captures.into_maps();
+                to_structural_match_with_context(
+                    &source,
+                    candidate,
+                    content,
+                    line_index.get_or_init(|| LineIndex::tree_sitter(content)),
+                    values,
+                    ranges,
+                )
+            });
+        }
+        Ok(())
+    })
 }
 
 /// A matched node its macro body's re-parse could not read: no match, but

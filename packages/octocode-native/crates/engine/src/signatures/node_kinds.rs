@@ -86,5 +86,29 @@ pub(crate) fn kind_of<'t>(node: impl std::borrow::Borrow<tree_sitter::Node<'t>>)
         .unwrap_or_else(|| node.kind())
 }
 
+/// Stable small integer id for `language` within this process, suitable for
+/// compact memo keys alongside a language equality check on hit.
+pub(crate) fn language_slot(language: &tree_sitter::Language) -> usize {
+    let mut tables = KIND_TABLES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pos) = tables.iter().position(|(held, _)| held == language) {
+        return pos;
+    }
+    let names: Vec<&'static str> = (0..language.node_kind_count())
+        .map(|id| {
+            let name = u16::try_from(id)
+                .ok()
+                .and_then(|id| language.node_kind_for_id(id))
+                .unwrap_or_default();
+            &*Box::leak(name.to_owned().into_boxed_str())
+        })
+        .collect();
+    let table: &'static [&'static str] = Box::leak(names.into_boxed_slice());
+    let pos = tables.len();
+    tables.push((language.clone(), table));
+    pos
+}
+
 #[cfg(test)]
 mod tests;

@@ -206,8 +206,7 @@
       "crates/cli/src/cli/skill/install/tree.rs": 2
     },
     "engine": {
-      "crates/engine/src/lsp/clangd_database.rs": 1,
-      "crates/engine/src/lsp/clangd_database/mirror.rs": 2
+      "crates/engine/src/lsp/clangd_database.rs": 1
     },
     "github": {
       "crates/github/src/budget/persist.rs": 1
@@ -343,7 +342,6 @@
       "crates/cli/src/cli/serve/unix/identity.rs": 1
     },
     "engine": {
-      "crates/engine/src/lsp/clangd_database/mirror.rs": 1,
       "crates/engine/src/lsp/clangd_database/mirror/entry.rs": 1,
       "crates/engine/src/lsp/config/defaults.rs": 1,
       "crates/engine/src/lsp/resolver/line_scan.rs": 1,

@@ -15,34 +15,7 @@ use octocode_runtime_base::security::scan::ContentScan;
 use octocode_tools_shared::gh_shared::{GhFailure, locate_path, missing_path};
 use shape::{Fetched, shape};
 
-/// The ref and path a first-page read of one file reads: where the
-/// batch-wide warm-up starts.
-#[derive(Clone)]
-pub struct WarmTarget {
-    pub owner: String,
-    pub repo: String,
-    pub reference: Option<String>,
-    /// The repository path the row reads.
-    pub path: String,
-}
-
-impl WarmTarget {
-    /// Whether the ref needs a request to resolve (a full SHA does not).
-    pub fn resolves(&self) -> bool {
-        !self
-            .reference
-            .as_deref()
-            .is_some_and(octocode_github::is_full_sha)
-    }
-
-    /// Whether `other` names the same repository ref (owner and repository
-    /// case-insensitively, the ref as spelled).
-    pub fn same_ref(&self, other: &Self) -> bool {
-        self.owner.eq_ignore_ascii_case(&other.owner)
-            && self.repo.eq_ignore_ascii_case(&other.repo)
-            && self.reference == other.reference
-    }
-}
+pub use octocode_tools_shared::gh_shared::WarmTarget;
 
 /// The ref and path `query` reads ([`execute`]), when it reads one: a valid
 /// first-page read of a path inside the repository at a branch, tag, SHA or

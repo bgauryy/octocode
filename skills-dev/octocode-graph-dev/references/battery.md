@@ -2,7 +2,7 @@ Load when measuring a graph engine change: running the battery, reading its fiel
 
 # Language battery
 
-The battery measures a graph change on one pinned clone per grammar: the files `callers` returns for a probe function against the files a ripgrep oracle finds calling it, plus the workflow queries on each snapshot. Run the calls, oracle and numbers with `node skills-dev/octocode-graph-dev/scripts/battery.mjs --bin <pinned binary> --out <campaign dir> [--rows <ids>] [--before <bench.json>]` ([battery.mjs](../scripts/battery.mjs); `--help` lists what it writes), then [judge](battery-judge.md) each row by reading it ([rules](../../../packages/octocode-benchmark/CHECKS.md#rules)).
+The battery measures a graph change on one pinned clone per grammar: the files `callers` returns for a probe function against the files a ripgrep oracle finds calling it, plus the workflow queries on each snapshot. Run the calls, oracle and numbers with `node skills-dev/octocode-graph-dev/scripts/battery.mjs --bin <pinned binary> --out <campaign dir> [--rows <ids>] [--before <bench.json>]` ([battery.mjs](../scripts/battery.mjs), [tests](../scripts/battery.test.mjs); `--help` lists what it writes), then [judge](battery-judge.md) each row by reading it ([rules](../../../packages/octocode-benchmark/CHECKS.md#rules)).
 
 ## Run
 

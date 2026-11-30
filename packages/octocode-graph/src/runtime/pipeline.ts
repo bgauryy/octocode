@@ -14,7 +14,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   errorMessage,
   withToolHook,
@@ -236,13 +236,20 @@ export async function listFiles(root: string, emit: Emit, file?: string) {
       level: 'warn',
       text: `structureSearch listing failed, using git ls-files: ${errorMessage(error)}`,
     });
-    const rows = execFileSync(
-      'git',
-      ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard'],
-      { encoding: 'utf8', maxBuffer: Infinity }
-    )
-      .split('\n')
-      .filter(p => p && existsSync(join(root, p)));
+    let raw: string;
+    try {
+      raw = execFileSync(
+        'git',
+        ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard'],
+        { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }
+      );
+    } catch (gitError) {
+      throw new Error(
+        `structureSearch failed (${errorMessage(error)}) and git ls-files fallback failed (${errorMessage(gitError)})`,
+        { cause: error }
+      );
+    }
+    const rows = raw.split('\n').filter(p => p && existsSync(join(root, p)));
     files.push(...rows);
     emit({ type: 'skeleton', files: rows, page: 1, total: rows.length });
   }
@@ -465,8 +472,10 @@ async function buildAll(ctx: RunContext) {
   const queue = [...ctx.chunks].toSorted(bySize);
   const running = new Set<Chunk>();
   let done = 0;
-  await new Promise<void>(finish => {
+  let failed = false;
+  await new Promise<void>((finish, fail) => {
     const next = () => {
+      if (failed) return;
       if (ctx.signal?.aborted) queue.length = 0;
       if (!queue.length && !running.size) return finish();
       while (running.size < ctx.opts.ingestJobs && queue.length) {
@@ -474,19 +483,27 @@ async function buildAll(ctx: RunContext) {
         // The loop runs only while the queue holds a chunk.
         const c = (holdsLargest ? queue.pop() : queue.shift())!;
         running.add(c);
-        void buildChunk(c, ctx).then(parts => {
-          queue.push(...parts);
-          queue.sort(bySize);
-          running.delete(c);
-          done += parts.length ? 0 : 1;
-          ctx.emit({
-            type: 'progress',
-            phase: 'graph',
-            done,
-            total: ctx.chunks.length,
-          });
-          next();
-        });
+        void buildChunk(c, ctx).then(
+          parts => {
+            queue.push(...parts);
+            queue.sort(bySize);
+            running.delete(c);
+            done += parts.length ? 0 : 1;
+            ctx.emit({
+              type: 'progress',
+              phase: 'graph',
+              done,
+              total: ctx.chunks.length,
+            });
+            next();
+          },
+          (error: unknown) => {
+            failed = true;
+            queue.length = 0;
+            running.delete(c);
+            fail(error);
+          }
+        );
       }
     };
     next();
@@ -954,10 +971,22 @@ export function metricsEvent(D: MeasuredGraph) {
   };
 }
 
+/** Validates that `file` is a root-relative path inside `root` without parent-directory escape. */
+export function safeRelativeFile(root: string, file: string): string {
+  if (!file || file.includes('\0') || isAbsolute(file))
+    throw new Error('file must be a relative path inside the run root');
+  const resolvedRoot = resolve(root);
+  const rel = relative(resolvedRoot, resolve(resolvedRoot, file));
+  if (!rel || rel.startsWith('..') || isAbsolute(rel))
+    throw new Error('file must stay inside the run root');
+  return rel.split(sep).join('/');
+}
+
 // On-demand AST outline of one file (astSearch symbols, every page).
 export async function astOutline(root: string, file: string) {
+  const safe = safeRelativeFile(root, file);
   const pages = await pagedTool('astSearch', {
-    queries: [{ operation: 'symbols', path: join(root, file) }],
+    queries: [{ operation: 'symbols', path: join(root, safe) }],
   });
   const error = pages
     .flatMap(p => p.results ?? [])
@@ -981,9 +1010,10 @@ export async function lspQuery(
   root: string,
   { file, symbolName, line, operation }: LspQuestion
 ) {
+  const safe = safeRelativeFile(root, file);
   const base = await nativeWorkspaceRoot();
   const pages = await pagedTool('lspSearch', {
-    queries: [{ operation, path: join(root, file), symbolName, line }],
+    queries: [{ operation, path: join(root, safe), symbolName, line }],
   });
   const rows = rowsOf<NonNullable<LspData['files']>[number]>(
     pages,

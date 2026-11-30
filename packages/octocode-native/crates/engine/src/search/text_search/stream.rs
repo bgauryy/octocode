@@ -375,15 +375,15 @@ pub(super) fn run<M: Matcher + Sync>(
                 while let Some((index, path, stamp)) =
                     take_candidate((commit_ref, committed_ref, work_ref), state_ref)
                 {
-                    let stamp = stamp.or_else(|| stamp_of(&path));
                     let one = CollectState::new();
-                    {
+                    let searched_stamp = {
                         let mut recs = WorkerRecs {
                             local: Vec::new(),
                             state: &one,
                         };
-                        scope_ref.search_entry(&one, &path, &mut searcher, &mut recs);
-                    }
+                        scope_ref.search_entry_stamped(&one, &path, stamp, &mut searcher, &mut recs)
+                    };
+                    let stamp = stamp.or(searched_stamp).or_else(|| stamp_of(&path));
                     let found = one.snapshot();
                     if let Some(prepare) = prepare.filter(|_| !state_ref.stopped()) {
                         for rec in &found.recs {

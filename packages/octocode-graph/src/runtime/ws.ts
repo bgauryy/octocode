@@ -5,6 +5,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+export const MAX_WS_PAYLOAD = 8 * 1024 * 1024;
 const OP = {
   continuation: 0,
   text: 1,
@@ -13,6 +14,7 @@ const OP = {
   ping: 9,
   pong: 10,
 } as const;
+const KNOWN_OPCODES = new Set<number>(Object.values(OP));
 
 /** One frame read from the start of a buffer: the unmasked payload and the bytes it took (`size`). */
 export interface Frame {
@@ -81,7 +83,10 @@ export function parseFrame(buf: Buffer): Frame | null {
     at = 4;
   } else if (n === 127) {
     if (buf.length < 10) return null;
-    n = Number(buf.readBigUInt64BE(2));
+    const big = buf.readBigUInt64BE(2);
+    if (big > BigInt(Number.MAX_SAFE_INTEGER))
+      throw new RangeError('WebSocket frame length exceeds safe integer bound');
+    n = Number(big);
     at = 10;
   }
   const masked = (buf[1] & 0x80) !== 0;
@@ -101,27 +106,80 @@ export function parseFrame(buf: Buffer): Frame | null {
   };
 }
 
+// Inspects the leading frame header before waiting for its body so oversized, unmasked, or malformed frames fail immediately.
+function checkClientHeader(buf: Buffer, maxPayload: number): string | null {
+  if (buf.length < 2) return null;
+  if ((buf[0] & 0x70) !== 0) return 'reserved WebSocket bits are unsupported';
+  const opcode = buf[0] & 15;
+  if (!KNOWN_OPCODES.has(opcode))
+    return `unsupported WebSocket opcode ${opcode}`;
+  if ((buf[1] & 0x80) === 0) return 'client frames must be masked';
+  const len7 = buf[1] & 127;
+  if (opcode >= OP.close) {
+    if ((buf[0] & 0x80) === 0) return 'control frames must not be fragmented';
+    if (len7 > 125) return 'control frame payload exceeds 125 bytes';
+  }
+  if (len7 === 126) {
+    if (buf.length < 4) return null;
+    if (buf.readUInt16BE(2) > maxPayload)
+      return 'WebSocket payload exceeds limit';
+  } else if (len7 === 127) {
+    if (buf.length < 10) return null;
+    if (buf.readBigUInt64BE(2) > BigInt(maxPayload))
+      return 'WebSocket payload exceeds limit';
+  } else if (len7 > maxPayload) {
+    return 'WebSocket payload exceeds limit';
+  }
+  return null;
+}
+
 // Feeds TCP chunks; calls onMessage(text) per complete message and onControl(frame) for control frames.
-export function decoder({ onMessage, onControl, onError }: DecoderHandlers) {
+export function decoder(
+  { onMessage, onControl, onError }: DecoderHandlers,
+  maxPayload: number = MAX_WS_PAYLOAD
+) {
   let buf: Buffer = Buffer.alloc(0);
   let parts: Buffer[] = [];
+  let partBytes = 0;
+  let failed = false;
+  const fail = (message: string) => {
+    failed = true;
+    buf = Buffer.alloc(0);
+    parts = [];
+    partBytes = 0;
+    onError(new Error(message));
+  };
   const data = (f: Frame) => {
+    if (f.opcode === OP.continuation && parts.length === 0)
+      return fail('unexpected continuation frame');
+    if (f.opcode !== OP.continuation && parts.length > 0)
+      return fail('new data frame before fragmented message completed');
+    partBytes += f.payload.length;
+    if (partBytes > maxPayload) return fail('WebSocket payload exceeds limit');
     parts.push(f.payload);
     if (!f.fin) return;
     const text = Buffer.concat(parts).toString('utf8');
     parts = [];
+    partBytes = 0;
     onMessage(text);
   };
   return (chunk: Buffer) => {
+    if (failed) return;
     buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
-    for (let f = parseFrame(buf); f; f = parseFrame(buf)) {
-      buf = buf.subarray(f.size);
-      if (!f.masked) {
-        onError(new Error('client frames must be masked'));
-        break;
+    while (buf.length >= 2) {
+      const headerErr = checkClientHeader(buf, maxPayload);
+      if (headerErr) return fail(headerErr);
+      let f: Frame | null;
+      try {
+        f = parseFrame(buf);
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err));
       }
+      if (!f) break;
+      buf = buf.subarray(f.size);
       if (f.opcode >= OP.close) onControl(f);
       else data(f);
+      if (failed) return;
     }
   };
 }
@@ -171,8 +229,9 @@ export function accept(
     close,
   };
   const onControl = (f: Frame) => {
-    if (f.opcode === OP.ping) socket.write(encode(f.payload, OP.pong));
-    else if (f.opcode === OP.close) close();
+    if (f.opcode === OP.ping) {
+      if (open) socket.write(encode(f.payload, OP.pong));
+    } else if (f.opcode === OP.close) close();
   };
   socket.on('drain', onDrain);
   socket.on(

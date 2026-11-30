@@ -41,7 +41,7 @@ When no GitHub token is found, `install` prints how to add one; `--json` reports
 
 ## Tools and opt-ins
 
-The contract has 17 tools. MCP exposes 7 by default: the GitHub and package tools. Local tools need `OCTOCODE_ENABLE_LOCAL=true`, or a [tool preset](#choose-a-tool-preset) names the whole set. Graph tools come from the separate [Octocode Graph](../packages/octocode-graph/README.md) MCP server. Cloning, advisory lookups and classification have their own opt-ins. Check your client's tool list after a restart. [Availability and opt-ins](CONFIGURATION.md#tool-availability-cli-and-mcp)
+The contract has 17 tools. Fifteen run in `octocode-mcp`, and two (`graphBuild`, `graphQuery`) run in the [Octocode Graph](../packages/octocode-graph/README.md) CLI. MCP exposes 7 by default: the GitHub and package tools. Local tools need `OCTOCODE_ENABLE_LOCAL=true`, or a [tool preset](#choose-a-tool-preset) names the whole set. Saved-graph MCP tools come from the separate [Octocode Graph](../packages/octocode-graph/README.md) MCP server. Cloning, advisory lookups and classification have their own opt-ins. Check your client's tool list after a restart. [Availability and opt-ins](CONFIGURATION.md#tool-availability-cli-and-mcp)
 
 ### Choose a tool preset
 

@@ -174,17 +174,30 @@ pub(crate) fn jdtls_data_dir(octocode_home: &Path, workspace_root: &str) -> Path
         .join(&digest[..16])
 }
 
+/// Whether `config` launches the native Go TypeScript server (`tsgo`, or
+/// TypeScript 7.0+'s `tsc --lsp`).
+fn is_native_typescript_server(config: &LspLanguageServerConfig) -> bool {
+    match server_stem(&config.command).as_deref() {
+        Some("tsgo") => true,
+        Some("tsc") => config
+            .args
+            .as_deref()
+            .is_some_and(|args| args.iter().any(|arg| arg == "--lsp")),
+        _ => false,
+    }
+}
+
 /// Whether the server answers overlapping requests in parallel, so a caller
-/// with many independent requests may pipeline them. tsgo does; tsserver
-/// (behind typescript-language-server) works through them one at a time,
-/// where queueing only spends each request's timeout waiting.
+/// with many independent requests may pipeline them. tsgo / `tsc --lsp` does;
+/// tsserver (behind typescript-language-server) works through them one at a
+/// time, where queueing only spends each request's timeout waiting.
 pub(crate) fn serves_requests_concurrently(config: &LspLanguageServerConfig) -> bool {
-    server_stem(&config.command).as_deref() == Some("tsgo")
+    is_native_typescript_server(config)
 }
 
 /// Most `workspace/symbol` results the server returns for one query, for a
 /// server that drops the rest without saying so:
-/// - tsgo answers `min(n, 256)` (typescript-go `internal/ls/symbols.go`);
+/// - tsgo / `tsc --lsp` answers `min(n, 256)` (typescript-go `internal/ls/symbols.go`);
 /// - gopls answers at most `maxSymbols` = 100
 ///   (`gopls/internal/golang/workspace_symbol.go`);
 /// - rust-analyzer answers `workspace.symbol.search.limit`, 128 by default;
@@ -192,8 +205,10 @@ pub(crate) fn serves_requests_concurrently(config: &LspLanguageServerConfig) -> 
 ///
 /// `None` for a server with no such limit, or one configured without it.
 pub(crate) fn workspace_symbol_limit(config: &LspLanguageServerConfig) -> Option<usize> {
+    if is_native_typescript_server(config) {
+        return Some(TSGO_WORKSPACE_SYMBOL_LIMIT);
+    }
     match server_stem(&config.command).as_deref()? {
-        "tsgo" => Some(TSGO_WORKSPACE_SYMBOL_LIMIT),
         "gopls" => Some(GOPLS_WORKSPACE_SYMBOL_LIMIT),
         "rust-analyzer" => Some(
             config
@@ -213,10 +228,10 @@ pub(crate) fn workspace_symbol_limit(config: &LspLanguageServerConfig) -> Option
 }
 
 /// What to do about a capped `workspace/symbol` answer: narrow the query, and
-/// for tsgo also route `.ts` to `typescript-language-server`, which an
-/// `lsp-servers.json` entry always wins ([`workspace_symbol_limit`]).
+/// for tsgo / `tsc --lsp` also route `.ts` to `typescript-language-server`,
+/// which an `lsp-servers.json` entry always wins ([`workspace_symbol_limit`]).
 pub(crate) fn workspace_symbol_cap_advice(config: &LspLanguageServerConfig) -> &'static str {
-    if server_stem(&config.command).as_deref() == Some("tsgo") {
+    if is_native_typescript_server(config) {
         "narrow symbolName, or route .ts to typescript-language-server in lsp-servers.json"
     } else {
         "narrow symbolName"
@@ -297,7 +312,7 @@ pub(crate) fn apply_server_default_options(
             }
             merge_default_options(config, jdtls_headless_options());
         }
-        Some("tsgo") => {
+        _ if is_native_typescript_server(config) => {
             let cap = crate::lsp::spawn_limits::effective_memory_cap_mb(config.max_memory_mb);
             if let Some(cap) = cap {
                 config

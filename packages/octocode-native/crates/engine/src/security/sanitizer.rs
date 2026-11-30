@@ -51,13 +51,13 @@ pub fn sanitize_leaf_edits(content: &str) -> crate::error::Result<Option<(String
 
 /// Whether a string of a request holds a credential: whatever a read would
 /// hide, as written or as a regex spells it (see
-/// [`detector::holds_credential_as_request`]).
+/// `detector::holds_credential_as_request`).
 pub fn request_holds_credential(text: &str) -> crate::error::Result<bool> {
     guarded(|| detector::holds_credential_as_request(text))
 }
 
 /// The literal a regex spelling of a request string matches
-/// ([`detector::literal_form`]); `None` when it is its own literal.
+/// (`detector::literal_form`); `None` when it is its own literal.
 pub fn request_literal_form(text: &str) -> Option<String> {
     detector::literal_form(text)
 }

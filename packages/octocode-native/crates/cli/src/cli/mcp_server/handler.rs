@@ -9,6 +9,7 @@ use crate::cli::ToolPackage;
 use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::error::McpResult;
 use octocode_native::runtime::{Channel, RuntimeError, ToolRuntime};
+use octocode_runtime_base::config::OutputMcpResult;
 use octocode_runtime_base::security::scrub_error_text;
 use rmcp::ErrorData;
 use rmcp::ServerHandler;
@@ -32,6 +33,7 @@ pub(super) struct Handler {
     warm: Arc<Warm>,
     tools: Vec<Tool>,
     config: ServerConfig,
+    server_meta: Option<MetaObject>,
     next_request: AtomicU64,
 }
 
@@ -67,11 +69,18 @@ impl Handler {
                 Implementation::new(name, crate::cli::build_version()).with_title(title),
             )
             .with_instructions(instructions);
+        let server_meta = serde_json::to_value(&config.server_info).ok().map(|info| {
+            MetaObject(JsonObject::from_iter([(
+                SERVER_INFO_META_KEY.to_owned(),
+                info,
+            )]))
+        });
         Ok(Self {
             runtime,
             warm,
             tools,
             config,
+            server_meta,
             next_request: AtomicU64::new(1),
         })
     }
@@ -79,7 +88,7 @@ impl Handler {
     /// Run one call to completion: on the warm server when it runs there,
     /// else in this process. A cancelled call is cancelled where it runs,
     /// which unwinds its work. Its text is in the session's
-    /// `output.mcpResult` format wherever it ran ([`super::reply`]).
+    /// `output.mcpResult` format wherever it ran ([`super::reply()`]).
     async fn run(
         &self,
         tool: &str,
@@ -92,7 +101,7 @@ impl Handler {
         let request = format!("mcp-{}", self.next_request.fetch_add(1, Ordering::Relaxed));
         let admission = self.runtime.admit_with(request.clone(), None);
         let format = self.runtime.config().resolved.output.mcp_result;
-        let query = input.clone();
+        let query = (format == OutputMcpResult::Text).then(|| input.clone());
         let result = match admission {
             Ok(admission) => {
                 let execution =
@@ -109,7 +118,7 @@ impl Handler {
             }
             Err(error) => Err(error),
         };
-        super::reply(tool, result, format, &query)
+        super::reply(tool, result, format, query.as_ref().unwrap_or(&Value::Null))
     }
 }
 
@@ -135,13 +144,7 @@ impl Handler {
         let current = context
             .protocol_version()
             .is_some_and(|version| version.as_str() >= ProtocolVersion::V_2026_07_28.as_str());
-        let info = serde_json::to_value(&self.config.server_info).ok()?;
-        current.then(|| {
-            MetaObject(JsonObject::from_iter([(
-                SERVER_INFO_META_KEY.to_owned(),
-                info,
-            )]))
-        })
+        current.then(|| self.server_meta.clone()).flatten()
     }
 }
 

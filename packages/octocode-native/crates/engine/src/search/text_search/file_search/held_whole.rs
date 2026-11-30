@@ -70,6 +70,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
     ) -> std::io::Result<FileOutcome> {
         let super::Searched { bytes, written } = text;
         let mut sink = CollectSink::new(self.matcher, work, (self.stop, self.held), self.terms);
+        sink.term_set = self.term_set;
         sink.cancelled = self.cancelled;
         sink.written = written;
         sink.test_code = self.opts.test_code.as_ref().map(|scope| (scope, path));
@@ -104,6 +105,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
                     .get_or_insert_with(|| build_searcher(opts, context, BinaryDetection::none()));
                 let mut prefix_sink =
                     CollectSink::new(self.matcher, work, (self.stop, self.held), self.terms);
+                prefix_sink.term_set = self.term_set;
                 prefix_sink.cancelled = self.cancelled;
                 prefix_sink.written = written;
                 prefix_sink.source = Some(path);

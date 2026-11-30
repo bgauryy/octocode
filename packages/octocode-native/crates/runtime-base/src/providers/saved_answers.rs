@@ -81,6 +81,10 @@ fn reference(scope: &str, request: &str) -> String {
     octocode_engine::digest::sha256(format!("{}:{scope}{request}", scope.len()).as_bytes())
 }
 
+/// In-process lock stripes ordering per-digest reference updates without
+/// serializing concurrent saves of unrelated digests.
+const LISTING_STRIPES: usize = 32;
+
 /// The store behind [`SavedAnswers`].
 pub struct KeptAnswers {
     sealed: Store<Sealed>,
@@ -90,9 +94,9 @@ pub struct KeptAnswers {
     /// named by answers this store cannot tell, so only retention and the
     /// byte budget retire it.
     references: Store<BTreeSet<String>>,
-    /// Orders this process's reference updates; the entry lock orders other
-    /// processes' ([`Store::with_entry_lock`]).
-    listing: Mutex<()>,
+    /// Orders this process's reference updates per digest stripe; the entry
+    /// lock orders other processes' ([`Store::with_entry_lock`]).
+    listing: [Mutex<()>; LISTING_STRIPES],
     held: Store<SavedAnswer>,
     /// When each credential scope was last refused by its origin, in
     /// milliseconds: answers are kept under the scope and that time, so a
@@ -130,7 +134,7 @@ impl KeptAnswers {
             sealed: Store::new(CacheConfig::derived(), disk.clone()),
             bodies: Store::new(CacheConfig::derived(), disk.clone()),
             references: Store::new(CacheConfig::derived(), disk.clone()),
-            listing: Mutex::new(()),
+            listing: std::array::from_fn(|_| Mutex::new(())),
             held: Store::new(CacheConfig::derived(), None),
             epochs: Store::new(CacheConfig::derived(), disk),
             security: ContentSecurity::new(),
@@ -216,7 +220,14 @@ impl KeptAnswers {
 
     /// Run `update` while no other writer changes `digest`'s references.
     fn exclusive<T>(&self, digest: &str, update: impl FnOnce(CacheKey) -> T) -> Option<T> {
-        let _turn = self.listing.lock().unwrap_or_else(PoisonError::into_inner);
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        digest.hash(&mut hasher);
+        let mask = (LISTING_STRIPES - 1) as u64;
+        let stripe = usize::try_from(hasher.finish() & mask).unwrap_or(0);
+        let _turn = self.listing[stripe]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let key = references_key(digest);
         self.references
             .with_entry_lock(&key, || update(key.clone()))

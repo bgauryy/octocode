@@ -167,7 +167,18 @@ async fn a_text_search_of_a_worktree_clone_withholds_nothing() {
     git(&store, &["init", "--initial-branch=main", "."]);
     fs::write(store.join("README.md"), "needle\n").expect("file");
     git(&store, &["add", "."]);
-    git(&store, &["commit", "-m", "one"]);
+    git(
+        &store,
+        &[
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-m",
+            "one",
+        ],
+    );
     let checkout = storage::clones_root(&home).join("o/r/abc__host_x");
     git(
         &store,

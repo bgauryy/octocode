@@ -336,6 +336,14 @@ export const packageKey = (id: string | undefined) => {
     .replaceAll('-', '_');
 };
 
+const packageHead = (id: string) => {
+  const name = id.replace(/^pkg:/, '');
+  const parts = name.split('/');
+  return (name.startsWith('@') ? parts.slice(0, 2) : parts.slice(0, 1)).join(
+    '/'
+  );
+};
+
 /** What every import of a chunk is stitched against. */
 interface StitchContext {
   chunks: readonly StitchChunk[];
@@ -343,6 +351,7 @@ interface StitchContext {
   has: Set<string>;
   cratePrefix: string[] | null;
   crates: Map<string, string | null>;
+  byExactPackage: Map<string, StitchChunk>;
   byPackage: Map<string, StitchChunk>;
 }
 
@@ -361,6 +370,13 @@ export function stitch({ root, chunks, datas, files }: StitchInput) {
     has: new Set(files),
     cratePrefix: crateModulePrefix(root),
     crates: workspaceCrates(root, files),
+    byExactPackage: new Map(
+      chunks
+        .filter((c): c is StitchChunk & { package: string } =>
+          Boolean(c.package)
+        )
+        .map(c => [packageHead(c.package), c])
+    ),
     byPackage: new Map(
       chunks.filter(c => c.package).map(c => [packageKey(c.package), c])
     ),
@@ -479,12 +495,13 @@ const unknownCrate = (source: string, specifier: string | null) =>
 
 // A package import of chunk `c` that names another chunk's workspace package: one edge per importing file.
 function stitchPackage(
-  { datas, byPackage }: StitchContext,
+  { datas, byExactPackage, byPackage }: StitchContext,
   c: StitchChunk,
   x: ExternalPackage,
   cross: CrossImport[]
 ) {
-  const owner = byPackage.get(packageKey(x.id));
+  const owner =
+    byExactPackage.get(packageHead(x.id)) ?? byPackage.get(packageKey(x.id));
   if (!owner || owner === c) return;
   const row = {
     target: `pkg:${owner.package}`,
@@ -1075,10 +1092,11 @@ function addCrossImports(
     if (!fileIds.has(e.target)) {
       if (e.via !== 'package') continue;
       // A package edge targets its owner chunk, whose package named the target.
-      const owner = chunks.find(c => c.id === e.targetChunk)!;
+      const owner = chunks.find(c => c.id === e.targetChunk);
+      if (!owner?.package) continue;
       m.files.push({
         id: e.target,
-        label: owner.package!,
+        label: owner.package,
         group: owner.path.split('/')[0],
         kind: 'package',
         chunk: owner.id,

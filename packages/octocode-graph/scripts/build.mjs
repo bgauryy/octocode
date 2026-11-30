@@ -56,13 +56,14 @@ async function update(path, contents) {
   await writeFile(path, contents);
 }
 
+const posix = p => p.replaceAll('\\', '/');
 const contractPath = join(root, 'src/contract.generated.d.ts');
 await update(contractPath, Buffer.from(await graphDeclarations()));
 if (!check) {
   const dst = join(root, 'dist');
   const files = new Set();
   const emit = async file => {
-    const name = relative(dst, file.path);
+    const name = posix(relative(dst, file.path));
     files.add(name);
     await update(file.path, file.contents);
     if (BINS.has(name)) await chmod(file.path, 0o755);
@@ -137,10 +138,10 @@ if (!check) {
       const source = join(root, 'src', dir);
       for (const entry of await readdir(source, { withFileTypes: true })) {
         if (!entry.isFile() || !STATIC.test(entry.name)) continue;
-        const name = join(dir, entry.name);
+        const name = `${dir}/${entry.name}`;
         files.add(name);
         await mkdir(join(dst, dir), { recursive: true });
-        await cp(join(source, entry.name), join(dst, name));
+        await cp(join(source, entry.name), join(dst, dir, entry.name));
       }
     }
     for (const entry of await readdir(declarations, {
@@ -148,10 +149,11 @@ if (!check) {
       withFileTypes: true,
     })) {
       if (!entry.isFile() || !entry.name.endsWith('.d.ts')) continue;
-      const name = relative(declarations, join(entry.parentPath, entry.name));
+      const rel = relative(declarations, join(entry.parentPath, entry.name));
+      const name = posix(rel);
       files.add(name);
-      await mkdir(dirname(join(dst, name)), { recursive: true });
-      await cp(join(declarations, name), join(dst, name));
+      await mkdir(dirname(join(dst, rel)), { recursive: true });
+      await cp(join(declarations, rel), join(dst, rel));
     }
     files.add('contract.generated.d.ts');
     await cp(contractPath, join(dst, 'contract.generated.d.ts'));
@@ -160,7 +162,8 @@ if (!check) {
       withFileTypes: true,
     })) {
       const path = join(entry.parentPath, entry.name);
-      if (entry.isFile() && !files.has(relative(dst, path))) await rm(path);
+      if (entry.isFile() && !files.has(posix(relative(dst, path))))
+        await rm(path);
     }
   } finally {
     await rm(declarations, { recursive: true, force: true });

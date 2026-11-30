@@ -164,16 +164,54 @@ fn is_typescript_only_spec(spec: &ServerSpec) -> bool {
         && matches!(spec.language_id, "typescript" | "typescriptreact")
 }
 
-/// The workspace's own native TypeScript server (`node_modules/.bin/tsgo`
-/// of the workspace or an ancestor): 2-3x faster than tsserver on a large
-/// program. Only a trusted workspace is searched, because a checkout must
-/// not swap in an executable it ships.
+/// The workspace's own native TypeScript server (`node_modules/.bin/tsgo`,
+/// `@typescript/native-<platform>/lib/tsgo`, or TypeScript 7.0+'s native
+/// `node_modules/.bin/tsc` of the workspace or an ancestor): 2-10x faster
+/// than tsserver on a large program. Only a trusted workspace is searched,
+/// because a checkout must not swap in an executable it ships.
 fn workspace_tsgo(workspace_root: &str) -> Option<PathBuf> {
-    let name = if cfg!(windows) { "tsgo.cmd" } else { "tsgo" };
-    Path::new(workspace_root)
-        .ancestors()
-        .map(|dir| dir.join("node_modules").join(".bin").join(name))
-        .find(|candidate| is_executable_path(candidate))
+    let tsgo_name = if cfg!(windows) { "tsgo.cmd" } else { "tsgo" };
+    let tsc_name = if cfg!(windows) { "tsc.cmd" } else { "tsc" };
+    let platform = crate::lsp::managed::npm_platform_id();
+    for dir in Path::new(workspace_root).ancestors() {
+        let node_modules = dir.join("node_modules");
+        let bin_tsgo = node_modules.join(".bin").join(tsgo_name);
+        if is_executable_path(&bin_tsgo) {
+            return Some(bin_tsgo);
+        }
+        if let Some(native) =
+            crate::lsp::bundled_tsgo::native_tsgo_in_node_modules(&node_modules, &platform)
+        {
+            return Some(native);
+        }
+        if typescript_package_is_native(&node_modules) {
+            let bin_tsc = node_modules.join(".bin").join(tsc_name);
+            if is_executable_path(&bin_tsc) {
+                return Some(bin_tsc);
+            }
+        }
+    }
+    None
+}
+
+/// Whether `node_modules/typescript/package.json` declares TypeScript 7.0+,
+/// where `tsc --lsp -stdio` is the native Go language server.
+fn typescript_package_is_native(node_modules: &Path) -> bool {
+    let manifest = node_modules.join("typescript").join("package.json");
+    let Ok(read) = crate::text::read_regular(&manifest, 256 * 1024) else {
+        return false;
+    };
+    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&read.bytes) else {
+        return false;
+    };
+    let Some(version) = parsed.get("version").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    version
+        .split('.')
+        .next()
+        .and_then(|major| major.trim_start_matches('v').parse::<u32>().ok())
+        .is_some_and(|major| major >= 7)
 }
 
 /// Python servers in preference order. basedpyright and pyright implement

@@ -328,7 +328,7 @@ impl LineIndex {
         (saturating_u32(line), self.hide_bom(line, character))
     }
 
-    /// Inverse of [`byte_to_position`](Self::byte_to_position): a 0-based
+    /// Inverse of `Self::byte_to_position`: a 0-based
     /// `(line, UTF-16 column)` to a byte offset into `content`. Clamps
     /// out-of-range input to a valid offset.
     pub fn position_to_byte(&self, content: &str, line: u32, character: u32) -> u32 {

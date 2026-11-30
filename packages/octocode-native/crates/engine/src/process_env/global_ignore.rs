@@ -104,31 +104,122 @@ fn resolve_with(
     Resolved { file, inputs }
 }
 
-/// `core.excludesFile` in a git config's `data`, read as the `ignore` crate
-/// reads it: the first `excludesfile = value` line (key in any case, one
-/// optional pair of quotes, no inner whitespace), `~` standing for `home`.
+/// `core.excludesFile` in a git config's `data`: the last `excludesfile = value`
+/// entry in `[core]` (or first when only one is set; git's own rule is last wins
+/// within one file, while earlier config files beat later ones in `resolve_with`),
+/// supporting quoted paths with spaces/escapes, comments (`#` / `;`), and leading
+/// `~` (`~`, `~/...`, `~\...`) expanded to `home` without corrupting inner `~`
+/// characters such as Windows `RUNNER~1` short paths.
 fn excludes_file(data: &[u8], home: Option<&Path>) -> Option<PathBuf> {
-    for line in String::from_utf8_lossy(data).lines() {
-        let line = line.trim_start();
-        let Some((key, rest)) = line.split_at_checked("excludesfile".len()) else {
-            continue;
-        };
-        if !key.eq_ignore_ascii_case("excludesfile") {
-            continue;
-        }
-        let Some(value) = rest.trim_start().strip_prefix('=') else {
-            continue;
-        };
-        let value = value.trim();
-        let value = value.strip_prefix('"').unwrap_or(value).trim_start();
-        let value = value.strip_suffix('"').unwrap_or(value).trim_end();
-        if value.is_empty() || value.contains(char::is_whitespace) {
+    let mut in_core = false;
+    let mut found: Option<PathBuf> = None;
+    for raw_line in String::from_utf8_lossy(data).lines() {
+        let stripped = strip_config_comment(raw_line);
+        let line = stripped.trim();
+        if line.is_empty() {
             continue;
         }
-        return Some(PathBuf::from(match home {
-            Some(home) => value.replace('~', &home.to_string_lossy()),
-            None => value.to_owned(),
-        }));
+        if let Some(after_open) = line.strip_prefix('[') {
+            if let Some((header, _)) = after_open.split_once(']') {
+                let header = header.trim();
+                in_core = header.eq_ignore_ascii_case("core");
+            }
+            continue;
+        }
+        if !in_core {
+            continue;
+        }
+        let Some((key, rest)) = line.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("excludesfile") {
+            continue;
+        }
+        let Some(parsed) = parse_config_value(rest.trim()) else {
+            continue;
+        };
+        if parsed.is_empty() {
+            continue;
+        }
+        found = Some(expand_leading_home(&parsed, home));
     }
-    None
+    found
 }
+
+/// Strip unquoted `#` or `;` comments from a single git-config line.
+fn strip_config_comment(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for ch in line.chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            out.push(ch);
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            out.push(ch);
+            continue;
+        }
+        if !in_quotes && (ch == '#' || ch == ';') {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Parse a git-config value (handling optional quotes and backslash escapes).
+fn parse_config_value(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_quotes = false;
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('b') => out.push('\u{0008}'),
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            },
+            other => out.push(other),
+        }
+    }
+    if in_quotes {
+        return None;
+    }
+    Some(out)
+}
+
+/// Expand leading `~` (`~`, `~/...`, `~\...`) against `home`, preserving any
+/// non-leading `~` (e.g. `C:\Users\RUNNER~1\.gitignore`).
+fn expand_leading_home(value: &str, home: Option<&Path>) -> PathBuf {
+    if let Some(home) = home {
+        if value == "~" {
+            return home.to_path_buf();
+        }
+        if let Some(rest) = value
+            .strip_prefix("~/")
+            .or_else(|| value.strip_prefix("~\\"))
+        {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(value)
+}
+
+#[cfg(test)]
+mod tests;

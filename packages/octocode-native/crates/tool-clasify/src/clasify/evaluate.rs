@@ -723,7 +723,11 @@ pub(super) fn resources_row(
                 dispatcher,
                 context,
                 can_resume,
-            );
+            )
+            .map(|prepared| {
+                let one = prepared.plan(evaluator, row);
+                (prepared, one)
+            });
             (source, prepared)
         });
         (key, prepared)
@@ -741,8 +745,7 @@ pub(super) fn resources_row(
         window: Some(evaluator.request_window(row.long_context == Some(true))),
     };
     for (_, entry) in &prepared {
-        if let Ok((_, Ok(prepared))) = entry {
-            let one = prepared.plan(evaluator, row);
+        if let Ok((_, Ok((_, one)))) = entry {
             plan.first = plan.first.saturating_add(one.first);
             plan.at_most = plan.at_most.saturating_add(one.at_most);
             plan.bounded &= one.bounded;
@@ -758,11 +761,10 @@ pub(super) fn resources_row(
     let resources = each(prepared, width, |(key, entry)| {
         let _enter = dispatcher.handle().enter();
         match entry {
-            Ok((source, Ok(prepared))) => {
+            Ok((source, Ok((prepared, one)))) => {
                 let target = Target::Source(source.clone());
                 // A capped row's resources share its one cap; an uncapped
                 // row's are each held to their own ceiling, as a source is.
-                let one = prepared.plan(evaluator, row);
                 let own = super::admission::own_ceiling(one, retries);
                 let (cap, price) = if row.max_requests.is_some() {
                     let room = admitted.price.room;

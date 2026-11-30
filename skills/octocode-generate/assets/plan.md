@@ -9,94 +9,40 @@ design: <workspace>/.octocode/octocode-generate/<slug>/design.md
 # Generation plan: <name>
 
 ## Requirements
-
 | Topic | Answer | Source |
 |---|---|---|
 | Purpose and core features | | user |
 | Runs on / rendering | | user |
 | Package manager and runtime | | detected / user / assumed |
-| Deployment target | | |
-| Out of scope | | |
-| Preset | | user / assumed |
+| Deployment target / Out of scope / Preset | | user / assumed |
 
-## Context
-
-Mocks, designs, specs, sample data and reference apps from the user, saved under `context/`.
-
+## Context (`context/`)
 | Item | What it decides (screens, fields, flows, style) |
 |---|---|
 
-## Decisions
-
-One row per choice that is costly to reverse (framework, runtime, package manager, lint lane, database, auth).
-
+## Decisions (costly-to-reverse choices: framework, runtime, package manager, lint lane, database, auth)
 | Decision | Chosen | Runner-up and why it lost | Evidence | Revisit if |
 |---|---|---|---|---|
-| Framework | | | | |
 
-## Evidence
-
-Every command, flag, default and version comes from a lookup made in this run (the skill's `references/research.md`).
-
+## Evidence (looked up in this run per `references/research.md`: scaffold CLI, templates, CI action SHAs, `securityCheck`)
 | Claim | Source (`owner/repo@commitSha:path:line`, URL or tool result) |
 |---|---|
-| Scaffold command and what it sets up | |
-| Template files kept or added | |
-| CI action pins | |
-| Advisories checked (`securityCheck`) | |
 
-## Integrations
-
-| Service | SDK | Env vars | Tested with (fake, emulator, local server) | Docs |
+## Integrations & Scaffolder extras
+| Service / Extra | SDK or flag | Env vars / Keep or opt out | Tested with / Note | Docs |
 |---|---|---|---|---|
 
-## Tests
-
-Minimal: one test per core feature, one smoke test of the main flow, end to end only for critical paths.
-
-| Feature | Test |
-|---|---|
-
-## Scaffolder extras
-
-Agent files, telemetry, git init or deploy steps the scaffolder adds, and the flag that turns each off.
-
-| Extra | Keep or opt out (flag) |
-|---|---|
-
-## Versions
-
-Summary of `check-versions.mjs <every planned package>`: chosen versions, conflicts and their fixes, missing peers, deprecations.
-
-| Package | Version | Note |
+## Versions (`check-versions.mjs <every planned package>`: pins, conflicts, missing peers, deprecations) & Tests (one per core feature + main smoke flow)
+| Package or Feature | Version or Test | Note |
 |---|---|---|
 
-## Risks
-
-The likeliest ways this scaffold fails (peer conflicts, a missing toolchain, runtime or adapter limits, licensing, missing env) and the check that catches each.
+## Risks & Quality gates (`format`, `lint`, `typecheck` when typed, `test`, `build`, app `dev server`)
+| Gate or Risk | Command or check | Required |
+|---|---|---|
 
 ## Steps
+1. [ ] Create in `<target>` with `<creational CLI / boilerplate + non-interactive flags>` (`references/boilerplates.md`); apply `apply-template.mjs <target> base <stack> dependabot --pm <pm>` (dry run, then `--write`).
+2. [ ] Install resolved versions; implement `<feature> → <files>` with its test; format once, then run `verify-project.mjs <target>`; hand over README run section and `AGENTS.md`.
 
-1. [ ] Create: `<creational CLI or boilerplate command with non-interactive flags>` in `<target>` (see the skill's `references/boilerplates.md`)
-2. [ ] Templates: `apply-template.mjs <target> base <templates for the stack> dependabot --pm <pm>` (dry run, then `--write`)
-3. [ ] Install: `<install commands from apply-template and the Versions table>`
-4. [ ] Implement: <feature> → <files> (one line per feature, each with its first test)
-5. [ ] Format once, then verify: `verify-project.mjs <target>` (plus `--gate` rows for custom gates)
-6. [ ] Hand over: README run section and `AGENTS.md` with the dev and gate commands
-
-## Quality gates
-
-| Gate | Command | Required |
-|---|---|---|
-| format | | yes |
-| lint | | yes |
-| typecheck | | when typed |
-| test | | yes |
-| build | | yes |
-| dev server | `<dev command>` starts without errors | apps |
-
-## Approval
-
-Asked through the question tool after `design.md` and this plan were written. Building starts only after approval.
-
-Approved by the user on <date>, with changes: <none or list>. Set `status: Approved` here and in `design.md`; set `Built` after the gates pass.
+## Approval (building starts only after explicit user approval; set `status: Approved`, then `Built` after gates pass)
+Approved by user on `<date>`, changes: `<none or list>`.

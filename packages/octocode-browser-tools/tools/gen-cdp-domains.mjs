@@ -44,7 +44,7 @@ export function renderDomains(protocol, chrome) {
     '|---|---|---|---|---|---|',
     ...domains.map(
       d =>
-        `| ${d.domain} | ${status(d)} | ${d.commands?.length ?? 0} / ${d.events?.length ?? 0} | ${enable(d)} | ${families.get(d.domain)?.join(', ') ?? 'other'} | [${d.domain}](${docsBase}${d.domain}/) |`
+        `| ${d.domain} | ${status(d)} | ${d.commands?.length ?? 0} / ${d.events?.length ?? 0} | ${enable(d)} | ${families.get(d.domain)?.join(', ') ?? 'other'} | [${d.domain} domain](${docsBase}${d.domain}/) |`
     ),
     '',
     '## Parameterless getters',

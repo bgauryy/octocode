@@ -29,7 +29,7 @@ const MARKERS: [&str; 12] = [
 /// The language server root of `file_path`: for a Rust file, the root of
 /// the Cargo workspace its package belongs to (one rust-analyzer analyzes
 /// every member crate, so a member crate never roots a second one);
-/// otherwise its language's project ([`language_project_root`]), else the
+/// otherwise its language's project (`language_project_root`), else the
 /// nearest ancestor holding a project marker, widened for a
 /// TypeScript-family file to the directory of its governing
 /// `tsconfig.json`/`jsconfig.json` when that sits above the marker. With no
@@ -397,7 +397,7 @@ const RUST_PROJECT_FILES: [&str; 2] = [CARGO_MANIFEST, "rust-project.json"];
 
 /// Whether `file` lies outside every project its language server needs to
 /// analyze it, so the server's empty answer about it is no absence. Only
-/// rust-analyzer needs one ([`RUST_PROJECT_FILES`]); the other servers
+/// rust-analyzer needs one (`RUST_PROJECT_FILES`); the other servers
 /// analyze a file without a project file in an inferred or single-file
 /// project.
 pub fn outside_required_project(file: &Path) -> bool {

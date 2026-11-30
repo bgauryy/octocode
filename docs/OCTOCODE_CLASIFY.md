@@ -83,8 +83,6 @@ octocode-mcp clasify '{
 }'
 ```
 
-<a id="from-a-pipe-cli"></a>
-
 ## From a pipe (CLI)
 
 ```bash

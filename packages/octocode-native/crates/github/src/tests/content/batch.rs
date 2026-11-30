@@ -428,3 +428,32 @@ async fn files_of_two_repositories_are_read_in_one_request() {
     assert_eq!(bytes.as_ref(), b"y\n");
     assert_eq!(rest_requests(&server).await, 0);
 }
+
+#[tokio::test]
+async fn files_spanning_multiple_graphql_chunks_all_warm_and_read_with_zero_rest() {
+    let server = MockServer::start().await;
+    let mut answers = Answers::default();
+    let mut rest = GitRepository::new();
+    let files: Vec<(String, String)> = (0..15)
+        .map(|index| {
+            (
+                format!("src/f_{index:02}.rs"),
+                format!("pub const V{index}: usize = {index};\n"),
+            )
+        })
+        .collect();
+    for (path, text) in &files {
+        answers = answers.file(path, text);
+        rest = rest.file(path, text);
+    }
+    mount(&server, answers, rest).await;
+    let (provider, _) = keeping_provider(&server).await;
+    let context = context();
+    let names: Vec<String> = files.iter().map(|(path, _)| path.clone()).collect();
+    warm(&provider, &names, &context).await;
+    assert_eq!(graphql_requests(&server).await, 2);
+    for (path, text) in &files {
+        assert_eq!(read(&provider, path, &context).await, text.as_bytes());
+    }
+    assert_eq!(rest_requests(&server).await, 0);
+}

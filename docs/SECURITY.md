@@ -20,7 +20,7 @@ Set `preview: true` on a query row for `artifactSearch`, `securityCheck`, or a f
 
 Relative paths resolve against `local.workspaceRoot` (default: the working directory); `local.allowedPaths` adds roots.
 
-Octocode withholds credential files such as `.env`, private keys and npm credentials by default. Set `security.credentialFiles` to `allow` for trusted local reads; credential directories such as `.ssh`, `.aws` and `.git` stay withheld either way. Graph and classification tools always withhold credential files. [Configuration](CONFIGURATION.md#all-settings-and-defaults)
+Octocode withholds credential files such as `.env` and `.env.*` (including `.env.example`), private keys and npm credentials by default in both local reads and searches and GitHub file and patch reads (`ghGetFileContent`, `ghGetHistoryItem`). Set `security.credentialFiles` (`OCTOCODE_CREDENTIAL_FILES`) to `allow` to read them in allowed local roots and GitHub repositories; recognized secret values stay redacted and opened results stay in memory only. Credential directories such as `.ssh`, `.aws` and `.git`, the Octocode home and home dot-credentials stay withheld either way. Graph snapshots and `clasify` always withhold credential files. [Configuration](CONFIGURATION.md#all-settings-and-defaults)
 
 ## Secrets in results
 

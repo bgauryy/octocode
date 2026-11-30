@@ -12,8 +12,9 @@ use octocode_runtime_base::response::result::ToolData;
 use octocode_runtime_base::response::result::query_row;
 use octocode_tools_shared::gh_git::blobs::BlobSource;
 use octocode_tools_shared::gh_shared::{
-    GhFailure, PathRecovery, RepoPath, default_branch, locate_path, missing_path, parent_dir,
-    push_warning_front, read_failure_scope, search_failure, tree_recovery, with_read_recovery,
+    GhFailure, PathRecovery, RepoPath, WarmTarget, default_branch, locate_path, missing_path,
+    parent_dir, push_warning_front, read_failure_scope, search_failure, tree_recovery,
+    with_read_recovery,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -31,6 +32,26 @@ use listing::*;
 use materialize::*;
 use traverse::*;
 use tree::*;
+
+/// The ref `query` resolves before walking its tree: a first-page tree
+/// listing whose ref is not already a full commit SHA.
+pub fn warm_target(query: &Value) -> Option<WarmTarget> {
+    let GhStructureQuery::Tree(tree) =
+        serde_json::from_value::<GhStructureQuery>(query.clone()).ok()?
+    else {
+        return None;
+    };
+    if tree.walk_offset.is_some() || tree.materialize_offset.is_some() {
+        return None;
+    }
+    let target = WarmTarget {
+        owner: tree.owner.to_string(),
+        repo: tree.repo.to_string(),
+        reference: tree.ref_.as_ref().map(|r| r.as_str().to_owned()),
+        path: String::new(),
+    };
+    target.resolves().then_some(target)
+}
 
 pub async fn run(
     provider: &GitHubProvider,

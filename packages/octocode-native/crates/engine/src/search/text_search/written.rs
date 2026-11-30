@@ -39,7 +39,7 @@ pub(super) fn within(written: &[Range<usize>], block: Range<usize>) -> Vec<Range
 /// whether to go on); `hidden` are the ranges of `bytes` a judge wrote. A
 /// match that takes none of them is the source's own text. One that takes
 /// some counts only when it holds whatever was written there: it matches the
-/// same bytes with every written byte made [`FILLER`], a byte no placeholder
+/// same bytes with every written byte made `FILLER`, a byte no placeholder
 /// spells, so `.*` or `\S+` across a masked value still matches, as the
 /// source does, while a match the placeholder's own spelling makes
 /// (`REDACTED`, `\[`, `[A-Z]{5}`) is none. After one that is none, the search
@@ -66,7 +66,7 @@ pub fn each_own<M: grep_matcher::Matcher>(
 /// A text a match rule runs over ([`each_own_in`]): bytes, as a file search
 /// reads them, or UTF-8 text, as a read's range scan does.
 pub trait Searched {
-    /// The text with every byte of `hidden` made [`FILLER`], each offset
+    /// The text with every byte of `hidden` made `FILLER`, each offset
     /// kept.
     type Filled: std::ops::Deref<Target = Self>;
     fn bytes(&self) -> &[u8];
@@ -94,7 +94,7 @@ impl Searched for str {
     fn bytes(&self) -> &[u8] {
         self.as_bytes()
     }
-    /// Every character with a byte in `hidden` is made [`FILLER`] bytes,
+    /// Every character with a byte in `hidden` is made `FILLER` bytes,
     /// one for each of its bytes: the text stays UTF-8 with every offset
     /// kept, whatever the ranges' edges.
     fn filled(&self, hidden: &[Range<usize>]) -> String {

@@ -64,7 +64,7 @@ Production imports point one way: `id`/`num` → `contracts` → `policy` → `c
 | `ast_graph/store` (`octocode-tool-graph`) | Persisted code graph behind `graphBuild` and `graphQuery`: immutable snapshots under `<workspace>/.octocode/graph/`, or the `octocode-graph/` directory Octocode owns inside `local.graphHome` (`snapshots::graph_home`), an output root no local tool reads | Tool schemas or MCP registration |
 | `crates/cli` | Arguments, human output, and shell exits | Node, duplicated tools, or use-case decisions (`runtime/auth.rs` decides what `auth login`/`status`/`logout` do; the CLI prints) |
 | `crates/cli/src/cli/mcp_server/` | The stdio MCP server: tool and instruction listing composed from the embedded presentation and runtime catalog (`listing.rs`), request dispatch into the runtime and era-specific response metadata (`handler.rs`), startup, signals and shutdown (`mcp_server.rs`) | Tool behavior or contract text |
-| `crates/cli/src/cli/serve/` | The warm server for read-only CLI tool calls: socket, runtimes per directory and environment on one language-server pool, and its limits ([README](README.md#warm-tool-server)) | Tool behavior |
+| `crates/cli/src/cli/serve/` | The warm server for read-only CLI and MCP tool calls (`--socket`: Unix socket, runtimes per directory and environment on one language-server pool; `--stdio`: persistent multiplexed NDJSON worker for `octocode-graph`), and its limits ([README](README.md#warm-tool-server)) | Tool behavior |
 | `crates/cli/src/cli/mcp_install.rs`, `mcp_manage.rs`, `mcp_clients.rs` | MCP client configuration writers and the client path catalogue | Tool execution |
 | `crates/cli/src/cli/lsp_provision/` | Verified language-server downloads: allowlisted hosts, SHA-256 pinned assets, bounded time and size, streamed through an owner-only spool file under a per-target `flock` | Engine LSP discovery |
 | `crates/io` | Primitives the crates above the engine share ([`crates/io/src/lib.rs`](crates/io/src/lib.rs) lists them) | Tool, provider, or contract logic |
@@ -106,19 +106,26 @@ still call their provider. A request carries the commit it actually resolved thr
 both success and recovery paths; returned files and capture paths remain inspectable outputs.
 
 Provider-answer reuse additionally follows the origin's freshness rules.
-`providers::saved_answers` keeps GitHub and registry responses by origin and exact
+`providers::saved_answers` (`KeptAnswers`, striped across 32 per-digest reference
+locks so concurrent blob/page writes do not serialize across unrelated digests) keeps
+GitHub and registry responses by origin and exact
 credential, and `SavedAnswer::reuse` applies the origin's rule: a SHA-named read
 needs no question, `max-age` holds until it lapses, a validator asks (GitHub's 304
 costs no rate limit), and only GitHub search, which offers neither, takes a chosen
-window (`SEARCH_REUSE_WINDOW`). Reuse without asking is disclosed on the row by the
+window (`SEARCH_REUSE_WINDOW`). Before batch rows run, `runtime::github::BatchWarm`
+resolves shared repository refs once (`ghGetFileContent`, `ghStructure`), warms
+multi-file commit reads across concurrent GraphQL chunks with tree-entry vouching
+(`GitHubProvider::warm_files_at_commits`, also used by `ghSearchCode`'s `LinePlan`),
+and batches aliased pull-request first pages (`ghGetHistoryItem`). Reuse without asking is disclosed on the row by the
 time it was observed. Answers the output gate would rewrite stay in process memory,
 so no credential a provider returned reaches a file.
 
 Continuation storage has one authoritative location. Persistent stores read disk
 on every access and hold no duplicate in-process copy; memory-only stores retain
 state only within their runtime. `cache::Directory` inventories persisted work.
-The shared bounded memory store uses an LRU and ordered expiry index to retire
-retained work. Issued continuations select their captured evidence; fresh requests
+The shared bounded memory store (`octocode_io::memo::Memo`) partitions entries across
+32 hash shards with borrowed-key lookup and expired-entry sweeps before LRU eviction
+under the single process memory budget. Issued continuations select their captured evidence; fresh requests
 reuse derived state only while its source and policy proof remains current.
 
 Disk admission holds a per-store OS lock and reserves entry bytes before atomic
@@ -186,9 +193,27 @@ The engine's top-level modules are layered too (`ENGINE_LAYERS` in the same `cra
 
 Tension: the engine is described as algorithms, not policy, yet it owns the language-server pool and its process IO (`lsp/pool.rs`, `lsp/client.rs`). Those stay in the engine so the CLI daemon and the MCP server share one pool; moving them out is a design decision, not a cleanup. No lower engine module imports `lsp`, so the move stays open.
 
-Source reads own one decoded buffer. Sanitization borrows unchanged text and owns
-only replacements; selected views use flat LF offsets into that buffer instead of
-allocating one string per source line. A request passes its parsed declaration
+Source reads own one decoded buffer. Whole-judged local search reads each regular
+file once into a reusable per-thread `Region` (`memory::Region::with_thread_read`,
+off the Rust heap), reuses pre-read `SourceStamp` and repository boundary metadata
+from the directory walk, skips unchanged non-matching files via a `SourceStamp`-verified
+case-folded ASCII trigram index (`search::trigram_index`), and pre-gates multi-term
+patterns (`>= 4` terms) through a single `RegexSet` DFA before per-term matching.
+Sanitization borrows unchanged text on a zero-allocation clean UTF-8 fast path and owns
+only replacements (`STAMPED_PASSES` memoizes redaction outcomes for unchanged stamped
+files across repeated queries); selected views (`source_view::retained`) share decoded
+source and flat LF offsets across `compact`, `ranges`, `matchString` and `content` calls
+instead of re-decoding or allocating one string per source line. Structural `astSearch`
+compiles node kinds to `u16` bitsets (`CandidatePlan`), caches parsed Tree-sitter trees
+by SHA-256 (`HOT_TREES`), and accelerates simple pattern rules (`{ "pattern": "..." }`)
+with SIMD `memmem` literal pre-filtering and bottom-up `descendant_for_byte_range`
+matching; `ghSearchCode` blob line scanning likewise uses a byte-level literal automaton
+and lazy per-line lowercasing so non-matching lines never allocate strings. Classification
+request sizing (`ClassificationProvider::request_sizes`) and single-question group splits
+(`ClassificationProvider::build_singles`) sanitize evidence once and measure compact JSON
+wire lengths without intermediate buffers (`json_size::bytes`), while `clasify` `sections`
+captures resources, builds AST-grouped section units and prices pending sections in parallel
+while admitting capture and retained-plan byte budgets in deterministic input order. A request passes its parsed declaration
 document explicitly to consumers. Source edits invalidate continuation snapshots.
 A fresh request may reuse in-memory outlines, parsed declarations and name
 mentions keyed by the digest of the text they came from (or the listing that

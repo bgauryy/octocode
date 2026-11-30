@@ -10,7 +10,7 @@ The agent works in steps:
 4. Tries to clear each suspect with its strongest rival, then runs the smallest applicable checks.
 5. Returns `APPROVE`, `COMMENT` or `REQUEST_CHANGES` with findings and gaps.
 
-A review authorizes reads and local checks. The agent returns the verdict in chat, and posts to GitHub or repairs code only when you ask. It runs remote PR code only in a checkout you provide or with your approval.
+Asking for a review covers reading source and running local checks. The agent returns the verdict in chat, and posts to GitHub or repairs code only when you ask. It runs remote PR code only in a checkout you provide or with your approval.
 
 The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, what you get and where it is saved.
 

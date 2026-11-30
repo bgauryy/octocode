@@ -89,3 +89,57 @@ fn a_secret_across_a_line_edge_lists_as_the_sealed_view_shows_it() {
     }
     assert!(differ.is_empty(), "{differ:#?}");
 }
+
+#[test]
+fn large_ascii_and_mixed_utf8_blobs_find_exact_hits_without_missing_unicode_lines() {
+    let mut ascii_blob = String::new();
+    for index in 0..2_000 {
+        ascii_blob.push_str(&format!("pub fn filler_{index}() -> usize {{ {index} }}\n"));
+    }
+    ascii_blob.push_str("pub const TARGET_LIMIT: usize = 512;\n");
+    for index in 2_000..4_000 {
+        ascii_blob.push_str(&format!("pub fn tail_{index}() -> usize {{ {index} }}\n"));
+    }
+
+    let hits = scan(
+        ascii_blob.as_bytes(),
+        "src/limits.rs",
+        &["target_limit".to_owned()],
+        "",
+        Window::default(),
+        &Passthrough,
+    );
+    let FileHits::Lines {
+        matched,
+        best,
+        total,
+        line_count,
+        ..
+    } = hits
+    else {
+        panic!("expected matched lines");
+    };
+    assert_eq!(matched, vec![2001]);
+    assert_eq!(best, 2001);
+    assert_eq!(total, 1);
+    assert_eq!(line_count, 4001);
+
+    let mut mixed_blob = String::from("// header — UTF-8 comment\n");
+    for index in 0..500 {
+        mixed_blob.push_str(&format!("let row_{index} = {index};\n"));
+    }
+    mixed_blob.push_str("let α_marker = TARGET_LIMIT;\n");
+    let mixed_hits = scan(
+        mixed_blob.as_bytes(),
+        "src/mixed.rs",
+        &["target_limit".to_owned(), "α_marker".to_owned()],
+        "find limit",
+        Window::default(),
+        &Passthrough,
+    );
+    let FileHits::Lines { matched, total, .. } = mixed_hits else {
+        panic!("expected mixed utf8 hit");
+    };
+    assert_eq!(matched, vec![502]);
+    assert_eq!(total, 1);
+}

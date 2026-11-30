@@ -1,7 +1,8 @@
 // Shared helpers: flag parsing, async octocode-mcp calls with a tool-call hook, a small worker pool.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { execFile, execFileSync } from 'node:child_process';
-import type { ExecFileException } from 'node:child_process';
+import { constants as bufferConstants } from 'node:buffer';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import type { ChildProcess, ExecFileException } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { freezeExecutable } from './lib/pin-cli.ts';
 import { basename, isAbsolute, resolve, sep } from 'node:path';
@@ -71,9 +72,20 @@ async function selectedCli() {
   return (cli ??= await resolving);
 }
 
+export function splitCliOverride(override: string): string[] {
+  if (existsSync(override)) return [override];
+  const tokens = override.match(/(?:"[^"]*"|'[^']*'|\S+)/g) ?? [override];
+  return tokens.map(t =>
+    (t.startsWith('"') && t.endsWith('"')) ||
+    (t.startsWith("'") && t.endsWith("'"))
+      ? t.slice(1, -1)
+      : t
+  );
+}
+
 async function resolveCli() {
   const override = process.env.OCTOCODE_CLI;
-  if (override) return existsSync(override) ? [override] : override.split(' ');
+  if (override) return splitCliOverride(override);
   const { resolveNativeBin } = await import('octocode-mcp/native');
   const result = await resolveNativeBin();
   if (result.error) throw new Error(result.error);
@@ -390,28 +402,222 @@ function settle(
 export interface CallOptions {
   timeout?: number;
   partial?: boolean;
+  signal?: AbortSignal;
   onStderr?: (line: string) => void;
+}
+
+const MAX_CLI_BUFFER = bufferConstants.MAX_STRING_LENGTH;
+
+const READ_ONLY_STDIO_TOOLS = new Set([
+  'graphQuery',
+  'lspSearch',
+  'localSearch',
+  'localFetch',
+  'structureSearch',
+  'astSearch',
+]);
+
+interface StdioReply {
+  id: number;
+  exit: number;
+  stdout: string;
+  stderr?: string;
+}
+
+interface StdioWorker {
+  key: string;
+  child: ChildProcess;
+  pending: Map<
+    number,
+    {
+      fulfill: (out: CallOutput) => void;
+      reject: () => void;
+    }
+  >;
+  syncRefs: () => void;
+}
+
+let stdioWorker: StdioWorker | undefined;
+let stdioSeq = 0;
+
+function getStdioWorker(command: string[]): StdioWorker | undefined {
+  const key = command.join('\0');
+  if (
+    stdioWorker?.key === key &&
+    stdioWorker.child.exitCode === null &&
+    !stdioWorker.child.killed
+  )
+    return stdioWorker;
+  if (stdioWorker) {
+    stdioWorker.child.kill();
+    stdioWorker = undefined;
+  }
+  let child: ChildProcess;
+  try {
+    child = spawn(command[0], [...command.slice(1), 'serve', '--stdio'], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+  } catch {
+    return undefined;
+  }
+  if (!child.stdin || !child.stdout) {
+    child.kill();
+    return undefined;
+  }
+  const pending: StdioWorker['pending'] = new Map();
+  const syncRefs = () => {
+    if (pending.size > 0) {
+      child.ref();
+      (child.stdout as unknown as { ref?: () => void }).ref?.();
+    } else {
+      (child.stdout as unknown as { unref?: () => void }).unref?.();
+      (child.stdin as unknown as { unref?: () => void }).unref?.();
+      child.unref();
+    }
+  };
+  child.stdout.setEncoding('utf8');
+  let rest = '';
+  child.stdout.on('data', (chunk: string) => {
+    const lines = (rest + chunk).split('\n');
+    rest = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line) continue;
+      let reply: StdioReply;
+      try {
+        reply = JSON.parse(line) as StdioReply;
+      } catch {
+        continue;
+      }
+      const waiter = pending.get(reply.id);
+      if (!waiter) continue;
+      pending.delete(reply.id);
+      syncRefs();
+      const err: ExecFileException | null =
+        reply.exit === 0
+          ? null
+          : Object.assign(new Error(`Command exited with ${reply.exit}`), {
+              code: reply.exit,
+            });
+      waiter.fulfill({
+        err,
+        stdout: reply.stdout,
+        stderr: reply.stderr ?? '',
+      });
+    }
+  });
+  const failAll = () => {
+    if (stdioWorker?.child === child) stdioWorker = undefined;
+    const waiters = [...pending.values()];
+    pending.clear();
+    for (const waiter of waiters) waiter.reject();
+  };
+  child.on('error', failAll);
+  child.on('close', failAll);
+  child.stdin.on('error', failAll);
+  syncRefs();
+  stdioWorker = { key, child, pending, syncRefs };
+  return stdioWorker;
+}
+
+function parseStdioToolCall(
+  args: string[]
+): { tool: string; input: unknown } | undefined {
+  if (args.length !== 3 || !READ_ONLY_STDIO_TOOLS.has(args[0]))
+    return undefined;
+  const raw =
+    args[1] === '--json' ? args[2] : args[2] === '--json' ? args[1] : undefined;
+  if (!raw || !raw.startsWith('{')) return undefined;
+  try {
+    return { tool: args[0], input: JSON.parse(raw) };
+  } catch {
+    return undefined;
+  }
+}
+
+function callOverStdio(
+  command: string[],
+  tool: string,
+  input: unknown,
+  rooted: string | undefined
+): Promise<CallOutput> | undefined {
+  const worker = getStdioWorker(command);
+  if (!worker?.child.stdin?.writable) return undefined;
+  const reqId = ++stdioSeq;
+  const payload =
+    JSON.stringify({
+      id: reqId,
+      tool,
+      input,
+      ...(rooted && { root: rooted }),
+    }) + '\n';
+  return new Promise<CallOutput>((fulfill, reject) => {
+    worker.pending.set(reqId, { fulfill, reject });
+    worker.syncRefs();
+    worker.child.stdin!.write(payload, err => {
+      if (err && worker.pending.delete(reqId)) {
+        worker.syncRefs();
+        reject();
+      }
+    });
+  });
 }
 
 // `onStderr` receives each stderr line as the call prints it (graphBuild progress), before the call ends.
 // The answer is the printed JSON, unchecked beyond the completeness rule above: each caller reads its own fields.
 export async function octocode(
   args: string[],
-  { timeout = 0, partial = false, onStderr }: CallOptions = {}
+  { timeout = 0, partial = false, signal, onStderr }: CallOptions = {}
 ): Promise<unknown> {
   const command = await selectedCli();
   const id = ++callSeq;
   const started = Date.now();
   const toolHook = toolHooks.getStore();
   toolHook?.({ id, state: 'start', args });
+  const rooted = engineRoots.getStore();
+
+  const useStdio =
+    (!process.env.OCTOCODE_CLI || process.env.OCTOCODE_GRAPH_STDIO === '1') &&
+    !timeout &&
+    !signal &&
+    !onStderr;
+  const parsedStdio = useStdio ? parseStdioToolCall(args) : undefined;
+  if (parsedStdio) {
+    const attempt = callOverStdio(
+      command,
+      parsedStdio.tool,
+      parsedStdio.input,
+      rooted
+    );
+    if (attempt) {
+      try {
+        const out = await attempt;
+        const r = settle(args, partial, out);
+        toolHook?.({
+          id,
+          state: 'done',
+          args,
+          ms: Date.now() - started,
+          bytes: out.stdout.length,
+          exitCode: out.err?.code ?? 0,
+          ...r,
+        });
+        if (r.error) throw new Error(r.error);
+        return r.value;
+      } catch (err) {
+        if (err instanceof Error) throw err;
+        // Worker died before replying: fall through seamlessly to one-shot execFile.
+      }
+    }
+  }
+
   return new Promise((fulfill, reject) => {
-    const rooted = engineRoots.getStore();
     const child = execFile(
       command[0],
       [...command.slice(1), ...nativeArgs(args)],
       {
-        maxBuffer: Infinity,
+        maxBuffer: MAX_CLI_BUFFER,
         timeout,
+        ...(signal && { signal }),
         ...(rooted && {
           cwd: rooted,
           env: { ...process.env, WORKSPACE_ROOT: rooted },

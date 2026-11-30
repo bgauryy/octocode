@@ -10,14 +10,14 @@
 //! A job runs to completion unless its caller's work is cancelled: a caller
 //! running under [`while_stoppable`] whose flag is raised stops waiting and
 //! raises the job's cancel flag. No clock ends a job, so what a job returns
-//! never depends on machine load. Walks poll [`job_cancelled`] and stop
+//! never depends on machine load. Walks poll `job_cancelled` and stop
 //! descending, and a job still queued when its caller stopped is skipped. The
 //! oxc parser itself is a single non-interruptible call (bounded by the input
 //! size cap); everything after it checks the flag.
 //!
 //! Each pool thread also owns one reusable oxc [`Allocator`], handed out via
-//! [`with_thread_allocator`] and `reset()` before every job. Between jobs they
-//! hold at most [`MAX_POOL_THREADS`] x [`MAX_RETAINED_ARENA_BYTES`], whatever the
+//! `with_thread_allocator` and `reset()` before every job. Between jobs they
+//! hold at most `MAX_POOL_THREADS` x `MAX_RETAINED_ARENA_BYTES`, whatever the
 //! inputs were, so they draw on no memory budget: an arena in use belongs to the
 //! thread running on it, and no other thread could release it.
 
@@ -47,17 +47,37 @@ fn pool_threads() -> usize {
         .clamp(MIN_POOL_THREADS, MAX_POOL_THREADS)
 }
 
+fn build_pool(threads: usize) -> Option<rayon::ThreadPool> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .stack_size(STACK_SIZE)
+        .thread_name(|index| format!("octocode-deep-stack-{index}"))
+        .build()
+        .ok()
+}
+
 fn pool() -> Option<&'static rayon::ThreadPool> {
-    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(pool_threads())
-            .stack_size(STACK_SIZE)
-            .thread_name(|index| format!("octocode-deep-stack-{index}"))
-            .build()
-            .ok()
-    })
-    .as_ref()
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Some(pool) = POOL.get() {
+        return Some(pool);
+    }
+    let _guard = INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pool) = POOL.get() {
+        return Some(pool);
+    }
+    let desired = pool_threads();
+    let built = build_pool(desired)
+        .or_else(|| {
+            (desired > MIN_POOL_THREADS)
+                .then(|| build_pool(MIN_POOL_THREADS))
+                .flatten()
+        })
+        .or_else(|| build_pool(1))?;
+    let _ = POOL.set(built);
+    POOL.get()
 }
 
 thread_local! {

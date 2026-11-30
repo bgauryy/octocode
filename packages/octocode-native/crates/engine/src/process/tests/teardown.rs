@@ -253,3 +253,18 @@ fn without_a_snapshot_an_orphaned_daemon_is_unreachable() {
     tear_down(&table, ROOT, &[]);
     assert!(table.signals_to(101).is_empty());
 }
+
+#[test]
+fn a_tree_larger_than_one_walk_is_swept_in_waves() {
+    let cap = u32::try_from(crate::process::MAX_TREE_PROCESSES).expect("cap");
+    let wave1 = (200..200 + cap).map(process).collect::<Vec<_>>();
+    let tail = vec![process(200 + cap), process(201 + cap)];
+    let table = Scripted::new(vec![wave1, tail.clone(), Vec::new()], None);
+    tear_down(&table, ROOT, &[]);
+    for proc in tail {
+        assert_eq!(
+            table.signals_to(proc.pid),
+            vec![libc::SIGSTOP, libc::SIGKILL]
+        );
+    }
+}

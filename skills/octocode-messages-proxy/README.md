@@ -109,9 +109,9 @@ The launcher also uses `hosts.py`, `ask.py`, `claude_send.py` and `a2a_tools.py`
 | You see | Fix |
 |---|---|
 | `predates the parts message schema` | Put a current build first on `PATH` as `octocode-agents-communication`. |
-| `Expected one live peer` | Use an exact `store[].id` from `peers` ([managed relay](references/managed-relay.md)). |
-| `Proxy failed: Vendor error … usageLimitExceeded` | Rerun with the other `--vendor`. |
-| `No reply within` / `noReply` | The message stays pending: raise `--timeout` or check the worker. |
+| `Expected one live peer` | Pass the exact `store[].id` printed by `relay.py peers` (see [managed relay](references/managed-relay.md)). |
+| `Proxy failed: Vendor error … usageLimitExceeded` | Switch the proxy host by passing the other `--vendor` (`claude` or `codex`). |
+| `No reply within` / `noReply` | Delivery remains pending in the store; pass a larger `--timeout` or inspect the target worker. |
 | `rosterUnread` (exit 1 from `peers`) | One roster was unreadable; the partial lists are still printed. |
 | A worker is missing from `peers` | It has no binding. Bind it from its own host as above. |
 | Wrong or `null` operator | Pass `--operator-vendor`; see [hosts](references/hosts.md). |

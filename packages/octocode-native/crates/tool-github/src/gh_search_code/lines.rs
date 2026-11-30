@@ -15,9 +15,10 @@ mod budget;
 mod kept;
 mod scoring;
 
+use super::lines::scoring::LoweredLines as _;
 pub(super) use blob::Declared;
 pub(super) use blob::Window;
-use blob::{Blob, Hit, hit_declarations};
+use blob::{Blob, Hit, Lowered, hit_declarations};
 use budget::{SCANS, fan_out, scan_weight};
 use kept::{KeptKey, scan_keeping};
 
@@ -257,8 +258,31 @@ pub(super) fn scan(
     if needles.is_empty() {
         return FileHits::Unmatched;
     }
-    let lowered: Vec<String> = text.lines().map(str::to_lowercase).collect();
-    let found = Blob::find(&lowered, &needles);
+    let ascii_matcher = needles
+        .iter()
+        .all(|needle| needle.is_ascii() && !needle.contains(['\r', '\n']))
+        .then(|| {
+            let pattern = needles
+                .iter()
+                .map(|needle| regex::escape(needle))
+                .collect::<Vec<_>>()
+                .join("|");
+            regex::bytes::RegexBuilder::new(&pattern)
+                .case_insensitive(true)
+                .unicode(false)
+                .build()
+                .ok()
+        })
+        .flatten();
+    if text.is_ascii()
+        && let Some(matcher) = &ascii_matcher
+        && !matcher.is_match(text.as_bytes())
+    {
+        return FileHits::Unmatched;
+    }
+    let raw: Vec<&str> = text.lines().collect();
+    let lowered = Lowered::new(&raw);
+    let found = Blob::find(&text, &lowered, &needles, ascii_matcher.as_ref());
     if found.is_empty() {
         return FileHits::Unmatched;
     }
@@ -271,7 +295,7 @@ pub(super) fn scan(
         return FileHits::Unavailable;
     };
     let mut blob = Blob {
-        raw: text.lines().collect(),
+        raw: &raw,
         lowered,
         clean: sealed.text.lines().collect(),
         key_blocks: octocode_runtime_base::security::private_key_block_line_ranges(&text),

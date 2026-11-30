@@ -36,7 +36,7 @@ pub(super) const SKIPPED_DIRS: &[&str] =
     &["node_modules", "target", "dist", "build", "out", "vendor"];
 
 /// The directories a representative-file walk does not enter
-/// ([`SKIPPED_DIRS`]): what no file chosen to start a server sits under.
+/// (`SKIPPED_DIRS`): what no file chosen to start a server sits under.
 #[must_use]
 pub fn representative_skipped_dirs() -> &'static [&'static str] {
     SKIPPED_DIRS

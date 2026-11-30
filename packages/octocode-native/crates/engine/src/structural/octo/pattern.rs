@@ -4,8 +4,8 @@ use tree_sitter::{Language, Node, Tree};
 
 use super::line_index_support::to_structural_match_with_context;
 use super::matching::{
-    CandidatePlan, CaptureEnv, Deadline, ExecutionError, Found, children, named_children,
-    node_text, parse_tree_with_deadline, raw_range, visit_named,
+    CandidatePlan, CaptureEnv, CompiledCandidatePlan, Deadline, ExecutionError, Found, children,
+    named_children, node_text, raw_range, visit_named,
 };
 use super::metavars::meta_from_node;
 use super::recovery::Recovery;
@@ -40,7 +40,7 @@ pub(super) struct MatchBudget {
     deadline: Deadline,
 }
 
-/// See [`CompiledPattern::declaration`].
+/// See `CompiledPattern::declaration`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PatternDeclaration {
     /// The declaration's node kind (`function_item`).
@@ -77,6 +77,7 @@ pub(super) struct CompiledPattern {
     tree: Option<Tree>,
     special: Option<SpecialPattern>,
     candidate_plan: CandidatePlan,
+    compiled_candidates: CompiledCandidatePlan,
     selected_node: Option<(usize, usize, u16)>,
     /// Where the effective root sits, found once at compile time (the walk
     /// that unwraps wrappers allocates, and a match asks for the root once
@@ -399,8 +400,17 @@ impl CompiledPattern {
         &self.candidate_plan
     }
 
+    #[inline]
     pub(super) fn matches_candidate(&self, candidate: Node<'_>) -> bool {
-        self.candidate_plan.matches(candidate)
+        self.compiled_candidates.matches(candidate)
+    }
+
+    pub(super) fn active_required(&self) -> Option<&memchr::memmem::Finder<'static>> {
+        #[cfg(test)]
+        if cache_tests::SKIP_PREREJECT.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        self.required.as_ref()
     }
 
     pub(super) fn find_special_matches(
@@ -413,7 +423,7 @@ impl CompiledPattern {
         let Some(special) = &self.special else {
             return Ok(());
         };
-        let tree = parse_tree_with_deadline(&self.language, content, deadline.parse_by())?;
+        let tree = found.parse(&self.language, content, deadline)?;
         if recovery.hides_match(&tree, content) {
             found.mark_recovered();
         }
@@ -462,11 +472,7 @@ impl CompiledPattern {
         let Some(root) = self.root() else {
             return Ok(false);
         };
-        #[cfg(test)]
-        let skip = cache_tests::SKIP_PREREJECT.load(std::sync::atomic::Ordering::Relaxed);
-        #[cfg(not(test))]
-        let skip = false;
-        if let Some(required) = self.required.as_ref().filter(|_| !skip)
+        if let Some(required) = self.active_required()
             && content
                 .as_bytes()
                 .get(candidate.byte_range())

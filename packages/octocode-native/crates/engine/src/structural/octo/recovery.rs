@@ -38,6 +38,18 @@ impl Recovery {
         Self(anchors.filter(|anchors| !anchors.is_empty()))
     }
 
+    /// Fast byte check before parsing: `false` only when `self` has literal
+    /// recovery anchors and none of them occurs in `content`.
+    pub(super) fn may_hide_in_content(&self, content: &str) -> bool {
+        let Some(anchors) = &self.0 else {
+            return true;
+        };
+        let bytes = content.as_bytes();
+        anchors
+            .iter()
+            .any(|anchor| memchr::memmem::find(bytes, anchor.as_bytes()).is_some())
+    }
+
     /// Whether the recovered syntax of `tree` (parsed from `content`) could
     /// hide a match of the query.
     pub(super) fn hides_match(&self, tree: &Tree, content: &str) -> bool {
@@ -48,10 +60,10 @@ impl Recovery {
         let Some(anchors) = &self.0 else {
             return true;
         };
+        let bytes = content.as_bytes();
         anchors.iter().any(|anchor| {
-            content
-                .match_indices(anchor.as_str())
-                .any(|(start, _)| recovered_at(root, start, start + anchor.len()))
+            memchr::memmem::find_iter(bytes, anchor.as_bytes())
+                .any(|start| recovered_at(root, start, start + anchor.len()))
         })
     }
 }

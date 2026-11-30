@@ -110,6 +110,7 @@ pub fn count_listed(
                 cancelled: Some(cancelled),
                 copy: false,
                 terms: &[],
+                term_set: None,
                 gate,
                 // Counting binds no digest to a file.
                 read: super::file_search::ReadDigest::new(false),

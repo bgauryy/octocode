@@ -44,13 +44,13 @@ const CORE_ENGINE_READ_MODULES = [
   'cli-catalog.mjs',
   'cli-flags.mjs',
   'cli-options.mjs',
-  'human-input-types.mjs',
   'sandbox-staging.mjs',
   // The one CDP policy and the live-schema gate the runner and plan steps apply.
   'cdp-policy.mjs',
   'cdp-schema.mjs',
   // Scope routing and dynamic enable for cdp plan steps.
   'cdp-scope.mjs',
+  'cdp-connection.mjs',
   'engine-io.mjs',
   'error-message.mjs',
   // The runner's own modules, and the page-owner lookup it shares with browser plans.
@@ -64,37 +64,29 @@ const CORE_ENGINE_READ_MODULES = [
   'octocode-tab-ux.mjs',
   'visual-tab-group.mjs',
   'target-owner.mjs',
+  'mandatory-stealth.mjs',
+  'undercover.mjs',
+  'target-events.mjs',
+  'dom-actionability.mjs',
+  'human-input.mjs',
+  'ax-snapshot.mjs',
   // Source maps for dev-server-check stacks.
   'sourcemap-resolver.mjs',
   'warm-runner.mjs',
 ];
 
 function engineReadPaths(octocodeBase: string, extra: string[] = []): string[] {
+  const withReal = (p: string) => [p, safePath(p)];
   return [
     ...new Set([
-      RUNNER,
-      safePath(RUNNER),
-      resolve(__dir, 'cdp-connection.mjs'),
-      safePath(resolve(__dir, 'cdp-connection.mjs')),
-      resolve(__dir, 'cdp-checks'),
-      safePath(resolve(__dir, 'cdp-checks')),
-      resolve(__dir, 'mandatory-stealth.mjs'),
-      resolve(__dir, 'undercover.mjs'),
-      resolve(__dir, 'target-events.mjs'),
-      safePath(resolve(__dir, 'target-events.mjs')),
+      ...withReal(RUNNER),
+      ...withReal(resolve(__dir, 'cdp-checks')),
       CONFIG_ENTRY,
       CONFIG_ENTRY_REAL,
-      ...CORE_ENGINE_READ_MODULES.flatMap(name => [
-        resolve(__dir, name),
-        safePath(resolve(__dir, name)),
-      ]),
-      octocodeBase,
-      safePath(octocodeBase),
-      ...[
-        'dom-actionability.mjs',
-        'human-input.mjs',
-        'ax-snapshot.mjs',
-      ].flatMap(name => [resolve(__dir, name), safePath(resolve(__dir, name))]),
+      ...CORE_ENGINE_READ_MODULES.flatMap(name =>
+        withReal(resolve(__dir, name))
+      ),
+      ...withReal(octocodeBase),
       ...extra,
     ]),
   ];
@@ -143,77 +135,11 @@ export function warmSandboxSpawnConfig(cwd = process.cwd()) {
   };
 }
 
-// Keep the sandbox hermetic: pass only documented knobs used by examples,
-// never the parent env where tokens/cookies may live.
+// Keep the sandbox hermetic: pass only the recipe options declared by the contract
+// plus BROWSER_PLAN, never the parent env where tokens/cookies live.
 const SCRIPT_ENV_ALLOWLIST = [
-  // Every recipe option the contract declares: one source, so a new recipe's keys can never be dropped here.
-  ...new Set(Object.values(chromeRecipeOptionNames).flat()),
   'BROWSER_PLAN',
-  'MONITOR_MS',
-  'MONITOR_URL',
-  'SHOT_FULL',
-  'SHOT_SELECTOR',
-  'SHOT_FORMAT',
-  'SHOT_QUALITY',
-  'SHOT_SCALE',
-  'SHOT_ANNOTATE',
-  'BODY_URL',
-  'BODY_MATCH',
-  'BODY_WAIT_MS',
-  'SLOW_MS',
-  'MAX_STDOUT_ITEMS',
-  'DOM_SELECTOR',
-  'DOM_REF',
-  'DOM_ROLE',
-  'DOM_NAME',
-  'DOM_ACTION',
-  'DOM_VALUE',
-  'DOM_STABILITY_MS',
-  'DOM_INPUT',
-  'DOM_KEY',
-  'DOM_SETTLE_MS',
-  'DOM_DIALOG',
-  'DOM_STEPS',
-  'DOM_WAIT_TEXT',
-  'DOM_WAIT_MS',
-  'DOM_TO_REF',
-  'DOM_TO_SELECTOR',
-  'DOM_DIFF',
-  'DOM_TRACE_EVENTS',
-  'SNAPSHOT_DEPTH',
-  'SNAPSHOT_WAIT_SELECTOR',
-  'SNAPSHOT_WAIT_TEXT',
-  'SNAPSHOT_WAIT_MS',
-  'SNAPSHOT_MAX',
-  'SNAPSHOT_STDOUT',
-  'SNAPSHOT_TEXT',
-  'SNAPSHOT_PAGE',
-  'SNAPSHOT_ROOT',
-  'SNAPSHOT_VIEWPORT',
-  'SNAPSHOT_OUTLINE',
-  'SNAPSHOT_CONTEXT',
-  'SNAPSHOT_URLS',
-  'SNAPSHOT_CLICKABLE',
-  'WEBMCP_ACTION',
-  'WEBMCP_TOOL',
-  'WEBMCP_INPUT',
-  'WEBMCP_FRAME',
-  'WEBMCP_WAIT_MS',
-  // cdp-checks knobs: which page to measure and how long to observe it. None of these carry secrets.
-  'MEASURE_URL',
-  'MEASURE_EXISTING',
-  'PERF_WAIT_MS',
-  'PERF_SLOW_RESOURCE_MS',
-  'NET_WAIT_MS',
-  'NET_SLOW_MS',
-  'STORAGE_WAIT_MS',
-  'STEALTH_CHECK_URL',
-  'AFFILIATES_CHECK_URL',
-  // dev-check: the page, its wait condition and ceiling.
-  'DEV_URL',
-  'DEV_WAIT_UNTIL',
-  'DEV_IDLE_MS',
-  'DEV_TIMEOUT_MS',
+  ...new Set(Object.values(chromeRecipeOptionNames).flat()),
 ];
 /** Launches `cdp-runner.mjs` directly under Node's `--permission` model without a middleman wrapper process. */
 export async function runSandboxed(

@@ -1,6 +1,6 @@
 //! clangd's compilation-database lookup for one server configuration, the one
 //! model every consumer uses: the coverage flag (`lspSearch`'s
-//! `noCompileDatabase`) and the reload watch ([`super::project_config`]).
+//! `noCompileDatabase`) and the reload watch (`super::project_config`).
 //!
 //! clangd (llvmorg-21.1.0) searches, in order: the `compilationDatabasePath`
 //! initialization option (`ClangdLSPServer.cpp`), else the
@@ -13,7 +13,7 @@
 //!
 //! clangd writes its background index beside the database it reads, with no
 //! setting to move it. So when a project has a `compile_commands.json`, Octocode
-//! points clangd at a copy under its own home ([`mirror_database`]): the index
+//! points clangd at a copy under its own home (`mirror_database`): the index
 //! goes there, the repository stays untouched, and clangd knows every file.
 //!
 //! Not modeled: a `CompileFlags.CompilationDatabase` value in `.clangd` or the

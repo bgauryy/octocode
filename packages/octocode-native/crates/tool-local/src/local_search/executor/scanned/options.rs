@@ -221,12 +221,12 @@ pub(crate) fn judge(
                     Ok(())
                 }
             };
-            let (bytes, filled) = octocode_engine::memory::Region::read_from(
+            octocode_engine::memory::Region::with_thread_read(
                 handle,
                 usize::try_from(meta.len()).unwrap_or(usize::MAX),
                 &stopped,
-            )?;
-            Ok(judged_whole(path, &bytes.as_slice()[..filled], &security))
+                |slice, _| Ok(judged_whole(path, slice, &security)),
+            )
         },
     );
     // Bytes held whole, the start of a file that grew while it was searched,
@@ -237,6 +237,29 @@ pub(crate) fn judge(
             let security = octocode_runtime_base::security::ContentSecurity::with_limits(limits);
             judged_whole(path, bytes, &security)
         }),
+        stamped: Some(std::sync::Arc::new(
+            move |path: &std::path::Path,
+                  settled: Option<octocode_engine::stamp::SourceStamp>,
+                  bytes: &[u8]| {
+                #[cfg(test)]
+                JUDGED_PATHS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(path.to_path_buf());
+                let security =
+                    octocode_runtime_base::security::ContentSecurity::with_limits(limits);
+                judged_whole_stamped(path, settled, bytes, &security)
+            },
+        )),
+        #[cfg(test)]
+        note_judged: Some(std::sync::Arc::new(|path: &std::path::Path| {
+            JUDGED_PATHS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(path.to_path_buf());
+        })),
+        #[cfg(not(test))]
+        note_judged: None,
     };
     octocode_engine::types::SourceJudge {
         serve,
@@ -254,8 +277,17 @@ fn judged_whole(
     bytes: &[u8],
     security: &octocode_runtime_base::security::ContentSecurity,
 ) -> Option<octocode_engine::types::ServedText> {
+    judged_whole_stamped(path, None, bytes, security)
+}
+
+fn judged_whole_stamped(
+    path: &std::path::Path,
+    settled: Option<octocode_engine::stamp::SourceStamp>,
+    bytes: &[u8],
+    security: &octocode_runtime_base::security::ContentSecurity,
+) -> Option<octocode_engine::types::ServedText> {
     octocode_runtime_base::security::searched_text(bytes, |text| {
-        octocode_tools_shared::judged_rows::redacted_text(text, path, security)
+        octocode_tools_shared::judged_rows::redacted_text_stamped(text, path, settled, security)
     })
 }
 

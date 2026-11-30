@@ -157,7 +157,7 @@ impl<'a> ScanMemory<'a> {
 
 /// What one file holds of a [`ScanMemory`], returned when it is dropped.
 ///
-/// A file reserves the scan's memory in chunks ([`ScanMemory::chunk`]) and
+/// A file reserves the scan's memory in chunks (`ScanMemory::chunk`) and
 /// serves its allocations from that credit without the scan's lock; what
 /// it reserved counts as held, so the scan's bound covers the credit too.
 pub struct FileHold<'m> {

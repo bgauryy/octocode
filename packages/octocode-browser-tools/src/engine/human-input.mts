@@ -1,161 +1,17 @@
 import type { Session } from './cdp-connection.mjs';
 import type {
-  ClickOptions,
   InputEvent,
   KeyDefinition,
-  MoveOptions,
-  Point,
   ScrollOptions,
   TypingOptions,
 } from './human-input-types.mjs';
 
-// Trusted CDP mouse, keyboard, and scroll sequences with configurable timing.
+// Trusted CDP keyboard and scroll sequences with configurable timing.
 function rand(min: number, max: number) {
   return min + Math.random() * (max - min);
 }
 function randInt(min: number, max: number) {
   return Math.floor(rand(min, max + 1));
-}
-
-function bezierPoint(p0: Point, p1: Point, p2: Point, p3: Point, t: number) {
-  const u = 1 - t;
-  return {
-    x:
-      u * u * u * p0.x +
-      3 * u * u * t * p1.x +
-      3 * u * t * t * p2.x +
-      t * t * t * p3.x,
-    y:
-      u * u * u * p0.y +
-      3 * u * u * t * p1.y +
-      3 * u * t * t * p2.y +
-      t * t * t * p3.y,
-  };
-}
-
-function easeInOut(t: number) {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-}
-
-function randomControlPoints(start: Point, end: Point) {
-  const dx = end.x - start.x;
-  const dy = end.y - start.y;
-  const dist = Math.hypot(dx, dy) || 1;
-  const px = -dy / dist;
-  const py = dx / dist;
-  const b1 = rand(-0.3, 0.3) * dist;
-  const b2 = rand(-0.3, 0.3) * dist;
-  return [
-    { x: start.x + dx * 0.25 + px * b1, y: start.y + dy * 0.25 + py * b1 },
-    { x: start.x + dx * 0.75 + px * b2, y: start.y + dy * 0.75 + py * b2 },
-  ];
-}
-
-/** One trusted pointer move with no button held. */
-function mouseMove(x: number, y: number, delayMs: number): InputEvent {
-  return {
-    method: 'Input.dispatchMouseEvent',
-    params: { type: 'mouseMoved', x, y, button: 'none', buttons: 0 },
-    delayMs,
-  };
-}
-
-/** Bezier-curve mouse movement from (startX, startY) to (endX, endY): array of {method, params, delayMs}. */
-function buildMouseMoveEvents(
-  startX: number,
-  startY: number,
-  endX: number,
-  endY: number,
-  opts: MoveOptions = {}
-): InputEvent[] {
-  const {
-    minSteps = 8,
-    maxSteps = 40,
-    stepsDivisor = 5,
-    wobbleMax = 3,
-    overshootChance = 0.3,
-    overshootPx = [3, 12],
-    burstSize = [3, 8],
-    burstPauseMs = [8, 25],
-    stepDelayMs = [2, 8],
-  } = opts;
-
-  const dist = Math.hypot(endX - startX, endY - startY);
-  if (dist < 1) return [];
-
-  const steps = Math.max(
-    minSteps,
-    Math.min(maxSteps, Math.round(dist / stepsDivisor))
-  );
-  const start = { x: startX, y: startY };
-  const end = { x: endX, y: endY };
-  const [cp1, cp2] = randomControlPoints(start, end);
-
-  const events: InputEvent[] = [];
-  let burst = 0;
-  const burstMax = randInt(burstSize[0], burstSize[1]);
-
-  for (let i = 0; i <= steps; i++) {
-    const t = easeInOut(i / steps);
-    const pt = bezierPoint(start, cp1, cp2, end, t);
-    const wobble = Math.sin(Math.PI * (i / steps)) * wobbleMax;
-    const x = Math.round(pt.x + (Math.random() - 0.5) * 2 * wobble);
-    const y = Math.round(pt.y + (Math.random() - 0.5) * 2 * wobble);
-
-    events.push(mouseMove(x, y, rand(stepDelayMs[0], stepDelayMs[1])));
-
-    burst++;
-    if (burst >= burstMax && i < steps) {
-      events[events.length - 1].delayMs += rand(
-        burstPauseMs[0],
-        burstPauseMs[1]
-      );
-      burst = 0;
-    }
-  }
-
-  if (Math.random() < overshootChance) {
-    const angle = Math.atan2(endY - startY, endX - startX);
-    const d = rand(overshootPx[0], overshootPx[1]);
-    events.push(
-      mouseMove(
-        Math.round(endX + Math.cos(angle) * d),
-        Math.round(endY + Math.sin(angle) * d),
-        rand(20, 50)
-      ),
-      mouseMove(
-        Math.round(endX + (Math.random() - 0.5) * 4),
-        Math.round(endY + (Math.random() - 0.5) * 4),
-        rand(10, 30)
-      )
-    );
-  }
-
-  return events;
-}
-
-/** mouseDown -> wait -> mouseUp at (x, y): array of {method, params, delayMs}. */
-function buildClickEvents(
-  x: number,
-  y: number,
-  opts: ClickOptions = {}
-): InputEvent[] {
-  const {
-    isInput = false,
-    aimDelayMs = isInput ? [60, 180] : [30, 100],
-    holdMs = isInput ? [60, 120] : [30, 80],
-    button = 'left',
-  } = opts;
-  const pressedButtons = button === 'right' ? 2 : button === 'middle' ? 4 : 1;
-  const press = (type: string, buttons: number, delayMs: number) => ({
-    method: 'Input.dispatchMouseEvent',
-    params: { type, x, y, button, buttons, clickCount: 1, modifiers: 0 },
-    delayMs,
-  });
-  return [
-    press('mousePressed', pressedButtons, rand(aimDelayMs[0], aimDelayMs[1])),
-    press('mouseReleased', 0, rand(holdMs[0], holdMs[1])),
-  ];
 }
 
 const NAMED_KEYS: Partial<Record<string, [number, string, string?]>> = {
@@ -417,25 +273,6 @@ export function buildScrollEvents(
     });
   }
   return events;
-}
-
-/** Move from the current mouse point, then click in the middle of an element's bounding rect (from a prior getBoundingClientRect() read), slightly randomized. */
-export function buildElementClickSequence(
-  currentMouseX: number,
-  currentMouseY: number,
-  elementRect: { x: number; y: number; width: number; height: number },
-  isInput = false
-) {
-  const targetX = Math.round(
-    elementRect.x + elementRect.width * rand(0.35, 0.65)
-  );
-  const targetY = Math.round(
-    elementRect.y + elementRect.height * rand(0.35, 0.65)
-  );
-  return [
-    ...buildMouseMoveEvents(currentMouseX, currentMouseY, targetX, targetY),
-    ...buildClickEvents(targetX, targetY, { isInput }),
-  ];
 }
 
 /** Execute a built event sequence against a live cdp session, awaiting each event's delay. */

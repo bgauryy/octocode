@@ -202,6 +202,8 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const groupsIn = (re: RegExp) =>
   (new RegExp(`${re.source}|`).exec('')?.length ?? 1) - 1;
 
+const MAX_RULE_PATTERN_LENGTH = 2_048;
+
 /** Parse a rules file (scheme/rules.json); every problem is a RulesError naming its place in the file. */
 export function parseRules(value: unknown): RuleSet {
   const problems = problemsOf(schema as Schema, value, '');
@@ -210,8 +212,15 @@ export function parseRules(value: unknown): RuleSet {
   const rules: Rule[] = [];
   const regex = (p: Pattern | undefined, where: string) => {
     if (p === undefined) return undefined;
+    const source = sourceOf(p);
+    if (source.length > MAX_RULE_PATTERN_LENGTH) {
+      problems.push(
+        `${where}: regular expression exceeds ${MAX_RULE_PATTERN_LENGTH} characters`
+      );
+      return undefined;
+    }
     try {
-      return new RegExp(sourceOf(p));
+      return new RegExp(source);
     } catch (error) {
       problems.push(
         `${where}: invalid regular expression (${error instanceof Error ? error.message : String(error)})`

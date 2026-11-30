@@ -308,7 +308,7 @@ pub struct TextSearchOptions {
 
     /// Per-file byte ceiling: a file larger than this is skipped before it is
     /// searched (surfaced as a `fileTooLarge` cap reason). `None` uses
-    /// [`DEFAULT_MAX_SEARCH_FILE_BYTES`](crate::search::text_search::DEFAULT_MAX_SEARCH_FILE_BYTES). Guards against OOM on pathological
+    /// `crate::search::text_search::DEFAULT_MAX_SEARCH_FILE_BYTES`. Guards against OOM on pathological
     /// multi-GB single-line files.
     pub max_file_bytes: Option<u32>,
     /// The bytes the search's collected evidence may hold before it is
@@ -326,7 +326,7 @@ pub struct TextSearchOptions {
     /// The text each file is searched as, in place of its bytes, when its
     /// judge replaced any of them ([`SourceJudge`]); `None` searches every
     /// file's bytes as they are. A file whose own bytes prove the text it
-    /// serves holds no match is not judged ([`JudgeWrites`]).
+    /// serves holds no match is not judged (`JudgeWrites`).
     pub judge: Option<SourceJudge>,
     /// Count the masked spans of every searched file
     /// ([`TextSearchStats::masked_spans`]). The count must not depend on the
@@ -392,14 +392,26 @@ pub(super) type JudgeWrites = dyn Fn(&str, bool) -> bool + Send + Sync;
 /// when it replaced some of them; `None` when they are searched as they are.
 pub type JudgeHeldSource = dyn Fn(&std::path::Path, &[u8]) -> Option<ServedText> + Send + Sync;
 
+/// [`JudgeHeldSource`] with an optional settled [`crate::stamp::SourceStamp`]
+/// for single-read whole-file judging and stamp-verified pass memoization.
+pub(super) type JudgeStampedSource = dyn Fn(&std::path::Path, Option<crate::stamp::SourceStamp>, &[u8]) -> Option<ServedText>
+    + Send
+    + Sync;
+
+/// Optional hook invoked when a settled, previously clean-judged file is
+/// skipped via the stamp-verified trigram index.
+pub(super) type NoteJudged = dyn Fn(&std::path::Path) + Send + Sync;
+
 /// A [`JudgeHeldSource`], for bytes of at most `limit`.
 #[derive(Clone)]
 pub struct JudgeHeld {
     pub limit: u64,
     pub serve: std::sync::Arc<JudgeHeldSource>,
+    pub stamped: Option<std::sync::Arc<JudgeStampedSource>>,
+    pub note_judged: Option<std::sync::Arc<NoteJudged>>,
 }
 
-/// A shared [`JudgeSource`], with what it writes ([`JudgeWrites`]), and its
+/// A shared [`JudgeSource`], with what it writes (`JudgeWrites`), and its
 /// judgment of held bytes, when it has one: without it, a file that grew
 /// while it was searched is searched again until a search of it settles.
 #[derive(Clone)]

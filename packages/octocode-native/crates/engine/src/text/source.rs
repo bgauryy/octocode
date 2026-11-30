@@ -55,7 +55,7 @@ pub enum BinaryVerdict {
 pub const SNIFF_BYTES: usize = 8192;
 
 /// The one binary definition: a NUL byte, or a dense run of C0 control
-/// bytes (over 5% of the first [`SNIFF_BYTES`], [`text_control`] bytes and
+/// bytes (over 5% of the first [`SNIFF_BYTES`], `text_control` bytes and
 /// ANSI CSI sequences aside). UTF-8 validity is an encoding question, not a
 /// binary one: Latin-1 and other 8-bit text is text ([`decode`]).
 pub fn sniff(bytes: &[u8]) -> BinaryVerdict {
@@ -280,7 +280,7 @@ pub enum Decoding {
     /// Any 8-bit text: UTF-8, BOM-marked UTF-16, else Latin-1 or lossy UTF-8
     /// with a warning ([`decode`]). For readers that show text.
     Lenient,
-    /// Only UTF-8 and BOM-marked UTF-16 ([`decode_unicode`]). For readers
+    /// Only UTF-8 and BOM-marked UTF-16 (`decode_unicode`). For readers
     /// that parse or sync the text and must not infer a legacy encoding.
     Unicode,
 }

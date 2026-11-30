@@ -218,7 +218,15 @@ pub(crate) async fn run(args: Args) -> u8 {
         } if !json_out && interactive_session() => {
             return config_view::run(false, commands::VIEW_IDLE_SECONDS, false).await;
         }
-        Command::Serve { socket } => return serve::run(&socket).await,
+        Command::Serve { stdio: true, .. } => return serve::run_stdio().await,
+        Command::Serve {
+            socket: Some(socket),
+            ..
+        } => return serve::run(&socket).await,
+        Command::Serve {
+            socket: None,
+            stdio: false,
+        } => return 2,
         Command::Mcp => mcp_server::run().await,
         Command::Tool(tool) => return run_tool(tool, mode).await,
         command => command,

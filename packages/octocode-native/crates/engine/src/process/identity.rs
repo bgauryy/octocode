@@ -185,8 +185,10 @@ pub(super) mod linux {
             return Some(Pin::Fd(unsafe { OwnedFd::from_raw_fd(fd) }));
         }
         match std::io::Error::last_os_error().raw_os_error() {
-            Some(libc::ESRCH) => None,
-            _ => Some(Pin::Pid(raw)),
+            Some(libc::ENOSYS | libc::EPERM | libc::EACCES | libc::EMFILE | libc::ENFILE) => {
+                Some(Pin::Pid(raw))
+            }
+            _ => None,
         }
     }
 

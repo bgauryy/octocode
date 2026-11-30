@@ -7,7 +7,10 @@
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "strict": true,
     "noEmit": true,
-    "noUnusedLocals": true
+    "noUnusedLocals": true,
+    "paths": {
+      "@octocodeai/mcp-to-cli": ["../mcp-to-cli/dist/index.d.ts"]
+    }
   },
   "include": ["src/**/*.ts", "src/**/*.mts"]
 }

@@ -13,7 +13,7 @@ use std::sync::Arc;
 /// monotonically over a long session until the server's RLIMIT_AS / Job memory
 /// cap kills it. When exceeded, the least-recently-synced document is evicted
 /// and a `didClose` is issued for it.
-pub(super) const MAX_OPEN_DOCUMENTS: usize = 64;
+pub(super) const MAX_OPEN_DOCUMENTS: usize = 256;
 
 /// What the last successful sync of a document sent: the file it was read
 /// from, the digest of its text, and, once [`NativeLspClient::sync_open_documents`](super::NativeLspClient::sync_open_documents)
