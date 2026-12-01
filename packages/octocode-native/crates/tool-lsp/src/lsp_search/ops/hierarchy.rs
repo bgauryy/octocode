@@ -18,6 +18,7 @@ impl Operation<'_, '_> {
         } else {
             super::super::walk::Expansion::Supertypes
         };
+        let bounds = super::super::walk::HierarchyBounds::for_window(self.budget);
         let mut candidates = if kind == "subtypes" {
             // The scan's declarations the server left out (an impl inside a
             // function body, say) are candidates like the server's own: the
@@ -36,9 +37,11 @@ impl Operation<'_, '_> {
                         let (extra, _) = scan_only(&found, scan);
                         found.extend(extra);
                     }
-                    let Some(window) =
-                        super::super::fallback_hierarchy::CandidateWindow::cut(query, found)
-                    else {
+                    let Some(window) = super::super::fallback_hierarchy::CandidateWindow::cut(
+                        query,
+                        found,
+                        bounds.max_nodes,
+                    ) else {
                         return Ok(snapshot_changed(query));
                     };
                     Some(window)
@@ -70,7 +73,7 @@ impl Operation<'_, '_> {
             self.sources,
             self.snippet_policy,
             self.cancel,
-            super::super::walk::HierarchyBounds::for_window(self.budget),
+            bounds,
         );
         let anchor = Position {
             path: self.path,

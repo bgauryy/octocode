@@ -275,7 +275,8 @@ fn prewarm_frees_its_key_when_the_file_is_not_opened() {
     }
     let (_dir, root, script) = fixture();
     let large = root.join("large.ts");
-    std::fs::write(&large, "x".repeat(2 * 1024 * 1024 + 1)).expect("large source");
+    let over_cap = usize::try_from(octocode_lsp::MAX_LSP_SOURCE_BYTES).expect("limit") + 1;
+    std::fs::write(&large, "x".repeat(over_cap)).expect("large source");
     tokio::runtime::Runtime::new().expect("rt").block_on(async {
         let pool = fake_server_pool();
         let config = config(&root, &script, None);

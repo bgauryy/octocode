@@ -9,8 +9,7 @@ use super::recovery::{get_counted_locations, get_locations, resolve_definition_c
 use super::render::uri_to_path;
 use super::source::SourceCache;
 use super::walk::{
-    Expansion, HierarchyBounds, HierarchySource, HierarchyWalk, MAX_HIERARCHY_NODES, NodeKeys,
-    Resume, Walk,
+    Expansion, HierarchyBounds, HierarchySource, HierarchyWalk, NodeKeys, Resume, Walk,
 };
 use crate::lsp_search::lsp_search_query;
 use octocode_contract_types::LspSearchQuery;
@@ -30,7 +29,11 @@ pub(super) struct CandidateWindow {
 }
 
 impl CandidateWindow {
-    pub(super) fn cut(query: &LspSearchQuery, mut candidates: Vec<LspCodeSnippet>) -> Option<Self> {
+    pub(super) fn cut(
+        query: &LspSearchQuery,
+        mut candidates: Vec<LspCodeSnippet>,
+        window_size: usize,
+    ) -> Option<Self> {
         let position = |item: &LspCodeSnippet| {
             (
                 item.range.start.line,
@@ -60,7 +63,7 @@ impl CandidateWindow {
             "lsp-candidates:{}",
             octocode_runtime_base::digest::json_sha256(&identity)
         );
-        let list = FileWindows::new(candidates, MAX_HIERARCHY_NODES, digest);
+        let list = FileWindows::new(candidates, window_size.max(1), digest);
         let page = lsp_search_query::candidate_page(query).max(1);
         // A window's first result page carries the candidate digest. Later
         // result pages carry a result snapshot salted with this same digest.
