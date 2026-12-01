@@ -13,7 +13,7 @@ static LIMIT: AtomicUsize = AtomicUsize::new(0);
 static TURN: Mutex<()> = Mutex::new(());
 
 pub(crate) fn get() -> Option<usize> {
-    Some(LIMIT.load(Ordering::Relaxed)).filter(|limit| *limit != 0)
+    Some(LIMIT.load(Ordering::SeqCst)).filter(|limit| *limit != 0)
 }
 
 /// A limit a test holds: the only writer of the limit while it lives; the
@@ -27,13 +27,15 @@ pub(crate) struct Limit {
 impl Limit {
     /// Admit at most `bytes` at once from now on.
     pub(crate) fn set(&self, bytes: usize) {
-        self.limit.store(bytes, Ordering::Relaxed);
+        self.limit.store(bytes, Ordering::SeqCst);
+        super::WHOLE_FILES.notify_limit_changed();
     }
 }
 
 impl Drop for Limit {
     fn drop(&mut self) {
-        self.limit.store(0, Ordering::Relaxed);
+        self.limit.store(0, Ordering::SeqCst);
+        super::WHOLE_FILES.notify_limit_changed();
     }
 }
 

@@ -119,22 +119,24 @@ impl ByteAdmission {
     /// `halted()` turned true while waiting: the search was stopped, so
     /// nothing is read.
     pub fn acquire(&self, bytes: usize, halted: &dyn Fn() -> bool) -> Option<Ticket<'_>> {
-        let limit = self.limit();
-        let bytes = bytes.min(limit);
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.queue.is_empty() && state.used.saturating_add(bytes) <= limit {
-            return Some(self.admit(&mut state, bytes));
+        let limit = self.limit();
+        let effective = bytes.min(limit);
+        if state.queue.is_empty() && state.used.saturating_add(effective) <= limit {
+            return Some(self.admit(&mut state, effective));
         }
         let turn = state.next;
         state.next += 1;
         state.queue.push_back(turn);
         loop {
-            if state.queue.front() == Some(&turn) && state.used.saturating_add(bytes) <= limit {
+            let limit = self.limit();
+            let effective = bytes.min(limit);
+            if state.queue.front() == Some(&turn) && state.used.saturating_add(effective) <= limit {
                 state.queue.pop_front();
-                let ticket = self.admit(&mut state, bytes);
+                let ticket = self.admit(&mut state, effective);
                 // The next in line may fit beside this one.
                 self.freed.notify_all();
                 return Some(ticket);
@@ -150,6 +152,15 @@ impl ByteAdmission {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn notify_limit_changed(&self) {
+        let _state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.freed.notify_all();
     }
 
     /// The most bytes admitted at once.

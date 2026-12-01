@@ -633,6 +633,24 @@ impl<M: Matcher> FileSearcher<'_, M> {
         }
     }
 
+    /// Runs the search's judge over `file` from byte 0 when the caller has
+    /// already admitted the working set ([`Self::admit`]), rewinding `file`
+    /// back to byte 0 afterwards.
+    pub(super) fn serve_judged(
+        &self,
+        file: &std::fs::File,
+        path: &Path,
+    ) -> std::io::Result<Option<crate::types::ServedText>> {
+        let Some(judge) = &self.opts.judge else {
+            return Ok(None);
+        };
+        std::io::Seek::seek(&mut &*file, std::io::SeekFrom::Start(0))?;
+        let halt = self.halt();
+        let judged = (judge.serve)(path, file, &|| halt.is_set())?;
+        std::io::Seek::seek(&mut &*file, std::io::SeekFrom::Start(0))?;
+        Ok(judged)
+    }
+
     /// The text the search's judge serves of `file` in place of its bytes
     /// (`None`: no judge, or it replaced nothing), with the bytes it holds
     /// admitted ([`crate::memory::WHOLE_FILES`]) until it is dropped. The
@@ -643,17 +661,14 @@ impl<M: Matcher> FileSearcher<'_, M> {
         file: &std::fs::File,
         path: &Path,
     ) -> std::io::Result<Option<JudgedText>> {
-        let Some(judge) = &self.opts.judge else {
+        if self.opts.judge.is_none() {
             return Ok(None);
-        };
+        }
         // The judge holds the file's raw line, its decoded copy and the text
         // it serves at once (measured at about 2.4 times the file).
         let len = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
         let mut ticket = self.admit(len.saturating_mul(3))?;
-        std::io::Seek::seek(&mut &*file, std::io::SeekFrom::Start(0))?;
-        let halt = self.halt();
-        let judged = (judge.serve)(path, file, &|| halt.is_set())?;
-        std::io::Seek::seek(&mut &*file, std::io::SeekFrom::Start(0))?;
+        let judged = self.serve_judged(file, path)?;
         Ok(judged.map(|served| {
             ticket.shrink_to(served.text.len());
             JudgedText {

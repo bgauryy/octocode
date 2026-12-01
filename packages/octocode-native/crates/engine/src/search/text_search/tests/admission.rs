@@ -206,3 +206,68 @@ fn a_file_opening_with_a_long_line_is_searched_like_any_other() {
     assert_eq!(counts.get("long.txt"), Some(&2), "{counts:?}");
     assert_eq!(counts.get("short.txt"), Some(&2), "{counts:?}");
 }
+
+#[test]
+fn count_listed_with_judge_completes_under_sub_file_budget_without_self_deadlock() {
+    let root = TmpDir::new();
+    let body = "alpha beta gamma delta epsilon zeta eta theta iota kappa\n";
+    let f1 = root.join("plain.txt");
+    let f2 = root.join("other.txt");
+    root.write("plain.txt", body);
+    root.write("other.txt", body);
+
+    let budget = body.len() / 4;
+    let _limit = test_limit::hold(budget);
+    WHOLE_FILES.reset_peak();
+
+    let judge = || SourceJudge {
+        serve: Arc::new(
+            |_: &Path, file: &std::fs::File, _: &(dyn Fn() -> bool + Sync)| {
+                use std::io::Read as _;
+                let mut text = String::new();
+                (&*file).read_to_string(&mut text)?;
+                Ok(Some(crate::types::ServedText {
+                    text: text.replace("alpha", "ALPHA").into_bytes(),
+                    written: Vec::new(),
+                }))
+            },
+        ),
+        writes: Arc::new(|_: &str, _: bool| true),
+        held: None,
+    };
+    let make = |pattern: &str| {
+        let mut options = opts(root.path(), pattern);
+        options.output = SearchOutput::FilesWithMatch;
+        options.judge = Some(judge());
+        options
+    };
+    let missing = make("definitely-absent-token");
+    let matched = make("ALPHA");
+    let files = vec![f1, f2];
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_worker = Arc::clone(&cancel);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let res = count_listed(&[&missing, &matched], &files, &|| {
+            cancel_worker.load(Ordering::SeqCst)
+        });
+        let _ = tx.send(res);
+    });
+
+    let finished = rx.recv_timeout(Duration::from_millis(500));
+    if finished.is_err() {
+        cancel.store(true, Ordering::SeqCst);
+    }
+    worker.join().expect("worker joined");
+
+    let counts = finished
+        .expect("count_listed self-deadlocked holding two WHOLE_FILES tickets on one thread")
+        .expect("count_listed");
+    assert_eq!(counts, vec![0, 2]);
+    assert!(
+        WHOLE_FILES.peak() <= budget,
+        "peak {} exceeded budget {budget}",
+        WHOLE_FILES.peak()
+    );
+}

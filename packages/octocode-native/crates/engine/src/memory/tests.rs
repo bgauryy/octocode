@@ -175,3 +175,47 @@ fn with_thread_read_recovers_scratch_on_panic_and_supports_reentrant_fallback() 
     );
     assert!(super::thread_scratch_allocations() >= 1);
 }
+
+#[test]
+fn byte_admission_re_evaluates_dynamic_limit_for_queued_waiters() {
+    use super::ByteAdmission;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    static DYNAMIC_LIMIT: AtomicUsize = AtomicUsize::new(512);
+    static GATE: ByteAdmission = ByteAdmission::new(|| DYNAMIC_LIMIT.load(Ordering::SeqCst));
+
+    DYNAMIC_LIMIT.store(512, Ordering::SeqCst);
+    let held = GATE.acquire(512, &|| false).expect("initial ticket");
+
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let cancel_waiter = std::sync::Arc::clone(&cancel);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+    let waiter = std::thread::spawn(move || {
+        let notified = std::cell::Cell::new(false);
+        let ticket = GATE.acquire(512, &|| {
+            if !notified.replace(true) {
+                let _ = entered_tx.send(());
+            }
+            cancel_waiter.load(Ordering::SeqCst)
+        });
+        let _ = done_tx.send(ticket.is_some());
+    });
+
+    entered_rx
+        .recv_timeout(Duration::from_millis(500))
+        .expect("waiter entered queue");
+    // Raise the dynamic limit while `held` (512 B) is still active so both fit (512 + 512 <= 2048).
+    DYNAMIC_LIMIT.store(2048, Ordering::SeqCst);
+
+    let admitted = done_rx.recv_timeout(Duration::from_millis(300));
+    if admitted.is_err() {
+        cancel.store(true, Ordering::SeqCst);
+    }
+    waiter.join().expect("waiter joined");
+    drop(held);
+
+    assert!(admitted.expect("queued waiter stayed stuck on stale pre-loop limit"));
+}
