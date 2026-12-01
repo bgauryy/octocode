@@ -120,8 +120,22 @@ fn metadata(
     limit: Duration,
 ) -> Result<serde_json::Value, String> {
     // `--no-deps` keeps metadata to the workspace's own crates, cutting work
-    // and attack surface.
+    // and attack surface; clear the environment to CALL_ENV so credentials
+    // never leak into cargo/rustc wrappers.
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "cargo metadata --offline --no-deps runs with cleared CALL_ENV allowlist via run_bounded"
+        )
+    )]
     let mut command = std::process::Command::new(cargo.unwrap_or("cargo"));
+    command.env_clear();
+    for key in octocode_engine::process_env::CALL_ENV {
+        if let Some(val) = std::env::var_os(key) {
+            command.env(key, val);
+        }
+    }
     command
         .args([
             "metadata",

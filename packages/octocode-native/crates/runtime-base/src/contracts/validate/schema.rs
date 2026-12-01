@@ -142,11 +142,12 @@ fn validate_schema_with_ref_depth(
         let target = reference
             .as_str()
             .filter(|reference| reference.starts_with("#/$defs/"))
-            .and_then(|reference| {
-                root.pointer(&reference[1..]).or_else(|| {
+            .and_then(|reference| reference.strip_prefix('#'))
+            .and_then(|pointer| {
+                root.pointer(pointer).or_else(|| {
                     super::super::parsed_contract()
                         .ok()
-                        .and_then(|contract| contract.pointer(&reference[1..]))
+                        .and_then(|contract| contract.pointer(pointer))
                 })
             })
             .filter(|_| ref_depth < 32)

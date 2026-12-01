@@ -69,9 +69,9 @@ pub(super) struct MacroBodies {
     /// The body's text includes its delimiters (Rust token trees), so the
     /// node spanning the whole body is the wrapper, not a match.
     delimited: bool,
-    /// Literals one of which every match contains; a body without any of them
-    /// cannot match and keeps its flat text.
-    anchors: Option<Vec<String>>,
+    /// Compiled automaton of literals one of which every match contains; a
+    /// body without any of them cannot match and keeps its flat text.
+    anchors: Option<aho_corasick::AhoCorasick>,
 }
 
 impl MacroBodies {
@@ -80,7 +80,14 @@ impl MacroBodies {
         anchors: Option<Vec<String>>,
     ) -> Option<Self> {
         let ts = language.tree_sitter_language();
-        let anchors = anchors.filter(|anchors| !anchors.is_empty());
+        let anchors = anchors
+            .filter(|anchors| !anchors.is_empty() && !anchors.iter().any(String::is_empty))
+            .and_then(|anchors| {
+                aho_corasick::AhoCorasick::builder()
+                    .match_kind(aho_corasick::MatchKind::Standard)
+                    .build(&anchors)
+                    .ok()
+            });
         let kinds = |names: &[&str]| -> Vec<u16> {
             names
                 .iter()
@@ -117,9 +124,9 @@ impl MacroBodies {
         node.kind_id() == self.body
             && parent.is_some_and(|parent| self.owners.contains(&parent.kind_id()))
             && node.end_byte() > node.start_byte() + empty
-            && self.anchors.as_ref().is_none_or(|anchors| {
+            && self.anchors.as_ref().is_none_or(|ac| {
                 let text = content.get(node.byte_range()).unwrap_or_default();
-                anchors.iter().any(|anchor| text.contains(anchor.as_str()))
+                ac.is_match(text)
             })
     }
 
@@ -152,7 +159,7 @@ impl MacroBodies {
         included.end_byte += tail.len();
         included.end_point.column += tail.len();
         let tree = crate::signatures::extractor::parse_ranges_ending(
-            &content[..range.end_byte],
+            content.get(..range.end_byte).unwrap_or(content),
             tail,
             language,
             &[included],
@@ -270,10 +277,10 @@ impl MacroBodies {
     /// Where each anchor starts in `content`, sorted: only a subtree holding
     /// one can hold an expandable body. `None` when every body is expanded.
     pub(super) fn anchor_starts(&self, content: &str) -> Option<Vec<usize>> {
-        let anchors = self.anchors.as_ref()?;
-        let mut starts: Vec<usize> = anchors
-            .iter()
-            .flat_map(|anchor| content.match_indices(anchor.as_str()).map(|(at, _)| at))
+        let ac = self.anchors.as_ref()?;
+        let mut starts: Vec<usize> = ac
+            .find_overlapping_iter(content)
+            .map(|mat| mat.start())
             .collect();
         starts.sort_unstable();
         starts.dedup();

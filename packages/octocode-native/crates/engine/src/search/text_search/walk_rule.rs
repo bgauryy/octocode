@@ -26,7 +26,7 @@ pub(super) fn build_walk_builder(
     );
 
     let mut selection = Selection::default();
-    let rule = EntryRule::of(Path::new(&opts.path), opts.ignore, opts.global_ignore);
+    let rule = EntryRule::of(Path::new(&opts.path), opts.ignore, opts.global_ignore.clone());
     if let Some(lang) = opts.lang_type.as_deref().filter(|l| !l.is_empty()) {
         let mut tb = TypesBuilder::new();
         tb.add_defaults();

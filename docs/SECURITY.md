@@ -56,3 +56,5 @@ Listing catalog tools sends nothing. A `clasify` call sends questions, context (
 Tool queries take identifiers, never tokens. The configured GitHub host determines which credential Octocode selects and where it sends it. [Token resolution](AUTHENTICATION.md#github-token-resolution)
 
 Octocode stores your GitHub sign-in encrypted in its home. Protect `credentials.json` and the `.key` file beside it together: the key decrypts the file. `octocode-mcp auth logout` removes the saved sign-in. Credentials supplied with `config set` are written to the home `.env` in plain text.
+
+[All user guides](README.md) · [Configuration](CONFIGURATION.md) · [Authentication](AUTHENTICATION.md) · [Privacy](../PRIVACY.md)

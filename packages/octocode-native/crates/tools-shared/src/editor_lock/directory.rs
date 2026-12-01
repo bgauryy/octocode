@@ -1,8 +1,7 @@
 //! The lock directory: judged by its own entry, its `*.json` files listed.
+use crate::page_memo::PageMemo;
 use octocode_engine::stamp::{SourceStamp, settle_clock};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 /// Why the lock directory cannot be trusted to hold locks: another user
 /// could replace one.
@@ -31,15 +30,15 @@ pub(super) enum Directory {
     Files(Vec<PathBuf>),
 }
 
+static LISTINGS: PageMemo<(SourceStamp, Vec<PathBuf>)> = PageMemo::new();
+const LISTINGS_POLICY: &str = "editor-lock-directory";
+
 /// The directory, judged by its own entry (a symbolic link is refused,
 /// never followed), and its `*.json` files memoized by its settled
 /// stamp: a lock written or removed (the extension renames atomically)
 /// changes it. Each file is still read on every call, so a mode change is
 /// seen at once.
 pub(super) fn directory(dir: &Path) -> Directory {
-    /// Each directory's listing, with the stamp it was read at.
-    type Listings = HashMap<PathBuf, (SourceStamp, Vec<PathBuf>)>;
-    static MEMO: std::sync::LazyLock<Mutex<Listings>> = std::sync::LazyLock::new(Mutex::default);
     let Ok(entry) = std::fs::symlink_metadata(dir) else {
         return Directory::Absent;
     };
@@ -58,13 +57,14 @@ pub(super) fn directory(dir: &Path) -> Directory {
     // A listing is kept only for a directory untouched for the settle window:
     // a lock written within the clock tick of the read leaves the same time.
     let settled = SourceStamp::settled(&entry, settle_clock());
-    let mut memo = MEMO
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let (Some(stamp), Some((seen, files))) = (settled, memo.get(dir))
-        && *seen == stamp
+    let key = dir.to_string_lossy().into_owned();
+    if let Some(stamp) = settled
+        && let Some(cached) = LISTINGS.get(&key, LISTINGS_POLICY, |(seen, files)| {
+            (*seen == stamp).then(|| files.clone())
+        })
+        .flatten()
     {
-        return Directory::Files(files.clone());
+        return Directory::Files(cached);
     }
     let mut files = std::fs::read_dir(dir)
         .map(|entries| {
@@ -80,8 +80,15 @@ pub(super) fn directory(dir: &Path) -> Directory {
         .unwrap_or_default();
     files.sort();
     match settled {
-        Some(stamp) => memo.insert(dir.to_owned(), (stamp, files.clone())),
-        None => memo.remove(dir),
-    };
+        Some(stamp) => {
+            let weight = files
+                .iter()
+                .map(|path| path.as_os_str().len() + std::mem::size_of::<PathBuf>())
+                .sum::<usize>()
+                + std::mem::size_of::<SourceStamp>();
+            LISTINGS.put(key, LISTINGS_POLICY.to_owned(), weight, (stamp, files.clone()));
+        }
+        None => LISTINGS.evict(&key),
+    }
     Directory::Files(files)
 }

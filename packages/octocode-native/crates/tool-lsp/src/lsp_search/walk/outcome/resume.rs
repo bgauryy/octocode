@@ -73,7 +73,7 @@ fn order_on_line(source: &Source, line: u32, name: &str, character: u32) -> Opti
         if units >= character {
             break;
         }
-        if row[index..].starts_with(name)
+        if row.get(index..).is_some_and(|tail| tail.starts_with(name))
             && octocode_engine::text::is_whole_word(row.as_bytes(), index, index + name.len())
         {
             order += 1;

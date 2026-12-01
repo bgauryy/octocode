@@ -22,12 +22,30 @@ pub struct Verified {
     pub view_bytes: usize,
 }
 
+/// Why a compact view failed token- or citation-preservation verification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifyError(String);
+
+impl std::fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for VerifyError {}
+
+impl From<String> for VerifyError {
+    fn from(reason: String) -> Self {
+        Self(reason)
+    }
+}
+
 /// `path`'s compact view keeps `source`'s tokens, and every kept line's text
 /// comes from the line it cites, in order. Where the grammar reads all of
 /// both, token for token; else (what it cannot read is kept as it is, and
 /// recovery may draw its bounds elsewhere in the view) the source less the
 /// comments compaction removed, without whitespace. `Err` says what changed.
-pub fn verify(path: &str, source: &str) -> Result<Verified, String> {
+pub fn verify(path: &str, source: &str) -> Result<Verified, VerifyError> {
     let view = apply_content_view_minification(source, path);
     citations(source, &view.lines)?;
     let verified = Verified {
@@ -48,10 +66,12 @@ pub fn verify(path: &str, source: &str) -> Result<Verified, String> {
     let (before, clean_before) = tokens(source, lexed.grammar.language)?;
     let (after, clean_after) = tokens(&text, lexed.grammar.language)?;
     if clean_before && !clean_after {
-        return Err("the view does not parse".to_owned());
+        return Err(VerifyError("the view does not parse".to_owned()));
     }
     if clean_before {
-        return refines(source, &before, &text, &after).map(|()| verified);
+        return refines(source, &before, &text, &after)
+            .map(|()| verified)
+            .map_err(VerifyError);
     }
     let mut expected = String::with_capacity(source.len());
     let mut pos = 0;
@@ -60,10 +80,10 @@ pub fn verify(path: &str, source: &str) -> Result<Verified, String> {
         .iter()
         .filter(|r| r.kind == RegionKind::Comment)
     {
-        expected.push_str(&source[pos..region.start]);
+        expected.push_str(source.get(pos..region.start).unwrap_or(""));
         pos = region.end;
     }
-    expected.push_str(&source[pos..]);
+    expected.push_str(source.get(pos..).unwrap_or(""));
     let squash = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
     let (after, before) = (squash(&text), squash(&expected));
     if after == before {
@@ -76,11 +96,11 @@ pub fn verify(path: &str, source: &str) -> Result<Verified, String> {
         .count();
     let window =
         |text: &str| -> String { text.chars().skip(at.saturating_sub(60)).take(160).collect() };
-    Err(format!(
+    Err(VerifyError(format!(
         "text changed at char {at}\nview:   {}\nsource: {}",
         window(&after),
         window(&before)
-    ))
+    )))
 }
 
 /// The leaf tokens of `source`, without comments, an `ERROR` node as one
@@ -96,8 +116,9 @@ fn tokens<'a>(source: &'a str, language: &Language) -> Result<(Vec<Token<'a>>, b
             if !node.is_error() && cursor.goto_first_child() {
                 continue;
             }
-            if node.end_byte() > node.start_byte() {
-                let token = &source[node.start_byte()..node.end_byte()];
+            if node.end_byte() > node.start_byte()
+                && let Some(token) = source.get(node.start_byte()..node.end_byte())
+            {
                 // A line-break token (C's directive ends) compares as one
                 // break however many blank lines it spans (`refines`).
                 out.push(Token {
@@ -135,7 +156,12 @@ fn units<'a>(text: &'a str, lexis: &Lexis) -> Vec<(Unit, &'a str, bool, usize)> 
                 Piece::Comment => Unit::Comment,
                 Piece::String => Unit::String,
             };
-            out.push((unit, &text[span.start..span.end], spaced, at));
+            out.push((
+                unit,
+                text.get(span.start..span.end).unwrap_or(""),
+                spaced,
+                at,
+            ));
             (at, next, spaced) = (span.end, next + 1, false);
         } else if lexis.whitespace.contains(&bytes[at]) {
             (at, spaced) = (at + 1, true);
@@ -145,7 +171,7 @@ fn units<'a>(text: &'a str, lexis: &Lexis) -> Vec<(Unit, &'a str, bool, usize)> 
             while !text.is_char_boundary(end) {
                 end += 1;
             }
-            out.push((Unit::Code, &text[at..end], spaced, at));
+            out.push((Unit::Code, text.get(at..end).unwrap_or(""), spaced, at));
             (at, spaced) = (end, false);
         }
     }
@@ -158,7 +184,7 @@ fn units<'a>(text: &'a str, lexis: &Lexis) -> Vec<(Unit, &'a str, bool, usize)> 
 /// the source separated them) unless `spacing` says a space there separates
 /// nothing, nor one split.
 fn holds_to_lexis(source: &str, view: &str, lexis: &Lexis, spacing: Spacing) -> Result<(), String> {
-    let line = |at: usize| source[..at].matches('\n').count() + 1;
+    let line = |at: usize| source.get(..at).unwrap_or("").matches('\n').count() + 1;
     let after = units(view, lexis);
     let mut next = 0;
     let mut previous: Option<u8> = None;

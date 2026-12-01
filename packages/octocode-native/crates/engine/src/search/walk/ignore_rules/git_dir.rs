@@ -19,7 +19,9 @@ pub fn checkout_git_dir(dir: &Path) -> Option<PathBuf> {
     if metadata.is_dir() {
         return Some(dot_git);
     }
-    let pointer = std::fs::read_to_string(&dot_git).ok()?;
+    let pointer = octocode_io::read::read_string_limited(&dot_git, 64 * 1024)
+        .ok()
+        .flatten()?;
     let target = pointer
         .lines()
         .find_map(|line| line.strip_prefix("gitdir:"))?
@@ -32,9 +34,9 @@ pub fn checkout_git_dir(dir: &Path) -> Option<PathBuf> {
 /// itself otherwise.
 #[must_use]
 pub fn common_git_dir(git_dir: &Path) -> PathBuf {
-    match std::fs::read_to_string(git_dir.join("commondir")) {
-        Ok(common) => git_dir.join(common.trim()),
-        Err(_) => git_dir.to_path_buf(),
+    match octocode_io::read::read_string_limited(git_dir.join("commondir"), 64 * 1024) {
+        Ok(Some(common)) => git_dir.join(common.trim()),
+        _ => git_dir.to_path_buf(),
     }
 }
 

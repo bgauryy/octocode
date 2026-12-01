@@ -283,7 +283,7 @@ fn test_caller_file(editor: &Editor) -> String {
         "import {target} from './a';\nexport function in_test() { target(); }\n",
     )
     .expect("test file");
-    octocode_engine::lsp::uri::path_to_uri(&test_file.to_string_lossy()).expect("uri")
+    octocode_lsp::uri::path_to_uri(&test_file.to_string_lossy()).expect("uri")
 }
 
 /// The `lspSearch` queries a row's `related[]` leads to.

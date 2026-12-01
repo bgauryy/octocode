@@ -1079,7 +1079,7 @@ identity, reverse-graph invariants, SCC partitioning, and native response parity
 
 ```bash
 node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-path packages/octocode-native/Cargo.toml -p octocode-engine --no-default-features graph::
-node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-path packages/octocode-native/Cargo.toml -p octocode-engine --no-default-features --test graph_benchmark frozen_graph_correctness_receipt_is_stable -- --exact
+node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-path packages/octocode-native/Cargo.toml -p octocode-engine --no-default-features --test integration graph_benchmark::frozen_graph_correctness_receipt_is_stable -- --exact
 node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-path packages/octocode-native/Cargo.toml -p octocode-tool-graph ast_graph
 ```
 

@@ -46,7 +46,7 @@ pub(super) fn inline_format_captures(literal: &str) -> Vec<&str> {
     let mut names = Vec::new();
     let mut rest = literal;
     while let Some(open) = rest.find('{') {
-        rest = &rest[open + 1..];
+        rest = rest.get(open + 1..).unwrap_or("");
         if let Some(escaped) = rest.strip_prefix('{') {
             rest = escaped;
             continue;
@@ -54,13 +54,13 @@ pub(super) fn inline_format_captures(literal: &str) -> Vec<&str> {
         let Some(end) = rest.find(['}', ':']) else {
             break;
         };
-        let name = &rest[..end];
+        let name = rest.get(..end).unwrap_or("");
         if name.starts_with(|c: char| c.is_alphabetic() || c == '_')
             && name.chars().all(|c| c.is_alphanumeric() || c == '_')
         {
             names.push(name);
         }
-        rest = &rest[end..];
+        rest = rest.get(end..).unwrap_or("");
     }
     names
 }

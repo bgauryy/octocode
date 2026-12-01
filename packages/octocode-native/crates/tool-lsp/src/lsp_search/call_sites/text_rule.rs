@@ -1,7 +1,7 @@
 //! The text rule for call sites: used where oxc does not decide a site.
 
 use super::symbols::{FlatSymbol, is_declaration_name};
-use octocode_engine::lsp::types::LspRange;
+use octocode_lsp::types::LspRange;
 use octocode_engine::text::LineIndex;
 
 /// The text rule for a site oxc does not decide: `(` follows the reference

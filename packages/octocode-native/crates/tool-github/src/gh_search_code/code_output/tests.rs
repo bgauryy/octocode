@@ -1,5 +1,5 @@
 //! File identity, source-read guidance, and identical evidence at multiple paths.
-use super::super::leads::unsearched_ref_read;
+use super::super::leads::{unsearched_ref_clone, unsearched_ref_read};
 use super::*;
 use octocode_test_support::json_fixture;
 
@@ -254,6 +254,18 @@ fn unsearched_ref_guidance_distinguishes_named_files_and_scopes() {
     assert_eq!(
         empty_hints(&both, None),
         ["Code search indexes only the default branch; `dev` was not searched."]
+    );
+    let clone = unsearched_ref_clone(&both, None).expect("clone at ref");
+    assert_eq!(clone["tool"], "ghCloneRepo", "{clone}");
+    assert_eq!(clone["input"]["queries"][0]["ref"], "dev", "{clone}");
+    assert_eq!(
+        clone["input"]["queries"][0]["paths"],
+        json!(["crates/x"]),
+        "{clone}"
+    );
+    assert!(
+        unsearched_ref_clone(&query, None).is_none(),
+        "unscoped repo search never emits an unbounded clone lead"
     );
 }
 

@@ -20,7 +20,7 @@ use crate::lsp_search::scope::Scope;
 use crate::lsp_search::source::{SourceCache, item_uri_is_authorized};
 use crate::lsp_search::test_scope::{self, ScopeLeft};
 use crate::lsp_search::{LspSearchQuery, Op, cancellable, lsp_search_query};
-use octocode_engine::lsp::client::NativeLspClient;
+use octocode_lsp::client::NativeLspClient;
 use octocode_engine::symbol_kind;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
@@ -152,8 +152,9 @@ pub(in crate::lsp_search) async fn hierarchy(
     let mut importer_failures = RequestFailures::default();
     let mut anchor_answered = HashSet::new();
     let mut class_facts = ClassFacts::default();
+    let bounds = super::HierarchyBounds::for_window(budget);
     for &expansion in expansions {
-        let mut walk = Walk::new(paths, &roots, expansion, depth);
+        let mut walk = Walk::with_bounds(paths, &roots, expansion, depth, bounds);
         let sent_before = client.documents_sent();
         walk.step(client, cancel).await?;
         let mut derived_items = Vec::new();

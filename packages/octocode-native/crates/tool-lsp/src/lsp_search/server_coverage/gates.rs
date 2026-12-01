@@ -220,7 +220,7 @@ thread_local! {
 /// A `cfg(not(feature …))` gate (also nested, `cfg(all(not(feature …)))`).
 pub(super) fn has_negated_feature_gate(text: &str) -> bool {
     text.match_indices("cfg").any(|(at, _)| {
-        let rest = text[at + 3..].trim_start();
+        let rest = text.get(at + 3..).unwrap_or_default().trim_start();
         rest.starts_with('(')
             && rest
                 .split(']')

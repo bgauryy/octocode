@@ -47,7 +47,7 @@ Requirements and the companion skill: [installation](docs/INSTALLATION.md).
 
 ## Requirements and limits
 
-- **Runtime:** Node.js `>=24.15.0` and its built-in `node:sqlite`; nothing else to install ([installation](docs/INSTALLATION.md#install-the-cli-and-companion-skill)). Only the current schema v9 is supported. Incompatible databases are left unchanged; preserve them and select a fresh explicit `--database` path. All operational entities use strict types and enforced identity/workspace relationships.
+- **Runtime:** Node.js `>=24.15.0` and its built-in `node:sqlite`; nothing else to install ([installation](docs/INSTALLATION.md#install-the-cli-and-companion-skill)). Only schema v1 is supported. Incompatible databases are left unchanged; preserve them and select a fresh explicit `--database` path. All operational entities use strict types and enforced identity/workspace relationships.
 - **Upgrading:** run one runtime per database. Earlier releases held the delivery-owner lock as a file lock and this one holds a socket, so the two do not exclude each other: stop every old `listen`, `dispatch` and `run` before starting new ones ([DB.md](docs/DB.md#cleanup-and-conformance)).
 - **Database path:** On Unix, SQLite opens at most 504 bytes of resolved path (symlinks followed); Windows delegates path limits to its VFS/OS. An overlong Unix `--database` is refused before creating files ([DB.md](docs/DB.md#identity-and-discovery)).
 - **Numbers:** `5.0` is the integer `5`; `5.5` still fails an `integer` field ([entry points](docs/INTERFACES.md#supply-cli-input)).
@@ -177,6 +177,7 @@ Native attachment targets an existing host session and creates no worker or perm
 | Pi | Inbox extension and durable host receipts | At idle for action mail | `editing` profile |
 | OpenCode | Loopback server API | Action uses `prompt_async` | Optional write/edit plugin |
 | Cursor | Post-tool hooks | No | No bundled guard |
+| Antigravity | Pre-invocation hooks (`injectSteps`) | No | Optional `write_file`/`edit_file` guard |
 | Octocode coding agent | Native post-tool hooks and MCP | No | No bundled guard |
 | Other local agents | CLI/MCP inbox or the [provider-neutral hook contract](docs/HOST_HOOKS.md#integrate-another-provider) | Host-dependent | Host-dependent |
 

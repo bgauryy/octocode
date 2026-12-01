@@ -109,7 +109,7 @@ fn repository_rules_keep_the_memo_and_an_edit_drops_it() {
                 std::fs::create_dir(scope.join("hidden/.git")).expect("nested repository");
                 scope.join("hidden/.gitignore")
             }
-            _ => unreachable!(),
+            _ => panic!("unexpected ignore freshness result"),
         };
         let ignored = if kind == "nested" {
             "b.ts\n"

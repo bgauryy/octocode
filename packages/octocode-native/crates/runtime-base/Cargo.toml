@@ -34,17 +34,16 @@ serde_json = { workspace = true }
 memchr = { workspace = true }
 regex = { workspace = true }
 # Contract validation runs the schemas' ECMAScript patterns.
-regress = "0.12"
+regress = { workspace = true }
 url = { workspace = true }
 base64 = { workspace = true }
-getrandom = { workspace = true }
-aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "getrandom", "zeroize"] }
 reqwest = { workspace = true }
 bytes = { workspace = true }
 secrecy = { workspace = true }
 keyring-core = "1"
 hex = { workspace = true }
-# PR changed-file `include` globs (already in the tree via `ignore`).
+# Path-policy prune globs (`policy/prune.rs`; already in the tree via `ignore`).
 globset = { workspace = true }
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "sync", "time", "signal", "process", "io-util"] }
 tempfile = { workspace = true, optional = true }

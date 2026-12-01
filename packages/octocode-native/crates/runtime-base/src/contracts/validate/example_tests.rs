@@ -180,3 +180,42 @@ fn an_out_of_range_number_is_shown_as_its_nearest_bound() {
         }
     }
 }
+
+#[test]
+fn gh_structure_tags_and_branches_operations_repair_to_refs() {
+    for (sent_op, expected_kind) in [
+        ("tags", "tags"),
+        ("tag", "tags"),
+        ("branches", "branches"),
+        ("branch", "branches"),
+    ] {
+        let row = json!({"operation": sent_op, "owner": "pallets", "repo": "flask"});
+        let (_, lines) = answered("ghStructure", &json!({"queries": [row.clone()]}));
+        assert!(lines[0].contains(r#"use "refs""#), "{sent_op}: {lines:?}");
+        let shown = shown_example("ghStructure", row);
+        assert_eq!(shown["operation"], "refs", "{shown}");
+        assert_eq!(shown["refKinds"], json!([expected_kind]), "{shown}");
+    }
+}
+
+#[test]
+fn mistyped_optional_filter_object_is_preserved_in_example() {
+    let shown_bool = shown_example(
+        "ghSearchHistory",
+        json!({"operation": "issue", "owner": "pallets", "repo": "flask", "filters": true}),
+    );
+    assert_eq!(
+        shown_bool["filters"],
+        json!({"linked": true}),
+        "{shown_bool}"
+    );
+
+    let shown_list = shown_example(
+        "ghSearchHistory",
+        json!({"operation": "issue", "owner": "pallets", "repo": "flask", "filters": []}),
+    );
+    assert!(
+        shown_list.get("filters").is_some_and(Value::is_object),
+        "mistyped optional object field stays in Example with valid shape: {shown_list}"
+    );
+}

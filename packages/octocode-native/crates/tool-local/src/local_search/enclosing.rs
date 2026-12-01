@@ -78,7 +78,7 @@ static OUTLINES: octocode_tools_shared::page_memo::PageMemo<std::sync::Arc<Outli
 
 impl Outline {
     /// The heap this outline holds.
-    fn weight(&self) -> usize {
+    pub(super) fn weight(&self) -> usize {
         std::mem::size_of::<Self>()
             + self
                 .declarations

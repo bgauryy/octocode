@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -73,6 +73,48 @@ test('flat event arrays keep their version; conflicts and bad input leave the fi
     assert.equal(run(['--file', join(dir, 'other.json'), '--add', add, '--replace', '(']).status, 2);
     assert.equal(existsSync(join(dir, 'other.json')), false);
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).version, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity named hook groups merge alongside unrelated groups, skip duplicates, and support --replace', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hook-merge-agy-'));
+  try {
+    const file = join(dir, '.agents', 'hooks.json');
+    const existing = {
+      'bay-enforcer': {
+        PreToolUse: [{ matcher: '', hooks: [handler('bay pre')] }],
+        PreInvocation: [handler('bay invoke')],
+      },
+      'octocode-agents-communication': {
+        SessionStart: [handler('comm host-hook --vendor antigravity --db old')],
+        PreInvocation: [handler('comm host-hook --vendor antigravity --db old')],
+      },
+    };
+    writeFileSync(join(dir, 'existing.json'), `${JSON.stringify(existing, null, 2)}\n`);
+    const fresh = {
+      'octocode-agents-communication': {
+        SessionStart: [handler('comm host-hook --vendor antigravity --db new')],
+        PreInvocation: [handler('comm host-hook --vendor antigravity --db new')],
+        PostToolUse: [{ matcher: '', hooks: [handler('comm host-hook --vendor antigravity --db new')] }],
+      },
+    };
+    mkdirSync(join(dir, '.agents'), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(existing, null, 2)}\n`);
+    const mergedRun = run(['--file', file, '--add', '-', '--replace', '^comm host-hook'], JSON.stringify(fresh));
+    assert.equal(mergedRun.status, 0, mergedRun.stdout + mergedRun.stderr);
+    const report = JSON.parse(mergedRun.stdout);
+    assert.equal(report.written, true);
+    assert.equal(report.removed, 2);
+    assert.equal(report.added, 3);
+    const merged = JSON.parse(readFileSync(file, 'utf8'));
+    assert.deepEqual(merged['bay-enforcer'], existing['bay-enforcer']);
+    assert.deepEqual(merged['octocode-agents-communication'], fresh['octocode-agents-communication']);
+
+    const rerun = JSON.parse(run(['--file', file, '--add', '-'], JSON.stringify(fresh)).stdout);
+    assert.equal(rerun.written, false);
+    assert.equal(rerun.skipped, 3);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

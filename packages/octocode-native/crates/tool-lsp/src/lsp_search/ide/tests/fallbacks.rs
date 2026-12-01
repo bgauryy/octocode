@@ -117,7 +117,7 @@ async fn a_location_outside_the_allowed_roots_is_filtered() {
     let secret = outside.0.canonicalize().expect("outside").join("secret.ts");
     std::fs::write(&secret, "export const secret = 1;\n").expect("secret");
     let secret_uri =
-        octocode_engine::lsp::uri::path_to_uri(&secret.to_string_lossy()).expect("uri");
+        octocode_lsp::uri::path_to_uri(&secret.to_string_lossy()).expect("uri");
     let uri = editor.uri();
     let bridge = Bridge::serve(Box::new(move |_| {
         result(json!([

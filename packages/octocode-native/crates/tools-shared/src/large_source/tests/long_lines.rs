@@ -272,7 +272,7 @@ fn walk_lines(
             expected = None;
         }
     }
-    unreachable!("the walk ends")
+    panic!("the walk ends")
 }
 
 /// `size` bytes of text that mixes 1- to 4-byte characters, so every page

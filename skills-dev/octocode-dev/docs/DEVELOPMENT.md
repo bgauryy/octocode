@@ -2,7 +2,7 @@ Load when locating the code that owns a behavior, or changing a tool schema, des
 
 # Developing Octocode
 
-Where code lives and the contract pipeline. Repo rules and the package map: `<repo>/AGENTS.md`. `$DEV` and `$OCTO` are defined there; run from the repo root.
+Where code lives and the contract pipeline. Repo rules and the package map: `<repo>/AGENTS.md`. `dev` and `octo` are defined there; run from the repo root.
 
 - Cargo builds, build slots, pruning, [Rust dev tools](RUST_BUILDS.md#rust-dev-tools), development environment variables: [RUST_BUILDS.md](RUST_BUILDS.md)
 - oxlint, workspace scripts, the clippy ratchet, recorded provider answers: [LINT_CHECKS.md](LINT_CHECKS.md)
@@ -37,9 +37,9 @@ Where code lives and the contract pipeline. Repo rules and the package map: `<re
 ## Contract pipeline
 
 1. Author in core (Zod schema, description, instructions, limits) and build core.
-2. `$DEV contracts:regen` refreshes the configured core (the sibling during local development, the npm pin after `$DEV setup --reset`) and runs `@octocodeai/config generate:tool-contract`, the only generator. `check:tool-contract` fails on a stale `contract/`.
-3. `$DEV build:dev`. Before replacing a runnable host executable, staging compares its `--version` with the package version and the first eight characters of the contract fingerprint; on a mismatch the old executable stays.
+2. `dev contracts:regen` refreshes the configured core (the sibling during local development, the npm pin after `dev setup --reset`) and runs `@octocodeai/config generate:tool-contract`, the only generator. `check:tool-contract` fails on a stale `contract/`.
+3. `dev build:dev`. Before replacing a runnable host executable, staging compares its `--version` with the package version and the first eight characters of the contract fingerprint; on a mismatch the old executable stays.
 
 `tool_types.rs` holds only the generated types native source names and what they reach: after a native edit that starts or stops naming one, regenerate. The binary embeds the contract it serves; there is no runtime override.
 
-A new tool field: add it in core and regenerate, implement it, then declare its effect or let it inherit its nearest declared ancestor's (`$DEV test:dev -- field_effect_coverage::` fails on an unresolved path or a stale key). A public limit lives in core `limits` and reaches native through the contract. Update `<repo>/docs/OCTOCODE_TOOLS.md`.
+A new tool field: add it in core and regenerate, implement it, then declare its effect or let it inherit its nearest declared ancestor's (`dev test:dev -- field_effect_coverage::` fails on an unresolved path or a stale key). A public limit lives in core `limits` and reaches native through the contract. Update `<repo>/docs/OCTOCODE_TOOLS.md`.

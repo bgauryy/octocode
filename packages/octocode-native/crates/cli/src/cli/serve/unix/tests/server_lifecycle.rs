@@ -230,7 +230,7 @@ async fn connections_that_ask_nothing_do_not_keep_a_server_alive() {
             };
             tokio::select! {
                 left = server => left.expect("server"),
-                () = probing => unreachable!("probing never ends"),
+                () = probing => panic!("probing never ends"),
                 () = tokio::time::sleep(Duration::from_secs(5)) => {
                     panic!("probes kept an idle server alive");
                 }

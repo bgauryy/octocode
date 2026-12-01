@@ -207,7 +207,7 @@ impl Editor {
     }
 
     fn uri(&self) -> String {
-        octocode_engine::lsp::uri::path_to_uri(&self.file.to_string_lossy()).expect("uri")
+        octocode_lsp::uri::path_to_uri(&self.file.to_string_lossy()).expect("uri")
     }
 
     /// Write `<home>/ide/<pid>.json` for `pid` with `mode`, for `folders`.

@@ -170,7 +170,7 @@ pub fn page_budget(response_window: Option<usize>) -> usize {
 /// line of its source, however long.
 pub fn window_holding(chars: usize) -> usize {
     const WIDEST_ESCAPE: usize = 6;
-    let gutter = usize::MAX.to_string().len() + 2;
+    let gutter = octocode_engine::json_size::decimal_digits(usize::MAX) + 2;
     chars
         .saturating_mul(WIDEST_ESCAPE + gutter)
         .saturating_add(ROW_SKELETON_CHARS)

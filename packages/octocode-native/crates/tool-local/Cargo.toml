@@ -30,7 +30,7 @@ serde_json = { workspace = true }
 regex = { workspace = true }
 hex = { workspace = true }
 memchr = { workspace = true }
-# artifactSearch reads `.cargo_vcs_info.json` from a `.crate` archive (already in the lockfile via the CLI).
+# DEFLATE compression for packed localSearch page streams (`local_search/packed.rs`).
 flate2 = { workspace = true }
 octocode-engine = { path = "../engine" }
 octocode-tools-shared = { path = "../tools-shared" }

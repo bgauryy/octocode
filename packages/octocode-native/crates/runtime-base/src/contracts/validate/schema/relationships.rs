@@ -326,10 +326,14 @@ fn validate_tokens(
     let mut compact = String::new();
     let mut end = 0;
     for matched in ignore.find_iter(text) {
-        compact.push_str(&text[end..matched.start()]);
+        if let Some(piece) = text.get(end..matched.start()) {
+            compact.push_str(piece);
+        }
         end = matched.end();
     }
-    compact.push_str(&text[end..]);
+    if let Some(tail) = text.get(end..) {
+        compact.push_str(tail);
+    }
     let minimum = tokens["minimum"]
         .as_f64()
         .ok_or_else(|| internal("x-numericTokens requires minimum".into()))?;
@@ -337,9 +341,11 @@ fn validate_tokens(
         .as_f64()
         .ok_or_else(|| internal("x-numericTokens requires maximum".into()))?;
     for matched in pattern.find_iter(&compact) {
-        let valid = compact[matched.range]
-            .parse::<f64>()
-            .is_ok_and(|number| number.is_finite() && number >= minimum && number <= maximum);
+        let valid = compact.get(matched.range).is_some_and(|token| {
+            token
+                .parse::<f64>()
+                .is_ok_and(|number| number.is_finite() && number >= minimum && number <= maximum)
+        });
         if !valid {
             return Err(diagnostic(tokens, path, &[])?);
         }

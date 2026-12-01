@@ -70,7 +70,9 @@ pub(crate) static LIMITS: std::sync::LazyLock<Limits> = std::sync::LazyLock::new
     Limits::for_memory(octocode_engine::memory::MEMORY.limit(), build_budget())
 });
 
-/// The bounds that do not depend on the host.
+/// Format-level snapshot and spill bounds; host-sensitive retention bounds
+/// (`table_items`, `edges`, `topology_bytes`, `retained_bytes`,
+/// `memory_only_bytes`, `build_bytes`) are derived in [`Limits::for_memory`].
 const FIXED: Limits = Limits {
     snapshot_bytes: 512 << 20,
     table_items: 0,
@@ -80,8 +82,8 @@ const FIXED: Limits = Limits {
     source_bytes: 512 << 20,
     source_work: 512 << 20,
     spill_bytes: 2 << 30,
-    memory_only_bytes: 64 << 20,
-    retained_bytes: 128 << 20,
+    memory_only_bytes: 0,
+    retained_bytes: 0,
     artifact_bytes: 64 << 20,
     build_bytes: 0,
 };
@@ -95,7 +97,6 @@ const _: () = {
     assert!(FIXED.source_bytes <= FIXED.snapshot_bytes);
     assert!(FIXED.string_bytes <= FIXED.snapshot_bytes);
     assert!(FIXED.artifact_bytes as u64 <= FIXED.spill_bytes);
-    assert!(FIXED.memory_only_bytes <= FIXED.spill_bytes);
 };
 
 impl Default for Limits {
@@ -165,13 +166,19 @@ impl std::fmt::Display for Overfill {
 impl Limits {
     /// The bounds of a process whose memory budget is `budget` bytes and
     /// whose builds may hold `build` bytes: the rows of each topology table
-    /// that budget holds on its own, the budget their rows share, and the
-    /// build's own bound.
+    /// that budget holds on its own, the budget their rows share, the
+    /// checkpoint retention and secret-only memory budgets scaled so
+    /// `retained_bytes + memory_only_bytes <= build` on every container and
+    /// workstation, and the build's own bound.
     pub(crate) fn for_memory(budget: usize, build: usize) -> Self {
+        let retained_bytes = ((budget / 4).min(build / 2)) as u64;
+        let memory_only_bytes = (((budget / 8).min(build / 4)) as u64).min(FIXED.spill_bytes);
         Self {
             table_items: budget / NODE_ROW_BYTES,
             edges: budget / EDGE_ROW_BYTES,
             topology_bytes: budget,
+            retained_bytes,
+            memory_only_bytes,
             build_bytes: build,
             ..FIXED
         }

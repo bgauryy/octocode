@@ -342,7 +342,7 @@ fn ancestors(_: u32) -> Vec<u32> {
 /// rung would refuse to open), else the live, trusted lock whose folders hold
 /// the file ([`discover`]).
 pub fn editor_lock(
-    discovery: &octocode_engine::lsp::config::LspDiscoveryOptions,
+    discovery: &octocode_lsp::config::LspDiscoveryOptions,
     home: &std::path::Path,
     path: &str,
     workspace: &str,

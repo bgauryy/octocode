@@ -13,7 +13,7 @@ const MANIFEST: &str = "Cargo.toml";
 const DEPENDENCY_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
 
 fn manifest(package: &Path) -> Option<std::sync::Arc<toml::Table>> {
-    octocode_engine::lsp::workspace::cargo_manifest(package)
+    octocode_lsp::workspace::cargo_manifest(package)
 }
 
 /// The nearest directory above `file` holding a `Cargo.toml` that names a
@@ -99,7 +99,7 @@ fn dependency_path(package: &Path, key: &str, entry: &toml::Value) -> Option<Pat
     if entry.get("workspace").and_then(toml::Value::as_bool) != Some(true) {
         return None;
     }
-    let root = octocode_engine::lsp::workspace::cargo_workspace_root(package)?;
+    let root = octocode_lsp::workspace::cargo_workspace_root(package)?;
     let workspace = manifest(&root)?;
     let path = workspace
         .get("workspace")?
@@ -175,7 +175,7 @@ pub(in crate::lsp_search) fn local_packages(start: &Path) -> Vec<PathBuf> {
 
 /// Whether the workspace of `package` patches a dependency to `defining`.
 fn patched(package: &Path, defining: &Path) -> bool {
-    let Some(root) = octocode_engine::lsp::workspace::cargo_workspace_root(package) else {
+    let Some(root) = octocode_lsp::workspace::cargo_workspace_root(package) else {
         return false;
     };
     manifest(&root)
@@ -324,7 +324,10 @@ fn scan_relocated(package: &Path, stopped: &dyn Fn() -> bool) -> Option<(Vec<Rel
 fn path_attributes(text: &str) -> Vec<&str> {
     text.match_indices("#[path")
         .filter_map(|(at, _)| {
-            let value = text[at + "#[path".len()..].trim_start().strip_prefix('=')?;
+            let value = text
+                .get(at + "#[path".len()..)?
+                .trim_start()
+                .strip_prefix('=')?;
             value.trim_start().strip_prefix('"')?.split('"').next()
         })
         .collect()

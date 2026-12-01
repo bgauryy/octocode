@@ -27,7 +27,7 @@ pub(super) fn flag_still_loading(
 fn still_loading_notice() -> String {
     format!(
         "The language server was still loading the project after {} ms; results may be incomplete.",
-        octocode_engine::lsp::client::OPEN_READY_TIMEOUT_MS
+        octocode_lsp::client::OPEN_READY_TIMEOUT_MS
     )
 }
 
@@ -40,10 +40,10 @@ pub(super) const LIGHT_LOAD_NOTICE: &str = "This fetched checkout was loaded wit
 /// Say that the answering server loaded its workspace light
 /// ([`LspLanguageServerConfig::light_load`]).
 ///
-/// [`LspLanguageServerConfig::light_load`]: octocode_engine::lsp::types::LspLanguageServerConfig::light_load
+/// [`LspLanguageServerConfig::light_load`]: octocode_lsp::types::LspLanguageServerConfig::light_load
 pub(super) fn flag_light_load(
     result: &mut Value,
-    config: &octocode_engine::lsp::types::LspLanguageServerConfig,
+    config: &octocode_lsp::types::LspLanguageServerConfig,
 ) {
     if config.light_load && result.get("status") != Some(&"error".into()) {
         octocode_runtime_base::response::paging::push_notice(result, LIGHT_LOAD_NOTICE);
@@ -70,7 +70,7 @@ pub(super) fn response_scope(
     content_digest: String,
     observed: SystemTime,
     fingerprint: Option<&str>,
-) -> octocode_engine::lsp::client::ResponseScope {
+) -> octocode_lsp::client::ResponseScope {
     let generation = if SCOPED_OPERATIONS.contains(&lsp_search_query::op(query)) {
         let nanos = observed
             .duration_since(UNIX_EPOCH)
@@ -84,7 +84,7 @@ pub(super) fn response_scope(
     } else {
         content_digest
     };
-    octocode_engine::lsp::client::ResponseScope {
+    octocode_lsp::client::ResponseScope {
         generation,
         ..Default::default()
     }
@@ -104,7 +104,7 @@ pub(super) async fn scope_responses(
     // fingerprint digests a recently modified file's content, so observing
     // it at another instant would change the revision of an unchanged scope
     // once that file ages.
-    let pinned_observed = octocode_engine::lsp::client::RESPONSE_SCOPE
+    let pinned_observed = octocode_lsp::client::RESPONSE_SCOPE
         .try_with(|scope| observed_at(&scope.borrow().generation))
         .ok()
         .flatten();
@@ -122,7 +122,7 @@ pub(super) async fn scope_responses(
             None
         };
     let next = response_scope(query, digest, observed, fingerprint.as_deref());
-    Ok(octocode_engine::lsp::client::RESPONSE_SCOPE
+    Ok(octocode_lsp::client::RESPONSE_SCOPE
         .try_with(|scope| {
             let mut scope = scope.borrow_mut();
             if !scope.generation.is_empty() && scope.generation != next.generation {
@@ -187,7 +187,7 @@ pub(super) async fn seal_scope_revision(
             .map_or(0, |since| since.as_nanos());
         sealed.generation = format!("{nanos}{OBSERVED_AT}{UNSETTLED}");
     }
-    let _ = octocode_engine::lsp::client::RESPONSE_SCOPE.try_with(|scope| {
+    let _ = octocode_lsp::client::RESPONSE_SCOPE.try_with(|scope| {
         scope.borrow_mut().generation = sealed.generation;
     });
     Ok(())
@@ -256,7 +256,7 @@ pub(super) fn annotate_target(
     result: &mut Value,
     query: &LspSearchQuery,
     target: &Target,
-    config: &octocode_engine::lsp::types::LspLanguageServerConfig,
+    config: &octocode_lsp::types::LspLanguageServerConfig,
     scope: &scope::Scope,
     resolved_symbol: Option<Value>,
     stopped: &dyn Fn() -> bool,
@@ -300,7 +300,7 @@ pub(super) fn annotate_target(
 /// A server that registers for no file events makes no synchronization walk.
 pub(super) async fn sync_watched_files(
     scope: &scope::Scope,
-    client: &octocode_engine::lsp::client::NativeLspClient,
+    client: &octocode_lsp::client::NativeLspClient,
     cancel: &dyn CancellationCheck,
 ) -> Result<Option<scope::Walked>, LspFailure> {
     if !client.watches_files().await {
@@ -323,7 +323,7 @@ pub(super) async fn sync_watched_files(
                 let root = std::path::PathBuf::from(&scope.root);
                 let covered = scope.fingerprint_roots();
                 let update = blocking_cancellable(cancel, move |stopped| {
-                    octocode_engine::lsp::client::WatchedFileUpdate::new(
+                    octocode_lsp::client::WatchedFileUpdate::new(
                         &root,
                         &covered,
                         previous.as_ref(),

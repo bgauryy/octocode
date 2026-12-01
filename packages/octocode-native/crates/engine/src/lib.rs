@@ -27,7 +27,6 @@ pub mod fact_scan;
 pub mod graph;
 pub mod host;
 pub mod json_size;
-pub mod lsp;
 pub mod memory;
 pub mod minify;
 pub mod num;

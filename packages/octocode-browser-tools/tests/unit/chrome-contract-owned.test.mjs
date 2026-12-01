@@ -28,7 +28,9 @@ import {
   chromeRecipeOptions,
   chromeSchemaFor,
   chromeShapes,
+  resolveGuideTopic,
 } from '../../dist/contract.js';
+import { waitCondition } from '../../dist/engine/cdp-checks/plan-condition.mjs';
 
 const pkgRoot = join(import.meta.dirname, '../..');
 
@@ -308,6 +310,12 @@ describe('Chrome unified contract, instructions, and advertised surface', () => 
         .success,
       true
     );
+    assert.equal(resolveGuideTopic('sourcemaps'), 'scripts-and-sourcemaps');
+    assert.equal(resolveGuideTopic('coverage'), 'coverage-trace-flags');
+    assert.equal(resolveGuideTopic('stealth'), 'launch-stealth');
+    assert.equal(resolveGuideTopic('storage'), 'storage-and-network');
+    assert.equal(resolveGuideTopic('proxy'), 'cdp-proxy');
+    assert.equal(resolveGuideTopic('nonexistent-xyz'), undefined);
     assert.equal(
       schemaTool.safeParse({ command: 'run', topic: 'operating' }).success,
       false
@@ -427,7 +435,7 @@ describe('Chrome unified contract, instructions, and advertised surface', () => 
       assert.ok(section.includes(phrase));
     }
     assert.ok(section.split(/\s+/).length <= 130);
-    assert.ok(text.includes(reference));
+    assert.ok(text.split(/\s+/).includes(`${reference}.`));
 
     const marker = 'CDP map:';
     const block = text.slice(text.indexOf(marker), text.indexOf(heading));
@@ -575,5 +583,89 @@ describe('open.cookies, script, open/launch/proxy/flow/tabs/helper, and typed pl
         assert.match(key, /^[A-Z][A-Z_]*$/);
       }
     }
+  });
+
+  test('waitCondition fast-fails under 1500ms on closed dialog or virtualized grid instead of 8000ms timeout', async () => {
+    for (const [kind, probe] of [
+      [
+        'closed <dialog>',
+        {
+          ready: true,
+          complete: true,
+          url: 'https://example.test/app',
+          title: 'App',
+          bodyLen: 42,
+          inClosedDialog: true,
+          hasVirtualizedGrid: false,
+          matched: false,
+        },
+      ],
+      [
+        'virtualized grid',
+        {
+          ready: true,
+          complete: true,
+          url: 'https://example.test/grid',
+          title: 'Grid',
+          bodyLen: 120,
+          inClosedDialog: false,
+          hasVirtualizedGrid: true,
+          matched: false,
+        },
+      ],
+    ]) {
+      const t0 = Date.now();
+      await assert.rejects(
+        () =>
+          waitCondition(
+            { send: async () => ({ result: { value: probe } }) },
+            { text: 'Row 999' },
+            8000,
+            () => {}
+          ),
+        new RegExp(kind.replace('<dialog>', '<dialog>'))
+      );
+      const elapsed = Date.now() - t0;
+      assert.ok(elapsed < 1500, `${kind} fast-fail took ${elapsed}ms`);
+    }
+  });
+
+  test('waitCondition distinguishes static scrollable grids from virtualized grids and keeps dialog hints on short timeouts', async () => {
+    let capturedExpression = '';
+    await assert.rejects(
+      () =>
+        waitCondition(
+          {
+            send: async (_method, params) => {
+              capturedExpression = params.expression;
+              return {
+                result: {
+                  value: {
+                    ready: true,
+                    complete: true,
+                    url: 'https://example.test/dialog',
+                    title: 'Dialog',
+                    bodyLen: 20,
+                    inClosedDialog: true,
+                    hasVirtualizedGrid: false,
+                    matched: false,
+                  },
+                },
+              };
+            },
+          },
+          { text: 'Confirm' },
+          150,
+          () => {}
+        ),
+      /Condition timed out \(target is inside a closed <dialog>/
+    );
+    assert.equal(
+      capturedExpression.includes('scrollHeight > g.clientHeight + 32'),
+      false,
+      'static scrollable grids must not be treated as virtualized by overflow height alone'
+    );
+    assert.equal(capturedExpression.includes('aria-rowcount'), true);
+    assert.equal(capturedExpression.includes('data-virtualized'), true);
   });
 });

@@ -271,13 +271,15 @@ impl Runs {
             + READ_KEY_CHARS
             + READ_ENTRY_CHARS
             + MATCH_COUNT_CHARS
-            + total.to_string().len();
+            + octocode_engine::json_size::decimal_digits(*total);
         // Each listed entry, and each hit's number when `matchedLines` lists them.
         let entries = prefix(lines.iter().map(|line| utf16_units(line).unwrap_or(0) + 1));
         let numbered_hits = lines.len() > matched.len();
         let hit_numbers = prefix(matched.iter().map(|hit| {
             if numbered_hits {
-                hit.to_string().len() + 1
+                octocode_engine::json_size::decimal_digits(
+                    usize::try_from(*hit).unwrap_or(usize::MAX),
+                ) + 1
             } else {
                 0
             }

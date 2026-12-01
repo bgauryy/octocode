@@ -871,7 +871,25 @@ fn not_on_registry(
         ),
     )
     .with_status(404);
-    error.hints = vec!["Check the name and ecosystem as the manifest spells them.".to_owned()];
+    let lowercase_npm = (kind == octocode_contract_types::ArtifactType::Npm
+        && name.bytes().any(|b| b.is_ascii_uppercase()))
+    .then(|| name.to_ascii_lowercase());
+    error.hints = match &lowercase_npm {
+        Some(lower) => vec![format!(
+            "npm package names are lowercase; retry with packageName \"{lower}\"."
+        )],
+        None => vec!["Check the name and ecosystem as the manifest spells them.".to_owned()],
+    };
+    let package_query = |candidate: &str| {
+        let mut row = package.brief.clone();
+        row.insert("operation".into(), json!("package"));
+        row.insert("ecosystem".into(), json!(package.ecosystem.to_string()));
+        row.insert("packageName".into(), json!(candidate));
+        if let Some(version) = package.version {
+            row.insert("version".into(), json!(version));
+        }
+        Value::Object(row)
+    };
     if let Some(near) = near.filter(|near| !near.names.is_empty()) {
         let limit =
             octocode_runtime_base::contracts::batch_limit(ToolId::SecurityCheck).unwrap_or(1);
@@ -888,37 +906,59 @@ fn not_on_registry(
                 more => format!(", and {more} more with fewer"),
             }
         );
-        let queries = read
-            .iter()
-            .map(|(other, _)| {
-                let mut row = package.brief.clone();
-                row.insert("operation".into(), json!("package"));
-                row.insert("ecosystem".into(), json!(package.ecosystem.to_string()));
-                row.insert("packageName".into(), json!(other));
-                Value::Object(row)
-            })
-            .collect::<Vec<_>>();
+        let mut queries = Vec::new();
+        if let Some(lower) = &lowercase_npm
+            && !read.iter().any(|(other, _)| other == lower)
+        {
+            queries.push(package_query(lower));
+        }
+        for (other, _) in read {
+            if queries.len() >= limit {
+                break;
+            }
+            let mut row = package.brief.clone();
+            row.insert("operation".into(), json!("package"));
+            row.insert("ecosystem".into(), json!(package.ecosystem.to_string()));
+            row.insert("packageName".into(), json!(other));
+            queries.push(Value::Object(row));
+        }
         error.calls = Some(Box::new(json!({
             "repair": Continuation::related_input(ToolId::SecurityCheck, json!({ "queries": queries })).build()
         })));
         return error;
     }
+    let mut calls = serde_json::Map::new();
+    if let Some(lower) = &lowercase_npm {
+        calls.insert(
+            "repair".into(),
+            Continuation::related_input(
+                ToolId::SecurityCheck,
+                json!({ "queries": [package_query(lower)] }),
+            )
+            .build(),
+        );
+    }
     // PyPI has no keyword search to broaden an unknown name into.
     if kind != octocode_contract_types::ArtifactType::Pypi {
+        let target_name = lowercase_npm.as_deref().unwrap_or(name);
         // A scoped npm name: npm's search lists its scope's packages.
         let keyword = match kind {
-            octocode_contract_types::ArtifactType::Npm if name.starts_with('@') => {
-                name.split('/').next().unwrap_or(name)
+            octocode_contract_types::ArtifactType::Npm if target_name.starts_with('@') => {
+                target_name.split('/').next().unwrap_or(target_name)
             }
-            _ => name,
+            _ => target_name,
         };
         let mut search = package.brief.clone();
         search.insert("operation".into(), json!("search"));
         search.insert("ecosystem".into(), json!(kind));
         search.insert("keywords".into(), json!([keyword]));
-        error.calls = Some(Box::new(json!({
-            "broadenSearch": Continuation::related(ToolId::ArtifactSearch, Value::Object(search)).build()
-        })));
+        calls.insert(
+            "broadenSearch".into(),
+            Continuation::related(ToolId::ArtifactSearch, Value::Object(search)).build(),
+        );
+    }
+    if !calls.is_empty() {
+        error.calls = Some(Box::new(Value::Object(calls)));
     }
     error
 }
@@ -942,6 +982,12 @@ fn unregistered_answer(
             package.name,
             sentence(&error.message)
         );
+        if kind == octocode_contract_types::ArtifactType::Npm
+            && package.name.starts_with('@')
+            && package.name.bytes().any(|b| b.is_ascii_uppercase())
+        {
+            attach_lowercase_npm_repair(package, &mut error);
+        }
         return Err(error);
     }
     if results.iter().any(|result| !result.advisories.is_empty()) {
@@ -952,6 +998,36 @@ fn unregistered_answer(
         package,
         near.and_then(|near| near.as_ref().ok()),
     ))
+}
+
+fn attach_lowercase_npm_repair(package: &Package<'_>, error: &mut ArtifactError) {
+    let lower = package.name.to_ascii_lowercase();
+    if resolve_query(
+        octocode_contract_types::ArtifactType::Npm,
+        &lower,
+        package.version,
+    )
+    .is_ok()
+    {
+        let hint = format!("npm package names are lowercase; retry with packageName \"{lower}\".");
+        if !error.hints.contains(&hint) {
+            error.hints.push(hint);
+        }
+        let mut row = package.brief.clone();
+        row.insert("operation".into(), json!("package"));
+        row.insert("ecosystem".into(), json!(package.ecosystem.to_string()));
+        row.insert("packageName".into(), json!(lower));
+        if let Some(version) = package.version {
+            row.insert("version".into(), json!(version));
+        }
+        error.calls = Some(Box::new(json!({
+            "repair": Continuation::related_input(
+                ToolId::SecurityCheck,
+                json!({ "queries": [Value::Object(row)] }),
+            )
+            .build()
+        })));
+    }
 }
 
 /// The anonymous read of the public registry: the one resolve path, with no
@@ -981,7 +1057,18 @@ async fn confirm(
             },
         ));
     };
-    let resolve = resolve_query(kind, name, package.version)?;
+    let resolve = match resolve_query(kind, name, package.version) {
+        Ok(resolve) => resolve,
+        Err(mut error) => {
+            if kind == octocode_contract_types::ArtifactType::Npm
+                && name.bytes().any(|b| b.is_ascii_uppercase())
+                && error.code != ErrorCode::Cancelled
+            {
+                attach_lowercase_npm_repair(package, &mut error);
+            }
+            return Err(error);
+        }
+    };
     let page = match execute_artifact(&resolve, &context(net)).await {
         Ok(page) => page,
         // The package is public and this version is not: OSV hears the name,
@@ -1012,6 +1099,13 @@ async fn confirm(
                 "{} Advisories were not checked; nothing was sent to OSV.",
                 sentence(&error.message)
             );
+            if kind == octocode_contract_types::ArtifactType::Npm
+                && name.starts_with('@')
+                && name.bytes().any(|b| b.is_ascii_uppercase())
+                && error.code != ErrorCode::Cancelled
+            {
+                attach_lowercase_npm_repair(package, &mut error);
+            }
             return Err(error);
         }
     };

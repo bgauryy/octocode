@@ -264,7 +264,8 @@ function planPrune(targetRoot, records) {
     const file = path.join(dir, name);
     if (!inside(targetRoot, file) || !fs.existsSync(file)) return;
     if (!plan.has(dir)) plan.set(dir, []);
-    plan.get(dir).push(name);
+    const entries = plan.get(dir);
+    if (!entries.includes(name)) entries.push(name);
   };
   const covered = [...uplifted.keys()].filter(dir => inside(targetRoot, dir) && fs.existsSync(dir)).sort();
   for (const profileDir of covered) {

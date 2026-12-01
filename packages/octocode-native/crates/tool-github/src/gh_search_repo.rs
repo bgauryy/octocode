@@ -29,6 +29,15 @@ use owner_listing::{OwnerListing, owner_listing};
 use page::RepoPage;
 use rows::{repository_row, wanted_topics};
 
+/// Exact repository page `query` reads (`operation: get`), so a batch sharing
+/// `(owner, repo)` asks `GET /repos/{owner}/{repo}` once.
+pub fn warm_repository(query: &serde_json::Value) -> Option<(String, String)> {
+    match serde_json::from_value::<GhSearchRepoQuery>(query.clone()).ok()? {
+        GhSearchRepoQuery::Get(q) => Some((q.owner.to_string(), q.repo.to_string())),
+        _ => None,
+    }
+}
+
 /// Run one ghSearchRepo row.
 pub async fn run(
     provider: &GitHubProvider,

@@ -13,8 +13,8 @@ use super::failure::LspFailure;
 use super::source::read_bounded_source;
 use octocode_contract_types::ErrorCode;
 use octocode_engine::graph::{GraphFactCode, GraphFactsDocument};
-use octocode_engine::lsp::resolver::canonical_symbol_name;
-use octocode_engine::lsp::types::{LspCodeSnippet, LspExactPosition, LspRange};
+use octocode_lsp::resolver::canonical_symbol_name;
+use octocode_lsp::types::{LspCodeSnippet, LspExactPosition, LspRange};
 use octocode_engine::signatures::TYPE_DECLARATION_KINDS;
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -55,7 +55,7 @@ async fn scan_workspace(
     else {
         return Ok(None);
     };
-    let language = octocode_engine::lsp::config::detect_language_id(&declaration.path);
+    let language = octocode_lsp::config::detect_language_id(&declaration.path);
     let wanted = canonical_symbol_name(language.as_deref(), base);
     let Some(files) = scope.text_files(wanted, policy, cancel).await? else {
         return Ok(None);
@@ -115,8 +115,8 @@ async fn reaching(
         .filter(|file| **file == anchor || reaches(file))
         .cloned()
         .collect::<BTreeSet<_>>();
-    let language = octocode_engine::lsp::config::detect_language_id(&anchor);
-    if octocode_engine::lsp::family::is_typescript_family(language.as_deref()) {
+    let language = octocode_lsp::config::detect_language_id(&anchor);
+    if octocode_lsp::family::is_typescript_family(language.as_deref()) {
         return super::importers::reachable_files(
             scope,
             (&anchor, base, scanned),
@@ -291,7 +291,7 @@ pub(super) async fn scan_for(
     };
     // A subtype that declares the member spells its name: the files that
     // spell it hold every such declaration.
-    let language = octocode_engine::lsp::config::detect_language_id(&declaration.path);
+    let language = octocode_lsp::config::detect_language_id(&declaration.path);
     let member = canonical_symbol_name(language.as_deref(), member);
     let Some(files) = scope.text_files(member, policy, cancel).await? else {
         return Ok(None);
@@ -360,7 +360,7 @@ pub(super) fn type_node(
             )
         })?;
     Ok(serde_json::json!({
-        "uri": octocode_engine::lsp::uri::path_to_uri(path).map_err(|error| error.to_string())?,
+        "uri": octocode_lsp::uri::path_to_uri(path).map_err(|error| error.to_string())?,
         "name": declaration.name, "kind": declaration.kind,
         "range": declaration.range, "selectionRange": declaration.selection_range
     }))
@@ -392,7 +392,7 @@ pub(super) fn impl_node(
         // The innermost: an impl nested in a function body of another.
         .max_by(|left, right| left.range.start.cmp(&right.range.start))?;
     Some(serde_json::json!({
-        "uri": octocode_engine::lsp::uri::path_to_uri(path).ok()?,
+        "uri": octocode_lsp::uri::path_to_uri(path).ok()?,
         "name": declaration.name, "kind": declaration.kind,
         "range": declaration.range, "selectionRange": declaration.selection_range
     }))
@@ -405,7 +405,7 @@ pub(super) fn named_by_impls(node: &serde_json::Value, path: &str) -> bool {
     matches!(
         node.get("kind").and_then(serde_json::Value::as_str),
         Some("struct" | "enum")
-    ) && octocode_engine::lsp::config::detect_language_id(path).as_deref() == Some("rust")
+    ) && octocode_lsp::config::detect_language_id(path).as_deref() == Some("rust")
 }
 
 pub(super) fn direct_bases(
@@ -480,16 +480,21 @@ pub(super) fn direct_bases(
                 .ok_or_else(|| "Heritage name unavailable".to_owned())?;
             let mut from = 0;
             let mut positions = Vec::new();
-            while let Some(found) = text[from..].find(&edge.to) {
+            while let Some(found) = text.get(from..).and_then(|tail| tail.find(&edge.to)) {
                 let offset = from + found;
                 let suffix = offset + edge.to.len();
-                let column = u32::try_from(text[..offset].encode_utf16().count())
-                    .map_err(|error| error.to_string())?;
+                let column = u32::try_from(
+                    text.get(..offset)
+                        .unwrap_or_default()
+                        .encode_utf16()
+                        .count(),
+                )
+                .map_err(|error| error.to_string())?;
                 if column >= start
                     && column < end
                     && octocode_engine::text::is_whole_word(text.as_bytes(), offset, suffix)
                 {
-                    let prefix = &edge.to[..edge.to.len() - leaf.len()];
+                    let prefix = edge.to.strip_suffix(leaf).unwrap_or_default();
                     positions.push(
                         column
                             + u32::try_from(prefix.encode_utf16().count())

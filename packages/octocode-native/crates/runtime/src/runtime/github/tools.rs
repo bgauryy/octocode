@@ -190,7 +190,34 @@ impl GitHubServices {
         match gh_clone_repo::run(&self.provider, query, Ok(request), &setup).await {
             Ok(mut result) => {
                 result.location.lsp_trust_fetched_code = self.lsp_trust_fetched_code;
-                DomainResult::payload(serde_json::to_value(result).unwrap_or_default(), None)
+                if result.files > 0 {
+                    let view =
+                        octocode_runtime_base::response::result::Continuation::related_input(
+                            octocode_runtime_base::id::ToolId::StructureSearch,
+                            serde_json::json!({
+                                "queries": [{ "path": result.location.path }]
+                            }),
+                        )
+                        .build();
+                    match result.calls.as_mut().and_then(Value::as_object_mut) {
+                        Some(map) => {
+                            map.entry("viewClone".to_owned()).or_insert(view);
+                        }
+                        None => {
+                            result.calls = Some(serde_json::json!({ "viewClone": view }));
+                        }
+                    }
+                }
+                let mut payload = serde_json::to_value(&result).unwrap_or_default();
+                if result.files == 0 {
+                    octocode_runtime_base::response::paging::push_warnings(
+                        &mut payload,
+                        [String::from(
+                            "The checkout completed with 0 regular files outside .git under the requested scope (only symlinks, withheld credential files, or an empty directory matched).",
+                        )],
+                    );
+                }
+                DomainResult::payload(payload, None)
             }
             Err(CloneFailure::Provider(error)) => provider_error(error),
             Err(CloneFailure::Clone(error)) => {

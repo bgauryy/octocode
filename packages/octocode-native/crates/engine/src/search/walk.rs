@@ -31,6 +31,7 @@ mod global_ignore;
 mod ignore_rules;
 pub(crate) mod ordered;
 pub(crate) mod read_ahead;
+pub mod snapshot;
 
 pub use entry_rule::is_hidden_name;
 pub(crate) use entry_rule::{EntryRule, Skipped};
@@ -42,6 +43,7 @@ pub use ignore_rules::{
     checkout_git_dir, common_git_dir, external_ignore_inputs, external_ignore_inputs_with,
 };
 pub(crate) use ordered::{Judge, OrderedWalk, Probe, Step, listed, listed_rules};
+pub use snapshot::{SkipReason, SnapshotStep, WalkSnapshot};
 
 /// A walk's cancellation: polled between entries; `true` ends the walk.
 pub type Stop<'a> = dyn Fn() -> bool + Sync + 'a;
@@ -219,7 +221,7 @@ impl RootedPrune {
             || self
                 .repository
                 .get_or_init(|| {
-                    let rules = IgnoreRules::with_global(&self.root, self.global);
+                    let rules = IgnoreRules::with_global(&self.root, self.global.clone());
                     rules.in_repository().then_some(rules)
                 })
                 .as_ref()

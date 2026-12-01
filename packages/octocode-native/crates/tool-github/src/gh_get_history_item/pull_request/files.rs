@@ -43,13 +43,13 @@ pub(in crate::gh_get_history_item) struct FileOutcome {
 /// without a patch, so each page leads to the source of its own. A later
 /// patch window of a page repeats none of it.
 fn lead_files(query: &HistoryItemRequest, loaded: &[Value]) -> Option<Vec<Value>> {
-    if gh_get_history_item_query::char_offset(query).is_some() {
+    if gh_get_history_item_query::char_offset(query).is_some_and(|offset| offset > 0) {
         return None;
     }
     Some(
         loaded
             .iter()
-            .filter(|file| file.get("patch").is_none())
+            .filter(|file| !crate::gh_get_history_item::inventory::has_patch_text(file))
             .cloned()
             .collect(),
     )

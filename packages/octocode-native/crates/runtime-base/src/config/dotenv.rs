@@ -41,17 +41,17 @@ pub fn parse_env(text: Option<&str>) -> BTreeMap<String, String> {
             .strip_prefix("export ")
             .map(str::trim)
             .unwrap_or(trimmed);
-        let Some(eq) = normalized.find('=') else {
+        let Some((raw_key, raw_value)) = normalized.split_once('=') else {
             continue;
         };
-        let key = normalized[..eq].trim();
+        let key = raw_key.trim();
         if key.is_empty() {
             continue;
         }
         // Strip at most ONE leading and ONE trailing quote, independently:
         // `trim_*_matches` would strip all or mismatched quotes and corrupt a
         // value like `"'v'"` (it keeps `'v'`).
-        let trimmed_value = normalized[eq + 1..].trim();
+        let trimmed_value = raw_value.trim();
         let trimmed_value = trimmed_value
             .strip_prefix(['"', '\''])
             .unwrap_or(trimmed_value);

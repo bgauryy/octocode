@@ -299,7 +299,7 @@ export function createDomOperations(options: DomOptions = {}) {
         const waited = step.waitTarget
           ? await locateWhenReady(cdp, step, ctx)
           : null;
-        const { hit, ms } = waited
+        const { hit, ms, reason } = waited
           ? {
               hit:
                 waited.details.found &&
@@ -309,9 +309,10 @@ export function createDomOperations(options: DomOptions = {}) {
                   ? waited.label
                   : null,
               ms: null,
+              reason: waited.details.error ?? null,
             }
           : await waitForText(cdp, step.value || WAIT_TEXT, ctx);
-        const timeout = `WAIT_TIMEOUT none of ${waitTargetLabel(step, WAIT_TEXT)} appeared within ${WAIT_MS}ms`;
+        const timeout = `WAIT_TIMEOUT none of ${waitTargetLabel(step, WAIT_TEXT)} appeared within ${reason ? (ms ?? WAIT_MS) : WAIT_MS}ms${reason ? ` (${reason})` : ''}`;
         emit(
           hit
             ? `[WAIT] ${prefix}found ${JSON.stringify(hit)} after ${ms}ms`

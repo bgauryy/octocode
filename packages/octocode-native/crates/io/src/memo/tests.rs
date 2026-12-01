@@ -79,7 +79,7 @@ fn removal_paths_drop_values_after_releasing_the_memo_lock() {
             "sweep" => {
                 budget.sweep(start + ttl);
             }
-            _ => unreachable!(),
+            _ => panic!("unexpected entry"),
         }
         assert_eq!(*observations.lock().unwrap(), [true], "{operation}");
         assert_eq!(memo.contents().1, budget.used(), "{operation}: accounting");

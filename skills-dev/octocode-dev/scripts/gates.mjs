@@ -3,7 +3,8 @@
 //
 // A small dependency graph instead of a hand-written chain of commands:
 //   1. build        the host binary every later gate reads
-//   2. side by side lint, contract check, config tests, docs, skills, the Rust suite
+//   2. side by side lint, deny, shear, native script tests, docs:rust, contract check,
+//                   config tests, docs, skills, the Rust suite
 //                   (cargo work queues on the machine-wide build slots by itself)
 //   3. core         the sibling core's tests and typecheck, alone: they time out
 //                   when they share the machine with the Rust suite
@@ -34,6 +35,10 @@ export const STAGES = [
   [{ name: 'build:dev', run: dev('build:dev'), fact: last(/^build: .*$/gm), stops: true }],
   [
     { name: 'check', run: dev('check'), fact: last(/^rust-lint: .*$/gm) },
+    { name: 'deny', run: yarn('workspace', '@octocodeai/octocode-native', 'deny'), fact: last(/^advisories .*$/gm) },
+    { name: 'shear', run: yarn('workspace', '@octocodeai/octocode-native', 'shear') },
+    { name: 'native scripts', run: yarn('workspace', '@octocodeai/octocode-native', 'test:scripts'), fact: last(/ℹ pass \d+/gm) },
+    { name: 'docs:rust', run: dev('docs:rust') },
     { name: 'check:tool-contract', run: yarn('workspace', '@octocodeai/config', 'check:tool-contract') },
     { name: 'config tests', run: yarn('workspace', '@octocodeai/config', 'test'), fact: last(/Tests\s+.*$/gm) },
     { name: 'docs:verify', run: dev('docs:verify') },

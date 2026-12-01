@@ -31,9 +31,10 @@ for (const mode of ['domains', 'hits'])
         import.meta.url
       );
       // Only the Chrome schema transport is replaced; routing, shaping and MCP readers are real.
+      writeFileSync(join(engine, 'schema.json'), JSON.stringify(schema));
       writeFileSync(
         join(engine, 'cdp-schema.mjs'),
-        `export * from ${JSON.stringify(originalSchema.href)}; export async function loadSchema(){return ${JSON.stringify(schema)}};\n`
+        `import { readFileSync } from 'node:fs'; export * from ${JSON.stringify(originalSchema.href)}; export async function loadSchema(){return JSON.parse(readFileSync(new URL('./schema.json', import.meta.url), 'utf8'))};\n`
       );
       const response = await client.callTool({
         name: 'protocol',

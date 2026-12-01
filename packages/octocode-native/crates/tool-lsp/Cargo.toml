@@ -35,9 +35,10 @@ url = { workspace = true }
 reqwest = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
-# `.gitignore` matching for graphBuild scans (already in the tree via the engine).
+# `.gitignore` matching for lspSearch file walks (already in the tree via the engine).
 ignore = { workspace = true }
 octocode-engine = { path = "../engine" }
+octocode-lsp = { path = "../lsp" }
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "sync", "time", "signal", "process", "io-util"] }
 octocode-tools-shared = { path = "../tools-shared" }
 

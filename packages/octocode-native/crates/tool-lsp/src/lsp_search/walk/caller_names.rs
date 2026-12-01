@@ -7,7 +7,7 @@ use crate::lsp_search::cancellable;
 use crate::lsp_search::failure::LspFailure;
 use crate::lsp_search::render::{decode_uri_path, uri_to_path};
 use crate::lsp_search::source::SourceCache;
-use octocode_engine::lsp::client::NativeLspClient;
+use octocode_lsp::client::NativeLspClient;
 use octocode_engine::symbol_kind;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use serde_json::{Value, json};

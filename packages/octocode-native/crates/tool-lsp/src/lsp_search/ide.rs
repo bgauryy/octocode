@@ -109,7 +109,7 @@ impl Request<'_> {
                 lock::Discovery::Found(lock) => lock,
             };
         let bridge = Bridge::of(&lock, ends);
-        let Ok(uri) = octocode_engine::lsp::uri::path_to_uri(path) else {
+        let Ok(uri) = octocode_lsp::uri::path_to_uri(path) else {
             return Ok(None);
         };
         let mut sources = super::SourceCache::new(paths);

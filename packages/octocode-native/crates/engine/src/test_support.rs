@@ -1,7 +1,36 @@
 //! Fixtures shared by the engine's unit tests.
 use std::path::{Path, PathBuf};
 
-pub(crate) mod clock;
+pub(crate) mod clock {
+    use crate::scan_budget::{WalkClock, WalkNow};
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::Duration;
+
+    /// A walk's clock that stands still until the test moves it, so a time
+    /// budget is spent at the same entry however slowly the machine runs.
+    #[derive(Clone)]
+    pub(crate) struct ManualWalkClock(Arc<Mutex<std::time::Instant>>);
+
+    impl ManualWalkClock {
+        pub(crate) fn new() -> Self {
+            Self(Arc::new(Mutex::new(std::time::Instant::now())))
+        }
+
+        /// Moves the clock forward by `by`.
+        pub(crate) fn advance(&self, by: Duration) {
+            let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            *now += by;
+        }
+
+        /// The clock to hand the walk or scan under test.
+        pub(crate) fn walk_clock(&self) -> WalkClock {
+            let now = Arc::clone(&self.0);
+            let reading: Arc<WalkNow> =
+                Arc::new(move || *now.lock().unwrap_or_else(PoisonError::into_inner));
+            WalkClock::from(reading)
+        }
+    }
+}
 
 /// A fresh temporary directory, removed (with everything under it) on drop.
 /// `.0` is its path; it also derefs to a [`Path`].

@@ -41,9 +41,7 @@ pub fn continued_page(
 /// `continuationChannels` like [`insert_walk`].
 pub fn walk_query(query: impl Into<octocode_contract_types::ToolQuery>) -> Continuation {
     let query = query.into();
-    let Some(tool) = ToolId::from_name(query.tool_name()) else {
-        unreachable!("a generated ToolQuery variant names a runtime tool");
-    };
+    let tool = ToolId::from_query(&query);
     assert_row_walk(tool);
     Continuation::continued_query(query)
 }

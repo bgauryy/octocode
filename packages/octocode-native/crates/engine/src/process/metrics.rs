@@ -115,7 +115,7 @@ fn cpu_time(pid: u32) -> Option<Duration> {
 /// On Linux a reaped child's time also reaches its parent's `cutime`, so it
 /// can be counted twice, once; the clock only has to grow when work was done.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub(crate) struct TreeCpuClock {
+pub struct TreeCpuClock {
     root: u32,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     seen: std::sync::Mutex<SeenCpu>,
@@ -132,7 +132,8 @@ pub(super) struct SeenCpu {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl TreeCpuClock {
-    pub(crate) fn new(root: u32) -> Self {
+    #[must_use]
+    pub fn new(root: u32) -> Self {
         Self {
             root,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -142,13 +143,15 @@ impl TreeCpuClock {
 
     /// `None` when the root process itself cannot be read (it exited).
     #[cfg(windows)]
-    pub(crate) fn read(&self) -> Option<Duration> {
+    #[must_use]
+    pub fn read(&self) -> Option<Duration> {
         cpu_time(self.root)
     }
 
     /// `None` when the root process itself cannot be read (it exited).
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(crate) fn read(&self) -> Option<Duration> {
+    #[must_use]
+    pub fn read(&self) -> Option<Duration> {
         let mut now = std::collections::HashMap::from([(self.root, cpu_time(self.root)?)]);
         for pid in descendants(self.root)
             .into_iter()
@@ -231,7 +234,8 @@ fn cpu_time(root: u32) -> Option<Duration> {
 /// Memory held by `root` plus every descendant, in bytes (see
 /// [`memory_bytes`]); `None` when `root` itself cannot be read (it exited).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) fn tree_memory_bytes(root: u32) -> Option<u64> {
+#[must_use]
+pub fn tree_memory_bytes(root: u32) -> Option<u64> {
     let own = memory_bytes(root)?;
     Some(
         descendants(root)

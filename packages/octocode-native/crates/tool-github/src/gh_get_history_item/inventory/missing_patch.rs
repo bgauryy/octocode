@@ -48,14 +48,21 @@ pub(in crate::gh_get_history_item) fn missing_patch_reason(file: &Value) -> Opti
     })
 }
 
+/// Whether a changed file entry carries non-empty unified diff text.
+pub(in crate::gh_get_history_item) fn has_patch_text(file: &Value) -> bool {
+    file.get("patch")
+        .and_then(Value::as_str)
+        .is_some_and(|patch| !patch.is_empty())
+}
+
 /// Whether a changed file GitHub sent without a patch has source a read
 /// reaches: a REST entry (it carries a blob `sha`) whose patch was too large
 /// or omitted. A binary file has no text to read, a withheld file's text is
 /// kept out by the path policy, and a GraphQL node says nothing about its
 /// patch.
 pub(in crate::gh_get_history_item) fn source_readable_without_patch(file: &Value) -> bool {
-    file.get("patch").is_none()
-        && file.get("sha").is_some()
+    !has_patch_text(file)
+        && file.get("sha").and_then(Value::as_str).is_some()
         && matches!(missing_patch_reason(file), Some("tooLarge" | "omitted"))
 }
 
@@ -82,7 +89,7 @@ pub(super) fn is_binary_name(path: &str) -> bool {
 /// line counts either). A withheld credential file says so wherever it was
 /// read.
 pub(super) fn inventory_patch_flag(row: &mut Value, file: &Value) {
-    if file.get("patch").is_some() {
+    if has_patch_text(file) {
         return;
     }
     let reason = missing_patch_reason(file)

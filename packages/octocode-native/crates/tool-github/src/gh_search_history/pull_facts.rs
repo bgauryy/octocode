@@ -89,9 +89,11 @@ pub(super) async fn read(
     if items.is_empty() || !wanted.any() {
         return Ok(None);
     }
+    let mut seen = std::collections::HashSet::new();
     let ids = items
         .iter()
         .filter_map(|item| item.get("node_id")?.as_str().map(str::to_owned))
+        .filter(|id| seen.insert(id.clone()))
         .collect::<Vec<_>>();
     let nodes = if ids.is_empty() || !transport.graphql_available(context) {
         HashMap::new()

@@ -79,8 +79,10 @@ interface Arguments {
   durationMs?: number;
   trace: boolean;
   managed: boolean;
+  autoSession: boolean;
   compact: boolean;
   help: boolean;
+  usedFlags: Set<string>;
   args: string[];
 }
 
@@ -89,8 +91,8 @@ const VALUE_FLAGS: Record<string, TextOption | 'durationMs'> = {
   '--workspace': 'workspace', '--database': 'database', '--session': 'session', '--vendor': 'vendor', '--model': 'model',
   '--name': 'name', '--prompt': 'prompt', '--tools': 'tools', '--duration-ms': 'durationMs',
 };
-const SWITCHES: Record<string, 'trace' | 'managed' | 'compact' | 'help'> = { '--trace': 'trace', '--managed': 'managed', '--compact': 'compact', '--help': 'help', '-h': 'help' };
-const USAGE = 'usage: agents-communication [--workspace WORKSPACE] [--database DATABASE] [--session SESSION] [--vendor VENDOR] [--model MODEL] [--name NAME] [--prompt PROMPT] [--tools TOOLS] [--duration-ms DURATION_MS] [--trace] [--managed] [--compact] [-h] [-V] [args ...]';
+const SWITCHES: Record<string, 'trace' | 'managed' | 'autoSession' | 'compact' | 'help'> = { '--trace': 'trace', '--managed': 'managed', '--auto-session': 'autoSession', '--compact': 'compact', '--help': 'help', '-h': 'help' };
+const USAGE = 'usage: agents-communication [--workspace WORKSPACE] [--database DATABASE] [--session SESSION] [--vendor VENDOR] [--model MODEL] [--name NAME] [--prompt PROMPT] [--tools TOOLS] [--duration-ms DURATION_MS] [--trace] [--managed] [--auto-session] [--compact] [-h] [-V] [args ...]';
 const NEGATIVE_NUMBER = /^-\d+$|^-\d*\.\d+$/;
 
 /** Whether a token reads as an option: it starts with a dash, is not a lone dash, a negative number or text with a space. */
@@ -100,7 +102,7 @@ function optionLike(token: string): boolean {
 
 /** Parses the command line with positionals and options in any order; `-V` is handled by the caller. */
 function parseArguments(argv: readonly string[]): Arguments | 'version' {
-  const result: Arguments = { workspace: '.', trace: false, managed: false, compact: false, help: false, args: [] };
+  const result: Arguments = { workspace: '.', trace: false, managed: false, autoSession: false, compact: false, help: false, usedFlags: new Set(), args: [] };
   const extras: string[] = [];
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index]!;
@@ -113,6 +115,7 @@ function parseArguments(argv: readonly string[]): Arguments | 'version' {
     const flag = equals < 0 ? token : token.slice(0, equals);
     const inline = equals < 0 ? undefined : token.slice(equals + 1);
     if (Object.hasOwn(VALUE_FLAGS, flag)) {
+      result.usedFlags.add(flag.slice(2));
       const property = VALUE_FLAGS[flag]!;
       let value = inline;
       if (value === undefined) {
@@ -127,6 +130,7 @@ function parseArguments(argv: readonly string[]): Arguments | 'version' {
       } else result[property] = value;
     } else if (Object.hasOwn(SWITCHES, flag)) {
       if (inline !== undefined) throw new UsageError(`argument ${flag}: ignored explicit argument '${inline}'`);
+      if (flag.startsWith('--')) result.usedFlags.add(flag.slice(2));
       result[SWITCHES[flag]!] = true;
     } else if (optionLike(token)) extras.push(token);
     else result.args.push(token);
@@ -197,19 +201,26 @@ async function capability(command: string, json: string | undefined, args: Argum
   } finally { store.close(); }
 }
 
+const DB_ACTIONS = ['info', 'protocol', 'export', 'retention', 'compact'];
+
 /** Refuse flags outside their owning command before opening storage. */
-function validateFlags(argv: readonly string[], args: Arguments, command: string, rest: readonly string[]): void {
+function validateFlags(args: Arguments, command: string, rest: readonly string[]): void {
   if (args.compact && !(command === 'schema' && rest.length === 1 && rest[0] === 'types')) throw new ValidationError('--compact is supported only for schema types');
   if (args.managed && command !== 'mcp') throw new ValidationError('--managed is supported only for mcp');
+  if (args.autoSession && command !== 'mcp') throw new ValidationError('--auto-session is supported only for mcp');
+  if (args.autoSession && (args.managed || args.session !== undefined)) throw new ValidationError('--auto-session cannot be combined with --managed or --session');
   if (args.tools !== undefined) {
     if (!['mcp', 'run'].includes(command) && !(command === 'schema' && rest.length === 1 && rest[0] === 'tools')) throw new ValidationError('--tools is supported only for mcp, run, and schema tools');
     catalog.selectedTools(args.tools);
   }
+  if (command === 'db' && !DB_ACTIONS.includes(rest[0] ?? '')) {
+    throw new ValidationError('Use db info, db protocol, db export, db retention, or db compact');
+  }
   // Reject flags the selected operation cannot consume before opening storage.
   const name = command === 'db' || (command === 'schema' && rest.length === 1 && rest[0] === 'tools') || (command === 'inbox' && rest[0] === 'wait') ? args.args.slice(0, 2).join(' ') : command;
   const allowed = new Set<string>([...(catalog.definition(name).cliFlags ?? []), 'help', 'version']);
-  for (const token of argv) {
-    if (token.startsWith('--') && !allowed.has(token.slice(2).split('=', 1)[0]!)) throw new ValidationError(`${token.split('=', 1)[0]} is not supported for ${name}`);
+  for (const flag of args.usedFlags) {
+    if (!allowed.has(flag)) throw new ValidationError(`--${flag} is not supported for ${name}`);
   }
 }
 
@@ -220,7 +231,7 @@ async function run(argv: readonly string[], context: Context): Promise<void> {
   const args = parsed;
   if (args.help || !args.args.length) return output(context, args.args.length ? catalog.definition(args.args.join(' ')) : catalog.help());
   const [command = '', ...rest] = args.args;
-  validateFlags(argv, args, command, rest);
+  validateFlags(args, command, rest);
   const runtime = delivery(context);
   const packageRoot = dirname(dirname(context.entry));
   if (command === 'skill') {

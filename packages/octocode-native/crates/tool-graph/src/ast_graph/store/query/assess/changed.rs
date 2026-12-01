@@ -137,7 +137,20 @@ fn git_output(
     args: &[&str],
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 ) -> Result<octocode_tools_shared::bounded_process::BoundedOutput, GraphOutput> {
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "local git status/diff runs with cleared CALL_ENV allowlist, fsmonitor=false, and hooks disabled via run_bounded"
+        )
+    )]
     let mut command = std::process::Command::new("git");
+    command.env_clear();
+    for key in octocode_engine::process_env::CALL_ENV {
+        if let Some(val) = std::env::var_os(key) {
+            command.env(key, val);
+        }
+    }
     command
         .arg("-C")
         .arg(root)

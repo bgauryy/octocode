@@ -436,6 +436,38 @@ function readyToReport(step: DomStep, d: StepDetails) {
   );
 }
 
+/** Fast-fail probe for unmounted virtualized rows or closed `<dialog>` containers on idle pages. */
+export async function probeUnmountedWaitReason(
+  cdp: Pick<Session, 'send'>,
+  query: { selector?: string; texts?: readonly string[] }
+): Promise<{ bodyLen: number; reason: string | null } | null> {
+  const res = await cdp
+    .send<{ bodyLen: number; reason: string | null }>('Runtime.evaluate', {
+      returnByValue: true,
+      expression: `(() => {
+        const q = ${JSON.stringify(query)};
+        if (document.readyState !== 'complete') return { bodyLen: -1, reason: null };
+        const bodyLen = (document.body?.innerText || '').length;
+        const closed = [...document.querySelectorAll('dialog:not([open]), [role="dialog"][aria-hidden="true"]')];
+        const inClosed = closed.some(d =>
+          (q.selector && (d.matches?.(q.selector) || Boolean(d.querySelector?.(q.selector)))) ||
+          (Array.isArray(q.texts) && q.texts.some(t => t && (d.textContent || '').includes(t)))
+        );
+        if (inClosed) return { bodyLen, reason: 'target is inside a closed <dialog> — open the dialog trigger before waiting' };
+        const grids = [...document.querySelectorAll('[role="grid"], [role="treegrid"], [aria-rowcount], [data-virtualized], .ReactVirtualized__Grid')];
+        const virtualized = grids.some(g => {
+          const total = Number(g.getAttribute('aria-rowcount') || '0');
+          const mounted = g.querySelectorAll('[role="row"], tr').length;
+          return (total > 0 && total > mounted) || g.scrollHeight > g.clientHeight + 32;
+        });
+        if (virtualized) return { bodyLen, reason: 'virtualized grid mounts only visible rows — scroll the container before waiting on off-screen content' };
+        return { bodyLen, reason: null };
+      })()`,
+    })
+    .catch(() => null);
+  return res?.result?.value ?? null;
+}
+
 /** Re-checks the target until it can be reported or acted on, or the wait deadline passes. */
 export async function locateWhenReady(
   cdp: Session,
@@ -443,8 +475,10 @@ export async function locateWhenReady(
   ctx: DomContext
 ): Promise<LocatedStep> {
   const start = Date.now();
+  const endsAt = waitEndsAt(ctx.cfg, start);
   let result: LocatedStep | undefined;
   let lastProgress = -Infinity;
+  let prevBodyLen: number | undefined;
   do {
     try {
       const next = await locateAndCheck(cdp, step, ctx);
@@ -457,6 +491,23 @@ export async function locateWhenReady(
     }
     const d = result.details;
     if (readyToReport(step, d)) return result;
+    if (
+      step.action === 'wait' &&
+      endsAt - start > 1500 &&
+      Date.now() - start >= 1050
+    ) {
+      const probe = await probeUnmountedWaitReason(cdp, {
+        selector: step.selector,
+        texts: step.value ? [step.value] : undefined,
+      });
+      if (probe && probe.bodyLen >= 0) {
+        if (prevBodyLen === probe.bodyLen && probe.reason) {
+          d.error = probe.reason;
+          return result;
+        }
+        prevBodyLen = probe.bodyLen;
+      }
+    }
     if (Date.now() - start - lastProgress >= 1000) {
       lastProgress = Date.now() - start;
       ctx.log(
@@ -464,6 +515,6 @@ export async function locateWhenReady(
       );
     }
     await sleep(150);
-  } while (Date.now() < waitEndsAt(ctx.cfg, start));
+  } while (Date.now() < endsAt);
   return result;
 }

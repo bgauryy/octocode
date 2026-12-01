@@ -280,17 +280,30 @@ pub fn execute_structure(
     cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
     response_window: Option<usize>,
 ) -> Result<Value, ToolError> {
-    execute_structure_within(
+    execute_structure_with_index(query, paths, security, cancellation, response_window, None)
+}
+
+pub fn execute_structure_with_index(
+    query: &StructureSearchQuery,
+    paths: &octocode_runtime_base::policy::path::PathPolicy,
+    security: &octocode_runtime_base::security::ContentSecurity,
+    cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+    response_window: Option<usize>,
+    index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
+) -> Result<Value, ToolError> {
+    execute_structure_within_index(
         query,
         paths,
         security,
         cancellation,
         response_window,
         WALK_BUDGET,
+        index_store,
     )
 }
 
 /// [`execute_structure`] with the listing walk's time budget named.
+#[cfg(test)]
 fn execute_structure_within(
     query: &StructureSearchQuery,
     paths: &octocode_runtime_base::policy::path::PathPolicy,
@@ -298,6 +311,26 @@ fn execute_structure_within(
     cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
     response_window: Option<usize>,
     budget: std::time::Duration,
+) -> Result<Value, ToolError> {
+    execute_structure_within_index(
+        query,
+        paths,
+        security,
+        cancellation,
+        response_window,
+        budget,
+        None,
+    )
+}
+
+fn execute_structure_within_index(
+    query: &StructureSearchQuery,
+    paths: &octocode_runtime_base::policy::path::PathPolicy,
+    security: &octocode_runtime_base::security::ContentSecurity,
+    cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+    response_window: Option<usize>,
+    budget: std::time::Duration,
+    index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
 ) -> Result<Value, ToolError> {
     match query {
         StructureSearchQuery::Tree(query) => listing::execute_listing(
@@ -307,6 +340,7 @@ fn execute_structure_within(
             cancellation,
             response_window,
             budget,
+            index_store,
         ),
         StructureSearchQuery::Files(query) => {
             // A duration back from now resolves once, here: every walk,
@@ -320,6 +354,7 @@ fn execute_structure_within(
                 cancellation,
                 response_window,
                 budget,
+                index_store,
             )
             .map(|mut data| {
                 if let (Some(window), Some(data)) = (window, data.as_object_mut()) {

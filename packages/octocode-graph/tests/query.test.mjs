@@ -567,4 +567,38 @@ test('a callers answer is partial unless every callable was probed and every pro
   assert.equal(complete.warnings, undefined);
   all.callStats.lsp = 'partial';
   assert.equal(runQuery(all, 'callers b/p.mjs#start').isPartial, true, 'an unanswered probe leaves callers unproven');
+  const calleesOut = runQuery(multiFromFixture(), 'callees a/y.mjs#run');
+  assert.equal(calleesOut.next?.confirm?.tool, 'lspSearch');
+  assert.equal(calleesOut.next?.confirm?.input.queries[0].operation, 'callees');
+  const impactOut = runQuery(multiFromFixture(), 'impact b/p.mjs');
+  assert.equal(impactOut.next?.confirm?.tool, 'lspSearch');
+  assert.equal(impactOut.next?.confirm?.input.queries[0].operation, 'references');
+  const helpOut = runQuery(fixture(), 'help');
+  assert.equal(helpOut.ok, true);
+  assert.match(helpOut.summary, /Forms:/);
+  const formatted = formatResult({
+    ok: true,
+    op: 'path',
+    text: 'path src/deep/mod/a.ts src/deep/mod/c.ts',
+    scope: { root: null, snapshot: null, isPartial: false, partialReasons: [] },
+    nodes: [],
+    edges: [],
+    rows: [],
+    steps: [
+      { source: 'src/deep/mod/a.ts', target: 'src/deep/mod/b.ts', kind: 'import' },
+      { source: 'src/deep/mod/b.ts', target: 'src/deep/mod/c.ts', kind: 'import' },
+    ],
+    summary: '2 steps',
+  });
+  assert.match(formatted, /witness pathPrefix: src\/deep\/mod\//);
+  assert.match(formatted, /"source":"a\.ts"/);
 });
+
+function multiFromFixture() {
+  const f = fixture();
+  return {
+    ...f,
+    chunks: [{ id: 'a', path: 'a', built: true }, { id: 'b', path: 'b', built: true }],
+    callStats: { mode: 'both', lsp: 'off', scope: 'none' },
+  };
+}

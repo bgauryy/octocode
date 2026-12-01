@@ -124,8 +124,11 @@ fn cites(text: &str, key: &str) -> bool {
     };
     !key.is_empty()
         && text.match_indices(key).any(|(start, matched)| {
-            ends(&mut text[..start].chars().rev())
-                && ends(&mut text[start + matched.len()..].chars())
+            text.get(..start)
+                .is_some_and(|before| ends(&mut before.chars().rev()))
+                && text
+                    .get(start + matched.len()..)
+                    .is_some_and(|after| ends(&mut after.chars()))
         })
 }
 
@@ -204,6 +207,8 @@ pub struct Evaluator {
     pub(crate) timeout: Option<Duration>,
     pub(crate) retries: u32,
     pub max_concurrency: usize,
+    /// Optional persistent store file for learned provider window bounds.
+    pub(crate) windows_store: Option<std::path::PathBuf>,
 }
 
 impl Evaluator {
@@ -224,7 +229,15 @@ impl Evaluator {
             timeout,
             retries,
             max_concurrency,
+            windows_store: None,
         }
+    }
+
+    /// Persist learned provider context-window bounds to `store` when `Some`.
+    #[must_use]
+    pub fn with_windows_store(mut self, store: Option<std::path::PathBuf>) -> Self {
+        self.windows_store = store;
+        self
     }
 
     /// Public origin of this evaluator's validated endpoint; contains no credential.
@@ -288,6 +301,7 @@ impl Evaluator {
             model.unwrap_or(&self.model),
             &self.base_url,
             self.provider,
+            self.windows_store.as_deref(),
         )
     }
 
@@ -301,7 +315,13 @@ impl Evaluator {
     /// What a window of `tokens` holds at what this endpoint's answers taught
     /// of its tokens ([`windows`]).
     pub(crate) fn fit(&self, model: Option<&str>, long: bool, tokens: u64) -> RequestFit {
-        windows::request_bytes(&self.base_url, model.unwrap_or(&self.model), long, tokens)
+        windows::request_bytes_at(
+            self.windows_store.as_deref(),
+            &self.base_url,
+            model.unwrap_or(&self.model),
+            long,
+            tokens,
+        )
     }
 
     /// The provider's window for one whole request (`long`: the long one).
@@ -313,8 +333,14 @@ impl Evaluator {
     /// the provider's own prompt, so a plan is priced near its bodies rather
     /// than at whole windows ([`windows::prompt_tokens_at_most`]).
     pub fn prices_prompt(&self, model: Option<&str>, long: bool) -> bool {
-        windows::prompt_tokens_at_most(&self.base_url, model.unwrap_or(&self.model), long, 1)
-            .is_some()
+        windows::prompt_tokens_at_most_at(
+            self.windows_store.as_deref(),
+            &self.base_url,
+            model.unwrap_or(&self.model),
+            long,
+            1,
+        )
+        .is_some()
     }
 
     /// One request sent only to learn the provider's own prompt for `model`
@@ -427,6 +453,8 @@ impl Evaluator {
                 base_url: &self.base_url,
                 provider: self.provider,
                 retries: self.retries,
+                max_concurrency: self.max_concurrency,
+                windows_store: self.windows_store.as_deref(),
             },
             model,
         ))
@@ -456,14 +484,16 @@ impl Evaluator {
     ) -> u64 {
         let model = model.unwrap_or(&self.model);
         let window = self.request_window(long);
+        let store = self.windows_store.as_deref();
         requests.into_iter().fold(0_u64, |sum, (bytes, questions)| {
-            let each = windows::prompt_tokens_at_most(&self.base_url, model, long, questions)
-                .map_or(window, |prompt| {
-                    u64::try_from(bytes)
-                        .unwrap_or(u64::MAX)
-                        .saturating_add(prompt)
-                        .min(window)
-                });
+            let each =
+                windows::prompt_tokens_at_most_at(store, &self.base_url, model, long, questions)
+                    .map_or(window, |prompt| {
+                        u64::try_from(bytes)
+                            .unwrap_or(u64::MAX)
+                            .saturating_add(prompt)
+                            .min(window)
+                    });
             sum.saturating_add(each)
         })
     }

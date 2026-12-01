@@ -145,7 +145,7 @@ pub fn exited_without_reaping(pid: u32) -> std::io::Result<bool> {
 }
 
 #[cfg(unix)]
-pub(crate) fn wait_for_exit_without_reaping(pid: u32) {
+pub fn wait_for_exit_without_reaping(pid: u32) {
     let _ = wait_for_exit(pid, 0);
 }
 

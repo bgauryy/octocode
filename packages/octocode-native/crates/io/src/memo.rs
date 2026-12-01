@@ -421,6 +421,11 @@ impl<
         }
     }
 
+    /// Maximum byte weight [`Self`]'s shared [`MemoryBudget`] can retain.
+    pub fn budget_limit(&self) -> usize {
+        self.entries.budget.limit()
+    }
+
     /// The unexpired entry for `key`, now the most recently used.
     pub fn get<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<Hit<V, M>>
     where

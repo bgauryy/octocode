@@ -34,7 +34,7 @@ export function workerInstructions(tools: readonly Tool[]): string {
 export function mcpInstructions(binding: Binding, managed: boolean, tools: readonly Tool[]): string {
   const lifecycle = managed
     ? 'This connection maintains presence, renews live owned leases and releases them on close; expired leases need reacquisition.'
-    : 'The external lifecycle owner maintains presence and leases; this connection does not renew or release them.';
+    : 'The external lifecycle owner maintains presence and leases (raw CLI join identities expire in 60s unless renewed via heartbeat; static MCP hosts without list_changed should pass --session or --auto-session); this connection does not renew or release them.';
   const identity = { session: binding.session, caller: binding.caller, workspace: binding.workspace,
     ...(binding.coordinationScope !== binding.workspace ? { coordinationScope: binding.coordinationScope } : {}), branch: binding.branch };
   return `Communication binding: ${compactAscii(identity)}.\n\n${lifecycle

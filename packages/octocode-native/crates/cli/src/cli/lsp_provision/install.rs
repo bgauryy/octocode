@@ -1,6 +1,6 @@
 use super::Failure;
 use octocode_contract_types::ErrorCode;
-use octocode_engine::lsp::managed::{
+use octocode_lsp::managed::{
     ArchiveKind, AssetIdentity, ManifestAsset, cache_marker, cached_server_bin_path, marker_path,
 };
 use std::io::{BufReader, Read, Seek};

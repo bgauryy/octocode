@@ -365,7 +365,8 @@ pub fn all_entries() -> &'static [LanguageEntry] {
     &LANGUAGE_TABLE
 }
 
-pub(crate) fn supported_extensions() -> Vec<&'static str> {
+#[must_use]
+pub fn supported_extensions() -> Vec<&'static str> {
     LANGUAGE_TABLE
         .iter()
         .flat_map(|e| e.extensions.iter().copied())

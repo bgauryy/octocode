@@ -6,7 +6,7 @@ pub use key_blocks::{
 };
 use key_blocks::{holds_body_run, opens_with_body_run};
 pub use key_markers::MarkerScan;
-use key_markers::{after_line_lead, line_markers, may_hold_key_marker};
+use key_markers::{after_line_lead, line_markers, may_hold_any_key_edge, may_hold_key_marker};
 use std::path::Path;
 
 use crate::policy::{PolicyError, PolicyErrorCode};
@@ -292,11 +292,15 @@ fn split_private_key_hidden(
     text: &str,
     file_path: Option<&Path>,
 ) -> Option<(String, octocode_engine::security::Edits)> {
+    let key_path = is_private_key_path(file_path);
+    if !key_path && !may_hold_any_key_edge(text) {
+        return None;
+    }
     let first_edge = text
         .lines()
         .map(|line| line_markers(line.as_bytes()))
         .find(|markers| markers.any());
-    if first_edge.is_none() && !is_private_key_path(file_path) {
+    if first_edge.is_none() && !key_path {
         return None;
     }
     let mut cut_top = first_edge.is_none_or(|markers| markers.ends && !markers.begins);

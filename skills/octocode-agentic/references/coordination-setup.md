@@ -6,7 +6,7 @@ Connect the current host to agents sharing one local SQLite database. Agents own
 
 ## Install and inspect
 
-1. Identify the actual host, workspace, existing MCP binding and hooks. Vendor names are `codex`, `claude`, `cursor`, `grok` and `octocode`; Pi binds through the package's `pi-inbox` extension, not hooks. Octocode here means the coding agent, not the research CLI. An executable named `agent` alone does not identify Cursor.
+1. Identify the actual host, workspace, existing MCP binding and hooks. Vendor names are `codex`, `claude`, `cursor`, `grok`, `octocode` and `antigravity`; Pi binds through the package's `pi-inbox` extension, not hooks. Octocode here means the coding agent, not the research CLI. An executable named `agent` alone does not identify Cursor.
 2. Reuse a working package at a stable path. If absent, use Node.js `>=24.15.0` (built-in SQLite and FTS5; no additional interpreter, API key or Octocode `.env` entry is needed) and `npm install --global @octocodeai/octocode-agents-communication`. Verify `octocode-agents-communication /cli --help`. Permanent hooks must not point into an ephemeral `npx` cache.
 3. Run `octocode-agents-communication /cli skill --json`. Read its `instructions`; resolve `HOST_SETUP.md` and `INSTALLATION.md` under its absolute `referenceRoot`. These installed guides own version-specific setup. Check `schema host-config` before choosing a preset; report an unsupported installed version.
 4. Reuse the shared database. Default: `<OCTOCODE_HOME or ~/.octocode>/agents-communication/communication.sqlite`. Linked worktrees use the same file. Check `db info --json --workspace PATH [--database FILE]` through `/cli`. `db info` creates nothing: an absent database (`exists: false`) is created at first binding, by `join`, MCP `init` or a host hook. For incompatible databases follow [Recovery](coordination-verify.md#recovery).
@@ -28,6 +28,7 @@ Read the preview's `settings` and `removed`: `--replace` must match only this in
 | Claude Code | `.claude/settings.local.json` | `/hooks`; restart/resume |
 | Cursor | `.cursor/hooks.json` | Preserve `version:1`; reload and inspect hook diagnostics |
 | Grok Build | `.grok/hooks/communication.json` | From the Git project root, `grok inspect --json`: `projectRoot`, `projectTrusted`, loaded hooks |
+| Antigravity | `.agents/hooks.json` (or `~/.gemini/config/hooks.json`) | Start a conversation in the mounted workspace; `SessionStart` and `PreInvocation` inject steps |
 | Octocode coding agent | `.octocode/hooks.json` | `/trust` if needed, `/reload`, `/harness hooks` |
 
 Octocode also imports Claude/Codex hooks. Disable duplicate imported **communication handlers** in its `/harness hooks` before enabling the native preset; retain unrelated hooks. Current Octocode uses native hooks and MCP, not Pi code extensions.

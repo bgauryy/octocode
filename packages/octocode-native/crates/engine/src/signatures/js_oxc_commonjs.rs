@@ -29,7 +29,9 @@ pub(super) fn may_contain_loader(tokens: &[oxc_parser::Token], source: &str) -> 
         {
             return false;
         }
-        let text = &source[token.start() as usize..token.end() as usize];
+        let Some(text) = source.get(token.start() as usize..token.end() as usize) else {
+            return false;
+        };
         if kind != oxc_parser::Kind::Str {
             token.escaped() || matches!(text, "require" | "createRequire")
         } else {

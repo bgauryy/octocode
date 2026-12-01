@@ -647,11 +647,25 @@ impl<'a> SafeSource<'a> {
                     "Use the resource's read call to inspect the sanitized source; for a new evaluation, select complete lines.",
                 ));
             }
-            output.push_str(&self.raw[offset..line.start]);
+            let Some(prefix) = self.raw.get(offset..line.start) else {
+                return Err(ClassificationError::new(
+                    ErrorCode::ClassificationContextUnavailable,
+                    "This section's target or supporting context crosses an interior UTF-8 boundary of a redacted line. Its original coordinates remain available, but no partial secret-bearing text was submitted.",
+                    "Use the resource's read call to inspect the sanitized source; for a new evaluation, select complete lines.",
+                ));
+            };
+            output.push_str(prefix);
             output.push_str(clean);
             offset = line.end;
         }
-        output.push_str(&self.raw[offset..range.end]);
+        let Some(tail) = self.raw.get(offset..range.end) else {
+            return Err(ClassificationError::new(
+                ErrorCode::ClassificationContextUnavailable,
+                "This section's target or supporting context crosses an interior UTF-8 boundary. Its original coordinates remain available, but no partial text was submitted.",
+                "Use the resource's read call to inspect the sanitized source; for a new evaluation, select complete lines.",
+            ));
+        };
+        output.push_str(tail);
         Ok(output)
     }
 }

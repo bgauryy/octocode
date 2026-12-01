@@ -85,10 +85,7 @@ fn bounded_records_enforce_property_counts_and_values() {
 }
 
 fn pattern_cached(pattern: &str) -> bool {
-    super::super::pattern::pattern_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains_key(pattern)
+    super::super::pattern::has_cached_pattern(pattern)
 }
 
 /// Contract patterns are a fixed set; compiling one per validated string

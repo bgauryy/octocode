@@ -73,15 +73,15 @@ fn two_calls_with_different_environments_see_different_global_ignores() {
     let second = GlobalIgnore::resolve(&env(&[("HOME", &home_two)]), None);
     assert_ne!(first, second);
     assert_eq!(
-        walked(&repo, first),
+        walked(&repo, first.clone()),
         BTreeSet::from(["b.cache".to_owned(), "keep.txt".to_owned()])
     );
     assert_eq!(
-        walked(&repo, second),
+        walked(&repo, second.clone()),
         BTreeSet::from(["a.secret".to_owned(), "keep.txt".to_owned()])
     );
     let (rules_one, rules_two) = (
-        IgnoreRules::with_global(&repo, first),
+        IgnoreRules::with_global(&repo, first.clone()),
         IgnoreRules::with_global(&repo, second),
     );
     assert!(rules_one.is_ignored(&repo.join("a.secret"), false));
@@ -197,7 +197,7 @@ fn global_rules_apply_per_repository_below_a_root_that_is_no_work_tree() {
     ]
     .map(str::to_owned)
     .into();
-    assert_eq!(walked_paths(&root, global), expected);
+    assert_eq!(walked_paths(&root, global.clone()), expected);
     let rules = IgnoreRules::with_global(&root, global);
     for repo in ["one", "deep/two"] {
         let repo = root.join(repo);
@@ -242,12 +242,12 @@ fn a_global_file_without_rules_is_never_asked() {
     let repo = repository(dir.path());
     let global = GlobalIgnore::resolve(&env(&[("HOME", &home)]), None);
     assert!(global.file().is_some_and(|file| file.is_file()));
-    assert!(PerRepository::new(global).is_inert());
+    assert!(PerRepository::new(global.clone()).is_inert());
     assert_eq!(walked(&repo, global), walked(&repo, GlobalIgnore::NONE));
     let other = tempfile::tempdir().expect("fixture");
     let ruled = home_naming(other.path(), "ignore", "# one rule\n*.secret\n");
     let ruled = GlobalIgnore::resolve(&env(&[("HOME", &ruled)]), None);
-    assert!(!PerRepository::new(ruled).is_inert());
+    assert!(!PerRepository::new(ruled.clone()).is_inert());
     assert!(!walked(&repo, ruled).contains("a.secret"));
 }
 
@@ -260,7 +260,7 @@ fn a_repository_rule_that_re_includes_outranks_a_global_rule() {
     let global = GlobalIgnore::resolve(&env(&[("HOME", &home)]), None);
     let repo = repository(dir.path());
     write(&repo.join(".gitignore"), "!a.secret\n");
-    assert!(walked(&repo, global).contains("a.secret"));
+    assert!(walked(&repo, global.clone()).contains("a.secret"));
     assert!(!IgnoreRules::with_global(&repo, global).is_ignored(&repo.join("a.secret"), false));
 }
 

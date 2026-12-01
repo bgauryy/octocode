@@ -2,8 +2,8 @@
 use super::code_output::{requested_ref, row_repo};
 use super::cut::Unlisted;
 use octocode_contract_types::{
-    CaseMode, GhGetFileContentQuery, GhSearchCodeQuery, GhSearchCodeQueryMatchInItem, RegexEngine,
-    SourceLineRange,
+    CaseMode, GhCloneRepoQuery, GhGetFileContentQuery, GhSearchCodeQuery,
+    GhSearchCodeQueryMatchInItem, RegexEngine, SourceLineRange,
 };
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::{Continuation, fresh_query_row, query_row};
@@ -165,6 +165,30 @@ pub(super) fn unsearched_ref_read(query: &GhSearchCodeQuery) -> Option<Value> {
         reference: Some(reference),
     };
     Some(Continuation::related_query(plain_read(&target)?).build())
+}
+
+/// Path-bounded shallow/sparse clone lead at an unsearched non-default `ref`
+/// (filtered by runtime availability when `ghCloneRepo` is disabled; never
+/// emitted without a `path` bound).
+pub(super) fn unsearched_ref_clone(
+    query: &GhSearchCodeQuery,
+    reference_override: Option<&str>,
+) -> Option<Value> {
+    let reference = reference_override.or_else(|| requested_ref(query))?;
+    let repo = query.repo.as_deref()?;
+    let dir = query
+        .path
+        .as_deref()
+        .map(|path| path.as_str().trim_matches('/'))
+        .filter(|path| !path.is_empty())?;
+    let raw = json!({
+        "owner": query.owner.as_str(),
+        "repo": repo,
+        "ref": reference,
+        "paths": [dir],
+    });
+    let clone = octocode_runtime_base::response::result::wire_query::<GhCloneRepoQuery>(raw)?;
+    Some(Continuation::related_query(clone).build())
 }
 
 /// Keywords are ANDed literals, so an item holding a standalone `OR` ran as

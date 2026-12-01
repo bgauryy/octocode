@@ -411,3 +411,41 @@ fn a_value_ending_in_a_line_break_prints_no_trailing_blank_line() {
     );
     assert!(lines.out.contains("6\ta6"), "{}", lines.out);
 }
+
+#[test]
+fn mixed_commit_lines_and_merge_commit_objects_print_one_line_per_commit() {
+    let history = json_fixture(
+        r#"{
+            "results": [
+                {
+                    "index": 0,
+                    "data": {
+                        "commits": [
+                            "9339ca99a43c550b5ee36e2afe524d1c90413461 2026-11-09T01:42:12Z dtolnay: Release 1.0.19",
+                            {
+                                "commitSha": "9c6be1b078db93d298b02c0fb35c6b3a8f2ec5e7",
+                                "committedAt": "2026-11-09T01:35:02Z",
+                                "messageHeadline": "Merge pull request #72 from patrick-immometrica/no-panic",
+                                "author": "dtolnay",
+                                "merge": true
+                            }
+                        ]
+                    }
+                }
+            ]
+        }"#,
+    );
+    let query = json_fixture(
+        r#"{"queries": [{"operation": "commit", "owner": "dtolnay", "repo": "itoa"}]}"#,
+    );
+    let lines = render(ToolId::GhSearchHistory, &history, &query, None).expect("lines");
+    assert_eq!(
+        lines.out,
+        [
+            "commits:",
+            "  - 9339ca99a43c550b5ee36e2afe524d1c90413461 2026-11-09T01:42:12Z dtolnay: Release 1.0.19",
+            "  - 9c6be1b078db93d298b02c0fb35c6b3a8f2ec5e7 2026-11-09T01:35:02Z dtolnay: Merge pull request #72 from patrick-immometrica/no-panic  [merge true]",
+        ]
+        .join("\n")
+    );
+}

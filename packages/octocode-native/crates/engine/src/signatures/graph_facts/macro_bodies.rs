@@ -63,27 +63,21 @@ pub(super) fn visit_macro_bodies(
     acc: &mut GraphAccumulator,
     deadline: std::time::Instant,
 ) -> bool {
-    const MAX_ITEM_MACRO_BODIES: usize = 256;
     let declared_before = acc.declarations.len();
     // `(caller id, line, callee)` of each call read from an expression body:
     // the outer walk recorded its callee path as flat tokens.
     let mut macro_calls = HashSet::<(Option<String>, u32, String)>::new();
     for items in [true, false] {
         let mut visited = 0;
-        let mut items_visited = 0;
         while visited < acc.macro_bodies.len() {
             visited += 1;
             if matches!(acc.macro_bodies[visited - 1].kind, MacroBodyKind::Items) != items {
                 continue;
             }
-            let body = acc.macro_bodies[visited - 1].clone();
-            if items {
-                items_visited += 1;
-                if items_visited > MAX_ITEM_MACRO_BODIES {
-                    push_macro_gap(acc, line_of(&body));
-                    continue;
-                }
+            if std::time::Instant::now() >= deadline {
+                return false;
             }
+            let body = acc.macro_bodies[visited - 1].clone();
             let Some(calls) = visit_body(content, language, line_index, acc, deadline, &body)
             else {
                 return false;
@@ -164,7 +158,7 @@ fn visit_body(
         let mut included = body.range;
         included.end_byte += 1;
         included.end_point.column += 1;
-        let prefix = &content[..body.range.end_byte];
+        let prefix = content.get(..body.range.end_byte).unwrap_or(content);
         let shaped = matches!(
             body.kind,
             MacroBodyKind::Expression {

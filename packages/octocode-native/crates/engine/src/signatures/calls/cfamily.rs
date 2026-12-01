@@ -2,63 +2,108 @@
 //! template arguments that only select a specialization (`f<A, B>(x)` calls
 //! `f`), and with `->` member access written as `.` like every other member
 //! call (`p->run()` and `(*p).run()` are `p.run`).
+//!
+//! Evaluated iteratively over an explicit heap stack with zero call-stack
+//! recursion and no arbitrary nesting depth ceiling.
 
 use tree_sitter::Node;
 
 use super::node_text;
 
-/// Deeper callee nesting than any written name path.
-const MAX_DEPTH: u8 = 16;
-
 /// `(label, name token)` of the `function` of a C++/CUDA `call_expression`,
 /// or `None` when the callee is no name path (a parenthesized or indexed
 /// expression), which the ordinary label then spells.
 pub(super) fn callee<'tree>(function: Node<'tree>, content: &str) -> Option<(String, Node<'tree>)> {
-    label(function, content, 0)
+    label(function, content)
 }
 
 /// The name path `node` spells (`util::Widget` for `util::Widget<T>`), or
 /// `None` when it is no name path.
 pub(in crate::signatures) fn written_path(node: Node<'_>, content: &str) -> Option<String> {
-    label(node, content, 0).map(|(path, _)| path)
+    label(node, content).map(|(path, _)| path)
 }
 
-fn label<'tree>(node: Node<'tree>, content: &str, depth: u8) -> Option<(String, Node<'tree>)> {
-    if depth >= MAX_DEPTH || node.is_missing() || node.has_error() {
-        return None;
-    }
-    match node.kind() {
-        "identifier" | "field_identifier" | "namespace_identifier" | "type_identifier" | "this" => {
-            node_text(node, content)
-                .filter(|text| !text.is_empty())
-                .map(|text| (text.to_owned(), node))
-        }
-        "template_function" | "template_method" | "template_type" => {
-            label(node.child_by_field_name("name")?, content, depth + 1)
-        }
-        "qualified_identifier" => {
-            let (name, token) = label(node.child_by_field_name("name")?, content, depth + 1)?;
-            match node.child_by_field_name("scope") {
-                Some(scope) => {
-                    let (scope, _) = label(scope, content, depth + 1)?;
-                    Some((format!("{scope}::{name}"), token))
+enum Work<'tree> {
+    Eval(Node<'tree>),
+    LeadingScope,
+    JoinQualified,
+    JoinField,
+}
+
+fn label<'tree>(root: Node<'tree>, content: &str) -> Option<(String, Node<'tree>)> {
+    let mut work = Vec::with_capacity(8);
+    let mut vals: Vec<(String, Node<'tree>)> = Vec::with_capacity(4);
+    work.push(Work::Eval(root));
+
+    while let Some(step) = work.pop() {
+        match step {
+            Work::Eval(mut cur) => {
+                loop {
+                    if cur.is_missing() || cur.has_error() {
+                        return None;
+                    }
+                    match cur.kind() {
+                        "template_function" | "template_method" | "template_type" => {
+                            cur = cur.child_by_field_name("name")?;
+                        }
+                        _ => break,
+                    }
                 }
-                None => Some((format!("::{name}"), token)),
+                match cur.kind() {
+                    "identifier"
+                    | "field_identifier"
+                    | "namespace_identifier"
+                    | "type_identifier"
+                    | "this" => {
+                        let text = node_text(cur, content).filter(|text| !text.is_empty())?;
+                        vals.push((text.to_owned(), cur));
+                    }
+                    "qualified_identifier" => {
+                        let name = cur.child_by_field_name("name")?;
+                        match cur.child_by_field_name("scope") {
+                            Some(scope) => {
+                                work.push(Work::JoinQualified);
+                                work.push(Work::Eval(scope));
+                                work.push(Work::Eval(name));
+                            }
+                            None => {
+                                work.push(Work::LeadingScope);
+                                work.push(Work::Eval(name));
+                            }
+                        }
+                    }
+                    "field_expression" => {
+                        let field = cur.child_by_field_name("field")?;
+                        if field.kind() == "qualified_identifier" {
+                            work.push(Work::Eval(field));
+                        } else {
+                            let receiver =
+                                dereferenced(cur.child_by_field_name("argument")?, content);
+                            work.push(Work::JoinField);
+                            work.push(Work::Eval(receiver));
+                            work.push(Work::Eval(field));
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            Work::LeadingScope => {
+                let (name, token) = vals.pop()?;
+                vals.push((format!("::{name}"), token));
+            }
+            Work::JoinQualified => {
+                let (scope, _) = vals.pop()?;
+                let (name, token) = vals.pop()?;
+                vals.push((format!("{scope}::{name}"), token));
+            }
+            Work::JoinField => {
+                let (receiver, _) = vals.pop()?;
+                let (name, token) = vals.pop()?;
+                vals.push((format!("{receiver}.{name}"), token));
             }
         }
-        "field_expression" => {
-            let field = node.child_by_field_name("field")?;
-            let (name, token) = label(field, content, depth + 1)?;
-            // `p->B::x()` names `B`'s member, as `B::x()` does.
-            if field.kind() == "qualified_identifier" {
-                return Some((name, token));
-            }
-            let receiver = dereferenced(node.child_by_field_name("argument")?, content);
-            let (receiver, _) = label(receiver, content, depth + 1)?;
-            Some((format!("{receiver}.{name}"), token))
-        }
-        _ => None,
     }
+    vals.pop()
 }
 
 /// The object a member access reads: `(*p).x` reads `p`, as `p->x` does.

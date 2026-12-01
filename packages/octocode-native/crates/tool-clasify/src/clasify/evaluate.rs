@@ -264,6 +264,19 @@ pub(super) fn preview_text(
     prepare_with_state(row, target, dispatcher, context, state).map(Some)
 }
 
+/// Raw local or literal text state for `collapse: true` preview (`None` when binary).
+pub(super) fn preview_local_state(
+    target: &Target,
+    dispatcher: &dyn SourceReader,
+    context: &ExecutionContext,
+) -> Result<Option<serde_json::Value>, ClassificationError> {
+    match judged_state(target, dispatcher, context, false) {
+        Ok((state, _)) => Ok(Some(state)),
+        Err(error) if error.code == ErrorCode::BinaryFileUnsupported => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn prepare_with_state(
     row: &Row,
     target: &Target,
@@ -567,12 +580,12 @@ fn no_hits(source: &serde_json::Value) -> ClassificationError {
 }
 
 /// The refusal of literal content the provider's window refused at this
-/// size earlier in this process ([`Evaluator::known_refused`]): it has no
+/// size for an earlier request ([`Evaluator::known_refused`]): it has no
 /// sections, so nothing was sent.
 fn known_too_large() -> ClassificationError {
     ClassificationError::new(
         ErrorCode::ClassificationStateTooLarge,
-        "The provider refused a request this large for this model and window earlier in this process, so this one was not sent.",
+        "The provider refused a request this large for this model and window for an earlier request, so this one was not sent.",
         "Send less content, or save it under the workspace and judge that path as a source.",
     )
 }

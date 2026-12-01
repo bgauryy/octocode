@@ -6,7 +6,7 @@ use crate::lsp_search::build_output::BuildOutput;
 use crate::lsp_search::call_sites::classify_sites;
 use crate::lsp_search::source::Source;
 use octocode_engine::graph::GraphPosition;
-use octocode_engine::lsp::types::LspRange;
+use octocode_lsp::types::LspRange;
 
 /// One occurrence of the name in a candidate: zero-based line and UTF-16
 /// character, whether it is a call, the file's own binding it names (the
@@ -29,7 +29,7 @@ pub(super) struct Spot {
 fn code_spots(file: &str, content: &str, names: &[String]) -> Option<Vec<LspRange>> {
     let mut ranges = Vec::new();
     for name in names {
-        let found = octocode_engine::lsp::resolver::code_occurrences(file, content, name)?;
+        let found = octocode_lsp::resolver::code_occurrences(file, content, name)?;
         ranges.extend_from_slice(found.ranges());
     }
     Some(ranges)

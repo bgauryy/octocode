@@ -46,8 +46,8 @@ impl Dom {
                 return None;
             }
             let cut = rest.ceil_char_boundary(rest.len().min(PARSE_CHUNK_BYTES));
-            parser.process(StrTendril::from(&rest[..cut]));
-            rest = &rest[cut..];
+            parser.process(StrTendril::from(rest.get(..cut).unwrap_or(rest)));
+            rest = rest.get(cut..).unwrap_or("");
         }
         Some(Self {
             nodes: parser.finish(),

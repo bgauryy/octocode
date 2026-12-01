@@ -563,37 +563,101 @@ pub(super) fn outline_for_cut(
     files: &[(usize, &octocode_engine::types::TextSearchFile)],
     cut: &mut CutOutlines,
 ) -> Result<Vec<(usize, FilePrice)>, ToolError> {
-    let mut indexes = std::collections::HashMap::new();
-    let mut reads = Vec::new();
-    for &(index, file) in files {
-        scope.cancel.check().map_err(ToolError::cancelled)?;
-        let source = scope.output_root.join(&file.path);
-        if validate_matched(scope.paths, &source).is_err() {
-            continue;
-        }
-        let Some(bytes) = super::sources::read_entry(
-            &source,
-            octocode_runtime_base::security::SourceLimits::REAL.whole_source,
-        ) else {
-            continue;
-        };
-        if let super::sources::Expected::Stored(stored) = (scope.expected_digest)(&source)
-            && stored != Some(octocode_engine::digest::sha256_digest(&bytes))
-        {
-            return Err(changed_since_scan(scope.query));
-        }
-        indexes.insert(source.clone(), (index, file));
-        reads.push((source, bytes));
+    use octocode_engine::stamp::SourceStamp;
+    static STAMPED_OUTLINES: octocode_tools_shared::page_memo::PageMemo<(
+        SourceStamp,
+        super::sources::Digest,
+        Option<super::enclosing::Outline>,
+    )> = octocode_tools_shared::page_memo::PageMemo::new();
+
+    if files.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(parallel_outlines(reads, scope)
-        .into_iter()
-        .filter_map(|(source, outline)| {
-            let &(index, file) = indexes.get(&source)?;
-            let price = FilePrice::of(file, outline.as_ref());
-            cut.insert(index, outline);
-            Some((index, price))
-        })
-        .collect())
+    let settle_now = octocode_engine::stamp::settle_clock();
+    let whole_limit = octocode_runtime_base::security::SourceLimits::REAL.whole_source;
+    let workers = octocode_tools_shared::workers::workers(files.len(), None);
+    let mut work: Vec<(usize, &octocode_engine::types::TextSearchFile)> = files.to_vec();
+
+    let resolved =
+        octocode_tools_shared::workers::try_each_parallel(
+            &mut work,
+            workers,
+            |&mut (index, file)| -> Result<
+                Option<(usize, Option<super::enclosing::Outline>, FilePrice)>,
+                ToolError,
+            > {
+                scope.cancel.check().map_err(ToolError::cancelled)?;
+                let source = scope.output_root.join(&file.path);
+                if validate_matched(scope.paths, &source).is_err() {
+                    return Ok(None);
+                }
+                let expected = (scope.expected_digest)(&source);
+                let source_key = source.to_string_lossy();
+                let settled_meta = std::fs::symlink_metadata(&source)
+                    .ok()
+                    .filter(|m| m.file_type().is_file())
+                    .and_then(|m| SourceStamp::settled(&m, settle_now));
+
+                if let Some(stamp) = settled_meta
+                    && let Some((cached_stamp, cached_digest, cached_outline)) =
+                        STAMPED_OUTLINES.get(source_key.as_ref(), "", Clone::clone)
+                    && cached_stamp == stamp
+                {
+                    if let super::sources::Expected::Stored(stored) = expected
+                        && stored != Some(cached_digest)
+                    {
+                        return Err(changed_since_scan(scope.query));
+                    }
+                    let price = FilePrice::of(file, cached_outline.as_ref());
+                    return Ok(Some((index, cached_outline, price)));
+                }
+
+                let Some(bytes) = super::sources::read_entry(&source, whole_limit) else {
+                    return Ok(None);
+                };
+                let digest = if matches!(expected, super::sources::Expected::Stored(_))
+                    || settled_meta.is_some()
+                {
+                    Some(octocode_engine::digest::sha256_digest(&bytes))
+                } else {
+                    None
+                };
+                if let super::sources::Expected::Stored(stored) = expected
+                    && stored != digest
+                {
+                    return Err(changed_since_scan(scope.query));
+                }
+                let outline = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    super::enclosing::outline_of(&bytes, &source, scope.security)
+                }))
+                .unwrap_or(None);
+
+                if let (Some(stamp), Some(digest)) = (settled_meta, digest)
+                    && stamp.size == bytes.len() as u64
+                {
+                    let weight = std::mem::size_of::<(SourceStamp, super::sources::Digest)>()
+                        + outline
+                            .as_ref()
+                            .map_or(0, super::enclosing::Outline::weight);
+                    STAMPED_OUTLINES.put(
+                        source_key.into_owned(),
+                        String::new(),
+                        weight,
+                        (stamp, digest, outline.clone()),
+                    );
+                }
+                let price = FilePrice::of(file, outline.as_ref());
+                Ok(Some((index, outline, price)))
+            },
+        )?;
+
+    let mut out = Vec::with_capacity(resolved.len());
+    for item in resolved.into_iter().flatten() {
+        let (index, outline, price) = item;
+        cut.insert(index, outline);
+        out.push((index, price));
+    }
+    Ok(out)
 }
 
 /// The price [`outline_for_cut`] gives the names of a fresh scan's `file`,

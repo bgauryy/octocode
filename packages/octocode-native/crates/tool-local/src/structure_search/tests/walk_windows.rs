@@ -296,7 +296,7 @@ fn a_window_offers_at_most_one_walk_continuation() {
                         let expected = cut.walk_lead().map(|lead| match lead {
                             Move::Resume { .. } => "resume",
                             Move::Window { .. } => "window",
-                            Move::Page { .. } => unreachable!("a walk lead never pages"),
+                            Move::Page { .. } => panic!("a walk lead never pages"),
                         });
                         assert_eq!(lead, expected, "{out}");
                         if total_pages > 1 {

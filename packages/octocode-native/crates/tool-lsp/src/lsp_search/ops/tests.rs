@@ -2,10 +2,10 @@ use super::{Readiness, binding_rank, language_name, match_tier, rank_workspace_s
 use octocode_contract_types::LspSearchQuery;
 use octocode_test_support::json_fixture;
 
-fn snippet(path: &str, start: u32, end: u32) -> octocode_engine::lsp::types::LspCodeSnippet {
-    use octocode_engine::lsp::types::{LspExactPosition, LspRange};
+fn snippet(path: &str, start: u32, end: u32) -> octocode_lsp::types::LspCodeSnippet {
+    use octocode_lsp::types::{LspExactPosition, LspRange};
     let at = |line| LspExactPosition { line, character: 0 };
-    octocode_engine::lsp::types::LspCodeSnippet {
+    octocode_lsp::types::LspCodeSnippet {
         uri: format!("file://{path}"),
         range: LspRange {
             start: at(start),

@@ -140,3 +140,5 @@ Ask a question about a file, image, page or set of search results. It appears wh
 ### Keep rows by meaning
 
 Give `clasify` a tool query as its source and describe what you want to find with `predicates`. [Filter search hits](OCTOCODE_CLASIFY.md#filter-search-hits)
+
+[All user guides](README.md) · [Read tool results](TOOL_DATA_CONTRACT.md) · [Code graph](OCTOCODE_GRAPH.md) · [Classification](OCTOCODE_CLASIFY.md) · [Autonomous research](OCTOCODE_ORCHESTRATION.md)

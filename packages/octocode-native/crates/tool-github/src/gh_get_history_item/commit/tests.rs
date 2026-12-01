@@ -42,6 +42,11 @@ fn a_commit_header_keeps_one_key_order() {
         keys(commit_header(&facts, "main", Header::Section, 2)),
         keys(commit_header(&facts, "main", Header::Summary, 2)),
     );
+    assert_eq!(
+        commit_header(&facts, "main", Header::Section, 2)["author"],
+        commit_header(&facts, "main", Header::Summary, 2)["author"],
+        "section header preserves full author identity matching summary"
+    );
     // Read by its own SHA, the ref is not restated and the order holds: the
     // commit's identity leads, its counts close.
     assert_eq!(

@@ -13,7 +13,7 @@ pub(super) use costs::{FilePrice, NamePricing};
 use costs::{PageCosts, RowName};
 #[cfg(test)]
 use entries::listed_file_chars;
-pub(super) use entries::{file_pagination, row_chars};
+pub(super) use entries::{file_pagination, row_chars, row_chars_with_value};
 use entries::{fits_whole, pagination_chars};
 use octocode_contract_types::LocalSearchQuery;
 use octocode_engine::num::saturating_u32;

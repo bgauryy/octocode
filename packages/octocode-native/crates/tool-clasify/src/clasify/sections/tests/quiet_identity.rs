@@ -45,28 +45,28 @@ impl Identity {
 
 impl SourceReader for Identity {
     fn paths(&self) -> &PathPolicy {
-        unreachable!("a quiet replay reads no path")
+        panic!("a quiet replay reads no path")
     }
     fn read_paths(&self) -> &PathPolicy {
-        unreachable!("a quiet replay reads no path")
+        panic!("a quiet replay reads no path")
     }
     fn security(&self) -> &ContentSecurity {
-        unreachable!("a quiet replay scans nothing")
+        panic!("a quiet replay scans nothing")
     }
     fn config(&self) -> &ConfigOutput {
-        unreachable!("a quiet replay reads no config")
+        panic!("a quiet replay reads no config")
     }
     fn limits(&self) -> &RuntimeLimits {
-        unreachable!("a quiet replay reads no limits")
+        panic!("a quiet replay reads no limits")
     }
     fn home(&self) -> &Path {
-        unreachable!("a quiet replay reads no home")
+        panic!("a quiet replay reads no home")
     }
     fn handle(&self) -> &tokio::runtime::Handle {
         self.tokio.handle()
     }
     fn availability(&self) -> &ToolAvailability {
-        unreachable!("a quiet replay checks no availability")
+        panic!("a quiet replay checks no availability")
     }
     fn evaluator(&self) -> &Evaluator {
         &self.evaluator
@@ -75,7 +75,7 @@ impl SourceReader for Identity {
         &self,
         _tool: ToolId,
     ) -> &'static dyn octocode_runtime_base::response::output::ToolOutput {
-        unreachable!("this fake finishes no tool output")
+        panic!("this fake finishes no tool output")
     }
     fn execute(
         &self,
@@ -83,13 +83,13 @@ impl SourceReader for Identity {
         _: &CheckedQuery,
         _: &ExecutionContext,
     ) -> Result<DomainResult, ExecutionError> {
-        unreachable!("a quiet replay runs no row")
+        panic!("a quiet replay runs no row")
     }
     fn artifact_preview_destinations(
         &self,
         _: &octocode_contract_types::ArtifactSearchQuery,
     ) -> Result<Vec<Value>, ClassificationError> {
-        unreachable!("a quiet replay previews no source")
+        panic!("a quiet replay previews no source")
     }
     fn retained_github_identity(
         &self,
@@ -113,14 +113,14 @@ impl SourceReader for Identity {
         }
     }
     fn text_capture_limit(&self) -> usize {
-        unreachable!("a quiet replay captures nothing")
+        panic!("a quiet replay captures nothing")
     }
     fn capture_local_text(
         &self,
         _: &Value,
         _: &ExecutionContext,
     ) -> Result<(String, PathBuf, String), ClassificationError> {
-        unreachable!("a quiet replay captures nothing")
+        panic!("a quiet replay captures nothing")
     }
     fn capture_github_content(
         &self,
@@ -128,7 +128,7 @@ impl SourceReader for Identity {
         _: &ExecutionContext,
         _: usize,
     ) -> Result<octocode_github::ContentResponse, ClassificationError> {
-        unreachable!("a quiet replay captures nothing")
+        panic!("a quiet replay captures nothing")
     }
 }
 

@@ -52,7 +52,7 @@ test(
       });
       res.setHeader('content-type', 'text/html');
       res.end(
-        `<!doctype html><title>Octo ${req.url}</title><h1>Auth:${req.headers.cookie?.includes('octo_sid=vip-42') ? 'YES' : 'NO'}</h1>`
+        `<!doctype html><title>Octo ${encodeURI(req.url)}</title><h1>Auth:${req.headers.cookie?.includes('octo_sid=vip-42') ? 'YES' : 'NO'}</h1>`
       );
     });
     await new Promise(r => srv.listen(0, '127.0.0.1', r));

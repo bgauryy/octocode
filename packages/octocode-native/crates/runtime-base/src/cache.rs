@@ -7,8 +7,10 @@
 //! outlines, parsed declarations, name mentions) are the other results a
 //! fresh request may reuse.
 mod disk;
+pub mod local_index;
 pub mod rows;
 pub use disk::{Disk, NotStored};
+pub use local_index::LocalIndexStore;
 
 use octocode_io::memo::Memo;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -42,6 +44,8 @@ pub enum Directory {
     GraphRows,
     ProviderAnswers,
     LspSymbols,
+    JudgmentWindows,
+    LocalIndex,
 }
 impl Directory {
     /// Store directories a published release wrote and no code reads or
@@ -59,7 +63,7 @@ impl Directory {
         Self::RETIRED.into_iter().map(|name| home.join(name))
     }
 
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::ResponsePages,
         Self::Continuations,
         Self::SectionAssessments,
@@ -67,6 +71,8 @@ impl Directory {
         Self::GraphRows,
         Self::ProviderAnswers,
         Self::LspSymbols,
+        Self::JudgmentWindows,
+        Self::LocalIndex,
     ];
     pub fn path(self, home: &std::path::Path) -> PathBuf {
         match self {
@@ -82,6 +88,11 @@ impl Directory {
             // restarts (`octocode_tool_lsp::lsp_search::SavedSymbols`). v1
             // could hold an empty answer of a project still loading.
             Self::LspSymbols => home.join("cache/lsp-symbols-v2"),
+            // Learned model context-window bounds keyed by hashed endpoint,
+            // model and window class (`octocode_tools_shared::judgment::windows`).
+            Self::JudgmentWindows => home.join("cache/judgment-windows-v1"),
+            // Source-free per-directory trigram & judgment metadata shards.
+            Self::LocalIndex => home.join("cache/local-index-v1"),
         }
     }
 }
@@ -348,11 +359,7 @@ impl<V: Send + Sync + 'static, C: DiskCodec<V>> Store<V, C> {
     /// entry excludes writers in other processes sharing the directory; a
     /// store in memory has none, and its caller orders its own writers. `None`
     /// when the lock stays busy past [`disk::REUSE_LOCK_WAIT`] or cannot be taken.
-    pub(crate) fn with_entry_lock<T>(
-        &self,
-        key: &CacheKey,
-        update: impl FnOnce() -> T,
-    ) -> Option<T> {
+    pub fn with_entry_lock<T>(&self, key: &CacheKey, update: impl FnOnce() -> T) -> Option<T> {
         use octocode_io::lock::{LOCK_POLL, lock_within, open_lock_file};
         let _lock = match self.entry_lock(key) {
             Some(path) => {

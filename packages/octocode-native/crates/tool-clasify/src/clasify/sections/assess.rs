@@ -134,33 +134,31 @@ pub(super) fn assess_and_save(
     let held = if runtime.can_resume {
         let held = attach_continuations(&mut output, session);
         // The kept page in view details, replayed without inference.
-        let Ok(assessment) = token(&session.id, ordinal).try_into() else {
-            unreachable!("a batch token is a valid assessment token");
-        };
-        let details = ClasifyQuery {
-            subtype_0: None,
-            subtype_1: None,
-            subtype_2: None,
-            subtype_3: Some(ClasifyQuerySectionsAssessment {
-                assessment,
-                main_goal: None,
-                operation: ClasifyQuerySectionsAssessmentOperation::Sections,
-                view: Some(ClasifyView::Details),
-            }),
-        };
-        insert_next(
-            &mut output["next"],
-            ClasifyChannel::Details,
-            Continuation::continued_query(details),
-        );
+        if let Ok(assessment) = token(&session.id, ordinal).try_into() {
+            let details = ClasifyQuery {
+                subtype_0: None,
+                subtype_1: None,
+                subtype_2: None,
+                subtype_3: Some(ClasifyQuerySectionsAssessment {
+                    assessment,
+                    main_goal: None,
+                    operation: ClasifyQuerySectionsAssessmentOperation::Sections,
+                    view: Some(ClasifyView::Details),
+                }),
+            };
+            insert_next(
+                &mut output["next"],
+                ClasifyChannel::Details,
+                Continuation::continued_query(details),
+            );
+        }
         held
     } else {
         Held::default()
     };
-    if remaining > 0 {
-        let Ok(assessment) = token(&session.id, ordinal + 1).try_into() else {
-            unreachable!("a batch token is a valid assessment token");
-        };
+    if remaining > 0
+        && let Ok(assessment) = token(&session.id, ordinal + 1).try_into()
+    {
         let next = ClasifyQuery {
             subtype_0: None,
             subtype_1: None,

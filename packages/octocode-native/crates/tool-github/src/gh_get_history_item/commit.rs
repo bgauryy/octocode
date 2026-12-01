@@ -251,7 +251,6 @@ fn commit_header(commit: &CommitFacts<'_>, reference: &str, read: Header, listed
         }
         return out;
     }
-    let summary = read == Header::Summary;
     let author = identity(raw, "author");
     let committer = committer(raw, &author);
     let parents = raw.get("parents").and_then(Value::as_array).map(|parents| {
@@ -263,7 +262,7 @@ fn commit_header(commit: &CommitFacts<'_>, reference: &str, read: Header, listed
     let mut out = json!({
         "ref":reference,"commitSha":commit.sha,
         "message":commit.message,
-        "author":if summary { person(&author, AUTHORED_AT) } else { dated(&author) },
+        "author":person(&author, AUTHORED_AT),
         "committer":committer.map(|committer| person(&committer, COMMITTED_AT)),
         "parentCommitShas":parents,
         // Top-level counts always describe the whole commit; a path scope's
@@ -284,20 +283,6 @@ fn commit_header(commit: &CommitFacts<'_>, reference: &str, read: Header, listed
         // first place, leading the row with `deletions`.
         fields.shift_remove("ref");
     }
-    out
-}
-
-/// Who a section read's header names: the login, else the git name, and
-/// when it was authored. The email and the name beside a login are the
-/// summary read's.
-fn dated(author: &Value) -> Value {
-    let who = if author.get("login").is_some() {
-        "login"
-    } else {
-        "name"
-    };
-    let mut out = json!({ who: author.get(who), AUTHORED_AT: author.get(DATE) });
-    remove_nulls(&mut out);
     out
 }
 

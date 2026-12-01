@@ -30,6 +30,8 @@ pub(crate) struct Connection<'a> {
     pub(crate) base_url: &'a str,
     pub provider: &'static dyn ClassificationProvider,
     pub retries: u32,
+    pub max_concurrency: usize,
+    pub(crate) windows_store: Option<&'a std::path::Path>,
 }
 
 fn request_error(message: &str) -> ClassificationError {
@@ -303,7 +305,13 @@ async fn answer_inner(
                 .map_err(|error| response_error(error, read.usage, calls))?;
             Ok::<_, ClassificationError>((parse(read.model, read.usage, vec![answer]), calls))
         })
-        .buffered(asked.len())
+        .buffered(
+            asked.len().min(
+                octocode_runtime_base::providers::classification::gate::call_cap(
+                    connection.max_concurrency,
+                ),
+            ),
+        )
         .collect::<Vec<_>>()
         .await;
     let mut outcomes = fold_singles(singles, asked.len());
@@ -413,6 +421,7 @@ pub(crate) fn known_refused(
     model: &str,
     base_url: &str,
     provider: &dyn ClassificationProvider,
+    windows_store: Option<&std::path::Path>,
 ) -> bool {
     if input.assets.is_some() {
         return false;
@@ -421,7 +430,7 @@ pub(crate) fn known_refused(
     if all == usize::MAX {
         return false;
     }
-    let refuses = |long| super::windows::refuses(base_url, model, long, all);
+    let refuses = |long| super::windows::refuses_at(windows_store, base_url, model, long, all);
     match input.long_context {
         LongContext::Always => refuses(true),
         LongContext::Never => refuses(false),
@@ -479,7 +488,8 @@ async fn send(
                     .read(request, response)
                     .usage
                     .map(|usage| usage.input_tokens);
-                super::windows::took(
+                super::windows::took_at(
+                    connection.windows_store,
                     connection.base_url,
                     model,
                     long,
@@ -489,7 +499,13 @@ async fn send(
                 );
             }
             Err(error) if error.code == ErrorCode::ClassificationStateTooLarge => {
-                super::windows::refused(connection.base_url, model, long, bytes);
+                super::windows::refused_at(
+                    connection.windows_store,
+                    connection.base_url,
+                    model,
+                    long,
+                    bytes,
+                );
             }
             Err(_) => {}
         }

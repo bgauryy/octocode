@@ -78,6 +78,28 @@ test('cargo dev-test is the first Rust test selection under libtest', () => {
   assert.deepEqual(alias[1].split(/\s+/), SELECTIONS[0]);
 });
 
+test('the main Rust test selection covers every workspace crate with tests', () => {
+  const { existsSync } = require('node:fs');
+  const { SELECTIONS } = require('../scripts/rust-tests.cjs');
+  const rootManifest = readFileSync(join(__dirname, '..', 'Cargo.toml'), 'utf8');
+  const membersLine = /^members = \[([^\]]+)\]/m.exec(rootManifest);
+  assert.ok(membersLine, 'workspace members declared');
+  const members = [...membersLine[1].matchAll(/"([^"]+)"/g)].map(([, dir]) => dir);
+  const selected = new Set();
+  for (let i = 0; i < SELECTIONS[0].length; i += 1) {
+    if (SELECTIONS[0][i] === '-p') selected.add(SELECTIONS[0][i + 1]);
+  }
+  for (const dir of members) {
+    const manifest = readFileSync(join(__dirname, '..', dir, 'Cargo.toml'), 'utf8');
+    const name = /^name = "([^"]+)"/m.exec(manifest)?.[1];
+    assert.ok(name, dir);
+    const hasTestsDir = existsSync(join(__dirname, '..', dir, 'tests'));
+    const libTestDisabled = /^\[lib\][\s\S]*?^test = false$/m.test(manifest);
+    if (libTestDisabled && !hasTestsDir) continue;
+    assert.ok(selected.has(name), `${name} (${dir}) has runnable tests and must appear in SELECTIONS[0]`);
+  }
+});
+
 test('host build selects the CLI crate in one locked cargo invocation', () => {
   const { PLATFORMS } = require('../bin/platform.cjs');
   const { GLIBC_FLOOR, hostsCommand } = require('../scripts/build-native.cjs');

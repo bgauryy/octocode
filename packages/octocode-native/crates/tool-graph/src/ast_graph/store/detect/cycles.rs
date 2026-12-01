@@ -187,7 +187,9 @@ pub(super) fn dir_units<'a>(v: &View<'a>) -> BTreeMap<u32, &'a str> {
             let key = v.key(file);
             let name = key.rsplit('/').next().unwrap_or(key);
             let stem = name.split('.').next().unwrap_or(name);
-            let module = &key[..key.len() - name.len() + stem.len()];
+            let module = key
+                .get(..key.len() - name.len() + stem.len())
+                .unwrap_or(key);
             let unit = if !stem.is_empty() && dirs.contains(module) {
                 module
             } else {

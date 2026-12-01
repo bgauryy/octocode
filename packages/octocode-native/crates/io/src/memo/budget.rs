@@ -8,6 +8,13 @@ use std::time::Instant;
 /// The least time between two sweeps, so entries coming due one by one wake
 /// the process once. Only memory waits this long: a read refuses an expired
 /// entry at its exact deadline.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Coalescing cadence for background expired-memo reclamation; reads still enforce exact expiry"
+    )
+)]
 const SWEEP_SPACING: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// One memo's entries as its budget reaches them.

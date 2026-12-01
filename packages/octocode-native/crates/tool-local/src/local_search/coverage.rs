@@ -312,7 +312,7 @@ const NOTHING_WALKED_HINT: &str = "Nothing searched: no file under path; check t
 /// call is the same search without the key path.
 fn key_path_miss_hint(left_out: u32) -> String {
     format!(
-        "Nothing searched: keyPath reads only .json, .jsonc, .json5 and .toml files, and left out the {} in scope; the related[] call searches without keyPath.",
+        "Nothing searched: keyPath reads only .json, .jsonc, .json5, .toml, .yaml and .yml files, and left out the {} in scope; the related[] call searches without keyPath.",
         octocode_engine::text::counted(left_out, "file", "files")
     )
 }

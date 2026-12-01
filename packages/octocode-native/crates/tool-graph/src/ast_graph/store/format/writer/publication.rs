@@ -9,7 +9,7 @@ pub(crate) fn write_for_publish(
     cancel: &dyn CancellationCheck,
 ) -> Result<(usize, String), ToolError> {
     let encoder = checked_encoder(tables, limits, cancel)?;
-    let mut file = std::fs::File::create(path).map_err(io_error)?;
+    let mut file = octocode_io::atomic::create_new(path, 0o600).map_err(io_error)?;
     let result = write_snapshot(&encoder, &mut file, limits, cancel)?;
     file.sync_all().map_err(io_error)?;
     Ok(result)

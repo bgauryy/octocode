@@ -192,7 +192,7 @@ fn stable_id(detector: &str, parts: &[&str]) -> String {
         hasher.update([0]);
         hasher.update(part.as_bytes());
     }
-    hex::encode(hasher.finalize())[..12].to_owned()
+    hex::encode(hasher.finalize()).chars().take(12).collect()
 }
 
 /// Maps magnitude (members, dependents, count) into a `[0.6, 1.0]` factor.

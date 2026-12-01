@@ -58,7 +58,9 @@ mod spelling_index;
 pub(super) use spelling_index::in_flight;
 mod text;
 use fingerprint::{Fingerprint, fingerprint};
-pub(super) use fingerprint::{same_file, written_since};
+pub(super) use fingerprint::{
+    FingerprintScope, fingerprint as scope_fingerprint, same_file, written_since,
+};
 pub(super) use paths::{
     canonical, canonical_root, canonical_uri, judged_files, widest_authorized_dir,
     with_canonical_memo, with_judged_files,
@@ -179,7 +181,7 @@ pub struct Scope {
     dependents: std::sync::OnceLock<Dependents>,
     /// Language server discovery of the request: what roots each scanned
     /// file's own server ([`Self::project_root_of`]).
-    discovery: octocode_engine::lsp::config::LspDiscoveryOptions,
+    discovery: octocode_lsp::config::LspDiscoveryOptions,
     /// What the server resolved at the anchor of an empty type answer
     /// ([`Self::note_anchor_resolved`]).
     anchor_resolved: std::sync::OnceLock<AnchorResolved>,
@@ -231,7 +233,7 @@ impl Scope {
             listed: Mutex::default(),
             gaps: Mutex::new(None),
             dependents: std::sync::OnceLock::new(),
-            discovery: octocode_engine::lsp::config::LspDiscoveryOptions::default(),
+            discovery: octocode_lsp::config::LspDiscoveryOptions::default(),
             anchor_resolved: std::sync::OnceLock::new(),
         }
     }
@@ -346,7 +348,7 @@ impl Scope {
             server_root: self.server_root.clone(),
             include: self.include.clone(),
             cargo_caches_unloaded: self.cargo_caches_unloaded,
-            global_ignore: self.global_ignore,
+            global_ignore: self.global_ignore.clone(),
         }
     }
 }
@@ -384,7 +386,7 @@ impl WalkInputs {
                 server_root: self.server_root.as_deref(),
                 include: &self.include,
                 cargo_caches_unloaded: self.cargo_caches_unloaded,
-                global_ignore: self.global_ignore,
+                global_ignore: self.global_ignore.clone(),
             },
             observed,
             stopped,

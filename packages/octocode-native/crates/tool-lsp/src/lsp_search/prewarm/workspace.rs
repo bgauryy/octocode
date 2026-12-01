@@ -6,12 +6,12 @@
 //! and extension is planned as [`schedule`](super::schedule) plans a lead's file, and the
 //! files of that directory count toward its server. Per language family,
 //! the server with the most files is warmed, families ranked by file count,
-//! at most [`MAX_PREWARM_KEYS`]; a workspace with no supported file starts
+//! at most [`prewarm_capacity`]; a workspace with no supported file starts
 //! nothing.
-use super::{LspExecutionConfig, MAX_PREWARM_KEYS, Planned, plan, start};
-use octocode_engine::lsp::config::detect_language_id;
-use octocode_engine::lsp::family::family_of;
-use octocode_engine::lsp::pool::LspClientPool;
+use super::{LspExecutionConfig, Planned, plan, prewarm_capacity, start};
+use octocode_lsp::config::detect_language_id;
+use octocode_lsp::family::family_of;
+use octocode_lsp::pool::LspClientPool;
 use octocode_runtime_base::policy::path::PathPolicy;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 /// Entries and wall time of the workspace walk. The walk only samples which
 /// servers to warm, on a background worker nothing waits for, and starts at
-/// most [`MAX_PREWARM_KEYS`]; no answer depends on it, so it has no
+/// most [`prewarm_capacity`]; no answer depends on it, so it has no
 /// completion to wait for: a cut sample warms the servers of the files it
 /// saw, and a missed server starts on its first call as without prewarm.
 /// The bounds keep that opt-in heuristic (`OCTOCODE_LSP_PREWARM=all`) from
@@ -65,7 +65,7 @@ fn family(file: &Path) -> Option<String> {
 }
 
 /// The starts [`schedule_workspace`] makes for `root`, most files first,
-/// at most `starts` (itself at most [`MAX_PREWARM_KEYS`]).
+/// at most `starts` (itself at most [`prewarm_capacity`]).
 pub(super) fn workspace_plans(
     root: &Path,
     paths: &PathPolicy,
@@ -125,7 +125,7 @@ pub(super) fn workspace_plans(
         .collect::<Vec<_>>();
     best.sort_by(|(a, _), (b, _)| b.cmp(a));
     best.into_iter()
-        .take(starts.min(MAX_PREWARM_KEYS))
+        .take(starts.min(prewarm_capacity()))
         .map(|(_, planned)| planned)
         .collect()
 }

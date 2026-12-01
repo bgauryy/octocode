@@ -46,10 +46,6 @@ fn extensions_outside_the_registry_are_unsupported_and_unrouted() {
         assert!(find_entry(ext).is_none(), ".{ext} must not load a grammar");
         assert!(!supported_extensions().contains(&ext), ".{ext}");
         let file = format!("fixture.{ext}");
-        assert!(
-            crate::lsp::grammar::grammar_for_file(&file).is_none(),
-            ".{ext}"
-        );
         let result = crate::structural::evaluate_source(
             "target(value);",
             &file,
@@ -79,19 +75,6 @@ fn extensions_outside_the_registry_are_unsupported_and_unrouted() {
                 .iter()
                 .any(|item| item == ext),
             ".{ext}"
-        );
-        assert!(
-            crate::lsp::config::detect_language_id(&file).is_none(),
-            ".{ext}"
-        );
-        assert!(
-            crate::lsp::config::default_server_for_file(
-                &file,
-                "/workspace",
-                &crate::lsp::config::LspDiscoveryOptions::default(),
-            )
-            .is_none(),
-            ".{ext} must require trusted custom configuration"
         );
     }
     assert_eq!(
@@ -129,11 +112,6 @@ fn optional_grammar_features_control_admission_and_absence_explicitly() {
             assert_eq!(select_one(ext).is_some(), enabled, ".{ext}");
             assert_eq!(
                 RegistryView::installed().select_one(ext).is_some(),
-                enabled,
-                ".{ext}"
-            );
-            assert_eq!(
-                crate::lsp::grammar::grammar_for_file(&file).is_some(),
                 enabled,
                 ".{ext}"
             );

@@ -317,6 +317,13 @@ impl<'t> ReceiverTypes<'t> {
             let mut path = Vec::new();
             let mut cursor = function.walk();
             while let Some((node, depth)) = pending.pop() {
+                #[cfg_attr(
+                    octocode_clippy_ratchet,
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "Pop visited descendants off the DFS ancestor stack; drops no evidence"
+                    )
+                )]
                 path.truncate(depth);
                 let up = Up {
                     root: self.root,

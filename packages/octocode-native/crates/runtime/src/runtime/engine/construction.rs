@@ -33,7 +33,7 @@ impl ToolRuntime {
     /// this runtime leaves the pool running; the owner clears it.
     pub fn from_host_with_lsp_pool(
         options: HostOptions,
-        lsp_pool: Arc<octocode_engine::lsp::pool::LspClientPool>,
+        lsp_pool: Arc<octocode_lsp::pool::LspClientPool>,
     ) -> Result<Self, RuntimeError> {
         Self::from_host_sharing(options, Some(lsp_pool))
     }
@@ -55,7 +55,7 @@ impl ToolRuntime {
 
     fn from_host_sharing(
         options: HostOptions,
-        lsp_pool: Option<Arc<octocode_engine::lsp::pool::LspClientPool>>,
+        lsp_pool: Option<Arc<octocode_lsp::pool::LspClientPool>>,
     ) -> Result<Self, RuntimeError> {
         // Reject a bad timeout before config acquisition or maintenance run.
         if let Some(secs) = options.timeout_secs {
@@ -134,7 +134,7 @@ impl ToolRuntime {
     fn build(
         input: ConfigInput,
         limits: RuntimeLimits,
-        lsp_pool: Option<Arc<octocode_engine::lsp::pool::LspClientPool>>,
+        lsp_pool: Option<Arc<octocode_lsp::pool::LspClientPool>>,
     ) -> Result<Self, RuntimeError> {
         let analysis_capabilities = serde_json::to_value(
             octocode_engine::signatures::languages::analysis_capabilities(),
@@ -259,7 +259,7 @@ impl ToolRuntime {
             saved_symbols,
         });
         let classification = octocode_runtime_base::providers::classification::provider();
-        let evaluator = evaluator(&config, &limits, classification);
+        let evaluator = evaluator(&config, &limits, classification, persistent);
         let availability = Arc::new(
             octocode_runtime_base::execution::availability::ToolAvailability::resolve(
                 &config,
@@ -307,6 +307,11 @@ impl ToolRuntime {
                 || octocode_runtime_base::cache::Directory::ProviderAnswers.path(&config.home),
             )),
         );
+        let local_index = saves_local.then(|| {
+            Arc::new(octocode_runtime_base::cache::LocalIndexStore::new(
+                octocode_runtime_base::cache::Directory::LocalIndex.path(&config.home),
+            ))
+        });
         // Notices reach stderr and the warm-server reply outside any
         // envelope: they pass the same secret scrub as error text.
         octocode_io::notice::set_scrubber(octocode_runtime_base::security::scrub_error_text);
@@ -332,6 +337,7 @@ impl ToolRuntime {
             lsp_answers,
             graph_rows,
             graph_snapshots,
+            local_index,
             workspace_root,
             maintenance: super::super::maintenance::Periodic::default(),
         })
@@ -345,6 +351,7 @@ fn evaluator(
     config: &ConfigOutput,
     limits: &RuntimeLimits,
     provider: &'static dyn octocode_runtime_base::providers::classification::ClassificationProvider,
+    persistent: bool,
 ) -> octocode_tools_shared::judgment::Evaluator {
     octocode_tools_shared::judgment::Evaluator::new(
         octocode_runtime_base::execution::availability::classification_key(config)
@@ -366,6 +373,10 @@ fn evaluator(
         limits.classification_timeout,
         u32::from(limits.max_retries),
         limits.classification_concurrency,
+    )
+    .with_windows_store(
+        persistent
+            .then(|| octocode_runtime_base::cache::Directory::JudgmentWindows.path(&config.home)),
     )
 }
 

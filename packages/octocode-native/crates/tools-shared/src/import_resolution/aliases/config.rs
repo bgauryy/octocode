@@ -121,10 +121,7 @@ impl ConfigReader<'_> {
         parse_jsonc(&read_config_text(self.paths, self.security, path)?)
     }
 
-    pub(super) fn raw(&mut self, path: &Path, depth: usize) -> Option<Arc<RawTsConfig>> {
-        if depth > MAX_EXTENDS_DEPTH {
-            return None;
-        }
+    pub(super) fn raw(&mut self, path: &Path) -> Option<Arc<RawTsConfig>> {
         if let Some(cached) = self.cache.get(path) {
             return cached.clone();
         }
@@ -146,7 +143,7 @@ impl ConfigReader<'_> {
                 let Some(base_path) = resolve_extends(&directory, &base) else {
                     continue;
                 };
-                if let Some(parent) = self.raw(&base_path, depth + 1) {
+                if let Some(parent) = self.raw(&base_path) {
                     if parent.base_url.is_some() {
                         merged.base_url.clone_from(&parent.base_url);
                     }
@@ -266,7 +263,7 @@ impl ConfigReader<'_> {
     }
 
     pub(super) fn effective(&mut self, config: &Path) -> TsPaths {
-        let Some(raw) = self.raw(config, 0) else {
+        let Some(raw) = self.raw(config) else {
             return TsPaths::default();
         };
         let mut compiled = self.compile(&raw);
@@ -274,7 +271,7 @@ impl ConfigReader<'_> {
             // The references compile the files: one of them governs each,
             // and which one only its `include` says. Settled when they agree.
             let mut settled = raw.references.iter().map(|reference| {
-                self.raw(reference, 1)
+                self.raw(reference)
                     .map_or(TypeUseImports::Unknown, |referenced| {
                         referenced.emit.type_use_imports()
                     })
@@ -296,7 +293,7 @@ impl ConfigReader<'_> {
             // tsconfig.json → tsconfig.app.json): adopt the referenced
             // projects' aliases.
             for reference in &raw.references {
-                if let Some(referenced) = self.raw(reference, 1) {
+                if let Some(referenced) = self.raw(reference) {
                     let referenced = self.compile(&referenced);
                     compiled.patterns.extend(referenced.patterns);
                     if compiled.base_url.is_none() {
@@ -314,7 +311,10 @@ impl ConfigReader<'_> {
 
 /// Resolve an `extends` value: relative/absolute files (with implied
 /// `.json`), then `node_modules` packages up the tree. Unfound → `None`.
-pub(super) fn resolve_extends(directory: &Path, value: &str) -> Option<PathBuf> {
+pub(in crate::import_resolution) fn resolve_extends(
+    directory: &Path,
+    value: &str,
+) -> Option<PathBuf> {
     let probe = |base: PathBuf| {
         let with_json = PathBuf::from(format!("{}.json", base.to_string_lossy()));
         [base.clone(), with_json, base.join("tsconfig.json")]
@@ -326,7 +326,6 @@ pub(super) fn resolve_extends(directory: &Path, value: &str) -> Option<PathBuf> 
     }
     directory
         .ancestors()
-        .take(12)
         .find_map(|ancestor| probe(ancestor.join("node_modules").join(value)))
 }
 
@@ -342,7 +341,8 @@ pub(super) fn relative_to_root(root: &Path, path: &Path) -> Option<String> {
 }
 
 /// Parse JSON with comments and trailing commas (tsconfig's JSONC dialect).
-pub(super) fn parse_jsonc(text: &str) -> Option<Value> {
+#[must_use]
+pub fn parse_jsonc(text: &str) -> Option<Value> {
     serde_json::from_str(&strip_jsonc(text)).ok()
 }
 
@@ -374,14 +374,14 @@ pub(super) fn strip_jsonc(text: &str) -> String {
                 index += 1;
             }
             b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                out.push_str(&text[chunk_start..index]);
+                out.push_str(text.get(chunk_start..index).unwrap_or(""));
                 while index < bytes.len() && bytes[index] != b'\n' {
                     index += 1;
                 }
                 chunk_start = index;
             }
             b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                out.push_str(&text[chunk_start..index]);
+                out.push_str(text.get(chunk_start..index).unwrap_or(""));
                 index += 2;
                 while index < bytes.len()
                     && !(bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/'))
@@ -393,14 +393,14 @@ pub(super) fn strip_jsonc(text: &str) -> String {
                 chunk_start = index;
             }
             b',' => {
-                out.push_str(&text[chunk_start..index]);
+                out.push_str(text.get(chunk_start..index).unwrap_or(""));
                 pending_comma = Some(out.len());
                 out.push(',');
                 index += 1;
                 chunk_start = index;
             }
             b'}' | b']' => {
-                out.push_str(&text[chunk_start..index]);
+                out.push_str(text.get(chunk_start..index).unwrap_or(""));
                 if let Some(comma) = pending_comma.take() {
                     out.replace_range(comma..comma + 1, " ");
                 }
@@ -414,6 +414,6 @@ pub(super) fn strip_jsonc(text: &str) -> String {
             }
         }
     }
-    out.push_str(&text[chunk_start.min(text.len())..]);
+    out.push_str(text.get(chunk_start.min(text.len())..).unwrap_or(""));
     out
 }

@@ -180,6 +180,13 @@ fn named_proxy(matcher: &hyper_util::client::proxy::matcher::Matcher, url: &str)
 /// Build a client for `policy`, adding configured PEM roots to the platform
 /// store. An unreadable or malformed explicit trust store fails construction.
 pub fn client(policy: &ClientPolicy) -> Result<reqwest::Client, ClientError> {
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "octocode_io::http::client is the single canonical reqwest::Client constructor enforcing redirect/retry/TLS policy"
+        )
+    )]
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never());

@@ -78,6 +78,9 @@ pub enum Walk<'a> {
     /// It replays a whole walk of the same directory, globs, default
     /// excludes, ignore policy, global ignore rules and depth.
     Replay(&'a WalkRecord),
+    /// It replays a canonical [`crate::search::walk::WalkSnapshot`] shared
+    /// across local tools.
+    Snapshot(&'a crate::search::walk::WalkSnapshot),
 }
 
 /// The trees of the sources concurrent scans of one scope parse: while two

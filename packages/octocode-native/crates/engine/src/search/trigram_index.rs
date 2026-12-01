@@ -25,15 +25,24 @@ use crate::stamp::SourceStamp;
 use crate::text::{BinaryVerdict, has_utf16_bom, sniff};
 use crate::types::{CaseRule, PatternSyntax, SearchOutput, TextSearchOptions};
 
-/// Largest file indexed into [`TRIGRAMS`] (512 KiB).
-pub(crate) const MAX_INDEXED_FILE_BYTES: usize = 512 * 1024;
+pub mod codec;
+pub use codec::{
+    IndexPersistence, PersistedFileIndex, PersistedFilter, decode_directory_shard,
+    encode_directory_shard,
+};
+
+/// Largest file indexed into [`TRIGRAMS`] (4 MiB — matches whole-source ceiling).
+pub const MAX_INDEXED_FILE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Threshold up to which unique trigrams are stored as an exact sorted slice.
 const EXACT_TRIGRAM_CAP: usize = 128;
 
-/// Threshold up to which a 1 KiB (8,192-bit) blocked Bloom filter is used;
-/// larger files up to [`MAX_INDEXED_FILE_BYTES`] use a 4 KiB (32,768-bit) filter.
+/// Threshold up to which a 1 KiB (8,192-bit) blocked Bloom filter is used.
 const MEDIUM_FILE_BYTES: usize = 32 * 1024;
+
+/// Threshold up to which a 4 KiB (32,768-bit) blocked Bloom filter is used;
+/// larger files up to [`MAX_INDEXED_FILE_BYTES`] use a 16 KiB (131,072-bit) filter.
+const LARGE_FILE_BYTES: usize = 256 * 1024;
 
 /// Maximum alternation branches extracted per required literal clause.
 const MAX_CLAUSE_ALTERNATIVES: usize = 64;
@@ -62,10 +71,11 @@ thread_local! {
 }
 
 #[derive(Clone)]
-enum Filter {
+pub(crate) enum Filter {
     Sorted(Box<[u32]>),
     Bloom1K(Box<[u64; 128]>),
     Bloom4K(Box<[u64; 512]>),
+    Bloom16K(Box<[u64; 2048]>),
 }
 
 impl Filter {
@@ -74,6 +84,7 @@ impl Filter {
             Self::Sorted(items) => items.len().saturating_mul(size_of::<u32>()),
             Self::Bloom1K(_) => 128 * size_of::<u64>(),
             Self::Bloom4K(_) => 512 * size_of::<u64>(),
+            Self::Bloom16K(_) => 2048 * size_of::<u64>(),
         }
     }
 
@@ -89,6 +100,10 @@ impl Filter {
                 let (slot, mask) = bloom_probe::<512>(trigram);
                 (words[slot] & mask) == mask
             }
+            Self::Bloom16K(words) => {
+                let (slot, mask) = bloom_probe::<2048>(trigram);
+                (words[slot] & mask) == mask
+            }
         }
     }
 }
@@ -97,7 +112,8 @@ impl Filter {
 struct StampedTrigrams {
     stamp: SourceStamp,
     ascii_only: bool,
-    clean_judged: bool,
+    judged_masked: Option<u32>,
+    line_count: Option<u32>,
     sha256: Option<[u8; 32]>,
     filter: Filter,
 }
@@ -146,6 +162,30 @@ fn is_safe_trigram_byte(b: u8, avoid_kelvin_long_s: bool) -> bool {
         && (!avoid_kelvin_long_s || !matches!(b, b'k' | b'K' | b's' | b'S'))
 }
 
+/// Empirical character rarity weight in source code: rare letters, digits, and
+/// identifier separators score highest so Bloom probes reject non-matching
+/// files with minimal false positives.
+#[inline]
+fn byte_rarity(b: u8) -> u16 {
+    match b.to_ascii_lowercase() {
+        b' ' | b'\t' => 1,
+        b'e' | b't' | b'a' | b'o' | b'i' | b'n' | b's' | b'r' => 2,
+        b'l' | b'c' | b'u' | b'd' | b'm' => 5,
+        b'p' | b'f' | b'g' | b'y' | b'b' | b'h' | b'v' => 9,
+        b'k' | b'w' | b'x' | b'j' | b'q' | b'z' => 15,
+        b'0'..=b'9' => 14,
+        b'_' | b'$' => 11,
+        _ => 12,
+    }
+}
+
+#[inline]
+fn trigram_rarity(tri: u32) -> u16 {
+    byte_rarity(((tri >> 16) & 0xFF) as u8)
+        + byte_rarity(((tri >> 8) & 0xFF) as u8)
+        + byte_rarity((tri & 0xFF) as u8)
+}
+
 fn extract_literal_trigrams(bytes: &[u8], avoid_kelvin_long_s: bool) -> Option<Box<[u32]>> {
     if bytes.len() < 3 {
         return None;
@@ -165,19 +205,11 @@ fn extract_literal_trigrams(bytes: &[u8], avoid_kelvin_long_s: bool) -> Option<B
     all.sort_unstable();
     all.dedup();
     if all.len() > MAX_TRIGRAMS_PER_ALT {
-        let step = all.len() / MAX_TRIGRAMS_PER_ALT;
-        let mut sampled = Vec::with_capacity(MAX_TRIGRAMS_PER_ALT);
-        for idx in 0..MAX_TRIGRAMS_PER_ALT {
-            let pos = if idx + 1 == MAX_TRIGRAMS_PER_ALT {
-                all.len() - 1
-            } else {
-                idx * step
-            };
-            sampled.push(all[pos]);
-        }
-        sampled.sort_unstable();
-        sampled.dedup();
-        return Some(sampled.into_boxed_slice());
+        // Select the rarest distinct trigrams so Bloom filter probes avoid
+        // high-frequency language tokens ("tion", "the", "ing", "fn ").
+        all.sort_unstable_by(|&a, &b| trigram_rarity(b).cmp(&trigram_rarity(a)).then(a.cmp(&b)));
+        all = all.into_iter().take(MAX_TRIGRAMS_PER_ALT).collect();
+        all.sort_unstable();
     }
     Some(all.into_boxed_slice())
 }
@@ -245,7 +277,7 @@ fn build_filter(bytes: &[u8]) -> Filter {
             }
         }
         Filter::Bloom1K(words)
-    } else {
+    } else if bytes.len() <= LARGE_FILE_BYTES {
         let mut words = Box::new([0u64; 512]);
         for win in bytes.windows(3) {
             let f0 = FOLD_LUT[win[0] as usize];
@@ -258,7 +290,29 @@ fn build_filter(bytes: &[u8]) -> Filter {
             }
         }
         Filter::Bloom4K(words)
+    } else {
+        let mut words = Box::new([0u64; 2048]);
+        for win in bytes.windows(3) {
+            let f0 = FOLD_LUT[win[0] as usize];
+            let f1 = FOLD_LUT[win[1] as usize];
+            let f2 = FOLD_LUT[win[2] as usize];
+            if (f0 | f1 | f2) != 0xFF {
+                let tri = (u32::from(f0) << 16) | (u32::from(f1) << 8) | u32::from(f2);
+                let (slot, mask) = bloom_probe::<2048>(tri);
+                words[slot] |= mask;
+            }
+        }
+        Filter::Bloom16K(words)
     }
+}
+
+fn count_raw_lines(bytes: &[u8]) -> u32 {
+    if bytes.is_empty() {
+        return 0;
+    }
+    let newlines = memchr::memchr_iter(b'\n', bytes).count();
+    let trailing = usize::from(!bytes.ends_with(b"\n"));
+    u32::try_from(newlines.saturating_add(trailing)).unwrap_or(u32::MAX)
 }
 
 fn with_path_key<R>(path: &Path, f: impl FnOnce(&str) -> R) -> Option<R> {
@@ -276,31 +330,156 @@ fn with_path_key<R>(path: &Path, f: impl FnOnce(&str) -> R) -> Option<R> {
 /// Fast in-memory check whether [`TRIGRAMS`] already holds `(path, settled)`
 /// with at least the requested capabilities.
 #[must_use]
-pub(crate) fn has_entry(path: &Path, settled: SourceStamp, need_clean_judged: bool) -> bool {
+pub(crate) fn has_entry(path: &Path, settled: SourceStamp, need_judged: bool) -> bool {
     if !HAS_ENTRIES.load(Ordering::Relaxed) {
         return false;
     }
     with_path_key(path, |key| {
         TRIGRAMS.get(key).is_some_and(|hit| {
-            hit.value.stamp == settled && (!need_clean_judged || hit.value.clean_judged)
+            hit.value.stamp == settled && (!need_judged || hit.value.judged_masked.is_some())
         })
     })
     .unwrap_or(false)
 }
 
+/// Hydrate persisted file entries of `parent_dir` into [`TRIGRAMS`].
+pub fn hydrate_directory_entries(parent_dir: &Path, entries: Vec<PersistedFileIndex>) {
+    if entries.is_empty() {
+        return;
+    }
+    for entry in entries {
+        let full_path = parent_dir.join(&entry.file_name);
+        let key = full_path.to_string_lossy().into_owned();
+        if TRIGRAMS
+            .get(&key)
+            .is_some_and(|hit| hit.value.stamp == entry.stamp)
+        {
+            continue;
+        }
+        let filter = Filter::from(entry.filter);
+        let weight = key
+            .len()
+            .saturating_add(size_of::<StampedTrigrams>())
+            .saturating_add(filter.weight_bytes());
+        let _ = TRIGRAMS.insert(
+            key,
+            StampedTrigrams {
+                stamp: entry.stamp,
+                ascii_only: entry.ascii_only,
+                judged_masked: entry.judged_masked,
+                line_count: entry.line_count,
+                sha256: entry.sha256,
+                filter,
+            },
+            weight,
+            None,
+        );
+    }
+    HAS_ENTRIES.store(true, Ordering::Relaxed);
+}
+
+/// Look up a cached raw line count for `(path, stamp)` without opening `path`.
+#[must_use]
+pub fn known_line_count(
+    path: &Path,
+    stamp: SourceStamp,
+    store: Option<&dyn IndexPersistence>,
+) -> Option<usize> {
+    if let Some(store) = store
+        && let Some(parent) = path.parent()
+    {
+        store.ensure_directory_loaded(parent);
+    }
+    if !HAS_ENTRIES.load(Ordering::Relaxed) {
+        return None;
+    }
+    with_path_key(path, |key| {
+        let hit = TRIGRAMS.get(key)?;
+        (hit.value.stamp == stamp)
+            .then_some(hit.value.line_count)
+            .flatten()
+            .map(|n| n as usize)
+    })
+    .flatten()
+}
+
 /// Record a settled, regular file's bytes in [`TRIGRAMS`] when eligible.
-pub(crate) fn record_bytes(
+pub fn record_bytes(
     path: &Path,
     settled: SourceStamp,
     bytes: &[u8],
     sha256: Option<[u8; 32]>,
 ) {
-    record_bytes_inner(path, settled, bytes, sha256, false);
+    record_bytes_with(path, settled, bytes, sha256, None);
 }
 
-/// Record a settled, regular file proven clean by [`SourceJudge`] (`masked == 0`).
+pub(crate) fn record_bytes_with(
+    path: &Path,
+    settled: SourceStamp,
+    bytes: &[u8],
+    sha256: Option<[u8; 32]>,
+    store: Option<&dyn IndexPersistence>,
+) {
+    if bytes.len() as u64 != settled.size {
+        return;
+    }
+    record_bytes_inner(
+        path,
+        settled,
+        bytes,
+        sha256,
+        None,
+        Some(count_raw_lines(bytes)),
+        store,
+    );
+}
+
+/// Record a settled, regular file proven clean by [`crate::types::SourceJudge`] (`masked == 0`).
+#[cfg(test)]
 pub(crate) fn record_clean_judged(path: &Path, settled: SourceStamp, bytes: &[u8]) {
-    record_bytes_inner(path, settled, bytes, None, true);
+    record_clean_judged_with(path, settled, bytes, None);
+}
+
+pub(crate) fn record_clean_judged_with(
+    path: &Path,
+    settled: SourceStamp,
+    bytes: &[u8],
+    store: Option<&dyn IndexPersistence>,
+) {
+    if bytes.len() as u64 != settled.size {
+        return;
+    }
+    record_bytes_inner(
+        path,
+        settled,
+        bytes,
+        None,
+        Some(0),
+        Some(count_raw_lines(bytes)),
+        store,
+    );
+}
+
+/// Record a settled, regular file whose redacted `served_bytes` were judged
+/// whole with `masked_spans` redacted spans (`raw_line_count` from raw bytes).
+/// Only redacted `served_bytes` are indexed — never raw secret bytes.
+pub(crate) fn record_served_judged_with(
+    path: &Path,
+    settled: SourceStamp,
+    served_bytes: &[u8],
+    masked_spans: u32,
+    raw_line_count: Option<u32>,
+    store: Option<&dyn IndexPersistence>,
+) {
+    record_bytes_inner(
+        path,
+        settled,
+        served_bytes,
+        None,
+        Some(masked_spans),
+        raw_line_count,
+        store,
+    );
 }
 
 fn record_bytes_inner(
@@ -308,36 +487,58 @@ fn record_bytes_inner(
     settled: SourceStamp,
     bytes: &[u8],
     sha256: Option<[u8; 32]>,
-    clean_judged: bool,
+    judged_masked: Option<u32>,
+    line_count: Option<u32>,
+    store: Option<&dyn IndexPersistence>,
 ) {
     if bytes.len() > MAX_INDEXED_FILE_BYTES
-        || bytes.len() as u64 != settled.size
         || has_utf16_bom(bytes)
         || memchr::memchr(0, bytes).is_some()
         || sniff(bytes) != BinaryVerdict::Text
     {
         return;
     }
-    let Some((existing_keep, merged_clean, merged_sha)) = with_path_key(path, |key| {
-        if let Some(hit) = TRIGRAMS.get(key)
-            && hit.value.stamp == settled
-        {
-            let has_sha = sha256.is_none() || hit.value.sha256.is_some();
-            let has_clean = !clean_judged || hit.value.clean_judged;
-            return (
-                has_sha && has_clean,
-                hit.value.clean_judged || clean_judged,
-                sha256.or(hit.value.sha256),
-            );
-        }
-        (false, clean_judged, sha256)
-    }) else {
+    let Some((existing_keep, merged_masked, merged_lines, merged_sha)) =
+        with_path_key(path, |key| {
+            if let Some(hit) = TRIGRAMS.get(key)
+                && hit.value.stamp == settled
+            {
+                let has_sha = sha256.is_none() || hit.value.sha256.is_some();
+                let has_judged = judged_masked.is_none() || hit.value.judged_masked.is_some();
+                let has_lines = line_count.is_none() || hit.value.line_count.is_some();
+                return (
+                    has_sha && has_judged && has_lines,
+                    judged_masked.or(hit.value.judged_masked),
+                    line_count.or(hit.value.line_count),
+                    sha256.or(hit.value.sha256),
+                );
+            }
+            (false, judged_masked, line_count, sha256)
+        })
+    else {
         return;
     };
     if existing_keep {
         return;
     }
     let filter = build_filter(bytes);
+    let ascii_only = bytes.is_ascii();
+    if let Some(store) = store
+        && let Some(file_name) = path.file_name().and_then(|n| n.to_str())
+    {
+        store.record_file(
+            path,
+            PersistedFileIndex {
+                file_name: file_name.to_owned(),
+                stamp: settled,
+                ascii_only,
+                judged_masked: merged_masked,
+                line_count: merged_lines,
+                sha256: merged_sha,
+                filter: PersistedFilter::from(&filter),
+            },
+        );
+    }
     let key = path.to_string_lossy().into_owned();
     let weight = key
         .len()
@@ -347,8 +548,9 @@ fn record_bytes_inner(
         key,
         StampedTrigrams {
             stamp: settled,
-            ascii_only: bytes.is_ascii(),
-            clean_judged: merged_clean,
+            ascii_only,
+            judged_masked: merged_masked,
+            line_count: merged_lines,
             sha256: merged_sha,
             filter,
         },
@@ -463,40 +665,49 @@ impl TrigramQuery {
         with_path_key(path, |key| {
             TRIGRAMS.get(key).is_some_and(|hit| {
                 hit.value.stamp == stamp
-                    && (!self.requires_clean_judged || hit.value.clean_judged)
+                    && (!self.requires_clean_judged || hit.value.judged_masked.is_some())
                     && !hit.value.admits(self)
             })
         })
         .unwrap_or(false)
     }
 
-    /// Probes [`TRIGRAMS`] in memory first (zero syscalls on miss or candidate
-    /// hit); only when an indexed entry rejects `self` does it verify `path`'s
-    /// current [`SourceStamp`] (reusing `known_stamp` when already read, else
-    /// calling `symlink_metadata` once), returning `(file_len, verified_stamp)`.
+    /// Probes [`TRIGRAMS`] in memory first (hydrating from `store` on cold
+    /// directory miss when provided); only when an indexed entry rejects
+    /// `self` does it verify `path`'s current [`SourceStamp`], returning
+    /// `(file_len, verified_stamp, masked_spans)`.
     #[must_use]
     pub(crate) fn proven_absent_stat_or_known(
         &self,
         path: &Path,
         known_stamp: Option<SourceStamp>,
-    ) -> Option<(u64, SourceStamp)> {
+        store: Option<&dyn IndexPersistence>,
+    ) -> Option<(u64, SourceStamp, u32)> {
+        if let Some(store) = store
+            && let Some(parent) = path.parent()
+        {
+            store.ensure_directory_loaded(parent);
+        }
         if !HAS_ENTRIES.load(Ordering::Relaxed) {
             return None;
         }
-        let expected_stamp = with_path_key(path, |key| {
+        let (expected_stamp, masked) = with_path_key(path, |key| {
             let hit = TRIGRAMS.get(key)?;
-            ((!self.requires_clean_judged || hit.value.clean_judged) && !hit.value.admits(self))
-                .then_some(hit.value.stamp)
+            if self.requires_clean_judged && hit.value.judged_masked.is_none() {
+                return None;
+            }
+            (!hit.value.admits(self))
+                .then_some((hit.value.stamp, hit.value.judged_masked.unwrap_or(0)))
         })??;
         if let Some(current) = known_stamp {
-            return (current == expected_stamp).then_some((current.size, current));
+            return (current == expected_stamp).then_some((current.size, current, masked));
         }
         let meta = std::fs::symlink_metadata(path).ok()?;
         if !meta.file_type().is_file() {
             return None;
         }
         let current = SourceStamp::of(&meta)?;
-        (current == expected_stamp).then_some((meta.len(), current))
+        (current == expected_stamp).then_some((meta.len(), current, masked))
     }
 
     /// When [`TRIGRAMS`] holds an entry with cached SHA-256 for `(path, stamp)`
@@ -623,137 +834,10 @@ fn strip_case_flags(ast: &mut regex_syntax::ast::Ast) -> bool {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn dummy_stamp(size: u64, mtime: u64) -> SourceStamp {
-        SourceStamp {
-            size,
-            modified_ns: mtime,
-            changed_ns: mtime,
-            inode: 42,
-        }
-    }
-
-    #[test]
-    fn sorted_and_bloom_filters_never_falsely_reject_present_trigrams_and_invalidate_on_stamp() {
-        for len in [256usize, 8192, 65536] {
-            let mut content = format!("pub const SCAN_TIME_BUDGET_{len}: usize = 1;\n");
-            while content.len() < len {
-                content.push_str("fn filler_line_alpha_beta_gamma() { let value = 12345; }\n");
-            }
-            let path_buf = std::path::PathBuf::from(format!("/virtual/trigram_test_{len}.rs"));
-            let stamp = dummy_stamp(content.len() as u64, 1_000_000);
-            let digest = [0xabu8; 32];
-            record_bytes(&path_buf, stamp, content.as_bytes(), Some(digest));
-
-            let present_opts = TextSearchOptions {
-                pattern: format!("scan_time_budget_{len}"),
-                syntax: PatternSyntax::Literal,
-                case: CaseRule::Insensitive,
-                ..TextSearchOptions::default()
-            };
-            let present_q =
-                TrigramQuery::for_text_search(&present_opts, &present_opts.pattern, true, true)
-                    .expect("present query");
-            assert!(
-                !present_q.proven_absent(&path_buf, stamp),
-                "present case-insensitive literal must never be proven absent (len={len})"
-            );
-
-            let absent_opts = TextSearchOptions {
-                pattern: "UNSEEN_IDENTIFIER_XYZ_999".to_owned(),
-                syntax: PatternSyntax::Literal,
-                case: CaseRule::Sensitive,
-                ..TextSearchOptions::default()
-            };
-            let absent_q =
-                TrigramQuery::for_text_search(&absent_opts, &absent_opts.pattern, true, true)
-                    .expect("absent query");
-            assert!(
-                absent_q.proven_absent(&path_buf, stamp),
-                "absent identifier should be rejected (len={len})"
-            );
-
-            let masked_opts = TextSearchOptions {
-                count_masked: true,
-                ..absent_opts.clone()
-            };
-            let masked_q =
-                TrigramQuery::for_text_search(&masked_opts, &masked_opts.pattern, false, true)
-                    .expect("count_masked query when pattern avoids written text");
-            assert!(
-                !masked_q.proven_absent(&path_buf, stamp),
-                "unjudged trigram entry must not skip when count_masked is required"
-            );
-            record_clean_judged(&path_buf, stamp, content.as_bytes());
-            assert!(
-                masked_q.proven_absent(&path_buf, stamp),
-                "clean-judged trigram entry skips safely even when count_masked is true"
-            );
-
-            let anchor_q =
-                TrigramQuery::for_anchor_groups(&[&["UNSEEN_IDENTIFIER_XYZ_999".to_owned()]])
-                    .expect("anchor query");
-            assert_eq!(
-                anchor_q.proven_absent_digest(&path_buf, stamp).as_deref(),
-                Some("abababababababababababababababababababababababababababababababab")
-            );
-
-            let newer_stamp = dummy_stamp(content.len() as u64, 2_000_000);
-            assert!(
-                !absent_q.proven_absent(&path_buf, newer_stamp),
-                "modified stamp must miss the trigram memo"
-            );
-        }
-    }
-
-    #[test]
-    fn kelvin_and_long_s_never_cause_false_negatives_in_unicode_files() {
-        let unicode_source = "// unit: \u{212A}elvin and ma\u{017F}s measurement\n";
-        let path = Path::new("/virtual/kelvin_long_s.rs");
-        let stamp = dummy_stamp(unicode_source.len() as u64, 777);
-        record_bytes(path, stamp, unicode_source.as_bytes(), None);
-
-        for needle in ["kelvin", "KELVIN", "mass", "MASS"] {
-            let opts = TextSearchOptions {
-                pattern: needle.to_owned(),
-                syntax: PatternSyntax::Literal,
-                case: CaseRule::Insensitive,
-                ..TextSearchOptions::default()
-            };
-            if let Some(q) = TrigramQuery::for_text_search(&opts, needle, true, true) {
-                assert!(
-                    !q.proven_absent(path, stamp),
-                    "Unicode Kelvin/Long-S match '{needle}' must never be falsely rejected"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn short_branch_in_alternation_disables_trigram_clause() {
-        let opts = TextSearchOptions {
-            pattern: "(?:ab)|(?:SCAN_TIME_BUDGET)".to_owned(),
-            syntax: PatternSyntax::Regex,
-            case: CaseRule::Sensitive,
-            ..TextSearchOptions::default()
-        };
-        assert!(
-            TrigramQuery::for_text_search(&opts, &opts.pattern, true, true).is_none(),
-            "a 2-byte alternation branch cannot be filtered by trigrams"
-        );
-
-        let multi_opts = TextSearchOptions {
-            pattern: "(?:SCAN_TIME_BUDGET)|(?:MAX_OPEN_DOCUMENTS)".to_owned(),
-            syntax: PatternSyntax::Regex,
-            case: CaseRule::Sensitive,
-            ..TextSearchOptions::default()
-        };
-        assert!(
-            TrigramQuery::for_text_search(&multi_opts, &multi_opts.pattern, true, true).is_some(),
-            "all >=3-byte alternation branches produce a valid trigram clause"
-        );
-    }
+/// Remove any cached trigram entry for `path`.
+pub fn evict_path(path: &Path) {
+    let _ = with_path_key(path, |key| TRIGRAMS.remove(key));
 }
+
+#[cfg(test)]
+mod tests;

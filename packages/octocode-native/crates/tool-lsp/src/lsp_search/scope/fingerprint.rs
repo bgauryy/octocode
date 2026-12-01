@@ -11,18 +11,18 @@ pub(super) type Fingerprint = (String, Arc<BTreeMap<String, String>>);
 /// does, and the build-script output (`target/<profile>/build/<pkg>/out`)
 /// rust-analyzer loads with build scripts on. Credential directories remain
 /// excluded. A server that loads no file of a Cargo cache directory
-/// ([`octocode_engine::lsp::workspace::UnloadedCargoCaches`]: rust-analyzer
+/// ([`octocode_lsp::workspace::UnloadedCargoCaches`]: rust-analyzer
 /// with build scripts off) has none of them covered.
-#[derive(Clone, Copy)]
-pub(super) struct FingerprintScope<'a> {
-    pub(super) root: &'a Path,
-    pub(super) server_root: Option<&'a Path>,
-    pub(super) include: &'a [String],
+#[derive(Clone)]
+pub(in crate::lsp_search) struct FingerprintScope<'a> {
+    pub(in crate::lsp_search) root: &'a Path,
+    pub(in crate::lsp_search) server_root: Option<&'a Path>,
+    pub(in crate::lsp_search) include: &'a [String],
     /// The server is rust-analyzer with build scripts off: the Cargo cache
     /// directories it leaves out are not walked.
-    pub(super) cargo_caches_unloaded: bool,
+    pub(in crate::lsp_search) cargo_caches_unloaded: bool,
     /// The global ignore rules of the call, which the honored walks apply.
-    pub(super) global_ignore: octocode_engine::search::walk::GlobalIgnore,
+    pub(in crate::lsp_search) global_ignore: octocode_engine::search::walk::GlobalIgnore,
 }
 
 /// The digest of every file `scope` covers ([`FingerprintScope`]), with
@@ -47,7 +47,7 @@ pub(super) struct FingerprintScope<'a> {
 /// earlier instant may still need content hashes. A scope written within the
 /// settle window before the walk began is not kept
 /// ([`Watch::capture_with_taken`](octocode_tools_shared::page_memo::Watch::capture_with_taken)).
-pub(super) fn fingerprint(
+pub(in crate::lsp_search) fn fingerprint(
     scope: &FingerprintScope<'_>,
     observed: SystemTime,
     stopped: &(dyn Fn() -> bool + Sync),
@@ -262,7 +262,7 @@ fn walked_fingerprint(
             read.rules
                 .extend(octocode_engine::search::walk::external_ignore_inputs_with(
                     dir,
-                    scope.global_ignore,
+                    scope.global_ignore.clone(),
                 ));
         }
     }
@@ -415,7 +415,7 @@ fn walk_lines(
         .collect::<Vec<_>>();
     let abandoned = AtomicBool::new(false);
     let unloaded = (scope.cargo_caches_unloaded && scope.server_root == Some(dir))
-        .then(|| octocode_engine::lsp::workspace::UnloadedCargoCaches::of(dir))
+        .then(|| octocode_lsp::workspace::UnloadedCargoCaches::of(dir))
         .flatten();
     let stamp = Stamp {
         scope,
@@ -425,7 +425,7 @@ fn walk_lines(
         stopped,
     };
     // Both walks keep the default prune and the credential exclusions.
-    octocode_tools_shared::pruned_walk_under(dir, true, [], (policy, scope.global_ignore))
+    octocode_tools_shared::pruned_walk_under(dir, true, [], (policy, scope.global_ignore.clone()))
         .build_parallel()
         .run(|| {
             // Each walker thread keeps its own lines and reads, merged once
@@ -458,7 +458,7 @@ fn walk_lines(
                     local.read.watched.push(
                         entry
                             .path()
-                            .join(octocode_engine::lsp::workspace::CACHEDIR_TAG),
+                            .join(octocode_lsp::workspace::CACHEDIR_TAG),
                     );
                     return ignore::WalkState::Skip;
                 }
@@ -516,7 +516,7 @@ impl Stamp<'_> {
     /// be stamped: the fingerprint is abandoned.
     fn line(&self, entry: &ignore::DirEntry, read: &mut Read) -> Result<Option<String>, ()> {
         if entry.file_type().is_some_and(|kind| kind.is_dir()) {
-            read.enter(entry.path(), self.dir, self.scope.global_ignore);
+            read.enter(entry.path(), self.dir, self.scope.global_ignore.clone());
             return Ok(None);
         }
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {

@@ -29,7 +29,7 @@ fn document_symbols_sync_without_the_open_wait_and_diagnostics_keep_it() {
                 serde_json::from_value(json!({"operation": operation, "path": path}))
                     .expect("query");
             let target = Target {
-                uri: octocode_engine::lsp::uri::path_to_uri(&path).expect("uri"),
+                uri: octocode_lsp::uri::path_to_uri(&path).expect("uri"),
                 path: path.clone(),
                 root_only: false,
                 config: config(&root, &script, None),

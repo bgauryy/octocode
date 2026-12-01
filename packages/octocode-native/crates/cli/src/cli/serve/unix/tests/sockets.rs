@@ -3,15 +3,15 @@ use octocode_test_support::json_fixture;
 
 #[test]
 fn the_least_recently_used_runtime_leaves_at_the_cap() {
-    let mut recent = Recent::new(2);
-    assert_eq!(recent.insert("a", 1), None);
-    assert_eq!(recent.insert("b", 2), None);
+    let mut recent = crate::cli::serve::pool::Recent::new(2);
+    assert_eq!(recent.insert_all("a", 1), Vec::<i32>::new());
+    assert_eq!(recent.insert_all("b", 2), Vec::<i32>::new());
     assert_eq!(recent.get(&"a"), Some(&1));
     // `b` is now the least recently used.
-    assert_eq!(recent.insert("c", 3), Some(2));
+    assert_eq!(recent.insert_all("c", 3), vec![2]);
     assert_eq!(recent.get(&"b"), None);
-    // Replacing a key keeps one entry for it.
-    assert_eq!(recent.insert("a", 4), None);
+    // Replacing a key keeps one entry for it and returns the replaced value.
+    assert_eq!(recent.insert_all("a", 4), vec![1]);
     assert_eq!(recent.get(&"a"), Some(&4));
     assert_eq!(recent.drain(), vec![3, 4]);
 }

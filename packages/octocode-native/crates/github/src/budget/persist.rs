@@ -142,8 +142,16 @@ fn warn_unshared(action: &str, path: &Path, error: &dyn std::fmt::Display) {
 fn read_state(path: &Path) -> Option<Vec<u8>> {
     #[cfg(test)]
     tests::record_io(path);
-    match std::fs::read(path) {
-        Ok(bytes) => Some(bytes),
+    match octocode_io::read::read_file_limited(path, 1024 * 1024) {
+        Ok(Some(bytes)) => Some(bytes),
+        Ok(None) => {
+            let oversize = std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "budget state file exceeds 1 MiB",
+            );
+            warn_unshared("read", path, &oversize);
+            None
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
             warn_unshared("read", path, &error);

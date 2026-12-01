@@ -142,8 +142,11 @@ impl WalkScope<'_> {
         }
         if !self.keep_unmatched
             && let Some(trigrams) = &self.trigrams
-            && let Some((file_len, verified_stamp)) =
-                trigrams.proven_absent_stat_or_known(path, known_stamp)
+            && let Some((file_len, verified_stamp, masked)) = trigrams.proven_absent_stat_or_known(
+                path,
+                known_stamp,
+                opts.index_store.as_deref(),
+            )
         {
             if self.over_ceiling(state, file_len) {
                 return Some(verified_stamp);
@@ -157,6 +160,9 @@ impl WalkScope<'_> {
                 note(path);
             }
             state.files_searched.fetch_add(1, Ordering::Relaxed);
+            state
+                .masked_spans
+                .fetch_add(u64::from(masked), Ordering::Relaxed);
             state.bytes_searched.fetch_add(file_len, Ordering::Relaxed);
             return Some(verified_stamp);
         }
@@ -446,9 +452,20 @@ impl WalkScope<'_> {
                     && crate::text::unchanged_since(&file, &meta)
                 {
                     if has_stamped_judge {
-                        crate::search::trigram_index::record_clean_judged(path, settled, bytes);
+                        crate::search::trigram_index::record_clean_judged_with(
+                            path,
+                            settled,
+                            bytes,
+                            self.opts.index_store.as_deref(),
+                        );
                     } else {
-                        crate::search::trigram_index::record_bytes(path, settled, bytes, None);
+                        crate::search::trigram_index::record_bytes_with(
+                            path,
+                            settled,
+                            bytes,
+                            None,
+                            self.opts.index_store.as_deref(),
+                        );
                     }
                 }
                 return Some((file, meta, outcome));
@@ -494,11 +511,20 @@ impl WalkScope<'_> {
                 Proved::Whole(_) => {
                     if let Some((settled, bytes)) = settled_index {
                         if has_stamped_judge {
-                            crate::search::trigram_index::record_clean_judged(
-                                path, settled, &bytes,
+                            crate::search::trigram_index::record_clean_judged_with(
+                                path,
+                                settled,
+                                &bytes,
+                                self.opts.index_store.as_deref(),
                             );
                         } else {
-                            crate::search::trigram_index::record_bytes(path, settled, &bytes, None);
+                            crate::search::trigram_index::record_bytes_with(
+                                path,
+                                settled,
+                                &bytes,
+                                None,
+                                self.opts.index_store.as_deref(),
+                            );
                         }
                     }
                     return Some((file, meta, outcome));

@@ -4,12 +4,11 @@ use octocode_github::ProviderError;
 use octocode_io::budget::RequestBudget;
 use secrecy::{ExposeSecret, SecretString};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     ffi::OsString,
     path::PathBuf,
     process::Stdio,
-    sync::{LazyLock, Mutex, PoisonError},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 const MAX_TOKEN_BYTES: u64 = 8192;
@@ -60,20 +59,14 @@ fn hosts_file(env: &BTreeMap<&str, &str>) -> Option<PathBuf> {
 /// The gh login state a token was read under: the host, the environment gh
 /// ran with (by digest), and its `hosts.yml` as last written. Any change of
 /// them asks gh again.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct GhAsked {
     host: String,
     env: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct GhStamp {
-    modified: SystemTime,
-    len: u64,
-}
-
 impl GhAsked {
-    fn of(host: &str, env: &BTreeMap<&str, &str>) -> (Self, Option<GhStamp>) {
+    fn of(host: &str, env: &BTreeMap<&str, &str>) -> (Self, Option<octocode_engine::stamp::SourceStamp>) {
         let mut bytes = Vec::new();
         for (name, value) in env {
             bytes.extend_from_slice(name.as_bytes());
@@ -83,12 +76,7 @@ impl GhAsked {
         }
         let stamp = hosts_file(env)
             .and_then(|file| std::fs::metadata(file).ok())
-            .and_then(|meta| {
-                Some(GhStamp {
-                    modified: meta.modified().ok()?,
-                    len: meta.len(),
-                })
-            });
+            .and_then(|meta| octocode_engine::stamp::SourceStamp::of(&meta));
         let asked = Self {
             host: host.to_owned(),
             env: octocode_engine::digest::sha256(&bytes),
@@ -100,23 +88,37 @@ impl GhAsked {
 /// Tokens gh answered, by what they were asked under: a repeat in this
 /// process reuses one while gh's `hosts.yml` is unchanged, instead of
 /// spawning gh for every GitHub call (100-220 ms each, measured
-/// 2026-11-13). One entry per host and environment: a newer answer replaces
-/// it.
-static REMEMBERED: LazyLock<Mutex<HashMap<GhAsked, (GhStamp, SecretString)>>> =
-    LazyLock::new(Mutex::default);
+/// 2026-11-13). One entry per host and environment, weighed in [`octocode_engine::memory::MEMORY`].
+static REMEMBERED: octocode_io::memo::Memo<
+    GhAsked,
+    (octocode_engine::stamp::SourceStamp, SecretString),
+> = octocode_io::memo::Memo::new(&octocode_engine::memory::MEMORY);
 
-fn remembered(asked: &GhAsked, stamp: &GhStamp) -> Option<SecretString> {
-    let held = REMEMBERED.lock().unwrap_or_else(PoisonError::into_inner);
-    held.get(asked)
-        .filter(|(kept, _)| kept == stamp)
-        .map(|(_, token)| token.clone())
+fn remembered(
+    asked: &GhAsked,
+    stamp: &octocode_engine::stamp::SourceStamp,
+) -> Option<SecretString> {
+    REMEMBERED
+        .get(asked)
+        .filter(|hit| &hit.value.0 == stamp)
+        .map(|hit| hit.value.1.clone())
 }
 
-fn remember(asked: GhAsked, stamp: GhStamp, token: &SecretString) {
-    REMEMBERED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(asked, (stamp, token.clone()));
+fn remember(
+    asked: GhAsked,
+    stamp: octocode_engine::stamp::SourceStamp,
+    token: &SecretString,
+) {
+    let weight = asked.host.len()
+        + asked.env.len()
+        + token.expose_secret().len()
+        + std::mem::size_of::<(octocode_engine::stamp::SourceStamp, SecretString)>();
+    REMEMBERED.insert(
+        asked,
+        (stamp, token.clone()),
+        weight,
+        Some(octocode_engine::memory::IDLE),
+    );
 }
 
 /// The token gh holds for `host`. One gh answered before under the same
@@ -147,6 +149,13 @@ pub(super) async fn gh_token<'a>(
     {
         return Ok(Some(token));
     }
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "gh auth token discovery: env_clear with token vars stripped, discovery_path, Job containment, and RequestBudget deadline"
+        )
+    )]
     let mut command = tokio::process::Command::new("gh");
     command
         .args(["auth", "token", "--hostname", host])

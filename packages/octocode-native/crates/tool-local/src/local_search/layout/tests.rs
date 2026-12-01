@@ -425,3 +425,84 @@ fn a_whole_page_skips_the_rows_an_earlier_page_showed() {
     );
     assert_eq!(pages, vec![vec![(0, 3..5), (1, 0..5), (2, 0..5)]]);
 }
+
+#[test]
+fn row_chars_with_value_matches_serialized_project_shape() {
+    for span_columns in [false, true] {
+        for window_start in [None, Some(0), Some(128)] {
+            for last_line in [None, Some(10), Some(14)] {
+                for count in [None, Some(1), Some(42)] {
+                    for value in ["plain", "quote\"slash\\\n", "emoji 🚀 café"] {
+                        let matched = TextSearchMatch {
+                            deferred: None,
+                            line: 10,
+                            first_line: 10,
+                            last_line,
+                            column: 7,
+                            byte_offset: 7,
+                            match_len: 4,
+                            value: value.to_owned(),
+                            value_digest: [0; 32],
+                            count,
+                            rank: Some(1),
+                            window_start,
+                        };
+                        let (shape, text) =
+                            super::super::rows::project_shape(&matched, span_columns);
+                        let expected = octocode_engine::json_size::utf16_units(&shape).unwrap_or(0)
+                            + octocode_engine::json_size::string_body_units(text)
+                            + 1;
+                        assert_eq!(
+                            row_chars_with_value(&matched, value, span_columns),
+                            expected
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn single_pass_stream_pages_matches_general_reference() {
+    let files = (0..12u32)
+        .map(|n| TextSearchFile {
+            sort_time: None,
+            term_counts: Vec::new(),
+            path: format!("src/mod_{n}.rs"),
+            match_count: n * 3,
+            counted: Default::default(),
+            matches: (1..=n * 3).map(|line| hit(line * 2)).collect(),
+            source: None,
+        })
+        .collect::<Vec<_>>();
+    for (budget, limit) in [(180usize, None), (10_000, Some(4usize)), (90, Some(3))] {
+        let fast = stream_pages(
+            &files,
+            usize::MAX,
+            false,
+            (budget, limit),
+            StreamCosts {
+                file: &|f| f.path.len() + 20,
+                row: &|r| r.value.len() + 18,
+                name: &|_, _| RowName::None,
+            },
+            None,
+            1,
+        );
+        let reference = stream_pages(
+            &files,
+            usize::MAX - 1,
+            false,
+            (budget, limit),
+            StreamCosts {
+                file: &|f| f.path.len() + 20,
+                row: &|r| r.value.len() + 18,
+                name: &|_, _| RowName::None,
+            },
+            None,
+            1,
+        );
+        assert_eq!(fast, reference);
+    }
+}

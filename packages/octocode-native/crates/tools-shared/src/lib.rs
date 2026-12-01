@@ -46,6 +46,7 @@ pub mod test_code;
 pub mod test_support;
 pub mod variant_field;
 pub mod workers;
+pub mod workspace_walk;
 
 /// The final component of `path` (lossy UTF-8), or "" when it has none.
 pub fn display_name(path: &std::path::Path) -> String {
@@ -106,8 +107,12 @@ pub fn pruned_walk_in(
     ),
     keep: impl Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static,
 ) -> ignore::WalkBuilder {
-    let prune =
-        octocode_runtime_base::policy::prune::OwnWalk::with_defaults(root, defaults, extra, global);
+    let prune = octocode_runtime_base::policy::prune::OwnWalk::with_defaults(
+        root,
+        defaults,
+        extra,
+        global.clone(),
+    );
     let (mut walk, global) =
         octocode_engine::search::walk::walk_builder_under(root, policy, global, None);
     walk.filter_entry(move |entry| {

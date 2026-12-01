@@ -289,7 +289,7 @@ async fn a_function_local_import_is_not_a_call_site() {
     let file = root.join("lib.rs");
     std::fs::write(&file, SOURCE).expect("source");
     let server = ReferenceCallers {
-        uri: octocode_engine::lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri"),
+        uri: octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri"),
         source: SOURCE,
         owners: &[("calls", 0..5), ("imports_only", 5..9), ("grouped", 9..16)],
     };

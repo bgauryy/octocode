@@ -243,13 +243,16 @@ fn missing_search_root(
 fn in_sparse_checkout(path: &Path) -> bool {
     use octocode_engine::search::walk::{checkout_git_dir, common_git_dir};
     let sparse_enabled = |file: PathBuf| {
-        std::fs::read_to_string(file).is_ok_and(|config| {
-            config.lines().any(|line| {
-                line.split_whitespace()
-                    .collect::<String>()
-                    .eq_ignore_ascii_case("sparseCheckout=true")
+        octocode_io::read::read_string_limited(&file, 1024 * 1024)
+            .ok()
+            .flatten()
+            .is_some_and(|config| {
+                config.lines().any(|line| {
+                    line.split_whitespace()
+                        .collect::<String>()
+                        .eq_ignore_ascii_case("sparseCheckout=true")
+                })
             })
-        })
     };
     path.ancestors()
         .skip(1)

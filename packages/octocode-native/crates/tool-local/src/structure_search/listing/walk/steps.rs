@@ -137,7 +137,7 @@ pub(super) fn run_engine<Q: Listing>(
     q: &Q,
     root: &std::path::Path,
     walk: EngineWalk<'_>,
-    (left, policy): (&WalkLeft<'_>, &WalkPolicy),
+    (left, policy, paths): (&mut WalkLeft<'_>, &WalkPolicy, &PathPolicy),
     cancel: &dyn CancellationCheck,
 ) -> Result<FileSystemQueryResult, ToolError> {
     let EngineWalk {
@@ -149,6 +149,72 @@ pub(super) fn run_engine<Q: Listing>(
         budget,
         global_ignore,
     } = walk;
+    let base_options = q.engine_options(root);
+    let can_replay_snapshot = names_only
+        && root.is_dir()
+        && continuing.resume.is_none()
+        && continuing.walk_offset == 0
+        && test_code.is_none()
+        && base_options.recursive == Some(true)
+        && base_options.include_root != Some(true)
+        && base_options.empty.is_none()
+        && budget.is_none_or(|b| !b.is_zero());
+    let should_populate_snapshot = can_replay_snapshot
+        && !q.early_exit()
+        && base_options.max_depth.is_none()
+        && budget.is_none_or(|b| b >= octocode_engine::scan_budget::SCAN_TIME_BUDGET);
+    let maybe_snapshot = if should_populate_snapshot {
+        octocode_tools_shared::workspace_walk::obtain_snapshot(
+            root,
+            paths,
+            base_options.ignore,
+            q.default_excludes(),
+            q.globs().0,
+            &|| cancel.check().is_err(),
+        )
+        .ok()
+        .map(octocode_tools_shared::workspace_walk::ObtainedSnapshot::into_arc)
+    } else if can_replay_snapshot
+        && budget.is_none_or(|b| b >= octocode_engine::scan_budget::SCAN_TIME_BUDGET)
+    {
+        octocode_tools_shared::workspace_walk::current_snapshot(
+            root,
+            paths,
+            base_options.ignore,
+            q.default_excludes(),
+            q.globs().0,
+        )
+    } else {
+        None
+    };
+    if let Some(snapshot_arc) = maybe_snapshot {
+        let snapshot_options = FileSystemQueryOptions {
+            window_rows: window_rows.map(saturating_u32),
+            stop_at_limit: Some(true),
+            limit,
+            names_only: true,
+            global_ignore: global_ignore.clone(),
+            ..base_options.clone()
+        };
+        let saved_left = left.so_far(u32::MAX);
+        match octocode_engine::search::fs_query::query_file_system_from_snapshot(
+            &snapshot_arc,
+            snapshot_options,
+            &|path, file_type, visit| left.admit(policy, path, file_type, visit),
+            &|| cancel.check().is_err(),
+        ) {
+            Ok(Some(native)) => {
+                cancel.check().map_err(ToolError::cancelled)?;
+                return Ok(native);
+            }
+            Ok(None) => {
+                // Overflowed a single window or needed live metadata; restore
+                // `left` to its pre-replay state and run `query_file_system`.
+                left.carry(&saved_left);
+            }
+            Err(error) => return Err(walk_error(error, q.path(), cancel)),
+        }
+    }
     let native = octocode_engine::search::fs_query::query_file_system(
         FileSystemQueryOptions {
             resume: continuing.resume.clone(),
@@ -163,7 +229,7 @@ pub(super) fn run_engine<Q: Listing>(
             lists: test_code.map(|left| left.rule(continuing.walk_offset)),
             names_only,
             global_ignore,
-            ..q.engine_options(root)
+            ..base_options
         },
         &|path, file_type, visit| left.admit(policy, path, file_type, visit),
         &|| cancel.check().is_err(),

@@ -72,7 +72,7 @@ fn fallback_graph_walk(
             _ => words[2],
         };
         let start = text.find(name).expect("name position");
-        json!({"uri": octocode_engine::lsp::uri::path_to_uri(&root.join(file).to_string_lossy()).expect("uri"),
+        json!({"uri": octocode_lsp::uri::path_to_uri(&root.join(file).to_string_lossy()).expect("uri"),
             "range": {"start":{"line":line,"character":start},"end":{"line":line,"character":start+name.len()}}})
     };
     let mut graph = json_fixture(r#"{"definitions": {}, "implementations": {}}"#);

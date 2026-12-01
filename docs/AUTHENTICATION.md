@@ -84,3 +84,5 @@ Set `NPM_TOKEN` in the environment for this example. The npmrc entry's host and 
 | Device login requires a terminal | Run the login interactively or pass a token through the CI secret store. |
 | An enterprise request goes to github.com | Set `GITHUB_API_URL` in the process or home configuration. Workspace files cannot select the credential host. |
 | A private npm lookup fails | Check the query's registry URL against the user npmrc scope and confirm any referenced token variable is set. |
+
+[All user guides](README.md) · [Configuration](CONFIGURATION.md) · [MCP server](OCTOCODE_MCP.md) · [Security](SECURITY.md)

@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
+import * as runtimeSurface from '../../dist/runtime.js';
 import { chrome, call, closeChrome } from '../../dist/runtime.js';
 import { chromeCommands } from '../../dist/engine/chrome-contract.mjs';
 
@@ -53,4 +54,12 @@ test('the package exports MCP, native functions and every skill file', () => {
     '@octocodeai/octocode-browser-tools/skills/octocode-browser-tools/SKILL.md'
   );
   assert.ok(existsSync(resolved));
+  assert.equal(Object.hasOwn(runtimeSurface, 'connectStdio'), false);
+  assert.equal(Object.hasOwn(runtimeSurface, 'cliFromMcp'), false);
+  assert.equal(
+    readFileSync(join(root, 'dist/runtime.js'), 'utf8').includes(
+      'StdioClientTransport'
+    ),
+    false
+  );
 });

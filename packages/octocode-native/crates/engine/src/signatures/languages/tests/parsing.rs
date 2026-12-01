@@ -173,19 +173,6 @@ fn every_registered_grammar_and_alias_parses_and_searches_real_source() {
                     ".{ext}: helper call missing from graph facts: {graph}"
                 );
             }
-
-            if let Some(language_id) = entry.language_id {
-                let file = format!("fixture.{ext}");
-                let grammar = crate::lsp::grammar::grammar_for_file(&file)
-                    .unwrap_or_else(|| panic!("missing LSP grammar for .{ext}"));
-                assert_eq!(grammar.language_id, language_id, ".{ext}");
-                assert!(
-                    grammar
-                        .parse_before("", crate::signatures::extractor::whole_file_deadline())
-                        .is_some(),
-                    ".{ext}: LSP parser ABI"
-                );
-            }
         }
     }
     assert_eq!(extensions.len(), supported_extensions().len());

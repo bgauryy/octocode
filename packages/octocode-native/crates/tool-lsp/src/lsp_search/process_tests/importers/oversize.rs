@@ -50,7 +50,7 @@ fn an_oversize_importer_candidate_is_counted_not_a_failed_scan() {
     std::fs::create_dir_all(&vendor).expect("vendor");
     let mut big = String::from("import { target } from '../a';\ntarget();\n");
     let pad = format!("// {}\n", "x".repeat(76));
-    let limit = usize::try_from(octocode_engine::lsp::MAX_LSP_SOURCE_BYTES).expect("limit");
+    let limit = usize::try_from(octocode_lsp::MAX_LSP_SOURCE_BYTES).expect("limit");
     while big.len() <= limit {
         big.push_str(&pad);
     }

@@ -278,7 +278,7 @@ export const recordTypes: readonly RecordTypeDefinition[] = [
       openQuestions: z.array(z.string()).optional(),
       files: z.array(z.string()).optional(),
     }),
-    example: {"goal":"Typed message protocols","done":["schema v7"],"inProgress":["catalog"],"next":"Wire store.send","files":["assets/catalog.json"]},
+    example: {"goal":"Typed message protocols","done":["schema v1"],"inProgress":["catalog"],"next":"Wire store.send","files":["assets/catalog.json"]},
     routing: "author → optional agent/*; default repository-shared",
     fetch: {"type":"checkpoint"},
   },

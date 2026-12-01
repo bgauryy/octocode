@@ -3,25 +3,13 @@
 //! buffer, so a decode costs one growing allocation, not one per string.
 
 /// Strings by id.
-#[derive(Clone, Debug)]
-pub(crate) struct Strings(Store);
-
-#[derive(Clone, Debug)]
-enum Store {
-    /// The builder's interned strings, moved in: a build holds each
-    /// string's bytes once.
-    Built(Vec<String>),
-    /// A decoded dictionary. `ends[id]`: the byte after string `id`.
-    Packed { text: String, ends: Vec<usize> },
-}
-
-impl Default for Strings {
-    fn default() -> Self {
-        Self(Store::Packed {
-            text: String::new(),
-            ends: Vec::new(),
-        })
-    }
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Strings {
+    /// Non-empty when constructed from the builder's `Vec<String>` until packed.
+    built: Vec<String>,
+    /// Packed dictionary buffer; `ends[id]` is the byte after string `id`.
+    text: String,
+    ends: Vec<usize>,
 }
 
 impl PartialEq for Strings {
@@ -33,21 +21,24 @@ impl PartialEq for Strings {
 impl Eq for Strings {}
 
 impl Strings {
+    fn is_built(&self) -> bool {
+        !self.built.is_empty() && self.ends.is_empty()
+    }
+
     pub(crate) fn allocated_bytes(&self) -> usize {
-        match &self.0 {
-            Store::Built(strings) => {
-                strings.capacity() * std::mem::size_of::<String>()
-                    + strings.iter().map(String::capacity).sum::<usize>()
-            }
-            Store::Packed { text, ends } => {
-                text.capacity() + ends.capacity() * std::mem::size_of::<usize>()
-            }
+        if self.is_built() {
+            self.built.capacity() * std::mem::size_of::<String>()
+                + self.built.iter().map(String::capacity).sum::<usize>()
+        } else {
+            self.text.capacity() + self.ends.capacity() * std::mem::size_of::<usize>()
         }
     }
+
     pub(crate) fn len(&self) -> usize {
-        match &self.0 {
-            Store::Built(strings) => strings.len(),
-            Store::Packed { ends, .. } => ends.len(),
+        if self.is_built() {
+            self.built.len()
+        } else {
+            self.ends.len()
         }
     }
 
@@ -58,37 +49,37 @@ impl Strings {
 
     /// The bytes of every string together.
     pub(crate) fn text_len(&self) -> usize {
-        match &self.0 {
-            Store::Built(strings) => strings.iter().map(String::len).sum(),
-            Store::Packed { text, .. } => text.len(),
+        if self.is_built() {
+            self.built.iter().map(String::len).sum()
+        } else {
+            self.text.len()
         }
     }
 
     pub(crate) fn get(&self, id: usize) -> Option<&str> {
-        match &self.0 {
-            Store::Built(strings) => strings.get(id).map(String::as_str),
-            Store::Packed { text, ends } => {
-                let end = *ends.get(id)?;
-                let start = id.checked_sub(1).map_or(0, |previous| ends[previous]);
-                text.get(start..end)
-            }
+        if self.is_built() {
+            self.built.get(id).map(String::as_str)
+        } else {
+            let end = *self.ends.get(id)?;
+            let start = id.checked_sub(1).map_or(0, |previous| self.ends[previous]);
+            self.text.get(start..end)
         }
     }
 
     pub(crate) fn push(&mut self, value: impl AsRef<str>) {
-        match &mut self.0 {
-            Store::Built(strings) => strings.push(value.as_ref().to_owned()),
-            Store::Packed { text, ends } => {
-                text.push_str(value.as_ref());
-                ends.push(text.len());
-            }
+        if self.is_built() {
+            self.built.push(value.as_ref().to_owned());
+        } else {
+            self.text.push_str(value.as_ref());
+            self.ends.push(self.text.len());
         }
     }
 
     pub(crate) fn reserve(&mut self, count: usize) {
-        match &mut self.0 {
-            Store::Built(strings) => strings.reserve(count),
-            Store::Packed { ends, .. } => ends.reserve(count),
+        if self.is_built() {
+            self.built.reserve(count);
+        } else {
+            self.ends.reserve(count);
         }
     }
 
@@ -99,19 +90,16 @@ impl Strings {
     /// The packed buffer, packing built strings first: decoding appends
     /// only to a packed dictionary.
     fn packed(&mut self) -> (&mut String, &mut Vec<usize>) {
-        if let Store::Built(strings) = &mut self.0 {
-            let mut text = String::with_capacity(strings.iter().map(String::len).sum());
-            let mut ends = Vec::with_capacity(strings.len());
-            for value in std::mem::take(strings) {
-                text.push_str(&value);
-                ends.push(text.len());
+        if self.is_built() {
+            self.text.reserve(self.built.iter().map(String::len).sum());
+            self.ends.reserve(self.built.len());
+            for value in self.built.drain(..) {
+                self.text.push_str(&value);
+                self.ends.push(self.text.len());
             }
-            self.0 = Store::Packed { text, ends };
+            self.built = Vec::new();
         }
-        match &mut self.0 {
-            Store::Packed { text, ends } => (text, ends),
-            Store::Built(_) => unreachable!("built strings were packed above"),
-        }
+        (&mut self.text, &mut self.ends)
     }
 
     /// Appends one front-coded entry: the first `shared` bytes of string
@@ -165,36 +153,33 @@ impl Strings {
     /// once, the last pair wins. Built strings are replaced in place; a
     /// packed buffer is rebuilt once.
     pub(crate) fn replace(&mut self, replacements: impl IntoIterator<Item = (usize, String)>) {
-        match &mut self.0 {
-            Store::Built(strings) => {
-                for (id, value) in replacements {
-                    if let Some(slot) = strings.get_mut(id) {
-                        *slot = value;
-                    }
+        if self.is_built() {
+            for (id, value) in replacements {
+                if let Some(slot) = self.built.get_mut(id) {
+                    *slot = value;
                 }
             }
-            Store::Packed { .. } => {
-                let mut replacements = replacements.into_iter().collect::<Vec<_>>();
-                if replacements.is_empty() {
-                    return;
-                }
-                // Stable: pairs of one id keep their order, so the last wins.
-                replacements.sort_by_key(|(id, _)| *id);
-                let mut next = replacements.into_iter().peekable();
-                let mut rebuilt = Self::default();
-                let (text, ends) = rebuilt.packed();
-                text.reserve(self.text_len());
-                ends.reserve(self.len());
-                for id in 0..self.len() {
-                    let mut value = None;
-                    while let Some((_, replacement)) = next.next_if(|(at, _)| *at == id) {
-                        value = Some(replacement);
-                    }
-                    text.push_str(value.as_deref().unwrap_or(&self[id]));
-                    ends.push(text.len());
-                }
-                *self = rebuilt;
+        } else {
+            let mut replacements = replacements.into_iter().collect::<Vec<_>>();
+            if replacements.is_empty() {
+                return;
             }
+            // Stable: pairs of one id keep their order, so the last wins.
+            replacements.sort_by_key(|(id, _)| *id);
+            let mut next = replacements.into_iter().peekable();
+            let mut rebuilt = Self::default();
+            let (text, ends) = rebuilt.packed();
+            text.reserve(self.text_len());
+            ends.reserve(self.len());
+            for id in 0..self.len() {
+                let mut value = None;
+                while let Some((_, replacement)) = next.next_if(|(at, _)| *at == id) {
+                    value = Some(replacement);
+                }
+                text.push_str(value.as_deref().unwrap_or(&self[id]));
+                ends.push(text.len());
+            }
+            *self = rebuilt;
         }
     }
 }
@@ -202,7 +187,11 @@ impl Strings {
 /// The builder's interned strings, moved in without a copy.
 impl From<Vec<String>> for Strings {
     fn from(values: Vec<String>) -> Self {
-        Self(Store::Built(values))
+        Self {
+            built: values,
+            text: String::new(),
+            ends: Vec::new(),
+        }
     }
 }
 
@@ -211,14 +200,13 @@ impl std::ops::Index<usize> for Strings {
 
     /// Panics for an id past the dictionary, as a `Vec` index does.
     fn index(&self, id: usize) -> &str {
-        match &self.0 {
-            Store::Built(strings) => &strings[id],
-            Store::Packed { text, ends } => {
-                let start = id.checked_sub(1).map_or(0, |previous| ends[previous]);
-                // Every end is a character boundary: each entry was checked
-                // as UTF-8 when it was appended, so `get` always finds it.
-                text.get(start..ends[id]).unwrap_or_default()
-            }
+        if self.is_built() {
+            &self.built[id]
+        } else {
+            let start = id.checked_sub(1).map_or(0, |previous| self.ends[previous]);
+            // Every end is a character boundary: each entry was checked
+            // as UTF-8 when it was appended, so `get` always finds it.
+            self.text.get(start..self.ends[id]).unwrap_or_default()
         }
     }
 }

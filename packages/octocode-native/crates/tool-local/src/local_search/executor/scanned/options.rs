@@ -140,6 +140,8 @@ pub(crate) fn search_options(
         // it writes in their place (see `judge`).
         judge: Some(judge(octocode_runtime_base::security::SourceLimits::REAL)),
         count_masked: true,
+        walk_snapshot: None,
+        index_store: None,
     }
 }
 

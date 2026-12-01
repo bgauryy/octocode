@@ -230,7 +230,9 @@ fn hit_shape(lower: &str, after: usize, declares: bool) -> usize {
     if let Some(value) = value {
         let literal = value
             .starts_with(|c: char| c.is_ascii_digit() || matches!(c, '"' | '\'' | '`'))
-            || (value.starts_with('-') && value[1..].starts_with(|c: char| c.is_ascii_digit()))
+            || value
+                .strip_prefix('-')
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
             || ["true", "false", "none", "null", "nil"]
                 .iter()
                 .any(|word| value.starts_with(word));

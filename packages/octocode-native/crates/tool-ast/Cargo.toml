@@ -29,7 +29,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 memchr = { workspace = true }
 regex = { workspace = true }
-# `.gitignore` matching for graphBuild scans (already in the tree via the engine).
+# `.gitignore` matching for astSearch file walks (already in the tree via the engine).
 ignore = { workspace = true }
 octocode-engine = { path = "../engine" }
 octocode-tools-shared = { path = "../tools-shared" }

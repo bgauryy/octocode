@@ -117,7 +117,7 @@ fn run_if_due_at(home: &Path, capture_ttl: Duration, now: SystemTime) -> bool {
         return false;
     }
     let marker = home.join(MARKER);
-    if let Ok(text) = fs::read_to_string(&marker)
+    if let Ok(Some(text)) = octocode_io::read::read_string_limited(&marker, 1024)
         && let Ok(epoch) = text.trim().parse::<u64>()
     {
         let last = SystemTime::UNIX_EPOCH + Duration::from_secs(epoch);
@@ -170,7 +170,9 @@ fn run_if_due_at(home: &Path, capture_ttl: Duration, now: SystemTime) -> bool {
         .map_or(0, |since| since.as_secs());
     // Without the marker the next start sweeps again: say so, and do not
     // report the sweep as recorded.
-    if let Err(error) = fs::write(&marker, epoch.to_string()) {
+    if let Err(error) =
+        octocode_io::atomic::write_atomic(&marker, epoch.to_string().as_bytes(), false)
+    {
         octocode_io::notice::raise(
             "cacheMaintenanceMarker",
             format!(

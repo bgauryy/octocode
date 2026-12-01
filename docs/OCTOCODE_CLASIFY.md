@@ -104,3 +104,5 @@ Set `maxRequests` on a query to cap its provider requests. A search or listing c
 When a page's first round needs more requests than remain, the row returns a `classificationOverBudget` error and sends nothing. Narrow the source, or run `next.confirm` to pay for the larger request. [Read paged results](TOOL_DATA_CONTRACT.md#executable-continuations)
 
 Without `maxRequests`, a row sends one request per source, resource or item it names, or more while their input tokens fit what those requests can cost (one provider window each). Before this process has sent its first request to a model, the size of the provider's own prompt is unknown. In that case such a row first spends one of its requests, with no evidence, to measure the prompt; `usage` counts that request and a warning says so.
+
+[All user guides](README.md) · [Tool reference](OCTOCODE_TOOLS.md) · [Read tool results](TOOL_DATA_CONTRACT.md) · [Configuration](CONFIGURATION.md) · [Autonomous research](OCTOCODE_ORCHESTRATION.md)

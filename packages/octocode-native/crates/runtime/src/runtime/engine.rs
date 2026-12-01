@@ -85,7 +85,7 @@ pub struct ToolRuntime {
     >,
     /// Provider answers kept across calls and, when persistent, processes.
     provider_answers: Arc<octocode_runtime_base::providers::saved_answers::KeptAnswers>,
-    lsp_pool: Arc<octocode_engine::lsp::pool::LspClientPool>,
+    lsp_pool: Arc<octocode_lsp::pool::LspClientPool>,
     /// Whether this runtime created [`Self::lsp_pool`]: only its creator
     /// stops the servers on close; a runtime given a shared pool leaves them
     /// to the pool's owner and to its other runtimes.
@@ -106,6 +106,8 @@ pub struct ToolRuntime {
     /// Complete graph answer rows its first page retained for continuations.
     graph_rows: Arc<octocode_tool_graph::ast_graph::store::SavedRows>,
     graph_snapshots: Arc<octocode_tool_graph::ast_graph::store::SnapshotReads>,
+    /// Source-free persistent trigram and judgment metadata shards (`cache/local-index-v1`).
+    local_index: Option<Arc<octocode_runtime_base::cache::LocalIndexStore>>,
     /// The sandbox workspace root (configured workspaceRoot, else host cwd).
     workspace_root: PathBuf,
     /// The retention sweep a long-lived host repeats; stops on close.
@@ -184,7 +186,7 @@ impl ToolRuntime {
             octocode_runtime_base::config::LspPrewarm::Off
             | octocode_runtime_base::config::LspPrewarm::Targeted => return,
             octocode_runtime_base::config::LspPrewarm::All => {
-                octocode_tool_lsp::lsp_search::prewarm::MAX_PREWARM_KEYS
+                octocode_tool_lsp::lsp_search::prewarm::prewarm_capacity()
             }
         };
         if !self.is_available(ToolId::LspSearch.as_str()) {
@@ -207,7 +209,7 @@ impl ToolRuntime {
     }
 
     fn lsp_server_languages(&self) -> Vec<&'static str> {
-        octocode_engine::lsp::config::available_server_languages(
+        octocode_lsp::config::available_server_languages(
             &self.lsp_root().to_string_lossy(),
             &self.lsp_execution_config.discovery(),
         )

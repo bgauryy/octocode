@@ -12,12 +12,12 @@
 //! same directories, so it never sits in `node_modules` or `target`; it is
 //! planned as [`schedule`](super::schedule) plans a named file. Manifests
 //! whose files resolve to one server (a Cargo workspace and its members)
-//! start it once, one row starts at most [`MAX_PREWARM_KEYS`], and every
+//! start it once, one row starts at most [`prewarm_capacity`], and every
 //! walk of one row shares the workspace walk's bounds.
 use super::workspace::{WALK_BUDGET, WALK_ENTRIES};
-use super::{LspExecutionConfig, MAX_PREWARM_KEYS, Planned, plan, start};
-use octocode_engine::lsp::config::ProjectManifests;
-use octocode_engine::lsp::pool::LspClientPool;
+use super::{LspExecutionConfig, Planned, plan, prewarm_capacity, start};
+use octocode_lsp::config::ProjectManifests;
+use octocode_lsp::pool::LspClientPool;
 use octocode_runtime_base::policy::path::PathPolicy;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -118,7 +118,7 @@ fn excluded_dir_names() -> Vec<String> {
     let mut names = octocode_runtime_base::policy::prune::defaults()
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    for name in octocode_engine::lsp::config::representative_skipped_dirs() {
+    for name in octocode_lsp::config::representative_skipped_dirs() {
         if !names.iter().any(|known| known == name) {
             names.push((*name).to_owned());
         }
@@ -210,12 +210,13 @@ fn first_source(
 }
 
 /// The starts the manifests among `named` plan: one per server, at most
-/// [`MAX_PREWARM_KEYS`], in the order the row names them.
+/// [`prewarm_capacity`], in the order the row names them.
 pub(super) fn manifest_plans(
     paths: &PathPolicy,
     execution: &LspExecutionConfig,
     named: &[String],
 ) -> Vec<Planned> {
+    let cap = prewarm_capacity();
     let project_root = execution
         .invocation_dir
         .as_deref()
@@ -227,7 +228,7 @@ pub(super) fn manifest_plans(
     let mut walked = HashSet::new();
     let mut plans: Vec<Planned> = Vec::new();
     for name in named {
-        if plans.len() >= MAX_PREWARM_KEYS || budget.spent() {
+        if plans.len() >= cap || budget.spent() {
             break;
         }
         let manifest = paths.expand_and_resolve(Path::new(name));

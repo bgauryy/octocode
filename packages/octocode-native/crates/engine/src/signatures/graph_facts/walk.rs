@@ -151,6 +151,13 @@ pub(super) fn visit_node(
         }
         let (node, mut context) = match frame {
             Frame::Enter(node, context, depth, leading) => {
+                #[cfg_attr(
+                    octocode_clippy_ratchet,
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "Pop visited descendants off the DFS ancestor stack; drops no evidence"
+                    )
+                )]
                 path.truncate(depth);
                 acc.leading_start = leading.map(|start| (node.id(), start));
                 note_name_token(acc, node, &path, rust);

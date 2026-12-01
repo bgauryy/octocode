@@ -10,7 +10,7 @@ Ask for the relationship on the exact scope, for example:
 octocode-graph graphQuery '{"queries":[{"path":"packages/api","operation":"deps","target":"src/index.ts"}]}' --all-pages
 ```
 
-The first page checks freshness. A current snapshot omits the freshness warning. A missing snapshot (`notFound` with a build suggestion) or `freshness.fresh: false` carries a related build. Use its scope and options, follow build continuations, then repeat the original query pinned to the new ID. For an ambiguous call target, check the binding with `lspSearch` or read the deciding source span.
+The first page checks freshness. A current snapshot omits the freshness warning. A missing snapshot (`notFound` with a build suggestion) or `freshness.fresh: false` carries a related build. Use its scope and options, follow build continuations, then repeat the original query pinned to `data.graph` (`"graph": "<data.graph>"`, never `data.id`). For an ambiguous call target, check the binding with `lspSearch` or read the deciding source span.
 
 ## Create
 
@@ -18,9 +18,10 @@ Run from the target workspace. For unfamiliar inputs, `octocode-graph schema gra
 
 ```bash
 octocode-graph graphBuild '{"queries":[{"path":"."}]}'
+octocode-graph graphQuery '{"queries":[{"path":".","graph":"<data.graph>","operation":"deps","target":"src/index.ts"}]}' --all-pages
 ```
 
-- Use the **same `path`** for build and every query; omit `graph` to read the newest snapshot of exactly that path, or pass the build row’s `data.graph` as `graph` to pin the snapshot.
+- Use the **same `path`** for build and every query; omit `graph` to read the newest snapshot of exactly that path, or pass the build row’s `data.graph` as `graph` to pin the snapshot (`graphBuild` returns the handle at `data.graph`, not `data.id`).
 - An unchanged scope returns its snapshot at once. After edits, `graphQuery` `stale` reports `fresh:false` with a `reingest` call: run it.
 - A long build pauses with progress: run `next.expandScan`, or repeat the call to resume. `scopeTooBroad` names narrower scopes: split there, never at a guessed size.
 - Check `linkage` and `diagnostics` in the receipt before trusting call answers: linkage counts syntax call sites the engine linked, not semantic recall.

@@ -280,12 +280,29 @@ pub(super) fn encode_pages(
     // Every page's entries, in page order: only a streamed cut is stored
     // by page (see [`PageIndex`]).
     let pages = layout.pages.as_deref().filter(|_| !layout.list)?;
+    // Pre-index redacted coordinates by borrowed path so encoding hundreds of
+    // thousands of rows never clones `file.path` per row.
+    let mut redacted_by_path: std::collections::HashMap<
+        &str,
+        std::collections::HashSet<(u32, u32)>,
+    > = std::collections::HashMap::new();
+    for (path, line, column) in redacted {
+        redacted_by_path
+            .entry(path.as_str())
+            .or_default()
+            .insert((*line, *column));
+    }
     // Windows (and their line order) of each file whose rows merge.
-    let mut windows = vec![None; files.len()];
+    let mut windows = if layout.merge_context.is_some() {
+        vec![None; files.len()]
+    } else {
+        Vec::new()
+    };
     let mut out = FrameWriter::new(files.len(), max_raw);
     let mut ranges = Vec::with_capacity(pages.len());
     let mut starts = Vec::with_capacity(pages.len());
     let mut rows_before = 0usize;
+    let mut flags_buf: Vec<u32> = Vec::new();
     for page in pages {
         let first = out.len();
         starts.push(saturating_u32(rows_before));
@@ -310,17 +327,22 @@ pub(super) fn encode_pages(
                     neighbours(rows, order, start..end)
                 }),
             };
-            let flags = shown
-                .iter()
-                .enumerate()
-                .filter(|(_, hit)| redacted.contains(&(file.path.clone(), hit.line, hit.column)))
-                .map(|(row, _)| saturating_u32(row))
-                .collect::<Vec<_>>();
+            flags_buf.clear();
+            if let Some(coords) = redacted_by_path.get(file.path.as_str()) {
+                flags_buf.extend(
+                    shown
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, hit)| coords.contains(&(hit.line, hit.column)))
+                        .map(|(row, _)| saturating_u32(row)),
+                );
+            }
+            let has_key_scan = !key_scans.is_empty() && key_scans.contains(&file.path);
             out.entry(
                 (*index, file),
                 shown,
                 &facts,
-                (&flags, key_scans.contains(&file.path)),
+                (&flags_buf, has_key_scan),
                 cancelled,
             )?;
         }

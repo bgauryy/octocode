@@ -215,8 +215,8 @@ fn written(header: &str) -> Written {
 /// keyword, not a higher-ranked `for<'a>` bound.
 fn implements_trait(head: &str) -> bool {
     head.match_indices("for").any(|(at, _)| {
-        let before = head[..at].chars().next_back();
-        let after = &head[at + "for".len()..];
+        let before = head.get(..at).and_then(|prefix| prefix.chars().next_back());
+        let after = head.get(at + "for".len()..).unwrap_or_default();
         before.is_some_and(char::is_whitespace)
             && after.starts_with(char::is_whitespace)
             && !after.trim_start().starts_with('<')

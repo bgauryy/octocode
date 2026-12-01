@@ -51,6 +51,7 @@ pub(super) fn edit_json_members(
         &keys.iter().map(String::as_str).collect::<Vec<_>>(),
         next,
     )
+    .map_err(String::from)
 }
 
 pub(super) fn expected_root(

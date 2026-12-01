@@ -92,10 +92,10 @@ pub(super) fn annotate(
     }
     // What the server's project leaves out (cfg, the preprocessor) still spells
     // the name: said as a count, since a same-named symbol does too.
-    if language_id == Some("rust") || octocode_engine::lsp::family::is_c_family(language_id) {
+    if language_id == Some("rust") || octocode_lsp::family::is_c_family(language_id) {
         record_text_coverage(row, query, scope);
     }
-    if octocode_engine::lsp::family::is_c_family(language_id) {
+    if octocode_lsp::family::is_c_family(language_id) {
         annotate_c_family_text_only(row, query, scope);
     }
     if scope.unbounded && lsp_search_query::op(query) != Op::WorkspaceSymbol {
@@ -153,7 +153,7 @@ pub(super) fn annotate(
 pub(super) fn flag_server_health(
     row: &mut Value,
     query: &LspSearchQuery,
-    health: Option<octocode_engine::lsp::client::ServerHealth>,
+    health: Option<octocode_lsp::client::ServerHealth>,
     anchor: &str,
     scope: &Scope,
 ) {
@@ -280,7 +280,7 @@ pub(super) fn lists_no_use(row: &Value) -> bool {
 /// Whether this language has no coverage signal of its own, so its answers are
 /// checked ([`annotate_unanswered`]).
 pub(super) fn lacks_signal(language_id: Option<&str>) -> bool {
-    use octocode_engine::lsp::family::{is_c_family, is_typescript_family};
+    use octocode_lsp::family::{is_c_family, is_typescript_family};
     !(is_c_family(language_id)
         || is_typescript_family(language_id)
         || matches!(language_id, Some("python" | "rust")))
@@ -311,7 +311,7 @@ const WORKSPACE_SYMBOL_CAPPED_REASON: octocode_runtime_base::response::paging::P
 /// whole answer's: a later page of `query` (whose first page carried it)
 /// does not repeat it.
 ///
-/// [`NativeLspClient::workspace_symbol_limit`]: octocode_engine::lsp::client::NativeLspClient::workspace_symbol_limit
+/// [`NativeLspClient::workspace_symbol_limit`]: octocode_lsp::client::NativeLspClient::workspace_symbol_limit
 pub(super) fn workspace_symbols(
     row: &mut Value,
     query: &LspSearchQuery,
@@ -463,7 +463,7 @@ fn touches_project(row: &Value, anchor: &str, root: &str, project: &Path) -> boo
                     .any(|(key, value)| match (key.as_str(), value) {
                         ("related" | "next" | "hints" | "warnings" | "notices", _) => false,
                         ("path", Value::String(path)) => root.join(path).starts_with(project),
-                        ("uri", Value::String(uri)) => octocode_engine::lsp::uri::uri_to_path(uri)
+                        ("uri", Value::String(uri)) => octocode_lsp::uri::uri_to_path(uri)
                             .is_ok_and(|path| Path::new(&path).starts_with(project)),
                         _ => listed(value, root, project),
                     })

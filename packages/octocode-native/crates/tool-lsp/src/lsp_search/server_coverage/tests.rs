@@ -281,8 +281,8 @@ fn query(value: Value) -> LspSearchQuery {
 }
 /// A rust-analyzer configuration with `options`, as a user's server
 /// configuration sets them.
-fn configured_rust(options: Value) -> octocode_engine::lsp::types::LspLanguageServerConfig {
-    octocode_engine::lsp::types::LspLanguageServerConfig {
+fn configured_rust(options: Value) -> octocode_lsp::types::LspLanguageServerConfig {
+    octocode_lsp::types::LspLanguageServerConfig {
         command: "rust-analyzer".into(),
         args: None,
         workspace_root: "/repo".into(),
@@ -309,7 +309,7 @@ fn annotate(
         language_id,
         server,
         scope,
-        octocode_engine::lsp::config::rust_analyzer_headless_options(),
+        octocode_lsp::config::rust_analyzer_headless_options(),
     );
 }
 
@@ -342,7 +342,7 @@ async fn rust_row(root: &Path, lib: &str, query_fields: Value, answered: &[&str]
         lib,
         query_fields,
         answered,
-        octocode_engine::lsp::config::rust_analyzer_headless_options(),
+        octocode_lsp::config::rust_analyzer_headless_options(),
     )
     .await
 }
@@ -454,7 +454,7 @@ fn text_search_lead_targets_repo_scope_with_language_include() {
 /// no build scripts, rust-analyzer's own `cfg` options.
 fn headless_configuration() -> Configuration {
     Configuration::of(super::super::receipt::RustAnalysis::of(&configured_rust(
-        octocode_engine::lsp::config::rust_analyzer_headless_options(),
+        octocode_lsp::config::rust_analyzer_headless_options(),
     )))
 }
 
@@ -690,7 +690,7 @@ fn a_c_family_row_with_an_unanswered_spelling_is_partial() {
 /// the root search the unbounded note says already ran.
 #[test]
 fn a_later_flag_keeps_the_lead_to_the_sibling_projects() {
-    use octocode_engine::lsp::client::{HealthLevel, ServerHealth};
+    use octocode_lsp::client::{HealthLevel, ServerHealth};
     let q = query(json_fixture(
         r#"{
             "path": "/w/a/a.go",

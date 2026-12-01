@@ -10,6 +10,13 @@ pub static MEMORY: MemoryBudget = MemoryBudget::new(memory_budget);
 
 /// How long a kept entry stays once nothing reads it, for a memo whose value
 /// can be worked out again: a read restarts it.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Idle TTL for recomputable in-memory memo entries, not a request or scan work limit"
+    )
+)]
 pub const IDLE: Duration = Duration::from_secs(600);
 
 /// The budget when the host's memory cannot be read. A known host always
@@ -74,6 +81,7 @@ struct Admitted {
 pub struct Ticket<'a> {
     gate: &'a ByteAdmission,
     bytes: usize,
+    counts_for_relief: bool,
 }
 
 /// How often a waiting request looks at whether its search was stopped.
@@ -151,7 +159,11 @@ impl ByteAdmission {
         #[cfg(test)]
         self.peak
             .fetch_max(state.used, std::sync::atomic::Ordering::Relaxed);
-        Ticket { gate: self, bytes }
+        Ticket {
+            gate: self,
+            bytes,
+            counts_for_relief: true,
+        }
     }
 
     /// The most bytes admitted at once since the last reset.
@@ -181,8 +193,18 @@ impl Ticket<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.used = state.used.saturating_sub(release);
+        let has_waiters = !state.queue.is_empty();
         drop(state);
-        self.gate.freed.notify_all();
+        if has_waiters {
+            self.gate.freed.notify_all();
+        }
+    }
+
+    /// Note that this admission reused persistent off-heap scratch without
+    /// allocating and freeing large heap buffers, so dropping it need not
+    /// trigger allocator pressure relief.
+    pub(crate) fn cancel_relief(&mut self) {
+        self.counts_for_relief = false;
     }
 }
 
@@ -194,17 +216,24 @@ impl Drop for Ticket<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.used = state.used.saturating_sub(self.bytes);
+        if !self.counts_for_relief {
+            state.since_relief = state.since_relief.saturating_sub(self.bytes);
+        }
         // The system keeps the large regions a worker freed (they stay in the
         // process's footprint until idle exit), so once enough was held it
         // takes them back: when the gate drains, or at a fixed share of the
         // budget while workers keep it busy.
-        let relieve = (state.used == 0 && state.since_relief >= RELIEF_AT_DRAIN)
-            || state.since_relief >= self.gate.limit() / 8;
+        let relieve = self.counts_for_relief
+            && ((state.used == 0 && state.since_relief >= RELIEF_AT_DRAIN)
+                || state.since_relief >= self.gate.limit() / 8);
         if relieve {
             state.since_relief = 0;
         }
+        let has_waiters = !state.queue.is_empty();
         drop(state);
-        self.gate.freed.notify_all();
+        if has_waiters {
+            self.gate.freed.notify_all();
+        }
         if relieve {
             release_freed_memory();
         }
@@ -252,7 +281,7 @@ unsafe impl Sync for Region {}
 
 /// Persistent per-thread scratch size (`512 KiB`) so routine source files are
 /// read off the Rust heap without per-file `mmap` + `munmap` VM lock traffic.
-const THREAD_SCRATCH_BYTES: usize = 512 * 1024;
+pub(crate) const THREAD_SCRATCH_BYTES: usize = 512 * 1024;
 
 thread_local! {
     static THREAD_SCRATCH: std::cell::RefCell<Option<Region>> = const { std::cell::RefCell::new(None) };

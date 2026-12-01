@@ -49,8 +49,10 @@ pub(super) fn refines(
                 group(after, right, squash(before[left].text).len()),
             )
         };
-        let original = &source[span(source, before, left, left_end)];
-        let compact = &view[span(view, after, right, right_end)];
+        let original = source
+            .get(span(source, before, left, left_end))
+            .unwrap_or("");
+        let compact = view.get(span(view, after, right, right_end)).unwrap_or("");
         let aggregate = before[left..left_end]
             .iter()
             .chain(&after[right..right_end])

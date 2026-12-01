@@ -23,6 +23,22 @@ fn server_uses_bunx_when_specified() {
     assert_eq!(server["args"], json_fixture(r#"["octocode-mcp@latest"]"#));
 }
 
+#[test]
+fn native_flag_writes_bare_octocode_mcp_binary_accepted_by_valid_server() {
+    let spec = ServerSpec::native_bin("/opt/octocode/bin/octocode-mcp".to_owned());
+    for client in &mcp_clients::CLIENTS {
+        let server = server_entry(client.shape, &spec);
+        let keys = client.server_keys();
+        let rendered = mcp_manage::render_document(client, "", &keys, Some(&server)).expect("doc");
+        let root = mcp_manage::parse_document(client.format, &rendered).expect("parse");
+        assert!(
+            super::super::valid_server(client, &root, &keys),
+            "{}: {server}",
+            client.id
+        );
+    }
+}
+
 /// The module promise, held by the entry's inputs: every runner
 /// (`--method`) in every client's shape starts the npm server through
 /// that runner, never the native binary as the command or an `mcp`

@@ -325,7 +325,11 @@ impl Target {
                     .filter(|byte| **byte == b'\n')
                     .count(),
             );
-        let numbers = lines.saturating_mul(self.last.to_string().len() + 1);
+        let numbers = lines.saturating_mul(
+            octocode_engine::json_size::decimal_digits(
+                usize::try_from(self.last).unwrap_or(usize::MAX),
+            ) + 1,
+        );
         self.budget
             .saturating_sub(row_units(entry, markers))
             .saturating_sub(numbers)

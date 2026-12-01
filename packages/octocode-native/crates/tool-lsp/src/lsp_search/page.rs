@@ -1,7 +1,7 @@
 //! One page of an operation: the target it runs on, pinned and unpinned
 //! pages, and the per-target run.
 use super::*;
-use octocode_engine::lsp::client::EmptyAnswer;
+use octocode_lsp::client::EmptyAnswer;
 
 /// The request as the server sees it: the canonical file (or root), its
 /// URI, and the discovered server configuration.
@@ -9,7 +9,7 @@ pub(super) struct Target {
     pub(super) path: String,
     pub(super) uri: String,
     pub(super) root_only: bool,
-    pub(super) config: octocode_engine::lsp::types::LspLanguageServerConfig,
+    pub(super) config: octocode_lsp::types::LspLanguageServerConfig,
     /// The server to use when `config` (octocode's native tsgo) fails to
     /// start, routed only when asked: none where there is no substitute.
     pub(super) fallback: Fallback,
@@ -35,7 +35,7 @@ impl Target {
     /// only: a row that fails before any server starts still says whether
     /// one could.
     pub(super) fn server_resolves(&self) -> bool {
-        use octocode_engine::lsp::config::server_command_resolves;
+        use octocode_lsp::config::server_command_resolves;
         server_command_resolves(&self.config)
             || self.fallback.config().is_some_and(server_command_resolves)
     }
@@ -49,17 +49,14 @@ pub(super) struct Fallback {
     pub(super) path: String,
     pub(super) workspace: String,
     pub(super) root_only: bool,
-    pub(super) discovery: octocode_engine::lsp::config::LspDiscoveryOptions,
-    pub(super) routed:
-        std::sync::OnceLock<Option<octocode_engine::lsp::types::LspLanguageServerConfig>>,
+    pub(super) discovery: octocode_lsp::config::LspDiscoveryOptions,
+    pub(super) routed: std::sync::OnceLock<Option<octocode_lsp::types::LspLanguageServerConfig>>,
 }
 
 impl Fallback {
     /// A fallback already routed to `config`.
     #[cfg(test)]
-    pub(super) fn known(
-        config: Option<octocode_engine::lsp::types::LspLanguageServerConfig>,
-    ) -> Self {
+    pub(super) fn known(config: Option<octocode_lsp::types::LspLanguageServerConfig>) -> Self {
         Self {
             path: String::new(),
             workspace: String::new(),
@@ -69,7 +66,7 @@ impl Fallback {
         }
     }
 
-    pub(super) fn config(&self) -> Option<&octocode_engine::lsp::types::LspLanguageServerConfig> {
+    pub(super) fn config(&self) -> Option<&octocode_lsp::types::LspLanguageServerConfig> {
         self.routed
             .get_or_init(|| {
                 if self.root_only {
@@ -231,7 +228,7 @@ pub(super) async fn run_target(
     let document = read_anchor_document(query, target, &mut sources).await?;
     let text = document.as_deref().map(|source| source.content.as_str());
     let anchor = anchor::resolve_anchor(query, &target.path, &target.uri, text)
-        .map_err(|error| anchor_unresolved(query, target, text, &error))?;
+        .map_err(|error| anchor_unresolved(query, target, text, &error.to_string()))?;
     // Every code-use check of the scope (the operation's and the one below)
     // bounds the scanned files by the anchor declaration's reach.
     scope.anchor_site(&target.path, anchor.line, anchor.character);
@@ -483,7 +480,7 @@ fn claims_absence(row: &Value) -> bool {
 pub(super) fn crashed(
     query: &LspSearchQuery,
     canonical_uri: &str,
-    config: &octocode_engine::lsp::types::LspLanguageServerConfig,
+    config: &octocode_lsp::types::LspLanguageServerConfig,
     failure: LspFailure,
 ) -> Exit {
     if !failure.lexical_fallback {

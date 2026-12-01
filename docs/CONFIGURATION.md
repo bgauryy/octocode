@@ -356,3 +356,5 @@ Additional process variables, toolchain pass-throughs, and editor or companion p
 | `No GitHub token found` or `401` / `verification: "invalid"` | Check `npx -y octocode-mcp auth status --json`. If `tokenSource` is `env`, replace or unset the winning variable; otherwise run `npx -y octocode-mcp auth login --force` or add a token to the MCP server's `env`. |
 | Language server missing or project `lsp-servers.json` ignored | Run `octocode-mcp lsp-server status <file> --live`. Enable `lsp.trustProjectConfig` in global configuration to trust `<project-root>/.octocode/lsp-servers.json`, or `lsp.trustFetchedCode` to run LSP on `ghCloneRepo` checkouts. |
 | Stale cached pages or graph checkpoints | Stop MCP processes, run `octocode-mcp cache clear --json` from the workspace, and restart MCP. [Cache lifecycle](STORAGE_AND_LIMITS.md#clear-cached-work) |
+
+[All user guides](README.md) · [MCP server](OCTOCODE_MCP.md) · [CLI](OCTOCODE_CLI.md) · [Authentication](AUTHENTICATION.md) · [Security](SECURITY.md) · [Autonomous research](OCTOCODE_ORCHESTRATION.md)

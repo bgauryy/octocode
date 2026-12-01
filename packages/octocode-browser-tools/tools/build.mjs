@@ -36,6 +36,8 @@ const {
   chromeHelperDescriptions,
   chromeHelperNames,
   chromeGuideTopics,
+  chromeGuideAliases,
+  resolveGuideTopic,
   chromeInstructions,
   chromeOutputLimits,
   chromePlanOperations,
@@ -98,6 +100,7 @@ files.set(
       chromeHelperDescriptions,
       chromeHelperNames,
       chromeGuideTopics,
+      chromeGuideAliases,
       chromeInstructions,
       chromeOutputLimits,
       chromePlanOperations,
@@ -118,7 +121,7 @@ files.set(
       .map(
         ([name, value]) => `export const ${name} = ${JSON.stringify(value)};`
       )
-      .join('\n')}\n`
+      .join('\n')}\nexport ${resolveGuideTopic.toString()}\n`
   )
 );
 files.set(join(dist, 'engine/octocode-config.mjs'), readFileSync(config));

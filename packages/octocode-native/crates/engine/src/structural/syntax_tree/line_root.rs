@@ -33,10 +33,11 @@ pub(super) fn line_node<'tree>(
     if start > content.len() || (start == content.len() && index > 0) {
         return None;
     }
-    let end = content[start..]
+    let rest = content.get(start..)?;
+    let end = rest
         .find('\n')
         .map_or(content.len(), |offset| start + offset);
-    let text = &content[start..end];
+    let text = content.get(start..end)?;
     if text.trim().is_empty() {
         return Some(blank_line_root(root, start, end, line));
     }

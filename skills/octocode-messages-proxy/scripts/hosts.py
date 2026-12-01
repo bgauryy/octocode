@@ -5,14 +5,15 @@ import re
 import shutil
 import subprocess
 
-AGENTS = ("claude", "codex", "cursor", "octocode", "grok", "pi")
+AGENTS = ("claude", "codex", "cursor", "octocode", "grok", "pi", "antigravity")
 # Octocode coding agents title their process `octocode-<role>-<id>`; the research CLI (`octocode-mcp`) never matches.
 OCTOCODE_TITLE = re.compile(r"^octocode-(?:[A-Za-z0-9._]+-[A-Za-z0-9._-]+|main|rpc)(?:\s|$)")
-EXECUTABLES = {"claude": "claude", "codex": "codex", "cursor-agent": "cursor", "grok": "grok", "pi": "pi"}
+EXECUTABLES = {"claude": "claude", "codex": "codex", "cursor-agent": "cursor", "grok": "grok", "pi": "pi",
+               "agy": "antigravity", "antigravity": "antigravity", "antigravity-cli": "antigravity"}
 RUNTIMES = {"node", "bun", "deno"}
 # Script or install paths that identify an agent run by a JavaScript runtime or a versioned binary.
 PATH_MARKERS = {"@anthropic-ai/claude-code/": "claude", "@openai/codex/": "codex", "/cursor-agent/": "cursor",
-                "pi-coding-agent/": "pi", "/.grok/": "grok"}
+                "pi-coding-agent/": "pi", "/.grok/": "grok", "/.gemini/antigravity": "antigravity"}
 # Processes named like an agent that host no agent session.
 HELPER_ARGS = ("--chrome-native-host", "mcp-server", "exec-server")
 
@@ -54,7 +55,7 @@ def agent_of(executable, command):
 
 
 def operator(table, pid=None):
-    """The nearest agent among this process's ancestors; a Cursor editor ancestor counts only when none is found."""
+    """The nearest agent among this process's ancestors; a Cursor or Antigravity editor ancestor counts only when none is found."""
     pid = os.getpid() if pid is None else pid
     seen, editor = set(), None
     while pid in table and pid not in seen:
@@ -65,6 +66,8 @@ def operator(table, pid=None):
             return {"vendor": vendor, "pid": pid, "via": "process"}
         if editor is None and "/Cursor.app/" in executable:
             editor = {"vendor": "cursor", "pid": pid, "via": "editor"}
+        elif editor is None and "/Antigravity.app/" in executable:
+            editor = {"vendor": "antigravity", "pid": pid, "via": "editor"}
         pid = ppid
     return editor or {"vendor": None, "pid": None, "via": "none"}
 

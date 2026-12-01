@@ -131,7 +131,7 @@ fn declaration_ranges(
         match row_line(record).and_then(|line| Some((line, ends.remove(&line)?))) {
             Some((line, end)) => {
                 out.push_str(&format!("{line}-{end}"));
-                out.push_str(&record[line.to_string().len()..]);
+                out.push_str(record.get(line.to_string().len()..).unwrap_or(""));
             }
             None => out.push_str(record),
         }

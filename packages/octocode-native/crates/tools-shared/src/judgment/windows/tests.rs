@@ -90,3 +90,72 @@ fn the_providers_prompt_is_bounded_only_by_requests_taken() {
     // Another window knows nothing of it.
     assert_eq!(prompt_tokens_at_most(endpoint, model, true, 1), None);
 }
+
+#[test]
+fn persisted_store_hashes_endpoints_survives_cold_restart_and_expires_after_ttl() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_path(dir.path());
+    let (endpoint, model) = ("https://private-gateway.internal.example/v1", "jev-pro");
+
+    took_at(Some(&store), endpoint, model, false, 400, 2, Some(200));
+    refused_at(Some(&store), endpoint, model, false, 1_600);
+
+    let entries: Vec<_> = std::fs::read_dir(&store)
+        .expect("store dir")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "entry"))
+        .collect();
+    assert_eq!(entries.len(), 1);
+    for entry_path in &entries {
+        let name = entry_path.file_name().expect("name").to_string_lossy();
+        let on_disk = std::fs::read_to_string(entry_path).expect("persisted entry");
+        assert!(
+            !name.contains("private-gateway")
+                && !name.contains(model)
+                && !on_disk.contains("private-gateway.internal.example")
+                && !on_disk.contains(model),
+            "persisted files must hash endpoint and model: {name} -> {on_disk}"
+        );
+    }
+
+    // Simulate a cold CLI/MCP process by wiping in-process disk cache for this store.
+    evict_disk_cache_for_test(&store);
+
+    assert!(!refuses_at(Some(&store), endpoint, model, false, 1_599));
+    assert!(refuses_at(Some(&store), endpoint, model, false, 1_600));
+    assert_eq!(
+        request_bytes_at(Some(&store), endpoint, model, false, 1_000),
+        RequestFit {
+            bytes: 1_599,
+            learned: true
+        }
+    );
+    assert_eq!(
+        prompt_tokens_at_most_at(Some(&store), endpoint, model, false, 2),
+        Some(200)
+    );
+
+    // A larger take in a later process lifts the persisted refusal.
+    took_at(Some(&store), endpoint, model, false, 2_000, 1, None);
+    evict_disk_cache_for_test(&store);
+    assert!(!refuses_at(Some(&store), endpoint, model, false, 1_800));
+
+    // Rewind stored timestamp past the 7-day TTL: expired entries are ignored.
+    for entry_path in &entries {
+        let raw = std::fs::read_to_string(entry_path).expect("entry");
+        let (header, body) = raw.split_once('\n').expect("header + body");
+        let mut header_json: serde_json::Value = serde_json::from_str(header).expect("json");
+        let stored_at = header_json["storedAtUnix"].as_u64().expect("storedAtUnix");
+        header_json["storedAtUnix"] =
+            serde_json::Value::from(stored_at.saturating_sub(WINDOW_TTL_SECS + 5));
+        let rewritten = format!(
+            "{}\n{body}",
+            serde_json::to_string(&header_json).expect("ser")
+        );
+        std::fs::write(entry_path, rewritten).expect("write");
+    }
+    evict_disk_cache_for_test(&store);
+    assert!(!refuses_at(Some(&store), endpoint, model, false, 5_000));
+    assert!(!request_bytes_at(Some(&store), endpoint, model, false, 1_000).learned);
+}

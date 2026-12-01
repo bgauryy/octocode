@@ -57,28 +57,28 @@ Prerequisites: Node `>=24.15.0`, Yarn 4.9.1 (`corepack enable`), Rust 1.99.1 (`p
 Contract changes also need `../octocode-mcp-host` and `cargo install cargo-typify --version 0.8.0 --locked`.
 
 ```bash
-DEV='node skills-dev/octocode-dev/scripts/dev.mjs'   # repo tasks: $DEV --help
-OCTO='node packages/octocode-mcp/dist/index.js'      # local CLI (bare on a pipe: the MCP server)
+dev() { node skills-dev/octocode-dev/scripts/dev.mjs "$@"; }  # repo tasks: dev --help
+octo() { node packages/octocode-mcp/dist/index.js "$@"; }     # local CLI (bare on a pipe: the MCP server)
 corepack enable && yarn install        # workspace packages + configured core
-$DEV build:dev                                       # this machine's native target only
-$OCTO auth status                                    # GitHub tools need `npx -y octocode-mcp auth login`
-$OCTO schema [<tool> --view query]; $OCTO <tool> '{"queries":[…]}'
-$DEV test:dev --crate <crate> [-- <filter>]          # focused Rust tests
-$DEV lint:rust; $DEV verify                          # clippy ratchet; full verify
-$DEV gates                                           # every release gate in one run, one summary table
+dev build:dev                                        # this machine's native target only
+octo auth status                                     # GitHub tools need `npx -y octocode-mcp auth login`
+octo schema [<tool> --view query]; octo <tool> '{"queries":[…]}'
+dev test:dev --crate <crate> [-- <filter>]           # focused Rust tests
+dev lint:rust; dev verify                            # clippy ratchet; full verify
+dev gates                                            # every release gate in one run, one summary table
 ```
 
 - Build only the host target (`build:dev`); `--all`, `build:all`, `build:publish` are for requested release work.
-- Local MCP server: `$OCTO mcp` (stdio; an MCP client can run `$OCTO` bare). Restart it after a native rebuild: it
-  serves the contract it started with.
-- For local core development, `$DEV setup --install` resolves the sibling package via a relative `file:` override. `$DEV setup --reset --install` restores the published pin in `packages/octocode-config/package.json`.
-- Full checks without native: `$DEV lint:ci`, `$DEV typecheck:ci`, `$DEV test:ci`; run `$DEV skills:check` after
-  editing `skills/`.
+- Local MCP server: `octo mcp` (stdio; an MCP client can run `octo` bare). Restart it after a native rebuild: it
+ serves the contract it started with.
+- For local core development, `dev setup --install` resolves the sibling package via a relative `file:` override. `dev setup --reset --install` restores the published pin in `packages/octocode-config/package.json`.
+- Full checks without native: `dev lint:ci`, `dev typecheck:ci`, `dev test:ci`; run `dev skills:check` after
+ editing `skills/`.
 - End-to-end checks are agent prompts: [tool checks](packages/octocode-benchmark/CHECKS.md).
 
-**Change flow:** core change → build core → `$DEV contracts:regen` → rebuild native → rebuild consumers.
-Native change → rebuild native and the affected interface → restart MCP → exercise `$OCTO config --json`,
-`$OCTO schema` and real tool calls. Details: [contract pipeline](skills-dev/octocode-dev/docs/DEVELOPMENT.md#contract-pipeline).
+**Change flow:** core change → build core → `dev contracts:regen` → rebuild native → rebuild consumers.
+Native change → rebuild native and the affected interface → restart MCP → exercise `octo config --json`,
+`octo schema` and real tool calls. Details: [contract pipeline](skills-dev/octocode-dev/docs/DEVELOPMENT.md#contract-pipeline).
 
 - Never hand-edit `packages/octocode-config/contract/` or hand-write wire types (Zod/TS copies, serde structs).
 - After `contracts:regen`, confirm new text arrived in `packages/octocode-config/contract/cli-presentation.json`:
@@ -104,22 +104,22 @@ Native change → rebuild native and the affected interface → restart MCP → 
 **Shared tree, builds and processes**
 - Several sessions share this tree and one cargo lock. Apply a change with all its callers in one step, compile
   right after, and fix a break in your files first.
-- Build, test and lint Rust only through `$DEV build:dev`, `yarn test:rust`, `$DEV test:dev`, `$DEV lint:rust`
+- Build, test and lint Rust only through `dev build:dev`, `yarn test:rust`, `dev test:dev`, `dev lint:rust`
   in the repo's `target/`; any other cargo run goes through `node packages/octocode-native/scripts/build-slot.cjs
   -- cargo …`. No bare cargo, private `CARGO_TARGET_DIR`, `CARGO_INCREMENTAL=1`, `cargo clean` or
   `cargo fmt --all` (format only the files you changed: `rustfmt --edition 2024 <file>`).
 - The build queue: two build slots machine-wide, first come first served; a wrapper waits for one by itself,
-  so never poll or retry for a slot. `$DEV slots` shows who holds them; set `OCTOCODE_LANE=<name>` on every command so it names you. A
+  so never poll or retry for a slot. `dev slots` shows who holds them; set `OCTOCODE_LANE=<name>` on every command so it names you. A
   compile error outside your files is another agent's unfinished edit: wait 3 minutes and retry; report after 20.
 
 **Many agents, one tree** (detail: [orchestration](skills-dev/octocode-dev/references/orchestration.md))
 - One owner at a time holds the gates, contract regeneration and the report; the others own disjoint directories,
-  run focused tests (`$DEV test:dev --crate <crate>`) and report to the owner. Hand ownership over in one message
+  run focused tests (`dev test:dev --crate <crate>`) and report to the owner. Hand ownership over in one message
   that lists the files still held.
-- Gates are one command, run by the owner while nobody edits: `$DEV gates` (build, then lint, contract check,
+- Gates are one command, run by the owner while nobody edits: `dev gates` (build, then lint, contract check,
   config tests, docs, skills and the Rust suite side by side, then core tests; one summary table). Then
-  `$DEV prune:rust` and `df -h .`.
-- `$DEV contracts:regen` runs one at a time machine-wide and refuses when core does not typecheck. Still say
+  `dev prune:rust` and `df -h .`.
+- `dev contracts:regen` runs one at a time machine-wide and refuses when core does not typecheck. Still say
   "regenerating now" and "regenerate done", so the others hold core edits meanwhile. A change that removes or
   renames a contract field lands as one step: core edit, regeneration, and the native change that satisfies it.
 - A retest uses a frozen copy of the binary and gets the claims, never the fixer's explanation. Count evidence

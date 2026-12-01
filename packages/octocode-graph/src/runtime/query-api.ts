@@ -276,6 +276,14 @@ export function runQuery(D: QueryData, text: unknown): QueryResult {
     scope,
     ...(D.callStats?.lsp === 'pending' && { lspStatus: 'pending' as const }),
   };
+  if (op === 'help' || op === '?') {
+    return {
+      ok: true,
+      ...base,
+      ...empty(),
+      summary: `Forms: ${HINT}`,
+    };
+  }
   if (reading.candidates) {
     const error = `unknown query "${tokenize(q)[0]}": several queries are that close; re-run one`;
     return {
@@ -599,7 +607,38 @@ export function formatResult(r: QueryResult) {
     return lines.join('\n');
   }
   for (const x of r.rows ?? []) lines.push(`  ${rowLine(x)}`);
-  for (const step of asList(r.steps)) lines.push(`  ${JSON.stringify(step)}`);
+  const steps = asList<Record<string, unknown>>(r.steps);
+  if (steps.length) {
+    const stepPaths = steps.flatMap(step =>
+      ['source', 'target', 'path']
+        .map(k => (typeof step[k] === 'string' ? step[k].split('#')[0] : ''))
+        .filter(p => p.includes('/'))
+    );
+    const sharedPrefix = commonDirPrefix(stepPaths);
+    if (sharedPrefix && steps.length >= 2) {
+      lines.push(`  witness pathPrefix: ${sharedPrefix}`);
+      const trimPrefix = (v: unknown) =>
+        typeof v === 'string' && v.startsWith(sharedPrefix)
+          ? v.slice(sharedPrefix.length)
+          : v;
+      for (const step of steps) {
+        lines.push(
+          `  ${JSON.stringify({
+            ...step,
+            ...(step.source !== undefined && {
+              source: trimPrefix(step.source),
+            }),
+            ...(step.target !== undefined && {
+              target: trimPrefix(step.target),
+            }),
+            ...(step.path !== undefined && { path: trimPrefix(step.path) }),
+          })}`
+        );
+      }
+    } else {
+      for (const step of steps) lines.push(`  ${JSON.stringify(step)}`);
+    }
+  }
   for (const c of asList<{ source: string; target: string; evidence: unknown }>(
     r.crossings
   ))
@@ -660,4 +699,21 @@ export function formatResult(r: QueryResult) {
 // Op-specific lists a result may carry (steps, crossings, links), typed by the op that wrote them.
 function asList<T = unknown>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
+}
+
+function commonDirPrefix(paths: string[]): string {
+  if (paths.length < 2) return '';
+  const dirs = paths.map(p => {
+    const idx = p.lastIndexOf('/');
+    return idx > 0 ? p.slice(0, idx + 1) : '';
+  });
+  if (dirs.some(d => !d)) return '';
+  let prefix = dirs[0];
+  for (let i = 1; i < dirs.length && prefix; i++) {
+    while (prefix && !dirs[i].startsWith(prefix)) {
+      const prev = prefix.lastIndexOf('/', prefix.length - 2);
+      prefix = prev >= 0 ? prefix.slice(0, prev + 1) : '';
+    }
+  }
+  return prefix;
 }

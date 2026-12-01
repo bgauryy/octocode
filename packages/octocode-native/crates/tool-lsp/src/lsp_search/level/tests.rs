@@ -54,7 +54,7 @@ fn a_text_row_names_the_install_hint_of_its_server() {
             }
         }"#,
     ));
-    let hint = octocode_engine::lsp::config::install_hint("jdtls").expect("a jdtls hint");
+    let hint = octocode_lsp::config::install_hint("jdtls").expect("a jdtls hint");
     let warnings = row["warnings"].to_string();
     assert!(warnings.contains(&hint), "{row}");
     let receipt = json_fixture(r#"{"command": "jdtls"}"#);

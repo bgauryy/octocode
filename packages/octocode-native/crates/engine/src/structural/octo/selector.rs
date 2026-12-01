@@ -186,8 +186,9 @@ impl Parser<'_> {
                             break;
                         }
                     }
-                    let (position, filter) =
-                        split.map_or((body, None), |i| (&body[..i], Some(&body[i + 2..])));
+                    let (position, filter) = split.map_or((body, None), |i| {
+                        (body.get(..i).unwrap_or(""), body.get(i + 2..))
+                    });
                     super::position::parse_formula(position)?;
                     let mut ordinal =
                         json!({"position":position.trim(),"reverse":name == "nth-last-child"});

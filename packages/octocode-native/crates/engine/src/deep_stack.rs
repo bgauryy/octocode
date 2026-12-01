@@ -89,7 +89,8 @@ thread_local! {
 
 /// `true` once the caller of the running deep-stack job stopped waiting for
 /// it. Walks poll this to stop early; always `false` off the pool.
-pub(crate) fn job_cancelled() -> bool {
+#[must_use]
+pub fn job_cancelled() -> bool {
     CURRENT_CANCEL.with(|slot| {
         slot.borrow()
             .as_ref()
@@ -147,7 +148,8 @@ pub fn current_stop() -> Option<Arc<AtomicBool>> {
 
 /// `true` once the work this thread runs ([`while_stoppable`]) was stopped:
 /// what it would do next is not wanted, a fallback included.
-pub(crate) fn caller_stopped() -> bool {
+#[must_use]
+pub fn caller_stopped() -> bool {
     CALLER_STOP.with(|slot| {
         slot.borrow()
             .as_ref()

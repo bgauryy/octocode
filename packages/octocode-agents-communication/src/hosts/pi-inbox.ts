@@ -41,8 +41,8 @@ export interface PiInboxOptions {
 const hosts = new WeakMap<object, { controller: PiInboxController; tools: string | undefined; requireLeases: boolean }>();
 const peerType = 'octocode-peer';
 const identityType = 'octocode-identity';
-/** A whole token count, as a provider reports it. */
-const isCount = (value: unknown): value is number => Number.isInteger(value);
+/** A nonnegative safe integer token count, as a provider reports it. */
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const pause = () => new Promise(resolve => setImmediate(resolve));
 /** A delivered message and the token of its offer: what a ledger receipt and a confirmation name. */
 type Receipt = { id: number; dispatchToken: string };
@@ -331,10 +331,10 @@ export function registerPiInbox(pi: PiHost, options: PiInboxOptions = {}): PiInb
     const { input, output, cacheRead, cacheWrite } = message.usage;
     // Usage is telemetry: a failed record must not fail the host's event.
     await call('record_usage', { key: `pi-${message.timestamp ?? randomUUID()}`, scope: 'request',
-      ...(Number.isInteger(input) ? { inputTokens: input } : {}),
-      ...(Number.isInteger(output) ? { outputTokens: output } : {}),
-      ...(Number.isInteger(cacheRead) ? { cachedInputTokens: cacheRead } : {}),
-      ...(Number.isInteger(cacheWrite) ? { cacheWriteTokens: cacheWrite } : {}),
+      ...(isCount(input) ? { inputTokens: input } : {}),
+      ...(isCount(output) ? { outputTokens: output } : {}),
+      ...(isCount(cacheRead) ? { cachedInputTokens: cacheRead } : {}),
+      ...(isCount(cacheWrite) ? { cacheWriteTokens: cacheWrite } : {}),
       ...(isCount(input) && isCount(cacheRead) && isCount(cacheWrite)
         ? { contextTokens: input + cacheRead + cacheWrite } : {}) })
       .catch(error => { console.error(`Communication usage: ${error.message}`); });

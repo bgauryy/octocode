@@ -22,7 +22,9 @@ pub(super) fn may_be_test_whole(content: &str) -> bool {
 /// the whole node around it, so text before it as well as after.
 fn has_inner_cfg(content: &str) -> bool {
     content.match_indices("#![").any(|(at, opening)| {
-        content[at + opening.len()..]
+        content
+            .get(at + opening.len()..)
+            .unwrap_or("")
             .trim_start()
             .strip_prefix("cfg")
             .is_some_and(|after| {
@@ -50,7 +52,13 @@ pub(super) fn first_gated_byte(content: &str) -> Option<usize> {
         .flatten()
         .min()?;
     let test = word_at(content, "test", cfg + "cfg".len())?;
-    Some(content[..test].rfind('\n').map_or(0, |newline| newline + 1))
+    Some(
+        content
+            .get(..test)
+            .unwrap_or("")
+            .rfind('\n')
+            .map_or(0, |newline| newline + 1),
+    )
 }
 
 /// Where the identifier `word` first occurs in `content` at or after `from`, a
@@ -60,7 +68,8 @@ pub(super) fn word_at(content: &str, word: &str, from: usize) -> Option<usize> {
     let bytes = content.as_bytes();
     let in_word =
         |byte: Option<&u8>| byte.is_some_and(|byte| *byte == b'_' || byte.is_ascii_alphanumeric());
-    content[from..]
+    content
+        .get(from..)?
         .match_indices(word)
         .map(|(at, _)| from + at)
         .find(|at| {
@@ -81,9 +90,8 @@ pub(super) fn may_declare_module(content: &str, name: &str, from: usize) -> bool
     let mut at = from;
     while let Some(found) = word_at(content, name, at) {
         at = found + name.len();
-        let before = content[..found]
-            .strip_suffix("r#")
-            .unwrap_or(&content[..found]);
+        let prefix = content.get(..found).unwrap_or("");
+        let before = prefix.strip_suffix("r#").unwrap_or(prefix);
         if ends_in_module_keyword(before) {
             return true;
         }
@@ -97,7 +105,7 @@ fn ends_in_module_keyword(before: &str) -> bool {
     let before = before.trim_end();
     let line = before
         .rfind('\n')
-        .map_or(before, |newline| &before[newline + 1..]);
+        .map_or(before, |newline| before.get(newline + 1..).unwrap_or(""));
     before.ends_with("*/")
         || line.contains("//")
         || before.strip_suffix("mod").is_some_and(|head| {

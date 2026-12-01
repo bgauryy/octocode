@@ -4,6 +4,7 @@
 mod drain;
 pub(super) mod request;
 
+use super::super::pool::{Recent, default_runtime_capacity};
 use super::identity::{call_identity, env_digest};
 use super::same_dir_form;
 pub(super) use super::served::Served;
@@ -27,9 +28,6 @@ pub(super) const MAX_REQUEST_BYTES: u64 = 16 * 1024 * 1024;
 /// Connections served at once; a connection over the cap is closed at accept.
 pub(super) const MAX_CONNECTIONS: usize = 64;
 
-/// Working directories (by environment) a server keeps a runtime for.
-pub(super) const MAX_RUNTIMES: usize = 8;
-
 /// Pause after a failed accept (for example EMFILE) so the loop cannot spin.
 pub(super) const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
 
@@ -41,49 +39,12 @@ pub(in crate::cli) async fn run(socket: &Path) -> u8 {
         .await
 }
 
-/// Values by key, at most `cap` of them; the least recently used leaves
-/// first.
-pub(super) struct Recent<K, V> {
-    pub(super) cap: usize,
-    /// Least recently used first.
-    pub(super) entries: Vec<(K, V)>,
-}
-
-impl<K: PartialEq, V> Recent<K, V> {
-    pub(super) fn new(cap: usize) -> Self {
-        Self {
-            cap,
-            entries: Vec::new(),
-        }
-    }
-
-    /// The value at `key`, now the most recently used.
-    pub(super) fn get(&mut self, key: &K) -> Option<&V> {
-        let at = self.entries.iter().position(|(k, _)| k == key)?;
-        let entry = self.entries.remove(at);
-        self.entries.push(entry);
-        self.entries.last().map(|(_, value)| value)
-    }
-
-    /// Put `value` at `key`, replacing any value there; the evicted value
-    /// when the cap is passed.
-    pub(super) fn insert(&mut self, key: K, value: V) -> Option<V> {
-        self.entries.retain(|(k, _)| *k != key);
-        self.entries.push((key, value));
-        (self.entries.len() > self.cap).then(|| self.entries.remove(0).1)
-    }
-
-    pub(super) fn drain(&mut self) -> Vec<V> {
-        self.entries.drain(..).map(|(_, value)| value).collect()
-    }
-}
-
 /// How a server builds a runtime:
 /// `ToolRuntime::from_host_with_lsp_pool`, which a test slows down.
 pub(super) type Build =
     fn(
         octocode_native::runtime::HostOptions,
-        std::sync::Arc<octocode_engine::lsp::pool::LspClientPool>,
+        std::sync::Arc<octocode_lsp::pool::LspClientPool>,
     )
         -> Result<octocode_native::runtime::ToolRuntime, octocode_native::runtime::RuntimeError>;
 
@@ -98,7 +59,7 @@ pub(super) struct Daemon {
     /// was last asked ([`touch`](super::sockets::touch)), readable by anything that lists the
     /// socket directory.
     pub(super) socket: PathBuf,
-    pub(super) lsp_pool: std::sync::Arc<octocode_engine::lsp::pool::LspClientPool>,
+    pub(super) lsp_pool: std::sync::Arc<octocode_lsp::pool::LspClientPool>,
     pub(super) runtimes: std::cell::RefCell<Recent<RuntimeKey, std::rc::Rc<Served>>>,
     /// One build per key at a time: a call that waited finds it built.
     pub(super) building: octocode_io::flight::KeyedFlight<RuntimeKey, ()>,
@@ -125,7 +86,7 @@ impl Daemon {
         Self {
             socket,
             lsp_pool: std::sync::Arc::default(),
-            runtimes: std::cell::RefCell::new(Recent::new(MAX_RUNTIMES)),
+            runtimes: std::cell::RefCell::new(Recent::new(default_runtime_capacity())),
             building: octocode_io::flight::KeyedFlight::transient(),
             build,
             stop: tokio::sync::Notify::new(),
@@ -182,13 +143,20 @@ impl Daemon {
             runtime,
             identity: built,
         });
-        // An evicted runtime ends when its last call returns; the servers
-        // it used stay in the shared pool.
-        drop(
-            self.runtimes
-                .borrow_mut()
-                .insert(key, std::rc::Rc::clone(&served)),
-        );
+        // An evicted runtime closes once its last local call drops its `Rc`;
+        // the language servers it used stay in the shared pool.
+        let evicted = self
+            .runtimes
+            .borrow_mut()
+            .insert_all(key, std::rc::Rc::clone(&served));
+        for old in evicted {
+            tokio::task::spawn_local(async move {
+                while std::rc::Rc::strong_count(&old) > 1 {
+                    tokio::task::yield_now().await;
+                }
+                old.runtime.close().await;
+            });
+        }
         Ok(served)
     }
 }

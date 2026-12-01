@@ -34,7 +34,7 @@ Vendor code returns one `FetchResponse`; corpus, extraction and graph code (`lib
 
 ## Tests
 
-- One file: `node --test skills/octocode-scraping/scripts/tests/<file>.test.mjs`; all: `node --test 'skills/octocode-scraping/scripts/tests/*.test.mjs'` (a bare directory fails). `$DEV skills:check` runs them in CI.
+- One file: `node --test skills/octocode-scraping/scripts/tests/<file>.test.mjs`; all: `node --test 'skills/octocode-scraping/scripts/tests/*.test.mjs'` (a bare directory fails). `dev skills:check` runs them in CI.
 - A browser integration change also needs a live browser check.
 - Keep covered: compact stdout with no raw payload; agent index; graph v2 with source evidence on nodes and edges; target-error warnings; secret rejection without a stack trace; cost capture; failure reports; resource rows without `workflowType`; bridge `thinHints`, value-level redaction, rerun replacement, and API-field proof by local regex without live Chrome.
 - Finish with `node skills/octocode-skills/scripts/skill-review.mjs skills/octocode-scraping`.

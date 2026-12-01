@@ -172,7 +172,7 @@ fn meta_from_text(text: &str, expando: Expando) -> Option<MetaVar<'_>> {
     }
 
     let expando_len = text.chars().take_while(|ch| *ch == leading).count();
-    let rest = &text[expando_len * leading.len_utf8()..];
+    let rest = text.get(expando_len * leading.len_utf8()..)?;
     match expando_len {
         1 if rest == "_" => Some(MetaVar::IgnoredSingle),
         1 if is_capture_name(rest) => Some(MetaVar::Single(rest)),

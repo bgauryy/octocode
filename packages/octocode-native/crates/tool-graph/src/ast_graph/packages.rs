@@ -339,7 +339,10 @@ impl PackageIndex {
                     }),
             );
         };
-        let rest = spec[module.len()..].trim_start_matches('/');
+        let rest = spec
+            .strip_prefix(module)
+            .unwrap_or_default()
+            .trim_start_matches('/');
         let files = self.package_files(&join(dir, rest), ".go");
         if files.is_empty() {
             PackageLink::Unlinked(BareTarget::Internal)

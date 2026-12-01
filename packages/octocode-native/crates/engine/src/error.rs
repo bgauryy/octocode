@@ -94,7 +94,8 @@ impl RpcError {
 
     /// `true` when the request may be re-sent as-is: ContentModified always;
     /// ServerCancelled only when the server set `data.retriggerRequest`.
-    pub(crate) fn is_retryable(&self) -> bool {
+    #[must_use]
+    pub fn is_retryable(&self) -> bool {
         match self.code {
             ErrorCode::ContentModified => true,
             ErrorCode::ServerCancelled => self
@@ -241,7 +242,8 @@ impl Error {
     }
 
     /// The typed JSON-RPC error, when the peer returned one.
-    pub(crate) fn rpc_error(&self) -> Option<&RpcError> {
+    #[must_use]
+    pub fn rpc_error(&self) -> Option<&RpcError> {
         match &self.kind {
             ErrorKind::Rpc(error) => Some(error),
             _ => None,

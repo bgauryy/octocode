@@ -67,7 +67,7 @@ impl LoginEndpoints {
                 .map(|url| format!("{}://{}", url.scheme(), api_host))
                 .unwrap_or_else(|| format!("https://{api_host}"));
             Self {
-                web_origin: origin.clone(),
+                web_origin: origin,
                 api_origin: api_url.trim_end_matches('/').to_owned(),
                 host: api_host.to_owned(),
             }
@@ -238,7 +238,9 @@ fn mask_token_text(message: &str) -> String {
     let mut out = message.to_owned();
     for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"] {
         while let Some(start) = out.find(prefix) {
-            let rest = &out[start + prefix.len()..];
+            let Some(rest) = out.get(start + prefix.len()..) else {
+                break;
+            };
             let take = rest.chars().take_while(char::is_ascii_alphanumeric).count();
             if take >= 36 {
                 out.replace_range(start..start + prefix.len() + take, "***MASKED***");

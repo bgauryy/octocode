@@ -8,11 +8,11 @@
 /// parent link that made the process a descendant, so the pair names exactly
 /// that process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Process {
-    pub(crate) pid: u32,
+pub struct Process {
+    pub pid: u32,
     /// OS start time: microseconds since the epoch on macOS, clock ticks
     /// since boot on Linux. Only compared for equality.
-    pub(crate) start: u64,
+    pub start: u64,
 }
 
 /// What tree teardown needs from the OS. [`LiveTable`] is the real table;

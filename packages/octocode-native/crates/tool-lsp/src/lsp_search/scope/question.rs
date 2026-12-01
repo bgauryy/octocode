@@ -4,7 +4,7 @@
 use super::*;
 use crate::lsp_search::Op;
 use octocode_engine::graph::GraphFactsDocument;
-use octocode_engine::lsp::resolver::CodeOccurrences;
+use octocode_lsp::resolver::CodeOccurrences;
 use std::collections::HashSet;
 
 /// What an incoming request asks for, by the sites that would answer it.
@@ -182,7 +182,7 @@ fn names_in_heritage(symbol: &str, file: &str, text: &str) -> bool {
 fn through_receiver(
     text: &str,
     starts: &[usize],
-    start: &octocode_engine::lsp::types::LspExactPosition,
+    start: &octocode_lsp::types::LspExactPosition,
 ) -> bool {
     let Some(line_start) = starts.get(start.line as usize).copied() else {
         return false;

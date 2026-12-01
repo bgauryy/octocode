@@ -53,7 +53,7 @@ pub(crate) struct DomainDispatcher {
     pub limits: octocode_runtime_base::execution::RuntimeLimits,
     pub home: PathBuf,
     pub handle: tokio::runtime::Handle,
-    pub lsp_pool: Arc<octocode_engine::lsp::pool::LspClientPool>,
+    pub lsp_pool: Arc<octocode_lsp::pool::LspClientPool>,
     pub lsp_execution_config: Arc<LspExecutionConfig>,
     pub lsp_answers: Arc<octocode_tool_lsp::lsp_search::ContinuationAnswers>,
     /// What a row's waits may take when the caller set no budget: the
@@ -68,6 +68,7 @@ pub(crate) struct DomainDispatcher {
     /// A provider key is configured and clasify is available.
     pub(crate) clasify_available: bool,
     pub(crate) evaluator: octocode_tools_shared::judgment::Evaluator,
+    pub(crate) local_index: Option<Arc<octocode_runtime_base::cache::LocalIndexStore>>,
 }
 
 #[cfg(test)]
@@ -296,6 +297,7 @@ impl DomainDispatcher {
                 clasify: self.clasify_available,
                 graph_rows: Some(&self.graph_rows),
                 graph_snapshots: Some(&self.graph_snapshots),
+                local_index: self.local_index.as_ref(),
             },
         )?;
         // Start the server of the file the row names in the background, one
@@ -407,7 +409,7 @@ async fn within_request<F: Future>(
         () = context.cancellation.cancelled() => {
             Err(context.check().err().unwrap_or(ExecutionError::Cancelled))
         }
-        output = octocode_engine::lsp::with_caller_deadline(deadline, work) => Ok(output),
+        output = octocode_lsp::with_caller_deadline(deadline, work) => Ok(output),
     }
 }
 

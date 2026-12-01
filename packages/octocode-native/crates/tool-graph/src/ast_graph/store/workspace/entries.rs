@@ -140,9 +140,10 @@ impl Workspace {
         for out in BUILD_OUTPUT_DIRS.iter().map(|dir| format!("{dir}/")) {
             if let Some(pos) = stem.find(&out)
                 && (pos == 0 || stem.as_bytes()[pos - 1] == b'/')
+                && let (Some(head), Some(tail)) = (stem.get(..pos), stem.get(pos + out.len()..))
             {
-                stems.push(format!("{}src/{}", &stem[..pos], &stem[pos + out.len()..]));
-                stems.push(format!("{}{}", &stem[..pos], &stem[pos + out.len()..]));
+                stems.push(format!("{head}src/{tail}"));
+                stems.push(format!("{head}{tail}"));
             }
         }
         for candidate in &stems {

@@ -41,14 +41,20 @@ pub fn markdown_headings(content: &str, path: &str) -> Option<Vec<MarkdownHeadin
         }
         if let Some((marker, length)) = fence {
             let count = trimmed.bytes().take_while(|&byte| byte == marker).count();
-            if count >= length && trimmed[count..].trim_matches([' ', '\t']).is_empty() {
+            if count >= length
+                && trimmed
+                    .get(count..)
+                    .is_some_and(|tail| tail.trim_matches([' ', '\t']).is_empty())
+            {
                 fence = None;
             }
             continue;
         }
         if let Some(marker @ (b'`' | b'~')) = trimmed.bytes().next() {
             let count = trimmed.bytes().take_while(|&byte| byte == marker).count();
-            if count >= 3 && (marker != b'`' || !trimmed[count..].contains('`')) {
+            if count >= 3
+                && (marker != b'`' || trimmed.get(count..).is_some_and(|tail| !tail.contains('`')))
+            {
                 fence = Some((marker, count));
                 continue;
             }
@@ -57,7 +63,9 @@ pub fn markdown_headings(content: &str, path: &str) -> Option<Vec<MarkdownHeadin
         if !(1..=6).contains(&level) {
             continue;
         }
-        let rest = &trimmed[level..];
+        let Some(rest) = trimmed.get(level..) else {
+            continue;
+        };
         if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
             continue;
         }

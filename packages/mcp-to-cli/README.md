@@ -22,17 +22,6 @@ try {
 
 ## Build a CLI, add a command, expose it
 
-[examples/mcp-to-cli.ts](examples/mcp-to-cli.ts) connects to the official everything server, adds `cli-doctor`, and can serve that command list as MCP. The examples import the built package: run `yarn workspace @octocodeai/mcp-to-cli build` first, then run them from this directory. Each starts its reference server with `npx`, so the first run downloads it.
-
-```bash
-node examples/mcp-to-cli.ts
-node examples/mcp-to-cli.ts echo --message "hello from mcp"
-node examples/mcp-to-cli.ts cli-doctor
-node examples/mcp-to-cli.ts --expose
-```
-
-`--expose` serves the imported tools plus `cli-doctor` on stdio. The upstream server stays a child process. This process speaks MCP on its own stdin and stdout.
-
 ```ts
 const imported = await cliFromMcp(client);
 let spec = imported;
@@ -53,21 +42,6 @@ registerOn(server, spec);
 ```
 
 `defineCli` takes the imported commands plus your own. `help` and `version` stay reserved. `defineCli` rejects a second command with the same name.
-
-## Reference servers
-
-[examples/everything-cli.ts](examples/everything-cli.ts) and [examples/filesystem-cli.ts](examples/filesystem-cli.ts) connect to the official everything and filesystem servers.
-
-```bash
-node examples/everything-cli.ts echo --message "hello from mcp"
-node examples/everything-cli.ts get-sum --a 2 --b 3
-
-node examples/filesystem-cli.ts /allowed/dir list_allowed_directories
-node examples/filesystem-cli.ts /allowed/dir list_directory --path /allowed/dir
-node examples/filesystem-cli.ts /allowed/dir read_text_file --path /allowed/dir/note.txt
-```
-
-`filesystem-cli.ts` requires the allowed directory as its first argument. The server can access only that directory. A filesystem tool result prints as `key: value` lines or a table when the server returns structured content. `--json` prints the full result object.
 
 ## Add a command
 

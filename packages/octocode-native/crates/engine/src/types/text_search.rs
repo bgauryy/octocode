@@ -332,6 +332,12 @@ pub struct TextSearchOptions {
     /// ([`TextSearchStats::masked_spans`]). The count must not depend on the
     /// pattern, so no file is skipped by its pattern: every file is judged.
     pub count_masked: bool,
+    /// Optional pre-walked directory snapshot shared across local tools,
+    /// avoiding redundant directory `readdir` walks when proven current.
+    pub walk_snapshot: Option<std::sync::Arc<super::WalkSnapshot>>,
+    /// Optional per-runtime persistent source-free trigram and judgment metadata
+    /// index (`cache/local-index-v1`). `None` keeps entries in process memory only.
+    pub index_store: Option<std::sync::Arc<dyn super::IndexPersistence>>,
 }
 
 /// The text a judge serves of one source in place of its bytes, line for
@@ -441,10 +447,13 @@ pub struct RowWindow {
     pub margin: usize,
 }
 
-/// Decides one deferred line from the bytes the search read: it leaves the
-/// value empty, or the text to keep, and sets [`TextSearchMatch::deferred`] to
-/// the row's price, or `Some(0)` when the line needs a source re-read.
-pub type InspectDeferred = dyn Fn(&std::path::Path, &mut TextSearchMatch) + Send + Sync;
+/// Decides one deferred line from the bytes the search read: receives the
+/// file path, the borrowed line text (`line_text`), and the match (`hit`, whose
+/// `value` starts empty so no heap string is allocated on the common path),
+/// leaving `hit.value` empty (or setting the text to keep) and setting
+/// [`TextSearchMatch::deferred`] to the row's price, or `Some(0)` when the
+/// line needs a source re-read.
+pub type InspectDeferred = dyn Fn(&std::path::Path, &str, &mut TextSearchMatch) + Send + Sync;
 
 /// A shared [`InspectDeferred`].
 #[derive(Clone)]

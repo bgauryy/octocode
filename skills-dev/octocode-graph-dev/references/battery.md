@@ -7,7 +7,7 @@ The battery measures a graph change on one pinned clone per grammar: the files `
 ## Run
 
 - Clones: `packages/octocode-benchmark/local/repos/<clone>`, at the commits the [local benchmark README](../../../packages/octocode-benchmark/local/README.md) pins.
-- Binary: pin the binary under test with `$DEV pin` (it prints the frozen path and sha256). From the clone, call `NODE_ENV=development OCTOCODE_NATIVE_BIN=<frozen copy> node <repo>/packages/octocode-graph/bin/octocode-graph.mjs graphBuild|graphQuery '<json>'` with `path` set to the ingest dir. Without `NODE_ENV=development` the launcher ignores `OCTOCODE_NATIVE_BIN` and runs the installed binary, warning only on stderr.
+- Binary: pin the binary under test with `dev pin` (it prints the frozen path and sha256). From the clone, call `NODE_ENV=development OCTOCODE_NATIVE_BIN=<frozen copy> node <repo>/packages/octocode-graph/bin/octocode-graph.mjs graphBuild|graphQuery '<json>'` with `path` set to the ingest dir. Without `NODE_ENV=development` the launcher ignores `OCTOCODE_NATIVE_BIN` and runs the installed binary, warning only on stderr.
 - Receipts: run every row before the change and after the rebuild; keep both runs in `packages/octocode-benchmark/campaigns/v<major>-<YYYY-MM-DD>-graph-battery/` (gitignored): `bench.json` (a record per row with every call's input), `compare.json` (before beside after, a verdict per row) and `report.md`. On request, [render-report.mjs](../scripts/render-report.mjs) turns `report.md` into one HTML page: `node skills-dev/octocode-graph-dev/scripts/render-report.mjs <report.md>` (`--help` lists options).
 
 | Row | Clone | Ingest dir | Probe | Oracle extensions | Exclude |

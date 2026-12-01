@@ -77,7 +77,7 @@ pub(super) fn matched_text<'b>(
 /// rows' own judging of the same text takes again).
 fn hidden(path: &std::path::Path, text: &str) -> Vec<(std::ops::Range<usize>, String)> {
     let security = octocode_runtime_base::security::ContentSecurity::new();
-    let judged = octocode_tools_shared::judged_rows::judged_text(text, path, &security);
+    let judged = octocode_tools_shared::judged_rows::judged_text_cached_at(text, path, &security);
     judged
         .redaction()
         .map(|(clean, edits)| {

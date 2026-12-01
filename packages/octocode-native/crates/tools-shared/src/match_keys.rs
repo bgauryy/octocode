@@ -11,15 +11,20 @@ use std::path::Path;
 
 mod json;
 mod toml;
+mod yaml;
 
 /// Extensions read as JSON documents.
 const JSON_EXTENSIONS: [&str; 3] = ["json", "jsonc", "json5"];
+
+/// Extensions read as YAML documents.
+const YAML_EXTENSIONS: [&str; 2] = ["yaml", "yml"];
 
 /// The document kind of `path`, by extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Json,
     Toml,
+    Yaml,
 }
 
 fn kind(path: &Path) -> Option<Kind> {
@@ -31,6 +36,11 @@ fn kind(path: &Path) -> Option<Kind> {
         Some(Kind::Json)
     } else if extension.eq_ignore_ascii_case("toml") {
         Some(Kind::Toml)
+    } else if YAML_EXTENSIONS
+        .iter()
+        .any(|yaml| extension.eq_ignore_ascii_case(yaml))
+    {
+        Some(Kind::Yaml)
     } else {
         None
     }
@@ -48,6 +58,7 @@ pub fn line_key_paths(path: &Path, text: &str, lines: &[usize]) -> Vec<(usize, S
     match kind(path) {
         Some(Kind::Json) => json::line_key_paths(text, lines),
         Some(Kind::Toml) => toml::line_key_paths(text, lines),
+        Some(Kind::Yaml) => yaml::line_key_paths(text, lines),
         None => Vec::new(),
     }
 }
@@ -69,6 +80,7 @@ pub fn visit_lines(path: &Path, text: &str, lines: &[usize], visitor: &mut dyn L
     match kind(path) {
         Some(Kind::Json) => json::visit_lines(text, lines, visitor),
         Some(Kind::Toml) => toml::visit_lines(text, lines, visitor),
+        Some(Kind::Yaml) => yaml::visit_lines(text, lines, visitor),
         None => {}
     }
 }

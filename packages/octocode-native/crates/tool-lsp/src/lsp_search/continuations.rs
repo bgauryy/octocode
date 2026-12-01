@@ -12,7 +12,7 @@
 //! item. No continuation is refused for it.
 use super::{LspFailure, lsp_search_query};
 use octocode_contract_types::{ErrorCode, LspSearchQuery};
-use octocode_engine::lsp::client::{ProviderAnswers, ResponseScope};
+use octocode_lsp::client::{ProviderAnswers, ResponseScope};
 use octocode_runtime_base::cache::{CacheConfig, CacheKey, Store};
 use octocode_runtime_base::security::ContentSecurity;
 use serde::{Deserialize, Serialize};

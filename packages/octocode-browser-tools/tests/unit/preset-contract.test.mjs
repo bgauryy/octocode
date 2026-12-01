@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { connectStdio, spec, annotationRules } from '../../dist/runtime.js';
+import { spec, annotationRules } from '../../dist/runtime.js';
+import { connectStdio } from '../fixtures/mcp-client.mjs';
 import { chromeCommands } from '../../dist/engine/chrome-contract.mjs';
 
 const bin = resolve(

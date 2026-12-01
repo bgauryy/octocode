@@ -22,17 +22,45 @@ const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 /// Error bodies are kept (parsed, never rendered) up to this size so callers
 /// can map provider-specific error details such as `detail.error_type`.
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "TCP connect timeout, never bounds response streaming or model thinking time"
+    )
+)]
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Floor for every retry delay, so `Retry-After: 0` cannot hot-loop.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Retry-After floor preventing zero-delay hot loops"
+    )
+)]
 const MIN_RETRY_DELAY: Duration = Duration::from_millis(100);
 /// Full-jitter exponential backoff, floored so `Retry-After: 0` cannot
 /// hot-loop.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Exponential retry backoff parameters bounded by caller RequestBudget"
+    )
+)]
 const BACKOFF: octocode_io::retry::Backoff = octocode_io::retry::Backoff {
     base: Duration::from_millis(500),
     cap: Duration::from_secs(8),
     floor: MIN_RETRY_DELAY,
 };
 /// Bound untrusted provider delay fields before converting from floating point.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Sanity ceiling when parsing untrusted Retry-After header floats"
+    )
+)]
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// Runtimes whose clients stay cached; older entries are evicted.
 const MAX_CACHED_CLIENTS: usize = 8;

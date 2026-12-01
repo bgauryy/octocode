@@ -26,12 +26,16 @@ fn key(root: &str, include: &[String]) -> String {
 }
 
 /// The files the kept walk of `root` listed, while its proof holds.
-pub(super) fn current(
+    pub(super) fn current(
     root: &str,
     include: &[String],
     policy: &PathPolicy,
 ) -> Option<Arc<[PathBuf]>> {
-    WALKS.current(&key(root, include), &policy.identity())
+    WALKS
+        .current(&key(root, include), &policy.identity())
+        .or_else(|| {
+            octocode_tools_shared::workspace_walk::current_files(Path::new(root), include, policy)
+        })
 }
 
 /// What one walk admitted, recorded as it walks.

@@ -115,7 +115,7 @@ pub(in super::super) fn settled_scope_proof(
     }
     let mut rules = BTreeSet::new();
     for dir in &dirs {
-        let inputs = directory_ignore_inputs_with(dir, root, global, |_| true);
+        let inputs = directory_ignore_inputs_with(dir, root, global.clone(), |_| true);
         if inputs.untracked {
             return None;
         }

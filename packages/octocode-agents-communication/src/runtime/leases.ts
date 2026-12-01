@@ -17,9 +17,17 @@ const OVERLAPS = `WITH hits(id) AS (
 SELECT id FROM leases WHERE workspace IN (SELECT value FROM json_each(?1)) AND pathKey=?2
 UNION ALL SELECT id FROM leases WHERE workspace IN (SELECT value FROM json_each(?1)) AND kind='tree' AND pathKey IN (SELECT value FROM json_each(?3))
 UNION ALL SELECT id FROM leases WHERE ?4='tree' AND workspace IN (SELECT value FROM json_each(?1)) AND pathKey>?5 AND pathKey<?6)
-SELECT l.id,l.path,l.kind,l.owner,l.acquiredAt,l.refreshedAt,l.expiresAt,l.reasoning,s.name AS ownerName,s.vendor AS ownerVendor,s.expiresAt AS ownerExpiresAt
+SELECT l.id,l.path,l.kind,l.owner,l.acquiredAt,l.refreshedAt,l.expiresAt,l.reasoning,s.name AS ownerName,s.vendor AS ownerVendor,s.task AS ownerTask,s.expiresAt AS ownerExpiresAt
 FROM hits h JOIN leases l ON l.id=h.id JOIN sessions s ON s.id=l.owner
 WHERE l.expiresAt>?7 AND s.expiresAt>?7 AND l.owner<>?8 AND l.id>?10 ORDER BY l.id LIMIT ?9`;
+
+const BLOCKING_OWNERS = `WITH hits(id) AS (
+SELECT id FROM leases WHERE workspace IN (SELECT value FROM json_each(?1)) AND pathKey=?2
+UNION ALL SELECT id FROM leases WHERE workspace IN (SELECT value FROM json_each(?1)) AND kind='tree' AND pathKey IN (SELECT value FROM json_each(?3))
+UNION ALL SELECT id FROM leases WHERE ?4='tree' AND workspace IN (SELECT value FROM json_each(?1)) AND pathKey>?5 AND pathKey<?6)
+SELECT DISTINCT l.owner
+FROM hits h JOIN leases l ON l.id=h.id JOIN sessions s ON s.id=l.owner
+WHERE l.expiresAt>?7 AND s.expiresAt>?7 AND l.owner<>?8`;
 
 const WAIT_TTL = LEASE_TTL_MAX_MS;
 const QUEUED = 'Queued; owners were notified. Keep the request that needs this lease pending and end your turn. A "Lease granted" message wakes you with the lease ID.';
@@ -72,6 +80,7 @@ interface Blocker {
   reasoning: string;
   ownerName: string;
   ownerVendor: string;
+  ownerTask: string;
   ownerExpiresAt: number;
 }
 
@@ -87,7 +96,7 @@ function blocker(row: Row): Blocker {
   return {
     id: rowInteger(row, 'id'), path: rowText(row, 'path'), kind: leaseKind(rowText(row, 'kind')), owner: rowText(row, 'owner'), acquiredAt: rowInteger(row, 'acquiredAt'),
     refreshedAt: rowInteger(row, 'refreshedAt'), expiresAt: rowInteger(row, 'expiresAt'), reasoning: rowText(row, 'reasoning'), ownerName: rowText(row, 'ownerName'),
-    ownerVendor: rowText(row, 'ownerVendor'), ownerExpiresAt: rowInteger(row, 'ownerExpiresAt'),
+    ownerVendor: rowText(row, 'ownerVendor'), ownerTask: rowText(row, 'ownerTask'), ownerExpiresAt: rowInteger(row, 'ownerExpiresAt'),
   };
 }
 
@@ -98,33 +107,49 @@ function leaseTarget(host: StoreHost, request: { path: string; kind?: 'file' | '
 }
 
 export function locks(host: StoreHost, session: string, input: LocksInput): CommandResults['locks'] {
-  host.known(session, false);
-  // A path query is a conflict check, so it spans the repository scope.
-  const workspaces = 'path' in input ? scopeWorkspacesJson(host) : dumps([host.workspace]);
-  const args: SqlValue[] = [workspaces, now(), integer(input.after ?? '0')];
-  const conditions = ['l.workspace IN (SELECT value FROM json_each(?1))', 'l.id>?3'];
-  const active = input.presence ?? 'active';
-  if (active !== 'all') {
-    conditions.push('(l.expiresAt>?2 AND s.expiresAt>?2)=?');
-    args.push(active === 'active');
-  }
-  if (input.owner !== undefined) {
-    conditions.push('l.owner=?');
-    args.push(input.owner);
-  }
-  if ('kind' in input && !('path' in input)) throw new ValidationError('kind requires a path conflict query');
-  if (input.path !== undefined) {
-    const target = leaseTarget(host, { path: input.path, kind: input.kind });
-    conditions.push("(l.pathKey=? OR (l.kind='tree' AND l.pathKey IN (SELECT value FROM json_each(?))) OR (?='tree' AND l.pathKey>? AND l.pathKey<?))");
-    args.push(...target.keyArgs());
-  }
-  const rows = query(host.db, `SELECT l.*,l.expiresAt>?2 AND s.expiresAt>?2 AS active FROM leases l JOIN sessions s ON s.id=l.owner WHERE ${conditions.join(' AND ')} ORDER BY l.id LIMIT 101`, args);
-  const items = rows.map(row => ({
-    id: rowInteger(row, 'id'), workspace: rowText(row, 'workspace'), path: rowText(row, 'path'), kind: leaseKind(rowText(row, 'kind')), owner: rowText(row, 'owner'),
-    acquiredAt: rowInteger(row, 'acquiredAt'), refreshedAt: rowInteger(row, 'refreshedAt'), expiresAt: rowInteger(row, 'expiresAt'), reasoning: rowText(row, 'reasoning'),
-    active: rowInteger(row, 'active') === 1 ? (1 as const) : (0 as const),
-  }));
-  return catalog.page(items, true, 'locks', input);
+  return readTransaction(host.db, () => {
+    host.known(session, false);
+    // A path query is a conflict check, so it spans the repository scope.
+    const scope = scopeWorkspacesJson(host);
+    const workspaces = 'path' in input ? scope : dumps([host.workspace]);
+    const at = now();
+    const args: SqlValue[] = [workspaces, at, integer(input.after ?? '0')];
+    const conditions = ['l.workspace IN (SELECT value FROM json_each(?1))', 'l.id>?3'];
+    const active = input.presence ?? 'active';
+    if (active !== 'all') {
+      conditions.push('(l.expiresAt>?2 AND s.expiresAt>?2)=?');
+      args.push(active === 'active');
+    }
+    if (input.owner !== undefined) {
+      const owners = query(
+        host.db,
+        active === 'active'
+          ? 'SELECT id FROM sessions WHERE workspace IN (SELECT value FROM json_each(?1)) AND (id=?2 OR name=?2) AND expiresAt>?3'
+          : 'SELECT id FROM sessions WHERE workspace IN (SELECT value FROM json_each(?1)) AND (id=?2 OR name=?2)',
+        active === 'active' ? [scope, input.owner, at] : [scope, input.owner],
+      ).map(row => rowText(row, 'id'));
+      if (owners.length <= 1) {
+        conditions.push('l.owner=?');
+        args.push(owners[0] ?? input.owner);
+      } else {
+        conditions.push('l.owner IN (SELECT value FROM json_each(?))');
+        args.push(dumps(owners));
+      }
+    }
+    if ('kind' in input && !('path' in input)) throw new ValidationError('kind requires a path conflict query');
+    if (input.path !== undefined) {
+      const target = leaseTarget(host, { path: input.path, kind: input.kind });
+      conditions.push("(l.pathKey=? OR (l.kind='tree' AND l.pathKey IN (SELECT value FROM json_each(?))) OR (?='tree' AND l.pathKey>? AND l.pathKey<?))");
+      args.push(...target.keyArgs());
+    }
+    const rows = query(host.db, `SELECT l.*,l.expiresAt>?2 AND s.expiresAt>?2 AS active FROM leases l JOIN sessions s ON s.id=l.owner WHERE ${conditions.join(' AND ')} ORDER BY l.id LIMIT 101`, args);
+    const items = rows.map(row => ({
+      id: rowInteger(row, 'id'), workspace: rowText(row, 'workspace'), path: rowText(row, 'path'), kind: leaseKind(rowText(row, 'kind')), owner: rowText(row, 'owner'),
+      acquiredAt: rowInteger(row, 'acquiredAt'), refreshedAt: rowInteger(row, 'refreshedAt'), expiresAt: rowInteger(row, 'expiresAt'), reasoning: rowText(row, 'reasoning'),
+      active: rowInteger(row, 'active') === 1 ? (1 as const) : (0 as const),
+    }));
+    return catalog.page(items, true, 'locks', input);
+  });
 }
 
 /** Live leases of other owners that overlap `target`. Lease keys are absolute, so every workspace bound to this repository
@@ -225,7 +250,7 @@ function lockConflict(host: StoreHost, session: string, input: LockInput | LockM
       ...(row.id === undefined ? {} : { id: row.id }), ...(row.waitId === undefined ? {} : { waitId: row.waitId }),
       kind: row.kind, acquiredAt: row.acquiredAt, refreshedAt: row.refreshedAt, expiresAt: row.expiresAt, reasoning: row.reasoning, path: relative(host, row.path),
     },
-    owner: { id: owner, name: row.ownerName, vendor: row.ownerVendor, expiresAt: row.ownerExpiresAt },
+    owner: { id: owner, agentId: owner, name: row.ownerName, vendor: row.ownerVendor, task: row.ownerTask, expiresAt: row.ownerExpiresAt },
     retryAfterMs: Math.max(0, Math.min(row.expiresAt, row.ownerExpiresAt) - at),
     heldLeaseIds: held,
   };
@@ -274,7 +299,13 @@ export function forgoTakenLeases(host: StoreHost, session: string, at: number): 
 
 /** Owners of live leases that overlap targets. */
 function blockingOwners(host: StoreHost, targets: readonly Target[], workspaces: string, at: number, exclude: string): Set<string> {
-  return new Set(targets.flatMap(target => overlapping(host, target, at, exclude, 100, 0, workspaces).map(row => row.owner)));
+  const owners = new Set<string>();
+  for (const target of targets) {
+    for (const row of query(host.db, BLOCKING_OWNERS, [workspaces, ...target.keyArgs(), at, exclude])) {
+      owners.add(rowText(row, 'owner'));
+    }
+  }
+  return owners;
 }
 
 /**
@@ -284,14 +315,14 @@ function blockingOwners(host: StoreHost, targets: readonly Target[], workspaces:
 function reservingWaits(host: StoreHost, targets: readonly Target[], workspaces: string, at: number, exclude: string, before?: number): Blocker[] {
   const scope = new Set<string>(JSON.parse(workspaces));
   const ahead: Blocker[] = [];
-  for (const wait of query(host.db, 'SELECT * FROM lease_waits WHERE owner<>? AND expiresAt>? AND id<? ORDER BY id', [exclude, at, before || NO_BOUND])) {
+  for (const wait of query(host.db, 'SELECT * FROM lease_waits WHERE owner<>? AND expiresAt>? AND id<? ORDER BY id', [exclude, at, before ?? NO_BOUND])) {
     if (!scope.has(rowText(wait, 'workspace'))) continue;
     for (const theirs of waitTargets(rowText(wait, 'targets'))) {
       if (targets.some(mine => keysOverlap(theirs.key, theirs.kind, mine.key, mine.kind))) {
-        const owner = query(host.db, 'SELECT name,vendor,expiresAt FROM sessions WHERE id=?', [rowText(wait, 'owner')])[0]!;
+        const owner = query(host.db, 'SELECT name,vendor,task,expiresAt FROM sessions WHERE id=?', [rowText(wait, 'owner')])[0]!;
         ahead.push({
           waitId: rowInteger(wait, 'id'), path: theirs.path, kind: theirs.kind, owner: rowText(wait, 'owner'), acquiredAt: rowInteger(wait, 'createdAt'), refreshedAt: rowInteger(wait, 'createdAt'),
-          expiresAt: rowInteger(wait, 'expiresAt'), reasoning: rowText(wait, 'reasoning'), ownerName: rowText(owner, 'name'), ownerVendor: rowText(owner, 'vendor'), ownerExpiresAt: rowInteger(owner, 'expiresAt'),
+          expiresAt: rowInteger(wait, 'expiresAt'), reasoning: rowText(wait, 'reasoning'), ownerName: rowText(owner, 'name'), ownerVendor: rowText(owner, 'vendor'), ownerTask: rowText(owner, 'task'), ownerExpiresAt: rowInteger(owner, 'expiresAt'),
         });
         break;
       }

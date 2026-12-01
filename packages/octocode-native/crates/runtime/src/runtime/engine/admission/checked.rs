@@ -8,11 +8,6 @@ use octocode_runtime_base::id::ToolId;
 use octocode_tools_shared::page_memo::PageMemo;
 use serde_json::Value;
 
-/// Largest serialized request input cached in [`Remembered`]. Larger inputs
-/// (inline `clasify` documents, base64 assets) are evaluated directly instead
-/// of serializing and retaining multi-megabyte request keys and clones.
-const MAX_REMEMBERED_INPUT_BYTES: usize = 16 * 1024;
-
 /// Results of one pure computation, by the scope it ran under (the tool and
 /// mode the input is checked for) and the input's text, in a [`PageMemo`]
 /// (the one process budget, dropped when idle).
@@ -27,6 +22,24 @@ impl<V: Clone + Send + Sync + 'static> Remembered<V> {
         }
     }
 
+    #[cfg(test)]
+    const fn with_budget(budget: &'static octocode_io::memo::MemoryBudget) -> Self {
+        Self {
+            memo: PageMemo::with_budget(budget),
+        }
+    }
+
+    fn entry_limit(&self) -> usize {
+        let budget = self.memo.budget_limit();
+        (budget / 64).clamp(16 * 1024, 256 * 1024).min(budget)
+    }
+
+    fn fits_budget(&self, input: &Value) -> Option<usize> {
+        let limit = self.entry_limit();
+        let input_bytes = octocode_engine::json_size::bytes_or(input, limit.saturating_add(1));
+        (input_bytes <= limit).then_some(input_bytes)
+    }
+
     /// What `compute` gives for `input` under `scope`: computed once, then
     /// read back for the same scope and the same input text. `compute` must
     /// depend on nothing else; `weight` prices the result in bytes.
@@ -37,10 +50,9 @@ impl<V: Clone + Send + Sync + 'static> Remembered<V> {
         compute: impl FnOnce() -> V,
         weight: impl FnOnce(&V) -> usize,
     ) -> V {
-        let input_bytes = octocode_engine::json_size::bytes_or(input, usize::MAX);
-        if input_bytes > MAX_REMEMBERED_INPUT_BYTES {
+        let Some(input_bytes) = self.fits_budget(input) else {
             return compute();
-        }
+        };
         let mut buf = Vec::with_capacity(scope.len().saturating_add(1).saturating_add(input_bytes));
         buf.extend_from_slice(scope.as_bytes());
         buf.push(b'\n');
@@ -55,7 +67,9 @@ impl<V: Clone + Send + Sync + 'static> Remembered<V> {
         }
         let value = compute();
         let bytes = weight(&value);
-        self.memo.put(key, String::new(), bytes, value.clone());
+        if key.len().saturating_add(bytes) <= self.entry_limit() {
+            self.memo.put(key, String::new(), bytes, value.clone());
+        }
         value
     }
 }
@@ -93,7 +107,7 @@ pub(in crate::runtime::engine) fn normalized_input(
     input: Value,
 ) -> (Value, Vec<String>) {
     static NORMALIZED: Remembered<(Value, Vec<String>)> = Remembered::new();
-    if octocode_engine::json_size::bytes_or(&input, usize::MAX) > MAX_REMEMBERED_INPUT_BYTES {
+    if NORMALIZED.fits_budget(&input).is_none() {
         return contracts::normalized_input(tool, input);
     }
     NORMALIZED.get_or(

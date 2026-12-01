@@ -15,6 +15,7 @@ const CRATE_EDGES: &[(&str, &[&str])] = &[
     ("contract-base", &[]),
     ("contract-types", &["contract-base"]),
     ("engine", &["io"]),
+    ("lsp", &["io", "engine"]),
     ("github", &["io", "contract-base"]),
     (
         "runtime-base",
@@ -22,7 +23,14 @@ const CRATE_EDGES: &[(&str, &[&str])] = &[
     ),
     (
         "tools-shared",
-        &["io", "contract-types", "engine", "github", "runtime-base"],
+        &[
+            "io",
+            "contract-types",
+            "engine",
+            "lsp",
+            "github",
+            "runtime-base",
+        ],
     ),
     (
         "tool-ast",
@@ -44,6 +52,7 @@ const CRATE_EDGES: &[(&str, &[&str])] = &[
             "io",
             "contract-types",
             "engine",
+            "lsp",
             "runtime-base",
             "tools-shared",
         ],
@@ -58,6 +67,7 @@ const CRATE_EDGES: &[(&str, &[&str])] = &[
             "io",
             "contract-types",
             "engine",
+            "lsp",
             "runtime-base",
             "tools-shared",
         ],
@@ -92,6 +102,7 @@ const CRATE_EDGES: &[(&str, &[&str])] = &[
             "io",
             "contract-types",
             "engine",
+            "lsp",
             "github",
             "runtime-base",
             "tools-shared",
@@ -110,6 +121,7 @@ const CRATE_EDGES: &[(&str, &[&str])] = &[
             "io",
             "contract-types",
             "engine",
+            "lsp",
             "github",
             "runtime-base",
             "runtime",
@@ -290,4 +302,44 @@ fn every_allowlisted_response_file_still_names_a_tool() {
             "{name} no longer needs its allowlist entry"
         );
     }
+}
+
+/// Every unit-test module in production `crates/*/src/**/*.rs` sits in its own
+/// `tests.rs` file (`#[cfg(test)] mod tests;`), never as an inline
+/// `#[cfg(test)] mod tests { ... }` block inside a production module.
+#[test]
+fn production_modules_declare_sibling_test_files_not_inline_test_blocks() {
+    let inline = regex::Regex::new(r"(?s)#\[cfg\(test\)\]\s*mod\s+tests\s*\{").expect("pattern");
+    let mut offenders = Vec::new();
+    for (krate, _) in CRATE_EDGES {
+        let src = crates_dir().join(krate).join("src");
+        if !src.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        for file in files {
+            let shown = file
+                .strip_prefix(crates_dir())
+                .expect("under crates/")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if shown.contains("/tests/")
+                || shown.contains("_tests/")
+                || shown.ends_with("/tests.rs")
+                || shown.ends_with("_tests.rs")
+            {
+                continue;
+            }
+            let source = std::fs::read_to_string(&file).expect("read source");
+            let stripped = code_only(&source);
+            if inline.is_match(&stripped) {
+                offenders.push(shown);
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "inline `#[cfg(test)] mod tests {{ ... }}` in production modules (move to sibling `tests.rs`): {offenders:?}"
+    );
 }

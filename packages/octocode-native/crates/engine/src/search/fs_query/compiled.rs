@@ -109,10 +109,11 @@ impl CompiledQuery {
         refuse_unprovable_permissions(&options, cfg!(unix))?;
         let shape = walk_shape(&options);
         let root = PathBuf::from(options.path);
+        let global_for_prune = options.global_ignore.clone();
         let defaults = options
             .default_exclude_dir
             .as_ref()
-            .map(|names| Prune::new(names).at_with(&root, options.global_ignore));
+            .map(|names| Prune::new(names).at_with(&root, global_for_prune));
         let name_filter = NameFilter::new(
             &root,
             options.names.as_deref().unwrap_or_default(),

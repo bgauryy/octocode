@@ -212,12 +212,26 @@ impl Held {
             if let Err(error) = std::str::from_utf8(&self.window)
                 && error.error_len().is_none()
             {
+                #[cfg_attr(
+                    octocode_clippy_ratchet,
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "Align byte window to a valid UTF-8 boundary; the next byte-offset page serves the trailing codepoint"
+                    )
+                )]
                 self.window.truncate(error.valid_up_to());
             }
             self.full = true;
         } else {
             // Drop the partial line; the window ends before it, unless a key
             // block replaces the line when it closes.
+            #[cfg_attr(
+                octocode_clippy_ratchet,
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "Roll back partial line at page boundary; the next line page starts at this line"
+                )
+            )]
             self.window.truncate(self.line_start);
             self.overflow = true;
         }
@@ -239,6 +253,13 @@ impl Held {
                 self.view_pos = self.line_view_start + placeholder.len();
                 self.overflow = false;
                 if !self.full || self.cut_line == Some(line) {
+                    #[cfg_attr(
+                        octocode_clippy_ratchet,
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "Replace buffered raw private-key bytes with the redaction placeholder line"
+                        )
+                    )]
                     self.window.truncate(self.line_start);
                     self.runs.retain(|run| run.at < self.line_start);
                     if self.window.is_empty() {

@@ -103,6 +103,13 @@ fn check_until(deadline: Instant, cancellation: &Cancellation) -> Result<(), Bud
 
 /// `future`'s output, unless `cancellation` fires or `deadline` passes first.
 /// The one wait every budgeted await runs through.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "octocode_io::budget::wait_until is the single canonical deadline+cancellation await primitive"
+    )
+)]
 pub async fn wait_until<T>(
     deadline: Instant,
     cancellation: &Cancellation,
@@ -120,6 +127,13 @@ pub async fn wait_until<T>(
 /// [`BudgetStop::Deadline`] instead of sleeping when the sleep would end at
 /// or past `deadline`: unlike [`wait_until`], it never starts a wait it
 /// cannot finish.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "octocode_io::budget::pause is the canonical deadline+cancellation-bounded async sleep"
+    )
+)]
 pub async fn pause(
     delay: Duration,
     deadline: Instant,
@@ -149,10 +163,24 @@ fn start_pause(
 /// How often a long wait says it is still going: a heartbeat for hosts that
 /// reset their own timeout on progress. It does not limit the wait; only the
 /// deadline does, and it is the same whenever the wait began.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Progress heartbeat interval; never cuts or bounds work"
+    )
+)]
 pub const HEARTBEAT: Duration = Duration::from_secs(10);
 
 /// The shortest wait worth telling anyone about: waits report whole
 /// seconds, and a shorter one is spacing between requests, not a pause.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Minimum wait before emitting a progress notice; never bounds work"
+    )
+)]
 pub const REPORTED_FROM: Duration = Duration::from_secs(1);
 
 /// [`pause`] that tells the call's host about the wait ([`notice::progress_sink`](crate::notice::progress_sink)):
@@ -169,6 +197,13 @@ pub async fn pause_reporting(
     pause_beating(delay, HEARTBEAT, deadline, cancellation, line).await
 }
 
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Steps through pause in HEARTBEAT slices under wait_until(deadline, cancellation)"
+    )
+)]
 async fn pause_beating(
     delay: Duration,
     beat: Duration,
@@ -204,6 +239,13 @@ pub async fn report_while<F: Future>(work: F, line: impl Fn(Duration) -> String)
     report_beating(work, REPORTED_FROM, HEARTBEAT, line).await
 }
 
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Polls pinned work future at heartbeat intervals solely to emit progress notices without cancelling work"
+    )
+)]
 async fn report_beating<F: Future>(
     work: F,
     from: Duration,

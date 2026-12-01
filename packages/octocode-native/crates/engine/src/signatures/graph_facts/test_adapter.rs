@@ -62,12 +62,12 @@ fn undefined_macro_name(mut argument: &str) -> Option<&str> {
             break;
         };
         let end = comment.find("*/")?;
-        argument = &comment[end + 2..];
+        argument = comment.get(end + 2..)?;
     }
     let end = argument
         .find(|c: char| !(c.is_alphanumeric() || c == '_'))
         .unwrap_or(argument.len());
-    (end > 0).then_some(&argument[..end])
+    (end > 0).then(|| argument.get(..end)).flatten()
 }
 
 pub(super) fn test_identity<'t>(

@@ -62,6 +62,13 @@ impl DiskHeader {
     /// is skew while it stays within the class's own lifetime; past it the
     /// date cannot be true, so the entry is as old as that lifetime and
     /// expires like any other ([`Self::skewed`]).
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Converts stored unix-second header timestamps into entry age Duration"
+        )
+    )]
     pub(super) fn age(&self, file: &fs::File, now: u64) -> Duration {
         if self.class.idle().is_some()
             && let Ok(used) = file.metadata().and_then(|meta| meta.modified())
@@ -97,6 +104,13 @@ impl DiskHeader {
 
 /// Age past which a `.tmp` file in the store is a crash leftover; a live
 /// write holds its temp file for milliseconds.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Crash-leftover age threshold for orphaned .tmp files during cache pruning"
+    )
+)]
 const ORPHAN_TEMP_AGE: Duration = Duration::from_secs(10 * 60);
 
 /// Whether a failed read means the entry itself is unusable (a symlink, a

@@ -2,7 +2,7 @@ mod source_context;
 use std::collections::HashMap;
 
 use super::language::AgLanguage;
-use super::query::StructuralQuery;
+use super::query::{QueryShape, StructuralQuery};
 
 mod error;
 mod expanded;
@@ -258,7 +258,7 @@ fn compile_matcher_here(
     let recovery = Recovery::new(query.recovery_anchors());
     let macros = MacroBodies::for_language(lang, macro_anchors);
     match query.parts() {
-        (Some(pattern), None) if is_document_probe(pattern) => {
+        QueryShape::Pattern(pattern) if is_document_probe(pattern) => {
             Ok(Box::new(move |content, found| {
                 let deadline = Deadline::UNBOUNDED;
                 let tree = found.parse(&language, content, deadline)?;
@@ -269,13 +269,13 @@ fn compile_matcher_here(
                 Ok(())
             }))
         }
-        (Some(pattern), None) => {
+        QueryShape::Pattern(pattern) => {
             let compiled = CompiledPattern::new(lang, pattern)?;
             Ok(Box::new(move |content, found| {
                 run_compiled_pattern(&compiled, content, &recovery, macros.as_ref(), found)
             }))
         }
-        (None, Some(_)) => {
+        QueryShape::Rule(_) => {
             let mut compiled = CompiledRule::compile(lang, query.parsed_rule()?)?;
             if let Some(kind) = compiled.simple_kind().map(str::to_owned) {
                 return Ok(Box::new(move |content, found| {
@@ -356,7 +356,6 @@ fn compile_matcher_here(
                 })
             }))
         }
-        _ => unreachable!("StructuralQuery validates the query shape"),
     }
 }
 

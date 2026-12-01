@@ -126,7 +126,7 @@ pub(super) fn match_subpath(patterns: &[(String, Vec<String>)], key: &str) -> Op
         })
         .max_by_key(|(prefix, _, _)| prefix.len());
     if let Some((prefix, suffix, targets)) = wildcard {
-        let matched = &key[prefix.len()..key.len() - suffix.len()];
+        let matched = key.get(prefix.len()..key.len() - suffix.len()).unwrap_or("");
         return Some(
             targets
                 .iter()
@@ -139,7 +139,7 @@ pub(super) fn match_subpath(patterns: &[(String, Vec<String>)], key: &str) -> Op
         .filter(|(pattern, _)| pattern.ends_with('/') && key.starts_with(pattern.as_str()))
         .max_by_key(|(pattern, _)| pattern.len())
         .map(|(pattern, targets)| {
-            let rest = &key[pattern.len()..];
+            let rest = key.get(pattern.len()..).unwrap_or("");
             targets
                 .iter()
                 .filter(|target| target.ends_with('/'))
@@ -156,7 +156,7 @@ pub(super) fn split_package(spec: &str) -> Option<(&str, &str)> {
         let mut slashes = spec.match_indices('/').map(|(index, _)| index);
         let _scope_end = slashes.next()?;
         return Some(match slashes.next() {
-            Some(end) => (&spec[..end], &spec[end + 1..]),
+            Some(end) => (spec.get(..end).unwrap_or(""), spec.get(end + 1..).unwrap_or("")),
             None => (spec, ""),
         });
     }

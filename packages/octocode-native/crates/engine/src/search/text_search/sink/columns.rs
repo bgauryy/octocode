@@ -8,8 +8,16 @@ use crate::text::{Decoded, interior_offset};
 /// and whether it was not UTF-8. Raw byte offsets map into it with
 /// [`interior_offset`].
 pub(super) fn block_text(bytes: &[u8]) -> (String, bool) {
+    let (text, not_utf8) = block_str(bytes);
+    (text.into_owned(), not_utf8)
+}
+
+/// Borrowed form of [`block_text`]: avoids allocating a [`String`] on valid
+/// UTF-8 lines when the caller only inspects or hashes the text (e.g.
+/// [`crate::types::SourceValues::Deferred`]).
+pub(super) fn block_str(bytes: &[u8]) -> (std::borrow::Cow<'_, str>, bool) {
     let decoded = Decoded::interior(bytes);
-    (decoded.text.into_owned(), decoded.warning.is_some())
+    (decoded.text, decoded.warning.is_some())
 }
 
 #[cfg(test)]
@@ -73,7 +81,12 @@ impl<'a> SpanColumns<'a> {
         }
         #[cfg(test)]
         STEPPED.with(|stepped| stepped.set(stepped.get() + (target - self.cursor_byte)));
-        for (offset, ch) in self.text[self.cursor_byte..target].char_indices() {
+        for (offset, ch) in self
+            .text
+            .get(self.cursor_byte..target)
+            .unwrap_or("")
+            .char_indices()
+        {
             if ch == '\n' {
                 self.line = self.line.saturating_add(1);
                 self.line_start = self.cursor_byte + offset + 1;
@@ -96,5 +109,5 @@ impl<'a> SpanColumns<'a> {
 pub(super) fn span_value(line: &str, start: usize, end: usize) -> String {
     let start = line.floor_char_boundary(start);
     let end = line.ceil_char_boundary(end).max(start);
-    line[start..end].to_owned()
+    line.get(start..end).unwrap_or("").to_owned()
 }

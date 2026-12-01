@@ -69,9 +69,9 @@ type FailedResult = {
 };
 // Engine stderr opens with the sandbox banner and Node warnings; the cause is a later line.
 const NOISE =
-  /sandboxed \(node |ExperimentalWarning|--trace-warnings|^\[CDP_SANDBOX\]|^\[CDP_RUNNER\] (Using |.*\btarget\b)|^\[BROWSER\] Launching Chrome:/;
+  /sandboxed \(node |ExperimentalWarning|--trace-warnings|^\[CDP_SANDBOX\]|^\[CDP_RUNNER\] (Using |.*\btarget\b)|^\[CDP_CLI\] No port given:|^\[BROWSER\] Launching Chrome:/;
 const CAUSE_MARK =
-  /FATAL|Refusing|blocked|Ambiguous|not found|No Chrome|Error:/i;
+  /\[POLICY\]|FATAL|Refusing|blocked|Ambiguous|not found|No Chrome|Error:/i;
 // A [FINDING]/[ERROR] line that opens with an UPPER_SNAKE code (SOURCEMAP_POSITION_INVALID ...) names the cause exactly.
 const CODED_FINDING = /^\[(FINDING|ERROR)\] [A-Z][A-Z0-9]*_[A-Z0-9_]+/;
 const nonNoise = (text: string) =>
@@ -103,8 +103,9 @@ const hasCause = (line: string) =>
 /** The one-line first cause of a failure: stderr, else the failed plan step, else timeout, cancellation or exit status. */
 export function failureCause(result: FailedResult) {
   const failed = result.flow?.failure;
-  if (typeof result.error === 'string' && result.error.trim()) {
-    const line = causeLine(result.error);
+  const rawError = typeof result.error === 'string' ? result.error.trim() : '';
+  if (rawError && nonNoise(rawError).length > 0) {
+    const line = causeLine(rawError);
     // Stderr with no named cause yields to a coded finding the stdout carries.
     return oneLine((!hasCause(line) && stdoutFinding(result)) || line);
   }
@@ -125,7 +126,9 @@ export function failureCause(result: FailedResult) {
           ? 'timed out'
           : result.cancelled
             ? 'cancelled'
-            : `exit ${result.exitCode ?? 'unknown'}`;
+            : rawError
+              ? oneLine(causeLine(rawError))
+              : `exit ${result.exitCode ?? 'unknown'}`;
 }
 /** The single most useful continuation of a failure: the stderr reader, else the capture manifest. */
 const failureNext = (result: FailedResult) =>

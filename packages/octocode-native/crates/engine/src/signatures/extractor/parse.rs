@@ -18,7 +18,8 @@ use tree_sitter::{Language, ParseOptions, Parser, Tree};
 /// bound below); a scan pages between files with its pacer, and its cursor
 /// and checkpoints resume the rest. A wall-clock cut would drop a file's facts
 /// depending on machine load.
-pub(crate) fn whole_file_deadline() -> Instant {
+#[must_use]
+pub fn whole_file_deadline() -> Instant {
     Instant::now() + Duration::from_secs(u64::from(u32::MAX))
 }
 
@@ -219,7 +220,8 @@ pub(crate) fn parse_ranges_ending(
 }
 
 /// [`parse_with_deadline`] for callers that treat every failure alike.
-pub(crate) fn parse_before(content: &str, language: &Language, deadline: Instant) -> Option<Tree> {
+#[must_use]
+pub fn parse_before(content: &str, language: &Language, deadline: Instant) -> Option<Tree> {
     parse_with_deadline(content, language, deadline).ok()
 }
 

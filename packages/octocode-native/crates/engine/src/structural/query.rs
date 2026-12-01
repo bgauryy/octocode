@@ -19,9 +19,14 @@ pub(super) enum Prefilter {
     All(Vec<Vec<String>>),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum QueryShape<'a> {
+    Pattern(&'a str),
+    Rule(&'a Value),
+}
+
 pub(super) struct StructuralQuery<'a> {
-    pattern: Option<&'a str>,
-    rule: Option<&'a Value>,
+    shape: QueryShape<'a>,
     /// Share one language-independent rule decode (including errors) for this request.
     parsed_rule: OnceLock<Result<super::octo::RawRule, CompileError>>,
 }
@@ -32,9 +37,12 @@ impl<'a> StructuralQuery<'a> {
             (Some(pattern), None) if pattern.trim().is_empty() => {
                 Err("pattern must not be empty".to_string())
             }
-            (Some(_), None) | (None, Some(_)) => Ok(Self {
-                pattern,
-                rule,
+            (Some(pattern), None) => Ok(Self {
+                shape: QueryShape::Pattern(pattern),
+                parsed_rule: OnceLock::new(),
+            }),
+            (None, Some(rule)) => Ok(Self {
+                shape: QueryShape::Rule(rule),
                 parsed_rule: OnceLock::new(),
             }),
             (Some(_), Some(_)) => Err("provide either `pattern` or `rule`, not both".to_string()),
@@ -42,12 +50,12 @@ impl<'a> StructuralQuery<'a> {
         }
     }
 
-    pub(super) fn parts(&self) -> (Option<&'a str>, Option<&'a Value>) {
-        (self.pattern, self.rule)
+    pub(super) fn parts(&self) -> QueryShape<'a> {
+        self.shape
     }
 
     pub(super) fn is_rule(&self) -> bool {
-        self.rule.is_some()
+        matches!(self.shape, QueryShape::Rule(_))
     }
 
     /// Returns the full prefilter descriptor for the text candidate-selection
@@ -76,9 +84,9 @@ impl<'a> StructuralQuery<'a> {
     /// the rule or any one `has` target needs no literal, or when the query
     /// is neither a pattern nor a rule that decodes.
     pub(super) fn macro_anchors(&self) -> Option<Vec<String>> {
-        let groups = match (self.pattern, self.rule) {
-            (Some(pattern), _) => pattern_required(pattern, AnchorUse::Prefilter)?.groups,
-            (_, Some(_)) => {
+        let groups = match self.shape {
+            QueryShape::Pattern(pattern) => pattern_required(pattern, AnchorUse::Prefilter)?.groups,
+            QueryShape::Rule(_) => {
                 let rule = self.parsed_rule().ok()?;
                 let mut groups = Vec::new();
                 for tested in std::iter::once(rule).chain(rule.has_targets()) {
@@ -86,7 +94,6 @@ impl<'a> StructuralQuery<'a> {
                 }
                 groups
             }
-            _ => return None,
         };
         let mut anchors: Vec<String> = groups.into_iter().flatten().collect();
         anchors.sort();
@@ -106,13 +113,12 @@ impl<'a> StructuralQuery<'a> {
     }
 
     fn required(&self, anchor_use: AnchorUse, reach: Reach) -> Option<Required> {
-        match (self.pattern, self.rule) {
-            (Some(pattern), _) => pattern_required(pattern, anchor_use),
-            (_, Some(_)) => self
+        match self.shape {
+            QueryShape::Pattern(pattern) => pattern_required(pattern, anchor_use),
+            QueryShape::Rule(_) => self
                 .parsed_rule()
                 .ok()
                 .and_then(|raw| rule_required(raw, anchor_use, reach)),
-            _ => None,
         }
     }
 
@@ -157,22 +163,21 @@ impl<'a> StructuralQuery<'a> {
     }
 
     pub(super) fn parsed_rule(&self) -> Result<&super::octo::RawRule, CompileError> {
-        self.parsed_rule
-            .get_or_init(|| {
-                // `parsed_rule` is only reached for rule queries, which always
-                // carry `self.rule` — the invariant is upheld by the caller.
-                #[expect(
-                    clippy::expect_used,
-                    reason = "only rule queries reach this compile path"
-                )]
-                super::octo::decode_rule(self.rule.expect("only rule queries compile a rule"))
-            })
-            .as_ref()
-            .map_err(Clone::clone)
+        match self.shape {
+            QueryShape::Rule(rule) => self
+                .parsed_rule
+                .get_or_init(|| super::octo::decode_rule(rule))
+                .as_ref()
+                .map_err(Clone::clone),
+            QueryShape::Pattern(_) => Err(CompileError::Rule("query has no rule".to_owned())),
+        }
     }
 
     fn source(&self) -> String {
-        source_text(self.pattern, self.rule)
+        match self.shape {
+            QueryShape::Pattern(pattern) => pattern.to_owned(),
+            QueryShape::Rule(rule) => rule.to_string(),
+        }
     }
 }
 
@@ -334,7 +339,9 @@ fn push_anchor_candidate<'a>(
     let Some(start) = token_start.take() else {
         return;
     };
-    let token = &pattern[start..end];
+    let Some(token) = pattern.get(start..end) else {
+        return;
+    };
     if is_safe_anchor_token(token, anchor_use) {
         candidates.push(token);
     }

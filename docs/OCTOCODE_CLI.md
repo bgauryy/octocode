@@ -95,3 +95,5 @@ octocode-mcp cache clear --json
 ```
 
 Run this from the workspace whose graph checkpoints you want to clear. It also clears cached results in the Octocode home and can invalidate saved cursors. [What the command removes and keeps](STORAGE_AND_LIMITS.md#clear-cached-work)
+
+[All user guides](README.md) · [MCP server](OCTOCODE_MCP.md) · [Configuration](CONFIGURATION.md) · [Tool reference](OCTOCODE_TOOLS.md) · [Read tool results](TOOL_DATA_CONTRACT.md)

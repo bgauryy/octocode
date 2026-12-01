@@ -239,10 +239,25 @@ fn check_control(context: &GitContext<'_>) -> Result<(), GitError> {
         .map_err(|_| GitError::new(ErrorCode::Cancelled, "Clone execution was cancelled"))
 }
 
+/// Movable ref `query` resolves before checking out a commit.
+pub fn warm_target(
+    query: &serde_json::Value,
+) -> Option<octocode_tools_shared::gh_shared::WarmTarget> {
+    let query = serde_json::from_value::<GhCloneRepoQuery>(query.clone()).ok()?;
+    let target = octocode_tools_shared::gh_shared::WarmTarget {
+        owner: query.owner.to_string(),
+        repo: query.repo.to_string(),
+        reference: query.ref_.as_ref().map(|r| r.as_str().to_owned()),
+        path: String::new(),
+    };
+    target.resolves().then_some(target)
+}
+
 fn hash(value: &str, characters: usize) -> String {
     let mut digest = octocode_engine::digest::HashWriter::default();
     digest.update(value.as_bytes());
-    hex::encode(digest.finalize())[..characters].to_owned()
+    let encoded = hex::encode(digest.finalize());
+    encoded.get(..characters).unwrap_or(&encoded).to_owned()
 }
 
 #[cfg(test)]

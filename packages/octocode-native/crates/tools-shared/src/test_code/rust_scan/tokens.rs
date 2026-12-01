@@ -146,7 +146,7 @@ impl<'t> Tokens<'t> {
     fn word(&mut self) -> Token<'t> {
         let start = self.at;
         self.skip_while(is_word_byte);
-        let word = &self.text[start..self.at];
+        let word = self.text.get(start..self.at).unwrap_or("");
         match (word, self.peek(0)) {
             ("b" | "c", Some(b'"')) => {
                 self.string();
@@ -167,7 +167,7 @@ impl<'t> Tokens<'t> {
                 } else if word == "r" && hashes == 1 && self.peek(1).is_some_and(is_word_byte) {
                     self.at += 1;
                     self.skip_while(is_word_byte);
-                    Token::Word(&self.text[start..self.at])
+                    Token::Word(self.text.get(start..self.at).unwrap_or(""))
                 } else {
                     Token::Word(word)
                 }
@@ -196,7 +196,10 @@ impl<'t> Tokens<'t> {
     fn raw_string(&mut self, hashes: usize) {
         let body = self.at + hashes + 1;
         let close = format!("\"{}", "#".repeat(hashes));
-        let found = self.text[body..].find(&close);
+        let found = self
+            .bytes
+            .get(body..)
+            .and_then(|rest| memchr::memmem::find(rest, close.as_bytes()));
         self.unterminated |= found.is_none();
         let end = found.map_or(self.bytes.len(), |at| body + at + close.len());
         self.advance_to(end);
@@ -212,7 +215,11 @@ impl<'t> Tokens<'t> {
             self.advance_to(close);
             return;
         }
-        let width = self.text[after..].chars().next().map_or(0, char::len_utf8);
+        let width = self
+            .text
+            .get(after..)
+            .and_then(|rest| rest.chars().next())
+            .map_or(0, char::len_utf8);
         if self.bytes.get(after + width) == Some(&b'\'') {
             self.advance_to(after + width + 1);
         } else {

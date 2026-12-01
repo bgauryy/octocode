@@ -38,37 +38,31 @@ fn settled_line_counts_reuse_cached_stamp_and_invalidate_on_edit() {
     let root = tempfile::tempdir().expect("root");
     let file = root.path().join("settled.rs");
     std::fs::write(&file, "a\nb\nc\n").expect("write");
-    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-    std::fs::File::options()
-        .write(true)
-        .open(&file)
-        .expect("open")
-        .set_modified(past)
-        .expect("set past mtime");
+    octocode_engine::stamp::with_settled_through(Some(std::time::SystemTime::now()), || {
+        let paths = octocode_runtime_base::test_support::workspace_policy(root.path());
+        let never = &octocode_runtime_base::execution::cancel::NeverCancel;
+        let before = line_count_reads(root.path());
+        assert_eq!(
+            line_count(&file, &paths, never).unwrap(),
+            Some(Lines::Counted(3))
+        );
+        assert_eq!(line_count_reads(root.path()) - before, 1);
 
-    let paths = octocode_runtime_base::test_support::workspace_policy(root.path());
-    let never = &octocode_runtime_base::execution::cancel::NeverCancel;
-    let before = line_count_reads(root.path());
-    assert_eq!(
-        line_count(&file, &paths, never).unwrap(),
-        Some(Lines::Counted(3))
-    );
-    assert_eq!(line_count_reads(root.path()) - before, 1);
+        // Repeat against unchanged settled stamp skips opening and reading the file.
+        assert_eq!(
+            line_count(&file, &paths, never).unwrap(),
+            Some(Lines::Counted(3))
+        );
+        assert_eq!(line_count_reads(root.path()) - before, 1);
 
-    // Repeat against unchanged settled stamp skips opening and reading the file.
-    assert_eq!(
-        line_count(&file, &paths, never).unwrap(),
-        Some(Lines::Counted(3))
-    );
-    assert_eq!(line_count_reads(root.path()) - before, 1);
-
-    // Modifying the file moves its stamp and forces a fresh read.
-    std::fs::write(&file, "a\nb\nc\nd\ne\n").expect("rewrite");
-    assert_eq!(
-        line_count(&file, &paths, never).unwrap(),
-        Some(Lines::Counted(5))
-    );
-    assert_eq!(line_count_reads(root.path()) - before, 2);
+        // Modifying the file moves its stamp and forces a fresh read.
+        std::fs::write(&file, "a\nb\nc\nd\ne\n").expect("rewrite");
+        assert_eq!(
+            line_count(&file, &paths, never).unwrap(),
+            Some(Lines::Counted(5))
+        );
+        assert_eq!(line_count_reads(root.path()) - before, 2);
+    });
 }
 
 /// Line counting opens files on a bounded pool: at most
@@ -187,4 +181,36 @@ fn utf16_text_counts_its_lines() {
     std::fs::write(&file, long).expect("file");
     let (counted, _) = count_lines(&[Some(file.as_path())], &paths, never, None).expect("count");
     assert_eq!(counted, [Some(Lines::Counted(4000))]);
+}
+
+#[test]
+fn line_count_reuses_indexed_source_lines_without_reopening_file() {
+    let root = tempfile::tempdir().expect("root");
+    let file = root.path().join("indexed.rs");
+    let content = b"fn alpha() {}\nfn beta() {}\nfn gamma() {}\n";
+    std::fs::write(&file, content).expect("write");
+
+    octocode_engine::stamp::with_settled_through(Some(std::time::SystemTime::now()), || {
+        let canonical = std::fs::canonicalize(&file).expect("canonical");
+        let meta = std::fs::symlink_metadata(&canonical).expect("meta");
+        let stamp = octocode_engine::stamp::SourceStamp::settled(
+            &meta,
+            octocode_engine::stamp::settle_clock(),
+        )
+        .expect("settled");
+        octocode_engine::search::trigram_index::record_bytes(&canonical, stamp, content, None);
+
+        let paths = octocode_runtime_base::test_support::workspace_policy(root.path());
+        let never = &octocode_runtime_base::execution::cancel::NeverCancel;
+        let before = line_count_reads(root.path());
+        assert_eq!(
+            line_count(&file, &paths, never).expect("count"),
+            Some(Lines::Counted(3))
+        );
+        assert_eq!(
+            line_count_reads(root.path()) - before,
+            0,
+            "file already indexed in trigram_index must not be reopened for line counting"
+        );
+    });
 }

@@ -77,15 +77,15 @@ pub(super) fn lay_out(
     let mut writer = Writer::new(indent, spacing);
     let mut pos = 0;
     for region in regions {
-        writer.code(&source[pos..region.start]);
-        let text = &source[region.start..region.end];
+        writer.code(source.get(pos..region.start).unwrap_or(""));
+        let text = source.get(region.start..region.end).unwrap_or("");
         match region.kind {
             RegionKind::Comment => writer.comment(text),
             RegionKind::Literal => writer.literal(text),
         }
         pos = region.end;
     }
-    writer.code(&source[pos..]);
+    writer.code(source.get(pos..).unwrap_or(""));
     writer.finish()
 }
 
@@ -150,7 +150,8 @@ impl Writer {
             if spaces > 0 {
                 if self.at_line_start {
                     if self.indent == Indent::Keep {
-                        self.leading.push_str(&body[start..start + spaces]);
+                        self.leading
+                            .push_str(body.get(start..start + spaces).unwrap_or(""));
                     }
                 } else {
                     self.space_pending = true;
@@ -159,7 +160,7 @@ impl Writer {
                 continue;
             }
             let word = bytes[start..].iter().take_while(|b| !is_space(**b)).count();
-            self.word(&body[start..start + word]);
+            self.word(body.get(start..start + word).unwrap_or(""));
             start += word;
         }
     }

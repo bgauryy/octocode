@@ -40,34 +40,35 @@ Requires **Chrome** (or Chromium) and **Node.js 24.15+**. Start from your projec
 
 ## Benchmarks
 
-> **Summary — Overall Winner: Octocode Browser Tools** (`5` task wins, `2` ties, `1` loss on `T1`–`T8`; `0` skills, [full ledger](benchmark/COMPARISON.md))
-> - **Quality — Octocode:** `34/34` (`100%`, `+WebMCP`), **`0` unsafe JS escapes** (vs `10` on Playwright), **`0` disk `Read`s** (`100%` pure MCP).
-> - **Speed — Octocode:** **`3.60x` faster** MCP exec (`61.3s` vs `220.7s`; `2.14x`/call on `flash`) and **`-29.5%` wall time** (faster on `7/8` tasks).
-> - **Tokens — Octocode:** **`-20.8%` uncached**, **`-14.3%` to `-27.4%` cached** (`-256k` to `-851k` `cache_read` tok), **`-16.8%` billed cost**.
+> **Summary — Overall Winner: Octocode Browser Tools** (`T1`–`T17` suite: `11` local apps in [site.mjs](benchmark/site.mjs) + `6` live sites; `0` skills, [full ledger](benchmark/COMPARISON.md))
+> - **Quality & safety — Octocode:** **`170 / 170` (`100%`)** across `T1`–`T17` (`34 / 34` + WebMCP vs `33 / 34` on `T1`–`T8`), **`17 / 17` sandboxed (`0` unsafe JS escapes vs `37` `browser_run_code_unsafe` calls & `3` leaked Chrome processes on Playwright)**, **`0` disk `Read`s** (`100%` pure MCP).
+> - **Speed — Octocode:** **`3.60x` faster** MCP exec (`61.3s` vs `220.7s`) and **`-29.5%` wall time** (`7/8` tasks) on `T1`–`T8`; **`0.63x` median (`0.74x` geomean) per-call latency** across `T1`–`T17` (`12/17` tasks; **`4.21x` faster** on `7.5 MB` ECMAScript `T16`; **`2.14x`/call** on `flash`).
+> - **Tokens — Octocode:** **`-16.4%` to `-20.8%` uncached**, **`-14.3%` to `-27.4%` cached** (`-256k` to `-851k` `cache_read` tok), **`-14.4%` to `-16.8%` billed cost** on declarative MCP runs (`T1`–`T8` frontier & `T1`–`T7` `flash`).
 
 | Pillar · Metric | Octocode (`v0.4.2`) | `@playwright/mcp` | Winner |
 | --- | --- | --- | --- |
-| **Quality · Checks passed** | `██████████` **`34 / 34` (`100%`)** | `█████████░` `33 / 34` (`97%`) | **Octocode** (`+WebMCP`) |
-| **Quality · Safe tasks (`0` unsafe JS)** | `██████████` **`8 / 8` (`0` unsafe)** | `████░░░░░░` `3 / 8` (`10` unsafe) | **Octocode** (`0` escapes) |
-| **Speed · Browser / MCP exec** _(lower)_ | `███░░░░░░░` **`61.3 s`** | `██████████` `220.7 s` | **Octocode** (`3.60x` faster) |
-| **Speed · Wall time & turns** _(lower)_ | `███████░░░` **`24.4m` · `95` turns** | `██████████` `34.6m` · `110` turns | **Octocode** (`-29.5%`, `7/8` tasks) |
-| **Tokens · Uncached input** _(lower)_ | `████████░░` **`142.2k` tok** | `██████████` `179.4k` tok | **Octocode** (`-20.8%`) |
-| **Tokens · Cached `cache_read`** _(lower)_ | `████████░░` **`1.53M` tok** | `██████████` `1.78M` tok | **Octocode** (`-14.3%` · `-27.4%` `flash`) |
+| **Quality · Checks passed** | `██████████` **`170 / 170` (`T1`–`T17`) · `34 / 34` (`T1`–`T8`)** | `█████████░` `170 / 170` · `33 / 34` (`97%`) | **Octocode** (`+WebMCP`) |
+| **Quality · Safe tasks (`0` unsafe JS)** | `██████████` **`17 / 17` (`0` unsafe, `0` leaks)** | `██░░░░░░░░` `3 / 17` (`37` unsafe, `3` leaks) | **Octocode** (`0` escapes) |
+| **Speed · Browser / MCP exec** _(lower)_ | `███░░░░░░░` **`61.3 s` (`T1`–`T8`) · `0.63x`/call (`T1`–`T17`)** | `██████████` `220.7 s` · `1.00x` (`1,379 ms`/call) | **Octocode** (`3.60x` · `12/17`/call) |
+| **Speed · Wall time & turns** _(lower)_ | `███████░░░` **`24.4m` · `95` turns (`T1`–`T8`)** | `██████████` `34.6m` · `110` turns (`T1`–`T8`) | **Octocode** (`-29.5%`, `7/8` tasks) |
+| **Tokens · Uncached input** _(lower)_ | `████████░░` **`142.2k` tok (`T1`–`T8`)** | `██████████` `179.4k` tok (`T1`–`T8`) | **Octocode** (`-20.8%` · `-16.4%` `flash`) |
+| **Tokens · Cached `cache_read`** _(lower)_ | `████████░░` **`1.53M` tok (`T1`–`T8`)** | `██████████` `1.78M` tok (`T1`–`T8`) | **Octocode** (`-14.3%` · `-27.4%` `flash`) |
 | **Tokens · Billed & output** _(lower)_ | `████████░░` **`398.9k` (`34.6k` out)** | `██████████` `479.1k` (`40.4k` out) | **Octocode** (`-16.8%` cost) |
 | **Tokens · Payload & `Read`s** _(lower)_ | `█████░░░░░` **`55.2k` (`0` Reads)** | `██████████` `116.8k` (`17` Reads) | **Octocode** (`2.11x` leaner) |
 
-| Benchmark (`T1`–`T8` frontier) | Quality | Speed (Wall / MCP) | Tokens (Billed / Cached) | Winner |
+| Benchmark (`T1`–`T8` frontier + `T9`–`T17` stress) | Quality & Safety | Speed (Wall / MCP) | Tokens / Highlights | Winner |
 | --- | --- | --- | --- | --- |
-| **`T1` · Checkout + `iframe` + CSV** | **Octocode** (`0` vs `1` unsafe) | Split (`178s` vs `181s` wall) | PW (`38k` vs `48k`; **Octo** on `flash`) | **Split** |
-| **`T2` · `320`-link DOM + `120` rows** | Tie (`5/5`, `0` vs `4` `Read`s) | **Octocode** (`124s` vs `150s`) | **Octocode** (`42k` vs `112k` · `123k` vs `349k` cached) | **Octocode** |
-| **`T3` · Minified crash + source map** | Tie (`5/5`, `0` unsafe) | PW (`179s` vs `182s`; **Octo** `2x` MCP `flash`) | **Playwright** (`34k` vs `50k`) | **Playwright** |
-| **`T4` · Shadow + WebMCP + `30s` clock** | **Octocode** (`4/4` vs `3/4`, `2×90s` hang) | **Octocode** (`1.8s` vs `183s` MCP · `102x`) | **Octocode** (`36k` vs `55k` · `110k` vs `267k` cached) | **Octocode** |
-| **`T5` · `14,000 px` PNG + coverage** | **Octocode** (`0` vs `3` unsafe, tiled) | **Octocode** (`149s` vs `203s` · `2.2s` MCP) | **Octocode** (`40k` vs `48k` · `-38%` `flash`) | **Octocode** |
-| **`T6` · Live `nodejs.org` + metrics** | **Octocode** (`0` vs `1` unsafe) | **Octocode** (`184s` vs `223s` · `4.5s` MCP) | **Octocode** (`57k` vs `76k` · `216k` vs `321k` cached) | **Octocode** |
-| **`T7` · Live `react.dev` + AX/JS** | **Octocode** (`0` vs `3` unsafe) | **Octocode** (`252s` vs `425s` wall) | Split (`77k` vs `70k`; **Octo** `-33%` `flash`) | **Octocode** |
-| **`T8` · `5,000`-row virtual grid** | Tie (`2/2`, `0` vs `2` `Read`s) | Split (`260s` vs `277s` wall; PW MCP) | Split (`180k` vs `186k` cached; `49k` vs `46k`) | **Split** |
+| **`T1` · Checkout + `iframe` + CSV** | **Octocode** (`0` vs `1` unsafe) | Split (`178s` vs `181s` wall; `12` turns R4b) | PW (`38k` vs `48k`; **Octo** on `flash`) | **Split** |
+| **`T2` · `320`-link DOM + `120` rows** | Tie (`5/5`, `0` vs `4` `Read`s, `0` vs `1` unsafe) | **Octocode** (`124s` vs `150s` · `631` vs `712 ms`/call) | **Octocode** (`42k` vs `112k` · `123k` vs `349k` cached) | **Octocode** |
+| **`T3` · Minified crash + source map** | **Octocode** (`0` vs `1` unsafe & `1` Chrome leak on R4) | Split (`5` vs `10` turns R4; PW `179s` vs `182s` R-A) | PW (`34k` vs `50k` R-A; **Octo** fewer `cache_read` R4) | **Split** |
+| **`T4` · Shadow + WebMCP + `30s` clock** | **Octocode** (`+WebMCP`, `0` vs `2` unsafe) | **Octocode** (`1.8s` vs `183s` R-A · `2.00s` vs `2.79s` R4) | **Octocode** (`36k` vs `55k` · `110k` vs `267k` cached) | **Octocode** |
+| **`T5` · `14,000 px` PNG + coverage** | **Octocode** (`0` vs `1–3` unsafe, tiled `<= 8,000 px`) | **Octocode** (`149s` vs `203s` · `2.41s` vs `4.38s` R4) | **Octocode** (`40k` vs `48k` · `-38%` `flash`) | **Octocode** |
+| **`T6` · Live `nodejs.org` + metrics** | **Octocode** (`0` vs `1–4` unsafe, `0` err) | **Octocode** (`184s` vs `223s` · `16.11s` vs `17.12s` R4) | **Octocode** (`57k` vs `76k` · `216k` vs `321k` cached) | **Octocode** |
+| **`T7` · Live `react.dev` + AX/JS** | **Octocode** (`0` vs `3–4` unsafe) | **Octocode** (`252s` vs `425s` R-A · `49.3s` vs `60.9s` R4) | **Octocode** (`$0.1035` vs `$0.1063` R4 · `-33%` `flash`) | **Octocode** |
+| **`T8` · `5,000`-row virtual grid** | **Octocode** (`0` vs `3` unsafe & `1` Chrome leak R4) | **Octocode** (`7.53s` vs `12.01s` R4 · `260s` vs `277s` R-A) | Split (`180k` vs `186k` cached; `49k` vs `46k`) | **Octocode** |
+| **`T9`–`T17` · Kanban, OOPIF, `1.6`–`7.5 MB` DOMs, `4` paginations, `12` `isTrusted` stations, `50`-page crawl** | **Octocode** (`90/90` both; **`9/9` sandboxed vs `2/9`** — `23` PW `unsafe` calls + `1` leak) | **Octocode** faster/call on `7/9` (`T16` ECMAScript **`5.91s` vs `24.90s`**, `4.21x`; `T14` `14.1s` vs `18.6s`; `T15` `8.0s` vs `10.8s`; `T17` `10.1s` vs `14.6s`) | Won turns on declarative `T10` (`20` vs `21`), `T14` (`11` vs `13`), `T16` (`6` vs `9` & lower cost); PW collapsed loops via `unsafe` JS | **Octocode** (Safety & Engine) |
 
-Use **Playwright** for Firefox/WebKit suites; use **Octocode Browser Tools** when an agent drives, audits, or debugs Chrome.
+Use **Playwright** for Firefox/WebKit suites or unsandboxed inline Playwright scripting (`browser_run_code_unsafe`); use **Octocode Browser Tools** when an agent drives, audits, or debugs Chrome inside a strict sandbox. [Local benchmark app (`site.mjs`)](benchmark/site.mjs) · [MCP wire harness (`mcp-driver.mjs`)](benchmark/mcp-driver.mjs) · [Full benchmark comparison](benchmark/COMPARISON.md) · [Behavioral skill checks (`B1`–`B6`)](../octocode-benchmark/BROWSER.md)
 
 ---
 

@@ -99,11 +99,9 @@ pub(super) fn attach_continuations(output: &mut Value, session: &Session) -> Hel
     // Reads first, over every section this batch emitted, quiet ones too.
     attach_hit_reads(output, session);
     let held = hold_back_quiet(output, session);
-    if !held.0.is_empty() {
-        let batch = session.batches.len();
-        let Ok(assessment) = super::quiet_token(&session.id, batch).try_into() else {
-            unreachable!("a quiet token is a valid assessment token");
-        };
+    if !held.0.is_empty()
+        && let Ok(assessment) = super::quiet_token(&session.id, session.batches.len()).try_into()
+    {
         let query = ClasifyQuery {
             subtype_0: None,
             subtype_1: None,

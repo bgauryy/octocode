@@ -466,7 +466,11 @@ impl ContentSecurity {
             && let Some(state) = object.get(field)
         {
             let refusal = match state {
-                _ if serialized => (state.to_string().chars().count() > limit).then(|| {
+                _ if serialized => octocode_engine::json_size::serialized_chars_at_most(
+                    state, limit,
+                )
+                .is_none()
+                .then(|| {
                     format!(
                         "Parameter {field} exceeds maximum serialized length ({limit} characters)"
                     )

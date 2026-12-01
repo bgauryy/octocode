@@ -540,9 +540,9 @@ fn row_text(line: &str, heads: &[&GraphFactDeclaration]) -> String {
         } else {
             0
         };
-        let head = &line[start..name_end];
+        let head = line.get(start..name_end).unwrap_or("");
         let head = if head.chars().count() > OUTLINE_MAX_LINE_CHARS {
-            &line[name_start..name_end]
+            line.get(name_start..name_end).unwrap_or("")
         } else {
             head
         };

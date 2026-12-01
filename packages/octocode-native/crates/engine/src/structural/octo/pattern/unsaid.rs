@@ -156,7 +156,8 @@ pub(super) fn wrapped_capture<'p, 'c>(
     let opening = |node: Node<'_>, text: &str| {
         node.child(0)
             .filter(|first| !first.is_named())
-            .map(|first| text[first.byte_range()].to_owned())
+            .and_then(|first| text.get(first.byte_range()))
+            .map(str::to_owned)
     };
     (opening(part, spelled).is_some() && opening(part, spelled) == opening(candidate, source))
         .then_some((capture, wrapped))

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engine", "crates/github", "crates/io", "crates/contract-base", "crates/contract-types", "crates/runtime-base", "crates/tools-shared", "crates/tool-graph", "crates/tool-lsp", "crates/tool-github", "crates/tool-local", "crates/tool-ast", "crates/tool-packages", "crates/tool-clasify", "crates/test-support", "crates/runtime", "crates/cli"]
+members = ["crates/engine", "crates/lsp", "crates/github", "crates/io", "crates/contract-base", "crates/contract-types", "crates/runtime-base", "crates/tools-shared", "crates/tool-graph", "crates/tool-lsp", "crates/tool-github", "crates/tool-local", "crates/tool-ast", "crates/tool-packages", "crates/tool-clasify", "crates/test-support", "crates/runtime", "crates/cli"]
 default-members = ["crates/cli"]
 # libFuzzer targets: their own workspace and lockfile (fuzz/Cargo.toml).
 exclude = ["fuzz"]
@@ -53,8 +53,12 @@ getrandom = "0.4"
 secrecy = "0.10"
 flate2 = "1"
 toml = { version = "1", features = ["preserve_order"] }
+tree-sitter = "0.27"
 ignore = "0.4"
 globset = "0.4"
+regress = "0.12"
+hyper = "1"
+hyper-util = { version = "0.1", default-features = false }
 tempfile = "3"
 wiremock = "0.6"
 
@@ -81,6 +85,9 @@ unreachable_pub = "warn"
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
+# Every crate is `publish = false` and `docs:rust` runs with `--document-private-items`,
+# so intra-doc links to crate-private items resolve in the generated docs.
+private_intra_doc_links = "allow"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
@@ -90,6 +97,7 @@ expect_used = "deny"
 panic = "deny"
 todo = "deny"
 unimplemented = "deny"
+unreachable = "deny"
 dbg_macro = "deny"
 # Every `unsafe` block states why it is sound in a `// SAFETY:` comment.
 undocumented_unsafe_blocks = "deny"
@@ -134,6 +142,8 @@ strip = "symbols"
 codegen-units = 16
 # The layers below the tools, split out of octocode-native: the same reasoning.
 [profile.release.package.octocode-runtime-base]
+codegen-units = 16
+[profile.release.package.octocode-lsp]
 codegen-units = 16
 # The tool crates split out of octocode-native: the same reasoning.
 [profile.release.package.octocode-tools-shared]
@@ -196,6 +206,8 @@ debug = false
 # dev lib -24% CPU, lib-test -16% (A/B on the runtime before the split, 2026-11-17).
 # Panic messages keep file:line; backtrace frames in these crates lose it.
 [profile.dev.package.octocode-native]
+debug = false
+[profile.dev.package.octocode-runtime-base]
 debug = false
 [profile.dev.package.octocode-tools-shared]
 debug = false

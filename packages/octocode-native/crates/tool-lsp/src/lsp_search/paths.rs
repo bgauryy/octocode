@@ -59,7 +59,7 @@ pub(super) fn set_workspace_root(query: &mut LspSearchQuery, root: String) {
 pub(super) fn resolve_paths(
     query: &mut LspSearchQuery,
     paths: &PathPolicy,
-    discovery: &octocode_engine::lsp::config::LspDiscoveryOptions,
+    discovery: &octocode_lsp::config::LspDiscoveryOptions,
 ) -> Result<String, LspFailure> {
     if let Some(root) = lsp_search_query::workspace_root(query)
         && let Ok(valid) = paths.validate(root)
@@ -109,7 +109,7 @@ pub(super) fn directory_as_workspace_root(
     query: &mut LspSearchQuery,
     decoded: &str,
     paths: &PathPolicy,
-    discovery: &octocode_engine::lsp::config::LspDiscoveryOptions,
+    discovery: &octocode_lsp::config::LspDiscoveryOptions,
 ) -> Option<String> {
     if lsp_search_query::op(query) != Op::WorkspaceSymbol {
         return None;
@@ -127,13 +127,13 @@ pub(super) fn directory_as_workspace_root(
         // root a call on the file it routes by runs from, when its files and
         // not its own markers choose the language (a folder of scripts in
         // another language's project).
-        use octocode_engine::lsp::config::{directory_representative, workspace_root_languages};
+        use octocode_lsp::config::{directory_representative, workspace_root_languages};
         // A folder of several member projects (`packages`) is searched from
         // the workspace that lists them, so every member is covered, not the
         // one project its first file belongs to.
-        let workspace = octocode_engine::lsp::workspace::project_root_of_dir(Path::new(&directory))
+        let workspace = octocode_lsp::workspace::project_root_of_dir(Path::new(&directory))
             .filter(|root| {
-                octocode_engine::lsp::config::member_projects_under(
+                octocode_lsp::config::member_projects_under(
                     &directory,
                     &root.to_string_lossy(),
                 )
@@ -146,11 +146,11 @@ pub(super) fn directory_as_workspace_root(
             .flatten()
             .filter(|_| workspace.is_none());
         let project = match by_files {
-            Some(file) => octocode_engine::lsp::config::workspace_root_for_file(&file, discovery)
+            Some(file) => octocode_lsp::config::workspace_root_for_file(&file, discovery)
                 .ok()
                 .map(std::path::PathBuf::from),
             None => workspace.or_else(|| {
-                octocode_engine::lsp::workspace::project_root_of_dir(Path::new(&directory))
+                octocode_lsp::workspace::project_root_of_dir(Path::new(&directory))
             }),
         };
         let root = project
@@ -176,13 +176,13 @@ pub(super) fn directory_as_workspace_root(
 /// select another language's server.
 fn rust_workspace_of(project: &Path) -> Option<std::path::PathBuf> {
     let selects_rust = |root: &Path| {
-        octocode_engine::lsp::config::workspace_root_languages(&root.to_string_lossy()).first()
+        octocode_lsp::config::workspace_root_languages(&root.to_string_lossy()).first()
             == Some(&".rs")
     };
     if !selects_rust(project) {
         return None;
     }
-    octocode_engine::lsp::workspace::cargo_workspace_root(project).filter(|root| selects_rust(root))
+    octocode_lsp::workspace::cargo_workspace_root(project).filter(|root| selects_rust(root))
 }
 
 /// The directory an anchor stands in, whose ancestors a server searches for

@@ -23,17 +23,48 @@ pub fn configured_graph_home(configured: &Path) -> PathBuf {
     configured.join(CONFIGURED_HOME_DIR)
 }
 
+/// Why no graph snapshot home directory could be determined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphHomeError {
+    MissingWorkspace,
+}
+
+impl GraphHomeError {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingWorkspace => "no workspace: name the directory that owns .octocode/graph",
+        }
+    }
+}
+
+impl std::fmt::Display for GraphHomeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for GraphHomeError {}
+
+impl From<GraphHomeError> for String {
+    fn from(error: GraphHomeError) -> Self {
+        error.as_str().to_owned()
+    }
+}
+
 /// The snapshot home: [`configured_graph_home`] of `configured`
 /// (`local.graphHome`) when set, else `<workspace>/.octocode/graph`. The
 /// workspace is the caller's: the runtime names one ([`default_workspace`]
 /// of its own working directory) when the call does not, so the process
 /// directory never decides it.
-pub fn graph_home(workspace: Option<&Path>, configured: Option<&Path>) -> Result<PathBuf, String> {
+pub fn graph_home(
+    workspace: Option<&Path>,
+    configured: Option<&Path>,
+) -> Result<PathBuf, GraphHomeError> {
     if let Some(configured) = configured {
         return Ok(configured_graph_home(configured));
     }
-    let workspace =
-        workspace.ok_or("no workspace: name the directory that owns .octocode/graph")?;
+    let workspace = workspace.ok_or(GraphHomeError::MissingWorkspace)?;
     Ok(workspace.join(".octocode").join("graph"))
 }
 
@@ -87,7 +118,10 @@ pub(super) fn scope_slug(root: &Path, workspace: &Path) -> String {
 
 /// The six hex digits that tell apart roots whose names map to one slug.
 pub(super) fn root_tag(root: &Path) -> String {
-    octocode_engine::digest::sha256(root.to_string_lossy().as_bytes())[..6].to_owned()
+    octocode_engine::digest::sha256(root.to_string_lossy().as_bytes())
+        .chars()
+        .take(6)
+        .collect()
 }
 
 /// Records that a reader is using the snapshot in `dir`, renewing its lease.

@@ -4,8 +4,8 @@
 
 use crate::lsp_search::lsp_search_query;
 use octocode_contract_types::LspSearchQuery;
-use octocode_engine::lsp::resolver::{DEFAULT_RADIUS, resolve_position_in_file_content};
-use octocode_engine::lsp::types::{LspFuzzyPosition, LspResolvedSymbol};
+use octocode_lsp::resolver::{DEFAULT_RADIUS, resolve_position_in_file_content};
+use octocode_lsp::types::{LspFuzzyPosition, LspResolvedSymbol};
 use serde_json::{Value, json};
 
 /// A resolved anchor: zero-based LSP `line`/`character` for the server, and
@@ -54,6 +54,77 @@ pub(super) fn is_anchored(operation: &str) -> bool {
     )
 }
 
+/// Why an `lspSearch` request anchor could not be resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AnchorError {
+    MissingSource,
+    MissingAnchor,
+    NoDeclarationOutline {
+        name: String,
+    },
+    UndeclaredSymbol {
+        name: String,
+        path: String,
+    },
+    AmbiguousDeclarations {
+        name: String,
+        count: usize,
+        candidates: String,
+    },
+    LineOutOfRange {
+        asked: u32,
+        length: usize,
+        spelled: String,
+    },
+    SymbolResolution(String),
+    QueryEdit(String),
+}
+
+impl std::fmt::Display for AnchorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingSource => {
+                f.write_str("symbolName anchors require a readable source file in path")
+            }
+            Self::MissingAnchor => f.write_str("lspSearch requires symbolName and line"),
+            Self::NoDeclarationOutline { name } => write!(
+                f,
+                "No declaration outline for this file type, so `{name}` cannot anchor by name: send the line that spells it (find it with localSearch)."
+            ),
+            Self::UndeclaredSymbol { name, path } => write!(
+                f,
+                "`{name}` was not found in {path}: the file declares no such name. Without line, symbolName anchors at its one declaration; to anchor on a use, send its line (find it with localSearch)."
+            ),
+            Self::AmbiguousDeclarations {
+                name,
+                count,
+                candidates,
+            } => write!(
+                f,
+                "path declares `{name}` {count} times: {candidates}. Send the line of the one meant."
+            ),
+            Self::LineOutOfRange {
+                asked,
+                length,
+                spelled,
+            } => write!(
+                f,
+                "Line {asked} is out of range (file has {}); {spelled}",
+                octocode_engine::text::counted(*length, "line", "lines")
+            ),
+            Self::SymbolResolution(reason) | Self::QueryEdit(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for AnchorError {}
+
+impl From<AnchorError> for String {
+    fn from(error: AnchorError) -> Self {
+        error.to_string()
+    }
+}
+
 /// Resolve the request anchor once. Document-wide operations need no anchor.
 /// `source` is the document text sent in `didOpen` (`None` when no file was
 /// synchronized); `symbolName` resolution runs on it, so the column is
@@ -66,7 +137,7 @@ pub(super) fn resolve_anchor(
     path: &str,
     canonical_uri: &str,
     source: Option<&str>,
-) -> Result<Anchor, String> {
+) -> Result<Anchor, AnchorError> {
     if !is_anchored(lsp_search_query::operation(query)) {
         return Ok(Anchor {
             line: 0,
@@ -77,9 +148,7 @@ pub(super) fn resolve_anchor(
         });
     }
     if let Some(name) = lsp_search_query::symbol_name(query) {
-        let source = source.ok_or_else(|| {
-            "symbolName anchors require a readable source file in path".to_owned()
-        })?;
+        let source = source.ok_or(AnchorError::MissingSource)?;
         // No `line`: the one declaration of the name in the file is the
         // line, and the answer is the one a request sending it gets.
         let asked = match lsp_search_query::anchor_line(query) {
@@ -132,7 +201,7 @@ pub(super) fn resolve_anchor(
             related,
         });
     }
-    Err("lspSearch requires symbolName and line".to_owned())
+    Err(AnchorError::MissingAnchor)
 }
 
 /// The one-based name line of the one declaration named `name` in `source`:
@@ -140,11 +209,11 @@ pub(super) fn resolve_anchor(
 /// name are several identities, and none leaves only uses: both are refused
 /// with the lines a corrected request sends, never chosen among. An `impl`
 /// block names its type and declares nothing of that name.
-fn declared_line(path: &str, source: &str, name: &str) -> Result<u32, String> {
+fn declared_line(path: &str, source: &str, name: &str) -> Result<u32, AnchorError> {
     let Some(outline) = octocode_tools_shared::declarations::file_document(source, path) else {
-        return Err(format!(
-            "No declaration outline for this file type, so `{name}` cannot anchor by name: send the line that spells it (find it with localSearch)."
-        ));
+        return Err(AnchorError::NoDeclarationOutline {
+            name: name.to_owned(),
+        });
     };
     let declared = outline
         .declarations
@@ -153,9 +222,10 @@ fn declared_line(path: &str, source: &str, name: &str) -> Result<u32, String> {
         .collect::<Vec<_>>();
     match declared.as_slice() {
         [one] => Ok(one.selection_range.start.line.saturating_add(1)),
-        [] => Err(format!(
-            "`{name}` was not found in {path}: the file declares no such name. Without line, symbolName anchors at its one declaration; to anchor on a use, send its line (find it with localSearch)."
-        )),
+        [] => Err(AnchorError::UndeclaredSymbol {
+            name: name.to_owned(),
+            path: path.to_owned(),
+        }),
         several => {
             let candidates = several
                 .iter()
@@ -177,10 +247,11 @@ fn declared_line(path: &str, source: &str, name: &str) -> Result<u32, String> {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            Err(format!(
-                "path declares `{name}` {} times: {candidates}. Send the line of the one meant.",
-                several.len()
-            ))
+            Err(AnchorError::AmbiguousDeclarations {
+                name: name.to_owned(),
+                count: several.len(),
+                candidates,
+            })
         }
     }
 }
@@ -194,7 +265,7 @@ fn declared_line(path: &str, source: &str, name: &str) -> Result<u32, String> {
 pub(super) fn anchored_by_name(
     query: &LspSearchQuery,
     path: &str,
-) -> Result<Option<LspSearchQuery>, String> {
+) -> Result<Option<LspSearchQuery>, AnchorError> {
     let Some(name) = lsp_search_query::symbol_name(query) else {
         return Ok(None);
     };
@@ -207,7 +278,7 @@ pub(super) fn anchored_by_name(
     let line = declared_line(path, &source.text, name)?;
     lsp_search_query::edited(query, &json!({ "line": line }))
         .map(Some)
-        .map_err(|error| error.to_string())
+        .map_err(|error| AnchorError::QueryEdit(error.to_string()))
 }
 
 /// A line that spells the name more than once was resolved to one
@@ -260,7 +331,7 @@ fn listed_lines(lines: &[u32]) -> String {
 /// A one-based `asked` line past the end of `source` names no line of the
 /// file: anchoring on it would choose an identity by name alone, so the read
 /// is refused, stating the file's length and the lines that spell the name.
-fn past_the_end(source: &str, name: &str, asked: u32) -> Result<(), String> {
+fn past_the_end(source: &str, name: &str, asked: u32) -> Result<(), AnchorError> {
     let length = source.lines().count();
     if usize::try_from(asked).is_ok_and(|asked| asked <= length) {
         return Ok(());
@@ -276,10 +347,11 @@ fn past_the_end(source: &str, name: &str, asked: u32) -> Result<(), String> {
     } else {
         format!("`{name}` is spelled on line(s) {}", listed_lines(&lines))
     };
-    Err(format!(
-        "Line {asked} is out of range (file has {}); {spelled}",
-        octocode_engine::text::counted(length, "line", "lines")
-    ))
+    Err(AnchorError::LineOutOfRange {
+        asked,
+        length,
+        spelled,
+    })
 }
 
 /// The warning of an anchor that moved: the name is not on the one-based
@@ -321,8 +393,14 @@ fn moved_anchor(
             listed_lines(&others)
         )
     };
+    let deviation = resolved.line_offset.unsigned_abs();
+    let drift = if deviation as usize > DEFAULT_RADIUS {
+        format!(" (lineDeviation: {deviation})")
+    } else {
+        String::new()
+    };
     format!(
-        "`{name}` is not on line {asked}: anchored on line {}{rivals}.",
+        "`{name}` is not on line {asked}: anchored on line {}{drift}{rivals}.",
         resolved.found_at_line
     )
 }
@@ -415,7 +493,7 @@ fn qualified_at(line: &str, at: usize, name: &str) -> Option<String> {
         .take_while(|(_, ch)| octocode_engine::text::is_ident_char(*ch))
         .last()
         .map(|(byte, _)| byte)?;
-    Some(format!("{}{separator}{name}", &rest[start..]))
+    Some(format!("{}{separator}{name}", rest.get(start..)?))
 }
 
 /// Whether the request's anchor fails only by its `occurrence`: the name
@@ -452,7 +530,7 @@ fn resolve_symbol(
     name: &str,
     line_hint: Option<u32>,
     occurrence: Option<u32>,
-) -> Result<LspResolvedSymbol, String> {
+) -> Result<LspResolvedSymbol, AnchorError> {
     let resolve = |symbol_name: &str| {
         resolve_position_in_file_content(
             path,
@@ -463,7 +541,7 @@ fn resolve_symbol(
                 order_hint: occurrence,
             },
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| AnchorError::SymbolResolution(error.to_string()))
     };
     let name = impl_self_type(name).unwrap_or(name);
     let Some(member_start) = last_member_start(name) else {
@@ -475,7 +553,7 @@ fn resolve_symbol(
         resolved.position.character += shift;
         return Ok(resolved);
     }
-    resolve(&name[member_start..])
+    resolve(name.get(member_start..).unwrap_or(name))
 }
 
 /// The implementing type of a Rust impl block's name: `Trait for Type`
@@ -485,7 +563,7 @@ fn resolve_symbol(
 /// `None` for any other name (an identifier never holds a space).
 fn impl_self_type(name: &str) -> Option<&str> {
     let self_type = match name.rfind(" for ") {
-        Some(at) => &name[at + " for ".len()..],
+        Some(at) => name.get(at + " for ".len()..)?,
         None => {
             let rest = name.strip_prefix("impl")?;
             if !rest.starts_with([' ', '<']) {
@@ -512,7 +590,7 @@ fn skip_generics(text: &str) -> &str {
             '>' => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    return text[at + 1..].trim_start();
+                    return text.get(at + 1..).unwrap_or_default().trim_start();
                 }
             }
             _ => {}
@@ -528,11 +606,11 @@ fn last_member_start(name: &str) -> Option<usize> {
         .iter()
         .filter_map(|separator| name.rfind(separator).map(|at| at + separator.len()))
         .max()?;
-    let member = &name[start..];
+    let member = name.get(start..)?;
     let identifier = member.strip_prefix('#').unwrap_or(member);
     let is_identifier =
         !identifier.is_empty() && identifier.chars().all(octocode_engine::text::is_ident_char);
-    let qualifier = name[..start].trim_end_matches(['.', ':', '-', '>']);
+    let qualifier = name.get(..start)?.trim_end_matches(['.', ':', '-', '>']);
     (is_identifier && !qualifier.is_empty()).then_some(start)
 }
 
@@ -542,9 +620,10 @@ fn qualifier_width(resolved: &LspResolvedSymbol, name: &str, member_start: usize
     let column = resolved.position.character as usize;
     let line: Vec<u16> = resolved.line_content.encode_utf16().collect();
     let spelled: Vec<u16> = name.encode_utf16().collect();
+    let prefix = name.get(..member_start)?;
     line.get(column..)?
         .starts_with(&spelled)
-        .then(|| octocode_engine::num::saturating_u32(name[..member_start].encode_utf16().count()))
+        .then(|| octocode_engine::num::saturating_u32(prefix.encode_utf16().count()))
 }
 
 #[cfg(test)]

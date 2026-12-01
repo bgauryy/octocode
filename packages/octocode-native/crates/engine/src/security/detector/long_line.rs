@@ -68,11 +68,11 @@ impl LongLine {
             .take_while(|span| span.range.start < shown.end)
         {
             let start = span.range.start.max(from);
-            out.push_str(&text[from..start]);
+            out.push_str(text.get(from..start).unwrap_or(""));
             out.push_str(span.placeholder());
             from = span.range.end.min(shown.end);
         }
-        out.push_str(&text[from..shown.end]);
+        out.push_str(text.get(from..shown.end).unwrap_or(""));
         out
     }
 }

@@ -55,7 +55,7 @@ async fn unreadable_in_policy_files_stay_authorized_and_keep_their_locations() {
     for file in [&large, &binary] {
         let path = file.to_string_lossy().into_owned();
         assert!(sources.get(&path).await.is_none(), "{path} has no content");
-        let uri = octocode_engine::lsp::uri::path_to_uri(&path).expect("uri");
+        let uri = octocode_lsp::uri::path_to_uri(&path).expect("uri");
         assert!(
             sources.uri_authorized(&uri),
             "unreadable content must not memoize {path} as unauthorized"
@@ -71,7 +71,7 @@ async fn unreadable_in_policy_files_stay_authorized_and_keep_their_locations() {
         .iter()
         .map(|file| {
             serde_json::json!({
-                "uri": octocode_engine::lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri"),
+                "uri": octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri"),
                 "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
                 "value": unavailable
             })
@@ -118,9 +118,9 @@ async fn locations_outside_the_read_roots_are_reported_withheld() {
         "operation": "definition", "path": anchor.to_string_lossy(), "symbolName": "WalkBuilder", "line": 2
     }));
     let snippets = vec![serde_json::json!({
-        "uri": octocode_engine::lsp::uri::path_to_uri(&target.to_string_lossy()).expect("uri"),
+        "uri": octocode_lsp::uri::path_to_uri(&target.to_string_lossy()).expect("uri"),
         "range": {"start": {"line": 0, "character": 11}, "end": {"line": 0, "character": 22}},
-        "value": octocode_engine::lsp::client::SNIPPET_CONTENT_WITHHELD
+        "value": octocode_lsp::client::SNIPPET_CONTENT_WITHHELD
     })];
     let row = locations(
         &q,
@@ -208,7 +208,7 @@ async fn context_windows_come_from_one_cached_read_per_file() {
     let (_dir, root, paths) = temp_workspace();
     let file = root.join("a.ts");
     std::fs::write(&file, "l1\nl2\nl3\nl4\nl5\n").expect("a.ts");
-    let uri = octocode_engine::lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
     let location = |line: u64| {
         serde_json::json!({
             "uri": uri,

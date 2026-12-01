@@ -88,7 +88,7 @@ pub(in super::super) fn canonical(path: &str) -> String {
 pub(super) fn has_project_boundary(anchor: &Path) -> bool {
     anchor_dir(anchor).ancestors().any(|dir| {
         dir.join(".git").exists()
-            || octocode_engine::lsp::workspace::is_workspace_manifest_root(dir)
+            || octocode_lsp::workspace::is_workspace_manifest_root(dir)
     })
 }
 
@@ -126,7 +126,7 @@ pub(super) fn sibling_projects(
         .map(|entry| entry.path())
         .filter(|path| path != root && path.is_dir())
         .filter(|path| {
-            octocode_engine::lsp::workspace::project_root_of_dir(path).as_deref() == Some(path)
+            octocode_lsp::workspace::project_root_of_dir(path).as_deref() == Some(path)
         })
         .filter_map(|path| authorized(&path))
         .filter(|path| {
@@ -185,7 +185,7 @@ pub(super) fn search_root(anchor: &Path, server_root: &str, policy: &PathPolicy)
         .or_else(|| {
             start
                 .ancestors()
-                .filter(|dir| octocode_engine::lsp::workspace::is_workspace_manifest_root(dir))
+                .filter(|dir| octocode_lsp::workspace::is_workspace_manifest_root(dir))
                 .last()
         })
         .map_or_else(|| PathBuf::from(server_root), Path::to_path_buf);
@@ -244,7 +244,7 @@ pub(in super::super) fn widest_authorized_dir(start: &Path, policy: &PathPolicy)
 /// read unaided: only JavaScript runs in a script region.
 pub(super) fn markup_include(language_id: Option<&str>) -> Vec<String> {
     use octocode_engine::signatures::languages::SCRIPT_BEARING_MARKUP;
-    if !octocode_engine::lsp::family::is_typescript_family(language_id) {
+    if !octocode_lsp::family::is_typescript_family(language_id) {
         return Vec::new();
     }
     SCRIPT_BEARING_MARKUP
@@ -264,7 +264,7 @@ pub(super) fn is_markup(file: &str) -> bool {
 pub(super) fn family_include(language_id: Option<&str>, anchor: &Path) -> Vec<String> {
     let family: Vec<&str> = match language_id {
         Some(id) => {
-            octocode_engine::lsp::family::family_of(id).map_or_else(|| vec![id], <[&str]>::to_vec)
+            octocode_lsp::family::family_of(id).map_or_else(|| vec![id], <[&str]>::to_vec)
         }
         None => Vec::new(),
     };
@@ -292,7 +292,7 @@ impl super::Scope {
         workspace_root: Option<&str>,
         policy: &PathPolicy,
         language_id: Option<&str>,
-        discovery: &octocode_engine::lsp::config::LspDiscoveryOptions,
+        discovery: &octocode_lsp::config::LspDiscoveryOptions,
     ) -> Self {
         let anchor_path = Path::new(anchor);
         let wide = search_root(anchor_path, server_root, policy);
@@ -319,27 +319,27 @@ impl super::Scope {
     /// Follow what the request's server loads. rust-analyzer whose effective
     /// options turn build scripts off loads no file of the Cargo cache
     /// directories it leaves out
-    /// ([`octocode_engine::lsp::workspace::UnloadedCargoCaches`]), so the
+    /// ([`octocode_lsp::workspace::UnloadedCargoCaches`]), so the
     /// scope walk does not enter them. Its own default runs build scripts:
     /// only an explicit `false` turns them off.
     pub(in super::super) fn serve_with(
         mut self,
-        config: &octocode_engine::lsp::types::LspLanguageServerConfig,
+        config: &octocode_lsp::types::LspLanguageServerConfig,
     ) -> Self {
         self.cargo_caches_unloaded = config.language_id.as_deref() == Some("rust")
             && config.initialization_options.as_ref().and_then(|options| {
-                octocode_engine::lsp::lookup_section(options, "cargo.buildScripts.enable")
+                octocode_lsp::lookup_section(options, "cargo.buildScripts.enable")
             }) == Some(&serde_json::Value::Bool(false));
         self
     }
 
     /// The language server root of `file` as this request's discovery finds
-    /// it ([`octocode_engine::lsp::config::workspace_root_for_file`]).
+    /// it ([`octocode_lsp::config::workspace_root_for_file`]).
     pub(in super::super) fn project_root_of(
         &self,
         file: &str,
     ) -> octocode_engine::error::Result<String> {
-        octocode_engine::lsp::config::workspace_root_for_file(file, &self.discovery)
+        octocode_lsp::config::workspace_root_for_file(file, &self.discovery)
     }
 
     /// Find the projects beside an unbounded scope's root, once (those that

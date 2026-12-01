@@ -199,7 +199,7 @@ fn line_chars(line: &str, gutter: usize) -> usize {
 /// Response chars of numbered source `text` from a source of `total_lines`
 /// lines: each line's JSON text and its gutter.
 pub fn text_chars(text: &str, total_lines: usize) -> usize {
-    let gutter = total_lines.max(1).to_string().len() + 2;
+    let gutter = octocode_engine::json_size::decimal_digits(total_lines.max(1)) + 2;
     text.split_inclusive('\n')
         .map(|line| line_chars(line, gutter))
         .sum()

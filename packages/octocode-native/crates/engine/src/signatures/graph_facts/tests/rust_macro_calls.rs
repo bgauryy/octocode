@@ -351,3 +351,21 @@ fn join_arguments_are_calls() {
     assert_eq!(calls_to(&facts, "two")[0].line, 2);
     assert_eq!(calls_to(&facts, "three")[0].macros, ["futures::try_join"]);
 }
+
+#[test]
+fn item_macro_bodies_beyond_256_extract_all_declarations_without_silent_cap() {
+    let mut source = String::new();
+    for i in 0..300 {
+        source.push_str(&format!("cfg_rt! {{ pub fn macro_fn_{i}() {{}} }}\n"));
+    }
+    let facts = rust_facts(&source);
+    assert_eq!(facts.declarations.len(), 300);
+    assert!(
+        !facts
+            .diagnostics
+            .iter()
+            .any(|d| d.code == crate::graph::GraphFactCode::RustMacroExpansion),
+        "valid item macro bodies within deadline must not emit macro gap diagnostics: {:?}",
+        facts.diagnostics
+    );
+}

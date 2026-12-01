@@ -112,8 +112,10 @@ pub fn edit_setting(
     revision: &str,
     workspace: bool,
 ) -> std::io::Result<SettingEdit> {
-    let invalid = |message: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
-    let unknown = || invalid("Unknown configuration setting.".into());
+    fn invalid(message: impl Into<String>) -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
+    }
+    let unknown = || invalid("Unknown configuration setting.");
     let field = CONFIG_FIELDS.iter().find(|f| f.path == key);
     match (field, value) {
         (Some(field), Some(value)) => {
@@ -123,7 +125,7 @@ pub fn edit_setting(
             }
             if workspace && !workspace_setting_allowed(field, value) {
                 return Err(invalid(
-                    "This setting may only be configured in home scope.".into(),
+                    "This setting may only be configured in home scope.",
                 ));
             }
         }

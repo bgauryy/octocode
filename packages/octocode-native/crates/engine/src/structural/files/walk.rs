@@ -59,6 +59,9 @@ pub(super) fn collect_files(
     if let (Walk::Replay(record), true) = (walk, metadata.is_dir()) {
         return replay(record, walked.max_files, admit, stop);
     }
+    if let (Walk::Snapshot(snapshot), true) = (walk, metadata.is_dir()) {
+        return replay_snapshot(snapshot, walked, admit, stop);
+    }
     let mut errors = WalkErrors::default();
     if !metadata.is_dir()
         && let Walk::Record(done) = walk
@@ -86,7 +89,7 @@ pub(super) fn collect_files(
         IgnorePolicy::ALL,
         walked.max_depth.map(|n| n as usize),
     );
-    let rule = EntryRule::of(root, walked.ignore, walked.global_ignore);
+    let rule = EntryRule::of(root, walked.ignore, walked.global_ignore.clone());
     let skipped = Arc::new(Mutex::new(WalkSkipped::default()));
     // The steps of a walk being recorded, in the order the walker takes them:
     // what its rules leave out is noted as the walker meets it.
@@ -243,6 +246,104 @@ fn replay(
         }
         if file_type.is_some_and(|kind| kind.is_file()) && admit(path, file_type) {
             out.push(path.clone());
+        }
+    }
+    Ok((out, errors, skipped))
+}
+
+fn replay_snapshot(
+    snapshot: &crate::search::walk::WalkSnapshot,
+    walked: &Walked<'_>,
+    admit: &Admit<'_>,
+    stop: &Stop<'_>,
+) -> Result<(Vec<PathBuf>, WalkErrors, WalkSkipped)> {
+    use crate::search::walk::{SkipReason, SnapshotStep};
+
+    let overrides = walked.globs.overrides();
+    let has_overrides = !overrides.is_empty();
+    let max_depth = walked.max_depth;
+    let mut out = Vec::new();
+    let mut errors = WalkErrors::default();
+    let mut skipped = WalkSkipped::default();
+    let mut skip_deeper_than: Option<u32> = None;
+
+    for step in snapshot.steps() {
+        if let Some(cut) = skip_deeper_than {
+            if step.depth() > cut {
+                continue;
+            }
+            skip_deeper_than = None;
+        }
+        if max_depth.is_some_and(|max| step.depth() > max) {
+            continue;
+        }
+        match step {
+            SnapshotStep::LeftOut {
+                reason,
+                rel_path,
+                shown,
+                depth,
+                is_dir,
+                ..
+            } => {
+                let path = snapshot.resolve(rel_path);
+                if *depth > 0 && has_overrides && overrides.matched(&path, *is_dir).is_ignore() {
+                    if *is_dir {
+                        skip_deeper_than = Some(*depth);
+                    }
+                    continue;
+                }
+                let cause = match reason {
+                    SkipReason::Ignored => Cause::Ignored,
+                    SkipReason::Hidden => Cause::Hidden,
+                    SkipReason::Pruned => Cause::Pruned,
+                };
+                skipped.record(cause, shown.to_string());
+                if *is_dir {
+                    skip_deeper_than = Some(*depth);
+                }
+            }
+            SnapshotStep::Error {
+                denied, message, ..
+            } => {
+                if out.len() >= walked.max_files {
+                    break;
+                }
+                if stop() {
+                    return Err(Error::cancelled());
+                }
+                errors.note(*denied, message);
+            }
+            SnapshotStep::Entry {
+                rel_path,
+                depth,
+                file_type,
+            } => {
+                let path = snapshot.resolve(rel_path);
+                let is_dir = file_type.is_some_and(|kind| kind.is_dir());
+                if *depth > 0 && has_overrides && overrides.matched(&path, is_dir).is_ignore() {
+                    if is_dir {
+                        skip_deeper_than = Some(*depth);
+                    }
+                    continue;
+                }
+                if out.len() >= walked.max_files {
+                    break;
+                }
+                if stop() {
+                    return Err(Error::cancelled());
+                }
+                if file_type.is_some_and(|kind| kind.is_dir() || kind.is_symlink()) {
+                    let admitted = admit(&path, *file_type);
+                    if is_dir && *depth > 0 && !admitted {
+                        skip_deeper_than = Some(*depth);
+                    }
+                    continue;
+                }
+                if file_type.is_some_and(|kind| kind.is_file()) && admit(&path, *file_type) {
+                    out.push(path);
+                }
+            }
         }
     }
     Ok((out, errors, skipped))

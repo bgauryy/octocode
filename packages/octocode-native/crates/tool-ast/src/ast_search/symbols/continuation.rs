@@ -208,9 +208,12 @@ impl Continuation {
         let mut sources = self.sources.clone();
         sources.extend(dirs.iter().cloned());
         let mut rules =
-            octocode_engine::search::walk::external_ignore_inputs_with(&self.root, global);
+            octocode_engine::search::walk::external_ignore_inputs_with(
+                &self.root,
+                global.clone(),
+            );
         for dir in std::iter::once(&self.root).chain(dirs) {
-            let inputs = directory_ignore_inputs_with(dir, &self.root, global, |ignore| {
+            let inputs = directory_ignore_inputs_with(dir, &self.root, global.clone(), |ignore| {
                 discovery.permits_entry(ignore, None)
             });
             if inputs.untracked {

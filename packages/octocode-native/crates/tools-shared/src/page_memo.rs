@@ -159,12 +159,17 @@ impl<V: Send + Sync + 'static> PageMemo<V> {
 
     /// A store drawing on `budget` alone, for a test whose kept values must
     /// not be evicted by other tests filling the process budget.
-    #[cfg(test)]
-    const fn with_budget(budget: &'static octocode_io::memo::MemoryBudget) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub const fn with_budget(budget: &'static octocode_io::memo::MemoryBudget) -> Self {
         Self {
             memo: Memo::new(budget),
             flights: Flights::new(),
         }
+    }
+
+    /// Maximum byte weight [`Self`]'s shared [`octocode_io::memo::MemoryBudget`] can retain.
+    pub fn budget_limit(&self) -> usize {
+        self.memo.budget_limit()
     }
 
     /// The requests waiting on the flight computing `key` now, for tests.

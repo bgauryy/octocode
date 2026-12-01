@@ -218,9 +218,8 @@ impl<'a, 'p> Fallback<'a, 'p> {
                 false,
             ),
         };
-        // The anchor already owns a checked CandidateWindow. A deeper type
-        // checks one window here and resumes as an anchor for the rest.
-        if !anchor && candidates.len() > MAX_HIERARCHY_NODES {
+        let max_candidates = self.bounds.max_nodes;
+        if !anchor && candidates.len() > max_candidates {
             self.candidate_capped.lock().await.push(parent.clone());
         }
         // Each candidate resolves to its declaration, then that declaration's
@@ -229,7 +228,7 @@ impl<'a, 'p> Fallback<'a, 'p> {
         // same answer.
         let resolved = self
             .each(
-                candidates.into_iter().take(MAX_HIERARCHY_NODES).collect(),
+                candidates.into_iter().take(max_candidates).collect(),
                 |candidate| async move {
                     let path = uri_to_path(&candidate.uri);
                     let (line, character) =

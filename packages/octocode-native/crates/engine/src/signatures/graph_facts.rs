@@ -209,9 +209,8 @@ impl GraphAccumulator {
     }
 }
 
-pub use from_tree::NamedSites;
-pub use from_tree::declarations_on_lines;
-pub(crate) use from_tree::{named_heritage_from_tree, named_sites_from_tree};
+pub use from_tree::{NamedSites, declarations_on_lines, named_sites_from_tree};
+pub(crate) use from_tree::named_heritage_from_tree;
 
 pub(crate) fn extract_graph_facts_with_metadata_with_extension(
     content: &str,

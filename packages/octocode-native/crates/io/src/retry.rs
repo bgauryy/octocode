@@ -214,6 +214,13 @@ fn full_jitter(base: Duration, attempt: u32, cap: Duration) -> Duration {
     let millis = ceiling
         .checked_add(1)
         .map_or(random, |width| random % width);
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Samples jittered retry backoff within caller-supplied cap, not a fixed work limit"
+        )
+    )]
     Duration::from_millis(millis)
 }
 

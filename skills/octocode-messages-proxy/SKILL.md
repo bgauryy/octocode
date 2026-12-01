@@ -1,6 +1,6 @@
 ---
 name: octocode-messages-proxy
-description: "Load this skill first when asked to message another agent or get its reply across Claude, Codex, Cursor, Octocode, Grok, Pi or A2A. Detect the host, route the message and verify delivery."
+description: "Load this skill first when asked to message another agent or get its reply across Claude, Codex, Cursor, Octocode, Grok, Pi, Antigravity or A2A. Detect the host, route the message and verify delivery."
 ---
 
 # Octocode messages proxy
@@ -21,7 +21,7 @@ python3 "$RELAY" detect --workspace "$REPO"
 | Same vendor (Claude or Codex), one message, no reply | `python3 "$RELAY" send --workspace "$REPO" --to claude:SESSION_ID` (or `codex:THREAD_UUID`) `--file msg.txt` |
 | Any live peer in the shared Octocode store, reply needed | Step 3: `ask`. |
 | Same, with no proxy model | `send --session BINDING --to VENDOR:ID --reply-required --file msg.txt` (your binding; any store vendor), then `wait --session BINDING --receipt ID` (the receipt's `id`): it prints `reply` and `outcome`, exit 0 only for `completed`. |
-| Cursor, Grok or Pi with no store binding | [Bind it from its own host](references/routes.md#bind-a-missing-worker), then `ask`. |
+| Cursor, Grok, Antigravity or Pi with no store binding | [Bind it from its own host](references/routes.md#bind-a-missing-worker), then `ask`. |
 | Ongoing relay by hand | [Managed relay](references/managed-relay.md). |
 | Native proxy, A2A cards, Claude cloud, cross-vendor send without a reply | [Other routes](references/routes.md#native-a2a-and-cloud). |
 

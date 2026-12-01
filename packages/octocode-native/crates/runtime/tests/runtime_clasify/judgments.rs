@@ -352,3 +352,75 @@ async fn egress_preview_of_nested_sources_and_images_only_names_their_destinatio
     assert!(sources.received_requests().await.unwrap().is_empty());
     runtime.close().await;
 }
+
+/// Local `resources` (including globs) and `collapse: true` previews expand,
+/// screen, and price offline without sending any provider request.
+#[tokio::test]
+async fn egress_preview_prices_and_screens_local_resources_globs_and_collapsed_kinds() {
+    let server = provider(0).await;
+    let workspace = Workspace::new();
+    let secret = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+    workspace.write("docs/a.md", format!("alpha {secret}\n"));
+    workspace.write("docs/b.md", "beta\n");
+    workspace.write(".env", "PRIVATE_KEY=do-not-leak\n");
+    workspace.write(
+        "logs/app.log",
+        format!("ERROR timeout on shard 1 {secret}\nERROR timeout on shard 2\nINFO booted\n"),
+    );
+    let runtime = clasify_runtime(&workspace, &server, &[]);
+
+    let resources_row = json!({
+        "operation": "evaluate",
+        "preview": true,
+        "resources": {
+            "docs": {"tool": "localFetch", "query": {"path": "docs/*.md"}},
+            "denied": {"tool": "localFetch", "query": {"path": ".env"}}
+        },
+        "questions": {"useful": noul("Is this note useful?")}
+    });
+    let collapse_row = json!({
+        "operation": "evaluate",
+        "preview": true,
+        "collapse": true,
+        "source": {"tool": "localFetch", "query": {"path": "logs/app.log"}},
+        "questions": {"failing": noul("Does this line report an error?")}
+    });
+
+    let out = clasify(&runtime, vec![resources_row, collapse_row]).await;
+
+    let res_preview = &out["results"][0]["data"]["preview"];
+    assert_eq!(res_preview["requestsPlanned"], 2, "{out:#}");
+    assert!(
+        res_preview["inputTokensAtMost"].as_u64().unwrap_or(0) > 0,
+        "{out:#}"
+    );
+    assert!(
+        res_preview["selection"]["captured"]["docs/docs/a.md"].is_object()
+            || res_preview["selection"]["captured"]["docs/a.md"].is_object(),
+        "{out:#}"
+    );
+    assert!(
+        res_preview["selection"]["captured"].get("denied").is_none(),
+        "{out:#}"
+    );
+
+    let col_preview = &out["results"][1]["data"]["preview"];
+    assert!(
+        col_preview["selection"]["units"].as_u64().unwrap_or(0) >= 2,
+        "{out:#}"
+    );
+    assert!(
+        col_preview["requestsPlanned"].as_u64().unwrap_or(0) >= 1,
+        "{out:#}"
+    );
+    assert!(
+        col_preview["inputTokensAtMost"].as_u64().unwrap_or(0) > 0,
+        "{out:#}"
+    );
+
+    for hidden in [secret, "do-not-leak"] {
+        assert!(!out.to_string().contains(hidden), "{out}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+    runtime.close().await;
+}

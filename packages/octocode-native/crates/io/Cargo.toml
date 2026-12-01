@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "The one owner of the primitives Octocode crates share (listed in src/lib.rs)"
+autobins = false
+autotests = false
+autoexamples = false
+autobenches = false
 
 # No doctests: nextest runs the tests (crates/runtime/Cargo.toml).
 [lib]
@@ -20,7 +24,7 @@ hex = { workspace = true }
 # The request's URI and the proxy matcher reqwest's `system-proxy` uses:
 # a network failure names the proxy the client chose.
 http = "1"
-hyper-util = { version = "0.1", default-features = false, features = ["client-proxy", "client-proxy-system"] }
+hyper-util = { workspace = true, features = ["client-proxy", "client-proxy-system"] }
 lru = { workspace = true }
 reqwest = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }

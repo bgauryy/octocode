@@ -271,7 +271,7 @@ fn local_commits_and_refs_are_preserved_before_replacement() {
                     ],
                 );
             }
-            _ => unreachable!(),
+            _ => panic!("unexpected replacement state"),
         }
         let head = git_output(path, &["rev-parse", "HEAD"]);
         let refs = git_output(path, &["for-each-ref"]);

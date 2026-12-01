@@ -341,7 +341,7 @@ use held_whole::outgrew_the_line_buffer;
 /// searcher (built on first use) re-searches the NUL-free bytes before it.
 pub(super) struct FileSearcher<'a, M: Matcher> {
     pub(super) opts: &'a TextSearchOptions,
-    pub(super) matcher: &'a M,
+    pub(super) matcher: M,
     pub(super) searcher: Searcher,
     pub(super) prefix_searcher: Option<Searcher>,
     pub(super) context: SearchContext,
@@ -356,7 +356,7 @@ pub(super) struct FileSearcher<'a, M: Matcher> {
     pub(super) copy: bool,
     /// One matcher per searched term, counted per term by a count view
     /// (empty: no per-term counts).
-    pub(super) terms: &'a [M],
+    pub(super) terms: Vec<M>,
     /// Optional single-pass DFA pre-gate over `terms` (`len >= 4`).
     pub(super) term_set: Option<&'a regex::bytes::RegexSet>,
     /// Which files the search's judge need not judge.
@@ -410,10 +410,11 @@ impl<M: Matcher> FileSearcher<'_, M> {
                 }
             };
             enum SingleRead {
-                Clean(FileOutcome),
-                Served(crate::types::ServedText, bool),
+                Clean,
+                Served(crate::types::ServedText, bool, Option<u32>),
                 Fallback,
             }
+            let mut clean_outcome: Option<FileOutcome> = None;
             let stamped = std::sync::Arc::clone(stamped);
             let settled = crate::stamp::SourceStamp::settled(meta, settle_now);
             let keep_unmatched = self.opts.output == crate::types::SearchOutput::FilesWithoutMatch;
@@ -425,7 +426,17 @@ impl<M: Matcher> FileSearcher<'_, M> {
                     let utf16 = crate::text::has_utf16_bom(raw_bytes);
                     let raw_utf8_bom = !utf16 && crate::text::bom_len(raw_bytes) > 0;
                     if let Some(served) = stamped(path, settled, raw_bytes) {
-                        return Ok(SingleRead::Served(served, raw_utf8_bom));
+                        let raw_lines = if !crate::text::has_utf16_bom(raw_bytes)
+                            && memchr::memchr(0, raw_bytes).is_none()
+                            && crate::text::sniff(raw_bytes) == crate::text::BinaryVerdict::Text
+                        {
+                            let nl = memchr::memchr_iter(b'\n', raw_bytes).count();
+                            let tail = usize::from(!raw_bytes.is_empty() && !raw_bytes.ends_with(b"\n"));
+                            u32::try_from(nl.saturating_add(tail)).ok()
+                        } else {
+                            None
+                        };
+                        return Ok(SingleRead::Served(served, raw_utf8_bom, raw_lines));
                     }
                     let mut work = self.work;
                     if utf16 {
@@ -439,23 +450,33 @@ impl<M: Matcher> FileSearcher<'_, M> {
                         self.read.restart();
                         self.read.feed(raw_bytes);
                         self.read.ended();
-                    } else if !outcome.binary
+                    }
+                    if !outcome.binary
                         && !outcome.opaque
                         && let Some(settled_stamp) = settled
                         && !crate::search::trigram_index::has_entry(path, settled_stamp, true)
                         && crate::text::unchanged_since(file, meta)
                     {
-                        crate::search::trigram_index::record_clean_judged(
+                        crate::search::trigram_index::record_clean_judged_with(
                             path,
                             settled_stamp,
                             raw_bytes,
+                            self.opts.index_store.as_deref(),
                         );
                     }
-                    Ok(SingleRead::Clean(outcome))
+                    clean_outcome = Some(outcome);
+                    Ok(SingleRead::Clean)
                 })?;
             match pass {
-                SingleRead::Clean(outcome) => return Ok(outcome),
-                SingleRead::Served(served, raw_utf8_bom) => {
+                SingleRead::Clean => {
+                    if len < crate::memory::THREAD_SCRATCH_BYTES {
+                        ticket.cancel_relief();
+                    }
+                    if let Some(outcome) = clean_outcome {
+                        return Ok(outcome);
+                    }
+                }
+                SingleRead::Served(served, raw_utf8_bom, raw_lines) => {
                     ticket.shrink_to(served.text.len());
                     let mut work = self.work;
                     if crate::text::has_utf16_bom(&served.text) {
@@ -466,6 +487,21 @@ impl<M: Matcher> FileSearcher<'_, M> {
                     outcome.masked = served.masked_spans();
                     if outcome.matched_lines > 0 {
                         outcome.utf8_bom = raw_utf8_bom;
+                    }
+                    if !outcome.binary
+                        && !outcome.opaque
+                        && let Some(settled_stamp) = settled
+                        && !crate::search::trigram_index::has_entry(path, settled_stamp, true)
+                        && crate::text::unchanged_since(file, meta)
+                    {
+                        crate::search::trigram_index::record_served_judged_with(
+                            path,
+                            settled_stamp,
+                            &served.text,
+                            outcome.masked,
+                            raw_lines,
+                            self.opts.index_store.as_deref(),
+                        );
                     }
                     drop(ticket);
                     return Ok(outcome);
@@ -673,7 +709,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
         }
         let work = self.work_for(file)?;
         let mut tap = SourceTap::new((file, path), self.copy, self.cancelled, &mut self.read);
-        let mut sink = CollectSink::new(self.matcher, work, (self.stop, self.held), self.terms);
+        let mut sink = CollectSink::new(&self.matcher, work, (self.stop, self.held), &self.terms);
         sink.term_set = self.term_set;
         sink.cancelled = self.cancelled;
         sink.test_code = self.opts.test_code.as_ref().map(|scope| (scope, path));
@@ -688,7 +724,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
         // never used, and multiline reads the whole file under the heap limit.
         if let Err(error) = self
             .searcher
-            .search_reader(self.matcher, &mut tap, &mut sink)
+            .search_reader(&self.matcher, &mut tap, &mut sink)
         {
             if !outgrew_the_line_buffer(&error) {
                 return Err(error);
@@ -726,8 +762,12 @@ impl<M: Matcher> FileSearcher<'_, M> {
         let prefix_searcher = self
             .prefix_searcher
             .get_or_insert_with(|| build_searcher(opts, context, BinaryDetection::none()));
-        let mut prefix_sink =
-            CollectSink::new(self.matcher, self.work, (self.stop, self.held), self.terms);
+        let mut prefix_sink = CollectSink::new(
+            &self.matcher,
+            self.work,
+            (self.stop, self.held),
+            &self.terms,
+        );
         prefix_sink.term_set = self.term_set;
         prefix_sink.cancelled = self.cancelled;
         prefix_sink.test_code = self.opts.test_code.as_ref().map(|scope| (scope, path));
@@ -738,7 +778,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
             .inspect_deferred
             .as_ref()
             .map(|inspect| (inspect, path));
-        prefix_searcher.search_slice(self.matcher, &prefix, &mut prefix_sink)?;
+        prefix_searcher.search_slice(&self.matcher, &prefix, &mut prefix_sink)?;
         let mut outcome = FileOutcome::from(prefix_sink);
         outcome.binary = true;
         outcome.opaque = is_leading_binary(&prefix, outcome.matched_lines > 0);
@@ -751,8 +791,12 @@ impl<M: Matcher> FileSearcher<'_, M> {
     /// the file. Only for a search with no per-file scope ([`super::listable`]).
     pub(super) fn search_held(&mut self, text: Searched<'_>) -> std::io::Result<FileOutcome> {
         let Searched { bytes, written } = text;
-        let mut sink =
-            CollectSink::new(self.matcher, self.work, (self.stop, self.held), self.terms);
+        let mut sink = CollectSink::new(
+            &self.matcher,
+            self.work,
+            (self.stop, self.held),
+            &self.terms,
+        );
         sink.term_set = self.term_set;
         sink.cancelled = self.cancelled;
         sink.written = written;
@@ -765,8 +809,11 @@ impl<M: Matcher> FileSearcher<'_, M> {
         if inverted {
             sink.inverted_over = Some(bytes);
         }
-        self.searcher
-            .search_reader(self.matcher, filled.as_deref().unwrap_or(bytes), &mut sink)?;
+        self.searcher.search_reader(
+            &self.matcher,
+            filled.as_deref().unwrap_or(bytes),
+            &mut sink,
+        )?;
         let offset = sink
             .binary_offset
             .filter(|offset| *offset != 0 && *offset <= MAX_BINARY_PREFIX_BYTES);
@@ -779,8 +826,12 @@ impl<M: Matcher> FileSearcher<'_, M> {
         let prefix_searcher = self
             .prefix_searcher
             .get_or_insert_with(|| build_searcher(opts, context, BinaryDetection::none()));
-        let mut prefix_sink =
-            CollectSink::new(self.matcher, self.work, (self.stop, self.held), self.terms);
+        let mut prefix_sink = CollectSink::new(
+            &self.matcher,
+            self.work,
+            (self.stop, self.held),
+            &self.terms,
+        );
         prefix_sink.term_set = self.term_set;
         prefix_sink.cancelled = self.cancelled;
         prefix_sink.written = written;
@@ -791,7 +842,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
             prefix_sink.inverted_over = Some(prefix);
         }
         prefix_searcher.search_slice(
-            self.matcher,
+            &self.matcher,
             filled_prefix.unwrap_or(prefix),
             &mut prefix_sink,
         )?;

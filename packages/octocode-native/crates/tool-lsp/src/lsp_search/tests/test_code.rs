@@ -24,7 +24,7 @@ fn sites() -> Sites {
     )
     .expect("lib.rs");
     let at = |name: &str, line: u32| {
-        let uri = octocode_engine::lsp::uri::path_to_uri(&root.join(name).to_string_lossy())
+        let uri = octocode_lsp::uri::path_to_uri(&root.join(name).to_string_lossy())
             .expect("uri");
         serde_json::json!({
             "uri": uri,
@@ -42,7 +42,7 @@ fn sites() -> Sites {
 
 async fn reference_files(test_code: Option<&str>) -> (serde_json::Value, std::path::PathBuf) {
     let (_dir, root, paths, found) = sites();
-    let uri = octocode_engine::lsp::uri::path_to_uri(&root.join("src/a.ts").to_string_lossy())
+    let uri = octocode_lsp::uri::path_to_uri(&root.join("src/a.ts").to_string_lossy())
         .expect("uri");
     let mut input = serde_json::json!({
         "operation": "references", "path": uri, "symbolName": "foo", "line": 1, "view": "files"
@@ -209,7 +209,7 @@ fn a_parent_that_cannot_be_read_leaves_the_row_partial() {
         .open(root.join("src/lib.rs"))
         .and_then(|file| file.set_len(over))
         .expect("sparse parent");
-    let uri = octocode_engine::lsp::uri::path_to_uri(&root.join("src/sub.rs").to_string_lossy())
+    let uri = octocode_lsp::uri::path_to_uri(&root.join("src/sub.rs").to_string_lossy())
         .expect("uri");
     let mut found = vec![serde_json::json!({
         "uri": uri,

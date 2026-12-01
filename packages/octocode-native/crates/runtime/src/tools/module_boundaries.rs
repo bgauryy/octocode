@@ -81,7 +81,7 @@ const ENGINE_LAYERS: &[&[&str]] = &[
     &["minify"],
     &["security"],
     &["search"],
-    &["fact_scan", "lsp", "structural"],
+    &["fact_scan", "structural"],
 ];
 
 /// Whether `path` is mounted only for tests: it, or a module above it, is

@@ -266,7 +266,8 @@ fn narrow_walk<T>(
 /// them, from a [`narrow_walk`]. `None` when only the whole walk can tell, or a
 /// Rust macro body declares the name; the calls alone are unknown when a macro
 /// body calls it.
-pub(crate) fn named_sites_from_tree(
+#[must_use]
+pub fn named_sites_from_tree(
     content: &str,
     file_path: &str,
     extension: &str,

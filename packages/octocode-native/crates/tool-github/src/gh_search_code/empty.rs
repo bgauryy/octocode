@@ -39,11 +39,18 @@ pub(super) async fn page(
     let hints = code_output::empty_hints(query, default_branch);
     if !unindexed && !hints.is_empty() {
         octocode_runtime_base::response::result::add_hints(value, hints);
-        if value["calls"].get("read").is_none()
-            && code_output::unsearched_ref(query, default_branch).is_some()
-            && let Some(read) = leads::unsearched_ref_read(query)
-        {
-            value["calls"]["read"] = read;
+        if query.path.is_some() && code_output::unsearched_ref(query, default_branch).is_some() {
+            octocode_tools_shared::gh_shared::ensure_calls(value);
+            if value["calls"].get("read").is_none()
+                && let Some(read) = leads::unsearched_ref_read(query)
+            {
+                value["calls"]["read"] = read;
+            }
+            if value["calls"].get("cloneRef").is_none()
+                && let Some(clone) = leads::unsearched_ref_clone(query, None)
+            {
+                value["calls"]["cloneRef"] = clone;
+            }
         }
     }
     let keywords: Vec<&str> = query

@@ -143,7 +143,7 @@ pub(super) fn install_hint(receipt: Option<&Value>, error: &str) -> Option<Strin
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(command);
-    let hint = octocode_engine::lsp::config::install_hint(name)?;
+    let hint = octocode_lsp::config::install_hint(name)?;
     (!error.contains(&hint)).then(|| format!("No {name} server answered: {hint}."))
 }
 

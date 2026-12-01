@@ -55,13 +55,9 @@ impl Continuation {
 
     #[track_caller]
     fn from_query(query: ToolQuery, related: bool) -> Self {
-        let Some(tool) = ToolId::from_name(query.tool_name()) else {
-            unreachable!("a generated ToolQuery variant names a runtime tool");
-        };
-        let row = match query.to_value() {
-            Ok(row) => row,
-            Err(error) => unreachable!("a generated query is plain data: {error}"),
-        };
+        let tool = ToolId::from_query(&query);
+        let row = query.to_value().unwrap_or(Value::Null);
+        debug_assert!(row.is_object(), "a generated query serializes as an object");
         Self::new(tool, serde_json::json!({"queries": [row]}), related)
     }
 

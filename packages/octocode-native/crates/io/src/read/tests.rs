@@ -1,4 +1,4 @@
-use super::{read_limited, read_limited_async};
+use super::{read_file_limited, read_limited, read_limited_async, read_string_limited};
 
 #[test]
 fn input_at_the_limit_is_read_and_one_byte_more_is_reported() {
@@ -40,4 +40,32 @@ fn a_failing_reader_is_an_io_error() {
         }
     }
     assert!(read_limited(Broken, 8).is_err());
+}
+
+#[test]
+fn bounded_file_and_string_readers_enforce_limit_and_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.txt");
+    octocode_io_test_write(&path, b"hello");
+    assert_eq!(
+        read_file_limited(&path, 5).unwrap(),
+        Some(b"hello".to_vec())
+    );
+    assert_eq!(read_file_limited(&path, 4).unwrap(), None);
+    assert_eq!(
+        read_string_limited(&path, 5).unwrap(),
+        Some("hello".to_owned())
+    );
+    assert_eq!(read_string_limited(&path, 4).unwrap(), None);
+}
+
+fn octocode_io_test_write(path: &std::path::Path, bytes: &[u8]) {
+    use std::io::Write as _;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    f.write_all(bytes).unwrap();
 }

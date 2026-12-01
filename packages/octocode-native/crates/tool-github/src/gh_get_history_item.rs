@@ -73,6 +73,53 @@ const DEFAULT_TEXT_WINDOW: usize =
 pub use graphql::{PullRequestWarm, warm_pull_requests};
 use octocode_contract_types::GhGetHistoryItemQuery;
 pub use output::Output;
+
+/// Movable ref `query` resolves unconditionally before its history read: a
+/// `compare` row's same-repo non-SHA `headRef`, or a `commit` row's non-SHA
+/// `ref` when filters or later pages span provider batches.
+pub fn warm_ref_target(query: &Value) -> Option<octocode_tools_shared::gh_shared::WarmTarget> {
+    let item = GhGetHistoryItemQuery::deserialize(query).ok()?;
+    let owner = gh_get_history_item_query::owner(&item);
+    let repo = gh_get_history_item_query::repo(&item);
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    match gh_get_history_item_query::operation(&item) {
+        ItemOperation::Compare => {
+            let head = gh_get_history_item_query::head(&item)?;
+            if head.contains(':') || octocode_github::is_full_sha(head) {
+                return None;
+            }
+            let target = octocode_tools_shared::gh_shared::WarmTarget {
+                owner: owner.to_owned(),
+                repo: repo.to_owned(),
+                reference: Some(head.to_owned()),
+                path: String::new(),
+            };
+            target.resolves().then_some(target)
+        }
+        ItemOperation::Commit => {
+            let reference = gh_get_history_item_query::reference(&item)?;
+            if octocode_github::is_full_sha(reference) {
+                return None;
+            }
+            let spans = gh_get_history_item_query::page(&item).unwrap_or(1) > 1
+                || gh_get_history_item_query::has_file_filter(&item)
+                || gh_get_history_item_query::match_strings(&item).is_some();
+            if !spans {
+                return None;
+            }
+            let target = octocode_tools_shared::gh_shared::WarmTarget {
+                owner: owner.to_owned(),
+                repo: repo.to_owned(),
+                reference: Some(reference.to_owned()),
+                path: String::new(),
+            };
+            target.resolves().then_some(target)
+        }
+        _ => None,
+    }
+}
 use sections::Section;
 use source::Source;
 

@@ -438,7 +438,7 @@ fn evaluate_answers_name_their_type_by_key_only() {
         judged: Ok(judged), ..
     } = answered_by("jev-1.14.0", 0.9)
     else {
-        unreachable!()
+        panic!("unexpected row")
     };
     let out = reply::answered(&row, judged, None, None);
     assert_eq!(

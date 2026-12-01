@@ -184,9 +184,155 @@ pub enum Streaming {
     Stale,
 }
 
+/// Underlying candidate source of [`Feeder`]: either a live [`OrderedWalk`]
+/// or a zero-syscall replay of [`crate::search::walk::WalkSnapshot`].
+enum FeederWalk<'s> {
+    Live(OrderedWalk<Verdict>),
+    Snapshot {
+        snapshot: &'s crate::search::walk::WalkSnapshot,
+        cursor: usize,
+        max_depth: Option<usize>,
+        skip_deeper_than: Option<u32>,
+        ended: bool,
+    },
+}
+
+impl FeederWalk<'_> {
+    fn ended(&self) -> bool {
+        match self {
+            Self::Live(walk) => walk.ended(),
+            Self::Snapshot { ended, .. } => *ended,
+        }
+    }
+
+    fn seek_after(&mut self, after: &[Vec<u8>], judge: &mut StreamJudge<'_>) {
+        if let Self::Live(walk) = self {
+            walk.seek_after(after, judge);
+        }
+    }
+
+    fn next(&mut self, judge: &mut StreamJudge<'_>) -> Option<PathBuf> {
+        use crate::search::walk::{Judge as _, Probe, SkipReason, Skipped, SnapshotStep, Step};
+
+        match self {
+            Self::Live(walk) => walk.next(judge),
+            Self::Snapshot {
+                snapshot,
+                cursor,
+                max_depth,
+                skip_deeper_than,
+                ended,
+            } => {
+                let steps = snapshot.steps();
+                while *cursor < steps.len() {
+                    if judge.halted() {
+                        return None;
+                    }
+                    let step = &steps[*cursor];
+                    *cursor += 1;
+                    if let Some(cut) = *skip_deeper_than {
+                        if step.depth() > cut {
+                            continue;
+                        }
+                        *skip_deeper_than = None;
+                    }
+                    match step {
+                        SnapshotStep::Error { message, .. } => {
+                            judge.failed(message.to_string());
+                        }
+                        SnapshotStep::LeftOut {
+                            reason,
+                            rel_path,
+                            depth,
+                            is_dir,
+                            file_type,
+                            ..
+                        } => {
+                            if max_depth.is_some_and(|max| *depth as usize > max) {
+                                if *is_dir {
+                                    *skip_deeper_than = Some(*depth);
+                                }
+                                continue;
+                            }
+                            let path = snapshot.resolve(rel_path);
+                            if judge.prunes(&path, *is_dir) {
+                                if *is_dir {
+                                    *skip_deeper_than = Some(*depth);
+                                }
+                                continue;
+                            }
+                            match reason {
+                                SkipReason::Ignored => {
+                                    judge.note_left_rule(path, Skipped::Ignored, *is_dir);
+                                }
+                                SkipReason::Hidden => {
+                                    judge.note_left_rule(path, Skipped::Hidden, *is_dir);
+                                }
+                                SkipReason::Pruned => {
+                                    judge.note_left_pruned(path, *file_type);
+                                }
+                            }
+                            if *is_dir {
+                                *skip_deeper_than = Some(*depth);
+                            }
+                        }
+                        SnapshotStep::Entry {
+                            rel_path,
+                            depth,
+                            file_type,
+                        } => {
+                            let path = snapshot.resolve(rel_path);
+                            let is_dir = file_type.is_some_and(|ft| ft.is_dir());
+                            if *depth > 0 && max_depth.is_some_and(|max| *depth as usize > max) {
+                                if is_dir {
+                                    *skip_deeper_than = Some(*depth);
+                                }
+                                continue;
+                            }
+                            if *depth > 0 && judge.prunes(&path, is_dir) {
+                                if is_dir {
+                                    *skip_deeper_than = Some(*depth);
+                                }
+                                continue;
+                            }
+                            let probe = Probe {
+                                path: &path,
+                                depth: *depth as usize,
+                                file_type: *file_type,
+                            };
+                            match judge.judge(probe, Verdict::Open) {
+                                Step::End => {
+                                    *ended = true;
+                                    return None;
+                                }
+                                Step::Skip => {
+                                    if is_dir && *depth > 0 {
+                                        *skip_deeper_than = Some(*depth);
+                                    }
+                                }
+                                Step::Enter => {
+                                    if max_depth == &Some(*depth as usize) {
+                                        *skip_deeper_than = Some(*depth);
+                                    }
+                                }
+                                Step::Emit => return Some(path),
+                            }
+                        }
+                    }
+                }
+                for msg in snapshot.unreadable_ignore_files() {
+                    judge.failed(msg.clone());
+                }
+                *ended = true;
+                None
+            }
+        }
+    }
+}
+
 /// The lazy walk, in walk order: it hands each candidate file its index.
 struct Feeder<'a> {
-    walk: OrderedWalk<Verdict>,
+    walk: FeederWalk<'a>,
     judge: StreamJudge<'a>,
     /// The index the next candidate gets.
     next: usize,
@@ -255,7 +401,7 @@ struct Commit {
 }
 
 /// Run one traversal stream of the linear engine.
-pub(super) fn run<M: Matcher + Sync>(
+pub(super) fn run<M: Matcher + Clone + Sync>(
     opts: &TextSearchOptions,
     mode: Mode,
     matchers: (&M, &[M]),
@@ -287,13 +433,23 @@ pub(super) fn run<M: Matcher + Sync>(
     let (threads, reading, opening) = budget(room);
     scope.open_gate = (opening < threads).then(|| OpenGate::new(opening));
     let root = Path::new(&opts.path);
+    let max_depth_walk = opts.max_depth.map(|max_depth| max_depth as usize + 1);
     let mut feeder = Feeder {
         // The walker's depth counts the root as 0, the contract's as -1.
-        walk: OrderedWalk::new(
-            root,
-            opts.max_depth.map(|max_depth| max_depth as usize + 1),
-            reading,
-        ),
+        walk: match opts
+            .walk_snapshot
+            .as_deref()
+            .filter(|_| anchor.after.is_none() && first == 0)
+        {
+            Some(snapshot) => FeederWalk::Snapshot {
+                snapshot,
+                cursor: 0,
+                max_depth: max_depth_walk,
+                skip_deeper_than: None,
+                ended: false,
+            },
+            None => FeederWalk::Live(OrderedWalk::new(root, max_depth_walk, reading)),
+        },
         judge: StreamJudge::new(&scope, &path_filter, first),
         next: first,
         from,
@@ -435,6 +591,9 @@ pub(super) fn run<M: Matcher + Sync>(
         after,
         released: saturating_u32(commit.next),
     };
+    if let Some(store) = opts.index_store.as_deref() {
+        store.flush();
+    }
     finish(
         &scope,
         &state,

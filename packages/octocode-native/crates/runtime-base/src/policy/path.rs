@@ -137,7 +137,7 @@ impl PathPolicy {
 
     /// The global ignore rules every walk of this call applies.
     pub fn global_ignore(&self) -> octocode_engine::search::walk::GlobalIgnore {
-        self.global_ignore
+        self.global_ignore.clone()
     }
 
     /// This policy with `root` closed: nothing under it is read, even inside

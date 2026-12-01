@@ -212,12 +212,13 @@ pub(crate) fn search_files_with_budget(
         &include.unwrap_or_default(),
         &exclude.unwrap_or_default(),
     )?;
+    let global_for_prune = global_ignore.clone();
     let (mut candidate_files, walk_errors, walk_skipped) = collect_files(
         &root,
         &Walked {
             globs: &globs,
             defaults: default_exclude_dir
-                .map(|names| Prune::new(names).at_with(&root, global_ignore)),
+                .map(|names| Prune::new(names).at_with(&root, global_for_prune)),
             global_ignore,
             ignore,
             max_depth,
@@ -227,6 +228,13 @@ pub(crate) fn search_files_with_budget(
         stop,
     )?;
     let scan_truncated = candidate_files.len() > max_files;
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Cap at max_files+1 probe after recording scan_truncated for disclosure and continuation"
+        )
+    )]
     candidate_files.truncate(max_files);
     // Walk order is stable, so the leading candidates an earlier window
     // evaluated are exactly these.

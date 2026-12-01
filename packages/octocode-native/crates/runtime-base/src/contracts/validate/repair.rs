@@ -155,19 +155,28 @@ fn fill<'a>(
 /// Several fields may take it (`rule: "identifier"` fits `pattern` and
 /// `kind`); the error line lists them all, and the example shows the first.
 fn in_first_taking_field(schema: &Value, defs: &Value, received: &Value) -> Option<Value> {
-    if !received.is_string() {
+    if !(received.is_string() || received.is_number() || received.is_boolean()) {
         return None;
     }
-    super::super::property_order(schema, defs)
+    let taking = super::super::property_order(schema, defs)
         .into_iter()
-        .find(|name| {
+        .filter(|name| {
             // Every part of a composed schema that declares the field must
             // take the value (a part may forbid the field: `{"not": {}}`).
             super::super::child_schemas(schema, defs, name)
                 .into_iter()
                 .all(|property| takes_scalar(property, defs, received, 0))
         })
-        .map(|name| serde_json::json!({ name: received }))
+        .collect::<Vec<_>>();
+    let chosen = if received.is_string() {
+        taking.first().copied()
+    } else {
+        match taking.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    };
+    chosen.map(|name| serde_json::json!({ name: received }))
 }
 
 /// Whether `schema`, through references and unions, takes the scalar

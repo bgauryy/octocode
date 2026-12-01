@@ -679,14 +679,20 @@ export async function run(connection: CheckSession, input?: unknown) {
       foreground() {
         return this.send('Page.bringToFront');
       },
-      send(method: string, params?: Payload, sessionId?: string) {
+      send(
+        method: string,
+        params?: Payload,
+        sessionId?: string,
+        options?: { timeoutMs?: number }
+      ) {
         const remaining =
           stepDeadline === null ? Infinity : stepDeadline - Date.now();
         if (remaining <= 0)
           return Promise.reject(
             new Error(`Browser step deadline exceeded before ${method}`)
           );
-        const commandMs = plan.commandMs ?? plan.waitMs ?? 8000;
+        const commandMs =
+          options?.timeoutMs ?? plan.commandMs ?? plan.waitMs ?? 8000;
         const timeoutMs = Math.min(commandMs, remaining);
         const invoke = () =>
           currentTransport().send(method, params, sessionId, { timeoutMs });

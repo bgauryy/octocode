@@ -511,7 +511,68 @@ fn a_line_first_hit_prints_as_the_hit_it_stands_for() {
     .expect("lines");
     assert_eq!(strings.out, objects.out);
     assert_eq!(strings.notes, objects.notes);
-    assert!(strings.out.contains("fn b(x)"), "{}", strings.out);
+    assert_eq!(
+        strings.out,
+        "src/a.js\n3:fn a()\n9:fn b(x)\tok\n# commitSha: abc"
+    );
+}
+
+#[test]
+fn gh_search_code_prints_rg_lines_with_declarations_context_and_unresolved_files() {
+    let query = json!({"queries": [{"owner": "dtolnay", "repo": "itoa", "keywords": ["Buffer"]}]});
+    let output = json!({
+        "results": [{
+            "index": 0,
+            "data": {
+                "files": [
+                    {
+                        "path": "README.md",
+                        "declarations": ["26\tsection Example (end 37)"],
+                        "matches": ["30\t    let mut buffer = itoa::Buffer::new();"]
+                    },
+                    {
+                        "path": "src/lib.rs",
+                        "declarations": [
+                            "72\tstruct Buffer (end 74)",
+                            "93\timpl Buffer (end 114)"
+                        ],
+                        "matches": [
+                            "21\t//! ```",
+                            "22\t//! let mut buffer = itoa::Buffer::new();",
+                            "23\t//! let printed = buffer.format(128u64);",
+                            "72\tpub struct Buffer {",
+                            "98\t    pub fn new() -> Buffer {"
+                        ],
+                        "matchedLines": [22, 72, 98]
+                    },
+                    {
+                        "path": "vendor/huge.min.js",
+                        "lineResolved": false
+                    }
+                ],
+                "commitSha": "9339ca99a43c550b5ee36e2afe524d1c90413461"
+            }
+        }]
+    });
+    let lines = render(ToolId::GhSearchCode, &output, &query, None).expect("lines");
+    assert_eq!(
+        lines.out,
+        [
+            "README.md:30:    let mut buffer = itoa::Buffer::new();  [26\tsection Example (end 37)]",
+            "",
+            "src/lib.rs",
+            "21-//! ```",
+            "22://! let mut buffer = itoa::Buffer::new();",
+            "23-//! let printed = buffer.format(128u64);",
+            "--",
+            "72:pub struct Buffer {  [declares 72\tstruct Buffer (end 74)]",
+            "--",
+            "98:    pub fn new() -> Buffer {  [93\timpl Buffer (end 114)]",
+            "vendor/huge.min.js  [lineResolved false]",
+            "# commitSha: 9339ca99a43c550b5ee36e2afe524d1c90413461",
+        ]
+        .join("\n")
+    );
 }
 
 /// A localSearch span equal to the query's one term leaves out its `value`

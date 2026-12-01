@@ -2,7 +2,7 @@
 //! field (a model filling every slot), and the fields a row's form takes no
 //! meaning from (`unique` outside `view:"matchOnly"`, `sort` on a tree, a
 //! field of another operation): each dropped and said as
-//! "<field> dropped: it needs <condition>".
+//! `"<field> dropped: it needs <condition>"`.
 
 use serde_json::{Map, Value};
 

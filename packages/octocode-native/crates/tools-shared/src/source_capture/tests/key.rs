@@ -45,28 +45,28 @@ impl SourceReader for Keying {
         &self.security
     }
     fn config(&self) -> &ConfigOutput {
-        unreachable!("keying reads no config")
+        panic!("keying reads no config")
     }
     fn limits(&self) -> &RuntimeLimits {
-        unreachable!("keying reads no limits")
+        panic!("keying reads no limits")
     }
     fn home(&self) -> &Path {
-        unreachable!("keying reads no home")
+        panic!("keying reads no home")
     }
     fn handle(&self) -> &tokio::runtime::Handle {
-        unreachable!("keying runs nothing")
+        panic!("keying runs nothing")
     }
     fn availability(&self) -> &ToolAvailability {
-        unreachable!("keying checks no availability")
+        panic!("keying checks no availability")
     }
     fn evaluator(&self) -> &Evaluator {
-        unreachable!("keying judges nothing")
+        panic!("keying judges nothing")
     }
     fn output(
         &self,
         _tool: ToolId,
     ) -> &'static dyn octocode_runtime_base::response::output::ToolOutput {
-        unreachable!("this fake finishes no tool output")
+        panic!("this fake finishes no tool output")
     }
     fn execute(
         &self,
@@ -74,36 +74,36 @@ impl SourceReader for Keying {
         _: &CheckedQuery,
         _: &ExecutionContext,
     ) -> Result<DomainResult, ExecutionError> {
-        unreachable!("keying runs no row")
+        panic!("keying runs no row")
     }
     fn artifact_preview_destinations(
         &self,
         _: &octocode_contract_types::ArtifactSearchQuery,
     ) -> Result<Vec<Value>, ClassificationError> {
-        unreachable!("keying previews no source")
+        panic!("keying previews no source")
     }
     fn retained_github_identity(
         &self,
         _: &ExecutionContext,
     ) -> Result<Option<String>, ClassificationError> {
-        unreachable!("keying reads no identity")
+        panic!("keying reads no identity")
     }
     fn validate_retained_github_identity(
         &self,
         _: Option<&str>,
         _: &ExecutionContext,
     ) -> Result<(), ClassificationError> {
-        unreachable!("keying checks no identity")
+        panic!("keying checks no identity")
     }
     fn text_capture_limit(&self) -> usize {
-        unreachable!("keying captures nothing")
+        panic!("keying captures nothing")
     }
     fn capture_local_text(
         &self,
         _: &Value,
         _: &ExecutionContext,
     ) -> Result<(String, PathBuf, String), ClassificationError> {
-        unreachable!("keying captures nothing")
+        panic!("keying captures nothing")
     }
     fn capture_github_content(
         &self,
@@ -111,7 +111,7 @@ impl SourceReader for Keying {
         _: &ExecutionContext,
         _: usize,
     ) -> Result<octocode_github::ContentResponse, ClassificationError> {
-        unreachable!("keying captures nothing")
+        panic!("keying captures nothing")
     }
 }
 

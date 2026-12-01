@@ -28,7 +28,7 @@ command = [
     "-p", "octocode-tools-shared", "-p", "octocode-tool-graph", "-p", "octocode-tool-lsp",
     "-p", "octocode-tool-github", "-p", "octocode-tool-local", "-p", "octocode-tool-ast",
     "-p", "octocode-tool-packages", "-p", "octocode-tool-clasify", "-p", "octocode-github",
-    "-p", "octocode-io", "-p", "octocode-cli", "-p", "octocode-engine",
+    "-p", "octocode-io", "-p", "octocode-cli", "-p", "octocode-engine", "-p", "octocode-lsp",
     "-p", "octocode-contract-types", "-p", "octocode-test-support", "--features",
     "octocode-native/dev-unify",
 ]

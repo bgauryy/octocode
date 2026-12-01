@@ -95,7 +95,7 @@ async fn exact_lookups_parse_one_row_per_registry() {
             ArtifactType::Crates => crates::crates(&q, &state, &client).await,
             ArtifactType::Packagist => packagist::packagist(&q, &state, &client).await,
             ArtifactType::Rubygems => rubygems::rubygems(&q, &state, &client).await,
-            other => unreachable!("no exact-lookup case for {other:?}"),
+            other => panic!("no exact-lookup case for {other:?}"),
         }
         .unwrap_or_else(|error| panic!("{name}: {error:?}"));
         assert_eq!(page.artifacts.len(), 1, "{name}");

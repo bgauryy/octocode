@@ -732,11 +732,7 @@ pub(super) fn judge_kinds(
         })
         .collect::<Vec<_>>();
     if units.is_empty() {
-        return RowOutcome::Units(Err(ClassificationError::new(
-            ErrorCode::ClassificationContextEmpty,
-            "The source holds no line to judge; nothing was sent.",
-            "Check the path and the ranges.",
-        )));
+        return RowOutcome::Units(Err(empty_kinds_error()));
     }
     let named = u64::try_from(units.len()).unwrap_or(u64::MAX);
     match judge(
@@ -1064,6 +1060,32 @@ pub(super) fn preview_items_price(
     items: &[Value],
 ) -> reply::Price {
     price_units(evaluator, row, item_units(items))
+}
+
+/// Error when a `collapse` source contains no lines to judge.
+pub(super) fn empty_kinds_error() -> ClassificationError {
+    ClassificationError::new(
+        ErrorCode::ClassificationContextEmpty,
+        "The source holds no line to judge; nothing was sent.",
+        "Check the path and the ranges.",
+    )
+}
+
+/// [`preview_price`] for the collapsed line kinds of a whole file or text.
+pub(super) fn preview_kinds_price(
+    evaluator: &Evaluator,
+    row: &Row,
+    kinds: Vec<super::kinds::Kind>,
+) -> reply::Price {
+    let units = kinds
+        .into_iter()
+        .map(|kind| Unit {
+            key: kind.line.to_string(),
+            state: Some(kind.state),
+            scoped: false,
+        })
+        .collect();
+    price_units(evaluator, row, units)
 }
 
 fn price_units(evaluator: &Evaluator, row: &Row, mut units: Vec<Unit>) -> reply::Price {

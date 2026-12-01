@@ -1,7 +1,7 @@
 //! The opt-in SCIP tier of a build: consent, spawns, cache, fallback and the
 //! build identity. The indexer is a stand-in script; no real index is run.
 use super::*;
-use octocode_engine::lsp::config::LspDiscoveryOptions;
+use octocode_lsp::config::LspDiscoveryOptions;
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::test_support::{Fixture, workspace_policy};
 

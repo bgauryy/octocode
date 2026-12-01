@@ -404,7 +404,9 @@ impl<'a> Verdicts<'a> {
 
 /// The last line of `file` that spells `pattern` (later rules win).
 fn rule_line(file: &Path, pattern: &str) -> Option<usize> {
-    let text = std::fs::read_to_string(file).ok()?;
+    let text = octocode_io::read::read_string_limited(file, 4 * 1024 * 1024)
+        .ok()
+        .flatten()?;
     text.lines()
         .enumerate()
         .filter(|(_, line)| line.trim_end() == pattern)

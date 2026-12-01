@@ -336,7 +336,7 @@ fn repeated_saved_answers_start_their_server_once() {
     ) else {
         panic!("the file has a server");
     };
-    let key = octocode_engine::lsp::pool::canonical_lsp_key(&target.config).expect("key");
+    let key = octocode_lsp::pool::canonical_lsp_key(&target.config).expect("key");
     assert!(
         execution
             .prewarm_state

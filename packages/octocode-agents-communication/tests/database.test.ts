@@ -57,7 +57,7 @@ test('typed column reads return SQLite values and refuse a column of another typ
 
 test('a non-current schema is refused unchanged rather than migrated', t => {
   const { workspace, file } = currentSession(t);
-  const unsupported = database.schema().schemaVersion - 1;
+  const unsupported = database.schema().schemaVersion + 1;
   const source = new DatabaseSync(file);
   source.exec(`PRAGMA user_version=${unsupported}`);
   source.close();
@@ -138,7 +138,7 @@ test('a database created by TypeScript uses the current schema and parts columns
   assert.equal(info.compatible, true);
   assert.equal(info.schemaSha256, database.schema().schemaSha256);
   assert.equal(info.schemaVersion, database.schema().schemaVersion);
-  assert.ok(info.schemaVersion > 7);
+  assert.equal(info.schemaVersion, 1);
   assert.equal(info.applicationId, database.schema().applicationId);
   const messageColumns = database.query(db, 'PRAGMA table_info(messages)').map(row => row.name);
   assert.ok(messageColumns.includes('parts'));
@@ -279,7 +279,8 @@ test('exporting writes a verified, never-overwriting snapshot the current runtim
   assert.equal(result.sha256, sha256(destination));
   assert.equal(result.bytes, statSync(destination).size);
   assert.equal(result.integrity, 'ok');
-  assert.ok(result.schemaVersion > 7);
+  assert.equal(result.schemaVersion, database.schema().schemaVersion);
+  assert.equal(result.schemaVersion, 1);
   assert.equal(database.inspect(destination, workspace).compatible, true);
   const copy = database.openDatabase(destination, true);
   assert.equal(copy.value('PRAGMA journal_mode'), 'delete');

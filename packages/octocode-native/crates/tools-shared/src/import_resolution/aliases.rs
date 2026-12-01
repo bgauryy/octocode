@@ -35,7 +35,6 @@ use python::PythonModules;
 
 /// Largest project manifest or config the graph reads.
 const MAX_CONFIG_BYTES: usize = 1_000_000;
-const MAX_EXTENDS_DEPTH: usize = 8;
 const MAX_CONDITION_DEPTH: usize = 8;
 const MAX_OUTER_CONFIG_LEVELS: usize = 6;
 const MAX_COMPILE_COMMANDS_BYTES: usize = 32 * 1024 * 1024;
@@ -137,7 +136,9 @@ impl TsPaths {
         if !best.wildcard {
             return best.targets.clone();
         }
-        let matched = &spec[best.prefix.len()..spec.len() - best.suffix.len()];
+        let matched = spec
+            .get(best.prefix.len()..spec.len() - best.suffix.len())
+            .unwrap_or("");
         best.targets
             .iter()
             .filter_map(|target| join_within_root(".", &target.replacen('*', matched, 1)))

@@ -343,12 +343,19 @@ impl Recorder {
         )
     }
 
+    /// Stop recording further entries once a streamed search already knows
+    /// its `Walked` record will not be taken (e.g. a resumed page or a page
+    /// that has already matched a file).
+    pub(super) fn abandon(&self) {
+        self.weight.oversize.store(true, Ordering::Relaxed);
+    }
+
     /// Record `path` when the walk admitted it, as a file it goes on to
     /// search when `file`. A directory's ignore inputs are not read here
     /// ([`Self::walked`] reads them), so the walk makes no file-system call
     /// for a record.
     fn admitted(&self, path: &Path, is_dir: bool, file: bool, allowed: bool) -> bool {
-        if allowed {
+        if allowed && !self.weight.oversize.load(Ordering::Relaxed) {
             let entry = path.to_path_buf();
             let mut seen = self.shard();
             if file {

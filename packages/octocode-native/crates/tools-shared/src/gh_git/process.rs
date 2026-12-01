@@ -289,6 +289,13 @@ impl SystemGit {
         } else {
             protocols.to_owned()
         };
+        #[cfg_attr(
+            octocode_clippy_ratchet,
+            expect(
+                clippy::disallowed_methods,
+                reason = "canonical git runner: clears env, disables hooks/system config, and executes via run_bounded_*"
+            )
+        )]
         let mut command = Command::new(&self.executable);
         command
             .env_clear()

@@ -56,4 +56,4 @@ An error row's `errorClass` names the recovery:
 | `transient` | Send the call again unchanged when `retryable` is true, then report what stays unread. |
 | `restart` | The snapshot expired or the source changed (`staleSnapshot`): drop the pages you have and send `next.restart` unchanged. |
 
-[CLI exit codes](OCTOCODE_CLI.md#exit-codes) · [Storage and cursor lifetime](STORAGE_AND_LIMITS.md#cache-storage-and-lifecycle)
+[All user guides](README.md) · [Tool reference](OCTOCODE_TOOLS.md) · [CLI exit codes](OCTOCODE_CLI.md#exit-codes) · [Storage and cursor lifetime](STORAGE_AND_LIMITS.md#cache-storage-and-lifecycle) · [Autonomous research](OCTOCODE_ORCHESTRATION.md)

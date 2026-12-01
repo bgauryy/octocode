@@ -8,11 +8,9 @@ license.workspace = true
 repository.workspace = true
 autobins = false
 autotests = false
+autoexamples = false
+autobenches = false
 description = "Command-line hosts for the Octocode runtime"
-
-# No doctests: nextest runs the tests (crates/runtime/Cargo.toml).
-[lib]
-doctest = false
 
 [[bin]]
 name = "octocode-mcp"
@@ -28,6 +26,7 @@ octocode-native = { path = "../runtime" }
 octocode-runtime-base = { path = "../runtime-base" }
 octocode-contract-types = { path = "../contract-types" }
 octocode-engine = { path = "../engine" }
+octocode-lsp = { path = "../lsp" }
 octocode-github = { path = "../github" }
 clap = { version = "4", features = ["derive", "string"] }
 serde_json = { workspace = true }
@@ -45,12 +44,12 @@ flate2 = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 reqwest = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "net", "io-util", "io-std", "time", "process"] }
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["server", "tokio"] }
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["server", "tokio"] }
 http-body-util = "0.1"
 subtle = "2"
 # The MCP server (`octocode-mcp`, bare or `mcp`): stdio transport over the shared runtime.
-rmcp = { version = "3.9", default-features = false, features = ["server", "transport-io"] }
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

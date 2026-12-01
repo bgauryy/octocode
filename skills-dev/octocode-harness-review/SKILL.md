@@ -10,11 +10,11 @@ layers: **context** (instructions, tool descriptions, schemas, hint text) in `..
 and **code** (validation, execution, reply shaping, pagination, caching) in `packages/octocode-native`. Evidence is
 never the saving: cut duplication, metadata and round trips, never requested evidence.
 
-Run from the repo root; `$DEV` is `node skills-dev/octocode-dev/scripts/dev.mjs` ([AGENTS.md](../../AGENTS.md#work-locally)).
+Run from the repo root; `dev` is `node skills-dev/octocode-dev/scripts/dev.mjs` ([AGENTS.md](../../AGENTS.md#work-locally)).
 
 ## Steps
 
-1. **Measure the baseline** on a pinned binary: `$DEV pin`, then run every call with
+1. **Measure the baseline** on a pinned binary: `dev pin`, then run every call with
    `NODE_ENV=development OCTOCODE_NATIVE_BIN=<path>`; without `NODE_ENV=development` the launcher ignores the override
    and measures the installed binary. Take the fixed cost per session, fresh-agent task tallies and a dogfood log as
    [measure](references/measure.md) gives them.
@@ -30,9 +30,9 @@ Run from the repo root; `$DEV` is `node skills-dev/octocode-dev/scripts/dev.mjs`
    [context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents) or the
    [MCP spec](https://modelcontextprotocol.io/specification/latest), cite that source beside the item. A
    review-only request stops here and returns the ranked items.
-4. **Fix and prove.** Land one item at a time: core text first (then `$DEV contracts:regen`), native after. Rerun the
+4. **Fix and prove.** Land one item at a time: core text first (then `dev contracts:regen`), native after. Rerun the
    same tasks on a newly pinned binary. Keep a change only if answers stay correct and cited and cost drops beyond
-   run-to-run spread (`harness-tally.mjs --before`); undo the rest by editing. Finish with `$DEV gates`, or hand the
+   run-to-run spread (`harness-tally.mjs --before`); undo the rest by editing. Finish with `dev gates`, or hand the
    change to the gates owner in a multi-agent round.
 
 ## Return

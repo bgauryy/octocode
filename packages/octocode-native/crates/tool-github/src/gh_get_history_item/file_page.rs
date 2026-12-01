@@ -329,7 +329,11 @@ pub(super) fn literal_prefix(pattern: &str) -> Option<String> {
     let glob = pattern.find(octocode_engine::search::glob::GLOB_META);
     let prefix = match glob {
         None => pattern,
-        Some(at) => pattern[..at].rsplit_once('/').map_or("", |(dir, _)| dir),
+        Some(at) => pattern
+            .get(..at)
+            .unwrap_or_default()
+            .rsplit_once('/')
+            .map_or("", |(dir, _)| dir),
     };
     let prefix = prefix.trim_start_matches("./");
     if prefix.is_empty() {

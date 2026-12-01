@@ -47,4 +47,4 @@ octocode-mcp cache clear --json
 
 The command removes saved pages, provider answers, captures and materialized files in the home, plus this workspace's graph checkpoints. Cursors issued before the clear can stop working. Clones, their Git stores, published graphs, credentials and installed language servers survive. The graph package's `graph-cache` also survives; prune it with `octocode-graph cache prune --max-bytes N`. [CLI cache command](OCTOCODE_CLI.md#clear-tool-caches)
 
-[Configuration](CONFIGURATION.md) · [Read paged results](TOOL_DATA_CONTRACT.md#executable-continuations)
+[All user guides](README.md) · [Configuration](CONFIGURATION.md) · [Read paged results](TOOL_DATA_CONTRACT.md#executable-continuations)

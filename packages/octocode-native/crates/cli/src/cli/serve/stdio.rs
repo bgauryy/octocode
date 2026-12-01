@@ -6,9 +6,12 @@
 //! avoiding per-call OS process spawn, Mach-O/PE load, Tokio startup, config
 //! disk reads, and snapshot re-decoding on every platform (Unix and Windows).
 
+use super::pool::{
+    ManagedRuntime, Recent, RuntimeLease, bind_workspace_root_env, default_runtime_capacity,
+};
 use crate::cli::output::Printed;
 use octocode_contract_types::ErrorCode;
-use octocode_engine::lsp::pool::LspClientPool;
+use octocode_lsp::pool::LspClientPool;
 use octocode_native::runtime::{Channel, HostOptions, RuntimeError, ToolRuntime};
 use octocode_runtime_base::config::RuntimeSurface;
 use serde::{Deserialize, Serialize};
@@ -18,12 +21,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
+use tokio::task::JoinSet;
 
 /// Largest NDJSON request line accepted on `--stdio` (16 MiB).
 const MAX_STDIO_LINE_BYTES: usize = 16 * 1024 * 1024;
-
-/// Maximum distinct `root` overrides cached simultaneously in one worker.
-const MAX_CACHED_ROOTS: usize = 4;
 
 #[derive(Deserialize)]
 struct StdioRequest {
@@ -46,7 +47,8 @@ struct StdioReply {
 struct RuntimePool {
     lsp_pool: Arc<LspClientPool>,
     process_cwd: Option<PathBuf>,
-    entries: Mutex<Vec<(Option<PathBuf>, Arc<ToolRuntime>)>>,
+    entries: Mutex<Recent<Option<PathBuf>, Arc<ManagedRuntime>>>,
+    draining: Mutex<JoinSet<()>>,
     building: octocode_io::flight::KeyedFlight<Option<PathBuf>, ()>,
 }
 
@@ -55,60 +57,76 @@ impl RuntimePool {
         Self {
             lsp_pool: Arc::default(),
             process_cwd: std::env::current_dir().ok(),
-            entries: Mutex::new(Vec::new()),
+            entries: Mutex::new(Recent::new(default_runtime_capacity())),
+            draining: Mutex::new(JoinSet::new()),
             building: octocode_io::flight::KeyedFlight::transient(),
         }
     }
 
-    async fn runtime_for(&self, root: &Option<PathBuf>) -> Result<Arc<ToolRuntime>, RuntimeError> {
-        let ticket = self.building.join(root.clone());
-        let _turn = ticket.turn().await;
-        {
-            let mut entries = self.entries.lock().await;
-            if let Some(pos) = entries.iter().position(|(key, _)| key == root) {
-                let entry = entries.remove(pos);
-                let runtime = Arc::clone(&entry.1);
-                entries.push(entry);
-                return Ok(runtime);
-            }
+    async fn spawn_drains(&self, evicted: Vec<Arc<ManagedRuntime>>) {
+        if evicted.is_empty() {
+            return;
         }
-        let host = build_host_options(root.clone());
-        let lsp_pool = Arc::clone(&self.lsp_pool);
-        let built = tokio::task::spawn_blocking(move || {
-            ToolRuntime::from_host_with_lsp_pool(host, lsp_pool)
-        })
-        .await
-        .map_err(|join_err| RuntimeError {
-            code: ErrorCode::ExecutionFailed,
-            message: format!("stdio runtime task failed: {join_err}"),
-            payload: None,
-            validation_issues: None,
-        })??;
-        let runtime = Arc::new(built);
-        let evicted = {
-            let mut entries = self.entries.lock().await;
-            entries.retain(|(key, _)| key != root);
-            entries.push((root.clone(), Arc::clone(&runtime)));
-            (entries.len() > MAX_CACHED_ROOTS).then(|| entries.remove(0).1)
-        };
-        if let Some(old) = evicted
-            && let Ok(owned) = Arc::try_unwrap(old)
-        {
-            owned.close().await;
+        let mut draining = self.draining.lock().await;
+        while draining.try_join_next().is_some() {}
+        for old in evicted {
+            draining.spawn(async move {
+                old.drain_and_close().await;
+            });
         }
-        Ok(runtime)
+    }
+
+    async fn lease_for(&self, root: &Option<PathBuf>) -> Result<RuntimeLease, RuntimeError> {
+        loop {
+            let ticket = self.building.join(root.clone());
+            let _turn = ticket.turn().await;
+            let expired = {
+                let mut entries = self.entries.lock().await;
+                if let Some(managed) = entries.get(root)
+                    && let Some(lease) = managed.try_lease()
+                {
+                    return Ok(lease);
+                }
+                entries.expire(std::time::Instant::now())
+            };
+            self.spawn_drains(expired).await;
+
+            let host = build_host_options(root.clone());
+            let lsp_pool = Arc::clone(&self.lsp_pool);
+            let built = tokio::task::spawn_blocking(move || {
+                ToolRuntime::from_host_with_lsp_pool(host, lsp_pool)
+            })
+            .await
+            .map_err(|join_err| RuntimeError {
+                code: ErrorCode::ExecutionFailed,
+                message: format!("stdio runtime task failed: {join_err}"),
+                payload: None,
+                validation_issues: None,
+            })??;
+            let managed = ManagedRuntime::new(built);
+            let Some(lease) = managed.try_lease() else {
+                continue;
+            };
+            let evicted = {
+                let mut entries = self.entries.lock().await;
+                entries.insert_all(root.clone(), managed)
+            };
+            self.spawn_drains(evicted).await;
+            return Ok(lease);
+        }
     }
 
     async fn close_all(&self) {
         let drained = {
             let mut entries = self.entries.lock().await;
-            std::mem::take(&mut *entries)
+            entries.drain()
         };
-        for (_, runtime) in drained {
-            if let Ok(owned) = Arc::try_unwrap(runtime) {
-                owned.close().await;
-            }
+        for runtime in drained {
+            runtime.drain_and_close().await;
         }
+        let mut draining = self.draining.lock().await;
+        while draining.join_next().await.is_some() {}
+        self.lsp_pool.clear_all().await;
     }
 }
 
@@ -120,10 +138,7 @@ fn build_host_options(root: Option<PathBuf>) -> HostOptions {
         },
         Some(rooted) => {
             let mut env: BTreeMap<String, String> = std::env::vars().collect();
-            env.insert(
-                "WORKSPACE_ROOT".to_owned(),
-                rooted.to_string_lossy().into_owned(),
-            );
+            bind_workspace_root_env(&mut env, &rooted);
             HostOptions {
                 cwd: Some(rooted),
                 env: Some(env),
@@ -136,7 +151,7 @@ fn build_host_options(root: Option<PathBuf>) -> HostOptions {
 
 async fn handle_request(pool: &RuntimePool, req: StdioRequest) -> StdioReply {
     let effective_cwd = req.root.as_deref().or(pool.process_cwd.as_deref());
-    let runtime = match pool.runtime_for(&req.root).await {
+    let runtime = match pool.lease_for(&req.root).await {
         Ok(rt) => rt,
         Err(error) => {
             let printed = Printed::finish(&req.tool, Err(error), true, &req.input, effective_cwd);
@@ -180,7 +195,7 @@ pub(in crate::cli) async fn run() -> u8 {
     let pool = Arc::new(RuntimePool::new());
     let writer = Arc::new(Mutex::new(tokio::io::stdout()));
     let mut reader = BufReader::new(tokio::io::stdin());
-    let mut tasks = tokio::task::JoinSet::new();
+    let mut tasks = JoinSet::new();
     let mut buf = Vec::new();
 
     loop {

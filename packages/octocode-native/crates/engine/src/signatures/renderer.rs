@@ -14,7 +14,9 @@ pub(crate) fn is_pure_comment(text: &str, comments: CommentStyle) -> bool {
             if t.starts_with("//") || t.starts_with('*') {
                 return true;
             }
-            t.starts_with("/*") && t.find("*/").is_none_or(|i| t[i + 2..].trim().is_empty())
+            t.starts_with("/*")
+                && t.find("*/")
+                    .is_none_or(|i| t.get(i + 2..).unwrap_or("").trim().is_empty())
         }
         CommentStyle::Hash => t.starts_with('#'),
         CommentStyle::Asm => {

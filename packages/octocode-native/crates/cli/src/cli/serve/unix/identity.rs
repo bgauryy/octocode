@@ -142,5 +142,8 @@ const KEY_VERSION: &str = "serve-key-3";
 /// ([`process_identity`]).
 pub(super) fn server_key(exe: &str, workspace: &Path, process: &str) -> String {
     let key = format!("{KEY_VERSION}\n{exe}\n{}\n{process}", workspace.display());
-    octocode_engine::digest::sha256(key.as_bytes())[..16].to_owned()
+    octocode_engine::digest::sha256(key.as_bytes())
+        .chars()
+        .take(16)
+        .collect()
 }

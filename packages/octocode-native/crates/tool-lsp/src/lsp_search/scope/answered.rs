@@ -292,7 +292,7 @@ impl Listed {
         text: &str,
         uncovered: &dyn Fn(usize) -> bool,
     ) -> Option<Vec<u32>> {
-        let occurrences = octocode_engine::lsp::resolver::code_occurrences(file, text, symbol)?;
+        let occurrences = octocode_lsp::resolver::code_occurrences(file, text, symbol)?;
         let (declared, called) = question::declared_and_called(symbol, file, text, &occurrences)?;
         let lines = occurrences
             .lines

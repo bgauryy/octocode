@@ -318,9 +318,11 @@ pub(super) fn scan_directory_keeping(
     // The scans of this scope beside this one share its walk and its parses
     // ([`super::shared_scope`]).
     let walk = super::shared_scope::walk_key(paths, &scope.canonical, &options);
+    let scan_options = options.clone();
     let r = super::shared_scope::scan(
         &walk,
         (&scope.canonical, paths),
+        &scan_options,
         &|| cancel.check().is_err(),
         |share| {
             octocode_engine::structural::search_files_shared(

@@ -195,7 +195,7 @@ fn an_empty_named_symbol_leads_with_a_workspace_text_search() {
 /// yet. Both end with the retry advice.
 #[test]
 fn the_still_working_warning_names_the_open_work() {
-    use octocode_engine::lsp::client::OpenWork;
+    use octocode_lsp::client::OpenWork;
     use std::time::Duration;
     let work = |title: &str, message: Option<&str>, percentage: Option<u32>, secs: u64| OpenWork {
         title: title.to_owned(),
@@ -240,7 +240,7 @@ fn the_still_working_warning_names_the_open_work() {
 /// keeps its message.
 #[test]
 fn a_timeout_names_the_work_its_server_has_open() {
-    use octocode_engine::lsp::client::OpenWork;
+    use octocode_lsp::client::OpenWork;
     let open = [OpenWork {
         title: "Importing Maven project".to_owned(),
         message: None,

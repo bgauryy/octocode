@@ -13,8 +13,9 @@ Usage:
 
 Inputs:
   --file     The host file to update (for example .claude/settings.local.json, .codex/hooks.json,
-             .cursor/hooks.json). A missing file starts empty; its folder is created on write.
-  --add      Generated hooks {"hooks":{"<Event>":[...]}, "version"?}, such as host-config --json output;
+             .cursor/hooks.json, .agents/hooks.json). A missing file starts empty; its folder is created on write.
+  --add      Generated hooks {"hooks":{"<Event>":[...]}, "version"?} or Antigravity named hook groups
+             {"<group>":{"<Event>":[...], "enabled"?}}, such as host-config --json output;
              "-" reads standard input, so no preview file lands in a hook folder.
   --replace  Before merging, remove existing handlers whose "command" matches this regex: this installation's
              obsolete handlers. Nested groups {hooks:[...]} left empty, and events left empty, are removed.
@@ -47,10 +48,87 @@ function checkHooks(hooks, where) {
   if (!isObject(hooks) || !Object.values(hooks).every(Array.isArray)) throw invalid(`${where}: hooks must map each event to an array`);
 }
 
+function isNamedGroupMap(obj) {
+  const entries = Object.entries(obj);
+  if (!entries.length || Object.hasOwn(obj, 'hooks') || Object.hasOwn(obj, 'version')) return false;
+  return entries.every(([, group]) => {
+    if (!isObject(group)) return false;
+    const keys = Object.keys(group).filter((k) => k !== 'enabled');
+    return keys.length > 0
+      && (group.enabled === undefined || typeof group.enabled === 'boolean')
+      && keys.every((k) => Array.isArray(group[k]));
+  });
+}
+
+function checkNamedGroupFile(obj, where) {
+  for (const [name, group] of Object.entries(obj)) {
+    if (!isObject(group)) throw invalid(`${where}: hook group ${JSON.stringify(name)} must hold an object`);
+    for (const [key, value] of Object.entries(group)) {
+      if (key === 'enabled') {
+        if (typeof value !== 'boolean') throw invalid(`${where}: ${name}.enabled must be boolean`);
+      } else if (!Array.isArray(value)) {
+        throw invalid(`${where}: ${name}.${key} must map to an array`);
+      }
+    }
+  }
+}
+
+function stripObsoleteFromEvents(hooks, replace, events) {
+  let removed = 0;
+  const obsolete = (handler) => isObject(handler) && typeof handler.command === 'string' && replace.test(handler.command);
+  for (const [event, entries] of Object.entries(hooks)) {
+    if (!Array.isArray(entries)) continue;
+    const kept = entries.flatMap((entry) => {
+      if (isObject(entry) && Array.isArray(entry.hooks)) {
+        const handlers = entry.hooks.filter((handler) => !obsolete(handler));
+        removed += entry.hooks.length - handlers.length;
+        if (handlers.length === entry.hooks.length) return [entry];
+        return handlers.length ? [{ ...entry, hooks: handlers }] : [];
+      }
+      if (obsolete(entry)) { removed++; return []; }
+      return [entry];
+    });
+    if (kept.length === entries.length && kept.every((entry, i) => entry === entries[i])) continue;
+    events.add(event);
+    if (kept.length) hooks[event] = kept;
+    else delete hooks[event];
+  }
+  return removed;
+}
+
 /** Merges add into settings; returns {settings, added, skipped, removed, events} without mutating its inputs. */
 export function mergeHooks(settings, add, replace) {
   if (!isObject(settings)) throw invalid('the hook file must hold a JSON object');
   if (!isObject(add)) throw invalid('--add must hold a JSON object');
+  if (isNamedGroupMap(add)) {
+    checkNamedGroupFile(settings, '--file');
+    const result = structuredClone(settings);
+    let removed = 0;
+    const events = new Set();
+    if (replace) {
+      for (const [groupName, group] of Object.entries(result)) {
+        removed += stripObsoleteFromEvents(group, replace, events);
+        if (!Object.keys(group).some((k) => k !== 'enabled')) delete result[groupName];
+      }
+    }
+    let added = 0;
+    let skipped = 0;
+    for (const [groupName, groupAdd] of Object.entries(add)) {
+      const targetGroup = (result[groupName] ??= {});
+      if (groupAdd.enabled !== undefined && targetGroup.enabled === undefined) targetGroup.enabled = groupAdd.enabled;
+      for (const [event, entries] of Object.entries(groupAdd)) {
+        if (event === 'enabled') continue;
+        const target = (targetGroup[event] ??= []);
+        for (const entry of entries) {
+          if (target.some((existing) => deepEqual(existing, entry))) { skipped++; continue; }
+          target.push(structuredClone(entry));
+          added++;
+          events.add(event);
+        }
+      }
+    }
+    return { settings: result, added, skipped, removed, events: [...events] };
+  }
   checkHooks(add.hooks, '--add');
   if (settings.hooks !== undefined) checkHooks(settings.hooks, '--file');
   const result = structuredClone(settings);
@@ -61,27 +139,8 @@ export function mergeHooks(settings, add, replace) {
     }
   }
   result.hooks ??= {};
-  let removed = 0;
   const events = new Set();
-  if (replace) {
-    const obsolete = (handler) => isObject(handler) && typeof handler.command === 'string' && replace.test(handler.command);
-    for (const [event, entries] of Object.entries(result.hooks)) {
-      const kept = entries.flatMap((entry) => {
-        if (isObject(entry) && Array.isArray(entry.hooks)) {
-          const handlers = entry.hooks.filter((handler) => !obsolete(handler));
-          removed += entry.hooks.length - handlers.length;
-          if (handlers.length === entry.hooks.length) return [entry];
-          return handlers.length ? [{ ...entry, hooks: handlers }] : [];
-        }
-        if (obsolete(entry)) { removed++; return []; }
-        return [entry];
-      });
-      if (kept.length === entries.length && kept.every((entry, i) => entry === entries[i])) continue;
-      events.add(event);
-      if (kept.length) result.hooks[event] = kept;
-      else delete result.hooks[event];
-    }
-  }
+  const removed = replace ? stripObsoleteFromEvents(result.hooks, replace, events) : 0;
   let added = 0;
   let skipped = 0;
   for (const [event, entries] of Object.entries(add.hooks)) {

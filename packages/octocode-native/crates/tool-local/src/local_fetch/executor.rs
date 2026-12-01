@@ -108,7 +108,20 @@ pub fn execute_local_fetch(
             }
         };
         match settled_read(q, &mut settling, (&file, &meta), &bytes, cancel) {
-            Ok(WholeRead::Whole) => break (validated, bytes, false),
+            Ok(WholeRead::Whole) => {
+                if let Some(settled) = octocode_engine::stamp::SourceStamp::settled(
+                    &meta,
+                    octocode_engine::stamp::settle_clock(),
+                ) {
+                    octocode_engine::search::trigram_index::record_bytes(
+                        &validated.canonical,
+                        settled,
+                        &bytes,
+                        None,
+                    );
+                }
+                break (validated, bytes, false);
+            }
             Ok(WholeRead::Grown) => break (validated, bytes, true),
             Ok(WholeRead::Again) => {}
             Err(result) => return *result,

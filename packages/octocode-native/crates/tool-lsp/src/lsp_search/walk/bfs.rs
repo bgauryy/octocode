@@ -2,10 +2,7 @@
 //! edges, and resume points.
 
 use super::nodes::{NodeKeys, builtin_name, is_builtin_lib_declaration};
-use super::{
-    Expansion, HierarchyEdge, HierarchySource, HierarchyWalk, MAX_HIERARCHY_FAN_OUT,
-    MAX_HIERARCHY_NODES, Resume,
-};
+use super::{Expansion, HierarchyBounds, HierarchyEdge, HierarchySource, HierarchyWalk, Resume};
 use crate::lsp_search::cancellable;
 use crate::lsp_search::failure::LspFailure;
 use crate::lsp_search::render::into_items;
@@ -51,20 +48,35 @@ pub(in crate::lsp_search) struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
+    #[cfg(test)]
     pub(in crate::lsp_search) fn new(
         paths: &'a PathPolicy,
         roots: &[Value],
         expansion: Expansion,
         depth: u32,
     ) -> Self {
+        Self::with_bounds(paths, roots, expansion, depth, HierarchyBounds::default())
+    }
+
+    pub(in crate::lsp_search) fn with_bounds(
+        paths: &'a PathPolicy,
+        roots: &[Value],
+        expansion: Expansion,
+        depth: u32,
+        bounds: HierarchyBounds,
+    ) -> Self {
         let depth = depth.max(1);
         Self {
-            walker: Walker::new(paths, roots, depth),
+            walker: Walker::new(paths, roots, depth, bounds),
             paths,
             expansion,
             frontier: roots.to_vec(),
             level: 1,
         }
+    }
+
+    pub(in crate::lsp_search) fn bounds(&self) -> HierarchyBounds {
+        self.walker.walk.bounds
     }
 
     /// Expand `nodes` at `level`; returns the nodes the next level expands.
@@ -222,12 +234,15 @@ struct Walker<'a> {
 }
 
 impl<'a> Walker<'a> {
-    fn new(paths: &'a PathPolicy, roots: &[Value], depth: u32) -> Self {
+    fn new(paths: &'a PathPolicy, roots: &[Value], depth: u32, bounds: HierarchyBounds) -> Self {
         let mut keys = NodeKeys::new(paths);
         let seen = roots.iter().map(|root| keys.key(root)).collect();
         Self {
             keys,
-            walk: HierarchyWalk::default(),
+            walk: HierarchyWalk {
+                bounds,
+                ..HierarchyWalk::default()
+            },
             seen,
             edge_index: HashMap::new(),
             resumed: HashSet::new(),
@@ -266,7 +281,7 @@ impl<'a> Walker<'a> {
         let fan_out = if level == 1 {
             usize::MAX
         } else {
-            MAX_HIERARCHY_FAN_OUT
+            self.walk.bounds.max_fan_out
         };
         if results.len() > fan_out {
             self.walk.fan_out_capped.push(
@@ -347,7 +362,7 @@ impl<'a> Walker<'a> {
             return;
         }
         let is_new = !self.seen.contains(&node_key);
-        let full = self.seen.len() >= MAX_HIERARCHY_NODES;
+        let full = self.seen.len() >= self.walk.bounds.max_nodes;
         if is_new && full && level > 1 {
             self.walk.dropped_edges += 1;
             self.resume(

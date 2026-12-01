@@ -39,10 +39,10 @@ pub(super) fn streamed(
         .collect()
 }
 
-pub(super) fn seek(mut file: &std::fs::File, offset: u64) -> Result<(), String> {
+pub(super) fn seek(mut file: &std::fs::File, offset: u64) -> Result<(), ReadError> {
     std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(offset))
         .map(drop)
-        .map_err(|error| error.to_string())
+        .map_err(|error| ReadError::Failed(error.to_string()))
 }
 
 /// Source bytes one pass reads at once.

@@ -117,7 +117,7 @@ export function connectCDP(
         ): Promise<R> {
           if (closed)
             return Promise.reject(new Error('Session already closed'));
-          const deadline = Math.min(timeoutMs, options.timeoutMs ?? timeoutMs);
+          const deadline = options.timeoutMs ?? timeoutMs;
           if (!Number.isSafeInteger(deadline) || deadline < 1)
             return Promise.reject(new Error('Invalid CDP request timeout'));
           return new Promise<Payload>((resolveRequest, rejectRequest) => {

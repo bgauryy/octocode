@@ -6,8 +6,8 @@ use super::status::{masked_args, run_status};
 use super::upstream::{Attestation, GitHub, Upstream};
 use super::*;
 use flate2::{Compression, write::GzEncoder};
-use octocode_engine::lsp::config::LspDiscoveryOptions;
-use octocode_engine::lsp::managed::{
+use octocode_lsp::config::LspDiscoveryOptions;
+use octocode_lsp::managed::{
     ArchiveKind, AssetIdentity, AssetLock, ManifestAsset, marker_path,
 };
 mod attestation;
@@ -184,7 +184,7 @@ impl Upstream for Fake {
         if let Some(github) = &self.live {
             return github.live_digest(repo, tag, asset).await;
         }
-        Ok(octocode_engine::lsp::managed::manifest()
+        Ok(octocode_lsp::managed::manifest()
             .values()
             .filter(|server| server.repo == repo && server.release_tag == tag)
             .flat_map(|server| server.platforms.values())

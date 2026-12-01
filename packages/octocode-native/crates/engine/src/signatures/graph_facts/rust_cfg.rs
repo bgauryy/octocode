@@ -91,13 +91,13 @@ fn call_args<'t>(text: &'t str, name: &str) -> Option<Vec<&'t str>> {
             '(' if !quoted => depth += 1,
             ')' if !quoted => depth = depth.saturating_sub(1),
             ',' if !quoted && depth == 0 => {
-                args.push(&body[start..at]);
+                args.push(body.get(start..at).unwrap_or(""));
                 start = at + 1;
             }
             _ => {}
         }
     }
-    args.push(&body[start..]);
+    args.push(body.get(start..).unwrap_or(""));
     Some(
         args.into_iter()
             .map(str::trim)

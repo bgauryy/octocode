@@ -17,7 +17,7 @@ use crate::lsp_search::importers::{
 use crate::lsp_search::render::into_items;
 use crate::lsp_search::scope::Scope;
 use crate::lsp_search::source::{SourceCache, item_uri_is_authorized};
-use octocode_engine::lsp::client::{NativeLspClient, SnippetReadPolicy};
+use octocode_lsp::client::{NativeLspClient, SnippetReadPolicy};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use serde_json::{Value, json};
@@ -147,7 +147,7 @@ impl IncomingRecovery<'_, '_> {
             // Asked of the server again, not read from this response's
             // recorded answers, and prepared again: an item prepared before
             // the opens can stand for the projects the server held then.
-            octocode_engine::lsp::client::asked_again(async {
+            octocode_lsp::client::asked_again(async {
                 let prepared = cancellable(
                     cancel,
                     client.prepare_call_hierarchy(
@@ -186,7 +186,13 @@ impl IncomingRecovery<'_, '_> {
             // importer page 1): walk from this window's importer roots only.
             SiteProof::DefinitionChain if self.recovery.window.page > 1 => {
                 foreign.extend(answered.iter().cloned());
-                *walk = Walk::new(paths, &[], Expansion::IncomingCalls, self.depth);
+                *walk = Walk::with_bounds(
+                    paths,
+                    &[],
+                    Expansion::IncomingCalls,
+                    self.depth,
+                    walk.bounds(),
+                );
             }
             SiteProof::DefinitionChain => {}
             // An index-backed answer holds every file opened so far, on any
@@ -201,7 +207,13 @@ impl IncomingRecovery<'_, '_> {
                         .unwrap_or_default();
                     foreign.extend(answered.iter().filter(|file| !own.contains(*file)).cloned());
                 }
-                *walk = Walk::new(paths, &[], Expansion::IncomingCalls, self.depth);
+                *walk = Walk::with_bounds(
+                    paths,
+                    &[],
+                    Expansion::IncomingCalls,
+                    self.depth,
+                    walk.bounds(),
+                );
             }
         }
         let mut failures = RequestFailures::default();

@@ -86,8 +86,10 @@ pub(in crate::gh_get_history_item) fn review_selection(
         packed.insert(0, top.to_owned());
     }
     // One lead's `include` admits at most the contract's bound.
-    packed.truncate(
-        octocode_runtime_base::contracts::query_limits::gh_get_history_item::INCLUDE_MAX_ITEMS,
-    );
     packed
+        .into_iter()
+        .take(
+            octocode_runtime_base::contracts::query_limits::gh_get_history_item::INCLUDE_MAX_ITEMS,
+        )
+        .collect()
 }

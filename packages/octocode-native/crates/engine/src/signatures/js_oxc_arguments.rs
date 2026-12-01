@@ -172,7 +172,7 @@ fn argument_group_span(
     let start = parsed.tokens[index..]
         .iter()
         .take_while(|token| token.start() < span.end)
-        .find(|token| &source[token.start() as usize..token.end() as usize] == "(")
+        .find(|token| source.get(token.start() as usize..token.end() as usize) == Some("("))
         .map_or(span.end, oxc_parser::Token::start);
     Span::new(start, span.end)
 }

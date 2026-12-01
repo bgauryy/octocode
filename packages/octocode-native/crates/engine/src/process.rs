@@ -22,20 +22,20 @@ mod proc_table;
 mod teardown;
 
 #[cfg(any(test, unix))]
-pub(crate) use identity::Process;
+pub use identity::Process;
 #[cfg(unix)]
 pub use identity::parent_pid;
 pub use job::Job;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub(crate) use metrics::TreeCpuClock;
+pub use metrics::TreeCpuClock;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) use metrics::tree_memory_bytes;
+pub use metrics::tree_memory_bytes;
 #[cfg(any(test, target_os = "linux"))]
 use proc_table::{children_from_table, read_proc_table};
 #[cfg(unix)]
 pub use teardown::exited_without_reaping;
 #[cfg(unix)]
-pub(crate) use teardown::wait_for_exit_without_reaping;
+pub use teardown::wait_for_exit_without_reaping;
 pub use teardown::{
     TreeSnapshot, kill_tree, kill_tree_blocking, kill_tree_blocking_with, kill_tree_with,
 };
@@ -52,7 +52,7 @@ const MAX_TREE_PROCESSES: usize = 4_096;
 /// and cannot be found this way; callers snapshot the tree before killing any
 /// of it.
 #[cfg(unix)]
-pub(crate) fn descendants(root: u32) -> Vec<Process> {
+pub fn descendants(root: u32) -> Vec<Process> {
     walk_descendants(root, children_lookup())
 }
 

@@ -28,10 +28,9 @@ pub(in crate::signatures) fn may_contain_exports(
     tokens.iter().any(|token| {
         token.kind() == oxc_parser::Kind::Ident
             && (token.escaped()
-                || matches!(
-                    &source[token.start() as usize..token.end() as usize],
-                    "module" | "exports"
-                ))
+                || source
+                    .get(token.start() as usize..token.end() as usize)
+                    .is_some_and(|text| matches!(text, "module" | "exports")))
     })
 }
 

@@ -41,6 +41,49 @@ use search_page::search_page;
 /// such a row lists its path only, with no line read or fragment.
 pub(crate) type Withholds<'a> = &'a (dyn Fn(&str) -> bool + Sync);
 
+/// Refs `query` resolves unconditionally before scanning its hits: a
+/// repo-scoped search pinned to a `ref` resolves both that ref (`line_commit`)
+/// and the default-branch head (`index_head`).
+pub fn warm_targets(
+    query: &serde_json::Value,
+) -> Vec<octocode_tools_shared::gh_shared::WarmTarget> {
+    let Ok(query) = serde_json::from_value::<GhSearchCodeQuery>(query.clone()) else {
+        return Vec::new();
+    };
+    let (Some(repo), Some(reference)) = (query.repo.as_ref(), code_output::requested_ref(&query))
+    else {
+        return Vec::new();
+    };
+    let mut targets = Vec::new();
+    let pinned = octocode_tools_shared::gh_shared::WarmTarget {
+        owner: query.owner.to_string(),
+        repo: repo.to_string(),
+        reference: Some(reference.to_owned()),
+        path: String::new(),
+    };
+    if pinned.resolves() {
+        targets.push(pinned);
+    }
+    if query.index_head.is_none() {
+        targets.push(octocode_tools_shared::gh_shared::WarmTarget {
+            owner: query.owner.to_string(),
+            repo: repo.to_string(),
+            reference: None,
+            path: String::new(),
+        });
+    }
+    targets
+}
+
+/// Repository metadata `query` reads unconditionally (`default_branch` and
+/// `archived` when pinned to a `ref`).
+pub fn warm_repository(query: &serde_json::Value) -> Option<(String, String)> {
+    let query = serde_json::from_value::<GhSearchCodeQuery>(query.clone()).ok()?;
+    let repo = query.repo.as_ref()?;
+    code_output::requested_ref(&query)?;
+    Some((query.owner.to_string(), repo.to_string()))
+}
+
 /// Run one ghSearchCode row. `window` is the row's share of the response
 /// page: a page reads the files of the rows it holds ([`part`]); `None`
 /// reads every row of the page.

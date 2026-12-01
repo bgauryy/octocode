@@ -52,7 +52,7 @@ fn extract_keys(
         ..Default::default()
     };
     let position = |byte: usize| {
-        let prefix = &content[..byte];
+        let prefix = content.get(..byte).unwrap_or_default();
         GraphPosition {
             line: saturating_u32(prefix.bytes().filter(|b| *b == b'\n').count()),
             character: saturating_u32(

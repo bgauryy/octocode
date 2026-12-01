@@ -6,6 +6,13 @@ mod c_header;
 /// so the set never drifts between modules.
 pub const JS_TS_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 
+/// Whether `path` names a TypeScript declaration file (`.d.ts`, `.d.mts`,
+/// `.d.cts`, `.d.<ext>.ts`) according to `oxc_span::SourceType`.
+#[must_use]
+pub fn is_typescript_definition_path(path: &std::path::Path) -> bool {
+    oxc_span::SourceType::from_path(path).is_ok_and(oxc_span::SourceType::is_typescript_definition)
+}
+
 /// The JavaScript (non-TypeScript) members of [`JS_TS_EXTENSIONS`]: the
 /// extensions the JavaScript grammar parses.
 pub const JS_EXTENSIONS: &[&str] = &["js", "jsx", "mjs", "cjs"];
@@ -55,9 +62,8 @@ const FLOW_PRAGMA_WINDOW: usize = 4096;
 /// package name or another tag such as `@flowjs/flow.js`.
 fn has_flow_pragma(head: &str) -> bool {
     head.match_indices("@flow").any(|(start, tag)| {
-        head[start + tag.len()..]
-            .chars()
-            .next()
+        head.get(start + tag.len()..)
+            .and_then(|tail| tail.chars().next())
             .is_none_or(|next| !(next.is_alphanumeric() || matches!(next, '_' | '-' | '/')))
     })
 }
@@ -73,7 +79,7 @@ pub(crate) fn is_flow_source(content: &str, ext: &str) -> bool {
         return false;
     }
     let head_end = content.floor_char_boundary(FLOW_PRAGMA_WINDOW);
-    if has_flow_pragma(&content[..head_end]) {
+    if content.get(..head_end).is_some_and(has_flow_pragma) {
         return true;
     }
     content.lines().any(|line| {

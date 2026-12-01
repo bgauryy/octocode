@@ -256,13 +256,13 @@ fn kept_line_breaks(secret: &str) -> String {
                 continue;
             }
         };
-        kept.push_str(&secret[at..at + len]);
+        kept.push_str(secret.get(at..at + len).unwrap_or(""));
         at += len;
         let blanks = bytes[at..]
             .iter()
             .take_while(|byte| matches!(byte, b' ' | b'\t'))
             .count();
-        kept.push_str(&secret[at..at + blanks]);
+        kept.push_str(secret.get(at..at + blanks).unwrap_or(""));
         at += blanks;
     }
     kept
@@ -288,10 +288,10 @@ pub(crate) fn redact(content: &str, form: ValueForm) -> Option<DetectResult> {
     let mut patterns: Vec<usize> = Vec::new();
     let mut from = 0;
     for span in &spans {
-        let secret = &content[span.range.clone()];
+        let secret = content.get(span.range.clone()).unwrap_or("");
         let line_breaks = kept_line_breaks(secret);
         let placeholder = span.placeholder();
-        sanitized.push_str(&content[from..span.range.start]);
+        sanitized.push_str(content.get(from..span.range.start).unwrap_or(""));
         sanitized.push_str(placeholder);
         sanitized.push_str(&line_breaks);
         replaced.push((span.range.clone(), placeholder.len() + line_breaks.len()));
@@ -300,7 +300,7 @@ pub(crate) fn redact(content: &str, form: ValueForm) -> Option<DetectResult> {
             patterns.push(span.pattern);
         }
     }
-    sanitized.push_str(&content[from..]);
+    sanitized.push_str(content.get(from..).unwrap_or(""));
     patterns.sort_unstable();
     Some(DetectResult {
         sanitized,

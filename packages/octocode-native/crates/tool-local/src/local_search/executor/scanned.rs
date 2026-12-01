@@ -68,6 +68,7 @@ pub(crate) fn scan_query(
         cancel,
         (response_window, terms),
         None,
+        None,
     )
 }
 
@@ -83,6 +84,7 @@ pub(crate) fn scan_resumed(
     cancel: &impl CancellationCheck,
     (response_window, terms): (Option<usize>, Option<Vec<String>>),
     resumed: Option<super::super::window::Resumed>,
+    index_store: Option<Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
 ) -> Result<Scanned, ToolError> {
     if let Some(error) = malformed_snapshot(query) {
         return Err(error);
@@ -92,6 +94,7 @@ pub(crate) fn scan_resumed(
     let mut base = search_options(query, &validated.canonical);
     // The walk applies the call's own global ignore rules.
     base.global_ignore = paths.global_ignore();
+    base.index_store = index_store;
     let verdicts =
         keep.map(|_| Arc::new(octocode_tools_shared::test_code::TestCodeIndex::new(paths)));
     let options = TextSearchOptions {
@@ -355,12 +358,28 @@ pub(crate) fn scan_in(
             None,
         )
     } else {
+        let mut options = options;
         let root = std::path::PathBuf::from(&options.path);
+        let defaults = local_search_query::default_excludes(query).defaults();
+        if options.walk_snapshot.is_none()
+            && options.syntax != octocode_engine::types::PatternSyntax::Pcre2
+            && root.is_dir()
+            && let Ok(obtained) = octocode_tools_shared::workspace_walk::obtain_snapshot(
+                &root,
+                paths,
+                options.ignore,
+                defaults,
+                options.include.as_deref().unwrap_or_default(),
+                &|| cancel.check().is_err(),
+            )
+        {
+            options.walk_snapshot = Some(obtained.into_arc());
+        }
         let walk = Arc::new(
             octocode_runtime_base::policy::discovery::WalkAdmission::search(
                 paths.clone(),
                 root.clone(),
-                local_search_query::default_excludes(query).defaults(),
+                defaults,
                 options.include.as_deref().unwrap_or_default(),
             ),
         );

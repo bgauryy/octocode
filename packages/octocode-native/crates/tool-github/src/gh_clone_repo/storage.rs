@@ -1,12 +1,12 @@
 //! Checkout destinations, process locks and atomic publication.
 use super::{GitContext, GitError, check_control, hash};
 use octocode_contract_types::ErrorCode;
-use octocode_io::lock::{LockedFile, TryLock};
+use octocode_io::lock::{LOCK_POLL, LockError, LockedFile, TryLock, lock_within};
 use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, SystemTime},
+    time::{Instant, SystemTime},
 };
 
 static STAGE_ID: AtomicU64 = AtomicU64::new(0);
@@ -290,14 +290,18 @@ pub(super) struct CloneLock {
 impl CloneLock {
     pub(super) fn acquire(clone_dir: &Path, context: &GitContext<'_>) -> Result<Self, GitError> {
         let path = lock_path(&context.config.home, clone_dir);
-        let mut file = open_lock(&path).map_err(storage_io)?;
         loop {
             check_control(context)?;
-            match octocode_io::lock::try_lock(file).map_err(storage_io)? {
-                TryLock::Locked(lock) => return Ok(Self { _held: lock }),
-                TryLock::Busy(busy) => file = busy,
+            let file = open_lock(&path).map_err(storage_io)?;
+            let wait = context
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .min(LOCK_POLL);
+            match lock_within(file, wait, LOCK_POLL) {
+                Ok(lock) => return Ok(Self { _held: lock }),
+                Err(LockError::Busy) => {}
+                Err(LockError::Io(error)) => return Err(storage_io(error)),
             }
-            std::thread::sleep(Duration::from_millis(100));
         }
     }
 }
@@ -320,11 +324,7 @@ pub(super) fn try_lock_checkout(
 /// holds code the user could read with their own token, so a directory this
 /// tool creates (under whatever home exists) is never group- or world-readable.
 pub(super) fn create_private_dir_all(path: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(path)
+    octocode_io::atomic::create_private_dir_all(path)
 }
 
 fn open_lock(path: &Path) -> io::Result<fs::File> {
@@ -518,7 +518,8 @@ pub(super) fn record_completion(stage: &Path) -> Result<String, GitError> {
             "Clone checkout has no git directory to record its completion in.",
         )
     })?;
-    fs::write(git_dir.join(COMPLETED_AT_FILE), &at).map_err(storage_io)?;
+    octocode_io::atomic::write_atomic(&git_dir.join(COMPLETED_AT_FILE), at.as_bytes(), false)
+        .map_err(storage_io)?;
     Ok(at)
 }
 
@@ -545,8 +546,9 @@ pub(super) fn record_scope(
 /// When the checkout was completed ([`record_completion`]); `None` for a
 /// checkout made before the stamp existed.
 pub(super) fn completed_at(path: &Path) -> Option<String> {
-    fs::read_to_string(git_dir(path)?.join(COMPLETED_AT_FILE))
+    octocode_io::read::read_string_limited(git_dir(path)?.join(COMPLETED_AT_FILE), 64)
         .ok()
+        .flatten()
         .map(|text| to_the_second(text.trim()))
         .filter(|text| !text.is_empty())
 }

@@ -9,12 +9,13 @@ use super::recovery::{get_counted_locations, get_locations, resolve_definition_c
 use super::render::uri_to_path;
 use super::source::SourceCache;
 use super::walk::{
-    Expansion, HierarchySource, HierarchyWalk, MAX_HIERARCHY_NODES, NodeKeys, Resume, Walk,
+    Expansion, HierarchyBounds, HierarchySource, HierarchyWalk, MAX_HIERARCHY_NODES, NodeKeys,
+    Resume, Walk,
 };
 use crate::lsp_search::lsp_search_query;
 use octocode_contract_types::LspSearchQuery;
-use octocode_engine::lsp::client::{LocationRequest, NativeLspClient, SnippetReadPolicy};
-use octocode_engine::lsp::types::LspCodeSnippet;
+use octocode_lsp::client::{LocationRequest, NativeLspClient, SnippetReadPolicy};
+use octocode_lsp::types::LspCodeSnippet;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -103,14 +104,16 @@ pub(super) struct Fallback<'a, 'p> {
     /// Implementation candidates that name no declaration: values of the
     /// type (object literals), counted and left out of the subtypes.
     values: Mutex<usize>,
+    bounds: HierarchyBounds,
 }
 
 impl<'a, 'p> Fallback<'a, 'p> {
-    pub(super) fn new(
+    pub(super) fn with_bounds(
         client: &'a NativeLspClient,
         sources: &'a mut SourceCache<'p>,
         snippet_policy: &'a SnippetReadPolicy,
         cancel: &'a dyn CancellationCheck,
+        bounds: HierarchyBounds,
     ) -> Self {
         let keys = NodeKeys::new(sources.policy());
         Self {
@@ -126,6 +129,7 @@ impl<'a, 'p> Fallback<'a, 'p> {
             candidate_capped: Mutex::new(Vec::new()),
             withheld: Mutex::new(Vec::new()),
             values: Mutex::new(0),
+            bounds,
         }
     }
 
@@ -249,7 +253,7 @@ impl<'a, 'p> Fallback<'a, 'p> {
             }
         }
         let paths = self.sources.lock().await.policy();
-        let mut walk = Walk::new(paths, &roots, expansion, depth)
+        let mut walk = Walk::with_bounds(paths, &roots, expansion, depth, self.bounds)
             .finish(self, self.cancel)
             .await?;
         walk.failures.extend(self.failures.lock().await.drain(..));

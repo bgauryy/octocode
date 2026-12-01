@@ -2,7 +2,7 @@
 use super::{StoredCredentials, normalize_host};
 use aes_gcm::{
     AesGcm,
-    aead::{Aead, KeyInit, consts::U16},
+    aead::{Aead, Generate, KeyInit, consts::U16},
     aes::Aes256,
 };
 use octocode_github::{ProviderError, ProviderErrorKind};
@@ -154,16 +154,14 @@ impl HomeStore {
         let key = match self.read_key()? {
             Some(key) => key,
             None => {
-                let mut key = [0u8; 32];
-                random(&mut key)?;
+                let key: [u8; 32] = random()?;
                 self.atomic_write(".key", hex::encode(key).as_bytes())?;
                 key
             }
         };
         let cipher =
             MainCipher::new_from_slice(&key).map_err(|_| failure("invalid credential key"))?;
-        let mut iv = [0u8; 16];
-        random(&mut iv)?;
+        let iv: [u8; 16] = random()?;
         let plaintext =
             serde_json::to_vec(document).map_err(|_| failure("cannot encode credentials"))?;
         let mut encrypted = cipher
@@ -226,8 +224,8 @@ impl HomeStore {
 fn failure(message: &str) -> ProviderError {
     ProviderError::new(ProviderErrorKind::CredentialStoreUnavailable, message)
 }
-fn random(bytes: &mut [u8]) -> Result<(), ProviderError> {
-    getrandom::fill(bytes).map_err(|_| failure("credential randomness unavailable"))
+fn random<const N: usize>() -> Result<[u8; N], ProviderError> {
+    <[u8; N]>::try_generate().map_err(|_| failure("credential randomness unavailable"))
 }
 fn decode(text: &str) -> Result<Vec<u8>, ProviderError> {
     hex::decode(text).map_err(|_| failure("invalid encrypted credentials"))

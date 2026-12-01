@@ -32,9 +32,10 @@ toml = { workspace = true }
 memchr = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }
-# artifactSearch reads `.cargo_vcs_info.json` from a `.crate` archive (already in the lockfile via the CLI).
+# DEFLATE compression for graph blocks and checkpoints (already in the lockfile via the CLI).
 flate2 = { workspace = true }
 octocode-engine = { path = "../engine" }
+octocode-lsp = { path = "../lsp" }
 octocode-tools-shared = { path = "../tools-shared" }
 
 [dev-dependencies]

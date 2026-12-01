@@ -74,5 +74,4 @@ Use the build's `path` in every query, or pass its `graph` value to pin that sna
 
 Edges are syntax evidence, confirmed by the language server where it was asked: before a claim, open the cited
 lines (`localFetch`) and check an uncertain binding with `lspSearch`. Impact lists what a change can affect; tests
-or execution establish breakage. [Graph skill](../packages/octocode-graph/skills/octocode-graph/SKILL.md) ·
-[Local code tools](OCTOCODE_TOOLS.md#local-code-tools-reference)
+or execution establish breakage. [All user guides](README.md) · [Graph skill](../packages/octocode-graph/skills/octocode-graph/SKILL.md) · [Local code tools](OCTOCODE_TOOLS.md#local-code-tools-reference) · [Autonomous research](OCTOCODE_ORCHESTRATION.md)

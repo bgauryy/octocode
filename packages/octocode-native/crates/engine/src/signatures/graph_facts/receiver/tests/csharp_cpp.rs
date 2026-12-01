@@ -83,3 +83,17 @@ class Svc {
         ],
     );
 }
+
+#[cfg(feature = "tree-sitter-cpp")]
+#[test]
+fn cpp_deeply_nested_qualified_and_field_calls_exceed_16_levels_iteratively() {
+    let scopes: Vec<String> = (0..28).map(|i| format!("ns{i}")).collect();
+    let qualified = format!("{}::deepTarget", scopes.join("::"));
+    let source = format!("void entry() {{ {qualified}(); }}\n");
+    let facts = crate::signatures::extract_graph_facts(&source, "deep.cpp").expect("facts");
+    assert!(
+        facts.calls.iter().any(|c| c.callee == qualified),
+        "expected {qualified} in {:?}",
+        facts.calls
+    );
+}

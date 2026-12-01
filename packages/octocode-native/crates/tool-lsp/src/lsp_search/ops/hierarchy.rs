@@ -65,11 +65,12 @@ impl Operation<'_, '_> {
         } else {
             None
         };
-        let source = super::super::fallback_hierarchy::Fallback::new(
+        let source = super::super::fallback_hierarchy::Fallback::with_bounds(
             self.client,
             self.sources,
             self.snippet_policy,
             self.cancel,
+            super::super::walk::HierarchyBounds::for_window(self.budget),
         );
         let anchor = Position {
             path: self.path,

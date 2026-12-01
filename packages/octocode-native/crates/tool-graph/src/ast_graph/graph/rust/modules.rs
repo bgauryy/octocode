@@ -330,7 +330,8 @@ impl RustModules {
         }
         if let Some(source) = cargo.resolve(file, first) {
             if let Some(&id) = self.files.get(source) {
-                return self.target(id, &format!("self{}", &spec[first.len()..]));
+                let suffix = spec.strip_prefix(first).unwrap_or_default();
+                return self.target(id, &format!("self{suffix}"));
             }
         } else if let Some(id) = self.context(file)
             && !(first == "super" && self.super_leaves_tree(id, spec))

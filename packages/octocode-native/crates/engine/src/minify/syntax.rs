@@ -124,14 +124,20 @@ fn regions_of(tree: &Tree, source: &str) -> (Vec<Region>, usize) {
         } else {
             // A token with whitespace inside (C's `#  define`, a shebang line
             // ending in `\r`) is one token: its whitespace is part of it.
-            (node.child_count() == 0 && source[start..end].bytes().any(|b| b.is_ascii_whitespace()))
-                .then_some(RegionKind::Literal)
+            (node.child_count() == 0
+                && source
+                    .as_bytes()
+                    .get(start..end)
+                    .is_some_and(|slice| slice.iter().any(u8::is_ascii_whitespace)))
+            .then_some(RegionKind::Literal)
         };
         if let Some(kind) = found {
             // A shebang is a comment to its language, and read by the kernel.
             let read_by_a_tool = kind == RegionKind::Comment
                 && ((start == 0 && source.starts_with("#!"))
-                    || super::directive::is_directive(&source[start..end]));
+                    || source
+                        .get(start..end)
+                        .is_some_and(super::directive::is_directive));
             regions.push(Region {
                 start,
                 end,
@@ -158,8 +164,12 @@ fn keep_cgo_preambles(source: &str, regions: &mut [Region]) {
     let mut attached = false;
     let mut next_start = source.len();
     for region in regions.iter_mut().rev() {
-        let after = &source[region.end..];
-        let gap_is_blank = source[region.end..next_start].trim().is_empty();
+        let after = source.get(region.end..).unwrap_or("");
+        let gap_is_blank = source
+            .get(region.end..next_start)
+            .unwrap_or("")
+            .trim()
+            .is_empty();
         attached = region.kind == RegionKind::Comment
             && ((attached && gap_is_blank) || after.trim_start().starts_with("import \"C\""));
         if attached {

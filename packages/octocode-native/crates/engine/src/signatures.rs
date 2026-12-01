@@ -1,13 +1,13 @@
 mod arguments;
 mod calls;
-pub(crate) mod extractor;
+pub mod extractor;
 pub mod graph_facts;
 pub(crate) mod js_oxc;
 pub mod markup;
 pub use js_oxc::call_sites::{EnclosingCallable, ReferenceSite, reference_sites};
-pub(crate) mod node_kinds;
+pub mod node_kinds;
 mod nodes;
-pub(crate) mod spelled;
+pub mod spelled;
 mod visibility;
 
 mod js_oxc_arguments;
@@ -345,7 +345,7 @@ pub fn may_name_supertypes(content: &str, file_path: &str) -> bool {
 /// names, read with `file_path`'s grammar (oxc semantics for JS/TS, see
 /// [`js_oxc::local_binding_scope`]); `None` when it names no local
 /// binding, or the grammar or a recovered parse cannot tell.
-pub(crate) fn local_binding_scope(
+pub fn local_binding_scope(
     content: &str,
     file_path: &str,
     name: &str,
@@ -368,7 +368,7 @@ pub(crate) fn local_binding_scope(
 /// The grammar [`extract_graph_facts`] reads a file with when tree-sitter
 /// reads it, with the extension that grammar goes by; `None` when oxc owns
 /// the file or no grammar does.
-pub(crate) fn graph_facts_grammar(
+pub fn graph_facts_grammar(
     content: &str,
     file_path: &str,
 ) -> Option<(&'static languages::LanguageEntry, String)> {

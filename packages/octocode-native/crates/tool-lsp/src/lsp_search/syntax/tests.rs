@@ -439,3 +439,58 @@ async fn a_call_hierarchy_of_a_non_callable_declaration_leads_to_its_uses() {
     assert_ne!(pages[0]["category"], "notCallable", "{}", pages[0]);
     assert_syntax(&pages[0]);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn directory_workspace_symbol_and_large_anchor_drift_disclose_on_syntax_rung() {
+    let filler = "// filler\n".repeat(60);
+    let source = format!("export function resolveConfig() {{ return 1; }}\n{filler}");
+    let (_dirs, file, execution) = fixture("app.ts", &source, ".ts");
+    let root = file.parent().expect("root").to_path_buf();
+    std::fs::write(root.join("tsconfig.json"), r#"{"include":["*.ts"]}"#).expect("tsconfig");
+    octocode_engine::stamp::settle_written_so_far();
+
+    let dir_pages = walk(
+        &root,
+        &execution,
+        json!({
+            "operation": "workspaceSymbol",
+            "workspaceRoot": root.to_string_lossy(),
+            "symbolName": "resolveConfig"
+        }),
+        None,
+    )
+    .await;
+    assert_syntax(&dir_pages[0]);
+    assert!(
+        dir_pages[0].to_string().contains("resolveConfig"),
+        "{}",
+        dir_pages[0]
+    );
+
+    let drift_pages = walk(
+        &root,
+        &execution,
+        json!({
+            "operation": "references",
+            "path": file.to_string_lossy(),
+            "symbolName": "resolveConfig",
+            "line": 55
+        }),
+        None,
+    )
+    .await;
+    assert_syntax(&drift_pages[0]);
+    assert_eq!(
+        drift_pages[0]["resolvedSymbol"]["lineDeviation"], 54,
+        "{}",
+        drift_pages[0]
+    );
+    assert!(
+        drift_pages[0]["warnings"]
+            .to_string()
+            .contains("lineDeviation: 54"),
+        "{}",
+        drift_pages[0]
+    );
+}

@@ -9,7 +9,7 @@
 //! The key holds what decides the row: the query without its `mainGoal` and
 //! `reasoning`, the anchor file, the read policy, the scope fingerprint
 //! (every family and project file, by stamp), and the server's
-//! [answer state](octocode_engine::lsp::client::NativeLspClient::answer_state):
+//! [answer state](octocode_lsp::client::NativeLspClient::answer_state):
 //! the same client, holding the same document text, with no work begun since.
 //! Nothing is kept from a request cut short (its deadline passed or it was
 //! cancelled), from a server still at work, from a row that pages on, or
@@ -17,7 +17,7 @@
 use super::page::Target;
 use super::scope::{Scope, Walked};
 use super::{LspSearchQuery, Op, lsp_search_query};
-use octocode_engine::lsp::client::NativeLspClient;
+use octocode_lsp::client::NativeLspClient;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_runtime_base::response::paging::PartialReason;
@@ -154,7 +154,8 @@ impl AnswerKey {
             return;
         };
         let about = super::server_text::noted();
-        let bytes = row.to_string().len() + about.iter().map(String::len).sum::<usize>();
+        let bytes = octocode_engine::json_size::bytes_or(row, usize::MAX)
+            .saturating_add(about.iter().map(String::len).sum::<usize>());
         ANSWERS.put(
             key,
             self.policy,
@@ -215,24 +216,4 @@ pub(super) fn hits() -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::keeps;
-    use serde_json::json;
-
-    #[test]
-    fn only_settled_single_page_rows_are_kept() {
-        assert!(keeps(
-            &json!({"files": [], "partialReasons": ["cfgGatedFiles"]})
-        ));
-        assert!(!keeps(&json!({"status": "error"})));
-        assert!(!keeps(&json!({"pagination": {"hasMore": true}})));
-        assert!(!keeps(&json!({"next": {"nextImporterWindow": {}}})));
-        assert!(!keeps(
-            &json!({"partialReasons": ["languageServerIndexing"]})
-        ));
-        assert!(!keeps(
-            &json!({"coverage": {"reason": "importerRequestFailed"}})
-        ));
-        assert!(keeps(&json!({"next": {}})));
-    }
-}
+mod tests;

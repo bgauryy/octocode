@@ -171,7 +171,7 @@ impl FileMatches {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct StructuralSearchFilesOptions {
     pub path: String,
     pub pattern: Option<String>,

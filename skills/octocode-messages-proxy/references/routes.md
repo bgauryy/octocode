@@ -8,7 +8,7 @@ A worker with no store binding is unreachable until it binds from its own host; 
 
 | Worker host | Bind |
 |---|---|
-| Cursor or Grok | `octocode-agents-communication /cli host-config --json --vendor cursor` (or `grok`) `--workspace "$REPO"` prints the hooks. Merge them into `.cursor/hooks.json` or `.grok/hooks/communication.json` and reload the host; Grok also needs a trusted Git project root (`grok inspect --json`). |
+| Cursor, Grok or Antigravity | `octocode-agents-communication /cli host-config --json --vendor cursor` (or `grok` / `antigravity`) `--workspace "$REPO"` prints the hooks. Merge them into `.cursor/hooks.json`, `.grok/hooks/communication.json` or `.agents/hooks.json` and reload the host; Grok also needs a trusted Git project root (`grok inspect --json`). |
 | Pi | Load the package's `pi-inbox` extension (`registerPiInbox`). Only when a new worker is requested, `run --vendor pi` starts one already bound. |
 
 Version-specific steps: `HOST_SETUP.md` under the `referenceRoot` that `octocode-agents-communication /cli skill --json` returns. The worker is bound once `python3 "$RELAY" peers --workspace "$REPO"` lists it under `store`; then `ask`.

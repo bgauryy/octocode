@@ -282,13 +282,40 @@ pub(super) fn scan_stream(
     build: &str,
     query: &LocalSearchQuery,
     paths: &PathPolicy,
-    options: TextSearchOptions,
+    mut options: TextSearchOptions,
     cancel: &impl CancellationCheck,
     (query_key, output_root, page_budget): (&str, &std::path::Path, usize),
     limits: octocode_runtime_base::security::SourceLimits,
 ) -> Result<ScanOutput, ToolError> {
     let resume = resume_of(build, query)?;
     let root = std::path::PathBuf::from(&options.path);
+    if options.walk_snapshot.is_none() && root.is_dir() && resume.anchor == Anchor::START {
+        let default_excludes = local_search_query::default_excludes(query).defaults();
+        let include = options.include.as_deref().unwrap_or_default();
+        options.walk_snapshot = if resume.from == 0
+            && resume.start_row == 0
+            && local_search_query::max_depth(query).is_none()
+        {
+            octocode_tools_shared::workspace_walk::obtain_snapshot(
+                &root,
+                paths,
+                options.ignore,
+                default_excludes,
+                include,
+                &|| cancel.check().is_err(),
+            )
+            .ok()
+            .map(octocode_tools_shared::workspace_walk::ObtainedSnapshot::into_arc)
+        } else {
+            octocode_tools_shared::workspace_walk::current_snapshot(
+                &root,
+                paths,
+                options.ignore,
+                default_excludes,
+                include,
+            )
+        };
+    }
     let walk = Arc::new(
         octocode_runtime_base::policy::discovery::WalkAdmission::search(
             paths.clone(),
@@ -305,21 +332,31 @@ pub(super) fn scan_stream(
         octocode_engine::memory::MEMORY.limit(),
     ));
     let start = resume.start_row as usize;
+    if resume.from > 0 || start > 0 {
+        recorder.abandon();
+    }
     let covers = resume.from + u32::from(start > 0);
     // One read of each matched file serves its outline and its price.
     let prepared = crate::local_search::verify::PreparedOutlines::default();
+    let mut fill = page_fill(
+        query,
+        paths,
+        output_root,
+        (page_budget, start),
+        stream_pricer(paths, output_root, limits, prepared.clone()),
+    );
+    let recorder_for_fill = Arc::clone(&recorder);
     let stream = Stream {
         bind: query_key.to_owned(),
         from: resume.from,
         pin: resume.pin.map(|hex| Pin { covers, hex }),
         anchor: resume.anchor,
-        enough: Box::new(page_fill(
-            query,
-            paths,
-            output_root,
-            (page_budget, start),
-            stream_pricer(paths, output_root, limits, prepared.clone()),
-        )),
+        enough: Box::new(move |file| {
+            // Once any matched file is committed, `whole_miss` is false, so
+            // stop cloning and locking further walked paths.
+            recorder_for_fill.abandon();
+            fill(file)
+        }),
         prepare: stream_preparer(query, paths, output_root, limits, prepared),
     };
     let streamed = search_stream(

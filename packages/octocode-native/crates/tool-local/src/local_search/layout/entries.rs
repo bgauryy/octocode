@@ -2,7 +2,6 @@
 //! paging an entry reports.
 use crate::local_search::local_search_query::View;
 
-use super::super::rows::project_shape;
 use super::super::types::Paging;
 use super::Layout;
 use super::costs::{PageCosts, RowName};
@@ -38,10 +37,35 @@ pub(crate) fn row_chars(
     if let Some(price) = matched.deferred.filter(|price| *price > 0) {
         return price as usize;
     }
-    let (row, value) = project_shape(matched, span_columns);
-    octocode_engine::json_size::utf16_units(&row).unwrap_or(0)
-        + octocode_engine::json_size::string_body_units(value)
-        + 1
+    row_chars_with_value(matched, &matched.value, span_columns)
+}
+
+/// Direct serialized-char pricing of `matched` showing `value` (with its
+/// trailing separator), matching [`project_shape`](super::super::rows::project_shape)
+/// without constructing a `SearchMatch` or invoking `serde::Serialize`.
+pub(crate) fn row_chars_with_value(
+    matched: &octocode_engine::types::TextSearchMatch,
+    value: &str,
+    span_columns: bool,
+) -> usize {
+    let column_chars = if span_columns || matched.window_start.is_some() {
+        ",\"column\":".len() + digits(octocode_runtime_base::num::one_based_column(matched.column))
+    } else {
+        0
+    };
+    let end_line_chars = matched
+        .last_line
+        .filter(|&last| last > matched.line)
+        .map_or(0, |last| ",\"endLine\":".len() + digits(last));
+    let count_chars = matched
+        .count
+        .map_or(0, |count| ",\"count\":".len() + digits(count));
+    "{\"line\":,\"value\":\"\"},".len()
+        + digits(matched.line)
+        + column_chars
+        + end_line_chars
+        + count_chars
+        + string_body_units(value)
 }
 
 /// Serialized chars of one listed file (`files` and count views): its path,

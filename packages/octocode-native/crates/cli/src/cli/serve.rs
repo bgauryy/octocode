@@ -88,6 +88,7 @@
 //! [`NETWORK_ENV`]: octocode_io::http::NETWORK_ENV
 //! [`Printed`]: super::output::Printed
 
+mod pool;
 mod stdio;
 #[cfg(unix)]
 mod unix;

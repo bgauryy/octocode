@@ -5,7 +5,7 @@ description: "Load this skill first when writing, reviewing or restructuring Rus
 
 # Rust in octocode-native
 
-One Cargo workspace in `packages/octocode-native` (paths are relative to it): 17 crates, edition 2024, resolver 3, toolchain = MSRV (`rust-toolchain.toml`). [ARCHITECTURE.md](../../packages/octocode-native/ARCHITECTURE.md) owns crate roles; `CRATE_EDGES` in `crates/runtime/tests/architecture_guards.rs` enforces the allowed edges. Folders drop the `octocode-` prefix; `crates/runtime` is the `octocode-native` facade. `$DEV` is the [AGENTS.md](../../AGENTS.md#work-locally) task runner. Check a change against each section; return the [review result](#review-result). Adding, splitting or moving crates: [crate structure](references/crate-structure.md); compile time, rebuilds or profiles: [build profiles](references/build-profiles.md).
+One Cargo workspace in `packages/octocode-native` (paths are relative to it): 17 workspace crates — 16 shipped plus dev-only `test-support` (`engine`, `github`, `io`, `contract-base`, `contract-types`, `runtime-base`, `tools-shared`, `tool-graph`, `tool-lsp`, `tool-github`, `tool-local`, `tool-ast`, `tool-packages`, `tool-clasify`, `test-support`, `runtime`, `cli`), edition 2024, resolver 3, toolchain = MSRV (`rust-toolchain.toml`). [ARCHITECTURE.md](../../packages/octocode-native/ARCHITECTURE.md) owns crate roles; `CRATE_EDGES` in `crates/runtime/tests/architecture_guards.rs` enforces the allowed edges. Folders drop the `octocode-` prefix; `crates/runtime` is the `octocode-native` facade. `dev` is the [AGENTS.md](../../AGENTS.md#work-locally) task-runner shell function (`dev() { node skills-dev/octocode-dev/scripts/dev.mjs "$@"; }`). Check a change against each section; return the [review result](#review-result). Adding, splitting or moving crates: [crate structure](references/crate-structure.md); compile time, rebuilds or profiles: [build profiles](references/build-profiles.md).
 
 ## Where code goes
 
@@ -18,7 +18,7 @@ One Cargo workspace in `packages/octocode-native` (paths are relative to it): 17
 
 - Workspace `[lints]` (root `Cargo.toml`) deny dead and unused code, private interfaces and bounds, `clippy::all`, `unwrap`, `expect`, `panic!`, `todo!`, `dbg!` and undocumented `unsafe`; `unreachable_pub` and `mod_module_files` (`name.rs` plus `name/`, never `mod.rs`) warn, and CI denies warnings. Library `lib.rs` headers also deny prints (use `octocode_io::notice`) and warn on lossy `as` casts outside tests (use `try_from`).
 - Suppress only with `#[expect(lint, reason = "…")]` on the smallest item. `clippy.toml` already lets tests unwrap, expect, panic and print.
-- `$DEV lint:rust` adds production-only bans from `clippy-ratchet.toml`, each naming its replacement: fixed durations, sleeps and timeouts, `truncate`, `Command::new`, `reqwest` client construction, unbounded `fs` reads and non-atomic writes. Older findings sit per crate in `clippy-baseline.json`, which only shrinks. A site that must stay takes the `cfg_attr(octocode_clippy_ratchet, expect(…))` from the toml header.
+- `dev lint:rust` adds production-only bans from `clippy-ratchet.toml`, each naming its replacement: fixed durations, sleeps and timeouts, `truncate`, `Command::new`, `reqwest` client construction, unbounded `fs` reads and non-atomic writes. Older findings sit per crate in `clippy-baseline.json`, which only shrinks. A site that must stay takes the `cfg_attr(octocode_clippy_ratchet, expect(…))` from the toml header.
 
 ## Tests
 
@@ -30,8 +30,8 @@ One Cargo workspace in `packages/octocode-native` (paths are relative to it): 17
 
 ## Commands beyond AGENTS.md
 
-`$DEV check` (rustfmt, ratchet and lints, no build); `$DEV --help` gives arguments for `docs:rust`, `llvm-lines`, `profile`, `miri`, `fuzz:smoke`, `mutants`, `rust:tools`. In `packages/octocode-native`: `yarn deny`, `yarn shear`, `yarn check:features`, `yarn coverage:rust`.
+`dev check` (rustfmt, ratchet and lints, no build); `dev --help` gives arguments for `docs:rust`, `llvm-lines`, `profile`, `miri`, `fuzz:smoke`, `mutants`, `rust:tools`. In `packages/octocode-native`: `yarn deny`, `yarn shear`, `yarn check:features`, `yarn coverage:rust`.
 
 ## Review result
 
-Stop when `$DEV check`, `$DEV lint:rust` and focused `$DEV test:dev --crate <crate> -- <filter>` pass, plus `--crate native -- architecture_guards` when crate edges move. Return the verdict (pass, or the first failing check at `file:line`), then new `#[expect]`s with reasons, the baseline equal or smaller, each new test's place and result, and crate edges changed.
+Stop when `dev check`, `dev lint:rust` and focused `dev test:dev --crate <crate> -- <filter>` pass, plus `--crate native -- architecture_guards` when crate edges move. Return the verdict (pass, or the first failing check at `file:line`), then new `#[expect]`s with reasons, the baseline equal or smaller, each new test's place and result, and crate edges changed.

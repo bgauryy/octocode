@@ -101,4 +101,4 @@ Pass this object as the tool arguments. The result contains the first line of th
 | The agent reads a different project | Check the client's launch directory and `WORKSPACE_ROOT`. Relative paths resolve against the workspace root. |
 | A setting or key changed but has no effect | Restart the MCP server. |
 
-[Configuration](CONFIGURATION.md) · [Authentication](AUTHENTICATION.md) · [Security](SECURITY.md)
+[All user guides](README.md) · [Configuration](CONFIGURATION.md) · [Authentication](AUTHENTICATION.md) · [Security](SECURITY.md) · [Autonomous research](OCTOCODE_ORCHESTRATION.md)

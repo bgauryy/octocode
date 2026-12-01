@@ -163,6 +163,7 @@ fn typed_shape_mismatch_is_invalid_input_for_every_local_tool() {
                 clasify: false,
                 graph_rows: None,
                 graph_snapshots: None,
+                local_index: None,
             },
         )
         .unwrap_or_else(|_| panic!("{tool} returns a row"));
@@ -209,6 +210,7 @@ fn a_non_local_tool_is_a_routing_error() {
                 clasify: false,
                 graph_rows: None,
                 graph_snapshots: None,
+                local_index: None,
             },
         );
         assert!(

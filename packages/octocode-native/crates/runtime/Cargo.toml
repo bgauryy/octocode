@@ -7,6 +7,7 @@ rust-version.workspace = true
 autobins = false
 autotests = false
 autoexamples = false
+autobenches = false
 license.workspace = true
 repository.workspace = true
 description = "Native Octocode tool execution library"
@@ -71,12 +72,13 @@ futures-util = { workspace = true }
 secrecy = { workspace = true }
 hex = { workspace = true }
 octocode-engine = { path = "../engine" }
+octocode-lsp = { path = "../lsp" }
 octocode-github = { path = "../github" }
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "sync", "time", "signal", "process", "io-util"] }
 # Only for `dev-unify`: the features the dev-dependencies (wiremock) turn on,
 # so a dev build shares hyper's units with the test build. No code names them.
-hyper = { version = "1", features = ["full"], optional = true }
-hyper-util = { version = "0.1", features = ["http2"], optional = true }
+hyper = { workspace = true, features = ["full"], optional = true }
+hyper-util = { workspace = true, features = ["http2"], optional = true }
 # Only for `dev-unify`, which turns on features the test build uses.
 getrandom = { workspace = true, optional = true }
 

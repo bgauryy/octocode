@@ -111,6 +111,19 @@ export async function resolveNativeBin(
   }
 }
 
+/**
+ * Synchronously returns the co-located executable platform binary path when
+ * installed alongside `@octocodeai/octocode-native`, or `undefined` when absent
+ * (allowing MCP config writers and callers to bypass Node/npx wrapper overhead).
+ */
+export function resolveInstalledNativeBin(): string | undefined {
+  try {
+    return resolver.resolveNativeBinaryPath();
+  } catch {
+    return undefined;
+  }
+}
+
 export async function delegateToNative(
   bin: string,
   argv: readonly string[],

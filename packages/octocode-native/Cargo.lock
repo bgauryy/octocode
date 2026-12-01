@@ -807,7 +807,9 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
+ "getrandom 0.4.3",
  "hybrid-array",
+ "rand_core",
 ]
 
 [[package]]
@@ -1628,9 +1630,9 @@ dependencies = [
 
 [[package]]
 name = "ipnet"
-version = "2.12.2"
+version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "is_terminal_polyfill"
@@ -2056,6 +2058,7 @@ dependencies = [
  "octocode-engine",
  "octocode-github",
  "octocode-io",
+ "octocode-lsp",
  "octocode-native",
  "octocode-runtime-base",
  "octocode-test-support",
@@ -2104,7 +2107,6 @@ dependencies = [
  "hex",
  "ignore",
  "libc",
- "lru",
  "memchr",
  "octocode-io",
  "octocode-test-support",
@@ -2123,7 +2125,6 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
- "toml",
  "tree-sitter",
  "tree-sitter-asm",
  "tree-sitter-c",
@@ -2139,8 +2140,6 @@ dependencies = [
  "tree-sitter-scala",
  "tree-sitter-scss",
  "tree-sitter-typescript",
- "url",
- "which",
  "windows-sys 0.61.2",
 ]
 
@@ -2189,6 +2188,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "octocode-lsp"
+version = "20.0.0"
+dependencies = [
+ "globset",
+ "hex",
+ "ignore",
+ "libc",
+ "lru",
+ "octocode-engine",
+ "octocode-io",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tree-sitter",
+ "url",
+ "which",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "octocode-native"
 version = "20.0.0"
 dependencies = [
@@ -2202,6 +2223,7 @@ dependencies = [
  "octocode-engine",
  "octocode-github",
  "octocode-io",
+ "octocode-lsp",
  "octocode-runtime-base",
  "octocode-test-support",
  "octocode-tool-ast",
@@ -2233,7 +2255,6 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures-util",
- "getrandom 0.4.3",
  "globset",
  "hex",
  "keyring-core",
@@ -2350,6 +2371,7 @@ dependencies = [
  "octocode-contract-types",
  "octocode-engine",
  "octocode-io",
+ "octocode-lsp",
  "octocode-runtime-base",
  "octocode-test-support",
  "octocode-tools-shared",
@@ -2390,6 +2412,7 @@ dependencies = [
  "octocode-contract-types",
  "octocode-engine",
  "octocode-io",
+ "octocode-lsp",
  "octocode-runtime-base",
  "octocode-test-support",
  "octocode-tools-shared",
@@ -2452,6 +2475,7 @@ dependencies = [
  "octocode-engine",
  "octocode-github",
  "octocode-io",
+ "octocode-lsp",
  "octocode-runtime-base",
  "octocode-test-support",
  "regex",
@@ -3604,9 +3628,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures",
@@ -4948,9 +4972,9 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zune-core"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
+checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
 
 [[package]]
 name = "zune-inflate"

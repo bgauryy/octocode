@@ -12,9 +12,14 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Arc;
 
 use super::{EnvMap, call_var};
+use crate::stamp::SourceStamp;
+use octocode_io::memo::Memo;
+
+/// Bounded read ceiling for git config files (`4 MiB`), matching `config/edit.rs`.
+const MAX_GIT_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 
 /// What one environment resolves to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -26,53 +31,113 @@ pub(super) struct Resolved {
     inputs: Vec<PathBuf>,
 }
 
-/// The global ignore rules a call walks under. `Copy`: resolved values are
-/// kept once per distinct result for the life of the process (a handful: one
-/// per distinct file), so a walk policy carries it by reference.
+impl Resolved {
+    fn weight(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.file.as_ref().map_or(0, |p| p.as_os_str().len())
+            + self
+                .inputs
+                .iter()
+                .map(|p| p.as_os_str().len() + std::mem::size_of::<PathBuf>())
+                .sum::<usize>()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct LookupKey {
+    configs: Vec<PathBuf>,
+    default_ignore: Option<PathBuf>,
+    home: Option<PathBuf>,
+}
+
+impl LookupKey {
+    fn weight(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self
+                .configs
+                .iter()
+                .map(|p| p.as_os_str().len() + std::mem::size_of::<PathBuf>())
+                .sum::<usize>()
+            + self
+                .default_ignore
+                .as_ref()
+                .map_or(0, |p| p.as_os_str().len())
+            + self.home.as_ref().map_or(0, |p| p.as_os_str().len())
+    }
+}
+
+struct StampedResolved {
+    stamps: Vec<Option<SourceStamp>>,
+    resolved: Arc<Resolved>,
+}
+
+static RESOLVED: Memo<LookupKey, StampedResolved> = Memo::new(&crate::memory::MEMORY);
+
+/// The global ignore rules a call walks under, shared by [`Arc`] and cached in
+/// [`crate::memory::MEMORY`] keyed by the call's git-config paths and their
+/// [`SourceStamp`]s (no `Box::leak` and no per-call disk re-reads).
 ///
 /// The default has no global rules; a call's rules come from
 /// [`GlobalIgnore::resolve`] over the environment it carries.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct GlobalIgnore(Option<&'static Resolved>);
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GlobalIgnore(Option<Arc<Resolved>>);
 
 impl GlobalIgnore {
     /// No global rules.
     pub const NONE: Self = Self(None);
-}
 
-static KEPT: Mutex<Vec<&'static Resolved>> = Mutex::new(Vec::new());
-
-impl GlobalIgnore {
     /// The rules `env` (a call's environment) names; `home` is the home
     /// used when `env` has no `HOME`.
     pub fn resolve(env: &impl EnvMap, home: Option<&Path>) -> Self {
-        let resolved = resolve_with(&|name| call_var(env, name), home.map(Path::to_path_buf));
-        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(known) = kept.iter().find(|known| ***known == resolved) {
-            return Self(Some(known));
+        let key = lookup_key(&|name| call_var(env, name), home.map(Path::to_path_buf));
+        let stamps: Vec<Option<SourceStamp>> = key
+            .configs
+            .iter()
+            .map(|config| {
+                std::fs::metadata(config)
+                    .ok()
+                    .and_then(|m| SourceStamp::of(&m))
+            })
+            .collect();
+        if let Some(hit) = RESOLVED.get(&key)
+            && hit.value.stamps == stamps
+        {
+            return Self(Some(Arc::clone(&hit.value.resolved)));
         }
-        let leaked: &'static Resolved = Box::leak(Box::new(resolved));
-        kept.push(leaked);
-        Self(Some(leaked))
+        let resolved = Arc::new(resolve_from_key(&key, &stamps));
+        let weight = key.weight()
+            + resolved.weight()
+            + stamps.len() * std::mem::size_of::<Option<SourceStamp>>();
+        RESOLVED.insert(
+            key,
+            StampedResolved {
+                stamps,
+                resolved: Arc::clone(&resolved),
+            },
+            weight,
+            Some(crate::memory::IDLE),
+        );
+        Self(Some(resolved))
     }
 
     /// The global ignore file; it may not exist.
-    pub fn file(self) -> Option<PathBuf> {
-        self.0.and_then(|resolved| resolved.file.clone())
+    pub fn file(&self) -> Option<PathBuf> {
+        self.0.as_ref().and_then(|resolved| resolved.file.clone())
     }
 
     /// The files whose contents decide the global rules: a listed path may
     /// not exist, and creating it changes the rules.
-    pub fn inputs(self) -> Vec<PathBuf> {
+    pub fn inputs(&self) -> Vec<PathBuf> {
         self.0
+            .as_ref()
             .map_or_else(Vec::new, |resolved| resolved.inputs.clone())
     }
 }
 
-fn resolve_with(
+fn lookup_key(
     read: &dyn Fn(&'static str) -> Option<OsString>,
     fallback_home: Option<PathBuf>,
-) -> Resolved {
+) -> LookupKey {
     let set = |name: &'static str| {
         read(name)
             .filter(|value| !value.is_empty())
@@ -87,18 +152,28 @@ fn resolve_with(
         .chain(xdg.as_ref().map(|dir| dir.join("git/config")))
         .chain(Some(system))
         .collect();
-    #[cfg_attr(
-        octocode_clippy_ratchet,
-        expect(
-            clippy::disallowed_methods,
-            reason = "a git config is read whole, as git and the ignore crate read it; a size cap would drop a setting git still applies"
-        )
-    )]
-    let named = configs
+    let default_ignore = xdg.map(|dir| dir.join("git/ignore"));
+    LookupKey {
+        configs,
+        default_ignore,
+        home,
+    }
+}
+
+fn resolve_from_key(key: &LookupKey, stamps: &[Option<SourceStamp>]) -> Resolved {
+    let named = key
+        .configs
         .iter()
-        .find_map(|config| excludes_file(&std::fs::read(config).ok()?, home.as_deref()));
-    let file = named.or_else(|| xdg.map(|dir| dir.join("git/ignore")));
-    let mut inputs: Vec<PathBuf> = file.iter().cloned().chain(configs).collect();
+        .zip(stamps.iter())
+        .filter(|(_, stamp)| stamp.is_some())
+        .find_map(|(config, _)| {
+            let bytes = octocode_io::read::read_file_limited(config, MAX_GIT_CONFIG_BYTES)
+                .ok()
+                .flatten()?;
+            excludes_file(&bytes, key.home.as_deref())
+        });
+    let file = named.or_else(|| key.default_ignore.clone());
+    let mut inputs: Vec<PathBuf> = file.iter().cloned().chain(key.configs.clone()).collect();
     let mut seen = std::collections::HashSet::new();
     inputs.retain(|path| seen.insert(path.clone()));
     Resolved { file, inputs }
@@ -106,7 +181,7 @@ fn resolve_with(
 
 /// `core.excludesFile` in a git config's `data`: the last `excludesfile = value`
 /// entry in `[core]` (or first when only one is set; git's own rule is last wins
-/// within one file, while earlier config files beat later ones in `resolve_with`),
+/// within one file, while earlier config files beat later ones in `resolve_from_key`),
 /// supporting quoted paths with spaces/escapes, comments (`#` / `;`), and leading
 /// `~` (`~`, `~/...`, `~\...`) expanded to `home` without corrupting inner `~`
 /// characters such as Windows `RUNNER~1` short paths.

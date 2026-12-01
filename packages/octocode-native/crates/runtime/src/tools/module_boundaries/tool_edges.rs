@@ -75,6 +75,10 @@ const SHARED_LAYERS: &[Layer] = &[
             "variant_field",
             "shared-field accessors over generated query enums",
         ),
+        (
+            "workspace_walk",
+            "Watch-proven workspace directory snapshot shared across local tools",
+        ),
     ],
     &[
         // Reads empty_walk's walk and globs.

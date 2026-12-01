@@ -135,12 +135,7 @@ fn launch_page(profile: &Path, url: &str) -> Option<String> {
     let page = format!(
         "<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=\"0;url={url}\">"
     );
-    std::fs::write(&path, page).ok()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok()?;
-    }
+    octocode_io::atomic::write_atomic(&path, page.as_bytes(), false).ok()?;
     url::Url::from_file_path(&path).ok().map(String::from)
 }
 
@@ -168,6 +163,13 @@ impl IsolatedWindow {
             }
             let profile = builder.tempdir().ok()?;
             let page = launch_page(profile.path(), url)?;
+            #[cfg_attr(
+                octocode_clippy_ratchet,
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "isolated kiosk browser: env_clear with KEPT_ENV allowlist, kill_on_drop, and loopback-only host resolver"
+                )
+            )]
             let mut command = Command::new(&browser);
             command
                 .args(arguments(&page, profile.path()))

@@ -251,16 +251,19 @@ pub(super) fn join_bindings(acc: &mut GraphAccumulator) {
                     }
                 }
                 if let GraphArgumentObservation::Reference {
-                    binding: binding @ GraphArgumentBinding::Unrepresented { .. },
+                    binding,
                     target_name,
                     ..
                 } = &mut slot.observation
                 {
-                    let GraphArgumentBinding::Unrepresented { source_range } = binding else {
-                        unreachable!()
+                    let range = match binding {
+                        GraphArgumentBinding::Unrepresented { source_range } => {
+                            Some((source_range.start_byte, source_range.end_byte))
+                        }
+                        _ => None,
                     };
-                    if let Some(declaration) =
-                        declarations.get(&(source_range.start_byte, source_range.end_byte))
+                    if let Some(range) = range
+                        && let Some(declaration) = declarations.get(&range)
                         && declaration.name == *target_name
                     {
                         *binding = GraphArgumentBinding::Declaration {

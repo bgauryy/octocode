@@ -232,7 +232,7 @@ fn a_start_past_the_deadline_returns_by_it_and_the_next_call_reuses_the_server()
     let call = |deadline: Option<Duration>| {
         runtime
             .block_on(async {
-                octocode_engine::lsp::with_caller_deadline(
+                octocode_lsp::with_caller_deadline(
                     deadline.map(|after| tokio::time::Instant::now() + after),
                     crate::lsp_search::execute(
                         query.clone(),

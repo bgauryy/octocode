@@ -76,7 +76,7 @@ impl Reach {
         )
         .ok()?;
         let content = super::super::source::admitted_text(&bytes).ok()?;
-        if let Some((first, last)) = octocode_engine::lsp::resolver::local_binding_lines(
+        if let Some((first, last)) = octocode_lsp::resolver::local_binding_lines(
             &site.path,
             &content,
             symbol,
@@ -278,7 +278,7 @@ impl ItemReach {
         if let Some(included) = self.included.get() {
             return Some(included);
         }
-        let includes = octocode_engine::lsp::workspace::cargo_package_includes(
+        let includes = octocode_lsp::workspace::cargo_package_includes(
             &self.package.join("Cargo.toml"),
             stopped,
         )

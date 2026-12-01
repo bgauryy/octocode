@@ -37,7 +37,7 @@ export const chromeHelperDescriptions: Record<
 export const chromeCommands = {
   open: 'Launch or reuse Chrome (WebMCP enabled): headless isolated by default (headless: false when visible); ask user consent first for defaultBrowser, cookies or attach',
   tabs: "List open tabs (default) or manage tab groups ('Octocode🐙' or private contexts: groups, open, add, close); select via connection.group + groupIndex",
-  wait: 'Wait for a timer ({ms}) or in-browser condition (selector, role+name, ref, text, value, url, expression or loadState); pure {ms} runs without a browser',
+  wait: 'Wait for a timer ({ms}) or in-browser condition (selector, role+name, ref, text, value, url, expression or loadState); pure {ms} runs without a browser. Virtualized grids mount only visible rows: scroll container before waiting on off-screen row text',
   run: 'Execute browser steps on an open Chrome (call open first): {connection?, plan: {steps: [{op, ...}], observe?}}; notifies WebMCP tools and stops on failure with diagnostics',
   flow: 'Named reusable plans (drop-file, touch-*, wheel, pointer-click, ime-input, select-options, virtual-clock, login-form, paginate-list): list/show read only; run executes; save stores',
   check:
@@ -46,7 +46,7 @@ export const chromeCommands = {
   protocol:
     "Inspect Chrome's live CDP schema: pass member ('Domain', 'Domain.method', or '*') or search ('keyword')",
   schema:
-    'Offline contract & guide reader: inspect tool/plan/recipe fields (command, operation, recipe) or read an operating guide (topic, offset, length)',
+    'Offline contract & guide reader: inspect tool/plan/recipe fields (command, operation, recipe) or read an operating guide (topic: operating, browser-execution, scripts-and-sourcemaps, coverage-trace-flags, launch-stealth, storage-and-network, flows, recovery, cdp-protocol, ...)',
   query:
     'Read a saved file in rows mode (cursor, limit, where, select) or byte-window mode (offset, length); never mix both',
   session:
@@ -102,6 +102,59 @@ export const chromeGuideTopics = [
   'evidence-files',
   'cdp-domains',
 ] as const;
+
+export type ChromeGuideTopic = (typeof chromeGuideTopics)[number];
+
+export const chromeGuideAliases: Readonly<Record<string, ChromeGuideTopic>> = {
+  sourcemap: 'scripts-and-sourcemaps',
+  sourcemaps: 'scripts-and-sourcemaps',
+  'source-map': 'scripts-and-sourcemaps',
+  'source-maps': 'scripts-and-sourcemaps',
+  scripts: 'scripts-and-sourcemaps',
+  coverage: 'coverage-trace-flags',
+  trace: 'coverage-trace-flags',
+  tracing: 'coverage-trace-flags',
+  flags: 'coverage-trace-flags',
+  stealth: 'launch-stealth',
+  launch: 'launch-stealth',
+  undercover: 'launch-stealth',
+  storage: 'storage-and-network',
+  network: 'storage-and-network',
+  cookies: 'storage-and-network',
+  har: 'storage-and-network',
+  tabs: 'tabs-and-policy',
+  policy: 'tabs-and-policy',
+  proxy: 'cdp-proxy',
+  evidence: 'evidence-files',
+  artifacts: 'evidence-files',
+  domains: 'cdp-domains',
+  protocol: 'cdp-protocol',
+  checks: 'cdp-checks',
+  execution: 'browser-execution',
+  plan: 'browser-execution',
+  steps: 'browser-execution',
+  research: 'web-research',
+  scraping: 'web-research',
+  screen: 'clasify-screen',
+  clasify: 'clasify-screen',
+  vision: 'clasify-screen',
+  cli: 'mcp-cli',
+  mcp: 'mcp-cli',
+  flow: 'flows',
+  intent: 'intents',
+};
+
+/** Resolves exact, shorthand alias, or unique substring topic names to a canonical guide slug. */
+export function resolveGuideTopic(raw: string): ChromeGuideTopic | undefined {
+  const normalized = raw.trim().toLowerCase().replace(/_/g, '-');
+  if (!normalized) return undefined;
+  const exact = chromeGuideTopics.find(item => item === normalized);
+  if (exact) return exact;
+  const alias = chromeGuideAliases[normalized];
+  if (alias) return alias;
+  const matches = chromeGuideTopics.filter(item => item.includes(normalized));
+  return matches.length === 1 ? matches[0] : undefined;
+}
 
 export const chromeHistoryDirections = ['back', 'forward'] as const;
 

@@ -105,7 +105,9 @@ pub(crate) fn visit<E>(
                 .filter(|declaration| {
                     declaration.bytes.start == declaration_start
                         && declaration.bytes.end <= selection.end
-                        && source[offset..declaration.bytes.end]
+                        && source
+                            .get(offset..declaration.bytes.end)
+                            .unwrap_or("")
                             .chars()
                             .take(target_chars.saturating_add(1))
                             .count()
@@ -117,10 +119,14 @@ pub(crate) fn visit<E>(
                     .iter()
                     .find(|next| next.bytes.start >= declaration.bytes.end)
                     .map_or(selection.end, |next| next.bytes.start.min(selection.end));
-                let used = source[offset..declaration.bytes.end].chars().count();
+                let used = source
+                    .get(offset..declaration.bytes.end)
+                    .unwrap_or("")
+                    .chars()
+                    .count();
                 // Closing delimiters before the next declaration end a
                 // container this one is the last of: they travel with it.
-                let rest = &source[declaration.bytes.end..next];
+                let rest = source.get(declaration.bytes.end..next).unwrap_or("");
                 let closes = rest.contains(['}', ')', ']'])
                     && rest
                         .chars()
@@ -150,7 +156,11 @@ pub(crate) fn visit<E>(
                         .take_while(|declaration| declaration.bytes.start == next)
                         .any(|declaration| {
                             declaration.bytes.end <= selection.end
-                                && source[next..declaration.bytes.end].chars().count()
+                                && source
+                                    .get(next..declaration.bytes.end)
+                                    .unwrap_or("")
+                                    .chars()
+                                    .count()
                                     <= target_chars
                         })
                 {
@@ -182,7 +192,9 @@ pub(crate) fn visit<E>(
 }
 
 fn whitespace_end(source: &str, start: usize, end: usize, chars: usize) -> usize {
-    source[start..end]
+    source
+        .get(start..end)
+        .unwrap_or("")
         .char_indices()
         .take(chars)
         .take_while(|(_, character)| character.is_whitespace())
@@ -197,10 +209,12 @@ fn whitespace_end(source: &str, start: usize, end: usize, chars: usize) -> usize
 fn trivia_end(source: &str, start: usize, end: usize, chars: usize) -> usize {
     let mut offset = whitespace_end(source, start, end, chars);
     while offset < end {
-        let line_end = source[offset..end]
+        let line_end = source
+            .get(offset..end)
+            .unwrap_or("")
             .find('\n')
             .map_or(end, |index| offset + index + 1);
-        let line = source[offset..line_end].trim();
+        let line = source.get(offset..line_end).unwrap_or("").trim();
         let attribute = ((line.starts_with("#[") || line.starts_with("#!["))
             && line.ends_with(']'))
             || line.starts_with('@');
@@ -213,7 +227,7 @@ fn trivia_end(source: &str, start: usize, end: usize, chars: usize) -> usize {
 }
 
 fn text_end(source: &str, start: usize, end: usize, chars: usize) -> usize {
-    let text = &source[start..end];
+    let text = source.get(start..end).unwrap_or("");
     let maximum = text
         .char_indices()
         .nth(chars)
@@ -222,7 +236,7 @@ fn text_end(source: &str, start: usize, end: usize, chars: usize) -> usize {
         return end;
     }
     // Prefer complete paragraphs, then complete lines, then whitespace.
-    let prefix = &source[start..maximum];
+    let prefix = source.get(start..maximum).unwrap_or("");
     prefix
         .rfind("\n\n")
         .map(|byte| start + byte + 2)
@@ -257,7 +271,7 @@ fn context_ranges(
         .rev()
     {
         let heading = declaration.heading.start..declaration.heading.end.min(target.start);
-        let cost = source[heading.clone()].chars().count();
+        let cost = source.get(heading.clone()).unwrap_or("").chars().count();
         if cost > 0
             && cost <= chars
             && !ranges.iter().any(|other: &Range<usize>| {
@@ -269,7 +283,9 @@ fn context_ranges(
         }
     }
     if chars > 0 && target.start > 0 {
-        let start = source[selection.start..target.start]
+        let start = source
+            .get(selection.start..target.start)
+            .unwrap_or("")
             .char_indices()
             .rev()
             .nth(chars.saturating_sub(1))

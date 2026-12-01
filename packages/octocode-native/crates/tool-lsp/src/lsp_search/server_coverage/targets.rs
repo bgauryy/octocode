@@ -578,7 +578,7 @@ fn inactive_gates(
         return Vec::new();
     };
     let path = file.to_string_lossy();
-    let Some(uses) = octocode_engine::lsp::resolver::code_occurrence_lines(&path, &text, name)
+    let Some(uses) = octocode_lsp::resolver::code_occurrence_lines(&path, &text, name)
         .filter(|uses| !uses.is_empty())
     else {
         return Vec::new();

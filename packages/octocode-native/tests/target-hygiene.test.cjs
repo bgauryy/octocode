@@ -73,6 +73,8 @@ test('prune removes only the stems no recent keep record lists, and copies Cargo
 
   const preview = prune({ targetRoot: target, now, processes: () => [], dryRun: true });
   assert.ok(preview.removed.length > 0);
+  const debugPreview = preview.removed.find(entry => entry.dir === debug);
+  assert.equal(new Set(debugPreview.names).size, debugPreview.names.length, 'each planned path in a directory is listed and counted once');
   assert.ok(exists(root, `target/debug/deps/libcore_crate-${OLD}.rlib`), 'a dry run deletes nothing');
 
   const result = prune({ targetRoot: target, now, processes: () => [] });

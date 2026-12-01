@@ -100,8 +100,8 @@ pub(in crate::signatures::graph_facts) fn rust_try_argument(text: &str) -> Optio
 /// `base` and the argument text of `base<args>`.
 fn generic_parts(text: &str, open: char, close: char) -> Option<(&str, &str)> {
     let start = text.find(open)?;
-    let inner = text[start + 1..].strip_suffix(close)?;
-    Some((text[..start].trim_end_matches("::"), inner))
+    let inner = text.get(start + open.len_utf8()..)?.strip_suffix(close)?;
+    Some((text.get(..start)?.trim_end_matches("::"), inner))
 }
 
 /// `text` without a trailing generic argument list.
@@ -112,7 +112,7 @@ fn clean_generic(text: &str, open: char, close: char) -> Option<String> {
     let base = match text.find(open) {
         Some(start) => {
             text.ends_with(close).then_some(())?;
-            text[..start].trim_end_matches("::")
+            text.get(..start)?.trim_end_matches("::")
         }
         None => text,
     };
@@ -129,13 +129,13 @@ fn split_top_level(text: &str, separator: char) -> Vec<&str> {
             '<' | '[' | '(' => depth += 1,
             '>' | ']' | ')' => depth -= 1,
             _ if ch == separator && depth == 0 => {
-                parts.push(&text[start..index]);
+                parts.push(text.get(start..index).unwrap_or(""));
                 start = index + ch.len_utf8();
             }
             _ => {}
         }
     }
-    parts.push(&text[start..]);
+    parts.push(text.get(start..).unwrap_or(""));
     parts
 }
 

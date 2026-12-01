@@ -42,10 +42,10 @@ pub(super) struct Judging {
 
 impl SourceReader for Judging {
     fn paths(&self) -> &PathPolicy {
-        unreachable!("a content row reads no path")
+        panic!("a content row reads no path")
     }
     fn read_paths(&self) -> &PathPolicy {
-        unreachable!("a content row reads no path")
+        panic!("a content row reads no path")
     }
     fn security(&self) -> &ContentSecurity {
         &SECURITY
@@ -57,13 +57,13 @@ impl SourceReader for Judging {
         &LIMITS
     }
     fn home(&self) -> &Path {
-        unreachable!("a content row reads no home")
+        panic!("a content row reads no home")
     }
     fn handle(&self) -> &tokio::runtime::Handle {
         &self.handle
     }
     fn availability(&self) -> &ToolAvailability {
-        unreachable!("a content row checks no availability")
+        panic!("a content row checks no availability")
     }
     fn evaluator(&self) -> &Evaluator {
         &self.evaluator
@@ -72,7 +72,7 @@ impl SourceReader for Judging {
         &self,
         _tool: ToolId,
     ) -> &'static dyn octocode_runtime_base::response::output::ToolOutput {
-        unreachable!("a content row finishes no tool output")
+        panic!("a content row finishes no tool output")
     }
     fn execute(
         &self,
@@ -80,13 +80,13 @@ impl SourceReader for Judging {
         _: &CheckedQuery,
         _: &ExecutionContext,
     ) -> Result<DomainResult, ExecutionError> {
-        unreachable!("a content row runs no tool")
+        panic!("a content row runs no tool")
     }
     fn artifact_preview_destinations(
         &self,
         _: &octocode_contract_types::ArtifactSearchQuery,
     ) -> Result<Vec<Value>, ClassificationError> {
-        unreachable!("a content row previews no source")
+        panic!("a content row previews no source")
     }
     fn retained_github_identity(
         &self,
@@ -102,14 +102,14 @@ impl SourceReader for Judging {
         Ok(())
     }
     fn text_capture_limit(&self) -> usize {
-        unreachable!("a content row captures nothing")
+        panic!("a content row captures nothing")
     }
     fn capture_local_text(
         &self,
         _: &Value,
         _: &ExecutionContext,
     ) -> Result<(String, PathBuf, String), ClassificationError> {
-        unreachable!("a content row captures nothing")
+        panic!("a content row captures nothing")
     }
     fn capture_github_content(
         &self,
@@ -117,7 +117,7 @@ impl SourceReader for Judging {
         _: &ExecutionContext,
         _: usize,
     ) -> Result<octocode_github::ContentResponse, ClassificationError> {
-        unreachable!("a content row captures nothing")
+        panic!("a content row captures nothing")
     }
 }
 

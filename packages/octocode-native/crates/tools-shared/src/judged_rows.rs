@@ -151,9 +151,66 @@ struct StampedPass {
     pass: Pass,
 }
 
+#[derive(Clone)]
+struct StampedJudgedSource {
+    stamp: octocode_engine::stamp::SourceStamp,
+    limits: octocode_runtime_base::security::SourceLimits,
+    raw: Arc<JudgedText>,
+    shown: Arc<JudgedText>,
+}
+
 /// Settled-stamp shortcut over [`PASSES`] so repeated local searches on
 /// unchanged workspace files skip SHA-256 hashing and hex key formatting.
 static STAMPED_PASSES: PageMemo<StampedPass> = PageMemo::new();
+
+/// Settled-stamp shortcut over decoded [`JudgedText`] so AST / LSP row judging
+/// reuses sources already read and judged during the same call or across calls
+/// without re-opening unchanged files.
+static STAMPED_JUDGED_SOURCES: PageMemo<StampedJudgedSource> = PageMemo::new();
+
+/// [`judged_text`] backed by [`STAMPED_JUDGED_SOURCES`] when `path` is a
+/// settled workspace file, avoiding redundant file re-reads during page row
+/// rendering.
+pub fn judged_text_cached_at(
+    raw: &str,
+    path: &Path,
+    security: &ContentSecurity,
+) -> Arc<JudgedText> {
+    let limits = security.limits();
+    let settled = std::fs::symlink_metadata(path)
+        .ok()
+        .and_then(|meta| {
+            octocode_engine::stamp::SourceStamp::settled(
+                &meta,
+                octocode_engine::stamp::settle_clock(),
+            )
+        });
+    if let Some(stamp) = settled
+        && let Some(key) = path.to_str()
+        && let Some(Some(hit)) = STAMPED_JUDGED_SOURCES.get(key, "", |entry| {
+            (entry.stamp == stamp && entry.limits == limits).then(|| Arc::clone(&entry.raw))
+        })
+    {
+        return hit;
+    }
+    let computed = Arc::new(judged_text(raw, path, security));
+    if let Some(stamp) = settled {
+        let shown = Arc::new(computed.as_shown());
+        let weight = raw.len().saturating_mul(4).saturating_add(256);
+        STAMPED_JUDGED_SOURCES.put(
+            path.to_string_lossy().into_owned(),
+            String::new(),
+            weight,
+            StampedJudgedSource {
+                stamp,
+                limits,
+                raw: Arc::clone(&computed),
+                shown,
+            },
+        );
+    }
+    computed
+}
 
 /// [`judged_text`] when its pass replaced any of `raw`; `None` when it
 /// replaced nothing, so no judgment (which owns a copy of `raw`) is made
@@ -252,18 +309,52 @@ impl<'a> RowSources<'a> {
             return known.clone();
         }
         let judged = self.paths.validate_read(shown).ok().and_then(|validated| {
-            let limit = self.security.limits().whole_source;
-            let bytes = crate::source::read_bounded(&validated.canonical, limit).ok()?;
-            let text = octocode_engine::text::decode(&bytes).text;
+            let limits = self.security.limits();
             let path = &validated.canonical;
-            let judged = self.security.judge_source(&text, path, |digest| {
+            let settled = std::fs::symlink_metadata(path).ok().and_then(|meta| {
+                (meta.len() <= limits.whole_source_bytes()).then(|| {
+                    octocode_engine::stamp::SourceStamp::settled(
+                        &meta,
+                        octocode_engine::stamp::settle_clock(),
+                    )
+                })?
+            });
+            if let Some(stamp) = settled
+                && let Some(key) = path.to_str()
+                && let Some(Some(cached)) = STAMPED_JUDGED_SOURCES.get(key, "", |entry| {
+                    (entry.stamp == stamp && entry.limits == limits).then(|| {
+                        if self.shown {
+                            Arc::clone(&entry.shown)
+                        } else {
+                            Arc::clone(&entry.raw)
+                        }
+                    })
+                })
+            {
+                self.security.note_judged_whole(path);
+                return Some(cached);
+            }
+            let bytes = crate::source::read_bounded(path, limits.whole_source).ok()?;
+            let text = octocode_engine::text::decode(&bytes).text;
+            let raw_judged = self.security.judge_source(&text, path, |digest| {
                 judged(&text, digest, path, self.security)
             });
-            Some(if self.shown {
-                Arc::new(judged.as_shown())
-            } else {
-                judged
-            })
+            let shown_judged = Arc::new(raw_judged.as_shown());
+            if let Some(stamp) = settled {
+                let weight = text.len().saturating_mul(4).saturating_add(256);
+                STAMPED_JUDGED_SOURCES.put(
+                    path.to_string_lossy().into_owned(),
+                    String::new(),
+                    weight,
+                    StampedJudgedSource {
+                        stamp,
+                        limits,
+                        raw: Arc::clone(&raw_judged),
+                        shown: Arc::clone(&shown_judged),
+                    },
+                );
+            }
+            Some(if self.shown { shown_judged } else { raw_judged })
         });
         self.read
             .borrow_mut()

@@ -42,11 +42,11 @@ bytes = { workspace = true }
 futures-util = { workspace = true }
 secrecy = { workspace = true }
 hex = { workspace = true }
-# `.gitignore` matching for graphBuild scans (already in the tree via the engine).
+# `.gitignore` matching for shared source walks (already in the tree via the engine).
 ignore = { workspace = true }
-# PR changed-file `include` globs (already in the tree via `ignore`).
+# File-type lead globs (`leads/unparsed.rs`; already in the tree via `ignore`).
 globset = { workspace = true }
-# artifactSearch reads `.cargo_vcs_info.json` from a `.crate` archive (already in the lockfile via the CLI).
+# Zlib compression for padded classification PNGs (`source_capture/assets/fit.rs`).
 flate2 = { workspace = true }
 # clasify URL sources: the browser-grade HTML parser (MIT OR Apache-2.0) behind section-addressable text.
 html5ever = "0.40"
@@ -57,6 +57,7 @@ crc32fast = "1"
 zune-jpeg = "0.5"
 zune-png = "0.5"
 octocode-engine = { path = "../engine" }
+octocode-lsp = { path = "../lsp" }
 octocode-github = { path = "../github" }
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "sync", "time", "signal", "process", "io-util"] }
 

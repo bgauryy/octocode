@@ -6,7 +6,7 @@ use octocode_test_support::json_fixture;
 #[tokio::test]
 async fn a_runtime_on_a_shared_pool_leaves_it_to_its_owner() {
     let home = tempfile::tempdir().expect("home");
-    let pool = Arc::new(octocode_engine::lsp::pool::LspClientPool::default());
+    let pool = Arc::new(octocode_lsp::pool::LspClientPool::default());
     let shared = ToolRuntime::from_host_with_lsp_pool(
         HostOptions {
             cwd: Some(home.path().to_path_buf()),

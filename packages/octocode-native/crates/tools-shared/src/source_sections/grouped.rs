@@ -46,7 +46,11 @@ pub fn visit_grouped<E>(
         Pages::Grain => target_chars,
     };
     let complete = visit(source, path, selected, target_chars, |section| {
-        let chars = source[section.target.clone()].chars().count();
+        let chars = source
+            .get(section.target.clone())
+            .unwrap_or("")
+            .chars()
+            .count();
         if let Some(group) = &mut pending
             && group.section.target.end == section.target.start
             && group.chars.saturating_add(chars) <= page_chars

@@ -203,16 +203,61 @@ async fn window_exit(window: &mut Option<IsolatedWindow>) -> io::Result<std::pro
 }
 
 async fn open_browser(url: &str) -> io::Result<()> {
+    const OPENER_ENV: &[&str] = &[
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "SystemRoot",
+        "SystemDrive",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+    ];
     #[cfg(target_os = "macos")]
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "OS URL opener runs with cleared OPENER_ENV allowlist, kill_on_drop, and 10s bound"
+        )
+    )]
     let mut command = Command::new("/usr/bin/open");
     #[cfg(target_os = "windows")]
     let mut command = {
+        #[cfg_attr(
+            octocode_clippy_ratchet,
+            expect(
+                clippy::disallowed_methods,
+                reason = "OS URL opener runs with cleared OPENER_ENV allowlist, kill_on_drop, and 10s bound"
+            )
+        )]
         let mut command = Command::new("rundll32.exe");
         command.arg("url.dll,FileProtocolHandler");
         command
     };
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "OS URL opener runs with cleared OPENER_ENV allowlist, kill_on_drop, and 10s bound"
+        )
+    )]
     let mut command = Command::new("xdg-open");
+    command.env_clear().envs(
+        OPENER_ENV
+            .iter()
+            .filter_map(|name| std::env::var_os(name).map(|val| (name, val))),
+    );
     let mut child = command
         .arg(url)
         .stdin(Stdio::null())

@@ -11,7 +11,6 @@ import { join, resolve } from 'node:path';
 import { defaults } from './pipeline.ts';
 import { lspMode, lspModes } from './lib/run-options.ts';
 import {
-  HINT,
   formatResult,
   runQuery,
   type QueryData,
@@ -128,8 +127,11 @@ interface Viewer {
 const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const SOURCE = 'graph-view';
 
+const CORE_FORMS =
+  'search <text> [--files|--symbols] · about <file|symbol> · callers|callees <file#symbol|name> · impact <file...> [depth N] · path <a> <b> [--hops] · cycle [<file>] (run query "help" for all 21 forms & flags)';
+
 const SAVED_INSTRUCTIONS =
-  'Build a graph once with build_graph, then ask query_graph with its result directory: start with search <name> and about <file|symbol>; every row cites path:line and the answer names the next Octocode call. After edits, query_graph with refresh: true answers from a refreshed graph; refresh_graph, then diff_graph, shows what changed. link_graph records a link the graph cannot find, with quoted evidence.';
+  'Build a graph once with build_graph, then ask query_graph with its result directory: start with search <name> and about <file|symbol>; every row cites path:line and the answer names the next Octocode call. After edits, query_graph with refresh: true answers from a refreshed graph; refresh_graph, then diff_graph, shows what changed. Use check_graph (since a base rev) for dependency-rule violations; lsp: off skips call-target confirmation (check coverage). link_graph records a link the graph cannot find, with quoted evidence.';
 const INSTRUCTIONS = [
   `Viewer messages arrive as <channel source="${SOURCE}" chat_id="...">text</channel>. A selection can include a repository-relative file, line and metrics.`,
   'Send the answer with reply using that chat_id. Include nodes to highlight relevant files, or use path:line for a source link.',
@@ -217,7 +219,7 @@ const TOOLS_ALL: ToolDefinition[] = [
       {
         query: {
           type: 'string',
-          description: `One query in words; natural phrasing and typos are read as the nearest form. Forms: ${HINT}`,
+          description: `One query in words; natural phrasing and typos are read as the nearest form. Core forms: ${CORE_FORMS}`,
         },
         result: FIELD.result,
         path: FIELD.viewer,

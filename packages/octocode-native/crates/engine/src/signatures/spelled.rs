@@ -2,17 +2,18 @@
 //! looking for that word need not enter the rest.
 
 /// Every place `word` starts in a text, overlapping ones included.
-pub(crate) struct Spelled {
+pub struct Spelled {
     starts: Vec<usize>,
     len: usize,
 }
 
 impl Spelled {
-    pub(crate) fn of(content: &str, word: &str) -> Self {
+    #[must_use]
+    pub fn of(content: &str, word: &str) -> Self {
         let mut starts = Vec::new();
         if let Some(first) = word.chars().next() {
             let mut from = 0;
-            while let Some(at) = content[from..].find(word) {
+            while let Some(at) = content.get(from..).and_then(|rest| rest.find(word)) {
                 starts.push(from + at);
                 from += at + first.len_utf8();
             }
@@ -25,7 +26,8 @@ impl Spelled {
 
     /// Whether bytes `start..end` of the text hold the word whole. Every span
     /// holds an empty word.
-    pub(crate) fn within(&self, start: usize, end: usize) -> bool {
+    #[must_use]
+    pub fn within(&self, start: usize, end: usize) -> bool {
         if self.len == 0 {
             return true;
         }

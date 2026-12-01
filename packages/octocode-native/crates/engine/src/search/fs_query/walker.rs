@@ -1,5 +1,9 @@
 //! The walk itself: directories read in name order (some read ahead), each
 //! entry decided, listed, counted, and the walk's position kept for a resume.
+//!
+//! Driven iteratively over an explicit heap stack (`Vec<ActiveLevel>` paired
+//! 1-to-1 with [`QueryState::stack`]) with zero call-stack recursion and no
+//! arbitrary depth ceiling.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,19 +13,17 @@ use super::EntryFilter;
 use super::compiled::CompiledQuery;
 use crate::error::Error;
 use crate::search::walk::read_ahead::{self, ReadAhead};
-use crate::search::walk::{Stop, listed, listed_rules};
+use crate::search::walk::{DirRules, Stop, listed, listed_rules};
 use crate::types::fs_resume::{Child, Frame, WalkCursor, WalkTally};
 use crate::types::{EvaluatedEntry, FileSystemEntry, WalkedDir};
 
 mod level;
 
-use level::walk_level;
+use level::drive_levels;
 
-/// Hard ceiling on directory-recursion depth. Symlink cycles are already
-/// avoided (symlink_metadata never reports a symlink as a dir), so this only
-/// guards against pathologically deep real trees overflowing the stack when no
-/// `max_depth` was supplied. Far deeper than any realistic project layout.
-pub(super) const MAX_RECURSION_DEPTH: u32 = 100;
+/// Minimum child directories at the root directory that trigger immediate
+/// background [`ReadAhead`] at depth 1 instead of waiting for sequential reads.
+const EAGER_ROOT_READ_AHEAD_DIRS: usize = 4;
 
 #[derive(Default)]
 pub(super) struct QueryState {
@@ -51,12 +53,26 @@ pub(super) struct QueryState {
     pub(super) evaluated: Vec<EvaluatedEntry>,
     /// Directories the walk read, itself or ahead.
     pub(super) directories_read: u32,
-    /// The workers reading the walk's next directories, once it read
-    /// [`read_ahead::START_AFTER_DIRECTORIES`] itself.
+    /// The workers reading the walk's next directories.
     pub(super) ahead: Option<ReadAhead>,
     /// The directory the walk is about to enter, read early for what its
     /// listing shows ([`entered_empty`]).
     read_first: Option<(PathBuf, Children)>,
+}
+
+/// Heap-allocated iteration state paired 1-to-1 with [`QueryState::stack`].
+pub(super) struct ActiveLevel {
+    pub(super) children: Arc<Vec<Child>>,
+    pub(super) rules: Option<DirRules>,
+    pub(super) reads_next: bool,
+    pub(super) passed: Option<PathBuf>,
+    pub(super) queued: bool,
+}
+
+pub(super) enum FrameEnter {
+    Pushed,
+    Skipped,
+    Late,
 }
 
 impl QueryState {
@@ -75,7 +91,7 @@ impl QueryState {
 
     /// Where the walk stands: the directories it is inside and, when the
     /// walk is about to enter one, that directory.
-    fn cursor(&self, shape: u64, entering: Option<Frame>) -> WalkCursor {
+    pub(super) fn cursor(&self, shape: u64, entering: Option<Frame>) -> WalkCursor {
         let mut frames = self.stack.clone();
         frames.extend(entering);
         WalkCursor {
@@ -86,7 +102,7 @@ impl QueryState {
     }
 
     /// The walk has nothing more to inspect: out of time or past the limit.
-    fn finished(&self, query: &CompiledQuery) -> bool {
+    pub(super) fn finished(&self, query: &CompiledQuery) -> bool {
         self.time_cut.is_some()
             || (query.stop_at_limit && self.total_discovered as usize > query.limit)
     }
@@ -120,8 +136,8 @@ enum Children {
         /// Every entry of the listing could be read.
         complete: bool,
     },
-    /// Too deep, past `max_depth`, or unreadable (counted, unless the walk
-    /// this one resumes counted it): nothing to walk.
+    /// Past `max_depth` or unreadable (counted, unless the walk this one
+    /// resumes counted it): nothing to walk.
     None,
     /// The walk's time budget ran out while the listing was read: the walk
     /// stops before the directory's first entry, and the window that
@@ -145,12 +161,6 @@ fn read_children(
     // entry that led here (the root: before its first entry), and counted
     // what failed to read: counted again, a failure would show twice.
     let reread = query.skip_entries > 0 && state.position <= query.skip_entries;
-    if depth > MAX_RECURSION_DEPTH {
-        if !reread {
-            state.tally.unreadable(state.position, false);
-        }
-        return Children::None;
-    }
     if query.max_depth.is_some_and(|max_depth| depth > max_depth) {
         return Children::None;
     }
@@ -174,19 +184,36 @@ fn read_children(
         }
     };
     state.directories_read += 1;
-    if state.ahead.is_none() && state.directories_read == read_ahead::START_AFTER_DIRECTORIES {
-        state.ahead = ReadAhead::start(crate::cpu::host().share(), read_ahead::Detail::Stamped);
-    }
     // Read errors are surfaced as skips.
     let (children, errors) = match listing.entries {
         Ok(read) => read,
         Err(err) => {
+            if state.ahead.is_none()
+                && state.directories_read == read_ahead::START_AFTER_DIRECTORIES
+            {
+                state.ahead =
+                    ReadAhead::start(crate::cpu::host().share(), read_ahead::Detail::Stamped);
+            }
             if !reread {
                 state.unreadable_dir(&err, base);
             }
             return Children::None;
         }
     };
+    if state.ahead.is_none() {
+        let eager_root = query.recursive
+            && depth == 1
+            && query.max_depth.is_none_or(|max| max > 1)
+            && children
+                .iter()
+                .filter(|child| child.file_type.is_some_and(|kind| kind.is_dir()))
+                .take(EAGER_ROOT_READ_AHEAD_DIRS)
+                .count()
+                >= EAGER_ROOT_READ_AHEAD_DIRS;
+        if eager_root || state.directories_read >= read_ahead::START_AFTER_DIRECTORIES {
+            state.ahead = ReadAhead::start(crate::cpu::host().share(), read_ahead::Detail::Stamped);
+        }
+    }
     if !reread {
         for err in &errors {
             state.unreadable(err);
@@ -210,11 +237,8 @@ pub(super) fn entered_empty(
     query: &CompiledQuery,
     state: &mut QueryState,
 ) -> Option<bool> {
-    let entered = depth + 1;
-    if !query.recursive
-        || entered > MAX_RECURSION_DEPTH
-        || query.max_depth.is_some_and(|max_depth| entered > max_depth)
-    {
+    let entered = depth.saturating_add(1);
+    if !query.recursive || query.max_depth.is_some_and(|max_depth| entered > max_depth) {
         return None;
     }
     let children = read_children(base, entered, query, state);
@@ -251,16 +275,13 @@ fn walked_dir(
     }
 }
 
-/// Walk one directory of the walk: `frame` from its `next` entry on, the
-/// directories `inner` (a cursor's deeper ones, outermost first) before it.
-pub(super) fn walk_frame(
+/// Prepare and push a single directory frame onto `state.stack` and `levels`.
+pub(super) fn enter_frame(
     mut frame: Frame,
-    inner: &[Frame],
     query: &CompiledQuery,
     state: &mut QueryState,
-    admit: &EntryFilter<'_>,
-    stop: &Stop<'_>,
-) -> Result<(), Error> {
+    levels: &mut Vec<ActiveLevel>,
+) -> FrameEnter {
     let (children, complete) = match frame.children.clone() {
         Some(children) => {
             state
@@ -281,14 +302,14 @@ pub(super) fn walk_frame(
                     .push(walked_dir(&frame.base, stamp, &children));
                 (Arc::new(children), complete)
             }
-            Children::None => return Ok(()),
+            Children::None => return FrameEnter::Skipped,
             Children::Late => {
                 let relative = frame.base.strip_prefix(&query.root).unwrap_or(&frame.base);
                 let mut cut = crate::text::slash_path(relative);
                 cut.push('/');
                 state.time_cut = Some(cut);
                 state.cursor = Some(state.cursor(query.shape, Some(frame)));
-                return Ok(());
+                return FrameEnter::Late;
             }
         },
     };
@@ -307,10 +328,42 @@ pub(super) fn walk_frame(
             state.unreadable(&std::io::Error::from(file.kind));
         }
     }
-    frame.children = Some(children);
+    let reads_next =
+        query.recursive && query.max_depth.is_none_or(|max_depth| frame.depth < max_depth);
+    frame.children = Some(children.clone());
     state.stack.push(frame);
-    let level = state.stack.len() - 1;
-    let walked = walk_level(level, inner, query, state, admit, stop, rules.as_ref());
-    state.stack.pop();
-    walked
+    levels.push(ActiveLevel {
+        children,
+        rules,
+        reads_next,
+        passed: None,
+        queued: false,
+    });
+    FrameEnter::Pushed
+}
+
+/// Walk `frame` from its `next` entry on, entering `inner` (a cursor's deeper
+/// directories, outermost first) before continuing each parent level.
+pub(super) fn walk_frame(
+    frame: Frame,
+    inner: &[Frame],
+    query: &CompiledQuery,
+    state: &mut QueryState,
+    admit: &EntryFilter<'_>,
+    stop: &Stop<'_>,
+) -> Result<(), Error> {
+    let mut levels = Vec::with_capacity(inner.len() + 8);
+    for next_frame in std::iter::once(frame).chain(inner.iter().cloned()) {
+        match enter_frame(next_frame, query, state, &mut levels) {
+            FrameEnter::Pushed => {}
+            FrameEnter::Skipped => break,
+            FrameEnter::Late => {
+                state.stack.clear();
+                return Ok(());
+            }
+        }
+    }
+    let result = drive_levels(&mut levels, query, state, admit, stop);
+    state.stack.clear();
+    result
 }

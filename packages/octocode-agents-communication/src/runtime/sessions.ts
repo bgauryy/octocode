@@ -33,7 +33,16 @@ function createIdentity(host: SessionHost, input: JoinInput): CommandResults['jo
   if ('vendorSession' in input) catalog.text(input, 'vendorSession');
   const expires = now() + SESSION_TTL_MS;
   execute(host.db, 'INSERT INTO sessions(id,workspace,name,vendor,vendorSession,branch,expiresAt,task,status) VALUES(?,?,?,?,?,?,?,?,?)', [id, host.workspace, name, vendor, input.vendorSession ?? null, branch, expires, input.task ?? '', input.status ?? 'unknown']);
-  return { id, name, vendor, vendorSession: input.vendorSession, expiresAt: expires };
+  return {
+    id,
+    name,
+    vendor,
+    vendorSession: input.vendorSession,
+    expiresAt: expires,
+    hints: [
+      'Presence expires in 60s unless renewed via heartbeat (or listen); static MCP hosts ignoring notifications/tools/list_changed should pass --session <id> or --auto-session.',
+    ],
+  };
 }
 
 export function join(host: SessionHost, input: JoinInput): CommandResults['join'] {
@@ -47,6 +56,23 @@ export function initialize(host: SessionHost, input: JoinInput): { session: stri
     if (matches.length > 1) throw new ValidationError('Ambiguous host binding; supply the exact session at MCP startup');
     if (matches.length === 1) return { session: host.known(matches[0].id).id, created: false };
     return { session: createIdentity(host, input).id, created: true };
+  });
+}
+
+/** Resolve, revive or create an automatic MCP session under a deterministic `(workspace, ppid)` key. */
+export function autoInitialize(host: SessionHost, input: JoinInput): { session: string; revivedOrCreated: boolean } {
+  return transaction(host.db, () => {
+    const matches = input.vendorSession === undefined ? [] : host.hostIdentities(input.vendor, input.vendorSession);
+    if (matches.length > 1) throw new ValidationError('Ambiguous host binding; supply the exact session at MCP startup');
+    if (matches.length === 1) {
+      const row = host.known(matches[0]!.id, false);
+      if (row.expiresAt <= now()) {
+        revive(host, row.id, row);
+        return { session: row.id, revivedOrCreated: true };
+      }
+      return { session: row.id, revivedOrCreated: false };
+    }
+    return { session: createIdentity(host, input).id, revivedOrCreated: true };
   });
 }
 

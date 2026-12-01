@@ -1,7 +1,7 @@
 //! `octocode-mcp lsp-server status --live`: start servers and complete `initialize`.
 use super::status::{absolute_path, routes};
-use octocode_engine::lsp::client::NativeLspClient;
-use octocode_engine::lsp::config::{
+use octocode_lsp::client::NativeLspClient;
+use octocode_lsp::config::{
     LspDiscoveryOptions, default_server_for_file, server_command_resolves,
 };
 
@@ -59,10 +59,10 @@ pub(super) async fn live_report(
     let mut targets = Vec::new();
     if let Some(path) = file {
         let absolute = absolute_path(path);
-        let workspace = octocode_engine::lsp::config::workspace_root_for_file(&absolute, discovery)
+        let workspace = octocode_lsp::config::workspace_root_for_file(&absolute, discovery)
             .unwrap_or_else(|_| ".".to_owned());
         if discovery.opens_fetched_code(&absolute, &workspace) {
-            eprintln!("{}", octocode_engine::lsp::config::FETCHED_CODE_REFUSAL);
+            eprintln!("{}", octocode_lsp::config::FETCHED_CODE_REFUSAL);
             return Err(1);
         }
         targets.extend(

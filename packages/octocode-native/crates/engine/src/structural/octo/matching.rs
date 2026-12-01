@@ -53,7 +53,15 @@ struct HotTree {
     tree: tree_sitter::Tree,
 }
 
+struct StampedHotTree {
+    stamp: crate::stamp::SourceStamp,
+    content_len: usize,
+    language: Language,
+    tree: tree_sitter::Tree,
+}
+
 type HotTreeKey = ([u8; 32], usize, usize);
+type StampedHotTreeKey = (String, usize);
 
 /// Bounded cross-call tree cache drawing on [`crate::memory::MEMORY`]: keeps
 /// parsed syntax trees so consecutive `astSearch` queries over overlapping
@@ -62,7 +70,14 @@ type HotTreeKey = ([u8; 32], usize, usize);
 static HOT_TREES: octocode_io::memo::Memo<HotTreeKey, HotTree> =
     octocode_io::memo::Memo::new(&crate::memory::MEMORY);
 
+/// Settled-file fast path over [`HOT_TREES`]: skips SHA-256 hashing over full
+/// source bytes when a workspace file's [`crate::stamp::SourceStamp`] is
+/// settled and unchanged.
+static STAMPED_HOT_TREES: octocode_io::memo::Memo<StampedHotTreeKey, StampedHotTree> =
+    octocode_io::memo::Memo::new(&crate::memory::MEMORY);
+
 fn parse_with_hot_memo(
+    path: Option<&std::path::Path>,
     language: &Language,
     content: &str,
     deadline: Deadline,
@@ -72,15 +87,37 @@ fn parse_with_hot_memo(
     }
     let bytes = content.as_bytes();
     let cost = crate::structural::parse_cost(bytes);
-    let max_cached_cost = crate::memory::MEMORY.limit() / 16;
-    if cost > max_cached_cost {
-        return parse_tree_with_deadline(language, content, deadline.parse_by());
+    let slot = crate::signatures::node_kinds::language_slot(language);
+
+    if let Some(path) = path
+        && let Ok(meta) = std::fs::symlink_metadata(path)
+        && let Some(settled) =
+            crate::stamp::SourceStamp::settled(&meta, crate::stamp::settle_clock())
+    {
+        let key = (path.to_string_lossy().into_owned(), slot);
+        if let Some(hit) = STAMPED_HOT_TREES.get(&key)
+            && hit.value.stamp == settled
+            && hit.value.content_len == bytes.len()
+            && hit.value.language == *language
+        {
+            return Ok(hit.value.tree.clone());
+        }
+        let tree = parse_tree_with_deadline(language, content, deadline.parse_by())?;
+        STAMPED_HOT_TREES.insert(
+            key,
+            StampedHotTree {
+                stamp: settled,
+                content_len: bytes.len(),
+                language: language.clone(),
+                tree: tree.clone(),
+            },
+            cost.max(64),
+            None,
+        );
+        return Ok(tree);
     }
-    let key = (
-        crate::digest::sha256_digest(bytes),
-        bytes.len(),
-        crate::signatures::node_kinds::language_slot(language),
-    );
+
+    let key = (crate::digest::sha256_digest(bytes), bytes.len(), slot);
     if let Some(hit) = HOT_TREES.get(&key)
         && hit.value.language == *language
     {
@@ -255,10 +292,11 @@ impl<'a> Found<'a> {
         content: &str,
         deadline: super::Deadline,
     ) -> Result<tree_sitter::Tree, ExecutionError> {
-        let parse = || parse_with_hot_memo(language, content, deadline);
         match self.trees {
-            Some((trees, path, stop)) => trees.tree((path, language, content), stop, parse),
-            None => parse(),
+            Some((trees, path, stop)) => trees.tree((path, language, content), stop, || {
+                parse_with_hot_memo(Some(path), language, content, deadline)
+            }),
+            None => parse_with_hot_memo(None, language, content, deadline),
         }
     }
 

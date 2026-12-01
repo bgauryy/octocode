@@ -1,8 +1,5 @@
+use crate::frozen_graph::frozen_graph;
 use octocode_engine::graph::{condense, scc};
-
-#[path = "../benches/support/frozen_graph.rs"]
-mod frozen;
-use frozen::frozen_graph;
 
 #[test]
 fn frozen_graph_correctness_receipt_is_stable() {

@@ -26,8 +26,8 @@ use super::walk::{HierarchyRequest, ImporterRecovery, hierarchy};
 use super::{LspSearchQuery, Op};
 use super::{Readiness, cancellable};
 use crate::lsp_search::lsp_search_query;
-use octocode_engine::lsp::client::{LocationRequest, NativeLspClient, SnippetReadPolicy};
-use octocode_engine::lsp::config::{
+use octocode_lsp::client::{LocationRequest, NativeLspClient, SnippetReadPolicy};
+use octocode_lsp::config::{
     directory_languages, directory_representative, representative_source_for,
 };
 use octocode_runtime_base::execution::cancel::CancellationCheck;
@@ -85,13 +85,13 @@ const SCAN_ONLY: octocode_runtime_base::response::paging::PartialReason =
 enum Implemented {
     /// The server's answer, with the heritage scan when it was kept beside it.
     Server {
-        found: Vec<octocode_engine::lsp::types::LspCodeSnippet>,
+        found: Vec<octocode_lsp::types::LspCodeSnippet>,
         scan: Option<heritage::HeritageScan>,
     },
     /// The heritage scan, with the note that labels it and the files it
     /// could not read.
     Scan {
-        found: Vec<octocode_engine::lsp::types::LspCodeSnippet>,
+        found: Vec<octocode_lsp::types::LspCodeSnippet>,
         note: String,
         unread: Vec<String>,
     },
@@ -161,9 +161,9 @@ fn mark_scan_answer(
 /// its file spans its line (servers locate an implementation at its name or
 /// over its whole declaration).
 pub(super) fn scan_only(
-    found: &[octocode_engine::lsp::types::LspCodeSnippet],
+    found: &[octocode_lsp::types::LspCodeSnippet],
     scan: heritage::HeritageScan,
-) -> (Vec<octocode_engine::lsp::types::LspCodeSnippet>, String) {
+) -> (Vec<octocode_lsp::types::LspCodeSnippet>, String) {
     let file = |uri: &str| super::scope::canonical_uri(uri);
     let answered = found
         .iter()
@@ -190,7 +190,7 @@ pub(super) fn scan_only(
 
 /// A heritage-scan declaration as a row of the answer, labelled with the
 /// source that read it.
-pub(super) fn scan_row(snippet: &octocode_engine::lsp::types::LspCodeSnippet) -> Value {
+pub(super) fn scan_row(snippet: &octocode_lsp::types::LspCodeSnippet) -> Value {
     let mut value = serde_json::to_value(snippet).unwrap_or(Value::Null);
     value["source"] = json!(SCAN_SOURCE);
     value
@@ -201,7 +201,7 @@ pub(super) fn scan_row(snippet: &octocode_engine::lsp::types::LspCodeSnippet) ->
 /// it; the reason's meaning lives in the contract.
 pub(super) fn flag_scan_only(
     row: &mut Value,
-    extra: &[octocode_engine::lsp::types::LspCodeSnippet],
+    extra: &[octocode_lsp::types::LspCodeSnippet],
 ) {
     if !extra.is_empty() && row.get("errorCode").is_none() {
         octocode_runtime_base::response::paging::mark_partial(row, SCAN_ONLY, &[]);
@@ -293,7 +293,7 @@ impl Operation<'_, '_> {
         if opened_by_text {
             let reason = if client.is_indexing() {
                 octocode_runtime_base::response::paging::PartialReason::LanguageServerIndexing
-            } else if octocode_engine::lsp::clangd_database::reads_compile_database(
+            } else if octocode_lsp::clangd_database::reads_compile_database(
                 client.config(),
                 std::path::Path::new(path)
                     .parent()

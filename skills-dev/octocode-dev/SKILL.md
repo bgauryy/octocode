@@ -5,7 +5,7 @@ description: "Load this skill first for development work in the Octocode monorep
 
 # Octocode Dev
 
-Run from the repo root with `$DEV` and `$OCTO` as [AGENTS.md](../../AGENTS.md#work-locally) defines them.
+Run from the repo root with `dev` and `octo` as [AGENTS.md](../../AGENTS.md#work-locally) defines them.
 
 ## Request flow
 
@@ -17,22 +17,22 @@ Run from the repo root with `$DEV` and `$OCTO` as [AGENTS.md](../../AGENTS.md#wo
 
 ## Task runner
 
-`$DEV --help` lists every task; extra arguments go to the task's last step. [scripts/README.md](scripts/README.md) maps tasks to scripts.
+`dev --help` lists every task; extra arguments go to the task's last step. [scripts/README.md](scripts/README.md) maps tasks to scripts.
 
 | When | Run |
 |---|---|
-| One crate's tests | `$DEV test:dev --crate <name> [--lib] -- <filter>`: the package name with or without `octocode-`; `crates/runtime` is `native` |
-| Handing over a change | `$DEV check` (static only) with a focused test; Rust alone: `$DEV lint:rust` |
-| A skill or doc changed | `$DEV skills:check`, `$DEV docs:verify` |
-| Cross-package handoff | `$DEV verify` |
-| Release candidate, end of a multi-agent round | `$DEV gates` |
+| One crate's tests | `dev test:dev --crate <name> [--lib] -- <filter>`: the package name with or without `octocode-`; `crates/runtime` is `native` |
+| Handing over a change | `dev check` (static only) with a focused test; Rust alone: `dev lint:rust` |
+| A skill or doc changed | `dev skills:check`, `dev docs:verify` |
+| Cross-package handoff | `dev verify` |
+| Release candidate, end of a multi-agent round | `dev gates` |
 | Behavior after a build | [CHECKS.md](../../packages/octocode-benchmark/CHECKS.md): direct calls judged by reading, no harness scripts |
 
 ## Pitfalls
 
-- `$DEV format` runs every workspace's `format` script (prettier over whole packages; native has none): format only your files (`rustfmt --edition 2024 <file>`, `npx prettier --write <file>`).
-- `$DEV profile --build`, `cargo dev-test` and `bacon` run cargo outside the build slots.
-- A `-p` or feature selection other than `test:rust`'s compiles a second copy of the crates; `$DEV test:dev` reuses that selection.
+- `dev format` runs every workspace's `format` script (prettier over whole packages; native has none): format only your files (`rustfmt --edition 2024 <file>`, `npx prettier --write <file>`).
+- `dev profile --build`, `cargo dev-test` and `bacon` run cargo outside the build slots.
+- A `-p` or feature selection other than `test:rust`'s compiles a second copy of the crates; `dev test:dev` reuses that selection.
 - A change in `tools-shared`, `runtime-base` or `github` also runs its users' tests (`tool-local`, `tool-github`, `native`).
 - `scripts/tool-inventory.mjs` reads the generated contract; regenerate first if core changed.
 

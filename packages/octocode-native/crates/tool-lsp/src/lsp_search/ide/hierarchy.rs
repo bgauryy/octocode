@@ -141,7 +141,8 @@ pub(super) async fn run(question: &Question<'_, '_>) -> Result<Value, Fault> {
         first_failure: Mutex::new(None),
     };
     let depth = lsp_search_query::depth(query).unwrap_or(1);
-    let walk = Walk::new(paths, &roots, expansion, depth)
+    let bounds = crate::lsp_search::walk::HierarchyBounds::for_window(question.budget);
+    let walk = Walk::with_bounds(paths, &roots, expansion, depth, bounds)
         .finish(&expander, question.cancel)
         .await?;
     // A failure with nothing found is not an absence: the rung did not answer.

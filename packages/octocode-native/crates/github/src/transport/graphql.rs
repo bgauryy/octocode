@@ -50,7 +50,7 @@ fn holds_mutation(document: &str) -> bool {
                     end = next + word.len_utf8();
                     chars.next();
                 }
-                if &document[at..end] == "mutation" {
+                if document.get(at..end) == Some("mutation") {
                     return true;
                 }
             }

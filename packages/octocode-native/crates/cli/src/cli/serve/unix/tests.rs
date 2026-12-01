@@ -279,7 +279,7 @@ async fn until(what: &str, ready: impl Fn() -> bool) {
 /// it finish ([`finish_slow_builds`]).
 fn slow_build(
     host: octocode_native::runtime::HostOptions,
-    pool: std::sync::Arc<octocode_engine::lsp::pool::LspClientPool>,
+    pool: std::sync::Arc<octocode_lsp::pool::LspClientPool>,
 ) -> Result<octocode_native::runtime::ToolRuntime, octocode_native::runtime::RuntimeError> {
     if let Some(cwd) = host.cwd.as_ref().filter(|cwd| cwd.ends_with("slow")) {
         SLOW_BUILDS.lock().expect("builds").push(cwd.clone());

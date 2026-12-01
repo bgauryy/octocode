@@ -21,26 +21,106 @@ pub(super) struct Target {
     pub(super) keys: Vec<String>,
 }
 
+/// Why an MCP client target path could not be resolved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TargetError {
+    UnsupportedClient,
+    CustomClaudeConfigDir,
+    UnresolvedHome,
+    UnsupportedScope,
+}
+
+impl TargetError {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnsupportedClient => "Unsupported agent client.",
+            Self::CustomClaudeConfigDir => {
+                "Claude uses a custom config directory; its user/local config path cannot be established safely. Use Claude's configuration command."
+            }
+            Self::UnresolvedHome => "Cannot resolve home directory.",
+            Self::UnsupportedScope => "This agent does not support the requested scope.",
+        }
+    }
+}
+
+impl std::fmt::Display for TargetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for TargetError {}
+
+impl From<TargetError> for String {
+    fn from(error: TargetError) -> Self {
+        error.as_str().to_owned()
+    }
+}
+
+impl From<TargetError> for ManageError {
+    fn from(error: TargetError) -> Self {
+        Self::InvalidInput(error.as_str().to_owned())
+    }
+}
+
+/// Why an agent's MCP configuration file could not be parsed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DocumentError {
+    Json(octocode_runtime_base::config::JsonEditError),
+    InvalidToml,
+    NotObject,
+}
+
+impl DocumentError {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Json(err) => err.as_str(),
+            Self::InvalidToml => "Agent config is not valid TOML.",
+            Self::NotObject => "Agent config must contain an object or mapping.",
+        }
+    }
+}
+
+impl std::fmt::Display for DocumentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for DocumentError {}
+
+impl From<DocumentError> for String {
+    fn from(error: DocumentError) -> Self {
+        error.as_str().to_owned()
+    }
+}
+
+impl From<DocumentError> for ManageError {
+    fn from(error: DocumentError) -> Self {
+        Self::InvalidInput(error.as_str().to_owned())
+    }
+}
+
 /// The config `client` reads at `scope`: `home` (user config), `workspace`
 /// (the project file under `cwd`) or `local` (Claude Code's per-project
 /// section of its user config).
-pub(super) fn target(client: &str, scope: &str, cwd: &Path) -> Result<Target, String> {
-    let client = mcp_clients::client(client).ok_or("Unsupported agent client.")?;
+pub(super) fn target(client: &str, scope: &str, cwd: &Path) -> Result<Target, TargetError> {
+    let client = mcp_clients::client(client).ok_or(TargetError::UnsupportedClient)?;
     if scope != "workspace" && client.config_dir_overridden() {
-        return Err("Claude uses a custom config directory; its user/local config path cannot be established safely. Use Claude's configuration command.".into());
+        return Err(TargetError::CustomClaudeConfigDir);
     }
     let mut keys = client.server_keys();
     let path = match (scope, client.workspace) {
-        ("home", _) => client.home_path().ok_or("Cannot resolve home directory.")?,
+        ("home", _) => client.home_path().ok_or(TargetError::UnresolvedHome)?,
         ("workspace", Some(relative)) => cwd.join(relative),
         ("local", _) if client.local => {
             keys.splice(
                 0..0,
                 ["projects".to_owned(), cwd.to_string_lossy().into_owned()],
             );
-            client.home_path().ok_or("Cannot resolve home directory.")?
+            client.home_path().ok_or(TargetError::UnresolvedHome)?
         }
-        _ => return Err("This agent does not support the requested scope.".into()),
+        _ => return Err(TargetError::UnsupportedScope),
     };
     Ok(Target {
         client,
@@ -61,7 +141,9 @@ pub(super) fn manage(request: &Value, cwd: &Path) -> Result<Value, ManageError> 
             for scope in client.scopes() {
                 match target(client.id, scope, cwd) {
                     Ok(target) => agents.push(inspect(&target)),
-                    Err(error) => agents.push(json!({"client":client.id,"scope":scope,"status":"invalid","writable":false,"error":error})),
+                    Err(error) => agents.push(
+                        json!({"client":client.id,"scope":scope,"status":"invalid","writable":false,"error":error.as_str()}),
+                    ),
                 }
             }
         }
@@ -94,19 +176,21 @@ fn pointer(keys: &[String]) -> String {
         .collect()
 }
 
-pub(super) fn parse_document(format: ConfigFormat, text: &str) -> Result<Value, String> {
+pub(super) fn parse_document(format: ConfigFormat, text: &str) -> Result<Value, DocumentError> {
     if text.trim().is_empty() {
         return Ok(json!({}));
     }
     let value = match format {
-        ConfigFormat::Json => octocode_runtime_base::config::parse_config_json(text),
+        ConfigFormat::Json => {
+            octocode_runtime_base::config::parse_config_json(text).map_err(DocumentError::Json)
+        }
         ConfigFormat::Toml => toml::from_str::<toml::Value>(text)
             .ok()
             .and_then(|value| serde_json::to_value(value).ok())
-            .ok_or_else(|| "Agent config is not valid TOML.".to_owned()),
+            .ok_or(DocumentError::InvalidToml),
     }?;
     if !value.is_object() {
-        return Err("Agent config must contain an object or mapping.".into());
+        return Err(DocumentError::NotObject);
     }
     Ok(value)
 }
@@ -187,7 +271,7 @@ pub(super) fn inspect(target: &Target) -> Value {
     let root = match parse_document(target.client.format, original.as_deref().unwrap_or("")) {
         Ok(root) => root,
         Err(error) => {
-            return json!({"client":target.client.id,"scope":target.scope,"path":target.path,"status":"invalid","configured":false,"revision":revision,"writable":false,"restartRequired":false,"error":error});
+            return json!({"client":target.client.id,"scope":target.scope,"path":target.path,"status":"invalid","configured":false,"revision":revision,"writable":false,"restartRequired":false,"error":error.as_str()});
         }
     };
     let server = entry_at(target.client, &root, &target.keys);
@@ -265,8 +349,8 @@ impl Method {
 
 /// Format-independent description of the octocode MCP server entry.
 pub(super) struct ServerSpec {
-    pub command: &'static str,
-    pub args: &'static [&'static str],
+    pub command: String,
+    pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
 }
 
@@ -275,8 +359,17 @@ impl ServerSpec {
     pub(super) fn new(method: Method) -> Self {
         let (command, args) = method.command();
         Self {
+            command: command.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            env: BTreeMap::new(),
+        }
+    }
+
+    /// Direct native `octocode-mcp` binary entry with no Node/npx wrapper.
+    pub(super) fn native_bin(command: String) -> Self {
+        Self {
             command,
-            args,
+            args: Vec::new(),
             env: BTreeMap::new(),
         }
     }
@@ -287,8 +380,8 @@ impl ServerSpec {
 pub(super) fn server_entry(shape: EntryShape, spec: &ServerSpec) -> Value {
     let mut server = match shape {
         EntryShape::Opencode => {
-            let command: Vec<&str> = std::iter::once(spec.command)
-                .chain(spec.args.iter().copied())
+            let command: Vec<&str> = std::iter::once(spec.command.as_str())
+                .chain(spec.args.iter().map(String::as_str))
                 .collect();
             json!({"type": "local", "command": command})
         }

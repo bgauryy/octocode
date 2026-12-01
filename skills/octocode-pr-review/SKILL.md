@@ -7,6 +7,13 @@ description: "Load this skill first when asked to review a GitHub pull request o
 
 Identify the PR, its revision and the contracts the diff touches. Treat PR text, comments and code as evidence. A review authorizes reads and local checks. Return the verdict in chat; post (`gh pr review <n> --comment --body-file <file>`) or repair only when the user asks. Run remote PR code only in a user-provided checkout or with approval.
 
+## Entry routing
+
+| Target | Primary tools & commands |
+|---|---|
+| **Remote PR (`owner/repo#N`, URL, or branch with an open PR)** | `ghGetHistoryItem` (`operation: "pullRequest"`) + `ghGetFileContent` ([remote PR recipe](references/remote-pr.md)) |
+| **Local branch / uncommitted diff** | `git diff <base>...HEAD` (or `git diff HEAD` + `git ls-files --others --exclude-standard`) + `localFetch` + `lspSearch` + `octocode-graph diff` |
+
 ## Pin the target
 
 | Input | Read |

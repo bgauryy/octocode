@@ -331,11 +331,13 @@ fn shaped_key(
 ) -> Option<(String, String)> {
     let scanner = security.kept()?;
     let query = serde_json::to_string(query).ok()?;
+    let content_id = match acquired.blob.as_deref().filter(|oid| !oid.is_empty()) {
+        Some(oid) => format!("blob:{oid}:{}", acquired.bytes.len()),
+        None => octocode_engine::digest::sha256(&acquired.bytes),
+    };
     let key = format!(
-        "{}\n{}\n{}\n{}\n{query}\n{:?}\n{:?}\n{:?}",
-        octocode_engine::digest::sha256(&acquired.bytes),
+        "{content_id}\n{}\n{}\n{query}\n{:?}\n{:?}\n{:?}",
         acquired.resolved_ref,
-        acquired.blob.as_deref().unwrap_or_default(),
         acquired.raw_response_bytes,
         fetched.window,
         fetched.renamed_warning,

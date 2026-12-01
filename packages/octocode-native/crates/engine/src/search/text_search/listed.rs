@@ -95,7 +95,7 @@ pub fn count_listed(
             .zip(&gates)
             .map(|((opts, matcher), gate)| FileSearcher {
                 opts,
-                matcher,
+                matcher: matcher.clone(),
                 searcher: build_searcher(
                     opts,
                     SearchContext::default(),
@@ -109,7 +109,7 @@ pub fn count_listed(
                 held: &held,
                 cancelled: Some(cancelled),
                 copy: false,
-                terms: &[],
+                terms: Vec::new(),
                 term_set: None,
                 gate,
                 // Counting binds no digest to a file.

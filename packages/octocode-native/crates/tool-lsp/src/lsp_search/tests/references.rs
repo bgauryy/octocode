@@ -9,7 +9,7 @@ fn group_by_file_preserves_reference_counts_and_unique_site_lines() {
     let root = root_dir.0.clone();
     let root_str = root.to_string_lossy().into_owned();
     let uri = |name: &str| {
-        octocode_engine::lsp::uri::path_to_uri(&root.join(name).to_string_lossy()).expect("uri")
+        octocode_lsp::uri::path_to_uri(&root.join(name).to_string_lossy()).expect("uri")
     };
     let location = |name: &str, line: u64| {
         serde_json::json!({
@@ -39,7 +39,7 @@ async fn grouped_references_replace_locations_with_file_summaries() {
     let (_root_dir, root, paths) = temp_workspace();
     std::fs::write(root.join("a.ts"), "foo\nfoo\n").expect("a.ts");
     let uri =
-        octocode_engine::lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).expect("uri");
+        octocode_lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).expect("uri");
     let q = query(serde_json::json!({
         "operation": "references", "path": uri,
         "symbolName": "foo", "line": 1,
@@ -78,7 +78,7 @@ async fn recovered_alias_references_are_labeled_in_output() {
     let (_dir, root, paths) = temp_workspace();
     std::fs::write(root.join("a.ts"), "foo\nbar\n").expect("a.ts");
     let uri =
-        octocode_engine::lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).expect("uri");
+        octocode_lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).expect("uri");
     let q = query(serde_json::json!({
         "operation": "references", "path": uri,
         "symbolName": "foo", "line": 1
@@ -114,7 +114,7 @@ async fn recovered_alias_references_are_labeled_in_output() {
 async fn default_references_preserve_full_location_geometry_and_content() {
     let (_dir, root, paths) = temp_workspace();
     std::fs::write(root.join("a.ts"), "foo\nfoo\n").unwrap();
-    let uri = octocode_engine::lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).unwrap();
+    let uri = octocode_lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).unwrap();
     let q =
         query(serde_json::json!({"operation":"references","path":uri,"symbolName":"foo","line":1}));
     let raw = vec![

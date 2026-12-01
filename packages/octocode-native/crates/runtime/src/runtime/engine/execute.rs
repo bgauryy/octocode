@@ -319,6 +319,7 @@ impl ToolRuntime {
             availability: self.availability.clone(),
             clasify_available: self.clasify_available,
             evaluator: self.evaluator.clone(),
+            local_index: self.local_index.clone(),
         }
     }
 

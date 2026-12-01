@@ -171,10 +171,7 @@ fn passes(
 
 /// Whether the walk enters this directory entry, so its own listing proves it.
 fn enters(depth: u32, kind: EntryKind, query: &CompiledQuery) -> bool {
-    kind.is_dir
-        && query.recursive
-        && depth < super::walker::MAX_RECURSION_DEPTH
-        && query.max_depth.is_none_or(|max_depth| depth < max_depth)
+    kind.is_dir && query.recursive && query.max_depth.is_none_or(|max_depth| depth < max_depth)
 }
 
 /// The filters an entry's name, path and type decide.
