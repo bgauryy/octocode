@@ -3,8 +3,9 @@
 
 use super::LspPoolOptions;
 use super::pool_client::PoolClient;
+use foldhash::fast::FixedState;
+use indexmap::IndexMap;
 use octocode_engine::error::Error;
-use lru::LruCache;
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,6 +76,58 @@ pub(super) struct StartBackoff {
     pub(super) last_error: SharedError,
 }
 
+/// Least-recently-used start backoffs bounded by the pool's entry capacity:
+/// a hit moves to the back, an insert at capacity evicts the front (oldest).
+pub(super) struct BackoffCache {
+    entries: IndexMap<String, StartBackoff, FixedState>,
+    capacity: NonZeroUsize,
+}
+
+impl BackoffCache {
+    pub(super) fn new(capacity: NonZeroUsize) -> Self {
+        Self {
+            entries: IndexMap::with_capacity_and_hasher(0, FixedState::default()),
+            capacity,
+        }
+    }
+
+    /// The backoff for `key`, marked most recently used.
+    pub(super) fn get(&mut self, key: &str) -> Option<&StartBackoff> {
+        let index = self.entries.get_index_of(key)?;
+        let last = self.entries.len() - 1;
+        self.entries.move_index(index, last);
+        self.entries.get_index(last).map(|(_, backoff)| backoff)
+    }
+
+    /// Insert or replace `key` as most recently used, evicting the oldest
+    /// entry when a new key would exceed the capacity.
+    pub(super) fn put(&mut self, key: String, backoff: StartBackoff) {
+        if self.entries.shift_remove(&key).is_none() && self.entries.len() >= self.capacity.get() {
+            self.entries.shift_remove_index(0);
+        }
+        self.entries.insert(key, backoff);
+    }
+
+    pub(super) fn pop(&mut self, key: &str) -> Option<StartBackoff> {
+        self.entries.shift_remove(key)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Presence without refreshing recency.
+    #[cfg(test)]
+    pub(super) fn contains(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 pub(super) fn restart_backoff_delay(failures: u32) -> Duration {
     let exponent = failures.saturating_sub(1).min(16);
     RESTART_BACKOFF_BASE
@@ -136,11 +189,11 @@ impl<C: Clone> InFlight<C> {
 }
 
 pub(super) struct State<C> {
-    pub(super) entries: HashMap<String, Entry<C>>,
-    pub(super) inflight: HashMap<String, Arc<InFlight<C>>>,
+    pub(super) entries: HashMap<String, Entry<C>, foldhash::fast::FixedState>,
+    pub(super) inflight: HashMap<String, Arc<InFlight<C>>, foldhash::fast::FixedState>,
     /// Failed starts are optional memoized state, bounded by the same owner
     /// capacity as the clients. A cold failure can be retried after eviction.
-    pub(super) backoff: LruCache<String, StartBackoff>,
+    pub(super) backoff: BackoffCache,
     pub(super) lru: VecDeque<String>,
     pub(super) next_id: u64,
     /// A drain task is running: it stops busy servers that keep the pool
@@ -153,9 +206,9 @@ pub(super) struct State<C> {
 impl<C> State<C> {
     pub(super) fn new(max_entries: NonZeroUsize) -> Self {
         Self {
-            entries: HashMap::new(),
-            inflight: HashMap::new(),
-            backoff: LruCache::new(max_entries),
+            entries: HashMap::default(),
+            inflight: HashMap::default(),
+            backoff: BackoffCache::new(max_entries),
             lru: VecDeque::new(),
             next_id: 1,
             draining: false,
@@ -190,7 +243,7 @@ pub(super) fn touch_entry<C>(state: &mut State<C>, key: &str, now: Instant) -> b
 /// The servers' summed resident bytes and the budget when they exceed it. A
 /// budget of 0 means none.
 pub(super) fn resident_over_budget<C: PoolClient>(
-    entries: &HashMap<String, Entry<C>>,
+    entries: &HashMap<String, Entry<C>, foldhash::fast::FixedState>,
     options: &LspPoolOptions,
 ) -> Option<(u64, u64)> {
     if options.max_resident_bytes == 0 {
@@ -287,3 +340,6 @@ pub(super) fn retire_idle_siblings<C: PoolClient>(
 pub(super) fn remove_lru(lru: &mut VecDeque<String>, key: &str) {
     lru.retain(|candidate| candidate != key);
 }
+
+#[cfg(test)]
+mod tests;

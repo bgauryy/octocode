@@ -108,7 +108,7 @@ impl Workspace {
         let home = Fixture::new();
         let workspace = Self {
             _dir: dir,
-            store: home.0.join("cache/lsp-symbols-v2"),
+            store: octocode_runtime_base::cache::Directory::LspSymbols.path(&home.0),
             _home: home,
             root,
         };

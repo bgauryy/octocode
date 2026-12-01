@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::TmpDir;
+use octocode_test_support::TmpDir;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 

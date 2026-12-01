@@ -342,3 +342,26 @@ fn a_hard_link_is_one_build_and_a_copy_is_another() {
     assert_eq!(build_identity(&linked), Some(identity.clone()));
     assert_ne!(build_identity(&copied), Some(identity));
 }
+
+/// Memory storage or `storage.cache = false` runs the call in process: no
+/// warm server is started or reused. `ghCloneRepo` keeps following
+/// `storage.mode` alone.
+#[test]
+fn only_persistent_cached_calls_use_a_warm_server() {
+    use octocode_runtime_base::config::is_persistent_storage_enabled;
+    let home = tempfile::tempdir().expect("home");
+    let cwd = tempfile::tempdir().expect("cwd");
+    for (env, warm, persistent) in [
+        (&[][..], true, true),
+        (&[("OCTOCODE_CACHE", "false")][..], false, true),
+        (&[("OCTOCODE_STORAGE_MODE", "memory")][..], false, false),
+    ] {
+        let (config, _) = identity(home.path(), cwd.path(), env);
+        assert_eq!(serves_warm(&config.resolved), warm, "{env:?}");
+        assert_eq!(
+            is_persistent_storage_enabled(&config.resolved),
+            persistent,
+            "{env:?}"
+        );
+    }
+}

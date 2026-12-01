@@ -8,7 +8,7 @@ use octocode_contract_types::ErrorCode;
 use octocode_io::budget::{BudgetStop, RequestBudget};
 use octocode_io::http::Proxy;
 use octocode_io::retry::{Backoff, BodyError, StatusClass};
-use octocode_runtime_base::providers::RuntimeClients;
+use octocode_providers::RuntimeClients;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, USER_AGENT};
 use secrecy::ExposeSecret;
 use std::net::SocketAddr;

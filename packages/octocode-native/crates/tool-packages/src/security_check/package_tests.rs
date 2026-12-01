@@ -10,7 +10,7 @@ use super::*;
 use crate::artifact::test_http::{RouteHttp, test_budget};
 use crate::security_check::osv_double::OsvPages;
 use octocode_contract_types::ArtifactType;
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use octocode_test_support::json_fixture;
 use serde_json::json;
 
@@ -3280,7 +3280,7 @@ async fn an_uppercase_scoped_npm_name_emits_a_lowercase_repair_lead() {
     }))
     .expect("valid SecurityCheckQuery");
     let budget = crate::artifact::test_http::test_budget();
-    let reused = octocode_runtime_base::providers::saved_answers::ReusedSince::default();
+    let reused = octocode_providers::saved_answers::ReusedSince::default();
     let config = octocode_runtime_base::config::ResolvedConfig::default();
     let share = crate::artifact::CallShare::new();
     let net = crate::security_check::Net {

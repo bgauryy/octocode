@@ -177,7 +177,7 @@ fn judge_json(
     let mut redacted: Vec<Hidden> = Vec::new();
     let mut changed = false;
     let mut marks = if judged.is_empty() {
-        HashMap::new()
+        HashMap::default()
     } else {
         judged.resolve(value)
     };
@@ -302,7 +302,7 @@ fn redacted_values(original: &str, clean: &str, out: &mut Vec<(String, String)>)
             }
             continue;
         }
-        let placeholders: Vec<_> = octocode_engine::security::placeholder_regex()
+        let placeholders: Vec<_> = octocode_security::placeholder_regex()
             .find_iter(after)
             .collect();
         let Some(last) = placeholders.last() else {
@@ -347,7 +347,7 @@ fn redacted_values(original: &str, clean: &str, out: &mut Vec<(String, String)>)
 fn push_value(value: &str, placeholder: &str, out: &mut Vec<(String, String)>) {
     if value.chars().count() >= MIN_PROPAGATED_SECRET_CHARS
         && value.chars().any(char::is_alphanumeric)
-        && !octocode_engine::security::placeholder_regex().is_match(value)
+        && !octocode_security::placeholder_regex().is_match(value)
     {
         out.push((value.to_owned(), placeholder.to_owned()));
     }

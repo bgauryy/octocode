@@ -6,8 +6,8 @@
 //! a page ranked by comments shows the whole count its order follows; a
 //! listing's item names its target branch, a search item does not.
 use super::{HistoryOperation, HistorySearch, gh_search_history_query};
+use crate::gh_shared::history::WHOLE_COUNT_UNREAD;
 use octocode_github::{GitHubTransport, ProviderError, RequestContext};
-use octocode_tools_shared::gh_shared::history::WHOLE_COUNT_UNREAD;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 

@@ -9,7 +9,7 @@ use octocode_github::{
     Partition, ProviderAnswer, ProviderErrorKind, Reuse, SavedAnswer, SavedAnswers, worth_keeping,
 };
 use octocode_io::budget::RequestBudget;
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use secrecy::SecretString;
 use url::Url;
 

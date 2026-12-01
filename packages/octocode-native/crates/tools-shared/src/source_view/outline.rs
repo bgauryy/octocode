@@ -1,6 +1,6 @@
 //! The `view:"symbols"` view: a file's declaration outline.
 
-use octocode_engine::signatures::OutlineUnavailable;
+use octocode_syntax::signatures::OutlineUnavailable;
 
 /// A request's rendered outline, or why it has none, and the
 /// recovered-parse note.
@@ -21,8 +21,8 @@ pub(super) fn render_symbols_view(source: &str, path: &str) -> SymbolsView {
     // A parse's memory follows the source's tokens, not its bytes: a source
     // whose estimate passes the memory budget (a one-line minified file) is
     // not parsed, like one the parser gave no tree for.
-    let parsable = octocode_engine::structural::parse_cost(source.as_bytes())
-        <= octocode_engine::structural::parse_budget();
+    let parsable = octocode_syntax::structural::parse_cost(source.as_bytes())
+        <= octocode_syntax::structural::parse_budget();
     let declarations = parsable
         .then(|| crate::declarations::file_document(source, path))
         .flatten();
@@ -34,14 +34,14 @@ pub(super) fn render_symbols_view(source: &str, path: &str) -> SymbolsView {
         source
             .lines()
             .enumerate()
-            .filter(|(_, line)| octocode_engine::security::placeholder_regex().is_match(line))
+            .filter(|(_, line)| octocode_security::placeholder_regex().is_match(line))
             .map(|(index, _)| index + 1)
             .collect::<Vec<_>>()
     } else {
         Vec::new()
     };
     let signatures = if parsable {
-        octocode_engine::signatures::declarations_outline(source, path, declarations)
+        octocode_syntax::signatures::declarations_outline(source, path, declarations)
     } else {
         Err(OutlineUnavailable::ParseFailed)
     };

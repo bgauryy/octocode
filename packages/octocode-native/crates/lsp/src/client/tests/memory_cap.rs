@@ -56,7 +56,10 @@ fn server_over_its_memory_cap_is_killed_with_a_clear_error() {
         assert!(error.to_string().contains("exceeded memory cap"), "{error}");
         // A typed cause (callers branch on it, never on the text), and the
         // text names no setting a caller cannot pass.
-        assert_eq!(*error.kind(), octocode_engine::error::ErrorKind::ResourceExhausted);
+        assert_eq!(
+            *error.kind(),
+            octocode_engine::error::ErrorKind::ResourceExhausted
+        );
         assert!(!error.to_string().contains("maxMemoryMb"), "{error}");
         let _ = client.stop().await;
     });

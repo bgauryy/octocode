@@ -23,7 +23,7 @@ fn a_cancelled_parse_does_not_poison_the_next_live_request() {
     let live = graph_facts(source, &path).expect("the next live request parses the source");
     assert_eq!(
         *live,
-        octocode_engine::signatures::extract_graph_facts(source, &path).expect("engine")
+        octocode_syntax::signatures::extract_graph_facts(source, &path).expect("engine")
     );
     assert!(
         live.declarations
@@ -45,7 +45,7 @@ fn a_text_read_again_is_its_kept_document() {
     assert_eq!(parses::of("declarations", &path), 1);
     assert_eq!(
         *first,
-        octocode_engine::signatures::extract_declarations_document(source, &path).expect("engine")
+        octocode_syntax::signatures::extract_declarations_document(source, &path).expect("engine")
     );
     // Each analysis, path and text is its own document.
     let facts = graph_facts(source, &path).expect("facts");
@@ -73,7 +73,7 @@ fn each_declaration_document_matches_the_engine() {
     assert_eq!(first, second);
     assert_eq!(
         *first,
-        octocode_engine::signatures::extract_declarations_document(source, "a.rs").expect("engine")
+        octocode_syntax::signatures::extract_declarations_document(source, "a.rs").expect("engine")
     );
     let declared = all_declarations(source, "a.rs").expect("declarations");
     assert_eq!(
@@ -90,7 +90,7 @@ fn explicit_grammar_and_source_changes_are_read_directly() {
     let source = "export function hello(value: number): number { return value; }";
     assert_eq!(
         file_document(source, "script").as_deref(),
-        octocode_engine::signatures::extract_declarations_document(source, "script").as_ref(),
+        octocode_syntax::signatures::extract_declarations_document(source, "script").as_ref(),
         "extensionless behavior belongs to the grammar owner"
     );
     let parsed = document(source, "script", Some("ts")).expect("override");

@@ -25,7 +25,7 @@ use issues::{internal, issue, query_label, schema_issue, sibling_requirement};
 pub(crate) use messages::FOREIGN_WORDS;
 pub use messages::{format_input_error, tool_error};
 pub use output::validate_output;
-pub(crate) use output::validate_output_in_place;
+pub use output::validate_output_in_place;
 pub(crate) use repair::{lenient_value, literal_reading, queries as repair_queries};
 pub(crate) use schema::tool_query_pair;
 use schema::validate_input_schema;

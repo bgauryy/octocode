@@ -13,15 +13,41 @@ pub struct CacheClearResult {
 }
 
 impl ToolRuntime {
-    /// Drain and close this runtime, then remove its caches. Independent MCP
-    /// processes must be stopped before clearing and restarted afterwards.
-    /// Clones, published graphs, credentials and installed servers are outputs.
-    pub async fn clear_caches(&self) -> Result<CacheClearResult, RuntimeError> {
-        self.close().await;
+    /// Clear runtime-owned in-memory caches and, outside unit-test processes,
+    /// the shared engine memory budget.
+    pub(super) fn invalidate_in_memory_caches(&self) {
         if let Some(store) = &self.local_index {
             store.reset();
         }
+        self.clear_runtime_memory_stores();
+        #[cfg(not(test))]
         octocode_engine::memory::MEMORY.clear();
+    }
+
+    /// Check `$OCTOCODE_HOME/cache/.cache-epoch` and flush in-memory caches
+    /// when a sibling process ran `cache clear`.
+    pub(super) fn sync_cache_epoch(&self) {
+        if !octocode_runtime_base::config::is_persistent_storage_enabled(&self.config.resolved) {
+            return;
+        }
+        let fallback_initial = self
+            .local_index
+            .as_ref()
+            .map(|store| store.initial_cache_epoch());
+        if self
+            .maintenance
+            .advance_cache_epoch(&self.config.home, fallback_initial)
+        {
+            self.invalidate_in_memory_caches();
+        }
+    }
+
+    /// Drain and close this runtime, then remove its caches and advance
+    /// `.cache-epoch` so live persistent servers drop their in-memory caches.
+    /// Clones, published graphs, credentials and installed servers are outputs.
+    pub async fn clear_caches(&self) -> Result<CacheClearResult, RuntimeError> {
+        self.close().await;
+        self.invalidate_in_memory_caches();
         let home = self.config.home.clone();
         let workspace = self.graph_workspace(None);
         let graph = store::graph_home(
@@ -34,10 +60,15 @@ impl ToolRuntime {
                 .map(Path::new),
         )
         .map_err(|message| RuntimeError::new(ErrorCode::WorkspaceRootInvalid, message))?;
+        let home_for_epoch = home.clone();
         let removed = tokio::task::spawn_blocking(move || clear_disk(&home, &workspace, &graph))
             .await
             .map_err(|error| RuntimeError::new(ErrorCode::ExecutionFailed, error.to_string()))?
             .map_err(|error| RuntimeError::new(ErrorCode::FileAccessFailed, error.to_string()))?;
+        self.maintenance
+            .record_cache_epoch(octocode_runtime_base::cache::read_cache_epoch(
+                &home_for_epoch,
+            ));
         Ok(CacheClearResult {
             removed,
             restart_mcp: true,
@@ -46,8 +77,12 @@ impl ToolRuntime {
 }
 
 /// `graph` is the snapshot home ([`store::graph_home`]); only its
-/// extraction checkpoints go, never a published snapshot.
+/// extraction checkpoints and SCIP index cache go, never a published snapshot.
 fn clear_disk(home: &Path, workspace: &Path, graph: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let clone_tmp = octocode_tool_github::gh_git::stage_root(home);
+    let materialize_git = home.join("tmp").join("materialize-git");
+    let materialize_parent = home.join("tmp").join("materialize");
+    let epoch_file = octocode_runtime_base::cache::cache_epoch_path(home);
     let directories: Vec<_> = octocode_runtime_base::cache::Directory::ALL
         .into_iter()
         .map(|dir| dir.path(home))
@@ -55,11 +90,20 @@ fn clear_disk(home: &Path, workspace: &Path, graph: &Path) -> std::io::Result<Ve
         .chain(octocode_runtime_base::cache::Directory::retired(home))
         .chain([
             octocode_tool_github::gh_structure::materialize::materialize_root(home),
-            octocode_tools_shared::source_capture::url::capture_root(home),
+            octocode_tool_clasify::source_capture::url::capture_root(home),
+            home.join("tmp").join("ratelimit"),
+            home.join("tmp").join("tree"),
+            home.join("tmp").join("tree-staging"),
             graph.join(".facts"),
+            octocode_lsp::scip_run::scip_cache_root(graph),
         ])
         .collect();
-    for path in &directories {
+    for path in directories.iter().chain([
+        &clone_tmp,
+        &materialize_git,
+        &materialize_parent,
+        &epoch_file,
+    ]) {
         for parent in path
             .ancestors()
             .take_while(|parent| *parent != home && *parent != workspace && *parent != graph)
@@ -86,6 +130,18 @@ fn clear_disk(home: &Path, workspace: &Path, graph: &Path) -> std::io::Result<Ve
         }
         removed.push(path);
     }
+    removed.extend(super::super::maintenance::sweep_dead_pid_stages(
+        &clone_tmp,
+        super::super::maintenance::clone_stage_pid,
+        None,
+    )?);
+    removed.extend(super::super::maintenance::sweep_dead_pid_stages(
+        &materialize_git,
+        super::super::maintenance::materialize_git_pid,
+        None,
+    )?);
+    super::super::maintenance::prune_empty_dirs(&materialize_parent);
+    let _ = octocode_runtime_base::cache::bump_cache_epoch(home)?;
     Ok(removed)
 }
 

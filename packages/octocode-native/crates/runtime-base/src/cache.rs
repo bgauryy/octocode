@@ -1,24 +1,30 @@
-//! Retained continuation state. Each store has one authoritative location:
-//! disk for persistent sessions, or process memory for memory-only sessions.
+//! Retained continuation state with a bounded 3-tier L1 memory layer
+//! ([`TierPolicy`]) in front of persistent `.entry` files, or process memory
+//! alone for memory-only sessions.
 //! Fresh tool requests never use this store to reuse computed results; its
-//! only fresh-request reader is [`crate::providers::saved_answers`], whose
+//! only fresh-request reader is `octocode_providers::saved_answers`, whose
 //! provider answers are revalidated or reused as their origin states. The
 //! in-memory memos keyed by content digest (`octocode_tools_shared::page_memo`:
 //! outlines, parsed declarations, name mentions) are the other results a
 //! fresh request may reuse.
+pub(crate) mod compressed;
 mod disk;
 pub mod local_index;
 pub mod rows;
+pub use compressed::CompressedCodec;
 pub use disk::{Disk, NotStored};
-pub use local_index::LocalIndexStore;
+pub use local_index::{
+    CACHE_EPOCH_FILE, LocalIndexStore, bump_cache_epoch, cache_epoch_path, read_cache_epoch,
+};
 
-use octocode_io::memo::Memo;
+use octocode_engine::stamp::SourceStamp;
+use octocode_io::memo::{CostTier, Memo};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fs;
 use std::marker::PhantomData;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Issued work remains reachable while pages are being consumed.
 pub const CONTINUATION_IDLE: Duration = octocode_engine::memory::IDLE;
@@ -46,24 +52,29 @@ pub enum Directory {
     LspSymbols,
     JudgmentWindows,
     LocalIndex,
+    StructuralOutlines,
 }
 impl Directory {
     /// Store directories a published release wrote and no code reads or
     /// writes any more, relative to the home: the maintenance sweep and
     /// `cache clear` remove them. `tmp/response` is the result cache of
     /// release 20.1.0. A layout bump that ships moves the old directory here.
-    pub const RETIRED: [&'static str; 3] = [
+    pub const RETIRED: &[&str] = &[
         "tmp/response",
         "cache/provider-answers-v2",
         "cache/lsp-symbols-v1",
+        "cache/local-index-v1",
+        "cache/provider-answers-v3",
+        "cache/lsp-symbols-v2",
+        "cache/judgment-windows-v1",
     ];
 
     /// [`Self::RETIRED`] under `home`.
-    pub fn retired(home: &std::path::Path) -> impl Iterator<Item = PathBuf> {
-        Self::RETIRED.into_iter().map(|name| home.join(name))
+    pub fn retired(home: &Path) -> impl Iterator<Item = PathBuf> {
+        Self::RETIRED.iter().map(|name| home.join(name))
     }
 
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::ResponsePages,
         Self::Continuations,
         Self::SectionAssessments,
@@ -73,8 +84,10 @@ impl Directory {
         Self::LspSymbols,
         Self::JudgmentWindows,
         Self::LocalIndex,
+        Self::StructuralOutlines,
     ];
-    pub fn path(self, home: &std::path::Path) -> PathBuf {
+
+    pub fn path(self, home: &Path) -> PathBuf {
         match self {
             Self::ResponsePages => home.join("tmp/response-pages"),
             Self::Continuations => home.join("tmp/continuations"),
@@ -83,22 +96,111 @@ impl Directory {
             Self::GraphRows => home.join("tmp/graph-rows"),
             // Outlives its session, so not under `tmp`. The name carries the
             // layout's version: a bump moves the old name to [`Self::RETIRED`].
-            Self::ProviderAnswers => home.join("cache/provider-answers-v3"),
+            // v4: values framed by [`CompressedCodec`].
+            Self::ProviderAnswers => home.join("cache/provider-answers-v4"),
             // Language-server outlines and workspace symbols, kept across
             // restarts (`octocode_tool_lsp::lsp_search::SavedSymbols`). v1
-            // could hold an empty answer of a project still loading.
-            Self::LspSymbols => home.join("cache/lsp-symbols-v2"),
+            // could hold an empty answer of a project still loading; v3
+            // frames values by [`CompressedCodec`].
+            Self::LspSymbols => home.join("cache/lsp-symbols-v3"),
             // Learned model context-window bounds keyed by hashed endpoint,
-            // model and window class (`octocode_tools_shared::judgment::windows`).
-            Self::JudgmentWindows => home.join("cache/judgment-windows-v1"),
-            // Source-free per-directory trigram & judgment metadata shards.
-            Self::LocalIndex => home.join("cache/local-index-v1"),
+            // model and window class (`octocode_tool_clasify::judgment::windows`);
+            // v2 frames values by [`CompressedCodec`].
+            Self::JudgmentWindows => home.join("cache/judgment-windows-v2"),
+            // Source-free top-level-subtree zerocopy trigram & judgment packfiles.
+            Self::LocalIndex => home.join("cache/local-index-v2"),
+            // Source-free declaration outlines of unchanged texts: coordinates
+            // and kinds only (`octocode_tool_local::local_search::SavedOutlines`).
+            Self::StructuralOutlines => home.join("cache/structural-outlines-v1"),
+        }
+    }
+
+    /// Minimum entry lifetime guaranteed for production entries in this store,
+    /// allowing [`Disk::trim`] to skip opening fresh `.entry` headers.
+    pub const fn min_ttl(self) -> Option<Duration> {
+        match self {
+            Self::ResponsePages
+            | Self::Continuations
+            | Self::SectionAssessments
+            | Self::LspAnswers
+            | Self::GraphRows => Some(CONTINUATION_IDLE),
+            Self::ProviderAnswers
+            | Self::LspSymbols
+            | Self::JudgmentWindows
+            | Self::StructuralOutlines => UNUSED_ANSWER_RETENTION.ttl(),
+            Self::LocalIndex => None,
+        }
+    }
+
+    /// The inventory directory a store directory is, by its name.
+    fn named(path: &Path) -> Option<Self> {
+        let name = path.file_name()?;
+        Self::ALL
+            .into_iter()
+            .find(|directory| directory.path(Path::new("")).file_name() == Some(name))
+    }
+
+    /// The tier and TTL floor of a store opened on `path` by [`Store::new`]:
+    /// the provider-answer stores and the local index choose their own.
+    fn defaults_for_path(path: &Path) -> (TierPolicy, Option<Duration>) {
+        match Self::named(path) {
+            Some(directory @ Self::SectionAssessments) => {
+                (TierPolicy::AuthoritativeDisk, directory.min_ttl())
+            }
+            Some(
+                directory @ (Self::ResponsePages
+                | Self::Continuations
+                | Self::LspAnswers
+                | Self::GraphRows
+                | Self::LspSymbols
+                | Self::JudgmentWindows
+                | Self::StructuralOutlines),
+            ) => (TierPolicy::StampValidated, directory.min_ttl()),
+            Some(Self::ProviderAnswers | Self::LocalIndex) | None => {
+                (TierPolicy::StampValidated, None)
+            }
         }
     }
 }
 
+/// Remove every [`Directory::RETIRED`] directory or file under `home`,
+/// ignoring missing paths and never following a leaf symlink into its target.
+pub fn sweep_retired_directories(home: &Path) {
+    for path in Directory::retired(home) {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => {
+                let _ = fs::remove_dir_all(&path);
+            }
+            Ok(_) => {
+                let _ = fs::remove_file(&path);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// How a persistent [`Store`] coordinates its in-process L1 [`Memo`] with its
+/// on-disk `.entry` files.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TierPolicy {
+    /// Immutable content-addressed entries (e.g. `SHA-256` provider bodies):
+    /// populated on both write and read under [`CostTier::Expensive`], verified
+    /// via `1` `symlink_metadata` stamp check (`0` file opens/reads on warm
+    /// hits).
+    ContentAddressed,
+    /// Mutable or idle-expiring entries: populated on disk read, verified via
+    /// `1` `symlink_metadata` check (`size`, `mtime_ns`, `ctime_ns`, `inode`)
+    /// so external updates or deletions invalidate L1 while warm hits skip
+    /// `open`, `read`, and deserialization.
+    StampValidated,
+    /// Cross-process read-modify-write state guarded by advisory entry locks
+    /// (`SectionAssessments`, `KeptAnswers::references`): bypasses in-process
+    /// L1 when backed by disk.
+    AuthoritativeDisk,
+}
+
 /// An entry's identity. `scope` is opaque to the store: a provider passes
-/// its credential [`octocode_github::Partition::identity`], a local memo
+/// its credential `octocode_github::Partition::identity`, a local memo
 /// whatever separates its entries (a path, a parser, a files digest).
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CacheKey {
@@ -122,7 +224,7 @@ pub enum CacheClass {
 }
 
 impl CacheClass {
-    pub fn ttl(self) -> Option<Duration> {
+    pub const fn ttl(self) -> Option<Duration> {
         match self {
             Self::Volatile { ttl } | Self::Idle { ttl } => Some(ttl),
             Self::Immutable => None,
@@ -178,28 +280,65 @@ pub struct Cached<V> {
 }
 
 /// How a store lays its values out on disk, after the entry header.
+/// `limit` is the store's disk budget ([`CacheConfig::disk_bytes`]): the
+/// largest value an entry holds, so a codec that expands its bytes on read
+/// refuses a value that would exceed it, on either side. `None` is a value
+/// the store does not keep, or bytes it reads as a miss.
 pub trait DiskCodec<V> {
-    fn encode(value: &V) -> Option<Vec<u8>>;
-    fn decode(bytes: &[u8]) -> Option<V>;
+    fn encode(value: &V, limit: u64) -> Option<Vec<u8>>;
+    fn decode(bytes: &[u8], limit: u64) -> Option<V>;
+
+    /// What the value `bytes` decoded to weighs in the store's memory
+    /// tier: its encoded size, unless the codec expands it.
+    fn decoded_bytes(bytes: &[u8]) -> usize {
+        bytes.len()
+    }
 }
 
 /// A value as JSON: the layout of every store whose values are not bytes.
 pub struct JsonCodec;
 
 impl<V: Serialize + DeserializeOwned> DiskCodec<V> for JsonCodec {
-    fn encode(value: &V) -> Option<Vec<u8>> {
+    fn encode(value: &V, _limit: u64) -> Option<Vec<u8>> {
         serde_json::to_vec(value).ok()
     }
 
-    fn decode(bytes: &[u8]) -> Option<V> {
+    fn decode(bytes: &[u8], _limit: u64) -> Option<V> {
         serde_json::from_slice(bytes).ok()
     }
 }
 
+#[derive(Clone, Copy)]
+struct L1Meta {
+    class: CacheClass,
+    stamp: Option<SourceStamp>,
+    bytes: usize,
+}
+
+fn entry_readable(meta: &fs::Metadata) -> bool {
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if (meta.permissions().mode() & 0o400) == 0 {
+            return false;
+        }
+    }
+    true
+}
+
 /// One authoritative state store; `C` lays values out on disk.
+///
+/// A cache-bypass scope (`storage.cache = false`) never bypasses a store: a
+/// store holds continuation state or bookkeeping a later call depends on, and
+/// with caching off the runtime opens none of its reuse stores (provider
+/// answers, saved symbols and outlines, judgment windows).
 pub struct Store<V, C = JsonCodec> {
     config: CacheConfig,
-    memory: Option<Memo<Arc<CacheKey>, V, CacheClass>>,
+    tier: TierPolicy,
+    memory: Option<Memo<Arc<CacheKey>, V, L1Meta>>,
     disk: Option<Disk>,
     codec: PhantomData<C>,
 }
@@ -207,36 +346,151 @@ pub struct Store<V, C = JsonCodec> {
 impl<V: Send + Sync + 'static, C: DiskCodec<V>> Store<V, C> {
     /// `disk: None` keeps the store in this process only.
     pub fn new(config: CacheConfig, disk: Option<PathBuf>) -> Self {
+        let (tier, min_ttl) = disk.as_deref().map_or(
+            (TierPolicy::StampValidated, None),
+            Directory::defaults_for_path,
+        );
+        Self::new_with_tier(config, disk, tier).with_min_ttl(min_ttl)
+    }
+
+    /// Construct a [`Store`] with an explicit [`TierPolicy`].
+    pub fn new_with_tier(config: CacheConfig, disk: Option<PathBuf>, tier: TierPolicy) -> Self {
+        let memory = match (&disk, tier) {
+            (Some(_), TierPolicy::AuthoritativeDisk) => None,
+            (Some(_), TierPolicy::ContentAddressed) => Some(Memo::with_cost_tier(
+                &octocode_engine::memory::MEMORY,
+                CostTier::Expensive,
+            )),
+            (Some(_), TierPolicy::StampValidated) => {
+                Some(Memo::new(&octocode_engine::memory::MEMORY))
+            }
+            (None, _) => Some(Memo::new(&octocode_engine::memory::MEMORY)),
+        };
         Self {
-            memory: disk
-                .is_none()
-                .then(|| Memo::new(&octocode_engine::memory::MEMORY)),
-            disk: disk.map(Disk::new),
             config,
+            tier,
+            memory,
+            disk: disk.map(Disk::new),
             codec: PhantomData,
         }
+    }
+
+    /// Set a minimum entry TTL floor on the underlying [`Disk`] so
+    /// [`Disk::trim`] skips opening `.entry` headers younger than `min_ttl`.
+    #[must_use]
+    pub fn with_min_ttl(mut self, min_ttl: Option<Duration>) -> Self {
+        if let Some(disk) = &mut self.disk {
+            disk.set_min_ttl(min_ttl);
+        }
+        self
     }
 
     pub fn get(&self, key: &CacheKey) -> Option<Cached<V>> {
         match &self.disk {
             Some(disk) => {
-                let (value, _, _, _) = disk.read::<V, C>(key, &self.config)?;
-                Some(Cached {
-                    value: Arc::new(value),
-                })
+                if let Some(memory) = &self.memory
+                    && let Some(hit) = Self::read_disk_l1(disk, memory, key)
+                {
+                    return Some(hit);
+                }
+                let (value, class, age, disk_bytes, stamp) =
+                    disk.read::<V, C>(key, &self.config)?;
+                let value = Arc::new(value);
+                if let (Some(memory), Some(stamp)) = (&self.memory, stamp) {
+                    let l1_ttl = match class {
+                        CacheClass::Immutable => Some(None),
+                        CacheClass::Idle { ttl } => Some(Some(ttl)),
+                        CacheClass::Volatile { ttl } => {
+                            ttl.checked_sub(age).filter(|rem| !rem.is_zero()).map(Some)
+                        }
+                    };
+                    if let Some(ttl) = l1_ttl {
+                        memory.insert_full(
+                            Arc::new(key.clone()),
+                            Arc::clone(&value),
+                            L1Meta {
+                                class,
+                                stamp: Some(stamp),
+                                bytes: disk_bytes,
+                            },
+                            disk_bytes,
+                            ttl,
+                            Instant::now(),
+                        );
+                    }
+                }
+                Some(Cached { value })
             }
-            None => self.read_memory(key),
+            None => self.read_memory_only(key),
         }
     }
 
-    fn read_memory(&self, key: &CacheKey) -> Option<Cached<V>> {
-        let memory = self.memory.as_ref()?;
+    fn read_disk_l1(
+        disk: &Disk,
+        memory: &Memo<Arc<CacheKey>, V, L1Meta>,
+        key: &CacheKey,
+    ) -> Option<Cached<V>> {
         let hit = memory.get(key)?;
-        if !hit.meta.is_live(hit.age) {
+        if !hit.meta.class.is_live(hit.age) {
             memory.remove(key);
             return None;
         }
-        if let Some(ttl) = hit.meta.idle() {
+        let cached_stamp = hit.meta.stamp?;
+        let path = disk.file(key);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            memory.remove(key);
+            return None;
+        };
+        if !entry_readable(&meta) || SourceStamp::of(&meta) != Some(cached_stamp) {
+            memory.remove(key);
+            return None;
+        }
+        if let Some(ttl) = hit.meta.class.idle() {
+            let now = SystemTime::now();
+            let modified = meta.modified().ok()?;
+            match now.duration_since(modified) {
+                Ok(age) if age >= ttl => {
+                    memory.remove(key);
+                    return None;
+                }
+                Err(ahead) if ahead.duration() > ttl => {
+                    memory.remove(key);
+                    return None;
+                }
+                Ok(age) if age >= ttl / disk::TOUCH_FRACTION => {
+                    let Some(new_stamp) = Disk::touch_idle_file(&path) else {
+                        memory.remove(key);
+                        return None;
+                    };
+                    memory.insert_full(
+                        Arc::new(key.clone()),
+                        Arc::clone(&hit.value),
+                        L1Meta {
+                            class: hit.meta.class,
+                            stamp: Some(new_stamp),
+                            bytes: hit.meta.bytes,
+                        },
+                        hit.meta.bytes,
+                        Some(ttl),
+                        Instant::now(),
+                    );
+                }
+                Ok(_) | Err(_) => {
+                    memory.touch(key, ttl);
+                }
+            }
+        }
+        Some(Cached { value: hit.value })
+    }
+
+    fn read_memory_only(&self, key: &CacheKey) -> Option<Cached<V>> {
+        let memory = self.memory.as_ref()?;
+        let hit = memory.get(key)?;
+        if !hit.meta.class.is_live(hit.age) {
+            memory.remove(key);
+            return None;
+        }
+        if let Some(ttl) = hit.meta.class.idle() {
             memory.touch(key, ttl);
         }
         Some(Cached { value: hit.value })
@@ -301,7 +555,33 @@ impl<V: Send + Sync + 'static, C: DiskCodec<V>> Store<V, C> {
         }
         if let Some(disk) = &self.disk {
             let saved = disk.write::<V, C>(&key, &value, class, &self.config, wait);
-            return (Arc::new(value), saved);
+            let value = Arc::new(value);
+            if let Some(memory) = &self.memory {
+                if saved.is_ok() && self.tier == TierPolicy::ContentAddressed {
+                    if let Some(stamp) = fs::symlink_metadata(disk.file(&key))
+                        .ok()
+                        .and_then(|meta| SourceStamp::of(&meta))
+                    {
+                        memory.insert_full(
+                            Arc::new(key),
+                            Arc::clone(&value),
+                            L1Meta {
+                                class,
+                                stamp: Some(stamp),
+                                bytes,
+                            },
+                            bytes,
+                            class.ttl(),
+                            Instant::now(),
+                        );
+                    } else {
+                        memory.remove(&key);
+                    }
+                } else {
+                    memory.remove(&key);
+                }
+            }
+            return (value, saved);
         }
         let Some(memory) = &self.memory else {
             return (Arc::new(value), Err(disk::NotStored::Refused));
@@ -309,7 +589,11 @@ impl<V: Send + Sync + 'static, C: DiskCodec<V>> Store<V, C> {
         let (value, kept) = memory.insert_full(
             Arc::new(key),
             value,
-            class,
+            L1Meta {
+                class,
+                stamp: None,
+                bytes,
+            },
             bytes,
             class.ttl(),
             Instant::now(),
@@ -337,8 +621,36 @@ impl<V: Send + Sync + 'static, C: DiskCodec<V>> Store<V, C> {
     /// Whether `key` is retained, counting as a use of it.
     pub fn refresh(&self, key: &CacheKey) -> bool {
         match &self.disk {
-            Some(disk) => disk.touch(key),
-            None => self.read_memory(key).is_some(),
+            Some(disk) => {
+                let disk::TouchResult::Live(new_stamp) = disk.touch(key) else {
+                    if let Some(memory) = &self.memory {
+                        memory.remove(key);
+                    }
+                    return false;
+                };
+                if let Some(memory) = &self.memory
+                    && let Some(hit) = memory.get(key)
+                {
+                    if let Some(stamp) = new_stamp {
+                        memory.insert_full(
+                            Arc::new(key.clone()),
+                            hit.value,
+                            L1Meta {
+                                class: hit.meta.class,
+                                stamp: Some(stamp),
+                                bytes: hit.meta.bytes,
+                            },
+                            hit.meta.bytes,
+                            hit.meta.class.ttl(),
+                            Instant::now(),
+                        );
+                    } else {
+                        memory.remove(key);
+                    }
+                }
+                true
+            }
+            None => self.read_memory_only(key).is_some(),
         }
     }
 
@@ -384,11 +696,17 @@ impl<V: Send + Sync + 'static, C: DiskCodec<V>> Store<V, C> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub use disk::ENTRY_READS;
+
 #[cfg(test)]
 pub(crate) mod tests;
 
 #[cfg(test)]
 mod current_tests;
+
+#[cfg(test)]
+mod bypass_tests;
 
 #[cfg(test)]
 mod json_size_policy_tests;

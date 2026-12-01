@@ -4,10 +4,11 @@
 mod drain;
 pub(super) mod request;
 
-use super::super::pool::{Recent, default_runtime_capacity};
+use super::super::pool::{
+    MAX_CONNECTIONS, ManagedRuntime, Recent, RuntimeLease, default_runtime_capacity,
+};
 use super::identity::{call_identity, env_digest};
 use super::same_dir_form;
-pub(super) use super::served::Served;
 use super::sockets::remove_stale_sockets;
 use super::startup::Startup;
 use super::surface::Surface;
@@ -22,11 +23,12 @@ use std::path::{Path, PathBuf};
 /// Its language servers leave earlier, on the pool's own idle timeout.
 pub(super) const IDLE_EXIT: std::time::Duration = std::time::Duration::from_secs(600);
 
+/// Minimum interval between hot-path socket `mtime` touches and sibling
+/// socket-directory scans, and the upper bound on the idle-check cadence.
+pub(super) const SOCKET_REFRESH: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// Largest request line a client may send; longer lines are refused unbuffered.
 pub(super) const MAX_REQUEST_BYTES: u64 = 16 * 1024 * 1024;
-
-/// Connections served at once; a connection over the cap is closed at accept.
-pub(super) const MAX_CONNECTIONS: usize = 64;
 
 /// Pause after a failed accept (for example EMFILE) so the loop cannot spin.
 pub(super) const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
@@ -52,6 +54,38 @@ pub(super) type Build =
 /// [`env_digest`] of the environment it runs with.
 pub(super) type RuntimeKey = (PathBuf, Surface, String);
 
+/// Clock and socket-directory operations [`Daemon::refresh_socket_metadata`]
+/// runs; unit tests substitute a deterministic clock and syscall counters.
+#[derive(Clone, Copy)]
+pub(super) struct SocketOps {
+    pub(super) now: fn() -> std::time::Instant,
+    pub(super) touch: fn(&Path),
+    pub(super) socket_count: fn(&Path) -> usize,
+}
+
+impl Default for SocketOps {
+    fn default() -> Self {
+        Self {
+            now: std::time::Instant::now,
+            touch: super::sockets::touch,
+            socket_count: super::sockets::server_socket_count,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TouchState {
+    /// Next request updates socket `mtime` immediately and enters debounce.
+    Due,
+    /// Socket was freshly bound at `Instant`: Request #1 observes the fresh
+    /// bind `mtime` without an extra `utimes` syscall and arms `Due` so
+    /// Request #2 advances `mtime` once before entering the `SOCKET_REFRESH`
+    /// debounce window.
+    FreshBind(std::time::Instant),
+    /// Socket `mtime` was updated at `Instant`; debounce until `SOCKET_REFRESH`.
+    TouchedAt(std::time::Instant),
+}
+
 /// A server's state: one language-server pool, and the runtimes of the
 /// directories and environments it serves.
 pub(super) struct Daemon {
@@ -60,10 +94,14 @@ pub(super) struct Daemon {
     /// socket directory.
     pub(super) socket: PathBuf,
     pub(super) lsp_pool: std::sync::Arc<octocode_lsp::pool::LspClientPool>,
-    pub(super) runtimes: std::cell::RefCell<Recent<RuntimeKey, std::rc::Rc<Served>>>,
+    pub(super) runtimes: std::cell::RefCell<Recent<RuntimeKey, std::sync::Arc<ManagedRuntime>>>,
+    draining: std::cell::RefCell<tokio::task::JoinSet<()>>,
     /// One build per key at a time: a call that waited finds it built.
     pub(super) building: octocode_io::flight::KeyedFlight<RuntimeKey, ()>,
     pub(super) build: Build,
+    ops: SocketOps,
+    touch_state: std::cell::Cell<TouchState>,
+    count_refreshed_at: std::cell::Cell<Option<std::time::Instant>>,
     /// A [`STOP`](super::sockets::STOP) request arrived.
     pub(super) stop: tokio::sync::Notify,
     /// Clients waiting for this server to stop ([`Daemon::wait_for_stop`]).
@@ -83,16 +121,84 @@ impl Daemon {
     }
 
     pub(super) fn with_build(socket: PathBuf, build: Build) -> Self {
+        Self::with_build_and_ops(socket, build, SocketOps::default())
+    }
+
+    pub(super) fn with_build_and_ops(socket: PathBuf, build: Build, ops: SocketOps) -> Self {
         Self {
             socket,
             lsp_pool: std::sync::Arc::default(),
             runtimes: std::cell::RefCell::new(Recent::new(default_runtime_capacity())),
+            draining: std::cell::RefCell::new(tokio::task::JoinSet::new()),
             building: octocode_io::flight::KeyedFlight::transient(),
             build,
+            ops,
+            touch_state: std::cell::Cell::new(TouchState::Due),
+            count_refreshed_at: std::cell::Cell::new(None),
             stop: tokio::sync::Notify::new(),
             stopped: std::cell::RefCell::default(),
             pace: super::frames::Pace::SERVED,
             leaving: tokio::sync::watch::Sender::new(false),
+        }
+    }
+
+    /// Record that `self.socket` was just bound and stale sibling sockets were
+    /// pruned, seeding the initial sibling count off the request hot path.
+    fn note_fresh_bind(&self) {
+        let now = (self.ops.now)();
+        self.touch_state.set(TouchState::FreshBind(now));
+        if let Some(dir) = self.socket.parent() {
+            self.lsp_pool
+                .share_memory_budget((self.ops.socket_count)(dir));
+            self.count_refreshed_at.set(Some(now));
+        }
+    }
+
+    /// Refresh socket `mtime` and sibling socket count at most once per
+    /// [`SOCKET_REFRESH`] window on the single-threaded reactor.
+    pub(super) fn refresh_socket_metadata(&self) {
+        let now = (self.ops.now)();
+        match self.touch_state.get() {
+            TouchState::Due => {
+                (self.ops.touch)(&self.socket);
+                self.touch_state.set(TouchState::TouchedAt(now));
+            }
+            TouchState::FreshBind(bound_at) => {
+                if now.saturating_duration_since(bound_at) >= SOCKET_REFRESH {
+                    (self.ops.touch)(&self.socket);
+                    self.touch_state.set(TouchState::TouchedAt(now));
+                } else {
+                    self.touch_state.set(TouchState::Due);
+                }
+            }
+            TouchState::TouchedAt(last) => {
+                if now.saturating_duration_since(last) >= SOCKET_REFRESH {
+                    (self.ops.touch)(&self.socket);
+                    self.touch_state.set(TouchState::TouchedAt(now));
+                }
+            }
+        }
+        let count_due = self
+            .count_refreshed_at
+            .get()
+            .is_none_or(|last| now.saturating_duration_since(last) >= SOCKET_REFRESH);
+        if count_due && let Some(dir) = self.socket.parent() {
+            self.lsp_pool
+                .share_memory_budget((self.ops.socket_count)(dir));
+            self.count_refreshed_at.set(Some(now));
+        }
+    }
+
+    fn spawn_drains(&self, evicted: Vec<std::sync::Arc<ManagedRuntime>>) {
+        if evicted.is_empty() {
+            return;
+        }
+        let mut draining = self.draining.borrow_mut();
+        while draining.try_join_next().is_some() {}
+        for old in evicted {
+            draining.spawn(async move {
+                old.drain_and_close().await;
+            });
         }
     }
 
@@ -103,7 +209,7 @@ impl Daemon {
         let _ = leaving.wait_for(|leaving| *leaving).await;
     }
 
-    /// The runtime for a call of `surface` from `cwd` with `env` under
+    /// The runtime lease for a call of `surface` from `cwd` with `env` under
     /// `identity`: the kept one when its identity is the call's, else a new
     /// one built as that surface started in `cwd` with `env` would be.
     /// `Err` (the reason) when even that one differs.
@@ -113,51 +219,51 @@ impl Daemon {
         cwd: &Path,
         env: BTreeMap<String, String>,
         identity: &str,
-    ) -> Result<std::rc::Rc<Served>, String> {
+    ) -> Result<RuntimeLease, String> {
         let key = (same_dir_form(cwd), surface, env_digest(&env));
-        let ticket = self.building.join(key.clone());
-        let _turn = ticket.turn().await;
-        if let Some(served) = self.runtimes.borrow_mut().get(&key)
-            && served.identity == identity
-        {
-            return Ok(std::rc::Rc::clone(served));
-        }
-        let host = octocode_native::runtime::HostOptions {
-            cwd: Some(key.0.clone()),
-            env: Some(env.clone()),
-            ..surface.host()
-        };
-        let (build, pool) = (self.build, std::sync::Arc::clone(&self.lsp_pool));
-        // Off this thread, which serves every connection: a build reads the
-        // config files and may run the daily cache sweep.
-        let not_started = "its runtime for this directory did not start";
-        let runtime = tokio::task::spawn_blocking(move || build(host, pool))
-            .await
-            .map_err(|_| not_started.to_owned())?
-            .map_err(|error| format!("{not_started}: {}", error.message))?;
-        let built = call_identity(runtime.config());
-        if built != identity {
-            return Err("it runs under another configuration than this call".into());
-        }
-        let served = std::rc::Rc::new(Served {
-            runtime,
-            identity: built,
-        });
-        // An evicted runtime closes once its last local call drops its `Rc`;
-        // the language servers it used stay in the shared pool.
-        let evicted = self
-            .runtimes
-            .borrow_mut()
-            .insert_all(key, std::rc::Rc::clone(&served));
-        for old in evicted {
-            tokio::task::spawn_local(async move {
-                while std::rc::Rc::strong_count(&old) > 1 {
-                    tokio::task::yield_now().await;
+        loop {
+            let ticket = self.building.join(key.clone());
+            let _turn = ticket.turn().await;
+            let expired = {
+                let mut runtimes = self.runtimes.borrow_mut();
+                if let Some(managed) = runtimes.get(&key)
+                    && managed.identity() == identity
+                    && let Some(lease) = managed.try_lease()
+                {
+                    return Ok(lease);
                 }
-                old.runtime.close().await;
-            });
+                runtimes.expire((self.ops.now)())
+            };
+            self.spawn_drains(expired);
+
+            let host = octocode_native::runtime::HostOptions {
+                cwd: Some(key.0.clone()),
+                env: Some(env.clone()),
+                ..surface.host()
+            };
+            let (build, pool) = (self.build, std::sync::Arc::clone(&self.lsp_pool));
+            // Off this thread, which serves every connection: a build reads the
+            // config files and may run the daily cache sweep.
+            let not_started = "its runtime for this directory did not start";
+            let runtime = tokio::task::spawn_blocking(move || build(host, pool))
+                .await
+                .map_err(|_| not_started.to_owned())?
+                .map_err(|error| format!("{not_started}: {}", error.message))?;
+            let built = call_identity(runtime.config());
+            if built != identity {
+                runtime.close().await;
+                return Err("it runs under another configuration than this call".into());
+            }
+            let managed = ManagedRuntime::with_identity(runtime, built);
+            // An evicted runtime suspends on `Notify` until its last active
+            // `RuntimeLease` drops; the language servers stay in `lsp_pool`.
+            let Some(lease) = managed.try_lease() else {
+                continue;
+            };
+            let evicted = self.runtimes.borrow_mut().insert_all(key, managed);
+            self.spawn_drains(evicted);
+            return Ok(lease);
         }
-        Ok(served)
     }
 }
 
@@ -191,6 +297,7 @@ pub(super) async fn serve(socket: PathBuf, announce: impl FnOnce(&Startup) -> bo
     }
     remove_stale_sockets(&socket);
     let daemon = std::rc::Rc::new(Daemon::new(socket.clone()));
+    daemon.note_fresh_bind();
     // Remove the socket only while it is still ours.
     serve_on(listener, &daemon, IDLE_EXIT, || {
         remove_if_ours(&socket, ours);
@@ -207,9 +314,11 @@ pub(super) async fn shut_down(daemon: &Daemon) {
     daemon
         .telling_waiters(async {
             let runtimes = daemon.runtimes.borrow_mut().drain();
-            for served in runtimes {
-                served.runtime.close().await;
+            for managed in runtimes {
+                managed.drain_and_close().await;
             }
+            let mut draining = std::mem::take(&mut *daemon.draining.borrow_mut());
+            while draining.join_next().await.is_some() {}
             daemon.lsp_pool.clear_all().await;
         })
         .await;
@@ -239,7 +348,7 @@ pub(super) async fn serve_on(
     use std::sync::Arc;
     let state = Rc::new(std::cell::Cell::new((0usize, std::time::Instant::now())));
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
-    let poll = idle.min(std::time::Duration::from_secs(15));
+    let poll = idle.min(SOCKET_REFRESH);
     // A fixed schedule: connections arriving between checks do not move it.
     let mut check = tokio::time::interval_at(tokio::time::Instant::now() + poll, poll);
     let mut next_id = 0u64;

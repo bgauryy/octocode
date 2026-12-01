@@ -1,15 +1,15 @@
 //! A failed ghGetFileContent read: one message, one hint and one recovery
 //! per row, chosen from the provider error and the missing-path walk.
 use super::access;
-use octocode_contract_types::GhGetFileContentQuery;
-use octocode_github::{ProviderError, ProviderErrorKind, ProviderErrorReason};
-use octocode_runtime_base::id::ToolId;
-use octocode_runtime_base::response::result::{Continuation, query_row};
-use octocode_tools_shared::gh_shared::{
+use crate::gh_shared::{
     GhFailure, PathRecovery, REPOSITORY_SEARCH_HINT, RepoPath, parent_dir, provider_hint,
     provider_message, repository_not_found, repository_not_found_message, tree_recovery,
     validation_message, with_ref_recovery,
 };
+use octocode_contract_types::GhGetFileContentQuery;
+use octocode_github::{ProviderError, ProviderErrorKind, ProviderErrorReason};
+use octocode_runtime_base::id::ToolId;
+use octocode_runtime_base::response::result::{Continuation, query_row};
 use serde_json::{Value, json};
 
 pub(super) fn repo_path(query: &GhGetFileContentQuery) -> RepoPath<'_> {
@@ -98,7 +98,7 @@ pub fn failure(
         label = Some(REPOSITORY_SEARCH_HINT.to_owned());
         (
             None,
-            Some(octocode_tools_shared::gh_shared::search::repository_repair(
+            Some(crate::gh_shared::search::repository_repair(
                 ToolId::GhGetFileContent,
                 query,
                 Some(owner),
@@ -167,14 +167,14 @@ fn path_recovery(
         return (
             found
                 .truncated
-                .then(|| octocode_tools_shared::gh_shared::LISTING_MAY_BE_CUT_HINT.to_owned()),
+                .then(|| crate::gh_shared::LISTING_MAY_BE_CUT_HINT.to_owned()),
             view_tree(),
         );
     };
     let hint = match (path == at.path, renamed) {
         // The path given was a whole listing entry: the read is of its path.
         _ if found.listing_entry => octocode_tools_shared::root_read::listing_entry_note(&path),
-        (false, _) => octocode_tools_shared::gh_shared::CASE_DIFFERS_HINT.to_owned(),
+        (false, _) => crate::gh_shared::CASE_DIFFERS_HINT.to_owned(),
         (true, true) => OLD_NAME_NOT_READ_HINT.to_owned(),
         // The read led to would be the one that failed.
         (true, false) => return (Some(LISTED_NOT_READ_HINT.to_owned()), view_tree()),

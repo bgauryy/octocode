@@ -106,7 +106,7 @@ fn a_saved_answer_round_trips_on_disk_and_memory_storage_keeps_nothing() {
         answer: json!([{"name": "a", "kind": 12}]),
         capped_at: Some((128, "narrow symbolName".to_owned())),
     };
-    let store_dir = root.join("home/cache/lsp-symbols-v2");
+    let store_dir = octocode_runtime_base::cache::Directory::LspSymbols.path(&root.join("home"));
     assert!(SavedSymbols::new(Some(store_dir.clone())).save(&key, saved.clone()));
     let restarted = SavedSymbols::new(Some(store_dir.clone()));
     assert_eq!(restarted.load(&key), Some(saved.clone()));
@@ -121,6 +121,47 @@ fn a_saved_answer_round_trips_on_disk_and_memory_storage_keeps_nothing() {
     assert!(!memory.save(&key, saved));
     assert_eq!(memory.load(&key), None);
     assert!(memory.directory().is_none());
+}
+
+/// A saved outline is DEFLATE-framed on disk: a 100-symbol answer's
+/// `.entry` file, header included, is at least three times smaller than
+/// the answer's JSON, and reads back whole.
+#[test]
+fn a_saved_outline_entry_is_at_least_three_times_smaller_than_its_json() {
+    let dir = Fixture::new();
+    let root = dir.0.canonicalize().expect("root");
+    let config = server(&root);
+    let key = outline(&config, "fn a() {}\n");
+    let range = |line: u32| json!({"start": {"line": line, "character": 0}, "end": {"line": line + 9, "character": 1}});
+    let saved = Saved {
+        answer: (0..100u32)
+            .map(|index| {
+                json!({
+                    "name": format!("symbol_{index}"),
+                    "kind": 12,
+                    "range": range(index * 10),
+                    "selectionRange": range(index * 10),
+                    "children": [],
+                })
+            })
+            .collect(),
+        capped_at: None,
+    };
+    let store_dir = octocode_runtime_base::cache::Directory::LspSymbols.path(&root.join("home"));
+    assert!(SavedSymbols::new(Some(store_dir.clone())).save(&key, saved.clone()));
+    let entries: Vec<_> = std::fs::read_dir(&store_dir)
+        .expect("store")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "entry"))
+        .collect();
+    let [entry] = entries.as_slice() else {
+        panic!("one entry, found {entries:?}");
+    };
+    let on_disk = std::fs::metadata(entry).expect("entry").len() as f64;
+    let json = serde_json::to_vec(&saved).expect("json").len() as f64;
+    assert!(json / on_disk >= 3.0, "{json} B JSON took {on_disk} B");
+    assert_eq!(SavedSymbols::new(Some(store_dir)).load(&key), Some(saved));
 }
 
 fn fingerprint(root: &Path) -> Option<Fingerprint> {
@@ -238,7 +279,7 @@ fn a_file_in_a_dependency_tree_is_never_saved() {
 /// file the fingerprint covers.
 #[test]
 fn a_workspace_answer_naming_an_uncovered_file_is_not_saved() {
-    let covered = HashSet::from([PathBuf::from("/w/src/a.ts")]);
+    let covered = rustc_hash::FxHashSet::from_iter([PathBuf::from("/w/src/a.ts")]);
     let symbol = |path: &str| json!({"name": "a", "kind": 12, "location": {"uri": format!("file://{path}")}});
     assert!(names_only(&json!([symbol("/w/src/a.ts")]), &covered));
     assert!(names_only(&Value::Null, &covered), "an empty answer");

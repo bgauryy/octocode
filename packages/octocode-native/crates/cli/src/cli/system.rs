@@ -8,7 +8,7 @@ use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::{
     AuthStatus, ErrorClass, LoginPlan, LoginTarget, ToolRuntime, Verification,
 };
-use octocode_runtime_base::providers::github::{GITHUB_LOGIN_COMMAND, StoredCredentials};
+use octocode_providers::github::{GITHUB_LOGIN_COMMAND, StoredCredentials};
 use octocode_runtime_base::response::exit::ExitClass;
 use serde_json::json;
 

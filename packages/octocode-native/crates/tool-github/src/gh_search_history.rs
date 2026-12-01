@@ -14,6 +14,7 @@ pub use selected::Output;
 #[cfg(test)]
 mod tests;
 
+use crate::gh_shared::GhFailure;
 use failures::{
     at_default_branch, at_missing_owner, follow_rename, history_failure, missing_scope_failure,
     window_failure,
@@ -25,7 +26,6 @@ use octocode_github::{
     GitHubTransport, ProviderError, ProviderErrorKind, ProviderErrorReason, RequestContext,
 };
 use octocode_runtime_base::security::scan::ContentScan;
-use octocode_tools_shared::gh_shared::GhFailure;
 use serde_json::Value;
 
 /// The operation discriminant of a [`GhSearchHistoryQuery`].
@@ -99,17 +99,12 @@ pub async fn execute(
 ) -> Result<Value, GhFailure> {
     let transport = &provider.transport;
     let mut query = HistorySearch::new(query).map_err(history_failure)?;
-    octocode_tools_shared::gh_shared::reject_boolean_keywords(&gh_search_history_query::keywords(
-        &query,
-    ))
-    .map_err(history_failure)?;
+    crate::gh_shared::reject_boolean_keywords(&gh_search_history_query::keywords(&query))
+        .map_err(history_failure)?;
     let page = gh_search_history_query::page(&query).unwrap_or(1);
     let per = gh_search_history_query::limit(&query);
     let searching = query::uses_search(&query);
-    if searching
-        && let Err(error) =
-            octocode_tools_shared::gh_shared::SearchWindow::PageStart.reject(page, per)
-    {
+    if searching && let Err(error) = crate::gh_shared::SearchWindow::PageStart.reject(page, per) {
         return Err(window_failure(error, &query, per));
     }
     let mut unconfirmed = Vec::new();
@@ -121,7 +116,7 @@ pub async fn execute(
     // GitHub search does not follow renames, so a renamed repository answers
     // with no rows or a 422; only then is the canonical name looked up.
     if searching
-        && octocode_tools_shared::gh_shared::search_may_be_renamed(&fetched, |fetched| {
+        && crate::gh_shared::search_may_be_renamed(&fetched, |fetched| {
             fetched.result.items.is_empty() && fetched.result.total_count == 0
         })
         && let Some(warnings) = follow_rename(provider, &mut query, context)

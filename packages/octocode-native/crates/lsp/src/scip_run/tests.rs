@@ -273,3 +273,25 @@ fn concurrent_builds_run_the_indexer_once() {
     assert_eq!(files.iter().filter(|file| !file.reused).count(), 1);
     assert!(files.iter().all(|file| file.path == files[0].path));
 }
+
+#[cfg(unix)]
+#[test]
+fn cache_bypass_reruns_indexer_instead_of_reusing_cached_scip() {
+    let fixture = Fixture::new(true);
+    let plan = fixture.plan();
+    let first = plan.index(&fixture.cache()).expect("first index");
+    assert!(!first.reused);
+    assert_eq!(fixture.runs(), 1);
+
+    let reused = plan.index(&fixture.cache()).expect("reused index");
+    assert!(reused.reused);
+    assert_eq!(fixture.runs(), 1);
+
+    let _bypass = octocode_io::memo::enter_cache_bypass(true);
+    let bypassed = plan.index(&fixture.cache()).expect("bypassed index");
+    assert!(
+        !bypassed.reused,
+        "cache bypass must rerun indexer rather than reusing prior .scip"
+    );
+    assert_eq!(fixture.runs(), 2);
+}

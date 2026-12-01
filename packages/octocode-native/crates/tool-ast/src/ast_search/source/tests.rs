@@ -127,8 +127,8 @@ fn a_source_no_local_tool_reads_offers_no_lead() {
 #[test]
 fn a_dense_file_within_the_byte_limit_is_read_as_too_large_for_a_parse() {
     let root = Fixture::new();
-    let budget = octocode_engine::structural::parse_budget();
-    let calls = budget / octocode_engine::structural::BYTES_PER_TOKEN / 5 + 1000;
+    let budget = octocode_syntax::structural::parse_budget();
+    let calls = budget / octocode_syntax::structural::BYTES_PER_TOKEN / 5 + 1000;
     let dense = root.write("min.js", format!("var a=[{}];\n", "f(1),".repeat(calls)));
     assert!(super::read_parse_source(&dense).expect("read").is_none());
     let plain = root.write("plain.js", "hit(1);\n");

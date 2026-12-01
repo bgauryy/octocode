@@ -5,7 +5,7 @@ use crate::security_check::github_double::Double;
 use crate::security_check::repository::{RepoFacts, RepoFailure};
 use crate::security_check::{Net, RepositoryRead};
 use octocode_contract_types::ErrorCode;
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use octocode_test_support::json_fixture;
 
 const DAY_MILLIS: i64 = 86_400_000;

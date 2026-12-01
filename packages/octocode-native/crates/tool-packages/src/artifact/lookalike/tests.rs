@@ -1,7 +1,7 @@
 //! Names one edit away, and what the registry counts of them.
 use super::*;
 use crate::artifact::test_http::{RouteHttp, test_budget};
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use serde_json::json;
 
 fn same(name: &str) -> String {

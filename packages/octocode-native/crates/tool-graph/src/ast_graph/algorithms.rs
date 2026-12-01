@@ -3,61 +3,184 @@
 //! syntactic file graph) and the one PageRank ([`page_rank`]: the `issues`
 //! impact percentile and `hubs` `rankBy:"pageRank"`).
 
-use super::edges::{Load, load};
-use octocode_engine::graph::{Condensed, FileGraphNode, condense, scc_filtered};
-use std::collections::{BTreeMap, BTreeSet};
+use super::edges::Load;
+use super::file_table::FileId;
+use octocode_engine::graph::strongly_connected_components;
+use octocode_engine::num::saturating_u32;
+
+/// Bit-packed set of [`Load`] classifications present on one `(src, dst)` file edge.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct LoadMask(u8);
+
+impl LoadMask {
+    #[inline]
+    pub(crate) const fn of(load: Load) -> Self {
+        let bit = match load {
+            Load::Eager => 1 << 0,
+            Load::Deferred => 1 << 1,
+            Load::TypeOnly => 1 << 2,
+            Load::CompileTime => 1 << 3,
+            Load::ModuleTree => 1 << 4,
+            Load::Unknown => 1 << 5,
+            Load::Data => 1 << 6,
+        };
+        Self(bit)
+    }
+
+    #[inline]
+    pub(crate) fn union(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    #[inline]
+    pub(crate) const fn has(self, load: Load) -> bool {
+        (self.0 & Self::of(load).0) != 0
+    }
+
+    #[inline]
+    pub(crate) const fn without_non_dependency(self) -> Self {
+        Self(self.0 & !(Self::of(Load::Data).0 | Self::of(Load::ModuleTree).0))
+    }
+
+    #[inline]
+    pub(crate) const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// Dense `FileId`-indexed file graph over borrowed `GraphTables` strings.
+pub(crate) struct IndexedFileGraph<'t> {
+    /// Sorted `(key, GraphTables node_id)` entries indexed by `FileId`.
+    pub files: Box<[(&'t str, u32)]>,
+    /// `GraphTables` node id -> `FileId.0`, or `u32::MAX` when unkept.
+    pub table_to_fid: Vec<u32>,
+    /// Sorted, deduplicated outgoing `(dst, loads)` adjacency per `FileId`.
+    pub edges: Vec<Vec<(FileId, LoadMask)>>,
+}
+
+impl<'t> IndexedFileGraph<'t> {
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    #[inline]
+    pub(crate) fn key(&self, id: FileId) -> &'t str {
+        self.files[id.index()].0
+    }
+
+    #[inline]
+    pub(crate) fn node_id(&self, id: FileId) -> u32 {
+        self.files[id.index()].1
+    }
+}
 
 /// The code graph without its module tree: no data or `rust-module` edges,
 /// and no edge from a module file to one of its ancestors in that tree.
-fn dependency_graph(nodes: &BTreeMap<String, FileGraphNode>) -> BTreeMap<String, FileGraphNode> {
-    let module_tree = |kind: &String| load(kind) == Load::ModuleTree;
-    let mut parent = BTreeMap::<&str, &str>::new();
-    for (file, node) in nodes {
-        for (target, kinds) in &node.edges {
-            if kinds.keys().any(module_tree) {
-                parent.entry(target.as_str()).or_insert(file.as_str());
+fn dependency_graph(graph: &IndexedFileGraph<'_>) -> Vec<Vec<(FileId, LoadMask)>> {
+    let n = graph.len();
+    let mut parent: Vec<Option<FileId>> = vec![None; n];
+    for (src_idx, row) in graph.edges.iter().enumerate() {
+        let src = FileId(saturating_u32(src_idx));
+        for &(target, mask) in row {
+            if mask.has(Load::ModuleTree) && parent[target.index()].is_none() {
+                parent[target.index()] = Some(src);
             }
         }
     }
-    let is_ancestor = |file: &str, target: &str| {
-        let mut seen = BTreeSet::new();
+    let is_ancestor = |file: FileId, target: FileId| {
         let mut current = file;
-        while let Some(&up) = parent.get(current) {
+        for _ in 0..n {
+            let Some(up) = parent[current.index()] else {
+                return false;
+            };
             if up == target {
                 return true;
-            }
-            if !seen.insert(up) {
-                return false;
             }
             current = up;
         }
         false
     };
-    nodes
+    graph
+        .edges
         .iter()
-        .map(|(file, node)| {
-            let edges = node
-                .edges
-                .iter()
-                .filter(|(target, _)| !is_ancestor(file, target))
-                .filter_map(|(target, kinds)| {
-                    let kinds = kinds
-                        .iter()
-                        .filter(|(kind, _)| !matches!(load(kind), Load::Data | Load::ModuleTree))
-                        .map(|(kind, line)| (kind.clone(), *line))
-                        .collect::<BTreeMap<_, _>>();
-                    (!kinds.is_empty()).then(|| (target.clone(), kinds))
+        .enumerate()
+        .map(|(src_idx, row)| {
+            let file = FileId(saturating_u32(src_idx));
+            row.iter()
+                .copied()
+                .filter(|&(target, _)| !is_ancestor(file, target))
+                .filter_map(|(target, mask)| {
+                    let dep = mask.without_non_dependency();
+                    (!dep.is_empty()).then_some((target, dep))
                 })
-                .collect();
-            (
-                file.clone(),
-                FileGraphNode {
-                    edges,
-                    dynamic_only: node.dynamic_only.clone(),
-                },
-            )
+                .collect()
         })
         .collect()
+}
+
+fn scc_ids(
+    uses: &[Vec<(FileId, LoadMask)>],
+    real_only: bool,
+    keep: impl Fn(LoadMask) -> bool,
+) -> Vec<Vec<FileId>> {
+    let n = uses.len();
+    let raw = strongly_connected_components(0..saturating_u32(n), n, |id| {
+        uses[id as usize]
+            .iter()
+            .filter(|&&(_, mask)| keep(mask))
+            .map(|&(dst, _)| dst.0)
+    });
+    let mut out: Vec<Vec<FileId>> = raw
+        .into_iter()
+        .map(|comp| {
+            let mut ids: Vec<FileId> = comp.into_iter().map(FileId).collect();
+            ids.sort_unstable();
+            ids
+        })
+        .collect();
+    out.sort_unstable_by_key(|comp| comp[0]);
+    if real_only {
+        out.retain(|comp| {
+            comp.len() > 1
+                || uses[comp[0].index()]
+                    .binary_search_by_key(&comp[0], |&(dst, _)| dst)
+                    .ok()
+                    .is_some_and(|pos| keep(uses[comp[0].index()][pos].1))
+        });
+    }
+    out
+}
+
+/// Condensation of the `FileId` dependency graph.
+pub(super) struct CondensedIds {
+    pub components: Vec<Vec<FileId>>,
+    pub edges: Vec<Vec<usize>>,
+}
+
+fn condense_ids(uses: &[Vec<(FileId, LoadMask)>]) -> CondensedIds {
+    let components = scc_ids(uses, false, |_| true);
+    let mut component_of = vec![0_usize; uses.len()];
+    for (comp_idx, members) in components.iter().enumerate() {
+        for &fid in members {
+            component_of[fid.index()] = comp_idx;
+        }
+    }
+    let mut edges = vec![Vec::new(); components.len()];
+    for (src_idx, row) in uses.iter().enumerate() {
+        let from_comp = component_of[src_idx];
+        for &(dst, _) in row {
+            let to_comp = component_of[dst.index()];
+            if from_comp != to_comp {
+                edges[from_comp].push(to_comp);
+            }
+        }
+    }
+    for row in &mut edges {
+        row.sort_unstable();
+        row.dedup();
+    }
+    CondensedIds { components, edges }
 }
 
 /// What a cycle group's import edges establish about module load.
@@ -87,20 +210,20 @@ impl CycleLoad {
 /// out), and inside each the groups its runtime edges close.
 pub(super) struct Cycles {
     /// The dependency graph: the file graph without its module trees.
-    pub uses: BTreeMap<String, FileGraphNode>,
+    pub uses: Vec<Vec<(FileId, LoadMask)>>,
     /// Its condensation; a cycle group is a component of several files or
     /// one importing itself.
-    pub condensed: Condensed,
+    pub condensed: CondensedIds,
     /// The cycle groups of the runtime subgraph of `uses`.
-    runtime_groups: std::sync::OnceLock<Vec<Vec<String>>>,
+    runtime_groups: std::sync::OnceLock<Vec<Vec<FileId>>>,
     /// The cycle groups with edges of unknown load counted as eager.
-    possible_groups: std::sync::OnceLock<Vec<Vec<String>>>,
+    possible_groups: std::sync::OnceLock<Vec<Vec<FileId>>>,
 }
 
 impl Cycles {
-    pub(super) fn of(nodes: &BTreeMap<String, FileGraphNode>) -> Self {
-        let uses = dependency_graph(nodes);
-        let condensed = condense(&uses);
+    pub(super) fn of(graph: &IndexedFileGraph<'_>) -> Self {
+        let uses = dependency_graph(graph);
+        let condensed = condense_ids(&uses);
         Self {
             uses,
             condensed,
@@ -110,39 +233,36 @@ impl Cycles {
     }
 
     /// Each cycle group with its component id, in condensation order.
-    pub(super) fn groups(&self) -> impl Iterator<Item = (usize, &Vec<String>)> {
+    pub(super) fn groups(&self) -> impl Iterator<Item = (usize, &[FileId])> {
         self.condensed
             .components
             .iter()
             .enumerate()
-            .filter(|(_, files)| {
-                files.len() > 1
-                    || self
-                        .uses
-                        .get(&files[0])
-                        .is_some_and(|node| node.edges.contains_key(&files[0]))
+            .filter_map(|(idx, files)| {
+                let is_cycle = files.len() > 1
+                    || self.uses[files[0].index()]
+                        .binary_search_by_key(&files[0], |&(dst, _)| dst)
+                        .is_ok();
+                is_cycle.then_some((idx, files.as_slice()))
             })
     }
 
-    /// What the edges inside `members` (one static group) establish.
-    pub(super) fn load_within(&self, members: &BTreeSet<String>) -> CycleLoad {
-        let within = |groups: &[Vec<String>]| {
+    /// What the edges inside sorted `members` (one static group) establish.
+    pub(super) fn load_within(&self, members: &[FileId]) -> CycleLoad {
+        let within = |groups: &[Vec<FileId>]| {
             groups
                 .iter()
-                .any(|group| group.iter().all(|file| members.contains(file)))
+                .any(|group| group.iter().all(|file| members.binary_search(file).is_ok()))
         };
-        if within(self.runtime_groups.get_or_init(|| {
-            scc_filtered(&self.uses, true, |kinds| {
-                kinds.keys().any(|kind| load(kind) == Load::Eager)
-            })
-        })) {
+        if within(
+            self.runtime_groups
+                .get_or_init(|| scc_ids(&self.uses, true, |mask| mask.has(Load::Eager))),
+        ) {
             return CycleLoad::Runtime;
         }
         if within(self.possible_groups.get_or_init(|| {
-            scc_filtered(&self.uses, true, |kinds| {
-                kinds
-                    .keys()
-                    .any(|kind| matches!(load(kind), Load::Eager | Load::Unknown))
+            scc_ids(&self.uses, true, |mask| {
+                mask.has(Load::Eager) || mask.has(Load::Unknown)
             })
         })) {
             return CycleLoad::Unknown;
@@ -221,3 +341,5 @@ pub(super) fn rank_tie_class(value: f64, members: usize) -> i64 {
 
 #[cfg(test)]
 mod page_rank_tests;
+#[cfg(test)]
+mod tests;

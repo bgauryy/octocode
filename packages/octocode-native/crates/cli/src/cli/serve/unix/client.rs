@@ -77,7 +77,7 @@ pub(in crate::cli) async fn call(
 ) -> Option<u8> {
     let remote = Remote::resolve(Surface::Cli, loaded)?;
     match remote.call_cli(tool, input, mode.json, true).await? {
-        Answered::Printed(printed) => Some(printed.print(mode)),
+        Answered::Printed(printed) => Some((*printed).print(mode)),
         Answered::Exit(code) => Some(code),
     }
 }
@@ -200,7 +200,7 @@ impl Remote {
         for notice in notices {
             eprintln!("{}", octocode_io::notice::as_note(&notice));
         }
-        Some(Answered::Printed(printed))
+        Some(Answered::Printed(Box::new(printed)))
     }
 }
 
@@ -490,8 +490,16 @@ pub(super) struct Target {
     pub(super) config: octocode_runtime_base::config::ConfigOutput,
 }
 
+/// Whether a call may run on a warm server, which keeps what one call computed
+/// for the next: storage persists and caching is on (`storage.cache`). With
+/// either off the call runs in process, starting and reusing no server.
+pub(super) fn serves_warm(resolved: &octocode_runtime_base::config::ResolvedConfig) -> bool {
+    use octocode_runtime_base::config::{is_cache_enabled, is_persistent_storage_enabled};
+    is_persistent_storage_enabled(resolved) && is_cache_enabled(resolved)
+}
+
 /// The server for this call, or `None` when it must not be used: memory
-/// storage (by choice, silent), a sandbox whose profile the OS cannot
+/// storage or caching off ([`serves_warm`], by choice, silent), a sandbox whose profile the OS cannot
 /// identify ([`super::sandbox::identifiable`], silent: the call keeps its own
 /// sandbox in process), or a location that is unsafe or too long for a
 /// socket (stated on stderr, then in process). `loaded` then holds the
@@ -501,16 +509,14 @@ pub(super) fn target(
     surface: Surface,
     loaded: &mut Option<octocode_runtime_base::config::ConfigInput>,
 ) -> Option<Target> {
-    use octocode_runtime_base::config::{
-        acquire_config_input, is_persistent_storage_enabled, resolve_config,
-    };
+    use octocode_runtime_base::config::{acquire_config_input, resolve_config};
     let given = std::env::current_dir().ok()?;
     let cwd = same_dir_form(&given);
     let os_home = std::env::home_dir()?;
     let env = served_env(octocode_io::env::vars_lossy());
     let input = acquire_config_input(env.clone(), cwd.clone(), os_home, surface.runtime());
     let config = resolve_config(&input);
-    if !is_persistent_storage_enabled(&config.resolved) || !super::sandbox::identifiable() {
+    if !serves_warm(&config.resolved) || !super::sandbox::identifiable() {
         *loaded = (given == cwd).then_some(input);
         return None;
     }

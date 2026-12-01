@@ -98,7 +98,11 @@ pub(super) fn visit_lines(text: &str, lines: &[usize], visitor: &mut dyn LineVis
         }
 
         // Pop frames that cannot contain an item starting at `raw_indent`.
-        pop_for_line(&mut frames, raw_indent, body.starts_with("- ") || body == "-");
+        pop_for_line(
+            &mut frames,
+            raw_indent,
+            body.starts_with("- ") || body == "-",
+        );
         let container_before = if wanted {
             Some(render_frames(&frames))
         } else {
@@ -149,11 +153,9 @@ pub(super) fn visit_lines(text: &str, lines: &[usize], visitor: &mut dyn LineVis
             }
             continued = continues(value_after, indent);
         } else if had_dash {
-            let parent_indent = frames
-                .last()
-                .map_or(raw_indent, |f| match f {
-                    Frame::Key { indent: fi, .. } | Frame::Seq { indent: fi, .. } => *fi,
-                });
+            let parent_indent = frames.last().map_or(raw_indent, |f| match f {
+                Frame::Key { indent: fi, .. } | Frame::Seq { indent: fi, .. } => *fi,
+            });
             continued = continues(rest, parent_indent);
         }
     }
@@ -162,7 +164,9 @@ pub(super) fn visit_lines(text: &str, lines: &[usize], visitor: &mut dyn LineVis
 fn pop_for_line(frames: &mut Vec<Frame>, raw_indent: usize, starts_with_dash: bool) {
     while let Some(top) = frames.last() {
         let drop_top = match top {
-            Frame::Key { indent, .. } => *indent >= raw_indent && !(starts_with_dash && *indent == raw_indent),
+            Frame::Key { indent, .. } => {
+                *indent >= raw_indent && !(starts_with_dash && *indent == raw_indent)
+            }
             Frame::Seq { indent, .. } => {
                 if starts_with_dash {
                     *indent > raw_indent
@@ -259,7 +263,10 @@ fn parse_yaml_key(item: &str) -> Option<(String, &str)> {
                 let raw_key = rest.get(..idx)?;
                 let after_quote = rest.get(idx + ch.len_utf8()..)?.trim_start_matches(' ');
                 let after_colon = after_quote.strip_prefix(':')?;
-                if after_colon.is_empty() || after_colon.starts_with(' ') || after_colon.starts_with('\t') {
+                if after_colon.is_empty()
+                    || after_colon.starts_with(' ')
+                    || after_colon.starts_with('\t')
+                {
                     let key = unescape_yaml_quoted(raw_key, quote);
                     return Some((key, after_colon.trim_start()));
                 }

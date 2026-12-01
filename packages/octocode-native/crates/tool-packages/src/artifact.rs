@@ -64,7 +64,7 @@ pub struct ArtifactProviderContext<'a> {
     /// Registry answers kept across calls; `None` keeps none.
     pub answers: Option<&'a dyn octocode_github::SavedAnswers>,
     /// When an answer this call reused unasked was observed.
-    pub reused: &'a octocode_runtime_base::providers::saved_answers::ReusedSince,
+    pub reused: &'a octocode_providers::saved_answers::ReusedSince,
     /// Upstream release-tag checks through the GitHub API; `None` reads no tags.
     pub tags: Option<&'a dyn ReleaseTags>,
     /// What the rows of this call share; `None` shares nothing.

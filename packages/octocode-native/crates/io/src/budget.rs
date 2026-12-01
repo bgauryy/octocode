@@ -16,6 +16,17 @@ pub enum BudgetStop {
     Deadline,
 }
 
+/// How a runtime paces its GitHub requests. `Octokit` is production;
+/// `Unpaced` is the test seam (through the runtime's internal limits): the
+/// limits GitHub's headers report still hold, the client-side search pacing
+/// does not.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum GitHubPacing {
+    #[default]
+    Octokit,
+    Unpaced,
+}
+
 /// Provider-neutral resource limits. Credentials remain in each provider's
 /// request context and cannot cross into another ecosystem through this type.
 #[derive(Clone, Debug)]

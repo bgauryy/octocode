@@ -286,6 +286,7 @@ pub(super) fn scan_stream(
     cancel: &impl CancellationCheck,
     (query_key, output_root, page_budget): (&str, &std::path::Path, usize),
     limits: octocode_runtime_base::security::SourceLimits,
+    saved: Option<&std::sync::Arc<crate::local_search::SavedOutlines>>,
 ) -> Result<ScanOutput, ToolError> {
     let resume = resume_of(build, query)?;
     let root = std::path::PathBuf::from(&options.path);
@@ -343,7 +344,7 @@ pub(super) fn scan_stream(
         paths,
         output_root,
         (page_budget, start),
-        stream_pricer(paths, output_root, limits, prepared.clone()),
+        stream_pricer(paths, output_root, (limits, saved), prepared.clone()),
     );
     let recorder_for_fill = Arc::clone(&recorder);
     let stream = Stream {
@@ -357,7 +358,7 @@ pub(super) fn scan_stream(
             recorder_for_fill.abandon();
             fill(file)
         }),
-        prepare: stream_preparer(query, paths, output_root, limits, prepared),
+        prepare: stream_preparer(query, paths, output_root, (limits, saved), prepared),
     };
     let streamed = search_stream(
         options,
@@ -424,13 +425,24 @@ pub(crate) fn searched_on_this_thread() -> u64 {
 fn stream_pricer(
     paths: &PathPolicy,
     output_root: &std::path::Path,
-    limits: octocode_runtime_base::security::SourceLimits,
+    (limits, saved): (
+        octocode_runtime_base::security::SourceLimits,
+        Option<&std::sync::Arc<crate::local_search::SavedOutlines>>,
+    ),
     prepared: crate::local_search::verify::PreparedOutlines,
 ) -> StreamPricer {
     let (paths, output_root) = (paths.clone(), output_root.to_path_buf());
     let security = octocode_runtime_base::security::ContentSecurity::with_limits(limits);
+    let saved = saved.cloned();
     Box::new(move |file| {
-        crate::local_search::verify::stream_price(&paths, &output_root, &security, file, &prepared)
+        crate::local_search::verify::stream_price(
+            &paths,
+            &output_root,
+            &security,
+            saved.as_deref(),
+            file,
+            &prepared,
+        )
     })
 }
 
@@ -441,7 +453,10 @@ fn stream_preparer(
     query: &LocalSearchQuery,
     paths: &PathPolicy,
     output_root: &std::path::Path,
-    limits: octocode_runtime_base::security::SourceLimits,
+    (limits, saved): (
+        octocode_runtime_base::security::SourceLimits,
+        Option<&std::sync::Arc<crate::local_search::SavedOutlines>>,
+    ),
     prepared: crate::local_search::verify::PreparedOutlines,
 ) -> Option<octocode_engine::search::text_search::Prepare> {
     if local_search_query::view(query) != local_search_query::View::Content {
@@ -449,11 +464,13 @@ fn stream_preparer(
     }
     let (paths, output_root) = (paths.clone(), output_root.to_path_buf());
     let security = octocode_runtime_base::security::ContentSecurity::with_limits(limits);
+    let saved = saved.cloned();
     Some(Box::new(move |path| {
         crate::local_search::verify::prepare_outline(
             &paths,
             &output_root,
             &security,
+            saved.as_deref(),
             path,
             &prepared,
         );

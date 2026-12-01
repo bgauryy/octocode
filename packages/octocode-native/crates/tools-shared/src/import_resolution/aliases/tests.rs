@@ -89,10 +89,13 @@ fn c_includes_fall_back_to_a_unique_path_suffix() {
 
 #[test]
 fn jsonc_comments_and_trailing_commas_are_tolerated() {
-    let value = parse_jsonc(
-        "{\n // c\n \"a\": \"x//y/*z*/\", /* b */\n \"b\": [1, 2,],\n \"c\": {\"d\": 1,},\n}",
-    )
-    .unwrap();
+    let raw = "{\n // c\n \"a\": \"x//y/*z*/\", /* b */\n \"b\": [1, 2,],\n \"c\": {\"d\": 1,},\n}";
+    let stripped = strip_jsonc(raw);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stripped).ok(),
+        parse_jsonc(raw)
+    );
+    let value = parse_jsonc(raw).unwrap();
     assert_eq!(value["a"], "x//y/*z*/");
     assert_eq!(value["b"], json_fixture(r#"[1, 2]"#));
     assert_eq!(value["c"]["d"], 1);

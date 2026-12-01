@@ -1,10 +1,10 @@
 use super::{Resource, Row, Session, Unit, error_value, new_id};
+use crate::judgment::{ClassificationError, LongContext};
+use crate::source_capture::SourceReader;
+use crate::{source_capture::resource, source_sections};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::execution::ExecutionContext;
 use octocode_runtime_base::security::scan::ContentScan as _;
-use octocode_tools_shared::judgment::{ClassificationError, LongContext};
-use octocode_tools_shared::source_capture::SourceReader;
-use octocode_tools_shared::{source_capture::resource, source_sections};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -96,9 +96,8 @@ impl Pool {
 }
 
 fn worker_width(dispatcher: &dyn SourceReader, items: usize) -> usize {
-    let gate_cap = octocode_runtime_base::providers::classification::gate::call_cap(
-        dispatcher.evaluator().max_concurrency,
-    );
+    let gate_cap =
+        octocode_providers::classification::gate::call_cap(dispatcher.evaluator().max_concurrency);
     let cpu = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
     gate_cap.max(cpu.min(8)).min(items.max(1))
 }
@@ -124,8 +123,7 @@ pub(super) fn create(
     if let Some(requested) = input["resources"].as_object() {
         // A glob is one resource per matching file; one that cannot be
         // expanded is its resource's error.
-        let expanded =
-            octocode_tools_shared::source_capture::glob::expand(requested, dispatcher, context);
+        let expanded = crate::source_capture::glob::expand(requested, dispatcher, context);
         notices = expanded.notices;
         related = expanded.related;
         let width = worker_width(dispatcher, expanded.resources.len());
@@ -245,11 +243,8 @@ pub(super) fn create(
                         .and_then(octocode_runtime_base::id::ToolId::from_name)
                         .filter(|_| super::super::recovery::rereadable(&metadata["error"]))
                     {
-                        metadata["read"] = octocode_tools_shared::source_capture::read_lead(
-                            tool,
-                            &source["query"],
-                            None,
-                        );
+                        metadata["read"] =
+                            crate::source_capture::read_lead(tool, &source["query"], None);
                     }
                     (metadata, Vec::new(), None)
                 }
@@ -392,7 +387,7 @@ fn prepare(
             let unit = Unit {
                 metadata,
                 source_target: [section.target.start, section.target.end],
-                chars: octocode_tools_shared::selection::serialized_chars(&state),
+                chars: crate::selection::serialized_chars(&state),
                 state,
                 cells,
                 emitted: false,

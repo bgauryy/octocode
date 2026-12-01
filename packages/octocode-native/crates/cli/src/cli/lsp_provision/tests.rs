@@ -7,9 +7,7 @@ use super::upstream::{Attestation, GitHub, Upstream};
 use super::*;
 use flate2::{Compression, write::GzEncoder};
 use octocode_lsp::config::LspDiscoveryOptions;
-use octocode_lsp::managed::{
-    ArchiveKind, AssetIdentity, AssetLock, ManifestAsset, marker_path,
-};
+use octocode_lsp::managed::{ArchiveKind, AssetIdentity, AssetLock, ManifestAsset, marker_path};
 mod attestation;
 mod commands;
 mod downloads;

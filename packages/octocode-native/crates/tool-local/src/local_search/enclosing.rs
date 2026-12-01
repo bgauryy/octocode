@@ -37,6 +37,8 @@ use octocode_runtime_base::security::ContentSecurity;
 
 mod match_keys;
 pub(super) use match_keys::annotate_match_keys;
+mod saved;
+pub use saved::SavedOutlines;
 
 /// A source position: 1-based line, then the UTF-8 byte within it (the
 /// unit of a hit's `byte_offset`).
@@ -45,8 +47,8 @@ type At = (u32, u32);
 /// One declaration of a file's outline, 1-based lines.
 #[derive(Clone)]
 struct Declaration {
-    kind: String,
-    name: String,
+    kind: compact_str::CompactString,
+    name: compact_str::CompactString,
     /// The name line.
     line: u32,
     /// The last line.
@@ -60,12 +62,17 @@ struct Declaration {
     name_end: At,
 }
 
+const _: () = assert!(std::mem::size_of::<Declaration>() <= 88);
+
 #[derive(Clone)]
 pub(super) struct Outline {
-    declarations: Vec<Declaration>,
+    declarations: Box<[Declaration]>,
     /// The declarations are a Markdown file's sections ([`Self::sections`]):
     /// a hit names one of them, never the sections around it.
     sections: bool,
+    /// The parse behind it read the whole text (no deadline or cancel cut
+    /// it short): only such an outline is saved ([`SavedOutlines`]).
+    whole: bool,
 }
 
 /// The `kind` a Markdown section is listed by.
@@ -73,19 +80,26 @@ const SECTION_KIND: &str = "section";
 
 /// Outlines by the digest of the text they outline and its path, so a text
 /// a page, a later page or a repeat already outlined is not parsed again.
+/// A process that has none reads a [`SavedOutlines`] entry first.
 static OUTLINES: octocode_tools_shared::page_memo::PageMemo<std::sync::Arc<Outline>> =
-    octocode_tools_shared::page_memo::PageMemo::new();
+    octocode_tools_shared::page_memo::PageMemo::reusable();
 
 impl Outline {
     /// The heap this outline holds.
     pub(super) fn weight(&self) -> usize {
+        let str_heap = |s: &compact_str::CompactString| {
+            if s.is_heap_allocated() {
+                s.capacity()
+            } else {
+                0
+            }
+        };
         std::mem::size_of::<Self>()
+            + self.declarations.len() * std::mem::size_of::<Declaration>()
             + self
                 .declarations
                 .iter()
-                .map(|item| {
-                    std::mem::size_of::<Declaration>() + item.kind.capacity() + item.name.capacity()
-                })
+                .map(|item| str_heap(&item.kind) + str_heap(&item.name))
                 .sum::<usize>()
     }
 
@@ -95,6 +109,8 @@ impl Outline {
     /// ([`octocode_tools_shared::declarations::file_document`]), owned by this
     /// request and never a JSON round trip.
     pub(super) fn of(source: &str, canonical_path: &str) -> Option<Self> {
+        #[cfg(test)]
+        FRESH_OUTLINES.with(|count| count.set(count.get() + 1));
         let Some(document) =
             octocode_tools_shared::declarations::file_document(source, canonical_path)
         else {
@@ -121,8 +137,8 @@ impl Outline {
                 let start = item.range.start.line.saturating_add(1);
                 let from = at(&item.range.start);
                 Declaration {
-                    kind: item.kind.clone(),
-                    name: item.name.clone(),
+                    kind: item.kind.as_str().into(),
+                    name: item.name.as_str().into(),
                     line: item.selection_range.start.line.saturating_add(1),
                     end: item.range.end.line.saturating_add(1).max(start),
                     from,
@@ -131,10 +147,18 @@ impl Outline {
                     name_end: at(&item.selection_range.end),
                 }
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let deadline = document
+            .diagnostics
+            .iter()
+            .any(|note| note.code == octocode_engine::graph::GraphFactCode::ParseDeadline);
+        let stopped = octocode_engine::deep_stack::current_stop()
+            .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed));
         Some(Self {
             declarations,
             sections: false,
+            whole: !deadline && !stopped,
         })
     }
 
@@ -151,8 +175,8 @@ impl Outline {
                 .map(|section| {
                     let (line, end) = (saturating_u32(section.line), saturating_u32(section.end));
                     Declaration {
-                        kind: SECTION_KIND.to_owned(),
-                        name: section.name,
+                        kind: SECTION_KIND.into(),
+                        name: section.name.into(),
                         line,
                         end,
                         from: (line, 0),
@@ -161,10 +185,12 @@ impl Outline {
                         name_end: (line.saturating_add(1), 0),
                     }
                 })
-                .collect();
+                .collect::<Vec<_>>()
+                .into_boxed_slice();
         Some(Self {
             declarations,
             sections: true,
+            whole: true,
         })
     }
 
@@ -226,8 +252,8 @@ impl Outline {
     pub(super) fn label(&self, owner: usize) -> Option<super::types::Enclosing> {
         let declaration = self.declarations.get(owner)?;
         Some(super::types::Enclosing {
-            symbol_name: declaration.name.clone(),
-            kind: declaration.kind.clone(),
+            symbol_name: declaration.name.as_str().to_owned(),
+            kind: declaration.kind.as_str().to_owned(),
             line: declaration.line,
             end_line: declaration.end.max(declaration.line),
         })
@@ -364,9 +390,10 @@ pub(super) fn shown_outline(
     source: &std::path::Path,
     expected: super::sources::Expected,
     security: &ContentSecurity,
+    saved: Option<&SavedOutlines>,
 ) -> Option<super::enclosing::Outline> {
     let bytes = shown_bytes(source, expected)?;
-    outline_of(&bytes, source, security)
+    outline_of(&bytes, source, security, saved)
 }
 
 /// The current bytes of a shown file within the parse cap, or `None` when
@@ -392,11 +419,14 @@ pub(super) fn shown_bytes(
 pub(super) const ENCLOSING_MAX_BYTES: usize = 1024 * 1024;
 
 /// The outline of a shown file's `bytes`, read within the parse cap; none
-/// for a file over [`ENCLOSING_MAX_BYTES`].
+/// for a file over [`ENCLOSING_MAX_BYTES`]. A text this process has not
+/// outlined is read from `saved` before it is parsed, and saved there once
+/// parsed.
 pub(super) fn outline_of(
     bytes: &[u8],
     source: &std::path::Path,
     security: &ContentSecurity,
+    saved: Option<&SavedOutlines>,
 ) -> Option<super::enclosing::Outline> {
     if bytes.len() > ENCLOSING_MAX_BYTES {
         return None;
@@ -408,7 +438,18 @@ pub(super) fn outline_of(
     }
     let limit = octocode_runtime_base::security::SourceLimits::REAL.whole_source;
     let text = security.decode_source_bytes(bytes, limit).ok()?;
-    let outline = std::sync::Arc::new(super::enclosing::Outline::of(&text, &path)?);
+    let loaded = saved.and_then(|saved| saved.load(&digest, &path, &text));
+    let outline = match loaded {
+        Some(outline) => outline,
+        None => {
+            let outline = Outline::of(&text, &path)?;
+            if let Some(saved) = saved {
+                saved.save(&digest, &path, &text, &outline);
+            }
+            outline
+        }
+    };
+    let outline = std::sync::Arc::new(outline);
     OUTLINES.put(
         digest,
         path.into_owned(),
@@ -441,6 +482,7 @@ pub(super) fn annotate_enclosing(
     expected: &dyn Fn(&std::path::Path) -> super::sources::Expected,
     mut outlines: super::verify::Outlines,
     security: &ContentSecurity,
+    saved: Option<&SavedOutlines>,
 ) -> Option<String> {
     let mut names = Vec::with_capacity(files.len());
     let mut oversized_rows = 0usize;
@@ -453,7 +495,7 @@ pub(super) fn annotate_enclosing(
         // The secret check already read and outlined most shown files.
         let outline = match outlines.remove(&source) {
             Some(outline) => outline,
-            None => shown_outline(&source, expected(&source), security),
+            None => shown_outline(&source, expected(&source), security, saved),
         };
         let Some(outline) = outline else {
             // Only a file whose language has declarations lost them to its
@@ -508,7 +550,7 @@ pub(super) fn outlined_language(source: &std::path::Path) -> bool {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            octocode_engine::signatures::languages::find_entry(&extension.to_ascii_lowercase())
+            octocode_syntax::signatures::languages::find_entry(&extension.to_ascii_lowercase())
                 .is_some()
         })
         || octocode_tools_shared::source_view::sections::sectioned(&source.to_string_lossy())
@@ -638,6 +680,12 @@ fn hits_of(row: &SearchMatch) -> impl Iterator<Item = (u32, (u32, u32))> + '_ {
         .into_iter()
         .flat_map(|lines| lines.iter().copied().zip(row.match_spans.iter().copied()))
         .chain(one)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Outlines this test thread parsed ([`Outline::of`]), not read back.
+    static FRESH_OUTLINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

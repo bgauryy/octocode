@@ -95,3 +95,69 @@ fn shrink_returns_bytes_to_the_budget() {
     assert_eq!((held.bytes(), budget.used()), (4, 4));
     assert!(held.grow(6));
 }
+
+#[test]
+fn shared_charge_holds_one_copy_in_used_and_pins_reserved_only_while_borrowed() {
+    use super::super::Memo;
+
+    struct Payload {
+        charge: SharedCharge,
+    }
+
+    fn limit() -> usize {
+        100
+    }
+    static BUDGET: MemoryBudget = MemoryBudget::new(limit);
+    let memo = Memo::<&str, Payload>::new(&BUDGET);
+
+    let charge = BUDGET.reserve_shared(70).expect("70 fits in 100");
+    assert_eq!(charge.bytes(), 70);
+    assert!(
+        !charge.is_pinned(),
+        "idle SharedCharge leaves reserved == 0"
+    );
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (70, 0));
+
+    let payload = Arc::new(Payload { charge });
+    let reader_a = SharedCharge::pin(&payload, |p| &p.charge);
+    assert!(reader_a.charge().is_pinned());
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (70, 70));
+
+    let reader_b = reader_a.clone();
+    assert_eq!(
+        (BUDGET.used(), BUDGET.reserved()),
+        (70, 70),
+        "second concurrent reader does not double-pin reserved"
+    );
+
+    let (_, kept) = memo.insert("snap-1", Arc::clone(&payload), 5, None);
+    assert!(kept, "70 + 5 <= 100 retains >50% snapshot without 2x spike");
+    drop(payload);
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (75, 70));
+
+    // Active reader prevents eviction of the 70B SharedCharge.
+    assert!(
+        BUDGET.reserve(40).is_none(),
+        "70 pinned + 40 > 100 refuses over-commit while reader is active"
+    );
+
+    drop(reader_a);
+    assert!(reader_b.charge().is_pinned(), "still pinned by reader_b");
+    assert_eq!(BUDGET.reserved(), 70);
+
+    drop(reader_b);
+    assert_eq!(
+        (BUDGET.used(), BUDGET.reserved()),
+        (75, 0),
+        "last reader drop unpins reserved while memo retains 1x used"
+    );
+
+    // Once idle, a new 70B reservation evicts snap-1 and drops its SharedCharge cleanly.
+    let next = BUDGET
+        .reserve_shared(70)
+        .expect("idle SharedCharge-backed memo entry evicts to make room");
+    assert!(memo.get("snap-1").is_none());
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (70, 0));
+    drop(next);
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (0, 0));
+}

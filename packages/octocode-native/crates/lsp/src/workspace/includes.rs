@@ -63,7 +63,7 @@ struct KeptScan {
 
 /// Scans kept this process, by package, against the one process budget, each
 /// until [`octocode_engine::memory::IDLE`] after its last read.
-static SCANS: Memo<PathBuf, KeptScan> = Memo::new(&octocode_engine::memory::MEMORY);
+static SCANS: Memo<PathBuf, KeptScan> = Memo::new(&octocode_engine::memory::MEMORY).reusable();
 
 /// Walk `package` and read every one of its `.rs` files (nested packages and
 /// ignored files are not its sources) until `stopped`. `None` when it stopped.

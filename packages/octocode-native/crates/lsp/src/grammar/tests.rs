@@ -69,9 +69,10 @@ fn requested_language_matrix_has_native_grammars() {
             panic!("missing grammar for {file_name}");
         };
         assert_eq!(spec.language_id, language_id);
-        let Some(tree) =
-            spec.parse_before(source, octocode_engine::signatures::extractor::whole_file_deadline())
-        else {
+        let Some(tree) = spec.parse_before(
+            source,
+            octocode_syntax::signatures::extractor::whole_file_deadline(),
+        ) else {
             panic!("failed to parse {file_name}");
         };
         assert!(
@@ -83,9 +84,7 @@ fn requested_language_matrix_has_native_grammars() {
 
 #[test]
 fn lsp_grammars_and_routing_match_the_engine_language_registry() {
-    use octocode_engine::signatures::languages::{
-        SCRIPT_BEARING_MARKUP, all_entries, find_entry,
-    };
+    use octocode_syntax::signatures::languages::{SCRIPT_BEARING_MARKUP, all_entries, find_entry};
     for entry in all_entries() {
         if let Some(language_id) = entry.language_id {
             for &ext in entry.extensions {
@@ -97,7 +96,7 @@ fn lsp_grammars_and_routing_match_the_engine_language_registry() {
                     grammar
                         .parse_before(
                             "",
-                            octocode_engine::signatures::extractor::whole_file_deadline()
+                            octocode_syntax::signatures::extractor::whole_file_deadline()
                         )
                         .is_some(),
                     ".{ext}: LSP parser ABI"

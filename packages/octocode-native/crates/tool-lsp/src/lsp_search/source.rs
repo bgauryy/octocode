@@ -9,11 +9,11 @@
 //! engine touches the file.
 
 use super::render::decode_uri_path;
-use octocode_lsp::client::SnippetReadPolicy;
+use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use octocode_engine::text::LineIndex;
+use octocode_lsp::client::SnippetReadPolicy;
 use octocode_runtime_base::policy::path::PathPolicy;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -178,7 +178,7 @@ pub struct SourceCache<'a> {
     authorized: HashMap<String, bool>,
     /// Paths whose file is larger than any source a language server is sent
     /// ([`MAX_LSP_DIDOPEN_BYTES`]).
-    too_large: std::collections::HashSet<String>,
+    too_large: HashSet<String>,
     /// Files read from disk, for tests of the once-per-request read.
     #[cfg(test)]
     reads: usize,
@@ -190,7 +190,7 @@ impl<'a> SourceCache<'a> {
             paths,
             sources: HashMap::new(),
             authorized: HashMap::new(),
-            too_large: std::collections::HashSet::new(),
+            too_large: HashSet::new(),
             #[cfg(test)]
             reads: 0,
         }

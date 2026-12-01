@@ -139,7 +139,7 @@ fn cut(
 /// Where a window's stream lies in the matches its files hold: past the
 /// `carry` matches of its first file the window before listed (when it
 /// reads that file again), and up to the page start inside its last file
-/// it ended at (`split`, [`octocode_engine::structural::PagedWindow`]).
+/// it ended at (`split`, [`octocode_syntax::structural::PagedWindow`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Bounds {
     pub(super) carry: usize,
@@ -190,7 +190,7 @@ pub(super) fn census_reserve(budget: usize) -> usize {
 /// ([`stream_page`]). A scan in walk order lists its files in stream order,
 /// so the files it evaluated so far say where its pages start: the scan can
 /// end at one, and the files past it are another window's
-/// ([`octocode_engine::structural::PagedWindow`]).
+/// ([`octocode_syntax::structural::PagedWindow`]).
 pub(super) struct PageFill {
     cutter: Cutter,
     /// Characters the window's first match is charged for the census page 1

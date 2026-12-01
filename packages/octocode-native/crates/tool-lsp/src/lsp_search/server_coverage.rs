@@ -70,9 +70,6 @@ pub(super) const OUTSIDE_INCLUDE_REASON: octocode_runtime_base::response::paging
 /// File-level: the anchor file is a module of several crates.
 pub(super) const SHARED_MODULE_REASON: octocode_runtime_base::response::paging::PartialReason =
     octocode_runtime_base::response::paging::PartialReason::SharedModuleFile;
-/// Largest file the gate scan reads; generated sources (a 2.4 MB
-/// `tool_types.rs`) fit, so they never make every answer partial.
-const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(super) fn annotate(
     row: &mut Value,

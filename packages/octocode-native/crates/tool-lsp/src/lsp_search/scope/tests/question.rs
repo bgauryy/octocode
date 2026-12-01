@@ -116,12 +116,9 @@ fn a_rust_types_implementations_are_its_heritage_sites() {
     assert_eq!(at(1, 5), Question::Heritage);
     assert_eq!(at(2, 13), Question::Implementations);
     let answers = |source: &str| {
-        let occurrences = octocode_lsp::resolver::code_occurrences(
-            "/w/b.rs",
-            source,
-            "CancellationCheck",
-        )
-        .expect("occurrences");
+        let occurrences =
+            octocode_lsp::resolver::code_occurrences("/w/b.rs", source, "CancellationCheck")
+                .expect("occurrences");
         Question::Heritage.may_answer("CancellationCheck", "/w/b.rs", source, &occurrences)
     };
     assert!(!answers(

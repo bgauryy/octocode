@@ -11,13 +11,14 @@ const UPPER_MEMO_OWNERS: [&str; 2] = ["runtime-base/src/cache.rs", "tools-shared
 
 /// Files in lower crates (`engine`, `lsp`) allowed to construct
 /// `Memo::new(&...MEMORY)` directly (because they sit below `tools-shared`).
-const LOWER_MEMO_OWNERS: [&str; 11] = [
+const LOWER_MEMO_OWNERS: [&str; 12] = [
     "engine/src/process_env/global_ignore.rs",
     "engine/src/search/trigram_index.rs",
-    "engine/src/structural/octo/matching.rs",
-    "engine/src/structural/files/kept.rs",
-    "engine/src/signatures/js_oxc/nesting.rs",
+    "syntax/src/structural/octo/matching.rs",
+    "syntax/src/structural/files/kept.rs",
+    "syntax/src/signatures/js_oxc/nesting.rs",
     "lsp/src/managed.rs",
+    "lsp/src/pool.rs",
     "lsp/src/config/route.rs",
     "lsp/src/config/invocation/rustup.rs",
     "lsp/src/workspace/cargo/manifest.rs",
@@ -26,8 +27,9 @@ const LOWER_MEMO_OWNERS: [&str; 11] = [
 ];
 
 /// Additional `Memo::new(&...MEMORY)` owners in `runtime-base` below `tools-shared`.
-const RUNTIME_BASE_MEMO_OWNERS: [&str; 2] = [
-    "runtime-base/src/providers/github/auth/discovery.rs",
+const RUNTIME_BASE_MEMO_OWNERS: [&str; 3] = [
+    "runtime-base/src/cache/local_index.rs",
+    "providers/src/github/auth/discovery.rs",
     "runtime-base/src/contracts/validate/schema/pattern.rs",
 ];
 
@@ -93,33 +95,31 @@ fn breaks(crate_rel: &str, code: &str, names_store: bool, is_test: bool) -> Opti
         }
     }
     // `Memo::new(` as a whole name: `PageReplayMemo::new(` and `RefMemo::new(` are not `Memo`.
-    let raw_memo = code.match_indices("Memo::new(").any(|(at, _)| {
-        !code[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|before| before.is_alphanumeric() || before == '_')
-    });
+    let raw_memo = ["Memo::new(", "Memo::with_cost_tier(", "Memo::ephemeral("]
+        .into_iter()
+        .any(|needle| {
+            code.match_indices(needle).any(|(at, _)| {
+                !code[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|before| before.is_alphanumeric() || before == '_')
+            })
+        });
     if raw_memo && !is_test && !is_memo_owner(crate_rel) {
         return Some("a raw Memo::new outside the registered MEMORY owners");
     }
-    if code.contains("MemoryBudget::new(")
-        && !is_test
-        && crate_rel != "engine/src/memory.rs"
-    {
+    if code.contains("MemoryBudget::new(") && !is_test && crate_rel != "engine/src/memory.rs" {
         return Some("a MemoryBudget::new outside engine/src/memory.rs");
     }
     if !is_test {
         // `node_kinds.rs` interns the fixed compiled-in C tree-sitter grammar
         // symbol names once per grammar so `kind_of<'t>` returns `&'t str`.
         // Every user-, workspace-, or config-dependent value must live in `MEMORY`.
-        if code.contains("Box::leak(") && crate_rel != "engine/src/signatures/node_kinds.rs" {
+        if code.contains("Box::leak(") && crate_rel != "syntax/src/signatures/node_kinds.rs" {
             return Some("Box::leak in production code bypasses MEMORY and clear_caches");
         }
-        if code.contains("LruCache::new(")
-            && crate_rel != "engine/src/lsp/pool/state.rs"
-            && crate_rel != "lsp/src/pool/state.rs"
-        {
-            return Some("standalone LruCache::new outside LspClientPool backoff");
+        if code.contains("LruCache::new(") {
+            return Some("standalone LruCache::new bypasses MEMORY");
         }
         let trimmed = code.trim_start();
         if (trimmed.starts_with("static ") || trimmed.starts_with("pub static "))
@@ -127,9 +127,8 @@ fn breaks(crate_rel: &str, code: &str, names_store: bool, is_test: bool) -> Opti
                 || code.contains("Mutex<std::collections::HashMap")
                 || code.contains("Mutex<BTreeMap")
                 || code.contains("RwLock<HashMap")
-                || code.contains("Mutex<lru::LruCache")
                 || code.contains("Mutex<LruCache"))
-            && crate_rel != "runtime-base/src/providers/classification/gate.rs"
+            && crate_rel != "providers/src/classification/gate.rs"
         {
             return Some("un-governed static collection cache outside MEMORY");
         }
@@ -149,7 +148,7 @@ fn breaks(crate_rel: &str, code: &str, names_store: bool, is_test: bool) -> Opti
 fn no_store_sets_its_own_limit_or_bypasses_the_one_budget() {
     let (crates_root, sources) = all_crate_sources();
     assert!(
-        sources.len() >= 18,
+        sources.len() >= 21,
         "expected all workspace crates, found {}",
         sources.len()
     );
@@ -185,11 +184,7 @@ fn store_offenders(crates_root: &Path, files: Vec<PathBuf>) -> Vec<String> {
                 in_cfg_test = true;
             }
             if let Some(why) = breaks(&crate_rel, code, names_store, is_test || in_cfg_test) {
-                offenders.push(format!(
-                    "{crate_rel}:{}: {why}: {}",
-                    index + 1,
-                    line.trim()
-                ));
+                offenders.push(format!("{crate_rel}:{}: {why}: {}", index + 1, line.trim()));
             }
         }
     }

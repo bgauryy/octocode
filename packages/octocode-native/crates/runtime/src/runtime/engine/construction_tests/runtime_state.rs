@@ -104,7 +104,7 @@ fn cache_home_exposes_only_checkout_trees() {
     let tree = octocode_tool_github::gh_structure::materialize::materialize_root(&home)
         .join("o/r/sha/f.rs");
     let capture =
-        octocode_tools_shared::source_capture::url::capture_root(&home).join("sha/source.txt");
+        octocode_tool_clasify::source_capture::url::capture_root(&home).join("sha/source.txt");
     for file in [&credentials, &log, &clone, &tree, &capture] {
         std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
         std::fs::write(file, "x").expect("file");
@@ -243,6 +243,26 @@ async fn clasify_is_offered_only_with_a_key_and_the_tool() {
         );
         assert_eq!(runtime.dispatcher().clasify_available, expected, "{env:?}");
     }
+}
+
+/// localSearch's source-free outlines are kept on disk only where local
+/// results are saved and caching is on: memory storage,
+/// `security.credentialFiles: allow` and `storage.cache: false` get no
+/// store, so nothing is read or written.
+#[test]
+fn saved_outlines_follow_saved_local_results() {
+    let home = tempfile::tempdir().expect("home");
+    let kept = |env: &[(&str, &str)]| runtime(home.path(), env).saved_outlines.is_some();
+    assert!(kept(&[("OCTOCODE_STORAGE_MODE", "persistent")]));
+    assert!(!kept(&[("OCTOCODE_STORAGE_MODE", "memory")]));
+    assert!(!kept(&[
+        ("OCTOCODE_STORAGE_MODE", "persistent"),
+        ("OCTOCODE_CREDENTIAL_FILES", "allow"),
+    ]));
+    assert!(!kept(&[
+        ("OCTOCODE_STORAGE_MODE", "persistent"),
+        ("OCTOCODE_CACHE", "false"),
+    ]));
 }
 
 /// Saved language-server outlines and workspace symbols are kept on disk only

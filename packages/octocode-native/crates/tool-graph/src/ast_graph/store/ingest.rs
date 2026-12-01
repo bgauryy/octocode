@@ -3,7 +3,7 @@
 use super::*;
 use crate::ast_graph::limits::{LIMITS, Limits};
 use crate::ast_graph::progress;
-use octocode_engine::signatures::languages::RegistryView;
+use octocode_syntax::signatures::languages::RegistryView;
 #[cfg(test)]
 mod determinism_tests;
 #[cfg(test)]
@@ -446,7 +446,7 @@ pub(super) fn build_for_ingest(
     ingest: &Scan<'_>,
 ) -> Result<super::super::types::BuiltGraph, GraphOutput> {
     let scan = GraphScan {
-        checkpoint: (!options.memory_only)
+        checkpoint: (!options.memory_only && !octocode_io::memo::is_cache_bypassed())
             .then(|| {
                 graph_home(options.workspace.as_deref(), options.home.as_deref())
                     .ok()
@@ -484,6 +484,7 @@ pub(super) fn build_for_ingest(
             // Extraction committed before a deadline or a stop is kept:
             // the next build of this scope resumes from it.
             if !options.memory_only
+                && !octocode_io::memo::is_cache_bypassed()
                 && matches!(error.code, ErrorCode::Cancelled | ErrorCode::Timeout)
             {
                 error.hints.push(RESUME_HINT.to_owned());

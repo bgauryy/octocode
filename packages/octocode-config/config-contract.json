@@ -512,6 +512,16 @@
     "storage": {
       "title": "Runtime storage",
       "fields": {
+        "cache": {
+          "type": "boolean",
+          "default": true,
+          "description": "Reuse cached local indexes, walk snapshots, parsed outlines, LSP symbol and answer caches, provider answers and warm CLI daemon sessions across calls. Off bypasses cross-request RAM and disk reuse caches while keeping within-turn pagination cursors and explicit ghCloneRepo checkouts working.",
+          "env": {
+            "name": "OCTOCODE_CACHE",
+            "dotenv": "home",
+            "workspaceNarrowsTo": "false"
+          }
+        },
         "mode": {
           "type": "enum",
           "typeName": "StorageMode",

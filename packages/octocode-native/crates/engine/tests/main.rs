@@ -7,7 +7,6 @@
 #[path = "../benches/support/frozen_graph.rs"]
 mod frozen_graph;
 
-mod fact_admission;
 mod graph_benchmark;
 
 /// `autotests = false` means a `tests/*.rs` file missing from the list above

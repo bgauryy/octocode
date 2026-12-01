@@ -39,8 +39,7 @@ impl StoreKey {
             hash(host, 16)
         );
         Self {
-            parent: octocode_tools_shared::gh_git::store_root(home)
-                .join(owner.to_ascii_lowercase()),
+            parent: crate::gh_git::store_root(home).join(owner.to_ascii_lowercase()),
             stem,
         }
     }
@@ -116,7 +115,7 @@ pub(super) fn is_store_worktree(home: &Path, checkout: &Path) -> bool {
     let Some(git_dir) = git_dir(checkout).filter(|_| is_file) else {
         return false;
     };
-    let root = octocode_tools_shared::gh_git::store_root(home);
+    let root = crate::gh_git::store_root(home);
     git_dir.starts_with(&root)
         || root
             .canonicalize()
@@ -339,7 +338,7 @@ fn open_lock(path: &Path) -> io::Result<fs::File> {
 }
 
 pub(super) fn stage_dir(home: &Path, clone_dir: &Path) -> Result<PathBuf, GitError> {
-    let base = octocode_tools_shared::gh_git::stage_root(home);
+    let base = crate::gh_git::stage_root(home);
     create_private_dir_all(&base).map_err(storage_io)?;
     let id = STAGE_ID.fetch_add(1, Ordering::Relaxed);
     let name = clone_dir.file_name().unwrap_or_default().to_string_lossy();
@@ -407,12 +406,12 @@ pub(super) fn promote(
 /// belongs to; `git worktree prune` then drops its registration. A stage of
 /// this process or of a live one is left alone.
 pub(super) fn remove_crashed_stages(home: &Path) {
-    let Ok(stages) = fs::read_dir(octocode_tools_shared::gh_git::stage_root(home)) else {
+    let Ok(stages) = fs::read_dir(crate::gh_git::stage_root(home)) else {
         return;
     };
     for stage in stages.flatten().map(|entry| entry.path()) {
         if stage_owner(&stage).is_some_and(|pid| {
-            pid != std::process::id() && !octocode_tools_shared::gh_git::process::process_alive(pid)
+            pid != std::process::id() && !crate::gh_git::process::process_alive(pid)
         }) {
             remove_dir(&stage);
         }
@@ -524,11 +523,11 @@ pub(super) fn record_completion(stage: &Path) -> Result<String, GitError> {
 }
 
 /// Record what the checkout at `checkout` holds for the local tools
-/// ([`clone_scope`](octocode_tools_shared::gh_git::clone_scope)), unless it
+/// ([`clone_scope`](octocode_tools_shared::clone_scope)), unless it
 /// already says so.
 pub(super) fn record_scope(
     checkout: &Path,
-    record: &octocode_tools_shared::gh_git::clone_scope::CloneRecord,
+    record: &octocode_tools_shared::clone_scope::CloneRecord,
 ) -> Result<(), GitError> {
     let git_dir = git_dir(checkout).ok_or_else(|| {
         GitError::new(
@@ -536,11 +535,11 @@ pub(super) fn record_scope(
             "Clone checkout has no git directory to record its scope in.",
         )
     })?;
-    let scope = octocode_tools_shared::gh_git::clone_scope::read_record(&git_dir);
+    let scope = octocode_tools_shared::clone_scope::read_record(&git_dir);
     if scope.as_ref() == Some(record) {
         return Ok(());
     }
-    octocode_tools_shared::gh_git::clone_scope::write_record(&git_dir, record).map_err(storage_io)
+    octocode_tools_shared::clone_scope::write_record(&git_dir, record).map_err(storage_io)
 }
 
 /// When the checkout was completed ([`record_completion`]); `None` for a

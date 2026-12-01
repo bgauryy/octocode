@@ -24,6 +24,8 @@ pub(super) fn entry<V, C: DiskCodec<V>>(
     config: &CacheConfig,
 ) -> io::Result<Stored<V>> {
     let file = crate::private_file::open_no_follow(path, false)?;
+    #[cfg(any(test, feature = "test-support"))]
+    super::ENTRY_READS.with(|reads| reads.set(reads.get() + 1));
     if file.metadata()?.len() > config.disk_bytes {
         return Err(invalid());
     }
@@ -41,12 +43,12 @@ pub(super) fn entry<V, C: DiskCodec<V>>(
     }
     let remaining = config.disk_bytes.saturating_sub(header_bytes.len() as u64);
     let body = crate::private_file::read_limited(&mut reader, remaining)?;
-    let value = C::decode(&body).ok_or_else(invalid)?;
+    let value = C::decode(&body, config.disk_bytes).ok_or_else(invalid)?;
     Ok(Stored {
         file: reader.into_inner(),
         header,
         age,
-        bytes: header_bytes.len() + body.len(),
+        bytes: header_bytes.len() + C::decoded_bytes(&body),
         value,
     })
 }

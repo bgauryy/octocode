@@ -2,8 +2,8 @@
 //! declared on, the lines its calls span) are the sites the whole file's graph
 //! facts name.
 use crate::resolver::code_occurrences;
-use octocode_engine::signatures::extract_graph_facts;
-use octocode_engine::signatures::graph_facts::NamedSites;
+use octocode_syntax::signatures::extract_graph_facts;
+use octocode_syntax::signatures::graph_facts::NamedSites;
 
 /// The whole file's answer, each list in order.
 fn facts_sites(file: &str, source: &str, name: &str) -> NamedSites {

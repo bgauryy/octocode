@@ -53,7 +53,7 @@ impl<'a> SpanColumns<'a> {
         Self {
             bytes,
             text,
-            valid_utf8: std::str::from_utf8(bytes).is_ok(),
+            valid_utf8: simdutf8::basic::from_utf8(bytes).is_ok(),
             cursor_byte: 0,
             cursor_utf16: 0,
             line: 0,

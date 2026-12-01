@@ -3,7 +3,7 @@
 use super::file_search::{FileSearcher, build_searcher};
 use super::file_terms::FileTerms;
 use super::mode::{MatchWork, Mode, match_work, only_matching};
-use super::state::{CollectState, FileRec, Held};
+use super::state::{CollectResult, CollectState, FileRec, Held};
 use super::visit::WalkScope;
 use super::walk_rule::build_walk_builder;
 use super::{
@@ -14,8 +14,8 @@ use crate::types::{PatternSyntax, SearchContext, SearchSort, SourceValues, TextS
 use grep_matcher::Matcher;
 use grep_searcher::BinaryDetection;
 use ignore::WalkState;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 /// Per-worker collection buffer. Workers push into their own `Vec` and merge
 /// into the shared state on drop, after `build_parallel().run()` finishes,
@@ -94,7 +94,6 @@ pub(super) fn collect<M: Matcher + Clone + Send + Sync>(
         if let Some(store) = opts.index_store.as_deref() {
             store.flush();
         }
-        crate::memory::release_freed_memory();
         return Ok(());
     }
     let worker = || {
@@ -117,9 +116,6 @@ pub(super) fn collect<M: Matcher + Clone + Send + Sync>(
         }
     } else {
         walk_builder.build_parallel().run(|| Box::new(worker()));
-        // Worker threads drop their thread-local regex caches as `run` joins
-        // them, after the last file's memory ticket already released.
-        crate::memory::release_freed_memory();
     }
     scope.record_unreadable_ignore_files();
     if let Some(store) = opts.index_store.as_deref() {
@@ -237,28 +233,259 @@ fn collect_from_snapshot<M: Matcher + Clone + Send + Sync>(
 
     let next = AtomicUsize::new(0);
     let workers = crate::cpu::host().share().min(candidates.len());
+    struct StopOnUnwind<'a> {
+        stop: &'a std::sync::atomic::AtomicBool,
+        completed: bool,
+    }
+    impl Drop for StopOnUnwind<'_> {
+        fn drop(&mut self) {
+            if !self.completed {
+                self.stop.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    if workers <= 1 {
+        let run_single = || {
+            let mut unwind_guard = StopOnUnwind {
+                stop: &state.stop,
+                completed: false,
+            };
+            let mut worker_recs = WorkerRecs {
+                local: Vec::new(),
+                state,
+            };
+            let mut files = file_searcher(scope, mode, (matcher, terms), (&state.stop, held));
+            while let Some(path) = candidates.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if scope.halted() {
+                    break;
+                }
+                scope.search_entry(state, path, &mut files, &mut worker_recs);
+            }
+            unwind_guard.completed = true;
+        };
+        if let Err(panic) = crate::cpu::run_parallel(1, |_| run_single()) {
+            panic.resume_unwind();
+        }
+        return;
+    }
+
+    let order = lpt_candidate_order(&candidates, workers);
+    let slots: Vec<OnceLock<SlotOutcome>> =
+        (0..candidates.len()).map(|_| OnceLock::new()).collect();
     let run_worker = || {
+        let mut unwind_guard = StopOnUnwind {
+            stop: &state.stop,
+            completed: false,
+        };
+        let worker_state = CollectState::new();
         let mut worker_recs = WorkerRecs {
             local: Vec::new(),
-            state,
+            state: &worker_state,
         };
         let mut files = file_searcher(scope, mode, (matcher, terms), (&state.stop, held));
-        while let Some(path) = candidates.get(next.fetch_add(1, Ordering::Relaxed)) {
+        let mut seen_errors = 0u64;
+        while let Some(&walk_idx) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
             if scope.halted() {
                 break;
             }
-            scope.search_entry(state, path, &mut files, &mut worker_recs);
-        }
-    };
-    if workers <= 1 {
-        run_worker();
-    } else {
-        std::thread::scope(|s| {
-            for _ in 1..workers {
-                s.spawn(run_worker);
+            scope.search_entry(
+                &worker_state,
+                &candidates[walk_idx],
+                &mut files,
+                &mut worker_recs,
+            );
+            let rec = worker_recs.local.pop().map(Box::new);
+            let current_errors = worker_state.error_count.load(Ordering::Relaxed);
+            let first_error = if current_errors > seen_errors {
+                seen_errors = current_errors;
+                worker_state
+                    .first_error
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                    .map(String::into_boxed_str)
+            } else {
+                None
+            };
+            if rec.is_some() || first_error.is_some() {
+                let _ = slots[walk_idx].set(SlotOutcome { rec, first_error });
             }
-            run_worker();
-        });
+        }
+        let snapshot = worker_state.snapshot();
+        unwind_guard.completed = true;
+        snapshot
+    };
+    let worker_snapshots = match crate::cpu::run_parallel(workers, |_| run_worker()) {
+        Ok(snapshots) => snapshots,
+        Err(panic) => panic.resume_unwind(),
+    };
+    for snapshot in worker_snapshots {
+        merge_worker_snapshot(state, snapshot);
+    }
+    assemble_walk_order_slots(state, slots);
+}
+
+/// Upper bound on candidate `symlink_metadata` probes for LPT scheduling so
+/// very large cold walks never pay an unbounded `lstat` pass up front.
+const MAX_LPT_STAT_CANDIDATES: usize = 16_384;
+
+struct SlotOutcome {
+    rec: Option<Box<FileRec>>,
+    first_error: Option<Box<str>>,
+}
+
+/// Longest-processing-time-first execution order over `candidates`: larger
+/// files run first so a late multi-megabyte file never becomes a single-worker
+/// tail straggler, while equal-sized files keep their ascending walk index.
+fn lpt_candidate_order(candidates: &[PathBuf], workers: usize) -> Vec<usize> {
+    let len = candidates.len();
+    let mut order: Vec<usize> = (0..len).collect();
+    if len <= 1 || len > MAX_LPT_STAT_CANDIDATES {
+        return order;
+    }
+    let sizes = candidate_sizes(candidates, workers);
+    order.sort_unstable_by(|&a, &b| {
+        let size_a = sizes.get(a).copied().unwrap_or(0);
+        let size_b = sizes.get(b).copied().unwrap_or(0);
+        size_b.cmp(&size_a).then_with(|| a.cmp(&b))
+    });
+    order
+}
+
+fn candidate_sizes(candidates: &[PathBuf], workers: usize) -> Vec<u64> {
+    let stat_len = |path: &Path| std::fs::symlink_metadata(path).map_or(0, |meta| meta.len());
+    if candidates.len() < 256 || workers <= 1 {
+        return candidates.iter().map(|path| stat_len(path)).collect();
+    }
+    let chunk_len = candidates.len().div_ceil(workers).max(1);
+    let chunks: Vec<&[PathBuf]> = candidates.chunks(chunk_len).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<std::sync::OnceLock<Vec<u64>>> = (0..chunks.len())
+        .map(|_| std::sync::OnceLock::new())
+        .collect();
+    if let Err(panic) = crate::cpu::run_parallel(chunks.len().min(workers), |_| {
+        while let Some((idx, chunk)) = {
+            let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            chunks.get(idx).map(|chunk| (idx, *chunk))
+        } {
+            let _ = results[idx].set(chunk.iter().map(|path| stat_len(path)).collect());
+        }
+    }) {
+        panic.resume_unwind();
+    }
+    let mut out = Vec::with_capacity(candidates.len());
+    for slot in results {
+        if let Some(part) = slot.into_inner() {
+            out.extend(part);
+        }
+    }
+    out
+}
+
+fn merge_worker_snapshot(state: &CollectState, snapshot: CollectResult) {
+    use std::sync::atomic::Ordering;
+
+    state
+        .files_searched
+        .fetch_add(snapshot.files_searched, Ordering::Relaxed);
+    state
+        .masked_spans
+        .fetch_add(snapshot.masked_spans, Ordering::Relaxed);
+    state
+        .bytes_searched
+        .fetch_add(snapshot.bytes_searched, Ordering::Relaxed);
+    state
+        .files_matched
+        .fetch_add(snapshot.files_matched, Ordering::Relaxed);
+    state
+        .submatches
+        .fetch_add(snapshot.submatches, Ordering::Relaxed);
+    state
+        .matched_lines
+        .fetch_add(snapshot.matched_lines, Ordering::Relaxed);
+    if snapshot.size_skipped {
+        state.size_skipped.store(true, Ordering::Relaxed);
+    }
+    for path in snapshot.binary_files {
+        state.record_binary(Path::new(&path));
+    }
+    if snapshot.skipped_binary_count > 0 {
+        state
+            .skipped_binary_count
+            .fetch_add(snapshot.skipped_binary_count, Ordering::Relaxed);
+        let mut shared = state
+            .skipped_binary_extensions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for group in snapshot.skipped_binary_extensions {
+            let (count, names) = shared.entry(group.extension).or_default();
+            *count = count.saturating_add(group.count);
+            names.extend(group.names);
+        }
+    }
+    state
+        .file_terms_dropped
+        .fetch_add(snapshot.file_terms_dropped, Ordering::Relaxed);
+    state
+        .depth_cut_dirs
+        .fetch_add(snapshot.depth_cut_dirs, Ordering::Relaxed);
+    state
+        .scope_left_out
+        .fetch_add(snapshot.scope_left_out, Ordering::Relaxed);
+    if snapshot.cancelled {
+        state.cancelled.store(true, Ordering::Relaxed);
+    }
+    state
+        .error_count
+        .fetch_add(u64::from(snapshot.error_count), Ordering::Relaxed);
+    state
+        .pattern_error_count
+        .fetch_add(u64::from(snapshot.pattern_error_count), Ordering::Relaxed);
+    state
+        .changed_error_count
+        .fetch_add(u64::from(snapshot.changed_error_count), Ordering::Relaxed);
+    for grown in snapshot.grown_files {
+        state.record_grown(Path::new(&grown.path), grown.bytes);
+    }
+    state
+        .test_files_excluded
+        .fetch_add(snapshot.test_code_excluded.files, Ordering::Relaxed);
+    state.test_lines_excluded.fetch_add(
+        u64::from(snapshot.test_code_excluded.lines),
+        Ordering::Relaxed,
+    );
+}
+
+fn assemble_walk_order_slots(state: &CollectState, slots: Vec<OnceLock<SlotOutcome>>) {
+    let mut ordered_recs = Vec::new();
+    let mut first_slot_error: Option<String> = None;
+    for slot in slots {
+        if let Some(outcome) = slot.into_inner() {
+            if first_slot_error.is_none()
+                && let Some(err) = outcome.first_error
+            {
+                first_slot_error = Some(err.into_string());
+            }
+            if let Some(rec) = outcome.rec {
+                ordered_recs.push(*rec);
+            }
+        }
+    }
+    if let Some(err) = first_slot_error {
+        let mut detail = state
+            .first_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if detail.is_none() {
+            *detail = Some(err);
+        }
+    }
+    if !ordered_recs.is_empty() {
+        state
+            .recs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(ordered_recs);
     }
 }
 
@@ -363,3 +590,6 @@ pub(super) fn file_searcher<'a, M: Matcher + Clone>(
         read: super::file_search::ReadDigest::new(opts.values.hashed()),
     }
 }
+
+#[cfg(test)]
+mod tests;

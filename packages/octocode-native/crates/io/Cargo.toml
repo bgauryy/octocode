@@ -16,6 +16,9 @@ autobenches = false
 [lib]
 doctest = false
 
+[features]
+http = ["dep:http", "dep:hyper-util", "dep:reqwest"]
+
 [dependencies]
 bytes = { workspace = true }
 futures-util = { workspace = true }
@@ -23,10 +26,12 @@ getrandom = { workspace = true }
 hex = { workspace = true }
 # The request's URI and the proxy matcher reqwest's `system-proxy` uses:
 # a network failure names the proxy the client chose.
-http = "1"
-hyper-util = { workspace = true, features = ["client-proxy", "client-proxy-system"] }
-lru = { workspace = true }
-reqwest = { workspace = true }
+http = { version = "1", optional = true }
+foldhash = { workspace = true }
+hyper-util = { workspace = true, features = ["client-proxy", "client-proxy-system"], optional = true }
+parking_lot = { workspace = true }
+reqwest = { workspace = true, optional = true }
+secrecy = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 tokio-util = { workspace = true }
 

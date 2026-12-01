@@ -26,7 +26,7 @@ use super::format::{
 };
 use super::tables::{MODULE_DETAIL, REEXPORTED_NAME};
 use crate::ast_graph::algorithms::{CycleLoad, Cycles};
-use crate::ast_graph::edges::{Load, RUST_MODULE, load};
+use crate::ast_graph::edges::{Load, load};
 use crate::ast_graph::graph::rust_module_child_dir;
 use crate::ast_graph::paths::dirname;
 use crate::ast_graph::types::DiagnosticCode;
@@ -219,7 +219,7 @@ pub(crate) fn kept_run(
 ) -> Result<std::sync::Arc<Report>, String> {
     static REPORTS: octocode_tools_shared::page_memo::PageMemo<
         octocode_tools_shared::page_memo::Proven<Report>,
-    > = octocode_tools_shared::page_memo::PageMemo::new();
+    > = octocode_tools_shared::page_memo::PageMemo::reusable();
     let key = octocode_runtime_base::digest::json_sha256(&json!([
         id,
         root.map(std::path::Path::to_string_lossy),

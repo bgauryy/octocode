@@ -407,3 +407,36 @@ fn member_projects_under_a_directory_are_those_it_covers() {
         vec![root.join("packages/alpha"), root.join("packages/beta")]
     );
 }
+
+#[test]
+fn workspace_root_parses_jsonc_tsconfig_comments_trailing_commas_and_comment_strings() {
+    let dir = tempfile::tempdir().expect("root");
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join("lib/core")).expect("lib");
+    std::fs::create_dir_all(root.join("scripts")).expect("scripts");
+    std::fs::write(root.join("scripts/build.cjs"), "").expect("js script");
+    std::fs::write(root.join("lib/core/entry.ts"), "").expect("ts entry");
+    std::fs::write(
+        root.join("tsconfig.json"),
+        r#"{
+            // "allowJs": true,  <-- commented out, must NOT enable JS
+            /* block comment with "checkJs": true */
+            "$schema": "https://json.schemastore.org//tsconfig/*v1*/",
+            "include": [
+                "scripts/**/*",
+                "lib/**/*.ts", // trailing comma in array
+            ],
+            "compilerOptions": {
+                "strict": true, // trailing comma in object
+            },
+        }"#,
+    )
+    .expect("jsonc tsconfig");
+
+    let found = workspace_root_representative_source(&root.to_string_lossy())
+        .expect("included TypeScript source");
+    assert!(
+        found.ends_with("lib/core/entry.ts"),
+        "JSONC include + commented-out allowJs must skip .cjs and pick included .ts: {found}"
+    );
+}

@@ -257,7 +257,7 @@ fn follow_toolchain_files(inputs: &mut Proof, workspace: &Path) {
 
 /// Answers kept this process, against the one process budget, each until
 /// [`octocode_engine::memory::IDLE`] after its last read.
-static ANSWERS: Memo<Question, Answer> = Memo::new(&octocode_engine::memory::MEMORY);
+static ANSWERS: Memo<Question, Answer> = Memo::new(&octocode_engine::memory::MEMORY).reusable();
 
 fn keep_answer(question: Question, answer: Answer) {
     let weight = std::mem::size_of::<Question>()
@@ -368,7 +368,8 @@ struct NamingQuestion {
     path_var: Option<OsString>,
 }
 
-static NAMING: Memo<NamingQuestion, Kept<Naming>> = Memo::new(&octocode_engine::memory::MEMORY);
+static NAMING: Memo<NamingQuestion, Kept<Naming>> =
+    Memo::new(&octocode_engine::memory::MEMORY).reusable();
 
 /// The `path` a toolchain file names: `[toolchain] path` in TOML, or a legacy
 /// one-line file whose line is a path.

@@ -628,6 +628,7 @@ dependencies = [
  "castaway",
  "cfg-if",
  "itoa",
+ "serde",
  "static_assertions",
  "zmij",
 ]
@@ -1267,7 +1268,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "allocator-api2",
- "foldhash",
 ]
 
 [[package]]
@@ -1837,15 +1837,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
-name = "lru"
-version = "0.19.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
-dependencies = [
- "hashbrown",
-]
-
-[[package]]
 name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2060,7 +2051,9 @@ dependencies = [
  "octocode-io",
  "octocode-lsp",
  "octocode-native",
+ "octocode-providers",
  "octocode-runtime-base",
+ "octocode-security",
  "octocode-test-support",
  "reqwest",
  "rmcp",
@@ -2098,7 +2091,9 @@ name = "octocode-engine"
 version = "20.0.0"
 dependencies = [
  "aho-corasick",
+ "crc32fast",
  "criterion",
+ "foldhash",
  "globset",
  "grep-matcher",
  "grep-pcre2",
@@ -2106,16 +2101,12 @@ dependencies = [
  "grep-searcher",
  "hex",
  "ignore",
+ "imagesize",
  "libc",
  "memchr",
  "octocode-io",
+ "octocode-security",
  "octocode-test-support",
- "oxc_allocator",
- "oxc_ast",
- "oxc_ast_visit",
- "oxc_parser",
- "oxc_semantic",
- "oxc_span",
  "proptest",
  "rayon",
  "regex",
@@ -2123,24 +2114,11 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "simdutf8",
  "tempfile",
  "tokio",
- "tree-sitter",
- "tree-sitter-asm",
- "tree-sitter-c",
- "tree-sitter-c-sharp",
- "tree-sitter-cpp",
- "tree-sitter-css",
- "tree-sitter-cuda",
- "tree-sitter-go",
- "tree-sitter-java",
- "tree-sitter-javascript",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-scala",
- "tree-sitter-scss",
- "tree-sitter-typescript",
  "windows-sys 0.61.2",
+ "zerocopy",
 ]
 
 [[package]]
@@ -2173,14 +2151,16 @@ version = "20.0.0"
 dependencies = [
  "bytes",
  "flate2",
+ "foldhash",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
  "http",
  "hyper-util",
  "libc",
- "lru",
+ "parking_lot",
  "reqwest",
+ "secrecy",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -2191,15 +2171,20 @@ dependencies = [
 name = "octocode-lsp"
 version = "20.0.0"
 dependencies = [
+ "foldhash",
  "globset",
  "hex",
  "ignore",
+ "indexmap",
  "libc",
- "lru",
  "octocode-engine",
  "octocode-io",
+ "octocode-security",
+ "octocode-syntax",
+ "rustc-hash",
  "serde",
  "serde_json",
+ "simdutf8",
  "tempfile",
  "tokio",
  "toml",
@@ -2224,7 +2209,10 @@ dependencies = [
  "octocode-github",
  "octocode-io",
  "octocode-lsp",
+ "octocode-providers",
  "octocode-runtime-base",
+ "octocode-security",
+ "octocode-syntax",
  "octocode-test-support",
  "octocode-tool-ast",
  "octocode-tool-clasify",
@@ -2247,38 +2235,125 @@ dependencies = [
 ]
 
 [[package]]
-name = "octocode-runtime-base"
+name = "octocode-providers"
 version = "20.0.0"
 dependencies = [
  "aes-gcm",
  "apple-native-keyring-store",
  "base64 0.23.1",
  "bytes",
+ "foldhash",
  "futures-util",
- "globset",
  "hex",
  "keyring-core",
  "libc",
- "memchr",
  "octocode-contract-types",
  "octocode-engine",
  "octocode-github",
  "octocode-io",
+ "octocode-runtime-base",
  "octocode-test-support",
- "regex",
- "regress",
  "reqwest",
  "secrecy",
  "serde",
  "serde_json",
- "sha2",
+ "simdutf8",
  "tempfile",
  "tokio",
  "url",
  "windows-native-keyring-store",
- "windows-sys 0.61.2",
  "wiremock",
  "zbus-secret-service-keyring-store",
+]
+
+[[package]]
+name = "octocode-runtime-base"
+version = "20.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "crc32fast",
+ "flate2",
+ "foldhash",
+ "futures-util",
+ "globset",
+ "hex",
+ "libc",
+ "memchr",
+ "octocode-contract-types",
+ "octocode-engine",
+ "octocode-io",
+ "octocode-security",
+ "octocode-test-support",
+ "parking_lot",
+ "regex",
+ "regress",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2",
+ "simdutf8",
+ "tempfile",
+ "tokio",
+ "url",
+ "windows-sys 0.61.2",
+ "zerocopy",
+]
+
+[[package]]
+name = "octocode-security"
+version = "20.0.0"
+dependencies = [
+ "aho-corasick",
+ "hex",
+ "memchr",
+ "proptest",
+ "regex",
+ "regex-syntax",
+ "serde",
+ "sha2",
+]
+
+[[package]]
+name = "octocode-syntax"
+version = "20.0.0"
+dependencies = [
+ "aho-corasick",
+ "criterion",
+ "foldhash",
+ "ignore",
+ "memchr",
+ "octocode-engine",
+ "octocode-io",
+ "octocode-security",
+ "octocode-test-support",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+ "rayon",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "simdutf8",
+ "tempfile",
+ "tree-sitter",
+ "tree-sitter-asm",
+ "tree-sitter-c",
+ "tree-sitter-c-sharp",
+ "tree-sitter-cpp",
+ "tree-sitter-css",
+ "tree-sitter-cuda",
+ "tree-sitter-go",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-scala",
+ "tree-sitter-scss",
+ "tree-sitter-typescript",
 ]
 
 [[package]]
@@ -2287,10 +2362,13 @@ version = "20.0.0"
 dependencies = [
  "base64 0.23.1",
  "hex",
+ "libc",
  "octocode-engine",
+ "octocode-syntax",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "tokio",
  "toml",
  "wiremock",
@@ -2300,14 +2378,18 @@ dependencies = [
 name = "octocode-tool-ast"
 version = "20.0.0"
 dependencies = [
+ "foldhash",
  "ignore",
  "memchr",
  "octocode-contract-types",
  "octocode-engine",
  "octocode-runtime-base",
+ "octocode-security",
+ "octocode-syntax",
  "octocode-test-support",
  "octocode-tools-shared",
  "regex",
+ "rustc-hash",
  "serde",
  "serde_json",
  "tempfile",
@@ -2317,20 +2399,34 @@ dependencies = [
 name = "octocode-tool-clasify"
 version = "20.0.0"
 dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "crc32fast",
+ "encoding_rs",
+ "flate2",
  "futures-util",
  "hex",
+ "html5ever",
+ "imagesize",
+ "libc",
  "octocode-contract-types",
  "octocode-engine",
  "octocode-github",
  "octocode-io",
+ "octocode-providers",
  "octocode-runtime-base",
  "octocode-test-support",
  "octocode-tools-shared",
+ "reqwest",
+ "secrecy",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "url",
+ "wiremock",
+ "zune-jpeg",
+ "zune-png",
 ]
 
 [[package]]
@@ -2340,14 +2436,19 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures-util",
+ "getrandom 0.4.3",
  "globset",
  "hex",
  "libc",
+ "memchr",
  "octocode-contract-types",
  "octocode-engine",
  "octocode-github",
  "octocode-io",
+ "octocode-providers",
  "octocode-runtime-base",
+ "octocode-security",
+ "octocode-syntax",
  "octocode-test-support",
  "octocode-tools-shared",
  "regex",
@@ -2365,6 +2466,7 @@ name = "octocode-tool-graph"
 version = "20.0.0"
 dependencies = [
  "flate2",
+ "foldhash",
  "getrandom 0.4.3",
  "hex",
  "memchr",
@@ -2373,10 +2475,14 @@ dependencies = [
  "octocode-io",
  "octocode-lsp",
  "octocode-runtime-base",
+ "octocode-security",
+ "octocode-syntax",
  "octocode-test-support",
  "octocode-tools-shared",
+ "rustc-hash",
  "serde",
  "serde_json",
+ "simdutf8",
  "tempfile",
  "toml",
 ]
@@ -2385,19 +2491,25 @@ dependencies = [
 name = "octocode-tool-local"
 version = "20.0.0"
 dependencies = [
+ "compact_str",
  "flate2",
+ "foldhash",
  "hex",
  "memchr",
  "octocode-contract-types",
  "octocode-engine",
  "octocode-io",
  "octocode-runtime-base",
+ "octocode-security",
+ "octocode-syntax",
  "octocode-test-support",
  "octocode-tools-shared",
  "regex",
+ "rustc-hash",
  "serde",
  "serde_json",
  "sha2",
+ "simdutf8",
  "tempfile",
 ]
 
@@ -2405,25 +2517,32 @@ dependencies = [
 name = "octocode-tool-lsp"
 version = "20.0.0"
 dependencies = [
+ "foldhash",
  "futures-util",
  "hex",
  "ignore",
+ "libc",
  "memchr",
  "octocode-contract-types",
  "octocode-engine",
  "octocode-io",
  "octocode-lsp",
  "octocode-runtime-base",
+ "octocode-security",
+ "octocode-syntax",
  "octocode-test-support",
  "octocode-tools-shared",
  "regex",
  "reqwest",
+ "rustc-hash",
  "serde",
  "serde_json",
+ "simdutf8",
  "tempfile",
  "tokio",
  "toml",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2438,9 +2557,9 @@ dependencies = [
  "octocode-engine",
  "octocode-github",
  "octocode-io",
+ "octocode-providers",
  "octocode-runtime-base",
  "octocode-test-support",
- "octocode-tools-shared",
  "regex",
  "reqwest",
  "secrecy",
@@ -2457,41 +2576,24 @@ dependencies = [
 name = "octocode-tools-shared"
 version = "20.0.0"
 dependencies = [
- "base64 0.23.1",
- "bytes",
- "crc32fast",
- "encoding_rs",
- "flate2",
- "futures-util",
- "getrandom 0.4.3",
+ "foldhash",
  "globset",
  "hex",
- "html5ever",
  "ignore",
- "imagesize",
  "libc",
  "memchr",
  "octocode-contract-types",
  "octocode-engine",
- "octocode-github",
  "octocode-io",
- "octocode-lsp",
  "octocode-runtime-base",
+ "octocode-security",
+ "octocode-syntax",
  "octocode-test-support",
  "regex",
- "reqwest",
- "secrecy",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
- "tokio",
  "toml",
- "url",
- "windows-sys 0.61.2",
- "wiremock",
- "zune-jpeg",
- "zune-png",
 ]
 
 [[package]]

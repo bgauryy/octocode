@@ -1,8 +1,6 @@
-use octocode_engine::error::{Error, Result};
-use crate::commands::{
-    has_path_separator, is_executable_path, is_rejected_shell, which_on_path,
-};
+use crate::commands::{has_path_separator, is_executable_path, is_rejected_shell, which_on_path};
 use crate::config::install_hint;
+use octocode_engine::error::{Error, Result};
 use octocode_engine::process_env::EnvMap;
 use std::path::Path;
 

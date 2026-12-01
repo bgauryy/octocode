@@ -3,7 +3,6 @@
 //! output or generated files).
 
 use super::*;
-use std::collections::BTreeMap;
 
 /// What the workspace fingerprint covers.
 #[derive(Clone)]
@@ -11,24 +10,14 @@ pub(in crate::lsp_search) struct Fingerprint {
     pub(in crate::lsp_search) digest: String,
     /// The files of the server's extensions it covers: a workspace answer
     /// naming any other file is not saved.
-    pub(in crate::lsp_search) covered: Arc<HashSet<PathBuf>>,
+    pub(in crate::lsp_search) covered: Arc<rustc_hash::FxHashSet<PathBuf>>,
 }
-
-struct DerivedWorkspaceFingerprint {
-    source_entries: Arc<BTreeMap<String, String>>,
-    fingerprint: Fingerprint,
-}
-
-static DERIVED: octocode_tools_shared::page_memo::PageMemo<DerivedWorkspaceFingerprint> =
-    octocode_tools_shared::page_memo::PageMemo::new();
-
-const ANY_POLICY: &str = "";
 
 /// Digest over every non-generated family and project file under `root`,
-/// reusing [`scope::scope_fingerprint`] so settled trees share one
-/// `Watch`-proven snapshot and freshly edited files are content-hashed
-/// instead of disabling the symbol cache. `None` only when `stopped` ends
-/// the walk or an entry cannot be stamped consistently.
+/// folded directly into [`scope::FingerprintScope`]'s single `Watch`-proven
+/// `PageMemo` entry so settled trees share one memoized projection and freshly
+/// edited files are content-hashed without a secondary `DERIVED` memo. `None`
+/// only when `stopped` ends the walk or an entry cannot be stamped consistently.
 pub(in crate::lsp_search) fn workspace_fingerprint(
     root: &Path,
     include: &[String],
@@ -39,84 +28,15 @@ pub(in crate::lsp_search) fn workspace_fingerprint(
         return None;
     }
     let observed = octocode_engine::stamp::settle_clock();
-    let (_scope_digest, entries) = scope::scope_fingerprint(
-        &scope::FingerprintScope {
-            root,
-            server_root: None,
-            include,
-            cargo_caches_unloaded: false,
-            global_ignore: global,
-        },
-        observed,
-        stopped,
-    )?;
-
-    let key = format!("{}\u{1}{}", root.to_string_lossy(), include.join("\u{0}"));
-    if let Some(hit) = DERIVED
-        .get(&key, ANY_POLICY, |kept| {
-            Arc::ptr_eq(&kept.source_entries, &entries).then(|| kept.fingerprint.clone())
-        })
-        .flatten()
-    {
-        return Some(hit);
-    }
-
-    let extensions = include
-        .iter()
-        .filter_map(|glob| glob.strip_prefix("*."))
-        .collect::<Vec<_>>();
-    let mut covered = HashSet::new();
-    let mut hasher = octocode_engine::digest::HashWriter::default();
-    let mut first_line = true;
-
-    for (relative, stamp) in entries.iter() {
-        let rel_path = Path::new(relative.as_str());
-        let Some(name) = rel_path.file_name().map(|n| n.to_string_lossy()) else {
-            continue;
-        };
-        if octocode_runtime_base::policy::discovery::generated_file_pattern(&name).is_some() {
-            continue;
-        }
-        let family = extensions.is_empty()
-            || rel_path.extension().is_some_and(|extension| {
-                extensions.contains(&extension.to_string_lossy().as_ref())
-            });
-        if !family && !scope::PROJECT_FILES.contains(&name.as_ref()) {
-            continue;
-        }
-        if !first_line {
-            hasher.update(b"\n");
-        }
-        first_line = false;
-        hasher.update(relative.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(stamp.as_bytes());
-        if family {
-            covered.insert(root.join(rel_path));
-        }
-    }
-
-    let covered = Arc::new(covered);
-    let found = Fingerprint {
-        digest: hex::encode(hasher.finalize()),
-        covered,
-    };
-    let covered_bytes: usize = found
-        .covered
-        .iter()
-        .map(|path| 32 + path.as_os_str().len())
-        .sum();
-    let weight = 128 + found.digest.len() + covered_bytes;
-    DERIVED.put(
-        key,
-        ANY_POLICY.to_owned(),
-        weight,
-        DerivedWorkspaceFingerprint {
-            source_entries: entries,
-            fingerprint: found.clone(),
-        },
-    );
-    Some(found)
+    let (digest, covered) = (scope::FingerprintScope {
+        root,
+        server_root: None,
+        include,
+        cargo_caches_unloaded: false,
+        global_ignore: global,
+    })
+    .workspace_fingerprint(observed, stopped)?;
+    Some(Fingerprint { digest, covered })
 }
 
 /// Whether an answer about `file` may be saved: it is under one of `roots`,
@@ -164,7 +84,7 @@ pub(super) fn savable_dir(dir: &Path, roots: &[&Path], global: &GlobalIgnore) ->
 
 /// Whether every symbol of a `workspace/symbol` `answer` lies in a file of
 /// `covered`.
-pub(super) fn names_only(answer: &Value, covered: &HashSet<PathBuf>) -> bool {
+pub(super) fn names_only(answer: &Value, covered: &rustc_hash::FxHashSet<PathBuf>) -> bool {
     render::items(answer).iter().all(|symbol| {
         symbol
             .pointer("/location/uri")
@@ -172,3 +92,6 @@ pub(super) fn names_only(answer: &Value, covered: &HashSet<PathBuf>) -> bool {
             .is_some_and(|uri| covered.contains(Path::new(&render::uri_to_path(uri))))
     })
 }
+
+#[cfg(test)]
+mod tests;

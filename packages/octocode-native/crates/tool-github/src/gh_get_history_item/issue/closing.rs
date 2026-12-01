@@ -4,12 +4,12 @@
 use crate::gh_get_history_item::HistoryItemRequest;
 use crate::gh_get_history_item::gh_get_history_item_query;
 use crate::gh_get_history_item::util::str_at;
+use crate::gh_shared::dates::utc_value;
+use crate::gh_shared::ensure_calls;
 use octocode_contract_types::{GhGetHistoryItemQuery, GhSearchHistoryQuery};
 use octocode_github::{GitHubTransport, GraphQlError, RequestContext};
 use octocode_runtime_base::response::result::wire_query;
 use octocode_runtime_base::response::result::{Continuation, remove_nulls};
-use octocode_tools_shared::gh_shared::dates::utc_value;
-use octocode_tools_shared::gh_shared::ensure_calls;
 use serde_json::{Value, json};
 
 #[cfg(test)]

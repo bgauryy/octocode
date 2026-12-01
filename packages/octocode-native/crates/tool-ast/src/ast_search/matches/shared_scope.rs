@@ -2,14 +2,14 @@
 //! [`octocode_tools_shared::workspace_walk`] snapshot shared across all local tools.
 //!
 //! - The walk: the first scan of a scope collects (or reuses another local
-//!   tool's) `Watch`-proven [`WalkSnapshot`] and replays it through each
+//!   tool's) `Watch`-proven [`octocode_engine::types::WalkSnapshot`] and replays it through each
 //!   query's own globs, depth, and admission ledger.
 //! - The parse: scans of the scope running at once parse each source once
-//!   ([`octocode_engine::structural::TreeShare`]); a scan running alone keeps
+//!   ([`octocode_syntax::structural::TreeShare`]); a scan running alone keeps
 //!   no tree.
 
-use octocode_engine::structural::{ScanShare, TreeShare, Walk};
 use octocode_runtime_base::policy::path::PathPolicy;
+use octocode_syntax::structural::{ScanShare, TreeShare, Walk};
 use octocode_tools_shared::workspace_walk;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -22,7 +22,7 @@ static TREES: Mutex<std::collections::BTreeMap<String, Weak<TreeShare>>> =
 pub(super) fn walk_key(
     paths: &PathPolicy,
     root: &Path,
-    options: &octocode_engine::structural::StructuralSearchFilesOptions,
+    options: &octocode_syntax::structural::StructuralSearchFilesOptions,
 ) -> String {
     let default_excludes = options
         .default_exclude_dir
@@ -37,12 +37,13 @@ pub(super) fn walk_key(
     )
 }
 
-/// `run` the scan of `root` using `options`, sharing [`workspace_walk::WalkSnapshot`]
+/// `run` the scan of `root` using `options`, sharing [`octocode_engine::types::WalkSnapshot`]
 /// across all local tools and [`TreeShare`] across concurrent AST rules.
 pub(super) fn scan<T>(
     key: &str,
     (root, paths): (&Path, &PathPolicy),
-    options: &octocode_engine::structural::StructuralSearchFilesOptions,
+    options: &octocode_syntax::structural::StructuralSearchFilesOptions,
+    index_store: Option<&Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
     stop: &(dyn Fn() -> bool + Sync),
     run: impl FnOnce(ScanShare<'_>) -> T,
 ) -> T {
@@ -54,6 +55,7 @@ pub(super) fn scan<T>(
         return run(ScanShare {
             walk: Walk::Fresh,
             trees: Some(&trees),
+            index_store,
         });
     }
     let default_excludes = options
@@ -70,10 +72,18 @@ pub(super) fn scan<T>(
     ) {
         Ok(obtained) => {
             #[cfg(test)]
-            note(root, if obtained.was_replayed() { "replay" } else { "walk" });
+            note(
+                root,
+                if obtained.was_replayed() {
+                    "replay"
+                } else {
+                    "walk"
+                },
+            );
             run(ScanShare {
                 walk: Walk::Snapshot(obtained.as_arc()),
                 trees: Some(&trees),
+                index_store,
             })
         }
         Err(_) => {
@@ -82,6 +92,7 @@ pub(super) fn scan<T>(
             run(ScanShare {
                 walk: Walk::Fresh,
                 trees: Some(&trees),
+                index_store,
             })
         }
     }

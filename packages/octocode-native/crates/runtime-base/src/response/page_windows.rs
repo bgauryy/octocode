@@ -176,6 +176,22 @@ pub fn window_holding(chars: usize) -> usize {
         .saturating_add(ROW_SKELETON_CHARS)
 }
 
+/// The context a capture reads its source pages under: the call's deadline
+/// and cancellation, with a reader window holding the capture's whole
+/// budget. Every reader page reads, scans and digests the whole source, and
+/// the capture keeps every page, so a page sized to the caller's response
+/// share (a single long line: 16 KiB byte pages) cost one full source pass
+/// per 16 KiB: 640 passes and 844 G instructions for a 10 MiB line.
+pub fn reader_context(
+    context: &crate::execution::ExecutionContext,
+    max_chars: usize,
+) -> crate::execution::ExecutionContext {
+    crate::execution::ExecutionContext {
+        response_window: Some(window_holding(max_chars)),
+        ..context.clone()
+    }
+}
+
 /// Fallback when a caller has no configured response window. Runtime calls
 /// carry their window and reserve the surrounding row from that budget.
 const FALLBACK_PAGE_CHARS: usize = 24_000;

@@ -1,6 +1,6 @@
 use super::*;
+use crate::gh_shared::query::parse;
 use octocode_test_support::json_fixture;
-use octocode_tools_shared::gh_shared::query::parse;
 use serde_json::json;
 #[test]
 fn typed_repository_filters_preserve_units_bounds_and_or_locations() {

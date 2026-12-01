@@ -213,11 +213,8 @@ pub(super) fn cycle_groups(
         return cycles
             .groups()
             .map(|(_, files)| {
-                let members = files
-                    .iter()
-                    .cloned()
-                    .collect::<std::collections::BTreeSet<_>>();
-                (files.clone(), Some(cycles.load_within(&members)))
+                let keys = files.iter().map(|&fid| graph.key(fid).to_owned()).collect();
+                (keys, Some(cycles.load_within(files)))
             })
             .collect();
     }

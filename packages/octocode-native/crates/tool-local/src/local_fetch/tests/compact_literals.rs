@@ -44,7 +44,7 @@ fn compact_yaml_preserves_values_and_exact_source_numbers() {
                     .view_fallback
                     .as_ref()
                     .map(|fallback| fallback.reason.as_str()),
-                Some(octocode_engine::minify::apply::AS_IS_REASON),
+                Some(octocode_syntax::minify::apply::AS_IS_REASON),
                 "{extension}"
             );
             assert_eq!(

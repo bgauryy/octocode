@@ -1,5 +1,6 @@
 //! A search pinned to a ref the default-branch index does not cover.
 use super::requested_ref;
+use crate::gh_shared::ensure_calls;
 use octocode_contract_types::{
     GhSearchCodeQuery, GhStructureQuery, GhStructureQueryTree, GhStructureQueryTreeOperation,
 };
@@ -7,7 +8,6 @@ use octocode_github::ProviderError;
 use octocode_github::{ProviderErrorKind, RequestContext};
 use octocode_runtime_base::response::paging::push_warnings;
 use octocode_runtime_base::response::result::Continuation;
-use octocode_tools_shared::gh_shared::ensure_calls;
 use serde_json::{Value, json};
 use std::num::NonZeroU64;
 

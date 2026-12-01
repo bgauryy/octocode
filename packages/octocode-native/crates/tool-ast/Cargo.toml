@@ -29,13 +29,17 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 memchr = { workspace = true }
 regex = { workspace = true }
+foldhash = { workspace = true }
+rustc-hash = { workspace = true }
 # `.gitignore` matching for astSearch file walks (already in the tree via the engine).
 ignore = { workspace = true }
 octocode-engine = { path = "../engine" }
+octocode-syntax = { path = "../syntax" }
 octocode-tools-shared = { path = "../tools-shared" }
 
 [dev-dependencies]
 octocode-engine = { path = "../engine", features = ["test-hooks"] }
+octocode-security = { path = "../security" }
 tempfile = { workspace = true }
 octocode-runtime-base = { path = "../runtime-base", features = ["test-support"] }
 octocode-tools-shared = { path = "../tools-shared", features = ["test-support"] }

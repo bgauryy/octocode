@@ -229,7 +229,7 @@ fn line_count_at(
     use octocode_engine::stamp::SourceStamp;
     use std::io::Read;
     static STAMPED_LINES: octocode_tools_shared::page_memo::PageMemo<(SourceStamp, Lines)> =
-        octocode_tools_shared::page_memo::PageMemo::new();
+        octocode_tools_shared::page_memo::PageMemo::reusable();
 
     cancel.check().map_err(ToolError::cancelled)?;
     // Revalidate immediately before reading: discovery authorization is not
@@ -256,11 +256,16 @@ fn line_count_at(
         {
             return Ok(Some(cached_lines));
         }
-        if let Some(known) = octocode_engine::search::trigram_index::known_line_count(
-            &validated.canonical,
-            stamp,
-            index_store,
-        ) {
+        if let Some(known) =
+            octocode_tools_shared::judged_rows::known_settled_lines(&validated.canonical, stamp)
+                .or_else(|| {
+                    octocode_engine::search::trigram_index::known_line_count(
+                        &validated.canonical,
+                        stamp,
+                        index_store,
+                    )
+                })
+        {
             let result = Lines::Counted(known);
             STAMPED_LINES.put(
                 canonical_key.into_owned(),

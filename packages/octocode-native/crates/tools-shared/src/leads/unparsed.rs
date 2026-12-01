@@ -116,7 +116,7 @@ fn warns(known: Option<&str>, read: Option<&SourceTypes>) -> bool {
 
 impl SourceTypes {
     /// The types of the names `selector`'s grammars parse
-    /// ([`octocode_engine::signatures::languages::family_extensions`]); of
+    /// ([`octocode_syntax::signatures::languages::family_extensions`]); of
     /// every grammar's names without one.
     pub fn read_by(selector: Option<&str>) -> Self {
         Self(std::sync::OnceLock::new(), selector.map(str::to_owned))
@@ -125,7 +125,7 @@ impl SourceTypes {
     /// The types themselves, worked out on first use: a page that passed no
     /// file over never asks, so it never builds the file-type table.
     fn types(&self) -> &std::collections::BTreeSet<&'static str> {
-        use octocode_engine::signatures::languages;
+        use octocode_syntax::signatures::languages;
         self.0.get_or_init(|| {
             #[cfg(any(test, feature = "test-support"))]
             TABLE_BUILDS.with(|builds| builds.set(builds.get() + 1));

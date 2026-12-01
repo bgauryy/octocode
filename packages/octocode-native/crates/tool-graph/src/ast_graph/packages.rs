@@ -17,7 +17,8 @@
 use super::aliases::BareTarget;
 use super::linking::Linker;
 use super::paths::{dirname, dirs_above_within_repository};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use foldhash::fast::FixedState;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 mod go_modules;
@@ -32,26 +33,26 @@ type EnclosingGoModule = (String, String, Vec<(String, bool)>);
 pub(super) struct PackageIndex {
     /// `(module path, module dir)`, longest module path first.
     go_modules: Vec<(String, String)>,
-    files_by_dir: BTreeMap<String, Vec<String>>,
-    java_by_name: HashMap<String, Vec<String>>,
+    files_by_dir: HashMap<String, Vec<String>, FixedState>,
+    java_by_name: HashMap<String, Vec<String>, FixedState>,
     /// Go files were scanned but no `go.mod` names their module, at or above
     /// the scan root: every module import is unlinkable, not external.
     go_module_missing: bool,
     /// Each Go file's package clause: the name a plain import of it binds.
-    go_package_names: HashMap<String, String>,
+    go_package_names: HashMap<String, String, FixedState>,
     /// Module paths local to the repository but not scanned: the module
     /// enclosing the scan root, a local `replace`, a `go.work` member; each
     /// with whether its directory lies outside the scan root.
     go_local_modules: Vec<(String, bool)>,
     /// Every trailing run of a scanned Java directory's components: the package
     /// paths the scan may hold (`com/acme` for `src/main/java/com/acme`).
-    java_packages: HashSet<String>,
+    java_packages: HashSet<String, FixedState>,
     /// Scan root's components, nearest first, as a Java package path may spell them.
     java_root_names: Vec<String>,
     /// The directories above the scan root, up to the repository boundary.
     above_root: Vec<PathBuf>,
     /// Java package or class path → whether a file above the scan root spells it.
-    java_outer_hits: std::sync::Mutex<HashMap<String, bool>>,
+    java_outer_hits: std::sync::Mutex<HashMap<String, bool, FixedState>>,
 }
 
 /// How a package import resolved.

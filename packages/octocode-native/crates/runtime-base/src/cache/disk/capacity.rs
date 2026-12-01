@@ -339,6 +339,13 @@ impl Disk {
                                 |ahead| ahead.duration() > crate::cache::CONTINUATION_IDLE,
                                 |age| age >= crate::cache::CONTINUATION_IDLE,
                             )
+                    } else if self.min_ttl.is_some_and(|floor| {
+                        meta.modified()
+                            .ok()
+                            .and_then(|modified| now.duration_since(modified).ok())
+                            .is_some_and(|age| age < floor)
+                    }) {
+                        false
                     } else {
                         expired(&path, unix_now)
                     }

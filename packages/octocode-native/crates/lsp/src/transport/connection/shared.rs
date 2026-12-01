@@ -9,7 +9,6 @@ use super::NOTIFY_BASE_DEADLINE_MS;
 use crate::clock::LspClock;
 use octocode_engine::error::{Error, Result};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
@@ -31,7 +30,7 @@ pub(super) struct Outbound {
 /// Whether the connection still serves requests.
 pub(super) enum ConnState {
     /// Serving: the waiter of each request still pending, by id.
-    Open(HashMap<u64, PendingSender>),
+    Open(rustc_hash::FxHashMap<u64, PendingSender>),
     /// Failed, for this reason (the first wins): new requests are refused
     /// with it and every waiter has already been failed.
     Failed(Error),
@@ -65,7 +64,7 @@ pub(super) struct Shared {
 
 impl Shared {
     pub(super) fn new_state() -> Mutex<ConnState> {
-        Mutex::new(ConnState::Open(HashMap::new()))
+        Mutex::new(ConnState::Open(rustc_hash::FxHashMap::default()))
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ConnState> {

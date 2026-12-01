@@ -240,8 +240,7 @@ async fn a_later_page_reads_each_files_kept_declarations() {
     let source = "package a\n\nfunc NewHead() {}\n\nfunc use() {\n\tNewHead()\n}\n";
     let path = root.write("head.go", source);
     // The path the rows' uri names, as roles read it.
-    let file =
-        uri_to_path(&octocode_lsp::uri::path_to_uri(&path.to_string_lossy()).expect("uri"));
+    let file = uri_to_path(&octocode_lsp::uri::path_to_uri(&path.to_string_lossy()).expect("uri"));
     let sites = [("NewHead", 0), ("NewHead", 1)];
     for _page in 0..2 {
         assert_eq!(

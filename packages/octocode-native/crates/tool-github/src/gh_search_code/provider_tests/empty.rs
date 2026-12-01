@@ -497,17 +497,17 @@ async fn a_missing_repository_labels_its_name_search_and_lists_the_owner() {
     assert_eq!(
         calls["findRepository"]["input"]["queries"][0],
         json!({"operation":"search","keywords":["missing"],
-            "limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+            "limit":crate::gh_shared::RECOVERY_LIMIT}),
         "{calls}"
     );
     assert_eq!(
         calls["findRepository2"]["input"]["queries"][0],
-        json!({"operation":"list","owner":"a","limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+        json!({"operation":"list","owner":"a","limit":crate::gh_shared::RECOVERY_LIMIT}),
         "{calls}"
     );
     assert_eq!(
         failure.hints,
-        [octocode_tools_shared::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
+        [crate::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
     );
 }
 

@@ -393,6 +393,15 @@ pub fn is_persistent_storage_enabled(resolved: &ResolvedConfig) -> bool {
     resolved.storage.mode == StorageMode::Persistent
 }
 
+/// Whether a call may reuse what an earlier call computed, and keep what it
+/// computes for a later one (`storage.cache`). Off, calls run in a
+/// cache-bypass scope ([`octocode_io::memo::is_cache_bypassed`]) and no reuse
+/// store is opened; what one call issues for the next (continuation pages,
+/// `ghCloneRepo` checkouts) follows `storage.mode` alone.
+pub fn is_cache_enabled(resolved: &ResolvedConfig) -> bool {
+    resolved.storage.cache
+}
+
 /// Whether results of local reads may be saved to disk. Under
 /// `security.credentialFiles: allow` a row can hold what redaction left of a
 /// credential file, so those results stay in memory; provider answers, clones
@@ -400,6 +409,14 @@ pub fn is_persistent_storage_enabled(resolved: &ResolvedConfig) -> bool {
 pub fn saves_local_results(resolved: &ResolvedConfig) -> bool {
     is_persistent_storage_enabled(resolved)
         && resolved.security.credential_files == CredentialFilesPolicy::Withhold
+}
+
+/// Whether local results may be saved to disk for a later call to reuse
+/// (saved language-server symbols, the local index, outlines): local results
+/// are saved ([`saves_local_results`]) and caching is on
+/// ([`is_cache_enabled`]).
+pub fn saves_cached_local_results(resolved: &ResolvedConfig) -> bool {
+    saves_local_results(resolved) && is_cache_enabled(resolved)
 }
 
 #[cfg(test)]

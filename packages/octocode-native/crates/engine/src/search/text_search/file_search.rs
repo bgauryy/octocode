@@ -431,7 +431,8 @@ impl<M: Matcher> FileSearcher<'_, M> {
                             && crate::text::sniff(raw_bytes) == crate::text::BinaryVerdict::Text
                         {
                             let nl = memchr::memchr_iter(b'\n', raw_bytes).count();
-                            let tail = usize::from(!raw_bytes.is_empty() && !raw_bytes.ends_with(b"\n"));
+                            let tail =
+                                usize::from(!raw_bytes.is_empty() && !raw_bytes.ends_with(b"\n"));
                             u32::try_from(nl.saturating_add(tail)).ok()
                         } else {
                             None

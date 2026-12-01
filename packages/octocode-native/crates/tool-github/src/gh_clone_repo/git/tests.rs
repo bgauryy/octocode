@@ -1,8 +1,8 @@
 //! Limiter refusals of a git transfer: provider failures versus the caller's own stop.
 use super::*;
 use crate::gh_clone_repo::CloneFailure;
+use crate::gh_git::admission::admission_error;
 use octocode_github::{ProviderError, ProviderErrorKind, RateLimit};
-use octocode_tools_shared::gh_git::admission::admission_error;
 
 fn limited(kind: ProviderErrorKind) -> ProviderError {
     let mut error = ProviderError::new(kind, "GitHub secondary rate limit; request not sent.");

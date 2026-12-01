@@ -18,14 +18,19 @@ doctest = false
 
 [dependencies]
 octocode-engine = { path = "../engine" }
+octocode-syntax = { path = "../syntax" }
 base64 = { workspace = true }
 hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 toml = { workspace = true }
 wiremock = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [lints]
 workspace = true

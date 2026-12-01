@@ -23,7 +23,7 @@ doctest = false
 test-support = ["octocode-runtime-base/test-support", "octocode-tools-shared/test-support"]
 
 [dependencies]
-octocode-io = { path = "../io" }
+octocode-io = { path = "../io", features = ["http"] }
 octocode-contract-types = { path = "../contract-types" }
 octocode-runtime-base = { path = "../runtime-base" }
 serde = { workspace = true }
@@ -35,9 +35,14 @@ url = { workspace = true }
 reqwest = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
+foldhash = { workspace = true }
+rustc-hash = { workspace = true }
+simdutf8 = { workspace = true }
 # `.gitignore` matching for lspSearch file walks (already in the tree via the engine).
 ignore = { workspace = true }
 octocode-engine = { path = "../engine" }
+octocode-syntax = { path = "../syntax" }
+octocode-security = { path = "../security" }
 octocode-lsp = { path = "../lsp" }
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "sync", "time", "signal", "process", "io-util"] }
 octocode-tools-shared = { path = "../tools-shared" }
@@ -48,6 +53,12 @@ tempfile = { workspace = true }
 octocode-runtime-base = { path = "../runtime-base", features = ["test-support"] }
 octocode-tools-shared = { path = "../tools-shared", features = ["test-support"] }
 octocode-test-support = { path = "../test-support" }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

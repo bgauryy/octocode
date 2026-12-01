@@ -2,16 +2,13 @@
 
 use octocode_github::*;
 use octocode_io::budget::{PROVIDER_BODY_BYTES, RequestBudget};
+use octocode_providers::github::{Authentication, CallSelection};
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError};
 use octocode_runtime_base::{
-    config::ConfigOutput,
-    id::ToolId,
-    policy::path::PathPolicy,
-    providers::github::{Authentication, CallSelection},
-    response::outcome::DomainResult,
+    config::ConfigOutput, id::ToolId, policy::path::PathPolicy, response::outcome::DomainResult,
     security::ContentSecurity,
 };
-use octocode_tools_shared::gh_git::SystemGit;
+use octocode_tool_github::gh_git::SystemGit;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -100,7 +97,7 @@ impl GitHubServices {
         config: Arc<ConfigOutput>,
         limits: &octocode_runtime_base::execution::RuntimeLimits,
         home: PathBuf,
-        answers: Arc<octocode_runtime_base::providers::saved_answers::KeptAnswers>,
+        answers: Option<Arc<octocode_providers::saved_answers::KeptAnswers>>,
     ) -> Result<Self, ProviderError> {
         let endpoint =
             GitHubEndpoint::new(url::Url::parse(&config.resolved.github.api_url).map_err(
@@ -119,12 +116,14 @@ impl GitHubServices {
             octocode_runtime_base::config::is_persistent_storage_enabled(&config.resolved)
                 .then(|| home.join("tmp").join("ratelimit")),
         );
-        transport.set_saved_answers(Some(answers));
+        transport.set_saved_answers(
+            answers.map(|answers| answers as Arc<dyn octocode_github::SavedAnswers>),
+        );
         let git = std::sync::Arc::new(SystemGit::with_env(&config.credential_env()));
         let persistent =
             octocode_runtime_base::config::is_persistent_storage_enabled(&config.resolved);
         let lsp_trust_fetched_code = config.resolved.lsp.trust_fetched_code;
-        let clone_cap_bytes = octocode_tools_shared::gh_git::cap::clone_cap_from_setting(
+        let clone_cap_bytes = octocode_tool_github::gh_git::cap::clone_cap_from_setting(
             &config.resolved.storage.clone_cache_limit,
         );
         let credentials = Authentication::new(config);
@@ -182,10 +181,7 @@ impl GitHubServices {
                 .reused_since()
                 .filter(|&observed| access.predates(observed))
             {
-                octocode_runtime_base::providers::saved_answers::disclose_reuse(
-                    &mut result.data,
-                    observed,
-                );
+                octocode_providers::saved_answers::disclose_reuse(&mut result.data, observed);
             }
             // The row's own waits before its sends, by kind: latency the
             // provider did not cause. A row that waited for nothing says nothing.

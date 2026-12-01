@@ -51,7 +51,7 @@ static STORE: PageMemo<Arc<Kept>> = PageMemo::new();
 
 /// Whole scanned sources, weighed against the same budget; a source over all
 /// of it is not kept (the next read scans again).
-static SCANNED: PageMemo<Arc<Source<'static>>> = PageMemo::new();
+static SCANNED: PageMemo<Arc<Source<'static>>> = PageMemo::reusable();
 
 /// The store key of a value: the source digest and the policy that shaped
 /// it, so two reads of the same bytes (another view, another path) each

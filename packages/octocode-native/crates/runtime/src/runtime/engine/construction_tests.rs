@@ -1,6 +1,6 @@
 use super::*;
 use octocode_runtime_base::config::FileInput;
-use octocode_tools_shared::source_capture::SourceReader;
+use octocode_tool_clasify::source_capture::SourceReader;
 use secrecy::SecretString;
 mod construct;
 mod runtime_state;

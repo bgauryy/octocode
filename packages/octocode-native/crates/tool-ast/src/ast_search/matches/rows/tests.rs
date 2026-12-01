@@ -26,9 +26,9 @@ fn diagnostic(code: &str) -> StructuralDiagnostic {
 #[test]
 fn diagnostic_errors_carry_only_declared_error_codes() {
     for (engine, wire) in [
-        (octocode_engine::structural::RULE_INVALID, "invalidPattern"),
+        (octocode_syntax::structural::RULE_INVALID, "invalidPattern"),
         ("structural.file.unreadable", "fileReadFailed"),
-        (octocode_engine::structural::MATCH_DEADLINE, "timeout"),
+        (octocode_syntax::structural::MATCH_DEADLINE, "timeout"),
         ("structural.unknown.failure", "executionFailed"),
     ] {
         assert_eq!(

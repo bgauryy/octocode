@@ -179,7 +179,7 @@ impl ChannelRun {
             is_available: &available,
         };
         match self.run_rows(rejected, &scope, context)? {
-            Rows::Answered(result) => contract(Ok(result)),
+            Rows::Answered(result) => contract(Ok(*result)),
             Rows::Changed => Ok(Err(source_changed())),
         }
     }
@@ -249,10 +249,10 @@ impl ChannelRun {
         if let Err(error) =
             structured.edit(|structured| self.publish(structured, scope, &mut pending))
         {
-            return Ok(Rows::Answered(Err(error)));
+            return Ok(Rows::Answered(Box::new(Err(error))));
         }
         if let Err(error) = stage::settle(self.id, &mut structured, &response_query, &mut failure) {
-            return Ok(Rows::Answered(Err(error)));
+            return Ok(Rows::Answered(Box::new(Err(error))));
         }
         drop(noting);
         if self.pinned.is_none() {
@@ -262,7 +262,7 @@ impl ChannelRun {
         structured.edit(|output| crate::runtime::row_indices::inherit(output, &self.origin));
         let fits_page = match self.hoist_walks(&mut structured, &mut pending, continues_page) {
             Ok(fits_page) => fits_page,
-            Err(error) => return Ok(Rows::Answered(Err(error))),
+            Err(error) => return Ok(Rows::Answered(Box::new(Err(error)))),
         };
         if let Some(cursor) = &self.pinned
             && octocode_runtime_base::response::pager::content_snapshot(
@@ -337,7 +337,7 @@ impl ChannelRun {
             }
             self.note_cursor_call(outcome);
         }
-        Ok(Rows::Answered(finished))
+        Ok(Rows::Answered(Box::new(finished)))
     }
 
     /// The notes of a cursor call ride its page outside the plan and the
@@ -544,7 +544,7 @@ fn push_warning(structured: &mut Value, warning: &str) {
 /// What executing the rows answered: the call's outcome, or, for a
 /// [`ChannelRun::pinned`] page, that its sources no longer reproduce it.
 enum Rows {
-    Answered(Result<ToolOutcome, contracts::ContractValidationError>),
+    Answered(Box<Result<ToolOutcome, contracts::ContractValidationError>>),
     Changed,
 }
 

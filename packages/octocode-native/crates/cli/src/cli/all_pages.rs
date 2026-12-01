@@ -47,7 +47,7 @@ async fn walk(
             );
         }
         let printed = match answer(runtime, &call_tool, call_input.clone(), true).await {
-            Answered::Printed(printed) => printed,
+            Answered::Printed(printed) => *printed,
             Answered::Exit(code) => return code,
         };
         let Ok(page) = serde_json::from_str::<Value>(&printed.body) else {

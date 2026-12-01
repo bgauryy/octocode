@@ -1,9 +1,7 @@
 //! `octocode-mcp lsp-server status --live`: start servers and complete `initialize`.
 use super::status::{absolute_path, routes};
 use octocode_lsp::client::NativeLspClient;
-use octocode_lsp::config::{
-    LspDiscoveryOptions, default_server_for_file, server_command_resolves,
-};
+use octocode_lsp::config::{LspDiscoveryOptions, default_server_for_file, server_command_resolves};
 
 /// Start the server of `file` (or, with none, of every route that resolves, in
 /// an empty directory) with its effective arguments and complete `initialize`:

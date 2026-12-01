@@ -71,7 +71,9 @@ fn matches(root: &Path, pattern: &str, candidate: &Path) -> bool {
         .filter(|part| !part.is_empty())
         .peekable();
     let mut base = root.to_path_buf();
-    while let Some(part) = parts.next_if(|part| !part.contains(octocode_engine::search::glob::GLOB_META)) {
+    while let Some(part) =
+        parts.next_if(|part| !part.contains(octocode_engine::search::glob::GLOB_META))
+    {
         base.push(part);
     }
     let rest = parts.collect::<Vec<_>>().join("/");

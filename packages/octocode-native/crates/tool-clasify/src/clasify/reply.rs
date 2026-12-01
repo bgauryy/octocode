@@ -1,11 +1,11 @@
 //! A row's answer or failure as the row reports it.
 use super::{Input, Row, Target, recovery};
+use crate::judgment::{ClassificationError, Judged};
+use crate::source_capture::Captured;
 use octocode_contract_types::ErrorCode;
 use octocode_engine::num::saturating_i64;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::ErrorClass;
-use octocode_tools_shared::judgment::{ClassificationError, Judged};
-use octocode_tools_shared::source_capture::Captured;
 use serde_json::{Map, Value, json};
 
 pub(super) fn answered(
@@ -14,7 +14,7 @@ pub(super) fn answered(
     captured: Option<Box<Captured>>,
     assets: Option<Value>,
 ) -> Value {
-    let mut usage = octocode_tools_shared::judgment::stats::ClassificationUsage::default();
+    let mut usage = crate::judgment::stats::ClassificationUsage::default();
     usage.add_retry(&judged);
     // An answer names its type by its value key (noul, choice, score, box), as
     // a sections answer does; the request's question states it too.
@@ -218,7 +218,7 @@ pub(super) fn priced_with_sends(row: &mut Value, price: Option<Price>, sent: u64
 /// What a row without `maxRequests` that sent `calls` requests past its
 /// `ceiling` says: the provider refused a request its stated window holds,
 /// and the refusal's retry was sent anyway
-/// ([`octocode_tools_shared::judgment::RequestCap::implicit`]).
+/// ([`crate::judgment::RequestCap::implicit`]).
 pub(super) fn past_ceiling(calls: u64, ceiling: u64) -> Option<String> {
     let past = calls.checked_sub(ceiling).filter(|past| *past > 0)?;
     Some(format!(

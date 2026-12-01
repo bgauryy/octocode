@@ -92,10 +92,10 @@ pub(super) struct Fallback<'a, 'p> {
     cancel: &'a dyn CancellationCheck,
     failures: Mutex<Vec<LspFailure>>,
     keys: Mutex<NodeKeys<'p>>,
-    bases: Mutex<std::collections::HashMap<String, Vec<Value>>>,
+    bases: Mutex<foldhash::HashMap<String, Vec<Value>>>,
     /// Each file's type parse, once: concurrent expansions of one file wait
     /// for its parse, other files' parses run beside it.
-    documents: Mutex<std::collections::HashMap<String, std::sync::Arc<DocumentCell>>>,
+    documents: Mutex<foldhash::HashMap<String, std::sync::Arc<DocumentCell>>>,
     initial: Mutex<Option<(Value, Vec<LspCodeSnippet>)>>,
     /// Nodes other than the anchor with more implementation candidates than
     /// one window, in the order found: each resumes as the anchor of its own
@@ -126,8 +126,8 @@ impl<'a, 'p> Fallback<'a, 'p> {
             cancel,
             failures: Mutex::new(Vec::new()),
             keys: Mutex::new(keys),
-            bases: Mutex::new(std::collections::HashMap::new()),
-            documents: Mutex::new(std::collections::HashMap::new()),
+            bases: Mutex::new(foldhash::HashMap::default()),
+            documents: Mutex::new(foldhash::HashMap::default()),
             initial: Mutex::new(None),
             candidate_capped: Mutex::new(Vec::new()),
             withheld: Mutex::new(Vec::new()),

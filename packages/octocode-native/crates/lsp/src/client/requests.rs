@@ -12,10 +12,10 @@ use super::{
     CONTENT_MODIFIED_RETRIES, CONTENT_MODIFIED_RETRY_DELAY_MS, NativeLspClient, REQUEST_TIMEOUT_MS,
     RESPONSE_SCOPE, SnippetReadPolicy,
 };
-use octocode_engine::error::{Error, Result};
 use crate::transport::{JsonRpcConnection, Readiness, WaitBudget};
 use crate::types::LspCodeSnippet;
 use crate::uri::path_to_uri;
+use octocode_engine::error::{Error, Result};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::time::Duration;

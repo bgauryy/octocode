@@ -2,19 +2,17 @@
 //! after its provider requests.
 use super::emit::{Held, answered_cell, attach_continuations, emit, terminal_saved};
 use super::{Budget, Outcome, Runtime, Session, error_value, token};
+use crate::judgment::stats::ClassificationUsage;
+use crate::judgment::{ClassificationError, EvaluationInput, QuestionOutcomes, RequestCap};
+use crate::source_capture::SourceReader;
 use futures_util::{StreamExt as _, stream};
 use octocode_contract_types::{
     ClasifyChannel, ClasifyQuery, ClasifyQuerySectionsAssessment,
     ClasifyQuerySectionsAssessmentOperation, ClasifyView, ErrorCode,
 };
+use octocode_providers::classification::gate::{GateLease, call_cap};
 use octocode_runtime_base::execution::ExecutionContext;
-use octocode_runtime_base::providers::classification::gate::{GateLease, call_cap};
 use octocode_runtime_base::response::result::{Continuation, insert_next};
-use octocode_tools_shared::judgment::stats::ClassificationUsage;
-use octocode_tools_shared::judgment::{
-    ClassificationError, EvaluationInput, QuestionOutcomes, RequestCap,
-};
-use octocode_tools_shared::source_capture::SourceReader;
 use serde_json::json;
 
 /// Characters of the sections still to judge.
@@ -320,7 +318,7 @@ fn sends_for_inputs(
     session: &Session,
     built: &[Input],
     dispatcher: &dyn SourceReader,
-) -> Vec<octocode_tools_shared::judgment::Sends> {
+) -> Vec<crate::judgment::Sends> {
     let evaluator = dispatcher.evaluator();
     if built.len() <= 4 {
         built
@@ -337,7 +335,7 @@ fn sends_for_inputs(
     }
 }
 
-fn sum_plan(sends: &[octocode_tools_shared::judgment::Sends]) -> super::super::admission::Plan {
+fn sum_plan(sends: &[crate::judgment::Sends]) -> super::super::admission::Plan {
     let (first, at_most) = sends.iter().fold((0_u64, 0_u64), |(first, at_most), one| {
         (
             first.saturating_add(one.first),

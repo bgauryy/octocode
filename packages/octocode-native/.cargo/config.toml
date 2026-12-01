@@ -37,7 +37,7 @@ include = [{ path = "config.local.toml", optional = true }]
 # runner fails a test stuck past libtest's slow-test line (scripts/test-watchdog.cjs),
 # and its path is relative to where cargo runs: run it from this package.
 [alias]
-dev-test = "test --locked -p octocode-native -p octocode-runtime-base -p octocode-tools-shared -p octocode-tool-graph -p octocode-tool-lsp -p octocode-tool-github -p octocode-tool-local -p octocode-tool-ast -p octocode-tool-packages -p octocode-tool-clasify -p octocode-github -p octocode-io -p octocode-cli -p octocode-engine -p octocode-lsp -p octocode-contract-types -p octocode-test-support --features octocode-native/dev-unify --config=target.'cfg(all())'.runner=\"scripts/test-watchdog.cjs\""
+dev-test = "test --locked -p octocode-native -p octocode-runtime-base -p octocode-providers -p octocode-tools-shared -p octocode-tool-graph -p octocode-tool-lsp -p octocode-tool-github -p octocode-tool-local -p octocode-tool-ast -p octocode-tool-packages -p octocode-tool-clasify -p octocode-github -p octocode-io -p octocode-cli -p octocode-engine -p octocode-syntax -p octocode-security -p octocode-lsp -p octocode-contract-types -p octocode-test-support --features octocode-native/dev-unify --config=target.'cfg(all())'.runner=\"scripts/test-watchdog.cjs\""
 
 # ── aws-lc: OS entropy, not CPU jitter ────────────────────────────────────────
 # rustls' crypto provider (aws-lc-rs over aws-lc-sys) seeds its random generator

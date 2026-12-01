@@ -150,7 +150,7 @@ pub(crate) fn search_options(
 /// searched as the text its pass serves
 /// ([`octocode_runtime_base::security::searched_text`]); a file past the whole-source size
 /// a read judges whole is searched with each line its streamed read serves
-/// differently replaced by that line ([`octocode_tools_shared::large_source::changed_lines`]).
+/// differently replaced by that line ([`crate::large_source::changed_lines`]).
 /// Either way the judge names the bytes the pass wrote, which no match takes
 /// ([`octocode_engine::types::ServedText`]).
 /// A file whose own bytes prove that text holds no match is not judged
@@ -184,27 +184,24 @@ pub(crate) fn judge(
                     }
                 }
                 let cancel = Stopped(halted);
-                let changed = octocode_tools_shared::large_source::changed_lines(
-                    path, file, &meta, &security, &cancel,
-                )
-                .map_err(|message| {
-                    // A stopped search is no failure of the file.
-                    let kind = if halted() {
-                        std::io::ErrorKind::Interrupted
-                    } else {
-                        std::io::ErrorKind::Other
-                    };
-                    std::io::Error::new(kind, message)
-                })?;
+                let changed =
+                    crate::large_source::changed_lines(path, file, &meta, &security, &cancel)
+                        .map_err(|message| {
+                            // A stopped search is no failure of the file.
+                            let kind = if halted() {
+                                std::io::ErrorKind::Interrupted
+                            } else {
+                                std::io::ErrorKind::Other
+                            };
+                            std::io::Error::new(kind, message)
+                        })?;
                 let Some((changed, _)) = changed.filter(|(changed, _)| !changed.is_empty()) else {
                     return Ok(None);
                 };
                 handle.seek(SeekFrom::Start(0))?;
                 let mut text = Vec::new();
-                let mut patched = octocode_tools_shared::large_source::Patched::new(
-                    std::io::BufReader::new(handle),
-                    &changed,
-                );
+                let mut patched =
+                    crate::large_source::Patched::new(std::io::BufReader::new(handle), &changed);
                 patched.read_to_end(&mut text)?;
                 let written = patched.written().to_vec();
                 return Ok(Some(octocode_engine::types::ServedText { text, written }));

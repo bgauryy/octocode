@@ -612,10 +612,8 @@ pub(super) async fn split_reachable(
     let split = super::super::blocking_cancellable(cancel, move |stopped| {
         let worker_count = octocode_tools_shared::workers::workers(candidates.len(), None);
         let shared_relays = std::sync::Mutex::new(HashMap::<PathBuf, bool>::new());
-        let outcomes = octocode_tools_shared::workers::each_parallel(
-            candidates,
-            worker_count,
-            |file| {
+        let outcomes =
+            octocode_tools_shared::workers::each_parallel(candidates, worker_count, |file| {
                 if stopped() {
                     return (file, true);
                 }
@@ -637,8 +635,7 @@ pub(super) async fn split_reachable(
                     }
                 }
                 (file, reached)
-            },
-        );
+            });
         let (mut kept, mut unreached) = (Vec::new(), Vec::new());
         for (file, reached) in outcomes {
             if reached {
@@ -671,36 +668,32 @@ pub(super) async fn renamed_exports(
     let renamed = super::super::blocking_cancellable(cancel, move |stopped| {
         let worker_count = octocode_tools_shared::workers::workers(files.len(), None);
         let shared_relays = std::sync::Mutex::new(HashMap::<PathBuf, bool>::new());
-        let per_file = octocode_tools_shared::workers::each_parallel(
-            files,
-            worker_count,
-            |file| {
-                if stopped() {
-                    return Vec::new();
-                }
-                let Some(content) = read_checked(&policy, &file) else {
-                    return Vec::new();
-                };
-                let mut relays = shared_relays
+        let per_file = octocode_tools_shared::workers::each_parallel(files, worker_count, |file| {
+            if stopped() {
+                return Vec::new();
+            }
+            let Some(content) = read_checked(&policy, &file) else {
+                return Vec::new();
+            };
+            let mut relays = shared_relays
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let before = relays.len();
+            let aliases = module.renamed_by(&file, &content, &mut relays);
+            if relays.len() > before {
+                let mut guard = shared_relays
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                let before = relays.len();
-                let aliases = module.renamed_by(&file, &content, &mut relays);
-                if relays.len() > before {
-                    let mut guard = shared_relays
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    for (path, verdict) in relays {
-                        guard.entry(path).or_insert(verdict);
-                    }
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for (path, verdict) in relays {
+                    guard.entry(path).or_insert(verdict);
                 }
-                aliases
-                    .into_iter()
-                    .map(|alias| Arc::new(module.relay(&file, alias)))
-                    .collect::<Vec<_>>()
-            },
-        );
+            }
+            aliases
+                .into_iter()
+                .map(|alias| Arc::new(module.relay(&file, alias)))
+                .collect::<Vec<_>>()
+        });
         per_file.into_iter().flatten().collect::<Vec<_>>()
     })
     .await?;
@@ -736,46 +729,42 @@ pub(super) async fn split_bound(
         let worker_count = octocode_tools_shared::workers::workers(files.len(), None);
         let shared_memo =
             std::sync::Mutex::new(HashMap::<(PathBuf, String), HashMap<PathBuf, bool>>::new());
-        let outcomes = octocode_tools_shared::workers::each_parallel(
-            files,
-            worker_count,
-            |file| {
-                if stopped() {
-                    return (file, true);
-                }
-                let Some(content) = read_checked(&policy, &file) else {
-                    return (file, true);
-                };
-                let Some(facts) = octocode_tools_shared::declarations::graph_facts(&content, &file)
-                else {
-                    return (file, true);
-                };
-                let bound = std::iter::once(&anchor)
-                    .chain(relays.get(&file).into_iter().flatten())
-                    .any(|module| {
-                        let key = (module.path.clone(), module.symbol.clone());
-                        let mut module_relays = shared_memo
+        let outcomes = octocode_tools_shared::workers::each_parallel(files, worker_count, |file| {
+            if stopped() {
+                return (file, true);
+            }
+            let Some(content) = read_checked(&policy, &file) else {
+                return (file, true);
+            };
+            let Some(facts) = octocode_tools_shared::declarations::graph_facts(&content, &file)
+            else {
+                return (file, true);
+            };
+            let bound = std::iter::once(&anchor)
+                .chain(relays.get(&file).into_iter().flatten())
+                .any(|module| {
+                    let key = (module.path.clone(), module.symbol.clone());
+                    let mut module_relays = shared_memo
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_default();
+                    let before = module_relays.len();
+                    let ok = module.bound_by(&file, &content, &facts, &mut module_relays);
+                    if module_relays.len() > before {
+                        let mut guard = shared_memo
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .get(&key)
-                            .cloned()
-                            .unwrap_or_default();
-                        let before = module_relays.len();
-                        let ok = module.bound_by(&file, &content, &facts, &mut module_relays);
-                        if module_relays.len() > before {
-                            let mut guard = shared_memo
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            let entry = guard.entry(key).or_default();
-                            for (path, verdict) in module_relays {
-                                entry.entry(path).or_insert(verdict);
-                            }
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let entry = guard.entry(key).or_default();
+                        for (path, verdict) in module_relays {
+                            entry.entry(path).or_insert(verdict);
                         }
-                        ok
-                    });
-                (file, bound)
-            },
-        );
+                    }
+                    ok
+                });
+            (file, bound)
+        });
         let (mut kept, mut unbound) = (Vec::new(), Vec::new());
         for (file, bound) in outcomes {
             if bound {

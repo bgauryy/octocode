@@ -37,6 +37,7 @@ pub(super) fn annotate_rows<'q>(
         output_root,
         expected_digest,
         security,
+        outlines: saved,
         ..
     } = *scope;
     let (mut files, shown_redacted) = project_files(query, layout, (scanned, facts), redacted);
@@ -56,6 +57,7 @@ pub(super) fn annotate_rows<'q>(
             expected_digest,
             outlines,
             security,
+            saved,
         )
     };
     notes.extend(enclosing_note);

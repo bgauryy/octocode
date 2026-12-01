@@ -20,7 +20,7 @@ pub(in crate::local_search) struct VerificationLines {
     /// Private-key block ranges over every line read.
     pub(in crate::local_search) key_ranges: Vec<(u32, u32)>,
     /// Neighborhood lines (1-based), each no longer than a line the search
-    /// holds whole ([`octocode_engine::security::LONG_LINE_BYTES`]).
+    /// holds whole ([`octocode_security::LONG_LINE_BYTES`]).
     pub(in crate::local_search) retained: std::collections::BTreeMap<usize, String>,
     pub(in crate::local_search) retained_bytes: usize,
     pub(in crate::local_search) lines_read: usize,
@@ -30,7 +30,7 @@ pub(in crate::local_search) struct VerificationLines {
     /// `retained` holds every line of the source.
     pub(in crate::local_search) whole_retained: bool,
     /// Wanted lines too long to keep whose rows the search itself judged
-    /// ([`octocode_engine::security::LONG_LINE_BYTES`]).
+    /// ([`octocode_security::LONG_LINE_BYTES`]).
     pub(in crate::local_search) long_lines: std::collections::BTreeSet<usize>,
 }
 
@@ -70,7 +70,7 @@ pub(in crate::local_search) fn read_verification_lines(
         // A wanted line is kept whole up to the longest the search holds
         // whole, with its line break; a longer one is the search's to judge.
         let cap = if wanted {
-            octocode_engine::security::LONG_LINE_BYTES + "\r\n".len()
+            octocode_security::LONG_LINE_BYTES + "\r\n".len()
         } else {
             MAX_PROBE_LINE_BYTES
         };
@@ -99,7 +99,7 @@ pub(in crate::local_search) fn read_verification_lines(
                 // without it is an ordinary line for the block state.
                 read.unclassified |= mentions_key;
                 tracker.push("");
-                if wanted && bytes > octocode_engine::security::LONG_LINE_BYTES {
+                if wanted && bytes > octocode_security::LONG_LINE_BYTES {
                     read.long_lines.insert(number);
                 }
                 if std::mem::take(&mut read.whole_retained) {

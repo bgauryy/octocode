@@ -52,7 +52,7 @@ const SELECTIONS = [
   // Every workspace crate in one selection: `dev-unify` (crates/runtime) gives its
   // non-test units the features `build:dev` compiles, so the tests reuse that build
   // and no crate compiles a second copy for a narrower selection.
-  ['--locked', '-p', 'octocode-native', '-p', 'octocode-runtime-base', '-p', 'octocode-tools-shared', '-p', 'octocode-tool-graph', '-p', 'octocode-tool-lsp', '-p', 'octocode-tool-github', '-p', 'octocode-tool-local', '-p', 'octocode-tool-ast', '-p', 'octocode-tool-packages', '-p', 'octocode-tool-clasify', '-p', 'octocode-github', '-p', 'octocode-io', '-p', 'octocode-cli', '-p', 'octocode-engine', '-p', 'octocode-lsp', '-p', 'octocode-contract-types', '-p', 'octocode-test-support', '--features', 'octocode-native/dev-unify'],
+  ['--locked', '-p', 'octocode-native', '-p', 'octocode-runtime-base', '-p', 'octocode-providers', '-p', 'octocode-tools-shared', '-p', 'octocode-tool-graph', '-p', 'octocode-tool-lsp', '-p', 'octocode-tool-github', '-p', 'octocode-tool-local', '-p', 'octocode-tool-ast', '-p', 'octocode-tool-packages', '-p', 'octocode-tool-clasify', '-p', 'octocode-github', '-p', 'octocode-io', '-p', 'octocode-cli', '-p', 'octocode-engine', '-p', 'octocode-syntax', '-p', 'octocode-security', '-p', 'octocode-lsp', '-p', 'octocode-contract-types', '-p', 'octocode-test-support', '--features', 'octocode-native/dev-unify'],
 ];
 
 // What nextest runs, one process per test: each is a literal piece of a test's name. libtest's
@@ -96,6 +96,7 @@ const PROCESS_TESTS = [
   'a_rustup_proxy_resolves_only_when_the_toolchain_rustup_selects_ships_the_component',
   'a_toolchain_matched_rustup_component_wins_over_the_managed_install',
   'auth::discovery::tests',
+  'auth::discovery::containment_tests',
   'auth_discovery::',
   // Writers re-executed from this test binary, sharing one disk budget.
   'cache::tests::capacity::independent_processes_share_one_disk_budget',

@@ -141,11 +141,11 @@ fn the_row_states_declarations_line_first_before_its_hits() {
             }),
         );
         let mut page = serde_json::json!({ "files": rows });
-        octocode_tools_shared::gh_shared::pick_rows(
+        crate::gh_shared::pick_rows(
             &mut page,
             "files",
             crate::gh_search_code::CODE_ROW_ID,
-            &octocode_tools_shared::gh_shared::field_names(&query.fields),
+            &crate::gh_shared::field_names(&query.fields),
         );
         page["files"][0].take()
     };

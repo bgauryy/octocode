@@ -2,14 +2,13 @@
 
 use super::{Daemon, MAX_REQUEST_BYTES};
 use crate::cli::output::Printed;
+use crate::cli::serve::pool::{ManagedRuntime, RuntimeLease};
 use crate::cli::serve::runs_on_server;
 use crate::cli::serve::unix::frames::{
     Backlog, Frames, Gone, MCP, MCP_ERROR, PREWARM, progress_scope,
 };
 use crate::cli::serve::unix::identity::own_process_identity;
 use crate::cli::serve::unix::read_line_bounded;
-use crate::cli::serve::unix::served::Served;
-use crate::cli::serve::unix::sockets::{server_socket_count, touch};
 use crate::cli::serve::unix::surface::Surface;
 use octocode_native::runtime::RuntimeError;
 use octocode_native::runtime::error::McpResult;
@@ -75,14 +74,9 @@ pub(in crate::cli::serve::unix) async fn handle(
         return false;
     };
     asked();
-    touch(&daemon.socket);
     // The language servers of every server process of this user share one
-    // memory budget: each request restates how many there are.
-    if let Some(dir) = daemon.socket.parent() {
-        daemon
-            .lsp_pool
-            .share_memory_budget(server_socket_count(dir));
-    }
+    // memory budget; refresh socket liveness and count when due.
+    daemon.refresh_socket_metadata();
     let request = serde_json::from_str::<Value>(&line);
     if let Ok(request) = &request
         && request["stop"] == true
@@ -134,9 +128,9 @@ async fn answer(
     // notices it raises, and only those, go in its reply.
     let (notices, backlog) = progress_scope();
     let left = std::cell::Cell::new(false);
-    let running = std::cell::RefCell::new(None::<std::rc::Rc<Served>>);
+    let running = std::cell::RefCell::new(None::<std::sync::Arc<ManagedRuntime>>);
     let work = async {
-        let (served, surface, asked) = match served(daemon, request).await {
+        let (lease, surface, asked) = match served(daemon, request).await {
             Ok(served) => served,
             Err(reason) => return Some(json!({ "fallback": reason })),
         };
@@ -150,15 +144,13 @@ async fn answer(
             input,
         } = asked
         else {
-            served
-                .runtime
-                .prewarm_lsp_workspace(&tokio::runtime::Handle::current());
+            lease.prewarm_lsp_workspace(&tokio::runtime::Handle::current());
             return Some(json!({ "prewarmed": true }));
         };
         let query = input.clone();
         // The client's directory, which `served` read.
         let cwd = request["cwd"].as_str().map(PathBuf::from);
-        let runtime = &served.runtime;
+        let runtime = &*lease;
         let admitted = match surface {
             Surface::Cli => runtime.admit(id.to_owned()),
             Surface::Mcp => runtime.admit_with(id.to_owned(), None),
@@ -166,7 +158,7 @@ async fn answer(
         let result = match admitted {
             Err(error) => Err(error),
             Ok(admission) => {
-                *running.borrow_mut() = Some(std::rc::Rc::clone(&served));
+                *running.borrow_mut() = Some(std::sync::Arc::clone(lease.managed()));
                 let channel = match surface {
                     Surface::Cli => octocode_native::runtime::Channel::Cli,
                     Surface::Mcp => octocode_native::runtime::Channel::Mcp,
@@ -193,8 +185,8 @@ async fn answer(
     };
     let cancel = || {
         left.set(true);
-        if let Some(served) = running.borrow().as_ref() {
-            served.runtime.requests.cancel(id);
+        if let Some(managed) = running.borrow().as_ref() {
+            managed.runtime.requests.cancel(id);
         }
     };
     attended(work, client, frames, &backlog, cancel)
@@ -216,12 +208,12 @@ fn mcp_reply(result: Result<McpResult, RuntimeError>) -> Value {
     }
 }
 
-/// The runtime, surface and ask of `request`, or why this server does not
+/// The runtime lease, surface and ask of `request`, or why this server does not
 /// run it.
 async fn served(
     daemon: &Daemon,
     request: &mut Value,
-) -> Result<(std::rc::Rc<Served>, Surface, Asked), String> {
+) -> Result<(RuntimeLease, Surface, Asked), String> {
     let (Some(surface), Some(cwd), Some(identity), Ok(env)) = (
         request["surface"].as_str().and_then(Surface::parse),
         request["cwd"].as_str().map(PathBuf::from),

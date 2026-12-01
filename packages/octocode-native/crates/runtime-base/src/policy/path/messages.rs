@@ -26,7 +26,7 @@ impl PathPolicy {
             // The caller's own spelling, with any credential-shaped name
             // replaced as a listing shows it.
             let typed = input.to_string_lossy().into_owned();
-            octocode_engine::security::sanitizer::sanitize_leaf(&typed)
+            octocode_security::sanitizer::sanitize_leaf(&typed)
                 .ok()
                 .flatten()
                 .unwrap_or(typed)

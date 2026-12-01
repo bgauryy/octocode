@@ -15,7 +15,7 @@ use octocode_contract_types::ErrorCode;
 use octocode_engine::graph::{GraphFactCode, GraphFactsDocument};
 use octocode_lsp::resolver::canonical_symbol_name;
 use octocode_lsp::types::{LspCodeSnippet, LspExactPosition, LspRange};
-use octocode_engine::signatures::TYPE_DECLARATION_KINDS;
+use octocode_syntax::signatures::TYPE_DECLARATION_KINDS;
 use std::collections::BTreeSet;
 use std::future::Future;
 

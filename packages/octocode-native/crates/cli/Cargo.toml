@@ -21,11 +21,13 @@ name = "integration"
 path = "tests/main.rs"
 
 [dependencies]
-octocode-io = { path = "../io" }
+octocode-io = { path = "../io", features = ["http"] }
 octocode-native = { path = "../runtime" }
 octocode-runtime-base = { path = "../runtime-base" }
+octocode-providers = { path = "../providers" }
 octocode-contract-types = { path = "../contract-types" }
 octocode-engine = { path = "../engine" }
+octocode-security = { path = "../security" }
 octocode-lsp = { path = "../lsp" }
 octocode-github = { path = "../github" }
 clap = { version = "4", features = ["derive", "string"] }
@@ -41,7 +43,7 @@ futures-util = { workspace = true }
 tokio-util = { workspace = true }
 url = { workspace = true }
 flate2 = { workspace = true }
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 reqwest = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "net", "io-util", "io-std", "time", "process"] }
 hyper = { workspace = true, features = ["http1", "server"] }

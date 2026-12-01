@@ -199,10 +199,7 @@ pub(super) fn scan_row(snippet: &octocode_lsp::types::LspCodeSnippet) -> Value {
 /// Flag an `implementation` row incomplete when `extra` scan declarations
 /// stand beside the answer. Each row's `source` and `partialReasons` state
 /// it; the reason's meaning lives in the contract.
-pub(super) fn flag_scan_only(
-    row: &mut Value,
-    extra: &[octocode_lsp::types::LspCodeSnippet],
-) {
+pub(super) fn flag_scan_only(row: &mut Value, extra: &[octocode_lsp::types::LspCodeSnippet]) {
     if !extra.is_empty() && row.get("errorCode").is_none() {
         octocode_runtime_base::response::paging::mark_partial(row, SCAN_ONLY, &[]);
     }

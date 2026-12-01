@@ -8,14 +8,14 @@ use super::snapshot::directory_source_digest;
 use super::stream::PageFill;
 use super::types::{Scan, ScannedFile, Scope};
 use super::{demand, file_list, match_price};
-use octocode_engine::structural::{
-    FileMatches, PageStarts, StructuralDetailedMatch, StructuralDiagnostic,
-    StructuralSearchDetailedFileResult, StructuralSearchFilesOptions,
-};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_runtime_base::policy::prune;
 use octocode_runtime_base::response::result::ToolError;
+use octocode_syntax::structural::{
+    FileMatches, PageStarts, StructuralDetailedMatch, StructuralDiagnostic,
+    StructuralSearchDetailedFileResult, StructuralSearchFilesOptions,
+};
 use octocode_tools_shared::ast_rule::has_extension_in;
 use octocode_tools_shared::test_code::Scoped;
 
@@ -52,7 +52,7 @@ pub(super) fn scan_file(
     let (admitted, shown) = super::super::source::admitted_for_match(canonical, &bytes, &mut maps)?;
     let source = admitted.text();
     let source_path = canonical.to_string_lossy();
-    let mut r = octocode_engine::structural::search_detailed(
+    let mut r = octocode_syntax::structural::search_detailed(
         source,
         &source_path,
         super::super::language::parser_override(canonical, scope.language.as_deref()).as_deref(),
@@ -64,7 +64,7 @@ pub(super) fn scan_file(
         // A rule that does not parse as a rule names its bad key; no syntax
         // tree shows a rule's keys.
         return Err(
-            if diagnostic.code == octocode_engine::structural::RULE_INVALID {
+            if diagnostic.code == octocode_syntax::structural::RULE_INVALID {
                 error
             } else {
                 tree_repair(error, q, scope)
@@ -76,7 +76,7 @@ pub(super) fn scan_file(
     if let Some(region) = q.scope() {
         super::super::region::select(region, source, &mut r.matches)?;
     }
-    let mut binder = octocode_engine::structural::SourceBinder::with_budget(&admitted, maps);
+    let mut binder = octocode_syntax::structural::SourceBinder::with_budget(&admitted, maps);
     for matched in &mut r.matches {
         binder.bind_match(matched).map_err(|error| match error {
             octocode_engine::text::analysis::SourceError::LimitExceeded(limit) => {
@@ -86,7 +86,7 @@ pub(super) fn scan_file(
         })?;
     }
     if let Some(shown) = &shown {
-        octocode_engine::structural::restore_texts(&mut r.matches, source, shown);
+        octocode_syntax::structural::restore_texts(&mut r.matches, source, shown);
     }
     // A test-code scope keeps one side of a single file's matches too.
     let mut test_code_excluded = octocode_engine::types::TestCodeExcluded::default();
@@ -160,6 +160,7 @@ fn source_limit_error(q: MatchQuery<'_>, file: &std::path::Path, limit: &str) ->
 /// budget cuts it, or with `through` the candidates before that position,
 /// from the first, as an explicit file window the engine never cuts by time
 /// (what a ranked scan lost, [`super::standing`]).
+#[cfg(test)]
 pub(super) fn scan_directory(
     q: MatchQuery<'_>,
     scope: &Scope,
@@ -167,7 +168,28 @@ pub(super) fn scan_directory(
     cancel: &dyn CancellationCheck,
     through: Option<u32>,
 ) -> Result<Scan, ToolError> {
-    scan_directory_keeping(q, scope, paths, cancel, through, Keeps::Page(None))
+    scan_directory_with_index(q, scope, paths, cancel, through, None)
+}
+
+pub(super) fn scan_directory_with_index(
+    q: MatchQuery<'_>,
+    scope: &Scope,
+    paths: &PathPolicy,
+    cancel: &dyn CancellationCheck,
+    through: Option<u32>,
+    index_store: Option<
+        &std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>,
+    >,
+) -> Result<Scan, ToolError> {
+    scan_directory_keeping_with_index(
+        q,
+        scope,
+        paths,
+        cancel,
+        through,
+        Keeps::Page(None),
+        index_store,
+    )
 }
 
 /// What a directory scan keeps of its matches: what the page shows, or a
@@ -177,7 +199,7 @@ pub(super) enum Keeps {
     /// The page's own demand ([`demand`]): its rows are priced. With the
     /// page's budget, a content window in walk order ends at a start of its
     /// pages ([`super::stream::PageFill`], and
-    /// [`octocode_engine::structural::PagedWindow`]): its pages are whole,
+    /// [`octocode_syntax::structural::PagedWindow`]): its pages are whole,
     /// and the next window's page 1 follows its last.
     Page(Option<usize>),
     /// Each file's match count: a census that states how many.
@@ -187,7 +209,6 @@ pub(super) enum Keeps {
     First,
 }
 
-/// [`scan_directory`] keeping what `keeps` asks for.
 pub(super) fn scan_directory_keeping(
     q: MatchQuery<'_>,
     scope: &Scope,
@@ -195,6 +216,22 @@ pub(super) fn scan_directory_keeping(
     cancel: &dyn CancellationCheck,
     through: Option<u32>,
     keeps: Keeps,
+) -> Result<Scan, ToolError> {
+    scan_directory_keeping_with_index(q, scope, paths, cancel, through, keeps, None)
+}
+
+/// [`scan_directory_keeping`], with optional persistent trigram pack store
+/// `index_store`.
+pub(super) fn scan_directory_keeping_with_index(
+    q: MatchQuery<'_>,
+    scope: &Scope,
+    paths: &PathPolicy,
+    cancel: &dyn CancellationCheck,
+    through: Option<u32>,
+    keeps: Keeps,
+    index_store: Option<
+        &std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>,
+    >,
 ) -> Result<Scan, ToolError> {
     #[cfg(test)]
     DIRECTORY_SCANS
@@ -323,9 +360,10 @@ pub(super) fn scan_directory_keeping(
         &walk,
         (&scope.canonical, paths),
         &scan_options,
+        index_store,
         &|| cancel.check().is_err(),
         |share| {
-            octocode_engine::structural::search_files_shared(
+            octocode_syntax::structural::search_files_shared(
                 options,
                 match keeps {
                     Keeps::Page(_) => demand(
@@ -333,14 +371,14 @@ pub(super) fn scan_directory_keeping(
                         &price,
                         page_budget.map(|_| (&page_starts as &PageStarts<'_>, carry > 0)),
                     ),
-                    Keeps::Counts => octocode_engine::structural::StructuralDemand::Count,
-                    Keeps::First => octocode_engine::structural::StructuralDemand::Exists,
+                    Keeps::Counts => octocode_syntax::structural::StructuralDemand::Count,
+                    Keeps::First => octocode_syntax::structural::StructuralDemand::Exists,
                 },
                 (
                     &admit,
                     scoped
                         .as_ref()
-                        .map(|_| &keep_line as &octocode_engine::structural::KeepLine),
+                        .map(|_| &keep_line as &octocode_syntax::structural::KeepLine),
                 ),
                 &|path| parser_extension(scope, path),
                 &stop,

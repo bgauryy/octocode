@@ -7,7 +7,6 @@
     },
     "engine": {
       "crates/engine/src/deep_stack.rs": 1,
-      "crates/engine/src/fact_scan/evaluate/ordered.rs": 1,
       "crates/engine/src/search/text_search/pcre2.rs": 1
     },
     "github": {
@@ -28,12 +27,15 @@
       "crates/lsp/src/transport/connection/shared.rs": 1,
       "crates/lsp/src/transport/connection/tasks.rs": 1
     },
+    "providers": {
+      "crates/providers/src/github/auth/discovery.rs": 1,
+      "crates/providers/src/github/login/refresh.rs": 1
+    },
     "runtime": {
       "crates/runtime/src/runtime/engine/cursors.rs": 1
     },
-    "runtime-base": {
-      "crates/runtime-base/src/providers/github/auth/discovery.rs": 1,
-      "crates/runtime-base/src/providers/github/login/refresh.rs": 1
+    "syntax": {
+      "crates/syntax/src/fact_scan/evaluate/ordered.rs": 1
     },
     "tool-clasify": {
       "crates/tool-clasify/src/clasify/sections/store.rs": 1
@@ -47,7 +49,6 @@
     },
     "tool-lsp": {
       "crates/tool-lsp/src/lsp_search/ops/diagnostics.rs": 1,
-      "crates/tool-lsp/src/lsp_search/prewarm/workspace.rs": 1,
       "crates/tool-lsp/src/lsp_search/recovery.rs": 1
     },
     "tool-packages": {
@@ -69,7 +70,6 @@
     "engine": {
       "crates/engine/src/scan_budget.rs": 1,
       "crates/engine/src/search/pcre2_ranges.rs": 2,
-      "crates/engine/src/signatures/extractor/parse.rs": 1,
       "crates/engine/src/stamp.rs": 1
     },
     "github": {
@@ -83,6 +83,15 @@
       "crates/lsp/src/pool/state.rs": 1,
       "crates/lsp/src/spawn_limits.rs": 1
     },
+    "providers": {
+      "crates/providers/src/classification/gate.rs": 2,
+      "crates/providers/src/github/auth/discovery.rs": 1,
+      "crates/providers/src/github/auth/home_store.rs": 1,
+      "crates/providers/src/github/login.rs": 2,
+      "crates/providers/src/github/login/device.rs": 1,
+      "crates/providers/src/github/login/http.rs": 1,
+      "crates/providers/src/github/login/refresh.rs": 1
+    },
     "runtime": {
       "crates/runtime/src/runtime/auth.rs": 1,
       "crates/runtime/src/runtime/engine/construction.rs": 1,
@@ -93,14 +102,10 @@
       "crates/runtime-base/src/cache/disk/capacity.rs": 1,
       "crates/runtime-base/src/config/edit.rs": 1,
       "crates/runtime-base/src/execution/lifecycle.rs": 1,
-      "crates/runtime-base/src/execution/limits.rs": 2,
-      "crates/runtime-base/src/providers/classification/gate.rs": 2,
-      "crates/runtime-base/src/providers/github/auth/discovery.rs": 1,
-      "crates/runtime-base/src/providers/github/auth/home_store.rs": 1,
-      "crates/runtime-base/src/providers/github/login.rs": 2,
-      "crates/runtime-base/src/providers/github/login/device.rs": 1,
-      "crates/runtime-base/src/providers/github/login/http.rs": 1,
-      "crates/runtime-base/src/providers/github/login/refresh.rs": 1
+      "crates/runtime-base/src/execution/limits.rs": 2
+    },
+    "syntax": {
+      "crates/syntax/src/signatures/extractor/parse.rs": 1
     },
     "tool-clasify": {
       "crates/tool-clasify/src/clasify/sections/store.rs": 1
@@ -126,9 +131,6 @@
     }
   },
   "clippy::disallowed_methods(std::thread::sleep)": {
-    "engine": {
-      "crates/engine/src/fact_scan/evaluate/ordered.rs": 1
-    },
     "github": {
       "crates/github/src/budget/key_state/facts.rs": 1
     },
@@ -151,11 +153,11 @@
     "github": {
       "crates/github/src/budget.rs": 1
     },
-    "runtime-base": {
-      "crates/runtime-base/src/providers/classification/transport/request.rs": 1,
-      "crates/runtime-base/src/providers/github/auth/discovery.rs": 1,
-      "crates/runtime-base/src/providers/github/login/device.rs": 1,
-      "crates/runtime-base/src/providers/github/login/refresh.rs": 1
+    "providers": {
+      "crates/providers/src/classification/transport/request.rs": 1,
+      "crates/providers/src/github/auth/discovery.rs": 1,
+      "crates/providers/src/github/login/device.rs": 1,
+      "crates/providers/src/github/login/refresh.rs": 1
     },
     "tool-github": {
       "crates/tool-github/src/gh_structure/materialize/snapshot.rs": 1
@@ -178,8 +180,8 @@
     "lsp": {
       "crates/lsp/src/client/server_process.rs": 1
     },
-    "runtime-base": {
-      "crates/runtime-base/src/providers/github/auth/discovery.rs": 1
+    "providers": {
+      "crates/providers/src/github/auth/discovery.rs": 1
     },
     "tool-lsp": {
       "crates/tool-lsp/src/lsp_search/ops/diagnostics.rs": 1

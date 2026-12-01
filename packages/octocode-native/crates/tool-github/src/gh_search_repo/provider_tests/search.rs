@@ -446,18 +446,18 @@ async fn search_failures_lead_to_their_repair() {
     // owner, beside the owner's own listing.
     assert_eq!(
         missing.hints,
-        [octocode_tools_shared::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
+        [crate::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
     );
     let next = missing.calls.expect("find");
     assert_eq!(
         next["findRepository"]["input"]["queries"][0],
         json!({"keywords":["missing"],"operation":"search",
-            "limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+            "limit":crate::gh_shared::RECOVERY_LIMIT}),
         "{next}"
     );
     assert_eq!(
         next["findRepository2"]["input"]["queries"][0],
-        json!({"operation":"list","owner":"o","limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+        json!({"operation":"list","owner":"o","limit":crate::gh_shared::RECOVERY_LIMIT}),
         "{next}"
     );
 }

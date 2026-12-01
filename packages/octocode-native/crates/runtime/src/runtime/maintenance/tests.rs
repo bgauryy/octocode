@@ -202,8 +202,8 @@ fn maintenance_prunes_expired_store_entries_and_keeps_live_ones() {
 #[test]
 fn response_cache_controls_retire_answers_with_lost_provider_headers() {
     use octocode_github::{ProviderAnswer, SavedAnswer, SavedAnswers};
+    use octocode_providers::saved_answers::KeptAnswers;
     use octocode_runtime_base::cache::Directory;
-    use octocode_runtime_base::providers::saved_answers::KeptAnswers;
 
     let home = tempfile::tempdir().unwrap();
     // Historical layout omitted Vary in registry answers and every OSV header.
@@ -313,7 +313,7 @@ fn age(path: &Path, by: Duration) {
 fn url_captures_past_their_retention_are_removed() {
     let home = tempfile::tempdir().unwrap();
     let retention = Duration::from_secs(60 * 60);
-    let root = octocode_tools_shared::source_capture::url::capture_root(home.path());
+    let root = octocode_tool_clasify::source_capture::url::capture_root(home.path());
     let expired = root.join("expired");
     let live = root.join("live");
     for capture in [&expired, &live] {
@@ -385,5 +385,165 @@ async fn a_live_runtime_sweeps_a_stale_snapshot_when_the_gate_reopens() {
     assert!(
         periodic.task.lock().unwrap().is_none(),
         "close ends the sweep task"
+    );
+}
+
+fn unused_dead_pid() -> u32 {
+    (4_000_000_001..4_000_001_000)
+        .find(|&pid| {
+            pid != std::process::id() && !octocode_runtime_base::process_status::is_alive(pid)
+        })
+        .expect("unused pid")
+}
+
+#[test]
+fn maintenance_sweeps_scip_dead_pid_stages_ratelimit_empty_materialize_and_local_index_packs() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let now = SystemTime::now();
+    let dead_pid = unused_dead_pid();
+    let live_pid = std::process::id();
+
+    // 1. `<graph>/scip/`: dead-PID `.tmp` and expired `.scip` removed; live-PID `.tmp` and fresh `.scip` kept.
+    let scip_dir =
+        octocode_lsp::scip_run::scip_cache_root(&home.join(".octocode/graph")).join("tag");
+    fs::create_dir_all(&scip_dir).unwrap();
+    let dead_scip_tmp = scip_dir.join(format!("deadkey.{dead_pid}.tmp"));
+    let live_scip_tmp = scip_dir.join(format!("livekey.{live_pid}.tmp"));
+    let expired_scip = scip_dir.join("expiredkey.scip");
+    let expired_scip_lock = scip_dir.join("expiredkey.lock");
+    let fresh_scip = scip_dir.join("freshkey.scip");
+    for file in [
+        &dead_scip_tmp,
+        &live_scip_tmp,
+        &expired_scip,
+        &expired_scip_lock,
+        &fresh_scip,
+    ] {
+        fs::write(file, b"scip").unwrap();
+    }
+    let expired_scip_time = now
+        - octocode_runtime_base::cache::LocalIndexStore::default_max_age()
+        - Duration::from_secs(60);
+    for file in [&expired_scip, &expired_scip_lock] {
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(expired_scip_time)
+            .unwrap();
+    }
+
+    // 2. `tmp/clone-tmp` and `tmp/materialize-git`: dead-PID dirs removed, live-PID dirs preserved.
+    let clone_tmp = octocode_tool_github::gh_git::stage_root(&home);
+    let dead_clone = clone_tmp.join(format!("deadbeef-repo-{dead_pid}-1"));
+    let live_clone = clone_tmp.join(format!("deadbeef-repo-{live_pid}-2"));
+    fs::create_dir_all(&dead_clone).unwrap();
+    fs::create_dir_all(&live_clone).unwrap();
+    fs::write(dead_clone.join("pack"), b"x").unwrap();
+    fs::write(live_clone.join("pack"), b"x").unwrap();
+
+    let mat_git = home.join("tmp/materialize-git");
+    let dead_mat = mat_git.join(format!("{dead_pid}-1"));
+    let live_mat = mat_git.join(format!("{live_pid}-2"));
+    fs::create_dir_all(&dead_mat).unwrap();
+    fs::create_dir_all(&live_mat).unwrap();
+    fs::write(dead_mat.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+    fs::write(live_mat.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+
+    // 3. `tmp/ratelimit` expired vs fresh + empty `tmp/materialize` parent dirs.
+    let ratelimit = home.join("tmp/ratelimit");
+    fs::create_dir_all(&ratelimit).unwrap();
+    let expired_rl = ratelimit.join("expired.json");
+    let fresh_rl = ratelimit.join("fresh.json");
+    fs::write(&expired_rl, b"{}").unwrap();
+    fs::write(&fresh_rl, b"{}").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&expired_rl)
+        .unwrap()
+        .set_modified(now - INTERVAL - Duration::from_secs(60))
+        .unwrap();
+
+    let empty_materialize = home.join("tmp/materialize/trees/empty-owner/empty-repo");
+    fs::create_dir_all(&empty_materialize).unwrap();
+
+    // 4. `local-index-v2` `.pack` for a deleted workspace + `Directory::RETIRED`.
+    let retired = home.join("cache/local-index-v1");
+    fs::create_dir_all(&retired).unwrap();
+    fs::write(retired.join("old.bin"), b"legacy").unwrap();
+
+    let deleted_ws = temp.path().join("deleted_ws");
+    fs::create_dir_all(deleted_ws.join(".git")).unwrap();
+    let deleted_file = deleted_ws.join("lib.rs");
+    fs::write(&deleted_file, "pub fn gone() {}\n").unwrap();
+    use octocode_engine::search::trigram_index::{
+        IndexPersistence, PersistedFileIndex, PersistedFilter,
+    };
+    let index_root = home.join("cache/local-index-v2");
+    let index_store = octocode_runtime_base::cache::LocalIndexStore::new(index_root.clone());
+    index_store.record_file(
+        &deleted_file,
+        PersistedFileIndex {
+            file_name: "lib.rs".to_owned(),
+            stamp: octocode_engine::stamp::SourceStamp {
+                size: 16,
+                modified_ns: 1,
+                changed_ns: 1,
+                inode: 1,
+            },
+            ascii_only: true,
+            judged_masked: Some(0),
+            line_count: Some(1),
+            sha256: Some([1; 32]),
+            filter: PersistedFilter::Sorted(vec![1, 2].into_boxed_slice()),
+        },
+    );
+    index_store.flush();
+    fs::remove_dir_all(&deleted_ws).unwrap();
+
+    assert!(run_if_due_at(&home, INTERVAL, now));
+
+    assert!(!dead_scip_tmp.exists(), "dead-PID SCIP .tmp must be swept");
+    assert!(live_scip_tmp.exists(), "live-PID SCIP .tmp must be kept");
+    assert!(!expired_scip.exists(), "expired .scip must be swept");
+    assert!(
+        !expired_scip_lock.exists(),
+        "expired .scip lock must be swept"
+    );
+    assert!(fresh_scip.exists(), "fresh .scip must be kept");
+
+    assert!(
+        !dead_clone.exists(),
+        "dead-PID clone-tmp stage must be swept"
+    );
+    assert!(live_clone.exists(), "live-PID clone-tmp stage must be kept");
+    assert!(
+        !dead_mat.exists(),
+        "dead-PID materialize-git stage must be swept"
+    );
+    assert!(
+        live_mat.exists(),
+        "live-PID materialize-git stage must be kept"
+    );
+
+    assert!(
+        !expired_rl.exists(),
+        "expired ratelimit entry must be swept"
+    );
+    assert!(fresh_rl.exists(), "fresh ratelimit entry must be kept");
+    assert!(
+        !home.join("tmp/materialize").exists(),
+        "empty materialize directory tree must be pruned"
+    );
+    assert!(!retired.exists(), "retired cache directory must be swept");
+    let remaining_ws_dirs: Vec<_> = fs::read_dir(&index_root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|ft| ft.is_dir()))
+        .collect();
+    assert!(
+        remaining_ws_dirs.is_empty(),
+        "deleted workspace pack dir must be pruned: {remaining_ws_dirs:?}"
     );
 }

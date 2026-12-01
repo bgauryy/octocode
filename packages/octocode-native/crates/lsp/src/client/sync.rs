@@ -4,9 +4,9 @@
 use super::open_documents::{DiskCheck, content_digest};
 use super::project_loads::{PendingLoad, project_key};
 use super::{CallId, NativeLspClient, OPEN_READY_TIMEOUT_MS, OPEN_SETTLE_MS};
-use octocode_engine::error::{Error, Result};
 use crate::transport::{JsonRpcConnection, Readiness};
 use crate::uri::path_to_uri;
+use octocode_engine::error::{Error, Result};
 use serde_json::json;
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -185,7 +185,10 @@ impl NativeLspClient {
         };
 
         let notification = if next_version == 1 {
-            let extension = format!(".{}", octocode_engine::text::extension_of(&file_path, true, ""));
+            let extension = format!(
+                ".{}",
+                octocode_engine::text::extension_of(&file_path, true, "")
+            );
             let language_id = self
                 .inner
                 .config

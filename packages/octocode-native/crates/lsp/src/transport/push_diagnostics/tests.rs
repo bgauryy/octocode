@@ -186,3 +186,22 @@ fn push_diagnostics_ignores_notifications_for_other_documents() {
         assert_eq!(report["items"][0]["message"], "target");
     });
 }
+
+/// `storage.cache = false`: the transport records a publish outside the
+/// call's cache-bypass scope, and the bypassed call still reads it.
+#[test]
+fn a_bypassed_call_reads_the_report_its_server_published() {
+    let store = PushDiagnosticsStore::new();
+    store.record(json!({
+        "uri": "file:///workspace/bypass.ts",
+        "version": 1,
+        "diagnostics": [{ "message": "published" }]
+    }));
+    let report = octocode_io::memo::with_cache_bypass(true, || {
+        store.report("file:///workspace/bypass.ts", Some(1), false)
+    });
+    assert_eq!(
+        report.expect("the report")["items"][0]["message"],
+        "published"
+    );
+}

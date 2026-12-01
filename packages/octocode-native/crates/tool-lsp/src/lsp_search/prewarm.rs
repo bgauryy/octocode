@@ -34,9 +34,7 @@ use std::time::{Duration, Instant};
 #[must_use]
 pub fn prewarm_capacity() -> usize {
     let by_mem = octocode_engine::memory::MEMORY.limit() / (64 * 1024 * 1024);
-    by_mem
-        .min(octocode_engine::cpu::host().share())
-        .clamp(3, 8)
+    by_mem.min(octocode_engine::cpu::host().share()).clamp(3, 8)
 }
 
 /// A pooled server may have exited or been evicted; retry its prewarm after

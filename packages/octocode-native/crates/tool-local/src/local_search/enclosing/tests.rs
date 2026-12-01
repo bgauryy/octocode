@@ -165,7 +165,15 @@ fn rows(outline: &Outline) -> Vec<Row> {
     outline
         .declarations
         .iter()
-        .map(|d| (d.kind.clone(), d.name.clone(), d.line, d.from.0, d.end))
+        .map(|d| {
+            (
+                d.kind.as_str().to_owned(),
+                d.name.as_str().to_owned(),
+                d.line,
+                d.from.0,
+                d.end,
+            )
+        })
         .collect()
 }
 
@@ -304,10 +312,10 @@ fn files_over_the_enclosing_cap_are_not_outlined() {
     let path = std::path::Path::new("big.rs");
     let line = "fn f() {}\n";
     let at_cap = line.repeat(ENCLOSING_MAX_BYTES / line.len());
-    assert!(outline_of(at_cap.as_bytes(), path, &security).is_some());
+    assert!(outline_of(at_cap.as_bytes(), path, &security, None).is_some());
     let over = format!("{at_cap}{line}{line}");
     assert!(over.len() > ENCLOSING_MAX_BYTES);
-    assert!(outline_of(over.as_bytes(), path, &security).is_none());
+    assert!(outline_of(over.as_bytes(), path, &security, None).is_none());
 }
 
 /// A hit inside a method names the method and lists the declarations

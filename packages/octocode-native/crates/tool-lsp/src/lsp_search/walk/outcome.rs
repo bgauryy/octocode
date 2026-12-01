@@ -123,7 +123,7 @@ fn shown_word(paths: &PathPolicy, piece: &str) -> String {
 /// `next.continueWalk` that re-anchors on the first parent whose children
 /// were dropped, and `next.continueWalk2…N` for every other such parent
 /// (every page walks the same graph, so earlier pages would repeat them). A
-/// node whose results were cut to [`MAX_HIERARCHY_FAN_OUT`] resumes the same
+/// node whose results were cut to [`super::MAX_HIERARCHY_FAN_OUT`] resumes the same
 /// way: re-anchored, it lists every result. A walk whose last level the
 /// row's scope left out whole leads to the call that lists it
 /// ([`offer_excluded_frontier`]).

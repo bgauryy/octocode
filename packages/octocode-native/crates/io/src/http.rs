@@ -7,9 +7,12 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 mod date;
+#[cfg(feature = "http")]
 mod failure;
+#[cfg(feature = "http")]
 mod trust;
 pub use date::parse_http_date;
+#[cfg(feature = "http")]
 pub use failure::SendFailure;
 
 /// The first Age list member, in seconds. Overflow remains old rather than
@@ -33,6 +36,7 @@ pub fn parse_delta_seconds(value: &str) -> Option<u64> {
 
 /// Add the successful request's elapsed time to its upstream Age. HTTP Age
 /// uses whole seconds; round up so a subsecond delay never extends freshness.
+#[cfg(feature = "http")]
 pub fn account_response_delay(headers: &mut reqwest::header::HeaderMap, delay: Duration) {
     use reqwest::header::{AGE, HeaderValue};
     let origin_age = headers
@@ -47,11 +51,13 @@ pub fn account_response_delay(headers: &mut reqwest::header::HeaderMap, delay: D
 }
 
 /// A configured trust store or HTTP client could not be initialized.
+#[cfg(feature = "http")]
 #[derive(Debug)]
 pub enum ClientError {
     TrustStore(std::io::Error),
     Tls(reqwest::Error),
 }
+#[cfg(feature = "http")]
 impl std::fmt::Display for ClientError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -60,6 +66,7 @@ impl std::fmt::Display for ClientError {
         }
     }
 }
+#[cfg(feature = "http")]
 impl std::error::Error for ClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -143,6 +150,7 @@ pub const NETWORK_ENV: &[&str] = &[
 
 /// Whether `policy` bypasses every proxy. A pinned name always connects
 /// directly: a proxy would resolve it again and silently bypass the pin.
+#[cfg(feature = "http")]
 fn connects_directly(policy: &ClientPolicy) -> bool {
     policy.proxy == Proxy::Direct || policy.resolve.is_some()
 }
@@ -153,6 +161,7 @@ fn connects_directly(policy: &ClientPolicy) -> bool {
 /// environment settings the client does, so a failure names the route it
 /// took. A lookup of the operating system's settings, so call it only on a
 /// failure.
+#[cfg(feature = "http")]
 #[must_use]
 pub fn proxy_in_effect(policy: &ClientPolicy, url: &str) -> Option<String> {
     if connects_directly(policy) {
@@ -165,6 +174,7 @@ pub fn proxy_in_effect(policy: &ClientPolicy, url: &str) -> Option<String> {
 }
 
 /// The proxy `matcher` routes `url` through, without its userinfo.
+#[cfg(feature = "http")]
 fn named_proxy(matcher: &hyper_util::client::proxy::matcher::Matcher, url: &str) -> Option<String> {
     let target = url.parse::<http::Uri>().ok()?;
     let proxy = matcher.intercept(&target)?;
@@ -179,6 +189,7 @@ fn named_proxy(matcher: &hyper_util::client::proxy::matcher::Matcher, url: &str)
 
 /// Build a client for `policy`, adding configured PEM roots to the platform
 /// store. An unreadable or malformed explicit trust store fails construction.
+#[cfg(feature = "http")]
 pub fn client(policy: &ClientPolicy) -> Result<reqwest::Client, ClientError> {
     #[cfg_attr(
         octocode_clippy_ratchet,

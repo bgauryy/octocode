@@ -94,11 +94,14 @@ impl JudgeGate {
             // A literal the extractor cut inside a character is a prefix
             // through its last whole character.
             let bytes = literal.as_bytes();
-            let text = match std::str::from_utf8(bytes) {
+            let text = match simdutf8::basic::from_utf8(bytes) {
                 Ok(text) => text,
-                Err(error) => {
+                Err(_) => {
                     cut = true;
-                    std::str::from_utf8(&bytes[..error.valid_up_to()]).ok()?
+                    let valid = std::str::from_utf8(bytes)
+                        .err()
+                        .map_or(bytes.len(), |error| error.valid_up_to());
+                    simdutf8::basic::from_utf8(&bytes[..valid]).ok()?
                 }
             };
             if text.is_empty() || (judge.writes)(text, fold) {

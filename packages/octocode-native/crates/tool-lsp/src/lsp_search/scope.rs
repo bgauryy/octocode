@@ -27,13 +27,14 @@
 
 use super::blocking_cancellable;
 use super::failure::LspFailure;
+use foldhash::{HashMap, HashMapExt};
 use octocode_engine::search::text_search::search_cancellable;
 use octocode_engine::text::word_pattern;
 use octocode_engine::types::TextSearchOptions;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -57,10 +58,10 @@ mod scan;
 mod spelling_index;
 pub(super) use spelling_index::in_flight;
 mod text;
+#[cfg(test)]
+pub(super) use fingerprint::fingerprint as scope_fingerprint;
 use fingerprint::{Fingerprint, fingerprint};
-pub(super) use fingerprint::{
-    FingerprintScope, fingerprint as scope_fingerprint, same_file, written_since,
-};
+pub(super) use fingerprint::{FingerprintScope, same_file, written_since};
 pub(super) use paths::{
     canonical, canonical_root, canonical_uri, judged_files, widest_authorized_dir,
     with_canonical_memo, with_judged_files,

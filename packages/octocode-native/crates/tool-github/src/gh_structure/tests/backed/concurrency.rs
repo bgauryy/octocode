@@ -1,12 +1,12 @@
 //! Materialize reads up to the request budget's concurrency at once, writes
 //! in listing order, and stops on a rate limit through the budget's circuit.
 use super::*;
+use crate::gh_shared::test_support::{default_context, mock_endpoint};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use octocode_github::{GitHubBudget, GitHubProvider, GitHubTransport, RetryPolicy};
 use octocode_test_support::json_fixture;
 use octocode_test_support::mock_http::{Arrivals, Delayed, mount_json};
-use octocode_tools_shared::gh_shared::test_support::{default_context, mock_endpoint};
 use serde_json::{Value, json};
 use std::time::Duration;
 use wiremock::matchers::{method, path};

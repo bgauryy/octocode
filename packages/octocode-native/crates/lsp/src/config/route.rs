@@ -196,7 +196,8 @@ struct Question {
     rustup_toolchain: Option<OsString>,
 }
 
-static ROUTES: Memo<Question, Kept<Option<Route>>> = Memo::new(&octocode_engine::memory::MEMORY);
+static ROUTES: Memo<Question, Kept<Option<Route>>> =
+    Memo::new(&octocode_engine::memory::MEMORY).reusable();
 
 /// The route for `extension` in `workspace_root`: kept while its inputs hold,
 /// else `resolve()`.

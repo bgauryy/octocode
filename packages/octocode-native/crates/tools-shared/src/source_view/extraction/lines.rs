@@ -38,9 +38,7 @@ impl LineOffsets {
     }
 
     pub(super) fn range<'a>(&self, content: &'a str, first: usize, last: usize) -> &'a str {
-        content
-            .get(self.0[first - 1]..self.0[last])
-            .unwrap_or("")
+        content.get(self.0[first - 1]..self.0[last]).unwrap_or("")
     }
 }
 

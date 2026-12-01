@@ -189,7 +189,7 @@ pub(in crate::cli) async fn drain_after_interrupt<T>(
 /// A tool call that ended: as printed, or with an exit code and nothing to
 /// print (an interrupt).
 pub(in crate::cli) enum Answered {
-    Printed(Printed),
+    Printed(Box<Printed>),
     Exit(u8),
 }
 
@@ -197,7 +197,7 @@ pub(in crate::cli) enum Answered {
 /// runtime's [`ExitClass`](octocode_runtime_base::response::exit::ExitClass).
 async fn execute(runtime: &ToolRuntime, tool: &str, input: Value, mode: OutputMode) -> u8 {
     match answer(runtime, tool, input, mode.json).await {
-        Answered::Printed(printed) => printed.print(mode),
+        Answered::Printed(printed) => (*printed).print(mode),
         Answered::Exit(code) => code,
     }
 }
@@ -214,7 +214,13 @@ pub(super) async fn answer(
     let admission = match runtime.admit(REQUEST.into()) {
         Ok(admission) => admission.requiring_persistent_continuations(),
         Err(error) => {
-            return Answered::Printed(Printed::finish(tool, Err(error), json_out, &input, None));
+            return Answered::Printed(Box::new(Printed::finish(
+                tool,
+                Err(error),
+                json_out,
+                &input,
+                None,
+            )));
         }
     };
     let query = input.clone();
@@ -242,11 +248,11 @@ pub(super) async fn answer(
         }
     };
     let cwd = std::env::current_dir().ok();
-    Answered::Printed(Printed::finish(
+    Answered::Printed(Box::new(Printed::finish(
         tool,
         result,
         json_out,
         &query,
         cwd.as_deref(),
-    ))
+    )))
 }

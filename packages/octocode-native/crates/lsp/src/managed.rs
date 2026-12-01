@@ -320,14 +320,17 @@ impl VerifiedBinary {
             return None;
         }
         Some(Self {
-            stamp: octocode_engine::stamp::SourceStamp::settled(metadata, octocode_engine::stamp::settle_clock())?,
+            stamp: octocode_engine::stamp::SourceStamp::settled(
+                metadata,
+                octocode_engine::stamp::settle_clock(),
+            )?,
             binary_sha256: binary_sha256.to_owned(),
         })
     }
 }
 
 static VERIFIED: octocode_io::memo::Memo<PathBuf, VerifiedBinary> =
-    octocode_io::memo::Memo::new(&octocode_engine::memory::MEMORY);
+    octocode_io::memo::Memo::new(&octocode_engine::memory::MEMORY).reusable();
 
 /// The installed binary for `name`, only when it is present AND its `.ok`
 /// marker names the asset identity the manifest and lock name now and matches

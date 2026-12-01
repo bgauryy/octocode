@@ -48,12 +48,12 @@
 //! negative is checked where it came nearest. An `unknown` `choice` names
 //! none, and neither does an answer whose companion chose no part.
 //!
-//! [`EvaluationInput::companions`]: octocode_tools_shared::judgment::EvaluationInput::companions
+//! [`EvaluationInput::companions`]: crate::judgment::EvaluationInput::companions
 //! [`RuntimeLimits::auto_page_chars`]: octocode_runtime_base::execution::RuntimeLimits::auto_page_chars
 use super::Target;
 use super::combined::{abstains, read_lines};
+use crate::source_capture::{self, Captured};
 use lines::{file_lines, without_gaps};
-use octocode_tools_shared::source_capture::{self, Captured};
 use serde_json::{Map, Value, json};
 
 /// Labels one choice question may list: the provider's limit. One of them

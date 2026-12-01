@@ -134,8 +134,8 @@ impl Strings {
         // prefix then ends inside it and the suffix holds the rest.
         let boundary = text.floor_char_boundary(at);
         if boundary == at {
-            let suffix =
-                std::str::from_utf8(suffix).map_err(|_| "graph string table is not UTF-8")?;
+            let suffix = simdutf8::basic::from_utf8(suffix)
+                .map_err(|_| "graph string table is not UTF-8")?;
             text.extend_from_within(prefix.start..at);
             text.push_str(suffix);
         } else {

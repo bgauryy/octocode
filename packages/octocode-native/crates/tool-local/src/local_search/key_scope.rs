@@ -81,7 +81,7 @@ struct ScopeLines {
 static STAMPED_SCOPES: octocode_tools_shared::page_memo::PageMemo<(
     octocode_engine::stamp::SourceStamp,
     std::sync::Arc<ScopeLines>,
-)> = octocode_tools_shared::page_memo::PageMemo::new();
+)> = octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// How each line stands to a scope, as the document scan tells it.
 struct LineJudge<'a> {

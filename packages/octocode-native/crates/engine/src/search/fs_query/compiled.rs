@@ -205,9 +205,8 @@ impl CompiledQuery {
 /// which entries it lists): a [`WalkCursor`](crate::types::fs_resume::WalkCursor) continues only a walk of the
 /// same shape.
 fn walk_shape(options: &FileSystemQueryOptions) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (
+    use std::hash::BuildHasher;
+    foldhash::fast::FixedState::default().hash_one((
         &options.path,
         options.include_root,
         options.recursive,
@@ -216,9 +215,7 @@ fn walk_shape(options: &FileSystemQueryOptions) -> u64 {
         options.ignore.include_hidden,
         &options.exclude,
         &options.default_exclude_dir,
-    )
-        .hash(&mut hasher);
-    hasher.finish()
+    ))
 }
 
 impl CompiledQuery {

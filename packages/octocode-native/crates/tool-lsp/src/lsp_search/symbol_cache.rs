@@ -1,5 +1,6 @@
 //! Saved `documentSymbols` and `workspaceSymbol` answers
-//! (`cache/lsp-symbols-v2` under the Octocode home).
+//! (`cache/lsp-symbols-v3` under the Octocode home), DEFLATE-framed by
+//! [`CompressedCodec`].
 //!
 //! A language server still loading its project answers late, and no server
 //! keeps its index across restarts. An outline depends on one file and a
@@ -35,18 +36,17 @@
 //! keeps local results off disk (`security.credentialFiles: allow`), no
 //! directory, so nothing is read or written.
 use super::*;
-use octocode_lsp::types::LspLanguageServerConfig;
 use octocode_engine::search::walk::GlobalIgnore;
-use octocode_runtime_base::cache::{CacheClass, CacheConfig, CacheKey, Store};
+use octocode_lsp::types::LspLanguageServerConfig;
+use octocode_runtime_base::cache::{CacheClass, CacheConfig, CacheKey, CompressedCodec, Store};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 /// The store's namespace; the layout's version is the directory's.
-const NAMESPACE: &str = "lsp-symbols-v2";
+const NAMESPACE: &str = "lsp-symbols-v3";
 
 /// An entry unused this long is dropped by maintenance: a later live answer
 /// saves it again. The store's byte budget bounds it too.
@@ -61,7 +61,7 @@ pub(super) const WORKSPACE_SAVED: &str = "Answered from the workspace symbols sa
 /// The store of saved symbol answers. The default keeps nothing.
 #[derive(Clone, Default)]
 pub struct SavedSymbols {
-    store: Option<Arc<Store<Saved>>>,
+    store: Option<Arc<Store<Saved, CompressedCodec>>>,
     dir: Option<PathBuf>,
 }
 
@@ -160,7 +160,7 @@ pub(super) fn received(answer: &Value, capped_at: Option<(usize, &str)>) {
 /// A key and, for workspace symbols, the files its fingerprint covers.
 struct Keyed {
     key: Key,
-    covered: Option<Arc<HashSet<PathBuf>>>,
+    covered: Option<Arc<rustc_hash::FxHashSet<PathBuf>>>,
 }
 
 /// The store's part in one `documentSymbols` or `workspaceSymbol` request:

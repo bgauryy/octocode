@@ -1,7 +1,7 @@
 //! The heritage a walk of only the nodes spelling a base finds is the heritage
 //! of that base the whole file's graph facts record.
 use octocode_engine::graph::GraphFactsDocument;
-use octocode_engine::signatures::{extract_graph_facts, extract_named_heritage};
+use octocode_syntax::signatures::{extract_graph_facts, extract_named_heritage};
 
 /// (declaration name, its name line, relation, base as written) of every edge
 /// to `base`, in order.

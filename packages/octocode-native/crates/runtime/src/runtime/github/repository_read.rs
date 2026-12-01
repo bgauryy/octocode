@@ -4,8 +4,8 @@ use super::{GitHubServices, ResponseAccess};
 use octocode_github::{
     ProviderError, ProviderErrorKind, ProviderErrorReason, RequestContext, tags_pointing_at,
 };
+use octocode_providers::github::GITHUB_LOGIN_COMMAND;
 use octocode_runtime_base::execution::ExecutionContext;
-use octocode_runtime_base::providers::github::GITHUB_LOGIN_COMMAND;
 use octocode_tool_packages::security_check::{
     AdvisoryFuture, AdvisoryRead, CommitFacts, CommitFuture, CommitLookup, GhsaFuture, GhsaRead,
     OtherRefs, RepoFacts, RepoFailure, RepoFuture, RepoRead, RepositoryRead, Unread, Visibility,
@@ -153,7 +153,7 @@ impl RepositoryReader<'_> {
                 }),
             }
         }
-        CommitLookup::Found(facts)
+        CommitLookup::Found(Box::new(facts))
     }
 }
 

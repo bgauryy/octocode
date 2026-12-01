@@ -145,7 +145,7 @@ pub(in super::super) fn subtype_snippets(
     file: &str,
     base: &str,
 ) -> Vec<LspCodeSnippet> {
-    if !octocode_engine::signatures::may_name_supertypes(content, file) {
+    if !octocode_syntax::signatures::may_name_supertypes(content, file) {
         return Vec::new();
     }
     let language = octocode_lsp::config::detect_language_id(file);
@@ -221,7 +221,7 @@ pub(in super::super) fn member_snippets(
     base: &str,
     member: &str,
 ) -> Vec<LspCodeSnippet> {
-    if !octocode_engine::signatures::may_name_supertypes(content, file) {
+    if !octocode_syntax::signatures::may_name_supertypes(content, file) {
         return Vec::new();
     }
     let Some(document) = octocode_tools_shared::declarations::graph_facts(content, file) else {

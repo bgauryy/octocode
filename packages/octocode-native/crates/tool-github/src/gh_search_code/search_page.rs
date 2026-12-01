@@ -2,12 +2,12 @@
 use super::listed::{Listed, Seen};
 use super::query::{self, PathAs};
 use super::{GhSearchCodeQuery, GhSearchCodeQueryMatchInItem, Withholds, per_search};
+use crate::gh_shared::SearchWindow;
+use crate::gh_shared::text::file_text;
 use octocode_github::{
     CodeSearchItem, CodeSearchPage, CodeSearchRequest, ContentRequest, GitHubProvider,
     ProviderError, ProviderErrorKind, ProviderErrorReason, RequestContext, SearchRepository,
 };
-use octocode_tools_shared::gh_shared::SearchWindow;
-use octocode_tools_shared::gh_shared::text::file_text;
 
 /// One merged page across `extensions`: GitHub ANDs repeated `extension:`
 /// qualifiers, so each extension is its own indexed search of
@@ -304,7 +304,7 @@ enum Case {
 
 /// What the commit holds at `path` in any case of its parts, as GitHub's
 /// code search matches a path: the shared walk
-/// ([`octocode_tools_shared::gh_shared::locate_path_at`]) reads the path's
+/// ([`crate::gh_shared::locate_path_at`]) reads the path's
 /// folder tree, the one a read's link check already asked for, and climbs
 /// only while that folder is missing, so a miss names the folder a listing
 /// will find.
@@ -314,15 +314,13 @@ async fn path_in_any_case(
     path: &str,
     context: &RequestContext,
 ) -> Case {
-    let place = octocode_tools_shared::gh_shared::RepoPath {
+    let place = crate::gh_shared::RepoPath {
         owner: at.owner,
         repo: at.repo,
         path,
         reference: Some(at.commit),
     };
-    let Some(found) =
-        octocode_tools_shared::gh_shared::locate_path_at(provider, &place, at.commit, context)
-            .await
+    let Some(found) = crate::gh_shared::locate_path_at(provider, &place, at.commit, context).await
     else {
         return Case::Unknown;
     };

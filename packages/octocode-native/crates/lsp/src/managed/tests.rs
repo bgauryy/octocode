@@ -23,7 +23,11 @@ fn install_with_identity(
     let bin = cached_server_bin_path(root, name, platform).expect("bin path");
     std::fs::create_dir_all(bin.parent().expect("parent")).expect("dir");
     std::fs::write(&bin, bytes).expect("bin");
-    let marker = cache_marker(identity, &octocode_engine::digest::sha256(bytes), bytes.len() as u64);
+    let marker = cache_marker(
+        identity,
+        &octocode_engine::digest::sha256(bytes),
+        bytes.len() as u64,
+    );
     std::fs::write(marker_path(&bin), marker.to_string()).expect("marker");
     bin
 }
@@ -251,7 +255,10 @@ fn verified_binary_memo_is_bounded_by_the_memory_budget() {
         octocode_io::memo::MemoryBudget::new(tiny_limit);
     let memo: octocode_io::memo::Memo<PathBuf, VerifiedBinary> =
         octocode_io::memo::Memo::new(&TEST_BUDGET);
-    assert_eq!(VERIFIED.budget_limit(), octocode_engine::memory::MEMORY.limit());
+    assert_eq!(
+        VERIFIED.budget_limit(),
+        octocode_engine::memory::MEMORY.limit()
+    );
 
     for index in 0..8usize {
         memo.insert(

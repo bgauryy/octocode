@@ -77,9 +77,9 @@ pub(super) fn path_failure(
             } else if found.file.is_some() {
                 Some("The path names a file (its case differs).".to_owned())
             } else if found.directory.eq_ignore_ascii_case(requested) {
-                Some(octocode_tools_shared::gh_shared::CASE_DIFFERS_HINT.to_owned())
+                Some(crate::gh_shared::CASE_DIFFERS_HINT.to_owned())
             } else if found.truncated {
-                Some(octocode_tools_shared::gh_shared::LISTING_MAY_BE_CUT_HINT.to_owned())
+                Some(crate::gh_shared::LISTING_MAY_BE_CUT_HINT.to_owned())
             } else {
                 None
             };

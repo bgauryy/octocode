@@ -63,8 +63,7 @@ impl DiskCheck {
         }
         let stamp = SourceStamp::settled(&meta, octocode_engine::stamp::settle_clock());
         let Some(content) =
-            read_bounded_regular_file(Path::new(&synced.path), crate::MAX_LSP_SOURCE_BYTES)
-                .ok()
+            read_bounded_regular_file(Path::new(&synced.path), crate::MAX_LSP_SOURCE_BYTES).ok()
         else {
             return Some(Self::Gone { uri });
         };
@@ -88,7 +87,10 @@ impl DiskCheck {
 /// Digest of a document's text, compared to skip a resync of text the
 /// server already holds.
 pub(super) fn content_digest(content: &str) -> ContentDigest {
-    (content.len(), octocode_engine::digest::sha256_digest(content.as_bytes()))
+    (
+        content.len(),
+        octocode_engine::digest::sha256_digest(content.as_bytes()),
+    )
 }
 
 /// Bounded open-document lifecycle bookkeeping: `uri -> last sent version`
@@ -97,16 +99,16 @@ pub(super) fn content_digest(content: &str) -> ContentDigest {
 /// synchronous/pure so the open/evict decision is unit-testable without a real
 /// server; the async `didClose` for an evicted URI is issued by the caller.
 pub(super) struct OpenDocuments {
-    versions: HashMap<String, i32>,
+    versions: HashMap<String, i32, foldhash::fast::FixedState>,
     /// What the last successful sync sent, per URI.
-    synced: HashMap<String, Synced>,
+    synced: HashMap<String, Synced, foldhash::fast::FixedState>,
     /// The last full pull-diagnostic report with a `resultId`, per URI:
     /// the next request names it, and an `unchanged` answer returns it.
-    diagnostics: HashMap<String, Arc<Value>>,
+    diagnostics: HashMap<String, Arc<Value>, foldhash::fast::FixedState>,
     /// Open documents whose open a caller already waited after (see
     /// [`NativeLspClient::open_document_and_wait`](super::NativeLspClient::open_document_and_wait)); one opened without the
     /// wait still owes it.
-    waited: HashSet<String>,
+    waited: HashSet<String, foldhash::fast::FixedState>,
     /// Recency order, least-recently-synced at the front.
     lru: VecDeque<String>,
     cap: usize,
@@ -118,10 +120,10 @@ pub(super) struct OpenDocuments {
 impl OpenDocuments {
     pub(super) fn new(cap: usize) -> Self {
         Self {
-            versions: HashMap::new(),
-            synced: HashMap::new(),
-            diagnostics: HashMap::new(),
-            waited: HashSet::new(),
+            versions: HashMap::default(),
+            synced: HashMap::default(),
+            diagnostics: HashMap::default(),
+            waited: HashSet::default(),
             lru: VecDeque::new(),
             cap: cap.max(1),
             sends: 0,

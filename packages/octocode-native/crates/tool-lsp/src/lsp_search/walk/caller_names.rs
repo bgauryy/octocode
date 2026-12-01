@@ -7,8 +7,8 @@ use crate::lsp_search::cancellable;
 use crate::lsp_search::failure::LspFailure;
 use crate::lsp_search::render::{decode_uri_path, uri_to_path};
 use crate::lsp_search::source::SourceCache;
-use octocode_lsp::client::NativeLspClient;
 use octocode_engine::symbol_kind;
+use octocode_lsp::client::NativeLspClient;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -196,9 +196,6 @@ pub(super) async fn name_module_callers(
     Ok(name_callers(edges, &outlines))
 }
 
-/// Largest source parsed to narrow a class caller.
-const MAX_NARROW_SOURCE_BYTES: usize = 4 * 1024 * 1024;
-
 /// LSP `SymbolKind` of a class.
 const CLASS_KIND: u64 = symbol_kind::CLASS as u64;
 
@@ -214,7 +211,7 @@ pub(in crate::lsp_search) struct ClassFacts(
 impl ClassFacts {
     /// [`narrowed_class_caller`] of an incoming `edge`; `None` for any other
     /// edge, a file the policy refuses or cannot read, or a file over
-    /// [`MAX_NARROW_SOURCE_BYTES`].
+    /// [`octocode_lsp::MAX_LSP_SOURCE_BYTES`].
     pub(in crate::lsp_search) async fn narrow(
         &mut self,
         edge: &HierarchyEdge,
@@ -225,8 +222,10 @@ impl ClassFacts {
         }
         let path = decode_uri_path(edge.node.get("uri")?.as_str()?).ok()?;
         if !self.0.contains_key(&path) {
+            let max_bytes =
+                octocode_engine::num::saturating_usize(octocode_lsp::MAX_LSP_SOURCE_BYTES);
             let facts = match sources.get(&path).await {
-                Some(source) if source.content.len() <= MAX_NARROW_SOURCE_BYTES => {
+                Some(source) if source.content.len() <= max_bytes => {
                     let file = path.clone();
                     // The parse is shared with outline pages and search hits:
                     // one parse per file version.

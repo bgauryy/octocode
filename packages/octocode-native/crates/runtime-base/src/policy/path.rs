@@ -495,7 +495,7 @@ enum Access {
 /// Whether a component of `path` that holds a redaction placeholder, and names
 /// no entry as sent, is the shown name of several entries.
 fn ambiguous_redacted_name(path: &Path) -> bool {
-    let placeholders = octocode_engine::security::placeholder_regex();
+    let placeholders = octocode_security::placeholder_regex();
     let mut at = PathBuf::new();
     for part in path.components() {
         let name = part.as_os_str().to_string_lossy();
@@ -516,7 +516,7 @@ fn redacted_name_matches(dir: &Path, shown: &str) -> usize {
         .flatten()
         .filter(|entry| {
             let entry = entry.file_name().to_string_lossy().into_owned();
-            octocode_engine::security::sanitizer::sanitize_leaf(&entry)
+            octocode_security::sanitizer::sanitize_leaf(&entry)
                 .ok()
                 .flatten()
                 .is_some_and(|redacted| redacted == shown)
@@ -531,7 +531,7 @@ fn redacted_name_matches(dir: &Path, shown: &str) -> usize {
 /// sibling whose redacted name equals the component; with none, or several,
 /// the component stays as sent and the path is an ordinary missing one.
 fn resolve_redacted_names(path: PathBuf) -> PathBuf {
-    let placeholders = octocode_engine::security::placeholder_regex();
+    let placeholders = octocode_security::placeholder_regex();
     if !path
         .components()
         .any(|part| placeholders.is_match(&part.as_os_str().to_string_lossy()))
@@ -553,7 +553,7 @@ fn resolve_redacted_names(path: PathBuf) -> PathBuf {
             .map(|entry| entry.file_name())
             .filter(|entry| {
                 let entry = entry.to_string_lossy();
-                octocode_engine::security::sanitizer::sanitize_leaf(&entry)
+                octocode_security::sanitizer::sanitize_leaf(&entry)
                     .ok()
                     .flatten()
                     .is_some_and(|redacted| redacted == name)

@@ -1,5 +1,11 @@
 //! ghStructure: a known repository's tree at one commit, optionally written
 //! to a local directory (`materialize`).
+use crate::gh_git::blobs::BlobSource;
+use crate::gh_shared::{
+    GhFailure, PathRecovery, RepoPath, WarmTarget, default_branch, locate_path, missing_path,
+    parent_dir, push_warning_front, read_failure_scope, search_failure, tree_recovery,
+    with_read_recovery,
+};
 use octocode_contract_types::{
     GhStructureQuery, GhStructureQueryLanguages, GhStructureQueryRefs, GhStructureQueryTree,
 };
@@ -10,12 +16,6 @@ use octocode_github::{
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::ToolData;
 use octocode_runtime_base::response::result::query_row;
-use octocode_tools_shared::gh_git::blobs::BlobSource;
-use octocode_tools_shared::gh_shared::{
-    GhFailure, PathRecovery, RepoPath, WarmTarget, default_branch, locate_path, missing_path,
-    parent_dir, push_warning_front, read_failure_scope, search_failure, tree_recovery,
-    with_read_recovery,
-};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::path::Path;
@@ -69,11 +69,10 @@ pub async fn run(
         Err(error) => error,
     };
     let (owner, repo) = repository(query);
-    let renamed =
-        octocode_tools_shared::gh_shared::canonical_query(provider, query, owner, repo, context)
-            .await
-            .ok()
-            .flatten();
+    let renamed = crate::gh_shared::canonical_query(provider, query, owner, repo, context)
+        .await
+        .ok()
+        .flatten();
     let query = renamed.as_ref().map_or(query, |(_, canonical)| canonical);
     let (owner, repo) = repository(query);
     Err(with_read_recovery(
@@ -150,9 +149,10 @@ async fn run_tree(
     )
     .await;
     let error = scope.error;
-    let renamed = scope.canonical.as_ref().and_then(|(owner, repo)| {
-        octocode_tools_shared::gh_shared::with_repo(query, owner, repo).ok()
-    });
+    let renamed = scope
+        .canonical
+        .as_ref()
+        .and_then(|(owner, repo)| crate::gh_shared::with_repo(query, owner, repo).ok());
     let query = renamed.as_ref().unwrap_or(query);
     let at = RepoPath {
         owner: query.owner.as_str(),
@@ -165,10 +165,7 @@ async fn run_tree(
     }
     if error.reason == Some(ProviderErrorReason::Submodule) {
         let failure = search_failure(error);
-        return Err(octocode_tools_shared::gh_shared::submodule_failure(
-            provider, &at, context, failure,
-        )
-        .await);
+        return Err(crate::gh_shared::submodule_failure(provider, &at, context, failure).await);
     }
     if !missing_path(&error, Some(at.path)) {
         return Err(with_read_recovery(
@@ -187,14 +184,14 @@ async fn run_tree(
 }
 
 /// The query with its `path` as the repository names it
-/// ([`octocode_tools_shared::gh_shared::listing_path`]), so the listing, its
+/// ([`crate::gh_shared::listing_path`]), so the listing, its
 /// continuations and its recovery leads all name one path; `None` when it
 /// already does. A path climbing above the root is invalid input.
 fn listed_at(query: &GhStructureQueryTree) -> Result<Option<GhStructureQueryTree>, ProviderError> {
     let Some(requested) = query.path.as_deref().map(String::as_str) else {
         return Ok(None);
     };
-    let path = octocode_tools_shared::gh_shared::listing_path(requested)?;
+    let path = crate::gh_shared::listing_path(requested)?;
     if path == requested {
         return Ok(None);
     }
@@ -209,7 +206,7 @@ fn listed_at(query: &GhStructureQueryTree) -> Result<Option<GhStructureQueryTree
     }))
 }
 
-use octocode_tools_shared::gh_shared::CONTENTS_LIMIT;
+use crate::gh_shared::CONTENTS_LIMIT;
 /// GitHub reads one listing step (a walk level, a materialize chunk) sends at
 /// once: the request budget's own concurrency, so a step keeps every permit
 /// busy and no read waits on a permit the step itself holds.
@@ -322,9 +319,8 @@ impl Scope {
                 .map_err(|error| ProviderError::new(ProviderErrorKind::Validation, error))?,
             )
         };
-        let path = octocode_tools_shared::gh_shared::listing_path(
-            query.path.as_deref().map_or("", String::as_str),
-        )?;
+        let path =
+            crate::gh_shared::listing_path(query.path.as_deref().map_or("", String::as_str))?;
         // A name search, a materialize and a size rank take every level unless
         // the caller bounds them: each selects files, and a folder is not one.
         let depth = match query.max_depth {

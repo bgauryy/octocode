@@ -14,11 +14,11 @@ use octocode_runtime_base::{
     security::ContentSecurity,
 };
 use octocode_tool_github::gh_clone_repo;
+use octocode_tool_github::gh_git::{self, GitConfig, GitSetup};
 use octocode_tool_github::{
     gh_clone_repo::CloneFailure, gh_get_file_content, gh_get_history_item, gh_search_code,
     gh_search_history, gh_search_repo, gh_structure,
 };
-use octocode_tools_shared::gh_git::{self, GitConfig, GitSetup};
 use serde_json::Value;
 
 impl GitHubServices {

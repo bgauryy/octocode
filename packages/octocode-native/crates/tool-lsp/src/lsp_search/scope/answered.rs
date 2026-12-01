@@ -178,7 +178,7 @@ impl Scope {
 /// What [`Listed::missed`] parsed of a file, by everything it depends on,
 /// against the one process budget.
 static MISSED: octocode_tools_shared::page_memo::PageMemo<Option<Vec<u32>>> =
-    octocode_tools_shared::page_memo::PageMemo::new();
+    octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// The lines an answer lists, by canonical file.
 #[derive(Clone, Default)]

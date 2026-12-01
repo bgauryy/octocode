@@ -16,18 +16,16 @@ use octocode_runtime_base::policy::path::PathPolicy;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-/// Entries and wall time of the workspace walk. The walk only samples which
+/// Entry bound of the workspace walk. The walk only samples which
 /// servers to warm, on a background worker nothing waits for, and starts at
 /// most [`prewarm_capacity`]; no answer depends on it, so it has no
 /// completion to wait for: a cut sample warms the servers of the files it
 /// saw, and a missed server starts on its first call as without prewarm.
-/// The bounds keep that opt-in heuristic (`OCTOCODE_LSP_PREWARM=all`) from
-/// spending a large tree's full walk (874,144 entries, 3.5 s relaxed on this
-/// repository, 2026-11-02) at session start.
+/// Bounding by walked entry count (instead of wall time) keeps that opt-in
+/// heuristic (`OCTOCODE_LSP_PREWARM=all`) deterministic under CPU contention
+/// without walking a huge repository in full at session start.
 pub(super) const WALK_ENTRIES: usize = 20_000;
-pub(super) const WALK_BUDGET: Duration = Duration::from_millis(500);
 /// Directory and extension groups planned (each plan resolves a workspace
 /// root and a server).
 const PLANNED_GROUPS: usize = 256;
@@ -74,12 +72,11 @@ pub(super) fn workspace_plans(
 ) -> Vec<Planned> {
     // (directory, extension) → (first file, file count), in walk order.
     let mut groups: BTreeMap<(PathBuf, String), (PathBuf, usize)> = BTreeMap::new();
-    let started = Instant::now();
     let walk = octocode_tools_shared::pruned_walk(root, [], paths.global_ignore())
         .sort_by_file_name(std::ffi::OsStr::cmp)
         .build();
     for (entries, entry) in walk.enumerate() {
-        if entries >= WALK_ENTRIES || started.elapsed() > WALK_BUDGET {
+        if entries >= WALK_ENTRIES {
             break;
         }
         let Ok(entry) = entry else { continue };

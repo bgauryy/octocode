@@ -130,38 +130,36 @@ pub(super) fn occurrences(
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> (Vec<LspCodeSnippet>, Vec<String>) {
     let (scanned, mut unread) = each_file(files, stopped, |file| {
-        let found =
-            octocode_lsp::resolver::code_occurrences(&file.path, &file.content, name).map(
-                |occurrences| {
-                    let index = octocode_engine::text::LineIndex::new(&file.content);
-                    occurrences
-                        .ranges()
-                        .iter()
-                        .map(|range| {
-                            let first = range.start.line;
-                            let end = range.end.line;
-                            let last = end
-                                .saturating_sub(u32::from(range.end.character == 0 && end > first));
-                            let start = index.position_to_byte(&file.content, first, 0) as usize;
-                            let end =
-                                index.position_to_byte(&file.content, last.saturating_add(1), 0)
-                                    as usize;
-                            LspCodeSnippet {
-                                uri: file.uri.clone(),
-                                range: range.clone(),
-                                content: file
-                                    .content
-                                    .get(start..end)
-                                    .unwrap_or_default()
-                                    .trim_end_matches(['\r', '\n'])
-                                    .to_owned(),
-                                symbol_kind: None,
-                                display_range: None,
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                },
-            );
+        let found = octocode_lsp::resolver::code_occurrences(&file.path, &file.content, name).map(
+            |occurrences| {
+                let index = octocode_engine::text::LineIndex::new(&file.content);
+                occurrences
+                    .ranges()
+                    .iter()
+                    .map(|range| {
+                        let first = range.start.line;
+                        let end = range.end.line;
+                        let last =
+                            end.saturating_sub(u32::from(range.end.character == 0 && end > first));
+                        let start = index.position_to_byte(&file.content, first, 0) as usize;
+                        let end = index.position_to_byte(&file.content, last.saturating_add(1), 0)
+                            as usize;
+                        LspCodeSnippet {
+                            uri: file.uri.clone(),
+                            range: range.clone(),
+                            content: file
+                                .content
+                                .get(start..end)
+                                .unwrap_or_default()
+                                .trim_end_matches(['\r', '\n'])
+                                .to_owned(),
+                            symbol_kind: None,
+                            display_range: None,
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            },
+        );
         (file.path.clone(), found)
     });
     let mut found = Vec::new();

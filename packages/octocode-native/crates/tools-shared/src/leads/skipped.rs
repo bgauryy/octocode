@@ -192,12 +192,12 @@ pub fn unlifted(
 /// permission.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WalkErrors {
-    pub(crate) skipped: u32,
-    pub(crate) denied: u32,
+    pub skipped: u32,
+    pub denied: u32,
 }
 
-impl From<&octocode_engine::structural::WalkErrors> for WalkErrors {
-    fn from(errors: &octocode_engine::structural::WalkErrors) -> Self {
+impl From<&octocode_syntax::structural::WalkErrors> for WalkErrors {
+    fn from(errors: &octocode_syntax::structural::WalkErrors) -> Self {
         Self {
             skipped: errors.skipped,
             denied: errors.permission_denied,
@@ -234,7 +234,7 @@ fn unreadable(root: &str, WalkErrors { skipped, denied }: WalkErrors) -> Vec<Ski
 /// other entry of one path names that path.
 /// The path and the reason (a rule's text, an error) are a walk's, quoted
 /// as judged ([`octocode_runtime_base::security::quoted`]).
-pub(crate) fn disclosure(entry: &SkippedPath, shown: &str) -> String {
+pub fn disclosure(entry: &SkippedPath, shown: &str) -> String {
     let cause = serde_json::to_value(entry.cause)
         .ok()
         .and_then(|cause| cause.as_str().map(str::to_owned))

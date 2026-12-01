@@ -26,7 +26,7 @@ struct Spelled {
 }
 
 /// Entries by canonical path, against the one process budget.
-static SPELLED: PageMemo<Spelled> = PageMemo::new();
+static SPELLED: PageMemo<Spelled> = PageMemo::reusable();
 
 /// What a file spells depends on its bytes alone; which files a request may
 /// search is its listing's decision.

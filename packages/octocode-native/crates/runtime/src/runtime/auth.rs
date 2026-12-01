@@ -5,8 +5,8 @@ use super::ToolRuntime;
 use octocode_contract_types::ErrorCode;
 use octocode_github::{ProviderError, ProviderErrorKind};
 use octocode_io::budget::RequestBudget;
-use octocode_runtime_base::providers::github::login::{self, TokenCheck};
-use octocode_runtime_base::providers::github::{
+use octocode_providers::github::login::{self, TokenCheck};
+use octocode_providers::github::{
     AuthMode, AuthSelection, Authentication, CredentialStore, StoredCredentials,
     configured_credential_host,
 };

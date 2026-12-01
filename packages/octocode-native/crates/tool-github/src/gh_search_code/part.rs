@@ -7,11 +7,11 @@ use super::cut::{Cut, Unlisted};
 use super::leads::unlisted_read;
 use super::lines::{FileHits, Window};
 use super::{CODE_ROW_ID, GhSearchCodeQuery, Withholds};
+use crate::gh_shared::{field_names, pick_rows};
 use octocode_engine::json_size::utf16_units;
 use octocode_github::{GitHubProvider, ProviderError, RequestContext};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::security::scan::ContentScan;
-use octocode_tools_shared::gh_shared::{field_names, pick_rows};
 use serde_json::{Map, Value, json};
 
 /// The chars a page's rows may fill: the row's share of the response page

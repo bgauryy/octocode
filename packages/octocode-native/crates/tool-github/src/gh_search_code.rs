@@ -15,15 +15,15 @@ mod ranking;
 mod repo_commits;
 mod search_page;
 
+use crate::gh_shared::{
+    GhFailure, Rerun, SearchWindow, add_next, field_names, pick_rows, rerun_renamed,
+    search_failure, search_may_be_renamed, with_ref_recovery, with_search_repair,
+};
 use octocode_engine::num::saturating_usize;
 use octocode_github::{GitHubProvider, ProviderError, RequestContext};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::ToolData;
 use octocode_runtime_base::security::scan::ContentScan;
-use octocode_tools_shared::gh_shared::{
-    GhFailure, Rerun, SearchWindow, add_next, field_names, pick_rows, rerun_renamed,
-    search_failure, search_may_be_renamed, with_ref_recovery, with_search_repair,
-};
 use serde_json::json;
 
 use octocode_contract_types::{GhSearchCodeQuery, GhSearchCodeQueryMatchInItem};
@@ -44,9 +44,7 @@ pub(crate) type Withholds<'a> = &'a (dyn Fn(&str) -> bool + Sync);
 /// Refs `query` resolves unconditionally before scanning its hits: a
 /// repo-scoped search pinned to a `ref` resolves both that ref (`line_commit`)
 /// and the default-branch head (`index_head`).
-pub fn warm_targets(
-    query: &serde_json::Value,
-) -> Vec<octocode_tools_shared::gh_shared::WarmTarget> {
+pub fn warm_targets(query: &serde_json::Value) -> Vec<crate::gh_shared::WarmTarget> {
     let Ok(query) = serde_json::from_value::<GhSearchCodeQuery>(query.clone()) else {
         return Vec::new();
     };
@@ -55,7 +53,7 @@ pub fn warm_targets(
         return Vec::new();
     };
     let mut targets = Vec::new();
-    let pinned = octocode_tools_shared::gh_shared::WarmTarget {
+    let pinned = crate::gh_shared::WarmTarget {
         owner: query.owner.to_string(),
         repo: repo.to_string(),
         reference: Some(reference.to_owned()),
@@ -65,7 +63,7 @@ pub fn warm_targets(
         targets.push(pinned);
     }
     if query.index_head.is_none() {
-        targets.push(octocode_tools_shared::gh_shared::WarmTarget {
+        targets.push(crate::gh_shared::WarmTarget {
             owner: query.owner.to_string(),
             repo: repo.to_string(),
             reference: None,
@@ -159,7 +157,7 @@ pub async fn run(
             // A scoped search of a repository that did not resolve names
             // the owner when no such login exists, as every read does.
             (Some(repo), Some(context)) => {
-                octocode_tools_shared::gh_shared::failed_read::name_missing_owner(
+                crate::gh_shared::failed_read::name_missing_owner(
                     provider,
                     with_ref_recovery(failure, &query.owner, repo),
                     &query.owner,
@@ -175,12 +173,10 @@ pub async fn run(
                     == Some(octocode_github::ProviderErrorReason::UserNotFound) =>
             {
                 GhFailure {
-                    message: octocode_tools_shared::gh_shared::owner_not_found_message(
-                        &query.owner,
-                    ),
+                    message: crate::gh_shared::owner_not_found_message(&query.owner),
                     ..failure
                 }
-                .hint(octocode_tools_shared::gh_shared::OWNER_SPELLING_HINT)
+                .hint(crate::gh_shared::OWNER_SPELLING_HINT)
             }
             (None, _) => failure,
         }

@@ -46,6 +46,7 @@ export interface RequiredSecurityConfig {
 }
 
 export interface RequiredStorageConfig {
+  cache: boolean;
   mode: StorageMode;
   cloneCacheLimit: string;
 }
@@ -403,6 +404,21 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     ]
   },
   {
+    "path": "storage.cache",
+    "section": "storage",
+    "key": "cache",
+    "type": "boolean",
+    "resolved": true,
+    "credential": false,
+    "description": "Reuse cached local indexes, walk snapshots, parsed outlines, LSP symbol and answer caches, provider answers and warm CLI daemon sessions across calls. Off bypasses cross-request RAM and disk reuse caches while keeping within-turn pagination cursors and explicit ghCloneRepo checkouts working.",
+    "env": {
+      "name": "OCTOCODE_CACHE",
+      "dotenv": "home",
+      "workspaceNarrowsTo": "false"
+    },
+    "defaultValue": true
+  },
+  {
     "path": "storage.mode",
     "section": "storage",
     "key": "mode",
@@ -558,8 +574,8 @@ export const API_KEYS: readonly ApiKeySpec[] = [
 /** The tools each non-default preset lists on MCP, in tool-contract order. */
 export const TOOL_PRESETS: Readonly<Record<"full" | "local" | "github", readonly string[]>> = {"full":["clasify","ghSearchRepo","ghSearchCode","ghStructure","ghGetFileContent","ghSearchHistory","ghGetHistoryItem","artifactSearch","ghCloneRepo","localSearch","structureSearch","astSearch","localFetch","lspSearch","securityCheck"],"local":["localSearch","structureSearch","astSearch","localFetch","lspSearch"],"github":["ghSearchRepo","ghSearchCode","ghStructure","ghGetFileContent","ghSearchHistory","ghGetHistoryItem"]};
 export const ENV_CREDENTIAL_VARS = ["ALL_PROXY","DEEPSEEK_API_KEY","EXA_API_KEY","GH_TOKEN","GITHUB_TOKEN","HTTPS_PROXY","HTTP_PROXY","OCTOCODE_TYPESAFE_KEY","SCRAPING_ANT","SERPER_API_KEY","TAVILY_API_KEY"] as const;
-export const PROTECTED_KEY_NAMES = ["PATH","HOME","SHELL","USER","LOGNAME","PWD","TMPDIR","NODE_OPTIONS","PYTHON","TAVILY_BASE_URL","EXA_BASE_URL","SERPER_BASE_URL","DEEPSEEK_BASE_URL","HTTPS_PROXY","HTTP_PROXY","ALL_PROXY","NO_PROXY","SSL_CERT_FILE","SSL_CERT_DIR","GIT_SSL_CAINFO","GIT_SSL_CAPATH","CURL_CA_BUNDLE","OCTOCODE_GITHUB_CLIENT_ID","OCTOCODE_HOME","OCTOCODE_CARGO","GITHUB_API_URL","OCTOCODE_ENABLE_LOCAL","ALLOWED_PATHS","WORKSPACE_ROOT","OCTOCODE_GRAPH_HOME","OCTOCODE_TOOLS_PRESET","OCTOCODE_ENABLE_CLONE","OCTOCODE_ENABLE_SECURITY","OCTOCODE_ALLOW_PRIVATE_REGISTRY","OCTOCODE_LSP_AUTO_INSTALL","OCTOCODE_TRUST_PROJECT_LSP_CONFIG","OCTOCODE_LSP_TRUST_FETCHED_CODE","OCTOCODE_REDACT_EMAILS","OCTOCODE_REDACT_UUID","OCTOCODE_MCP_RESULT","OCTOCODE_CREDENTIAL_FILES","OCTOCODE_STORAGE_MODE","OCTOCODE_CLONE_CACHE_LIMIT","OCTOCODE_TYPESAFE_KEY","OCTOCODE_TYPESAFE_HOST"] as const;
-export const HOME_TRUSTED_ENV_KEYS = ["TAVILY_BASE_URL","EXA_BASE_URL","SERPER_BASE_URL","DEEPSEEK_BASE_URL","OCTOCODE_GITHUB_CLIENT_ID","OCTOCODE_CARGO","GITHUB_API_URL","OCTOCODE_ENABLE_LOCAL","ALLOWED_PATHS","WORKSPACE_ROOT","OCTOCODE_GRAPH_HOME","OCTOCODE_TOOLS_PRESET","OCTOCODE_ENABLE_CLONE","OCTOCODE_ENABLE_SECURITY","OCTOCODE_ALLOW_PRIVATE_REGISTRY","OCTOCODE_LSP_AUTO_INSTALL","OCTOCODE_TRUST_PROJECT_LSP_CONFIG","OCTOCODE_LSP_TRUST_FETCHED_CODE","OCTOCODE_REDACT_EMAILS","OCTOCODE_REDACT_UUID","OCTOCODE_MCP_RESULT","OCTOCODE_CREDENTIAL_FILES","OCTOCODE_STORAGE_MODE","OCTOCODE_CLONE_CACHE_LIMIT","OCTOCODE_TYPESAFE_KEY","OCTOCODE_TYPESAFE_HOST"] as const;
+export const PROTECTED_KEY_NAMES = ["PATH","HOME","SHELL","USER","LOGNAME","PWD","TMPDIR","NODE_OPTIONS","PYTHON","TAVILY_BASE_URL","EXA_BASE_URL","SERPER_BASE_URL","DEEPSEEK_BASE_URL","HTTPS_PROXY","HTTP_PROXY","ALL_PROXY","NO_PROXY","SSL_CERT_FILE","SSL_CERT_DIR","GIT_SSL_CAINFO","GIT_SSL_CAPATH","CURL_CA_BUNDLE","OCTOCODE_GITHUB_CLIENT_ID","OCTOCODE_HOME","OCTOCODE_CARGO","GITHUB_API_URL","OCTOCODE_ENABLE_LOCAL","ALLOWED_PATHS","WORKSPACE_ROOT","OCTOCODE_GRAPH_HOME","OCTOCODE_TOOLS_PRESET","OCTOCODE_ENABLE_CLONE","OCTOCODE_ENABLE_SECURITY","OCTOCODE_ALLOW_PRIVATE_REGISTRY","OCTOCODE_LSP_AUTO_INSTALL","OCTOCODE_TRUST_PROJECT_LSP_CONFIG","OCTOCODE_LSP_TRUST_FETCHED_CODE","OCTOCODE_REDACT_EMAILS","OCTOCODE_REDACT_UUID","OCTOCODE_MCP_RESULT","OCTOCODE_CREDENTIAL_FILES","OCTOCODE_CACHE","OCTOCODE_STORAGE_MODE","OCTOCODE_CLONE_CACHE_LIMIT","OCTOCODE_TYPESAFE_KEY","OCTOCODE_TYPESAFE_HOST"] as const;
+export const HOME_TRUSTED_ENV_KEYS = ["TAVILY_BASE_URL","EXA_BASE_URL","SERPER_BASE_URL","DEEPSEEK_BASE_URL","OCTOCODE_GITHUB_CLIENT_ID","OCTOCODE_CARGO","GITHUB_API_URL","OCTOCODE_ENABLE_LOCAL","ALLOWED_PATHS","WORKSPACE_ROOT","OCTOCODE_GRAPH_HOME","OCTOCODE_TOOLS_PRESET","OCTOCODE_ENABLE_CLONE","OCTOCODE_ENABLE_SECURITY","OCTOCODE_ALLOW_PRIVATE_REGISTRY","OCTOCODE_LSP_AUTO_INSTALL","OCTOCODE_TRUST_PROJECT_LSP_CONFIG","OCTOCODE_LSP_TRUST_FETCHED_CODE","OCTOCODE_REDACT_EMAILS","OCTOCODE_REDACT_UUID","OCTOCODE_MCP_RESULT","OCTOCODE_CREDENTIAL_FILES","OCTOCODE_CACHE","OCTOCODE_STORAGE_MODE","OCTOCODE_CLONE_CACHE_LIMIT","OCTOCODE_TYPESAFE_KEY","OCTOCODE_TYPESAFE_HOST"] as const;
 /** Home-trusted switches a workspace may set only to this narrowing value. */
-export const WORKSPACE_NARROW_ONLY_ENV: Readonly<Record<string, string>> = {"OCTOCODE_ENABLE_LOCAL":"false","OCTOCODE_ENABLE_CLONE":"false","OCTOCODE_ENABLE_SECURITY":"false","OCTOCODE_LSP_TRUST_FETCHED_CODE":"false","OCTOCODE_REDACT_EMAILS":"true","OCTOCODE_REDACT_UUID":"true","OCTOCODE_CREDENTIAL_FILES":"withhold","OCTOCODE_STORAGE_MODE":"memory"};
-export const DEFAULT_CONFIG_VALUE: ResolvedConfigData = { "github": { "apiUrl": "https://api.github.com" }, "local": { "enabled": false, "allowedPaths": [], "workspaceRoot": undefined, "graphHome": undefined }, "tools": { "preset": "default", "enabled": null, "disabled": null, "enableClone": false, "enableSecurity": false }, "network": { "allowPrivateRegistry": false }, "lsp": { "autoInstall": "prompt", "trustProjectConfig": false, "trustFetchedCode": false, "prewarm": "targeted" }, "output": { "redactEmails": false, "redactUuid": false, "mcpResult": "json" }, "security": { "credentialFiles": "withhold" }, "storage": { "mode": "persistent", "cloneCacheLimit": "5GiB" }, "classification": { "apiHost": undefined, "model": undefined } };
+export const WORKSPACE_NARROW_ONLY_ENV: Readonly<Record<string, string>> = {"OCTOCODE_ENABLE_LOCAL":"false","OCTOCODE_ENABLE_CLONE":"false","OCTOCODE_ENABLE_SECURITY":"false","OCTOCODE_LSP_TRUST_FETCHED_CODE":"false","OCTOCODE_REDACT_EMAILS":"true","OCTOCODE_REDACT_UUID":"true","OCTOCODE_CREDENTIAL_FILES":"withhold","OCTOCODE_CACHE":"false","OCTOCODE_STORAGE_MODE":"memory"};
+export const DEFAULT_CONFIG_VALUE: ResolvedConfigData = { "github": { "apiUrl": "https://api.github.com" }, "local": { "enabled": false, "allowedPaths": [], "workspaceRoot": undefined, "graphHome": undefined }, "tools": { "preset": "default", "enabled": null, "disabled": null, "enableClone": false, "enableSecurity": false }, "network": { "allowPrivateRegistry": false }, "lsp": { "autoInstall": "prompt", "trustProjectConfig": false, "trustFetchedCode": false, "prewarm": "targeted" }, "output": { "redactEmails": false, "redactUuid": false, "mcpResult": "json" }, "security": { "credentialFiles": "withhold" }, "storage": { "cache": true, "mode": "persistent", "cloneCacheLimit": "5GiB" }, "classification": { "apiHost": undefined, "model": undefined } };

@@ -184,14 +184,14 @@ pub(super) fn gated_files_mentioning(
         #[cfg(test)]
         GATE_READS.with(|reads| reads.set(reads.get() + 1));
         let path = Path::new(file);
-        // Only a file past the read cap leaves the check incomplete.
+        // Only a file past the shared LSP read cap leaves the check incomplete.
         let text = path
             .metadata()
-            .is_ok_and(|meta| meta.len() <= MAX_FILE_BYTES)
+            .is_ok_and(|meta| meta.len() <= octocode_lsp::MAX_LSP_SOURCE_BYTES)
             .then(|| {
                 octocode_tools_shared::source::read_bounded(
                     path,
-                    octocode_engine::num::saturating_usize(MAX_FILE_BYTES),
+                    octocode_engine::num::saturating_usize(octocode_lsp::MAX_LSP_SOURCE_BYTES),
                 )
                 .ok()
                 .and_then(|bytes| super::super::source::admitted_text(&bytes).ok())

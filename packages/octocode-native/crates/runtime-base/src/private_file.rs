@@ -13,7 +13,7 @@ pub use beneath::BeneathDir;
 
 /// Open a regular file without following a final symlink. Nonblocking, so a
 /// FIFO planted at `path` fails instead of hanging; `create` makes it 0600.
-pub(crate) fn open_no_follow(path: &Path, create: bool) -> io::Result<File> {
+pub fn open_no_follow(path: &Path, create: bool) -> io::Result<File> {
     if let Ok(metadata) = fs::symlink_metadata(path)
         && !metadata.file_type().is_file()
     {

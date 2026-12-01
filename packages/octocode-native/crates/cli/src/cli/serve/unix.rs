@@ -5,7 +5,6 @@ mod daemon;
 mod frames;
 mod identity;
 mod sandbox;
-mod served;
 mod sockets;
 mod startup;
 mod surface;

@@ -13,7 +13,8 @@ struct KeptManifest {
 
 /// Manifests kept this process, by path, against the one process budget, each
 /// until [`octocode_engine::memory::IDLE`] after its last read.
-static MANIFESTS: Memo<PathBuf, KeptManifest> = Memo::new(&octocode_engine::memory::MEMORY);
+static MANIFESTS: Memo<PathBuf, KeptManifest> =
+    Memo::new(&octocode_engine::memory::MEMORY).reusable();
 
 /// The parsed `Cargo.toml` of `directory`; `None` when it is missing or does not
 /// parse. Every reader of a manifest (root discovery, includes, a request's

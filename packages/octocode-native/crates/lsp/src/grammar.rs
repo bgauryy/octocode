@@ -1,7 +1,7 @@
 use tree_sitter::Language;
 
-use octocode_engine::signatures::languages;
 use octocode_engine::text::extension_of;
+use octocode_syntax::signatures::languages;
 
 /// The grammar of a file with an LSP language id, read from the single
 /// language registry (`signatures::languages`).
@@ -20,7 +20,7 @@ impl GrammarSpec {
         content: &str,
         deadline: std::time::Instant,
     ) -> Option<tree_sitter::Tree> {
-        octocode_engine::signatures::extractor::parse_before(content, self.language, deadline)
+        octocode_syntax::signatures::extractor::parse_before(content, self.language, deadline)
     }
 }
 

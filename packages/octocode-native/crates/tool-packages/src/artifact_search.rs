@@ -16,7 +16,7 @@ use crate::artifact::{
 };
 use octocode_io::budget::{PROVIDER_BODY_BYTES, RequestBudget};
 use octocode_io::cancellation::Cancellation;
-use octocode_runtime_base::providers::saved_answers::{ReusedSince, disclose_reuse};
+use octocode_providers::saved_answers::{ReusedSince, disclose_reuse};
 use octocode_runtime_base::response::paging;
 use serde_json::{Value, json};
 use std::time::Instant;

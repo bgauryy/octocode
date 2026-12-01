@@ -5,7 +5,7 @@ use super::*;
 use crate::lsp_search::Op;
 use octocode_engine::graph::GraphFactsDocument;
 use octocode_lsp::resolver::CodeOccurrences;
-use std::collections::HashSet;
+use rustc_hash::FxHashSet;
 
 /// What an incoming request asks for, by the sites that would answer it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -70,7 +70,7 @@ impl Question {
                 .parent
                 .as_deref()
                 .and_then(|id| document.declarations.iter().find(|parent| parent.id == id));
-            let is_type = octocode_engine::signatures::TYPE_DECLARATION_KINDS
+            let is_type = octocode_syntax::signatures::TYPE_DECLARATION_KINDS
                 .contains(&declaration.kind.as_str());
             Some((is_type, parent.is_none_or(|parent| parent.kind == "module")))
         };
@@ -103,7 +103,7 @@ impl Question {
                 Self::Uses | Self::ItemUses => Some(sites.declared),
                 _ => sites.called,
             });
-        let other: HashSet<usize> = match narrow {
+        let other: FxHashSet<usize> = match narrow {
             Some(lines) => lines.into_iter().collect(),
             None => {
                 let Some(facts) = octocode_tools_shared::declarations::graph_facts(text, file)
@@ -126,7 +126,7 @@ impl Question {
 
     /// The zero-based lines of the sites `facts` holds that spell `symbol`
     /// without answering this question.
-    fn other_sites(self, symbol: &str, facts: &GraphFactsDocument) -> HashSet<usize> {
+    fn other_sites(self, symbol: &str, facts: &GraphFactsDocument) -> FxHashSet<usize> {
         match self {
             Self::Uses | Self::ItemUses => facts
                 .declarations
@@ -210,7 +210,7 @@ pub(super) fn declared_and_called(
     file: &str,
     text: &str,
     occurrences: &CodeOccurrences,
-) -> Option<(HashSet<usize>, HashSet<usize>)> {
+) -> Option<(FxHashSet<usize>, FxHashSet<usize>)> {
     let sites = occurrences.sites(file, text, symbol);
     let facts = || octocode_tools_shared::declarations::graph_facts(text, file);
     let declared = match sites.as_ref() {

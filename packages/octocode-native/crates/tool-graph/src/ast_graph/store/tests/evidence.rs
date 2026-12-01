@@ -48,7 +48,7 @@ fn repeated_call_sites_survive_topology_and_paging() {
             format!(
                 "graph-analysis:{}/facts:{}",
                 crate::ast_graph::ANALYSIS_VERSION,
-                octocode_engine::signatures::GRAPH_FACTS_SCHEMA_VERSION
+                octocode_syntax::signatures::GRAPH_FACTS_SCHEMA_VERSION
             ),
             "the derivation names the versions that built the row"
         );

@@ -54,7 +54,12 @@ pub struct RuntimeError {
     #[serde(skip)]
     pub validation_issues: Option<Vec<contracts::ValidationIssue>>,
 }
+
+const _: () = assert!(std::mem::size_of::<RuntimeError>() <= 64);
+
 impl RuntimeError {
+    #[cold]
+    #[inline(never)]
     pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -83,8 +88,9 @@ pub struct ToolRuntime {
     github_services: Arc<
         std::sync::OnceLock<Result<super::github::GitHubServices, octocode_github::ProviderError>>,
     >,
-    /// Provider answers kept across calls and, when persistent, processes.
-    provider_answers: Arc<octocode_runtime_base::providers::saved_answers::KeptAnswers>,
+    /// Provider answers kept across calls and, when persistent, processes;
+    /// none with caching off (`storage.cache`).
+    provider_answers: Option<Arc<octocode_providers::saved_answers::KeptAnswers>>,
     lsp_pool: Arc<octocode_lsp::pool::LspClientPool>,
     /// Whether this runtime created [`Self::lsp_pool`]: only its creator
     /// stops the servers on close; a runtime given a shared pool leaves them
@@ -99,15 +105,18 @@ pub struct ToolRuntime {
     /// failures are request-local and do not remove an advertised tool.
     availability: Arc<octocode_runtime_base::execution::availability::ToolAvailability>,
     /// Provider settings and clasify availability, resolved once.
-    evaluator: octocode_tools_shared::judgment::Evaluator,
+    evaluator: octocode_tool_clasify::judgment::Evaluator,
     clasify_available: bool,
     lsp_execution_config: Arc<octocode_tool_lsp::lsp_search::LspExecutionConfig>,
     lsp_answers: Arc<octocode_tool_lsp::lsp_search::ContinuationAnswers>,
     /// Complete graph answer rows its first page retained for continuations.
     graph_rows: Arc<octocode_tool_graph::ast_graph::store::SavedRows>,
     graph_snapshots: Arc<octocode_tool_graph::ast_graph::store::SnapshotReads>,
-    /// Source-free persistent trigram and judgment metadata shards (`cache/local-index-v1`).
+    /// Source-free persistent trigram and judgment metadata shards (`cache/local-index-v2`).
     local_index: Option<Arc<octocode_runtime_base::cache::LocalIndexStore>>,
+    /// Source-free declaration outlines enclosing names read
+    /// (`cache/structural-outlines-v1`).
+    saved_outlines: Option<Arc<octocode_tool_local::local_search::SavedOutlines>>,
     /// The sandbox workspace root (configured workspaceRoot, else host cwd).
     workspace_root: PathBuf,
     /// The retention sweep a long-lived host repeats; stops on close.
@@ -143,6 +152,10 @@ impl ToolRuntime {
         if self.owns_lsp_pool {
             self.lsp_pool.clear_all().await;
         }
+        self.clear_runtime_memory_stores();
+    }
+
+    pub(super) fn clear_runtime_memory_stores(&self) {
         self.page_replays.store.clear_memory();
         self.cursors.clear_memory();
         self.section_sessions.clear_memory();

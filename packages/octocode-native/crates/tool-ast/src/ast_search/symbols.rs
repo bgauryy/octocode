@@ -137,13 +137,13 @@ fn run_symbols(
     if let Some(unknown) = q
         .symbol_kinds
         .iter()
-        .find(|kind| !octocode_engine::signatures::DECLARATION_KINDS.contains(&kind.as_str()))
+        .find(|kind| !octocode_syntax::signatures::DECLARATION_KINDS.contains(&kind.as_str()))
     {
         return Err(ToolError::new(
             ErrorCode::InvalidInput,
             format!(
                 "Unknown declaration kind \"{unknown}\". Use one of: {}.",
-                octocode_engine::signatures::DECLARATION_KINDS.join(", ")
+                octocode_syntax::signatures::DECLARATION_KINDS.join(", ")
             ),
         ));
     }

@@ -88,7 +88,7 @@ pub(super) fn walk_directory(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(canonical.to_path_buf());
-    let outlined = octocode_engine::signatures::languages::RegistryView::installed()
+    let outlined = octocode_syntax::signatures::languages::RegistryView::installed()
         .extensions(octocode_engine::text::analysis::AnalysisOperation::Declarations);
     let mapped = mapped_files(q, canonical)?;
     // `include` keeps the files `match` keeps by it: the engine's outline
@@ -152,11 +152,9 @@ pub(super) fn walk_directory(
             cancel,
         )?
     } else {
-        octocode_engine::fact_scan::walk_graph_fact_files(
-            &scan_options,
-            &admit_entry,
-            &|| cancel.check().is_err(),
-        )
+        octocode_syntax::fact_scan::walk_graph_fact_files(&scan_options, &admit_entry, &|| {
+            cancel.check().is_err()
+        })
         .map_err(|error| ToolError::graph_scan(&error, cancel))?
     };
     // What the walk's own rules left out joins the admission's ledger: a
@@ -203,7 +201,7 @@ pub(super) fn outline_walked(
         crate::ast_search::rooted_display(canonical, std::path::Path::new(relative))
     };
     let failure = std::sync::Mutex::new(None);
-    let map = |view: &octocode_engine::fact_scan::GraphFactsView<'_>| {
+    let map = |view: &octocode_syntax::fact_scan::GraphFactsView<'_>| {
         let project = || -> Result<Option<OutlineFile>, ToolError> {
             let cancelled = || cancel.check().is_err();
             let mut maps = super::super::source::mapping_budget(cancel, &cancelled);
@@ -245,10 +243,10 @@ pub(super) fn outline_walked(
             }
         }
     };
-    let scan = octocode_engine::fact_scan::scan_walked_graph_facts_within(
+    let scan = octocode_syntax::fact_scan::scan_walked_graph_facts_within(
         directory_scan_options(q, canonical, walk.global_ignore),
         walk.files,
-        octocode_engine::fact_scan::FactsSource::Declarations(&|source, path, parser| {
+        octocode_syntax::fact_scan::FactsSource::Declarations(&|source, path, parser| {
             declarations(source, &path.to_string_lossy(), parser)
         }),
         &keep,
@@ -262,7 +260,7 @@ pub(super) fn outline_walked(
         },
         // The time budget alone does not bound what is kept: a file can hold
         // millions of rows.
-        &octocode_engine::fact_scan::ScanHold {
+        &octocode_syntax::fact_scan::ScanHold {
             limit: crate::ast_search::scan_window::memory_limit(),
             weigh: &OutlineFile::heap_bytes,
         },
@@ -349,7 +347,7 @@ fn walk_directory_from_snapshot(
 
     // Validate `language_globs` rules up front so invalid globs fail with the
     // exact same error code as `walk_graph_fact_files`.
-    octocode_engine::fact_scan::parser_overrides(canonical, options.language_globs.as_deref())
+    octocode_syntax::fact_scan::parser_overrides(canonical, options.language_globs.as_deref())
         .map_err(|error| ToolError::graph_scan(&error, cancel))?;
 
     let excludes = match options.exclude.as_deref().filter(|v| !v.is_empty()) {
@@ -409,9 +407,9 @@ fn walk_directory_from_snapshot(
             } => {
                 let path = snapshot.resolve(rel_path);
                 if *depth > 0
-                    && excludes
-                        .as_ref()
-                        .is_some_and(|set| octocode_engine::search::glob::matches(set, &path, *is_dir))
+                    && excludes.as_ref().is_some_and(|set| {
+                        octocode_engine::search::glob::matches(set, &path, *is_dir)
+                    })
                 {
                     if *is_dir {
                         skip_deeper_than = Some(*depth);
@@ -443,9 +441,9 @@ fn walk_directory_from_snapshot(
                 let path = snapshot.resolve(rel_path);
                 let is_dir = file_type.is_some_and(|ft| ft.is_dir());
                 if *depth > 0
-                    && excludes
-                        .as_ref()
-                        .is_some_and(|set| octocode_engine::search::glob::matches(set, &path, is_dir))
+                    && excludes.as_ref().is_some_and(|set| {
+                        octocode_engine::search::glob::matches(set, &path, is_dir)
+                    })
                 {
                     if is_dir {
                         skip_deeper_than = Some(*depth);

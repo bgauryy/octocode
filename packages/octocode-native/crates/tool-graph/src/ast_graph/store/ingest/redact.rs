@@ -52,7 +52,7 @@ fn sanitize(security: &ContentSecurity, text: &str) -> Option<String> {
                     assert!(text.is_empty(), "injected sanitizer panic");
                 });
                 assert!(recovered.is_err());
-                return Some(octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.to_owned());
+                return Some(octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned());
             }
             Some((_, Fault::Unwind)) => assert!(text.is_empty(), "injected redact panic"),
             None => {}

@@ -1,5 +1,5 @@
 //! Literal context follows the existing cursor path; interpolation re-enters code.
-use octocode_engine::signatures::node_kinds::{is_comment_kind, is_string_kind};
+use octocode_syntax::signatures::node_kinds::{is_comment_kind, is_string_kind};
 use tree_sitter::Node;
 
 pub(super) fn literal_context(parent: bool, node: Node<'_>, field: Option<&str>) -> bool {

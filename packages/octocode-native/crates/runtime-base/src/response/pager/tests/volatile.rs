@@ -160,10 +160,10 @@ fn a_reuse_moment_moves_neither_page_edges_nor_the_snapshot() {
             (172_800_000, "1970-01-03T00:00:00Z"),
         ] {
             let mut reused = base.clone();
-            crate::providers::saved_answers::disclose_reuse(
-                &mut reused["results"][0]["data"],
-                observed_ms,
-            );
+            // As `octocode_providers::saved_answers::disclose_reuse` states a reuse.
+            reused["results"][0]["data"]["observedAt"] = json!(crate::civil_date::iso8601_secs(
+                i64::from(observed_ms / 1000)
+            ));
             for budget in [600, 900, 1500, 2600] {
                 assert_eq!(
                     content_snapshot(&reused, budget, "build"),

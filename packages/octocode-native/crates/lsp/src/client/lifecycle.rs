@@ -6,11 +6,11 @@ use super::server_process::{
 };
 use super::stderr::spawn_stderr_reader;
 use super::{NativeLspClient, REQUEST_TIMEOUT_MS};
-use octocode_engine::error::{Error, Result};
 use crate::spawn_limits;
 use crate::transport::{ClientRequestContext, JsonRpcConnection, WaitBudget};
 use crate::types::LspLanguageServerConfig;
 use crate::uri::path_to_uri;
+use octocode_engine::error::{Error, Result};
 use serde_json::{Value, json};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -86,13 +86,14 @@ impl NativeLspClient {
         drop(command);
         let mut child =
             spawned.map_err(|err| Error::new(format!("Failed to start language server: {err}")))?;
-        let mut memory_cap_guard = match octocode_engine::process::Job::attach_async(&child, memory_cap) {
-            Ok(guard) => guard,
-            Err(error) => {
-                cleanup_failed_start(&mut child, None, None).await;
-                return Err(error);
-            }
-        };
+        let mut memory_cap_guard =
+            match octocode_engine::process::Job::attach_async(&child, memory_cap) {
+                Ok(guard) => guard,
+                Err(error) => {
+                    cleanup_failed_start(&mut child, None, None).await;
+                    return Err(error);
+                }
+            };
         let stderr_task = stderr_pipe
             .reader(&mut child)
             .map(|stderr| spawn_stderr_reader(stderr, Arc::clone(&self.inner.stderr_lines)));

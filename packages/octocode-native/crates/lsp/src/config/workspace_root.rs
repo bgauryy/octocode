@@ -212,8 +212,9 @@ pub fn representative_source_for(workspace_root: &str, extension: &str) -> Optio
     let is_unit = |path: &Path| {
         !HEADER_EXTENSIONS.contains(&extension_of(&path.to_string_lossy(), true, "").as_str())
     };
-    let is_implementation =
-        |path: &Path| is_unit(path) && !octocode_engine::text::is_typescript_definition_path(path);
+    let is_implementation = |path: &Path| {
+        is_unit(path) && !octocode_syntax::grammar::is_typescript_definition_path(path)
+    };
     let any = |_: &Path| true;
     let categories: [&dyn Fn(&Path) -> bool; 3] = [&is_implementation, &is_unit, &any];
     categories.into_iter().find_map(|category| {
@@ -366,9 +367,10 @@ impl ProjectFiles {
         else {
             return Self::default();
         };
-        let Some(config) = serde_json::from_str::<Value>(&text).ok() else {
+        let Some(config) = octocode_engine::text::jsonc::parse_jsonc(&text) else {
+            let stripped = octocode_engine::text::jsonc::strip_jsonc(&text);
             return Self {
-                skips_js: name == "tsconfig.json" && !sets_js(&text),
+                skips_js: name == "tsconfig.json" && !sets_js(&stripped),
                 ..Self::default()
             };
         };
@@ -381,11 +383,13 @@ impl ProjectFiles {
                 .collect::<Vec<_>>()
         };
         let included = patterns(&["files", "include"]);
+        let mut visited = std::collections::HashSet::new();
+        visited.insert(octocode_engine::text::lexical(&root.join(name)));
         Self {
             roots: include_roots(root, &included),
             include: glob_set(&included),
             exclude: glob_set(&patterns(&["exclude"])),
-            skips_js: name == "tsconfig.json" && !compiles_js(root, &text, &config),
+            skips_js: name == "tsconfig.json" && !compiles_js(root, &config, &mut visited),
         }
     }
 
@@ -410,26 +414,59 @@ impl ProjectFiles {
     }
 }
 
-/// Whether the tsconfig `text` (read from `root`) compiles JavaScript: it
-/// or a config it `extends` (relative paths, read as text: a shared base is
-/// often JSONC) sets `allowJs` or `checkJs` to `true`.
-fn compiles_js(root: &Path, text: &str, config: &Value) -> bool {
+/// Whether the parsed tsconfig `config` (in `dir`) compiles JavaScript: it or
+/// a relative config it `extends` sets `compilerOptions.allowJs` or
+/// `compilerOptions.checkJs` to `true`.
+fn compiles_js(
+    dir: &Path,
+    config: &Value,
+    visited: &mut std::collections::HashSet<std::path::PathBuf>,
+) -> bool {
+    if let Some(options) = config.get("compilerOptions").and_then(Value::as_object) {
+        if let Some(allow_js) = options.get("allowJs").and_then(Value::as_bool) {
+            if allow_js {
+                return true;
+            }
+            if options.get("checkJs").and_then(Value::as_bool) != Some(true) {
+                return false;
+            }
+        }
+        if options.get("checkJs").and_then(Value::as_bool) == Some(true) {
+            return true;
+        }
+    }
     let extended = match &config["extends"] {
         Value::String(path) => vec![path.as_str()],
         Value::Array(paths) => paths.iter().filter_map(Value::as_str).collect(),
         _ => Vec::new(),
     };
-    sets_js(text)
-        || extended
-            .into_iter()
-            .filter(|path| path.starts_with('.'))
-            .any(|path| {
-                let mut base = root.join(path);
-                if base.extension().is_none() {
-                    base.set_extension("json");
+    extended
+        .into_iter()
+        .filter(|path| path.starts_with('.'))
+        .any(|path| {
+            let candidate = dir.join(path);
+            let probes = [
+                candidate.clone(),
+                std::path::PathBuf::from(format!("{}.json", candidate.to_string_lossy())),
+                candidate.join("tsconfig.json"),
+            ];
+            probes.into_iter().any(|probe| {
+                let normalized = octocode_engine::text::lexical(&probe);
+                let Some(text) = read_config(&probe) else {
+                    return false;
+                };
+                if !visited.insert(normalized) {
+                    return false;
                 }
-                read_config(&base).is_some_and(|text| sets_js(&text))
+                match octocode_engine::text::jsonc::parse_jsonc(&text) {
+                    Some(base_config) => {
+                        let base_dir = probe.parent().unwrap_or(dir);
+                        compiles_js(base_dir, &base_config, visited)
+                    }
+                    None => sets_js(&octocode_engine::text::jsonc::strip_jsonc(&text)),
+                }
             })
+        })
 }
 
 /// A project config file's text (bounded to 4 MiB).

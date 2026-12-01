@@ -332,7 +332,7 @@ pub(super) fn spec_for_extension(extension: &str) -> Option<ServerSpec> {
 /// is declared, found by the language id every built-in spec carries.
 pub(crate) fn configuration_section(language_id: Option<&str>) -> Option<&'static str> {
     let language_id = language_id?;
-    octocode_engine::signatures::languages::supported_extensions()
+    octocode_syntax::signatures::languages::supported_extensions()
         .into_iter()
         .filter_map(|extension| spec_for_extension(&format!(".{extension}")))
         .find(|spec| spec.language_id == language_id)

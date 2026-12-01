@@ -87,10 +87,7 @@ async fn all_four_local_tools_share_one_physical_walk_and_invalidate_on_fs_chang
         .expect("structureSearch tree")
         .structured_content
         .into_value();
-    assert!(
-        s_tree["results"][0]["data"]["files"].is_array(),
-        "{s_tree}"
-    );
+    assert!(s_tree["results"][0]["data"]["files"].is_array(), "{s_tree}");
     assert_eq!(physical_walks_under(root) - before, 1);
 
     // 3. `localSearch` replays the same snapshot with zero new walks.
@@ -105,7 +102,9 @@ async fn all_four_local_tools_share_one_physical_walk_and_invalidate_on_fs_chang
         .structured_content
         .into_value();
     assert_eq!(
-        l_res["results"][0]["data"]["files"].as_array().map(Vec::len),
+        l_res["results"][0]["data"]["files"]
+            .as_array()
+            .map(Vec::len),
         Some(1),
         "{l_res}"
     );
@@ -123,7 +122,9 @@ async fn all_four_local_tools_share_one_physical_walk_and_invalidate_on_fs_chang
         .structured_content
         .into_value();
     assert_eq!(
-        a_match["results"][0]["data"]["files"].as_array().map(Vec::len),
+        a_match["results"][0]["data"]["files"]
+            .as_array()
+            .map(Vec::len),
         Some(1),
         "{a_match}"
     );
@@ -159,10 +160,7 @@ async fn all_four_local_tools_share_one_physical_walk_and_invalidate_on_fs_chang
         .expect("lspSearch references")
         .structured_content
         .into_value();
-    assert!(
-        lsp_res["results"][0]["data"].is_object(),
-        "{lsp_res}"
-    );
+    assert!(lsp_res["results"][0]["data"].is_object(), "{lsp_res}");
     assert_eq!(
         physical_walks_under(root) - before,
         1,
@@ -171,7 +169,10 @@ async fn all_four_local_tools_share_one_physical_walk_and_invalidate_on_fs_chang
 
     // 6. Creating a new file invalidates the Watch proof; `localSearch` walks once,
     // and subsequent default `structureSearch` replays that new snapshot with zero walks.
-    workspace.write("src/added.rs", "pub fn brand_new_symbol() -> usize { 99 }\n");
+    workspace.write(
+        "src/added.rs",
+        "pub fn brand_new_symbol() -> usize { 99 }\n",
+    );
     tokio::time::sleep(Duration::from_millis(40)).await;
     octocode_engine::stamp::settle_written_so_far();
 
@@ -247,26 +248,36 @@ async fn local_index_store_persists_source_free_shards_and_preserves_masked_coun
     let warm_redactions = warm["results"][0]["data"]["summary"]["redactions"].clone();
     runtime1.close().await;
 
-    // Inspect persisted shards under cache/local-index-v1: must exist and contain zero source text or tokens.
-    let index_dir = workspace.home.join("cache").join("local-index-v1");
-    assert!(index_dir.is_dir(), "local-index-v1 directory should be written");
+    // Inspect persisted shards under cache/local-index-v2: must exist and contain zero source text or tokens.
+    let index_dir = workspace.home.join("cache").join("local-index-v2");
+    assert!(
+        index_dir.is_dir(),
+        "local-index-v2 directory should be written"
+    );
     let mut shard_count = 0usize;
-    for bucket in std::fs::read_dir(&index_dir).expect("buckets") {
-        let bucket = bucket.expect("bucket").path();
-        if bucket.is_dir() {
-            for file in std::fs::read_dir(&bucket).expect("shards") {
-                let bytes = std::fs::read(file.expect("shard").path()).expect("read shard");
+    for ws_entry in std::fs::read_dir(&index_dir).expect("workspaces") {
+        let ws_dir = ws_entry.expect("workspace dir").path();
+        if ws_dir.is_dir() {
+            for file in std::fs::read_dir(&ws_dir).expect("pack shards") {
+                let path = file.expect("pack shard").path();
+                if path.extension().and_then(|e| e.to_str()) != Some("pack") {
+                    continue;
+                }
+                let bytes = std::fs::read(&path).expect("read pack shard");
                 shard_count += 1;
                 let lossy = String::from_utf8_lossy(&bytes);
                 assert!(
                     !lossy.contains("unique_clean_marker_alpha")
                         && !lossy.contains("ghp_1234567890"),
-                    "persisted trigram shard must never contain raw source or secret tokens"
+                    "persisted trigram pack shard must never contain raw source or secret tokens"
                 );
             }
         }
     }
-    assert!(shard_count >= 1, "at least one directory shard persisted");
+    assert!(
+        shard_count >= 1,
+        "at least one subtree pack shard persisted"
+    );
 
     // Simulate cold start for this workspace's files without mutating sibling tests' caches.
     let canonical_root = workspace
@@ -294,8 +305,7 @@ async fn local_index_store_persists_source_free_shards_and_preserves_masked_coun
         "{cold}"
     );
     assert_eq!(
-        cold["results"][0]["data"]["summary"]["redactions"],
-        warm_redactions,
+        cold["results"][0]["data"]["summary"]["redactions"], warm_redactions,
         "cold trigram skip must preserve exact masked/redaction summary"
     );
     runtime2.close().await;

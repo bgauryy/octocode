@@ -157,6 +157,18 @@ impl<V: Send + Sync + 'static> PageMemo<V> {
         }
     }
 
+    /// [`Self::new`] as a cache of results a fresh request reuses, which a
+    /// cache-bypass scope (`storage.cache = false`) bypasses
+    /// ([`Memo::reusable`]). A store a continuation reads (keyed by the
+    /// snapshot its first page issued, or a paused window's standing) never
+    /// is one.
+    pub const fn reusable() -> Self {
+        Self {
+            memo: Memo::new(&octocode_engine::memory::MEMORY).reusable(),
+            flights: Flights::new(),
+        }
+    }
+
     /// A store drawing on `budget` alone, for a test whose kept values must
     /// not be evicted by other tests filling the process budget.
     #[cfg(any(test, feature = "test-support"))]
@@ -518,6 +530,30 @@ impl<T: ?Sized + Send + Sync + 'static> PageMemo<Proven<T>> {
             |stored| (Arc::clone(&stored.value), stored.proof.clone()),
             Some,
         )
+    }
+
+    /// Pin or project the value stored for `snapshot` under `policy` while the
+    /// underlying memo shard's shared read lock is held, then verify its
+    /// [`Proof`] after releasing the lock. If the proof fails, `pinned` drops
+    /// before the stale entry is evicted.
+    pub fn current_with<R>(
+        &self,
+        snapshot: &str,
+        policy: &str,
+        pin: impl FnOnce(&Arc<T>) -> R,
+    ) -> Option<R> {
+        let (pinned, proof) = self.memo.get_with(snapshot, |stored, (), _| {
+            let (stored_policy, proven) = stored.as_ref();
+            (stored_policy == policy).then(|| (pin(&proven.value), proven.proof.clone()))
+        })??;
+        if proof.holds() {
+            self.memo.touch(snapshot, CONTINUATION_IDLE);
+            Some(pinned)
+        } else {
+            drop(pinned);
+            self.evict(snapshot);
+            None
+        }
     }
 
     /// Store `value`, about `bytes` large, with what proves it current.

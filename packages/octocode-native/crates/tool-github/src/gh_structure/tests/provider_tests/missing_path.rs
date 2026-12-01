@@ -208,8 +208,5 @@ async fn a_missing_path_in_a_truncated_tree_says_it_may_be_past_the_cut() {
     )
     .await
     .expect_err("missing path");
-    assert_eq!(
-        failure.hints,
-        [octocode_tools_shared::gh_shared::LISTING_MAY_BE_CUT_HINT]
-    );
+    assert_eq!(failure.hints, [crate::gh_shared::LISTING_MAY_BE_CUT_HINT]);
 }

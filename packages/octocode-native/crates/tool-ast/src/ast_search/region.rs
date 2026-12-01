@@ -1,7 +1,8 @@
 use octocode_contract_types::ErrorCode;
 use octocode_contract_types::{AstMatchScope, AstMatchScopeMode, AstScopePoint};
-use octocode_engine::{structural::StructuralDetailedMatch, text::LineIndex};
+use octocode_engine::text::LineIndex;
 use octocode_runtime_base::response::result::ToolError;
+use octocode_syntax::structural::StructuralDetailedMatch;
 
 pub(super) fn select(
     scope: &AstMatchScope,

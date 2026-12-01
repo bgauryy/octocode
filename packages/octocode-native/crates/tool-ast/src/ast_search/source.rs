@@ -14,7 +14,7 @@ use octocode_tools_shared::display_name;
 /// ([`octocode_runtime_base::security::SourceLimits::whole_source`]): every parse is
 /// bounded by its work and the request, not by size. `None` when the file
 /// is larger, or when its parse is estimated to need more memory than the
-/// budget ([`octocode_engine::structural::parse_cost`]): a dense one-line
+/// budget ([`octocode_syntax::structural::parse_cost`]): a dense one-line
 /// file within the byte limit holds as many nodes as a far longer file.
 pub(super) fn read_parse_source(path: &std::path::Path) -> Result<Option<Vec<u8>>, ToolError> {
     use octocode_tools_shared::source::read_bounded;
@@ -23,8 +23,8 @@ pub(super) fn read_parse_source(path: &std::path::Path) -> Result<Option<Vec<u8>
         octocode_runtime_base::security::SourceLimits::REAL.whole_source,
     ) {
         Ok(bytes)
-            if octocode_engine::structural::parse_cost(&bytes)
-                > octocode_engine::structural::parse_budget() =>
+            if octocode_syntax::structural::parse_cost(&bytes)
+                > octocode_syntax::structural::parse_budget() =>
         {
             Ok(None)
         }
@@ -90,12 +90,12 @@ fn hidden(path: &std::path::Path, text: &str) -> Vec<(std::ops::Range<usize>, St
 }
 
 /// What astSearch parses of every source: the text a read shows, each
-/// placeholder written over in place ([`octocode_engine::structural::JudgeText`]),
+/// placeholder written over in place ([`octocode_syntax::structural::JudgeText`]),
 /// so a match, a count, a `regex` or `range` constraint, a
 /// `follows`/`precedes` rule, a position or a digest never depends on a
 /// hidden byte or its length: every position counts the text a read shows.
-pub(super) fn judge() -> octocode_engine::structural::TextJudge {
-    octocode_engine::structural::TextJudge(std::sync::Arc::new(hidden))
+pub(super) fn judge() -> octocode_syntax::structural::TextJudge {
+    octocode_syntax::structural::TextJudge(std::sync::Arc::new(hidden))
 }
 
 /// The one error of a source refused as text, whichever reader refused it:
@@ -145,7 +145,7 @@ pub(super) fn admitted<'a>(
 
 /// [`admitted`] as a match reads it ([`judge`]): the text a read shows, with
 /// that shown text when a span was hidden, what the match's texts are
-/// restated from ([`octocode_engine::structural::restore_texts`]). Symbols
+/// restated from ([`octocode_syntax::structural::restore_texts`]). Symbols
 /// and syntax trees read it too, so every operation's positions, ranges and
 /// digests count the shown text.
 pub(super) fn admitted_for_match<'a>(
@@ -223,7 +223,7 @@ pub(super) fn inline_source<'a>(
         ));
     }
     let bytes = content.as_bytes();
-    if octocode_engine::structural::parse_cost(bytes) > octocode_engine::structural::parse_budget()
+    if octocode_syntax::structural::parse_cost(bytes) > octocode_syntax::structural::parse_budget()
     {
         return Err(ToolError::new(ErrorCode::FileTooLarge, TOO_LARGE));
     }

@@ -40,7 +40,7 @@ pub(super) async fn page(
     if !unindexed && !hints.is_empty() {
         octocode_runtime_base::response::result::add_hints(value, hints);
         if query.path.is_some() && code_output::unsearched_ref(query, default_branch).is_some() {
-            octocode_tools_shared::gh_shared::ensure_calls(value);
+            crate::gh_shared::ensure_calls(value);
             if value["calls"].get("read").is_none()
                 && let Some(read) = leads::unsearched_ref_read(query)
             {
@@ -63,7 +63,7 @@ pub(super) async fn page(
         code_output::qualifier_keyword_hints(&keywords),
     );
     if let Some(broader) = broader {
-        octocode_tools_shared::leads::broaden::set_broadened(
+        octocode_runtime_base::response::broaden::set_broadened(
             value,
             &query_row(query, &[]),
             broader,
@@ -87,7 +87,7 @@ pub(super) fn read_file(query: &GhSearchCodeQuery, read: &FileRead, output: &mut
             "state": "complete",
             "reason": format!("{path} is not at {commit}"),
         });
-        let folder = octocode_tools_shared::gh_shared::RepoPath {
+        let folder = crate::gh_shared::RepoPath {
             owner: query.owner.as_str(),
             repo: query.repo.as_deref().map_or("", String::as_str),
             path: &read.directory,

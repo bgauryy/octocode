@@ -209,7 +209,7 @@ impl Scans {
         if let Some(known) = self.0.get(text) {
             return Ok(known.clone());
         }
-        let found = octocode_engine::security::sanitizer::sanitize_leaf(text)?;
+        let found = octocode_security::sanitizer::sanitize_leaf(text)?;
         self.0.insert(text.to_owned(), found.clone());
         Ok(found)
     }

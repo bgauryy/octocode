@@ -12,10 +12,10 @@ use super::query::{MatchQuery, RulePattern};
 use super::reads::row_file;
 use super::scope::{push_by_grammar, read_grammars, scope_extension};
 use super::types::{Scan, Scope};
-use octocode_engine::structural::{
+use octocode_runtime_base::execution::cancel::CancellationCheck;
+use octocode_syntax::structural::{
     LiteralSigil, SigilForm, SigilRepair, WrittenPattern, literal_sigils, sigil_repair,
 };
-use octocode_runtime_base::execution::cancel::CancellationCheck;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -125,7 +125,7 @@ fn spelled_in_sources(
             "stopBy": "end",
         }}}]});
         let search = |rule: &Value| {
-            octocode_engine::structural::search_detailed(
+            octocode_syntax::structural::search_detailed(
                 &source,
                 &path.to_string_lossy(),
                 Some(&parser),

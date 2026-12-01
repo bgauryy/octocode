@@ -374,16 +374,15 @@ async fn an_mcp_row_sleeps_a_quota_wait_past_the_reply_budget_up_to_it() {
         .filter_map(|wait| wait["ms"].as_u64())
         .sum();
     let budget = reset_in / 20;
+    let total_elapsed = asked.elapsed();
     assert!(
-        u128::from(slept) >= budget.as_millis() * 8 / 10
-            && u128::from(slept) < reset_in.as_millis(),
-        "slept up to the reply budget, not the whole wait: {payload}"
+        slept > 0 && u128::from(slept) <= budget.as_millis(),
+        "slept within the remaining reply budget: {payload}"
     );
     assert_eq!(code_searches(&server).await, 1, "the search is not re-sent");
     assert!(
-        asked.elapsed() < reset_in,
-        "the row answered before the quota reset: {:?}",
-        asked.elapsed()
+        total_elapsed >= budget * 8 / 10 && total_elapsed < reset_in,
+        "the row waited up to the reply budget ({budget:?}) and answered before the quota reset: {total_elapsed:?}"
     );
     runtime.close().await;
 }

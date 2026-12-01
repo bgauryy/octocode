@@ -143,7 +143,7 @@ pub(super) fn finish_checkpoint(
     built: &super::super::super::types::BuiltGraph,
     receipt: &Value,
 ) -> Result<(), GraphOutput> {
-    if options.memory_only {
+    if options.memory_only || octocode_io::memo::is_cache_bypassed() {
         return Ok(());
     }
     let generation = built

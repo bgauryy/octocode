@@ -38,12 +38,12 @@ pub struct PathFailure {
     /// none (its scope is unknown: only `sparse_checkout` says it is
     /// sparse), or no checkout holds it.
     ///
-    /// [`CloneScope::excludes`]: crate::gh_git::clone_scope::CloneScope::excludes
-    pub clone_scope: Option<crate::gh_git::clone_scope::CloneScope>,
+    /// [`CloneScope::excludes`]: crate::clone_scope::CloneScope::excludes
+    pub clone_scope: Option<crate::clone_scope::CloneScope>,
     /// The absolute path a missing path was judged at (home and links
     /// expanded): what [`CloneScope::reclone`] takes.
     ///
-    /// [`CloneScope::reclone`]: crate::gh_git::clone_scope::CloneScope::reclone
+    /// [`CloneScope::reclone`]: crate::clone_scope::CloneScope::reclone
     pub resolved: Option<PathBuf>,
     /// The existing path a missing one means when it repeats a run of its
     /// folders ([`PathPolicy::without_repeated_run`]).
@@ -142,7 +142,7 @@ impl PathAccess for octocode_runtime_base::policy::path::PathPolicy {
                     resource_missing: missing,
                     sparse_checkout: missing && in_sparse_checkout(&resolved),
                     clone_scope: missing
-                        .then(|| crate::gh_git::clone_scope::clone_scope(&resolved))
+                        .then(|| crate::clone_scope::clone_scope(&resolved))
                         .flatten()
                         .filter(|scope| scope.excludes(&resolved)),
                     resolved: missing.then(|| resolved.clone()),

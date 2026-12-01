@@ -267,7 +267,7 @@ pub struct ConfigOutput {
     pub project_config_path: Option<PathBuf>,
 }
 impl ConfigOutput {
-    pub(crate) fn effective_env(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub fn effective_env(&self) -> impl Iterator<Item = (&str, &str)> {
         self.effective_env
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))

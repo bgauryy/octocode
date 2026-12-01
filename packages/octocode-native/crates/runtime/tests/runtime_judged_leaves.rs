@@ -957,7 +957,7 @@ async fn real_sources_the_retest_failed_on_walk_to_their_end() {
         ("CONFIGURATION.md", "docs/CONFIGURATION.md", "token"),
         (
             "keys_and_databases.rs",
-            "packages/octocode-native/crates/engine/src/security/patterns/keys_and_databases.rs",
+            "packages/octocode-native/crates/security/src/patterns/keys_and_databases.rs",
             "secret",
         ),
     ] {

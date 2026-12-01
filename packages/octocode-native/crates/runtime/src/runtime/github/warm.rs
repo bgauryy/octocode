@@ -45,6 +45,7 @@ impl BatchWarm {
                 gh_structure::warm_target(query).into_iter()
             }),
             ToolId::GhSearchCode => Self::search_code(queries),
+            ToolId::GhSearchHistory => Self::search_history(queries),
             ToolId::GhSearchRepo => {
                 Self::shared_repositories(queries, gh_search_repo::warm_repository)
             }
@@ -95,6 +96,63 @@ impl BatchWarm {
         let refs = Self::count_shared_refs(queries, gh_search_code::warm_targets);
         let repositories =
             Self::count_shared_repositories(queries, gh_search_code::warm_repository);
+        (!refs.is_empty() || !repositories.is_empty()).then(|| Self {
+            memo: Arc::new(RefMemo::new()),
+            refs,
+            repositories,
+            files: Vec::new(),
+            pull_requests: Vec::new(),
+        })
+    }
+
+    fn search_history(queries: &[CheckedQuery]) -> Option<Self> {
+        use octocode_contract_types::GhSearchHistoryQuery;
+
+        let parse = |query: &serde_json::Value| {
+            serde_json::from_value::<GhSearchHistoryQuery>(query.clone()).ok()
+        };
+        let refs = Self::count_shared_refs(queries, |query| {
+            let Some(GhSearchHistoryQuery::Commit3(row)) = parse(query) else {
+                return None;
+            };
+            let owner = row.owner.as_str();
+            let repo = row.repo.as_str();
+            if owner.is_empty() || repo.is_empty() {
+                return None;
+            }
+            let target = gh_get_file_content::WarmTarget {
+                owner: owner.to_owned(),
+                repo: repo.to_owned(),
+                reference: row.ref_.as_ref().map(|r| r.as_str().to_owned()),
+                path: String::new(),
+            };
+            target.resolves().then_some(target)
+        });
+        let repositories = Self::count_shared_repositories(queries, |query| {
+            let (owner, repo) = match parse(query)? {
+                GhSearchHistoryQuery::PullRequest(row) => (
+                    row.owner.as_deref()?.to_owned(),
+                    row.repo.as_deref()?.to_owned(),
+                ),
+                GhSearchHistoryQuery::Issue(row) => {
+                    (row.owner.as_str().to_owned(), row.repo.as_str().to_owned())
+                }
+                GhSearchHistoryQuery::CommitKeywords(row) => {
+                    (row.owner.as_str().to_owned(), row.repo.as_str().to_owned())
+                }
+                GhSearchHistoryQuery::Commit3(row) => {
+                    if row
+                        .ref_
+                        .as_ref()
+                        .is_some_and(|r| octocode_github::is_full_sha(r.as_str()))
+                    {
+                        return None;
+                    }
+                    (row.owner.as_str().to_owned(), row.repo.as_str().to_owned())
+                }
+            };
+            (!owner.is_empty() && !repo.is_empty()).then_some((owner, repo))
+        });
         (!refs.is_empty() || !repositories.is_empty()).then(|| Self {
             memo: Arc::new(RefMemo::new()),
             refs,

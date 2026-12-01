@@ -111,9 +111,7 @@ async fn stored_sends(server: &MockServer) -> usize {
 /// next request; the rejected token is never retried in a loop.
 #[tokio::test]
 async fn rejected_stored_token_falls_back_to_gh_in_a_running_runtime() {
-    use octocode_runtime_base::providers::github::{
-        CredentialStore, OAuthToken, StoredCredentials,
-    };
+    use octocode_providers::github::{CredentialStore, OAuthToken, StoredCredentials};
     let server = MockServer::builder().start().await;
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let gh = "Bearer synthetic-gh-credential";

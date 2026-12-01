@@ -21,7 +21,7 @@ fn judged(name: &str, raw: &str) -> Arc<JudgedText> {
 fn read_placeholder(source: &JudgedText, value: &str) -> String {
     let read = source.redaction().expect("the read redacts").0;
     assert!(!read.contains(value), "the read hides {value}: {read}");
-    octocode_engine::security::placeholder_regex()
+    octocode_security::placeholder_regex()
         .find(read)
         .expect("a placeholder in the read")
         .as_str()

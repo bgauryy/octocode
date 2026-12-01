@@ -155,7 +155,7 @@ fn a_hit_unit_marks_its_line_and_carries_its_enclosing_declaration() {
     let sent = sent_state(&units[0], Some("task")).expect("judged");
     assert_eq!(
         Some(&sent["question"]),
-        octocode_tools_shared::selection::section_question()
+        crate::selection::section_question()
     );
     assert_eq!(sent["content"], states[0]);
     let item = &item_units(&[json!("a")])[0];

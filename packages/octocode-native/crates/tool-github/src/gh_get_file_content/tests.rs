@@ -1,13 +1,11 @@
 use super::shape::row_envelope_chars;
 use super::*;
+use crate::gh_shared::test_support::{default_context, fixture_context, mock_provider};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use octocode_contract_types::ErrorCode;
 use octocode_github::RetryPolicy;
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_test_support::mock_http::mount_json;
-use octocode_tools_shared::gh_shared::test_support::{
-    default_context, fixture_context, mock_provider,
-};
 use octocode_tools_shared::source_view::local_query::local_query;
 use octocode_tools_shared::source_view::{ReadStatus, process_fetched_content};
 use serde_json::json;
@@ -85,7 +83,7 @@ async fn read(provider: &GitHubProvider, query: Value) -> GhGetFileContentResult
 async fn run_default(
     provider: &GitHubProvider,
     query: Value,
-) -> Result<ToolData, octocode_tools_shared::gh_shared::GhFailure> {
+) -> Result<ToolData, crate::gh_shared::GhFailure> {
     let query = query;
     let query: GhGetFileContentQuery = serde_json::from_value(query).expect("query");
     run(

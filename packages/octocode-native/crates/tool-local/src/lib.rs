@@ -14,10 +14,14 @@
 // owner, never stray stdout/stderr prints; deliberate sites carry `#[expect]`.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod large_source;
 pub mod local_fetch;
 pub mod local_search;
+mod match_list;
 #[cfg(test)]
 mod sparse_scope_tests;
 pub mod structure_search;
+#[cfg(test)]
+mod test_heap;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

@@ -75,9 +75,16 @@ impl ToolRuntime {
         // The MCP server answers a request only when this returns: a panic
         // in the inline admission or shaping code, outside the contained
         // rows, would leave it unanswered. Each poll runs contained, so the
-        // panic becomes this request's error and names its site.
-        let mut run =
-            std::pin::pin!(self.execute_channel(admission, tool, input, channel == Channel::Mcp));
+        // panic becomes this request's error and names its site. With
+        // caching off (`storage.cache`) the call runs in a cache-bypass
+        // scope, carried to its row threads: it reuses no result an earlier
+        // call computed and keeps none, while continuation state still serves
+        // its next page.
+        let bypass = !octocode_runtime_base::config::is_cache_enabled(&self.config.resolved);
+        let mut run = std::pin::pin!(octocode_io::memo::scope_cache_bypass(
+            bypass,
+            self.execute_channel(admission, tool, input, channel == Channel::Mcp)
+        ));
         std::future::poll_fn(|cx| {
             match octocode_engine::contain::catch(Phase::Request, || run.as_mut().poll(cx)) {
                 Ok(poll) => poll.map(Ok),
@@ -109,6 +116,7 @@ impl ToolRuntime {
             !panic_tests::INJECTED.get(),
             "injected panic before the rows run"
         );
+        self.sync_cache_epoch();
         let (mut input, mut repairs) = super::admission::checked::normalized_input(&tool, input);
         let id = match self.admit_tool(&tool, mcp) {
             Ok(id) => id,
@@ -320,6 +328,7 @@ impl ToolRuntime {
             clasify_available: self.clasify_available,
             evaluator: self.evaluator.clone(),
             local_index: self.local_index.clone(),
+            saved_outlines: self.saved_outlines.clone(),
         }
     }
 
@@ -365,3 +374,6 @@ fn naming_saved(mut refused: RuntimeError, holds: Option<String>) -> RuntimeErro
 
 #[cfg(test)]
 mod panic_tests;
+
+#[cfg(test)]
+mod tests;

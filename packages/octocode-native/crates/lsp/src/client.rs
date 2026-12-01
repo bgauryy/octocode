@@ -96,9 +96,8 @@ struct NativeLspClientInner {
     /// When this server started: a file changed since is not what it indexed.
     started_at: std::sync::OnceLock<std::time::SystemTime>,
     /// The files its compilation database lists, as they were at the start.
-    listed_files: std::sync::OnceLock<
-        std::collections::HashMap<String, crate::clangd_database::FileState>,
-    >,
+    listed_files:
+        std::sync::OnceLock<std::collections::HashMap<String, crate::clangd_database::FileState>>,
     /// One more than the progress begun when the server was last shown idle
     /// (`0`: never), see `absence.rs`.
     idle_at_begin: AtomicU64,

@@ -3,6 +3,7 @@
 //! when the identity changed; this pins the plan's own check, which holds for
 //! any assessment token that reaches [`run`].
 use super::*;
+use crate::judgment::Evaluator;
 use octocode_runtime_base::config::ConfigOutput;
 use octocode_runtime_base::execution::availability::ToolAvailability;
 use octocode_runtime_base::execution::{ExecutionError, RuntimeLimits};
@@ -10,7 +11,6 @@ use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_runtime_base::response::outcome::DomainResult;
 use octocode_runtime_base::security::{CheckedQuery, ContentSecurity};
-use octocode_tools_shared::judgment::Evaluator;
 use std::path::{Path, PathBuf};
 
 /// A reader whose live GitHub identity is `identity`. A quiet replay reads
@@ -29,7 +29,7 @@ impl Identity {
                 None,
                 "http://127.0.0.1:9".into(),
                 "jev-1.13.0".into(),
-                &octocode_runtime_base::providers::classification::jev::JEV,
+                &octocode_providers::classification::jev::JEV,
                 Some(Duration::from_secs(5)),
                 0,
                 1,

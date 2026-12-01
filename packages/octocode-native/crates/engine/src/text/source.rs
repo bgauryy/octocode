@@ -139,7 +139,7 @@ pub(super) fn decode_unicode(bytes: &[u8]) -> Option<Cow<'_, str>> {
             .ok()
             .map(Cow::Owned)
     } else {
-        std::str::from_utf8(&bytes[super::bom_len(bytes)..])
+        simdutf8::basic::from_utf8(&bytes[super::bom_len(bytes)..])
             .ok()
             .map(Cow::Borrowed)
     }
@@ -214,7 +214,7 @@ impl<'a> Decoded<'a> {
     /// at a later line): no byte-order mark can lead them, so every U+FEFF
     /// they hold is text.
     pub fn interior(bytes: &'a [u8]) -> Self {
-        if let Ok(text) = std::str::from_utf8(bytes) {
+        if let Ok(text) = simdutf8::basic::from_utf8(bytes) {
             return Self {
                 text: Cow::Borrowed(text),
                 charset: Charset::Utf8,
@@ -249,7 +249,7 @@ fn latin1_text(bytes: &[u8]) -> bool {
 /// of the bytes before it.
 pub fn interior_offset(bytes: &[u8], raw: usize) -> usize {
     let raw = raw.min(bytes.len());
-    if std::str::from_utf8(bytes).is_ok() {
+    if simdutf8::basic::from_utf8(bytes).is_ok() {
         raw
     } else if latin1_text(bytes) {
         raw + bytes[..raw].iter().filter(|byte| !byte.is_ascii()).count()
@@ -402,7 +402,12 @@ fn read_bounded(path: &Path, limit: u64, unfollowed: bool) -> Result<Source, Rea
             },
         )?;
         match settling.settled(&file, &opened) {
-            Settled::Stable(metadata) => return Ok(Source { bytes, metadata }),
+            Settled::Stable(metadata) => {
+                return Ok(Source {
+                    bytes,
+                    metadata: *metadata,
+                });
+            }
             Settled::Again => {}
             Settled::Unsettled => return Err(ReadError::Io(changed_while_read())),
         }

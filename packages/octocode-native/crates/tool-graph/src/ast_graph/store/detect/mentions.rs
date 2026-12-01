@@ -173,7 +173,7 @@ pub(super) fn memoized_mentions(
     names: &BTreeSet<String>,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Option<Arc<MentionHits>> {
-    static MENTIONS: PageMemo<Proven<MentionHits>> = PageMemo::new();
+    static MENTIONS: PageMemo<Proven<MentionHits>> = PageMemo::reusable();
     let mut key = octocode_engine::digest::HashWriter::default();
     key.update(root.as_os_str().as_encoded_bytes());
     // The call's own global file shapes the listing.
@@ -213,7 +213,7 @@ pub(super) fn memoized_mentions(
 /// appear as identifiers, and where: every file, with its first line. This is
 /// the SCARF/vulture "is it mentioned anywhere" safety check. A name in a
 /// source file (any grammar the engine parses, or script-bearing markup:
-/// [`octocode_engine::signatures::languages::may_reference_code`])
+/// [`octocode_syntax::signatures::languages::may_reference_code`])
 /// or qualified by a module path or object (`mod.run`, `index.run`) is a
 /// reference; a bare word of other text (a README's "run") is only a word.
 /// Workers hold one file's text at a time, or one window of a larger file.
@@ -224,38 +224,52 @@ fn scan_listed(
     names: &BTreeSet<String>,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Option<MentionHits> {
+    if stopped() {
+        return None;
+    }
+    if files.is_empty() {
+        return Some(MentionHits::default());
+    }
     let keys = Keys::new(stems, names);
     let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(files.len().max(1));
-    let found = std::thread::scope(|scope| {
-        let workers = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut hits = Vec::new();
-                    while let Some(file) = files
-                        .get(next.fetch_add(1, Ordering::Relaxed))
-                        .filter(|_| !stopped())
-                    {
-                        let (local, unread) = scan_file(file, &keys, stopped);
-                        if unread || local.iter().any(|kind| !kind.is_empty()) {
-                            hits.push((file.rel.as_str(), local, unread));
-                        }
-                    }
-                    hits
-                })
-            })
-            .collect::<Vec<_>>();
-        workers
-            .into_iter()
-            .flat_map(|worker| {
-                worker
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect::<Vec<_>>()
-    });
+    let aborted = std::sync::atomic::AtomicBool::new(false);
+    let _computing = octocode_engine::cpu::host().enter();
+    let workers = octocode_engine::cpu::host().share().min(files.len());
+    struct AbortOnUnwind<'a> {
+        aborted: &'a std::sync::atomic::AtomicBool,
+        completed: bool,
+    }
+    impl Drop for AbortOnUnwind<'_> {
+        fn drop(&mut self) {
+            if !self.completed {
+                self.aborted
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+    let batches = match octocode_engine::cpu::run_parallel(workers, |_| {
+        let mut guard = AbortOnUnwind {
+            aborted: &aborted,
+            completed: false,
+        };
+        let mut hits = Vec::new();
+        while !aborted.load(Ordering::Relaxed)
+            && let Some(file) = files
+                .get(next.fetch_add(1, Ordering::Relaxed))
+                .filter(|_| !stopped())
+        {
+            let (local, unread) = scan_file(file, &keys, stopped);
+            if unread || local.iter().any(|kind| !kind.is_empty()) {
+                hits.push((file.rel.as_str(), local, unread));
+            }
+        }
+        guard.completed = true;
+        hits
+    }) {
+        Ok(batches) => batches,
+        Err(panic) => panic.resume_unwind(),
+    };
+    let found = batches.into_iter().flatten().collect::<Vec<_>>();
     (!stopped()).then(|| assemble(found))
 }
 
@@ -267,7 +281,7 @@ fn scan_file<'k>(
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> (Found<'k>, bool) {
     let extension = octocode_engine::text::extension_of(&file.rel, true, "");
-    let code = octocode_engine::signatures::languages::may_reference_code(&extension);
+    let code = octocode_syntax::signatures::languages::may_reference_code(&extension);
     let limit = if file.size <= MENTION_MAX_FILE {
         MENTION_MAX_FILE
     } else {
@@ -353,3 +367,6 @@ pub(super) fn mentions_outside(hits: &Mentions, key: &str, subject: &str) -> Vec
         .cloned()
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

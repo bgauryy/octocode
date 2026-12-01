@@ -20,18 +20,17 @@ fn read_opened(file: std::fs::File, length: u64) -> io::Result<String> {
     bytes
         .try_reserve_exact(capacity)
         .map_err(io::Error::other)?;
-    let bytes =
-        octocode_engine::text::read_source_from(file, bytes, length, check_cancelled).map_err(|error| {
-            match error {
-                octocode_engine::text::ReadError::Io(error) => error,
-                error => io::Error::new(io::ErrorKind::InvalidData, error.to_string()),
-            }
+    let bytes = octocode_engine::text::read_source_from(file, bytes, length, check_cancelled)
+        .map_err(|error| match error {
+            octocode_engine::text::ReadError::Io(error) => error,
+            error => io::Error::new(io::ErrorKind::InvalidData, error.to_string()),
         })?;
     String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 fn check_cancelled() -> io::Result<()> {
-    if octocode_engine::deep_stack::caller_stopped() || octocode_engine::deep_stack::job_cancelled() {
+    if octocode_engine::deep_stack::caller_stopped() || octocode_engine::deep_stack::job_cancelled()
+    {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
             "configuration read cancelled",

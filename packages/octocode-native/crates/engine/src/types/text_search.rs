@@ -42,6 +42,8 @@ pub struct TextSearchMatch {
     pub window_start: Option<u32>,
 }
 
+const _: () = assert!(std::mem::size_of::<TextSearchMatch>() <= 128);
+
 /// The [`TextSearchMatch::rank`] of a hit that is a declared name.
 pub const DECLARATION_RANK: u32 = 3;
 

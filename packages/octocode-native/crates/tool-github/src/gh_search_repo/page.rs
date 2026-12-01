@@ -1,13 +1,11 @@
 //! Where one page of repositories stands: its pagination, partial facts and warnings.
 use super::owner_listing::OwnerListing;
+use crate::gh_shared::{SearchCompleteness, SearchWindow, apply_partial, push_warning_front};
 use octocode_contract_types::GhSearchRepoQuery;
 use octocode_engine::num::saturating_u64;
 use octocode_github::RepositorySearchPage;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::paging::push_warnings;
-use octocode_tools_shared::gh_shared::{
-    SearchCompleteness, SearchWindow, apply_partial, push_warning_front,
-};
 use serde_json::{Value, json};
 
 /// Where one page of repositories stands.

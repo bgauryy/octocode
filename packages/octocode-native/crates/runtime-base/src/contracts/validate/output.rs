@@ -50,7 +50,7 @@ fn undeclared_check(schema: &Value, output: &Value) -> Result<(), ContractValida
 /// output: the tool's output schema declares no defaults to insert, so the
 /// read-only mode writes nothing (`not` probes and union branches check the
 /// response itself) and it stays byte-identical, walked once.
-pub(crate) fn validate_output_in_place(
+pub fn validate_output_in_place(
     tool_name: &str,
     output: &mut Value,
 ) -> Result<(), ContractValidationError> {

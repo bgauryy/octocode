@@ -2,9 +2,9 @@ mod sparse;
 mod store_config;
 
 use super::{GitContext, GitError, GitRunRequest, control, storage};
+use crate::gh_git::step::{hardened, run, scoped, step_timeout};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::policy::discovery::is_sensitive_repository_file;
-use octocode_tools_shared::gh_git::step::{hardened, run, scoped, step_timeout};
 use sparse::{sparse_set_args, withhold_args};
 use std::ffi::OsString;
 use std::path::Path;

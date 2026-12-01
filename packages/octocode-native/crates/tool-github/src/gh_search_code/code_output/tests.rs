@@ -135,7 +135,7 @@ fn unresolved_code_rows_keep_required_reads_without_inventing_commits() {
         super::super::page_facts::disclose_reads(
             &mut page,
             &reads,
-            &octocode_tools_shared::gh_shared::test_support::default_context(),
+            &crate::gh_shared::test_support::default_context(),
         );
         assert!(
             page["warnings"]

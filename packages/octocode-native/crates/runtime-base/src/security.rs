@@ -18,12 +18,12 @@ pub use content::{
     redact_private_key_blocks, row_shown_unchecked, snippet_may_hold_key_material,
 };
 pub use input::{Admitted, CheckedQuery, InputPolicy};
-#[cfg(any(test, feature = "test-support"))]
-pub use judged::scanned_on_this_thread;
 pub use judged::{
     JudgedFiles, JudgedLeaf, JudgedLeaves, JudgedSource, JudgedText, WholePass, meets_written,
     searched_text,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use judged::{add_scanned_on_this_thread, scanned_on_this_thread};
 pub use limits::SourceLimits;
 pub use output::Sanitized;
 pub use walk::sanitize_json;
@@ -64,8 +64,7 @@ pub fn mark_redacted(data: &mut serde_json::Value) {
 
 /// Redaction placeholders in `text` (literal ones in a source count too).
 pub fn placeholders(text: &str) -> usize {
-    text.matches(octocode_engine::security::REDACTION_PREFIX)
-        .count()
+    text.matches(octocode_security::REDACTION_PREFIX).count()
 }
 
 /// Redaction placeholders in every string leaf and key of `value`.
@@ -85,7 +84,7 @@ pub fn placeholders_in(value: &serde_json::Value) -> usize {
 /// server or embedded in a provider payload is redacted; a sanitizer failure
 /// fails closed to a redaction placeholder.
 pub fn scrub_error_text(text: &str) -> String {
-    octocode_engine::security::sanitizer::sanitize_content(text)
+    octocode_security::sanitizer::sanitize_content(text)
         .map(|result| result.content.into_owned())
-        .unwrap_or_else(|_| octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.to_owned())
+        .unwrap_or_else(|_| octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned())
 }

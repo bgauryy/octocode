@@ -20,14 +20,14 @@ doctest = false
 [features]
 # Fixtures for dependent crates' tests. Enabled by their dev-dependencies and by
 # octocode-native's `dev-unify`, never by release builds.
-test-support = ["octocode-runtime-base/test-support", "octocode-tools-shared/test-support", "dep:octocode-test-support", "dep:wiremock"]
+test-support = ["octocode-runtime-base/test-support", "octocode-tools-shared/test-support", "dep:wiremock"]
 
 [dependencies]
-octocode-test-support = { path = "../test-support", optional = true }
 wiremock = { workspace = true, optional = true }
 octocode-io = { path = "../io" }
 octocode-contract-types = { path = "../contract-types" }
 octocode-runtime-base = { path = "../runtime-base" }
+octocode-providers = { path = "../providers" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 regex = { workspace = true }
@@ -39,9 +39,13 @@ hex = { workspace = true }
 # PR changed-file `include` globs (already in the tree via `ignore`).
 globset = { workspace = true }
 octocode-engine = { path = "../engine" }
+octocode-syntax = { path = "../syntax" }
+octocode-security = { path = "../security" }
 octocode-github = { path = "../github" }
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "sync", "time", "signal", "process", "io-util"] }
 octocode-tools-shared = { path = "../tools-shared" }
+getrandom = { workspace = true }
+memchr = { workspace = true }
 
 [dev-dependencies]
 octocode-engine = { path = "../engine", features = ["test-hooks"] }
@@ -53,7 +57,7 @@ octocode-runtime-base = { path = "../runtime-base", features = ["test-support"] 
 octocode-tools-shared = { path = "../tools-shared", features = ["test-support"] }
 octocode-test-support = { path = "../test-support" }
 
-[target.'cfg(unix)'.dev-dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
 [lints]

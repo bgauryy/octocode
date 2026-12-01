@@ -44,10 +44,21 @@ pub fn execute_local_search(
     cancel: &impl CancellationCheck,
     response_window: Option<usize>,
 ) -> Result<LocalSearchResult, ToolError> {
-    execute_local_search_with_index(build, query, paths, security, cancel, response_window, None)
+    execute_local_search_with_index(
+        build,
+        query,
+        paths,
+        security,
+        cancel,
+        response_window,
+        None,
+        None,
+    )
 }
 
-/// [`execute_local_search`] with an optional persistent [`octocode_engine::search::trigram_index::IndexPersistence`] store.
+/// [`execute_local_search`] with the optional persistent stores: the
+/// [`octocode_engine::search::trigram_index::IndexPersistence`] index and
+/// the [`SavedOutlines`](super::SavedOutlines) enclosing names read.
 pub fn execute_local_search_with_index(
     build: &'static str,
     query: &LocalSearchQuery,
@@ -56,6 +67,7 @@ pub fn execute_local_search_with_index(
     cancel: &impl CancellationCheck,
     response_window: Option<usize>,
     index_store: Option<Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
+    outlines: Option<Arc<super::SavedOutlines>>,
 ) -> Result<LocalSearchResult, ToolError> {
     cancel.check().map_err(ToolError::cancelled)?;
     let (resumed, query) = super::window::resumed(query)?;
@@ -78,6 +90,7 @@ pub fn execute_local_search_with_index(
         (response_window, terms),
         resumed,
         index_store,
+        outlines,
     )
     .map_err(written)?;
     if let Some(pause) = scan.paused.take() {
@@ -138,6 +151,7 @@ pub(super) fn page_of(
     } else {
         root.as_path()
     };
+    let saved = scan.outlines.take();
     let scope = PageScope {
         query,
         paths,
@@ -146,6 +160,7 @@ pub(super) fn page_of(
         security,
         cancel,
         judged: &scan.learned.judged,
+        outlines: saved.as_deref(),
     };
     let shaped = match scan.seek.take() {
         Some(packed) => shape_stored_page(&scope, &packed)?,
@@ -340,7 +355,7 @@ pub(super) fn shape_page(
         std::collections::HashSet::new()
     };
     order_files(query, &mut parsed.files);
-    let mut cut = CutOutlines::new();
+    let mut cut = CutOutlines::default();
     let mut outline = |files: &[(usize, &octocode_engine::types::TextSearchFile)]| {
         outline_for_cut(scope, files, &mut cut)
     };
@@ -463,7 +478,7 @@ fn shape_stored_page(
         &mut view.parsed,
         &view.layout,
         (&mut redacted, &super::verify::Withheld::new()),
-        (&mut CutOutlines::new(), &mut outlines),
+        (&mut CutOutlines::default(), &mut outlines),
     )?;
     Ok(Shaped {
         packed: None,

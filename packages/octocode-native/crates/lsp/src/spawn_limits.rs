@@ -64,7 +64,8 @@ pub(crate) fn default_memory_cap_mb(host_memory_mb: Option<u64>) -> u32 {
 /// The cap in MiB `max_memory_mb` resolves to: unset takes the host-derived
 /// default, `Some(0)` disables the cap (`None`).
 pub(crate) fn effective_memory_cap_mb(max_memory_mb: Option<u32>) -> Option<u32> {
-    match max_memory_mb.unwrap_or_else(|| default_memory_cap_mb(octocode_engine::host::memory_mb())) {
+    match max_memory_mb.unwrap_or_else(|| default_memory_cap_mb(octocode_engine::host::memory_mb()))
+    {
         0 => None,
         mb => Some(mb),
     }

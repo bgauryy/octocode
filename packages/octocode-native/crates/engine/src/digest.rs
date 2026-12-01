@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 mod listed;
 
 pub use listed::ListedFiles;
-pub(crate) use listed::stamp_of;
+pub use listed::stamp_of;
 
 pub fn sha256(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
@@ -158,6 +158,106 @@ pub fn canonical_json(value: Value, nulls: Nulls) -> Value {
         ),
         scalar => scalar,
     }
+}
+
+/// Open `path` for reading without blocking; when `unfollowed` is true, refuse
+/// a final symlink (`O_NOFOLLOW` on Unix, `FILE_FLAG_OPEN_REPARSE_POINT` on
+/// Windows) and confirm via `fstat` that the opened handle is a regular file.
+fn open_regular_file(
+    path: &std::path::Path,
+    unfollowed: bool,
+) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let nofollow = if unfollowed { libc::O_NOFOLLOW } else { 0 };
+        options.custom_flags(nofollow | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    if unfollowed {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: open a symlink itself, not its target.
+        options.custom_flags(0x0020_0000);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    Ok((file, metadata))
+}
+
+fn stream_regular_sha256(
+    path: &std::path::Path,
+    unfollowed: bool,
+    expected: Option<crate::stamp::SourceStamp>,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Option<String> {
+    use std::io::Read;
+
+    if stopped() {
+        return None;
+    }
+    let (mut file, metadata) = open_regular_file(path, unfollowed).ok()?;
+    let before = crate::stamp::cache_stamp(&metadata)?;
+    if expected.is_some_and(|expected| expected != before) {
+        return None;
+    }
+    let mut hash = HashWriter::default();
+    let mut buffer = vec![0_u8; 64 * 1024].into_boxed_slice();
+    loop {
+        if stopped() {
+            return None;
+        }
+        let length = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(length) => length,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        hash.update(&buffer[..length]);
+    }
+    let after = crate::stamp::cache_stamp(&file.metadata().ok()?)?;
+    let current = if unfollowed {
+        std::fs::symlink_metadata(path).ok()?
+    } else {
+        std::fs::metadata(path).ok()?
+    };
+    (before == after && current.is_file() && crate::stamp::cache_stamp(&current) == Some(before))
+        .then(|| hex::encode(hash.finalize()))
+}
+
+/// Stream-hash a regular file at `path` in fixed 64 KiB blocks without
+/// following a final symlink, requiring its [`crate::stamp::cache_stamp`] to
+/// match `expected` (when `Some`) and remain unchanged across the read.
+pub fn stamped_sha256(
+    path: &std::path::Path,
+    expected: Option<crate::stamp::SourceStamp>,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Option<String> {
+    stream_regular_sha256(path, true, expected, stopped)
+}
+
+/// Whether the source at `path` still holds the bytes named by `digest` (`None`
+/// when unreadable or concurrently modified). A `settled_stamp` recorded at
+/// ingest whose size differs rejects immediately without reading; one that
+/// still matches [`crate::stamp::SourceStamp::of`] proves equality without
+/// reading; otherwise the file is stream-hashed in fixed-size blocks.
+pub fn source_matches_stamp_or_sha256(
+    path: &std::path::Path,
+    digest: &str,
+    settled_stamp: Option<&crate::stamp::SourceStamp>,
+) -> Option<bool> {
+    let meta = std::fs::metadata(path).ok()?;
+    if settled_stamp.is_some_and(|recorded| recorded.size != meta.len()) {
+        return Some(false);
+    }
+    if settled_stamp.is_some() && crate::stamp::SourceStamp::of(&meta).as_ref() == settled_stamp {
+        return Some(true);
+    }
+    stream_regular_sha256(path, false, None, &|| false).map(|actual| actual == digest)
 }
 
 #[cfg(test)]

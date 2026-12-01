@@ -264,7 +264,7 @@ fn rebase(index: &[u8], prefix: &str) -> Result<Vec<u8>, String> {
                 let path = doc_value
                     .get(path_at..path_at + path_len)
                     .ok_or("truncated SCIP index")?;
-                match std::str::from_utf8(path)
+                match simdutf8::basic::from_utf8(path)
                     .ok()
                     .and_then(|path| path.strip_prefix(&scope))
                 {

@@ -35,7 +35,7 @@ pub(super) fn shape(
         symlink_target,
     } = fetched;
     let scan_name = symlink_target.as_deref().unwrap_or(access::path(query));
-    let local = local_query(query)?;
+    let local = local_query(query).map_err(access::decode_display)?;
     // Selected and whole-file views use the configured response budget;
     // bare reads retain the shared source-head preview policy. The shared
     // read fits the row's window less what this row adds around it.

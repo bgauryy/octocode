@@ -16,7 +16,6 @@
 
 mod budget;
 mod content;
-mod credentials;
 mod endpoint;
 mod error;
 mod history;
@@ -39,13 +38,13 @@ pub use content::{
     ContentRequest, ContentResponse, FilesAtCommit, GitHubProvider, Submodule, decode_content,
     is_full_sha,
 };
-pub use credentials::{CredentialSource, ResolvedCredential};
 pub use endpoint::{
     Deployment, GitHubEndpoint, api_base_for_host, credential_host, is_loopback, names_localhost,
     proxy_for,
 };
 pub use error::{ProviderError, ProviderErrorKind, ProviderErrorReason, RateLimit};
 pub use history::{CommitListRequest, HistoryPage, HistoryRequest, PullListRequest};
+pub use octocode_io::credentials::{CredentialSource, ResolvedCredential};
 pub use partition::Partition;
 pub use query_syntax::{
     qualifier_value, quote_search_keyword, search_phrase, validate_person_name,

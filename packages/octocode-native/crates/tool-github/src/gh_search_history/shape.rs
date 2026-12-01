@@ -2,14 +2,12 @@
 //! partial state.
 use super::{HistoryOperation, HistorySearch, leads, rows};
 use crate::gh_search_history::gh_search_history_query;
+use crate::gh_shared::commit;
+use crate::gh_shared::{SearchCompleteness, SearchWindow, apply_partial, lean_rows, pick_rows};
 use crate::qualifier_keywords::{Qualifier, qualifier};
 use octocode_github::HistoryPage;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::remove_null_fields;
-use octocode_tools_shared::gh_shared::commit;
-use octocode_tools_shared::gh_shared::{
-    SearchCompleteness, SearchWindow, apply_partial, lean_rows, pick_rows,
-};
 use serde_json::{Value, json};
 
 mod detail;
@@ -164,7 +162,7 @@ pub(super) fn shape(
     // parent's listing checks it.
     if value["status"] == "empty"
         && !paging.past_end
-        && let Some(check) = octocode_tools_shared::gh_shared::path_check(
+        && let Some(check) = crate::gh_shared::path_check(
             &octocode_runtime_base::response::result::query_row(&**query, &[]),
         )
     {

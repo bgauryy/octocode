@@ -1,9 +1,9 @@
 //! Provider-backed ghSearchCode tests, one child module per behavior, and their shared fixtures.
 use super::{GhSearchCodeQuery, execute};
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use octocode_runtime_base::security::scan::Passthrough;
 use octocode_test_support::mock_http::Delayed;
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use serde_json::json;
 use std::time::Duration;
 use wiremock::matchers::{method, path, query_param, query_param_contains};
@@ -95,8 +95,8 @@ mod withheld;
 /// folder path leads to no read.
 #[test]
 fn a_quota_refused_search_of_a_file_leads_to_reading_it() {
+    use crate::gh_shared::GhFailure;
     use octocode_github::{ProviderError, ProviderErrorKind};
-    use octocode_tools_shared::gh_shared::GhFailure;
     let refused = || {
         GhFailure::new(
             ProviderError::new(ProviderErrorKind::RateLimited, "quota"),

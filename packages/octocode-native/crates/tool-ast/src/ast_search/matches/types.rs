@@ -1,5 +1,5 @@
-use octocode_engine::structural::FileMatches;
-use octocode_engine::structural::StructuralDiagnostic;
+use octocode_syntax::structural::FileMatches;
+use octocode_syntax::structural::StructuralDiagnostic;
 use octocode_tools_shared::ast_rule::GlobParsers;
 use octocode_tools_shared::leads::unparsed::Reader;
 pub(super) use octocode_tools_shared::leads::unparsed::{NAMED_EXAMPLES, NamedFiles, Unparsed};
@@ -58,7 +58,7 @@ pub(super) struct ScannedFile {
     /// The file parsed with recovered syntax that could hide a match.
     pub(super) recovered: bool,
     /// Macro bodies whose re-parse could hide a match.
-    pub(super) recovered_bodies: Vec<octocode_engine::structural::RecoveredBody>,
+    pub(super) recovered_bodies: Vec<octocode_syntax::structural::RecoveredBody>,
     /// The scanned path and the digest of the bytes it was matched in:
     /// where a page rebuilds a priced file's matches.
     pub(super) source: Option<(std::path::PathBuf, String)>,
@@ -96,7 +96,7 @@ pub(super) struct Scan {
     pub(super) skips: (u32, u32, u32),
     /// Entries the walk could not read (an unreadable directory): absence
     /// below them is unproven.
-    pub(super) walk_errors: octocode_engine::structural::WalkErrors,
+    pub(super) walk_errors: octocode_syntax::structural::WalkErrors,
     pub(super) skipped_by_prefilter: u32,
     /// Every file the scan evaluated (absolute), for the memo's stamps.
     pub(super) sources: Vec<std::path::PathBuf>,
@@ -154,7 +154,7 @@ pub(super) struct NamedBodies {
 }
 
 impl NamedBodies {
-    pub(super) fn record(&mut self, path: &str, body: &octocode_engine::structural::RecoveredBody) {
+    pub(super) fn record(&mut self, path: &str, body: &octocode_syntax::structural::RecoveredBody) {
         self.count = self.count.saturating_add(1);
         self.examples
             .insert((path.to_owned(), body.line, body.name.clone()));
@@ -200,7 +200,7 @@ pub(super) fn recovered_bodies_notice(bodies: &NamedBodies) -> Option<String> {
 }
 
 /// The warning that names the files whose recovered parse could hide a
-/// match (see `octocode_engine::structural`'s recovery criterion): the
+/// match (see `octocode_syntax::structural`'s recovery criterion): the
 /// matches listed are not all of the file's.
 pub(super) fn recovered_notice(files: &NamedFiles) -> Option<String> {
     let names = files.listed();

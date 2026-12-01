@@ -5,7 +5,7 @@
 //! by the unit's identity, never the unit's text, and one usage over every
 //! request the units took. The units share requests as the in-tool
 //! `classification` filter's candidates do
-//! ([`octocode_tools_shared::selection::judge::UnitCall`]): the hits of one
+//! ([`crate::selection::judge::UnitCall`]): the hits of one
 //! file are one request, a question per hit naming its line; any other unit
 //! is its own request, as it always was.
 //!
@@ -22,17 +22,17 @@
 //! repository, a package). A search row's unit is each hit, however the tool
 //! joined their windows ([`hits`]).
 use super::{Row, RowOutcome, reply};
-use octocode_contract_types::{ClasifyChannel, ErrorCode};
-use octocode_runtime_base::execution::ExecutionContext;
-use octocode_runtime_base::id::ToolId;
-use octocode_runtime_base::providers::classification::gate::GateLease;
-use octocode_tools_shared::judgment::{
+use crate::judgment::{
     ClassificationError, Evaluator, RequestCap,
     shared::{Evaluations, Identity},
 };
-use octocode_tools_shared::selection::entry_name;
-use octocode_tools_shared::selection::judge::{UnitAnswers, UnitCall};
-use octocode_tools_shared::source_capture::{self, SourceReader};
+use crate::selection::entry_name;
+use crate::selection::judge::{UnitAnswers, UnitCall};
+use crate::source_capture::{self, SourceReader};
+use octocode_contract_types::{ClasifyChannel, ErrorCode};
+use octocode_providers::classification::gate::GateLease;
+use octocode_runtime_base::execution::ExecutionContext;
+use octocode_runtime_base::id::ToolId;
 use serde_json::{Map, Value, json};
 
 mod hits;
@@ -846,7 +846,7 @@ fn judge(
                 .enumerate()
                 .map(|(at, unit)| {
                     let unit = unit.as_ref().filter(|_| part.contains(&at))?;
-                    Some(octocode_tools_shared::selection::judge::Unit {
+                    Some(crate::selection::judge::Unit {
                         state: unit.state,
                         alone: unit.alone.clone(),
                     })
@@ -914,7 +914,7 @@ fn judge(
 fn learn_prompt_first(
     evaluator: &Evaluator,
     row: &Row,
-    plan: &octocode_tools_shared::selection::judge::Plan,
+    plan: &crate::selection::judge::Plan,
     named: u64,
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
@@ -991,14 +991,11 @@ fn sent_state<'a>(unit: &'a Unit, context: Option<&str>) -> Option<std::borrow::
 
 /// What each unit sends of itself and alone (`None`: withheld, nothing is
 /// sent).
-fn sent_units<'a>(
-    units: &'a [Unit],
-    row: &Row,
-) -> Vec<Option<octocode_tools_shared::selection::judge::Unit<'a>>> {
+fn sent_units<'a>(units: &'a [Unit], row: &Row) -> Vec<Option<crate::selection::judge::Unit<'a>>> {
     units
         .iter()
         .map(|unit| {
-            Some(octocode_tools_shared::selection::judge::Unit {
+            Some(crate::selection::judge::Unit {
                 state: unit.state.as_ref()?,
                 alone: sent_state(unit, row.context.as_deref())?.into_owned(),
             })
@@ -1008,7 +1005,7 @@ fn sent_units<'a>(
 
 fn unit_call<'a>(
     row: &'a Row,
-    sent: &'a [Option<octocode_tools_shared::selection::judge::Unit<'a>>],
+    sent: &'a [Option<crate::selection::judge::Unit<'a>>],
 ) -> UnitCall<'a> {
     UnitCall {
         units: sent,
@@ -1027,7 +1024,7 @@ fn unit_call<'a>(
 fn admission_plan(
     evaluator: &Evaluator,
     row: &Row,
-    plan: &octocode_tools_shared::selection::judge::Plan,
+    plan: &crate::selection::judge::Plan,
     units: usize,
     extra_tokens: u64,
 ) -> super::admission::Plan {

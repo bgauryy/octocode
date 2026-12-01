@@ -3,9 +3,9 @@ use super::scan::{parser_extension, scan_directory};
 use super::types::{Group, Scan, ScannedFile, Scope};
 use super::*;
 use octocode_contract_types::AstSearchQuery;
-use octocode_engine::structural::FileMatches;
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::test_support::{Fixture, simple_policy};
+use octocode_syntax::structural::FileMatches;
 use serde_json::{Value, json};
 
 /// A nested Rust fixture where `$A` matches every named node.
@@ -95,7 +95,7 @@ fn a_priced_scan_pages_exactly_as_a_held_scan() {
                     path: file.path.clone(),
                     parser: file.parser.clone(),
                     matches: FileMatches::Held(
-                        match octocode_engine::structural::file_matches(
+                        match octocode_syntax::structural::file_matches(
                             &source,
                             &parser_extension(&scope, &source),
                             q.pattern_text().as_deref(),
@@ -110,7 +110,7 @@ fn a_priced_scan_pages_exactly_as_a_held_scan() {
                         )
                         .expect("rebuild")
                         {
-                            octocode_engine::structural::Rebuilt::Matches(matches) => matches,
+                            octocode_syntax::structural::Rebuilt::Matches(matches) => matches,
                             _ => panic!("unchanged: {}", file.path),
                         },
                     ),
@@ -235,7 +235,7 @@ fn a_priced_file_whose_match_does_not_finish_is_shown_unevaluated() {
         .iter()
         .take(2)
         .map(|file| match &file.matches {
-            octocode_engine::structural::FileMatches::Priced(prices) => {
+            octocode_syntax::structural::FileMatches::Priced(prices) => {
                 prices.iter().map(|price| *price as usize).sum::<usize>() + 4096
             }
             _ => panic!("fixture must use priced matching"),

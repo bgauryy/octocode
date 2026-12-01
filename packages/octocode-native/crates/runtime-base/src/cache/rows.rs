@@ -14,7 +14,7 @@
 //! A chunk holds about [`CHUNKS_PER_BUDGET`]th of the store's byte budget; a
 //! row heavier than that is a chunk of its own and stays whole. A set heavier
 //! than the whole budget is not stored.
-use super::{CacheClass, CacheConfig, CacheKey, DiskCodec, Store};
+use super::{CacheClass, CacheConfig, CacheKey, CompressedCodec, DiskCodec, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -24,15 +24,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// the budget divided by this.
 const CHUNKS_PER_BUDGET: u64 = 256;
 
-/// Raw bytes: a chunk is its JSON text as written.
-struct BytesCodec;
+/// Raw bytes: a chunk is its JSON text as written, framed by [`CompressedCodec`].
+pub(crate) struct BytesCodec;
 
 impl DiskCodec<Vec<u8>> for BytesCodec {
-    fn encode(value: &Vec<u8>) -> Option<Vec<u8>> {
+    fn encode(value: &Vec<u8>, _limit: u64) -> Option<Vec<u8>> {
         Some(value.clone())
     }
 
-    fn decode(bytes: &[u8]) -> Option<Vec<u8>> {
+    fn decode(bytes: &[u8], _limit: u64) -> Option<Vec<u8>> {
         Some(bytes.to_vec())
     }
 }
@@ -94,8 +94,8 @@ pub struct RowWork {
 /// Retained row sets, readable by window.
 pub struct RowStore {
     config: CacheConfig,
-    manifests: Store<Manifest>,
-    chunks: Store<Vec<u8>, BytesCodec>,
+    manifests: Store<Manifest, CompressedCodec>,
+    chunks: Store<Vec<u8>, CompressedCodec<BytesCodec>>,
     chunk_reads: AtomicUsize,
     row_reads: AtomicUsize,
     byte_reads: AtomicUsize,

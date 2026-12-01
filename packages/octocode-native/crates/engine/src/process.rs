@@ -130,13 +130,36 @@ fn children_lookup() -> impl Fn(u32) -> Vec<Process> {
     |_| Vec::new()
 }
 
-/// Give a child its own process group before spawning it. Windows containment
-/// is attached immediately after spawn through [`Job`].
+/// Give a child its own process group before spawning it, and on Linux ask
+/// the kernel to `SIGKILL` the child if its parent dies abruptly. Windows
+/// containment is attached immediately after spawn through [`Job`].
 pub fn contain(command: &mut std::process::Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: `getpid()` has no preconditions and reads the parent
+            // process ID before `fork()` so the child can close the race window
+            // where the parent dies between `fork()` and `prctl`.
+            let parent_pid = unsafe { libc::getpid() };
+            // SAFETY: `pre_exec` runs in the forked child before `exec` using
+            // only async-signal-safe `libc` syscalls (`prctl`, `getppid`,
+            // `_exit`) on `Copy` integer state captured before `fork()`,
+            // without heap allocation or lock acquisition.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() != parent_pid {
+                        libc::_exit(1);
+                    }
+                    Ok(())
+                });
+            }
+        }
     }
     #[cfg(not(unix))]
     let _ = command;

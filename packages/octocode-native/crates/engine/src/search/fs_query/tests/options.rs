@@ -182,7 +182,10 @@ fn iterative_walker_traverses_150_levels_deep_without_recursion_cap_or_skips() {
         ..Default::default()
     })
     .expect("150-level walk must succeed");
-    assert_eq!(found.skipped, 0, "no synthetic unreadable skips at depth > 100");
+    assert_eq!(
+        found.skipped, 0,
+        "no synthetic unreadable skips at depth > 100"
+    );
     assert_eq!(found.entries.len(), 1);
     assert!(found.entries[0].relative_path.ends_with("deep_leaf.rs"));
 }

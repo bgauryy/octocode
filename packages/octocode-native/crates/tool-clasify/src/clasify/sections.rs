@@ -1,11 +1,11 @@
 //! Bounded assessment over a frozen resource/section/question plan.
 use super::Row;
+use crate::judgment::stats::ClassificationUsage;
+use crate::judgment::{ClassificationError, LongContext, RequestCap};
+use crate::source_capture::SourceReader;
 use octocode_contract_types::ErrorCode;
+use octocode_providers::classification::gate::GateLease;
 use octocode_runtime_base::execution::ExecutionContext;
-use octocode_runtime_base::providers::classification::gate::GateLease;
-use octocode_tools_shared::judgment::stats::ClassificationUsage;
-use octocode_tools_shared::judgment::{ClassificationError, LongContext, RequestCap};
-use octocode_tools_shared::source_capture::SourceReader;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -434,7 +434,7 @@ fn withheld_saved_source(
         .filter(|source| source["tool"] == octocode_runtime_base::id::ToolId::GhGetFileContent.as_str())
         .find_map(|source| {
             let withheld =
-                octocode_tools_shared::source_capture::withheld_github_source(&source["query"], reads)?;
+                crate::source_capture::withheld_github_source(&source["query"], reads)?;
             Some(ClassificationError {
                 message: format!(
                     "The saved plan holds sections of '{}', which classification withholds by its name: no further section was sent, and the plan was dropped.",
@@ -481,7 +481,7 @@ pub(super) struct WholeFailed {
 
 /// Judge one `source` whole in sections: each section alone, with every
 /// question, fills one request of the provider's window
-/// ([`octocode_tools_shared::judgment::Evaluator::request_fit`]), and every section is
+/// ([`crate::judgment::Evaluator::request_fit`]), and every section is
 /// judged concurrently under the call's gate and deadline. While no answer
 /// here has reported what a token costs, the first section is judged alone
 /// at one byte per token and the rest are planned at what it taught. A

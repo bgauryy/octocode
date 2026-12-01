@@ -181,6 +181,7 @@ fn names_are_charged_as_the_declarations_the_reply_delivers() {
         &|_| super::super::sources::Expected::Fresh,
         HashMap::from([(root.join(&file.path), Some(outline))]),
         &octocode_runtime_base::security::ContentSecurity::new(),
+        None,
     );
     assert_eq!(note, None);
     let mut data = serde_json::json!({"files": shown})

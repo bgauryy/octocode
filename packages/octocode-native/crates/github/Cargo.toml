@@ -17,7 +17,7 @@ autobenches = false
 doctest = false
 
 [dependencies]
-octocode-io = { path = "../io" }
+octocode-io = { path = "../io", features = ["http"] }
 octocode-contract-base = { path = "../contract-base" }
 base64 = { workspace = true }
 bytes = { workspace = true }

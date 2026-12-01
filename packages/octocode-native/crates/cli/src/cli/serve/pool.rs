@@ -10,6 +10,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
+/// Maximum concurrent calls admitted per warm server (`serve --socket` and
+/// `serve --stdio`), matching [`octocode_runtime_base::execution::RequestLimits`]
+/// default pending capacity (`64`).
+pub(super) const MAX_CONNECTIONS: usize = 64;
+
 /// Memory-derived warm runtime capacity: scales from [`octocode_engine::memory::MEMORY`]
 /// (`1` slot per `16 MiB` of process budget, floor `16`) so multi-package
 /// monorepo sessions never thrash at fixed `4`/`8` caps while small containers
@@ -111,20 +116,34 @@ impl<K: PartialEq, V> Recent<K, V> {
 /// so an evicted runtime runs [`ToolRuntime::close`] deterministically after its
 /// last active request finishes.
 pub(super) struct ManagedRuntime {
-    runtime: ToolRuntime,
+    pub(super) runtime: ToolRuntime,
+    identity: String,
     active: AtomicUsize,
     closing: AtomicBool,
     drained: Notify,
+    #[cfg(test)]
+    drain_polls: AtomicUsize,
 }
 
 impl ManagedRuntime {
     pub(super) fn new(runtime: ToolRuntime) -> Arc<Self> {
+        Self::with_identity(runtime, String::new())
+    }
+
+    pub(super) fn with_identity(runtime: ToolRuntime, identity: String) -> Arc<Self> {
         Arc::new(Self {
             runtime,
+            identity,
             active: AtomicUsize::new(0),
             closing: AtomicBool::new(false),
             drained: Notify::new(),
+            #[cfg(test)]
+            drain_polls: AtomicUsize::new(0),
         })
+    }
+
+    pub(super) fn identity(&self) -> &str {
+        &self.identity
     }
 
     /// Acquire an active call lease if this runtime has not begun closing.
@@ -144,6 +163,11 @@ impl ManagedRuntime {
         self.active.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
+    pub(super) fn drain_polls(&self) -> usize {
+        self.drain_polls.load(Ordering::Acquire)
+    }
+
     /// Mark closing, wait for all active [`RuntimeLease`]s to drop, and close
     /// the underlying [`ToolRuntime`] exactly once.
     pub(super) async fn drain_and_close(self: Arc<Self>) {
@@ -155,6 +179,17 @@ impl ManagedRuntime {
             if self.active.load(Ordering::Acquire) == 0 {
                 break;
             }
+            #[cfg(test)]
+            {
+                use std::future::Future as _;
+                let mut notified = std::pin::pin!(notified);
+                std::future::poll_fn(|cx| {
+                    self.drain_polls.fetch_add(1, Ordering::AcqRel);
+                    notified.as_mut().poll(cx)
+                })
+                .await;
+            }
+            #[cfg(not(test))]
             notified.await;
         }
         self.runtime.close().await;
@@ -163,6 +198,12 @@ impl ManagedRuntime {
 
 /// Active call guard on a [`ManagedRuntime`].
 pub(super) struct RuntimeLease(Arc<ManagedRuntime>);
+
+impl RuntimeLease {
+    pub(super) fn managed(&self) -> &Arc<ManagedRuntime> {
+        &self.0
+    }
+}
 
 impl Deref for RuntimeLease {
     type Target = ToolRuntime;

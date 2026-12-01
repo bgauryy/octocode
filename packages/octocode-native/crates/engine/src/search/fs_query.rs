@@ -15,7 +15,7 @@ use crate::types::fs_resume::Frame;
 use crate::types::{FileSystemQueryOptions, FileSystemQueryResult};
 use compiled::CompiledQuery;
 use filters::{EntryKind, file_name, visit_path};
-pub(crate) use filters::{has_extension, normalize_extensions};
+pub use filters::{has_extension, normalize_extensions};
 pub use name_filter::NameFilter;
 use walker::{QueryState, walk_children, walk_frame};
 
@@ -176,8 +176,9 @@ pub fn query_file_system_from_snapshot(
     let mut state = QueryState::default();
     let mut skip_deeper_than: Option<u32> = None;
     let mut dir_order: Vec<PathBuf> = vec![query.root.clone()];
-    type SpecialDirFacts = HashMap<PathBuf, (Vec<(PathBuf, bool)>, bool)>;
-    let mut dir_facts: SpecialDirFacts = HashMap::new();
+    type SpecialDirFacts =
+        HashMap<PathBuf, (Vec<(PathBuf, bool)>, bool), foldhash::fast::FixedState>;
+    let mut dir_facts: SpecialDirFacts = HashMap::default();
     dir_facts.insert(query.root.clone(), (Vec::new(), false));
 
     let note_special_child =

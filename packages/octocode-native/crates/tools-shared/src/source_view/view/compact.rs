@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use crate::page_memo::PageMemo;
 use crate::source_view::extraction::OMISSION_LINE;
-use octocode_engine::minify::apply::{AS_IS_REASON, Lexing, WhitespaceOnly, compact_view, lex};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::response::numbered::{GAP, push_numbered};
+use octocode_syntax::minify::apply::{AS_IS_REASON, Lexing, WhitespaceOnly, compact_view, lex};
 
 /// Where each source's comments and literals are, by its digest and path, so
 /// later pages lay out lines without parsing again. Only byte offsets are
 /// kept, never source text.
-static LEXINGS: PageMemo<Arc<Lexing>> = PageMemo::new();
+static LEXINGS: PageMemo<Arc<Lexing>> = PageMemo::reusable();
 
 /// `viewFallback.reason` of a compact read served as content: compact kept
 /// no fewer bytes than the content view of the same lines.
@@ -17,15 +17,15 @@ pub(super) const NOT_SMALLER: &str = "not-smaller";
 
 /// `viewFallback.reason` of a view not made because its source's parse is
 /// estimated to need more memory than the budget
-/// ([`octocode_engine::structural::parse_cost`]): no outline, and no compact
+/// ([`octocode_syntax::structural::parse_cost`]): no outline, and no compact
 /// layout, which lexes with the same grammar.
 pub(super) const TOO_LARGE: &str = "too-large";
 
 /// Whether a parse of `source` is estimated past the memory budget: a
 /// one-line minified file holds as many tokens as a far longer file.
 pub(super) fn too_large(source: &str) -> bool {
-    octocode_engine::structural::parse_cost(source.as_bytes())
-        > octocode_engine::structural::parse_budget()
+    octocode_syntax::structural::parse_cost(source.as_bytes())
+        > octocode_syntax::structural::parse_budget()
 }
 
 /// Why a rendered compact view holds what compaction removes elsewhere.

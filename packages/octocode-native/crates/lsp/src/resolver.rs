@@ -1,7 +1,7 @@
-use octocode_engine::error::{Error, Result};
 use crate::grammar::grammar_for_file;
 use crate::types::{LspFuzzyPosition, LspResolvedSymbol};
-use octocode_engine::signatures::extractor::whole_file_deadline;
+use octocode_engine::error::{Error, Result};
+use octocode_syntax::signatures::extractor::whole_file_deadline;
 use std::time::Instant;
 
 mod line_scan;
@@ -107,14 +107,15 @@ pub fn local_binding_lines(
         return None;
     }
     let at = LineIndex::new(content).position_to_byte(content, line, character) as usize;
-    let scope = octocode_engine::signatures::local_binding_scope(
+    let scope = octocode_syntax::signatures::local_binding_scope(
         content,
         file_path,
         symbol_name,
         at,
         whole_file_deadline(),
     )?;
-    let line_of = |offset| octocode_engine::text::utf8_offsets::line_containing(content, offset) - 1;
+    let line_of =
+        |offset| octocode_engine::text::utf8_offsets::line_containing(content, offset) - 1;
     Some((line_of(scope.start), line_of(scope.end.saturating_sub(1))))
 }
 

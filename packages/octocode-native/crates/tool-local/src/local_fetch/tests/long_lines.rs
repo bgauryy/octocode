@@ -448,7 +448,7 @@ fn a_capture_reads_a_selection_within_its_budget_in_one_page() {
         response_window: Some(131_072),
         github_credential: None,
     };
-    let reader = octocode_tools_shared::source_capture::reader_context(&caller, budget);
+    let reader = octocode_runtime_base::response::page_windows::reader_context(&caller, budget);
     assert_eq!(reader.deadline, caller.deadline, "the call's own deadline");
     let one_line = positional(budget);
     let many_lines = positional(budget - budget / 50)
@@ -683,9 +683,7 @@ fn a_long_line_pages_as_wide_as_the_response_window() {
         !view.contains(TOKEN),
         "the scan redacts the fixture's secrets"
     );
-    let markers = view
-        .matches(octocode_engine::security::REDACTION_PREFIX)
-        .count();
+    let markers = view.matches(octocode_security::REDACTION_PREFIX).count();
     assert_eq!(
         markers,
         source.matches(TOKEN).count(),
@@ -709,10 +707,7 @@ fn a_long_line_pages_as_wide_as_the_response_window() {
     );
     let shown = pages
         .iter()
-        .map(|(_, text)| {
-            text.matches(octocode_engine::security::REDACTION_PREFIX)
-                .count()
-        })
+        .map(|(_, text)| text.matches(octocode_security::REDACTION_PREFIX).count())
         .sum::<usize>();
     assert_eq!(shown, markers, "every placeholder shows whole on one page");
 }

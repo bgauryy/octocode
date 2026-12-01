@@ -138,8 +138,8 @@ fn a_source_as_large_as_a_whole_read_outlines_every_declaration() {
 #[test]
 fn a_source_too_dense_to_parse_within_the_budget_is_not_parsed_for_an_outline() {
     let t = Fixture::new();
-    let budget = octocode_engine::structural::parse_budget();
-    let calls = budget / octocode_engine::structural::BYTES_PER_TOKEN / 5 + 1000;
+    let budget = octocode_syntax::structural::parse_budget();
+    let calls = budget / octocode_syntax::structural::BYTES_PER_TOKEN / 5 + 1000;
     let dense = t.0.join("dense.js");
     fs::write(&dense, format!("var a=[{}];\n", "f(1),".repeat(calls))).expect("dense");
     let row = fetch_with(

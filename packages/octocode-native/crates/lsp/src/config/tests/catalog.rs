@@ -160,15 +160,15 @@ fn detects_protocol_language_ids_with_grammar_fallback() {
 fn builtin_routes_intersect_enabled_grammars_exactly() {
     // Every enabled grammar routes to a built-in server except assembly,
     // which claims none.
-    let mut expected: Vec<_> = octocode_engine::signatures::languages::supported_extensions()
+    let mut expected: Vec<_> = octocode_syntax::signatures::languages::supported_extensions()
         .into_iter()
         .filter(|extension| {
-            octocode_engine::signatures::languages::find_entry(extension)
+            octocode_syntax::signatures::languages::find_entry(extension)
                 .is_some_and(|entry| entry.language_id != Some("asm"))
         })
         .collect();
     expected.sort_unstable();
-    let mut actual: Vec<_> = octocode_engine::signatures::languages::supported_extensions()
+    let mut actual: Vec<_> = octocode_syntax::signatures::languages::supported_extensions()
         .into_iter()
         .filter(|extension| {
             crate::config::catalog::spec_for_extension(&format!(".{extension}")).is_some()

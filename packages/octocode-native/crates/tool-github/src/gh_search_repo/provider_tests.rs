@@ -1,9 +1,9 @@
 //! Provider-backed ghSearchRepo tests: typed filters, archived disclosure,
 //! and row facts.
 use super::{GhSearchRepoQuery, execute};
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use octocode_runtime_base::response::result::ToolData;
 use octocode_test_support::mock_http::mount_json;
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};

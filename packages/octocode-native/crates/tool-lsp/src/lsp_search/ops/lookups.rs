@@ -22,7 +22,7 @@ pub(super) fn match_tier(candidate: &str, query: &str) -> u8 {
 /// The language id of a project-marker extension (`.rs` → `rust`), from the
 /// engine's grammar registry.
 pub(super) fn language_name(extension: &str) -> &'static str {
-    octocode_engine::signatures::languages::find_entry(extension.trim_start_matches('.'))
+    octocode_syntax::signatures::languages::find_entry(extension.trim_start_matches('.'))
         .and_then(|entry| entry.language_id)
         .unwrap_or("unknown")
 }
@@ -67,9 +67,7 @@ pub(super) fn known_files(
 }
 
 /// A location's canonical file and start position.
-pub(super) fn site_start(
-    snippet: &octocode_lsp::types::LspCodeSnippet,
-) -> (String, u32, u32) {
+pub(super) fn site_start(snippet: &octocode_lsp::types::LspCodeSnippet) -> (String, u32, u32) {
     (
         super::super::scope::canonical_uri(&snippet.uri),
         snippet.range.start.line,

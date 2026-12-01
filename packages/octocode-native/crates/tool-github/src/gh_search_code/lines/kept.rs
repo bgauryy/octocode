@@ -9,7 +9,7 @@ use octocode_runtime_base::security::scan::ContentScan;
 /// as scanned before, not sealed and outlined again. Only the process's own
 /// scanner's work is kept.
 static SCANNED: octocode_tools_shared::page_memo::PageMemo<FileHits> =
-    octocode_tools_shared::page_memo::PageMemo::new();
+    octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// Where [`SCANNED`] keeps a scan: its key and the scanner limits it was
 /// made under. `None` when the scan is not the process scanner's own work,

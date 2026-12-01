@@ -103,3 +103,152 @@ fn snapshot_replays_across_different_include_globs_and_invalidates_on_fs_or_igno
         ]
     );
 }
+
+#[test]
+fn ancestor_walk_snapshot_slices_subroot_with_zero_physical_readdirs_and_exact_parity() {
+    let populate = |f: &Fixture| {
+        f.write(".ignore", "*.bak\n");
+        f.write("crates/engine/src/lib.rs", "pub mod search;\n");
+        f.write("crates/engine/src/search.rs", "pub fn run() {}\n");
+        f.write("crates/engine/src/stale.bak", "ignored\n");
+        f.write("crates/engine/.ignore", "local_skip.rs\n");
+        f.write("crates/engine/src/local_skip.rs", "fn skipped() {}\n");
+        f.write("crates/engine/.secret_dir/in.rs", "fn dot() {}\n");
+        f.write(
+            "crates/engine/node_modules/pkg/index.js",
+            "module.exports = {};\n",
+        );
+        f.write("crates/other/src/main.rs", "fn main() {}\n");
+    };
+    let oracle_fixture = Fixture::new();
+    populate(&oracle_fixture);
+    let fixture = Fixture::new();
+    populate(&fixture);
+    settle_written_so_far();
+
+    let oracle_root = oracle_fixture.0.canonicalize().expect("canonical oracle");
+    let oracle_sub = oracle_root.join("crates/engine");
+    let (oracle_paths, _) = simple_policy(&oracle_root);
+    let root = fixture.0.canonicalize().expect("canonical");
+    let sub_root = root.join("crates/engine");
+    let (paths, _) = simple_policy(&root);
+    let rs_include = vec!["*.rs".to_owned()];
+
+    // Collect a ground-truth fresh walk of `oracle_sub` in its own isolated root.
+    let expected = obtain_snapshot(
+        &oracle_sub,
+        &oracle_paths,
+        IgnorePolicy::default(),
+        true,
+        &rs_include,
+        &|| false,
+    )
+    .expect("direct subroot walk")
+    .into_arc();
+
+    // Walk ancestor `root` once.
+    let walks_before = physical_walks_under(&root);
+    let _anc = obtain_snapshot(
+        &root,
+        &paths,
+        IgnorePolicy::default(),
+        true,
+        &rs_include,
+        &|| false,
+    )
+    .expect("ancestor walk");
+    assert_eq!(physical_walks_under(&root) - walks_before, 1);
+
+    // Querying `sub_root` now slices the live ancestor snapshot with 0 physical walks!
+    let walks_before_sub = physical_walks_under(&root);
+    let sliced = obtain_snapshot(
+        &sub_root,
+        &paths,
+        IgnorePolicy::default(),
+        true,
+        &rs_include,
+        &|| false,
+    )
+    .expect("sliced subroot");
+    assert!(
+        sliced.was_replayed(),
+        "subroot must be replayed from ancestor"
+    );
+    assert_eq!(
+        physical_walks_under(&root) - walks_before_sub,
+        0,
+        "subroot slice must execute 0 physical OS directory walks"
+    );
+
+    assert_eq!(sliced.as_arc().root(), &sub_root);
+    let rel_dirs = |snap: &WalkSnapshot, base: &std::path::Path| -> Vec<std::path::PathBuf> {
+        snap.dirs()
+            .iter()
+            .map(|d| d.strip_prefix(base).expect("under subroot").to_path_buf())
+            .collect()
+    };
+    assert_eq!(
+        rel_dirs(sliced.as_arc(), &sub_root),
+        rel_dirs(&expected, &oracle_sub)
+    );
+
+    let summarize = |snap: &WalkSnapshot| -> Vec<String> {
+        snap.steps()
+            .iter()
+            .map(|step| match step {
+                SnapshotStep::Entry {
+                    rel_path, depth, ..
+                } => format!("E:{depth}:{rel_path}"),
+                SnapshotStep::LeftOut {
+                    reason,
+                    rel_path,
+                    shown,
+                    depth,
+                    is_dir,
+                    ..
+                } => format!("L:{reason:?}:{depth}:{is_dir}:{rel_path}:{shown}"),
+                SnapshotStep::Error {
+                    depth,
+                    denied,
+                    message,
+                } => format!("X:{depth}:{denied}:{message}"),
+            })
+            .collect()
+    };
+    assert_eq!(summarize(sliced.as_arc()), summarize(&expected));
+
+    let sub_files =
+        current_files(&sub_root, &rs_include, &paths).expect("current_files on subroot");
+    assert_eq!(
+        &*sub_files,
+        &[sub_root.join("src/lib.rs"), sub_root.join("src/search.rs"),]
+    );
+}
+
+#[test]
+fn snapshot_key_distinguishes_policy_and_ignore_flags() {
+    let fixture = Fixture::new();
+    let root = fixture.0.canonicalize().expect("canonical");
+    let (paths, _) = simple_policy(&root);
+
+    let k_default = snapshot_key(&root, &paths, IgnorePolicy::default(), true, &[]);
+    let k_hidden = snapshot_key(
+        &root,
+        &paths,
+        IgnorePolicy::new(Some(false), Some(true)),
+        true,
+        &[],
+    );
+    let k_ignored = snapshot_key(
+        &root,
+        &paths,
+        IgnorePolicy::new(Some(true), Some(false)),
+        true,
+        &[],
+    );
+    let k_no_prune = snapshot_key(&root, &paths, IgnorePolicy::default(), false, &[]);
+
+    assert_ne!(k_default, k_hidden);
+    assert_ne!(k_default, k_ignored);
+    assert_ne!(k_default, k_no_prune);
+}

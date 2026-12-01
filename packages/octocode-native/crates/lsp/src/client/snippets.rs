@@ -1,9 +1,9 @@
 //! Location snippets: the read policy, per-response source cache, and the
 //! LSP range/position parsing that cuts snippet text.
 
-use octocode_engine::error::{Error, Result};
 use crate::types::{LspCodeSnippet, LspExactPosition, LspRange};
 use crate::uri::uri_to_path;
+use octocode_engine::error::{Error, Result};
 use octocode_engine::text::LineIndex;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -24,7 +24,7 @@ pub const SNIPPET_CONTENT_WITHHELD: &str = "[content withheld — path not autho
 pub struct SnippetReadPolicy {
     authorizer: Option<Arc<SnippetPathAuthorizer>>,
     /// See [`Self::shared_reads`].
-    shared: Option<Arc<Mutex<HashMap<String, CachedRead>>>>,
+    shared: Option<Arc<Mutex<HashMap<String, CachedRead, foldhash::fast::FixedState>>>>,
 }
 
 /// See [`SnippetReadPolicy`].
@@ -122,17 +122,17 @@ pub(super) enum CachedRead {
 /// [`SnippetReadPolicy::shared_reads`], once per request.
 pub(super) struct SnippetContentCache {
     policy: SnippetReadPolicy,
-    pub(super) files: HashMap<String, CachedRead>,
+    pub(super) files: HashMap<String, CachedRead, foldhash::fast::FixedState>,
     /// Decoded file path per location URI.
-    paths: HashMap<String, String>,
+    paths: HashMap<String, String, foldhash::fast::FixedState>,
 }
 
 impl SnippetContentCache {
     pub(super) fn new(policy: SnippetReadPolicy) -> Self {
         Self {
             policy,
-            files: HashMap::new(),
-            paths: HashMap::new(),
+            files: HashMap::default(),
+            paths: HashMap::default(),
         }
     }
 
@@ -195,15 +195,16 @@ async fn read_snippet_source(path: PathBuf) -> Result<String> {
 /// ([`octocode_engine::text::admit`]: UTF-8, BOM-marked UTF-16, else Latin-1 or lossy UTF-8).
 pub(super) fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Result<String> {
     use octocode_engine::text::ReadError;
-    let source = octocode_engine::text::read_source(path, max_bytes).map_err(|error| match error {
-        ReadError::Io(err) => Error::new(err.to_string()),
-        ReadError::NotRegular => {
-            Error::new("not a regular file; LSP snippet content is read only from regular files")
-        }
-        ReadError::TooLarge(len) => Error::new(format!(
-            "file too large for LSP snippet content ({len} bytes > {max_bytes} bytes)"
-        )),
-    })?;
+    let source =
+        octocode_engine::text::read_source(path, max_bytes).map_err(|error| match error {
+            ReadError::Io(err) => Error::new(err.to_string()),
+            ReadError::NotRegular => Error::new(
+                "not a regular file; LSP snippet content is read only from regular files",
+            ),
+            ReadError::TooLarge(len) => Error::new(format!(
+                "file too large for LSP snippet content ({len} bytes > {max_bytes} bytes)"
+            )),
+        })?;
     source
         .admit(octocode_engine::text::Decoding::Lenient)
         .map(|admitted| admitted.text.into_owned())

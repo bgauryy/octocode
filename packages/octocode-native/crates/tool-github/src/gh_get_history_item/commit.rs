@@ -13,11 +13,11 @@ use super::window::{
 use super::{HistoryItemRequest, ItemOperation, validation};
 use crate::gh_get_history_item::Source;
 use crate::gh_get_history_item::gh_get_history_item_query;
+use crate::gh_shared::commit::commit_pull_request;
+use crate::gh_shared::dates::utc_date;
 use octocode_github::{GitHubProvider, ProviderError, RequestContext};
 use octocode_runtime_base::response::paging::push_warnings;
 use octocode_runtime_base::response::result::{ToolData, remove_nulls};
-use octocode_tools_shared::gh_shared::commit::commit_pull_request;
-use octocode_tools_shared::gh_shared::dates::utc_date;
 use serde_json::{Value, json};
 
 pub(super) async fn commit(
@@ -330,7 +330,7 @@ fn commit_file_page(
 const FIND_PULL_REQUEST: &str = "findPullRequest";
 
 /// The note beside [`FIND_PULL_REQUEST`]. It states only what
-/// [`commit_pull_request`](octocode_tools_shared::gh_shared::commit::commit_pull_request)
+/// [`commit_pull_request`]
 /// checks: a message may still mention other pull requests in prose
 /// ("submitted as part of PR #2483"), which say nothing of the one that
 /// holds the commit.

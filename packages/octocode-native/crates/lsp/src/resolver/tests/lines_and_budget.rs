@@ -1,8 +1,8 @@
 use super::*;
-use octocode_engine::error::Result;
 use crate::resolver::{check_source_size, normalized_lines, resolve_position_from_lines};
 use crate::types::LspResolvedSymbol;
-use octocode_engine::signatures::extractor::whole_file_deadline;
+use octocode_engine::error::Result;
+use octocode_syntax::signatures::extractor::whole_file_deadline;
 
 /// The lexical resolution of `fuzzy` in `content`, with no grammar.
 fn resolve_position_from_content(
@@ -23,11 +23,7 @@ fn code_occurrences_skip_comments_and_strings() {
         Some(vec![2])
     );
     assert_eq!(
-        crate::resolver::code_occurrence_lines(
-            "lib.rs",
-            "// only Continuation\n",
-            "Continuation"
-        ),
+        crate::resolver::code_occurrence_lines("lib.rs", "// only Continuation\n", "Continuation"),
         Some(Vec::new())
     );
     assert_eq!(
@@ -194,7 +190,10 @@ fn expired_walk_budget_discards_partial_candidates() {
     let source = "const target = 1;";
     let spec = crate::resolver::grammar_for_file("demo.ts").unwrap();
     let tree = spec
-        .parse_before(source, octocode_engine::signatures::extractor::whole_file_deadline())
+        .parse_before(
+            source,
+            octocode_syntax::signatures::extractor::whole_file_deadline(),
+        )
         .unwrap();
     let mut candidates = Vec::new();
     let result = crate::resolver::collect_symbol_candidates(

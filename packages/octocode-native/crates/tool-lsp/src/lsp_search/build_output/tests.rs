@@ -207,7 +207,11 @@ fn deep_extends_chains_and_cycles_resolve_without_fixed_depth_caps() {
         deep_rel.push_str(&format!("/d{level}"));
         deep_dist.push_str(&format!("/d{level}"));
     }
-    let source = write(root, &format!("{deep_rel}/leaf.ts"), "export const x = 1;\n");
+    let source = write(
+        root,
+        &format!("{deep_rel}/leaf.ts"),
+        "export const x = 1;\n",
+    );
     let emitted = write(
         root,
         &format!("{deep_dist}/leaf.d.ts"),

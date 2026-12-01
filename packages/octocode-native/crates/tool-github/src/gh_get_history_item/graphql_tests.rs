@@ -3,9 +3,9 @@
 //! left incomplete read by REST, a failed fast path falling back to REST, and
 //! an issue's closing references.
 use super::{HistoryItemRequest, execute};
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use octocode_runtime_base::security::scan::Passthrough;
 use octocode_test_support::mock_http::{Delayed, mount_json};
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};

@@ -20,11 +20,16 @@ workspace = true
 
 [dependencies]
 octocode-io = { path = "../io" }
-octocode-engine = { path = "../engine", default-features = false }
+octocode-engine = { path = "../engine" }
+octocode-syntax = { path = "../syntax", default-features = false }
+octocode-security = { path = "../security" }
 globset = { workspace = true }
 hex = { workspace = true }
+foldhash = { workspace = true }
+rustc-hash = { workspace = true }
+simdutf8 = { workspace = true }
 ignore = { workspace = true }
-lru = { workspace = true }
+indexmap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
@@ -42,15 +47,15 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 tokio = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
-octocode-engine = { path = "../engine", default-features = false, features = ["test-hooks"] }
+octocode-engine = { path = "../engine", features = ["test-hooks"] }
 tempfile = { workspace = true }
 
 [features]
 default = ["portable-default"]
 portable-default = ["tree-sitter-asm", "tree-sitter-cuda", "tree-sitter-large-grammars", "tree-sitter-scala"]
-tree-sitter-asm = ["octocode-engine/tree-sitter-asm"]
-tree-sitter-cpp = ["octocode-engine/tree-sitter-cpp"]
-tree-sitter-c-sharp = ["octocode-engine/tree-sitter-c-sharp"]
-tree-sitter-cuda = ["octocode-engine/tree-sitter-cuda"]
+tree-sitter-asm = ["octocode-syntax/tree-sitter-asm"]
+tree-sitter-cpp = ["octocode-syntax/tree-sitter-cpp"]
+tree-sitter-c-sharp = ["octocode-syntax/tree-sitter-c-sharp"]
+tree-sitter-cuda = ["octocode-syntax/tree-sitter-cuda"]
 tree-sitter-large-grammars = ["tree-sitter-cpp", "tree-sitter-c-sharp"]
-tree-sitter-scala = ["octocode-engine/tree-sitter-scala"]
+tree-sitter-scala = ["octocode-syntax/tree-sitter-scala"]

@@ -10,8 +10,8 @@ use key_markers::{after_line_lead, line_markers, may_hold_any_key_edge, may_hold
 use std::path::Path;
 
 use crate::policy::{PolicyError, PolicyErrorCode};
-use octocode_engine::security::ValueForm;
-use octocode_engine::security::types::SanitizationResult;
+use octocode_security::ValueForm;
+use octocode_security::types::SanitizationResult;
 
 /// Secret label recorded when the split-private-key window guard fires.
 const SPLIT_KEY_SECRET: &str = "privateKeyFragment";
@@ -83,16 +83,16 @@ pub fn redact_private_key_blocks(content: &str) -> (std::borrow::Cow<'_, str>, b
 /// position: empty when it changed nothing.
 pub fn private_key_blocks_hidden(
     content: &str,
-) -> (std::borrow::Cow<'_, str>, octocode_engine::security::Edits) {
+) -> (std::borrow::Cow<'_, str>, octocode_security::Edits) {
     if !may_hold_key_marker(content) {
-        return (content.into(), octocode_engine::security::Edits::default());
+        return (content.into(), octocode_security::Edits::default());
     }
     let mut block = KeyBlockState::default();
     match hide_lines(content, |line| {
         block.push_line(line).then(|| hidden_key(line)).flatten()
     }) {
         Some((text, edits)) => (text.into(), edits),
-        None => (content.into(), octocode_engine::security::Edits::default()),
+        None => (content.into(), octocode_security::Edits::default()),
     }
 }
 
@@ -101,11 +101,9 @@ pub fn private_key_blocks_hidden(
 /// read hides it, one placeholder per line; in a block the piece never
 /// closes, only a line shaped as key text is, so a word the piece shows past
 /// a body it cut reads as written (as [`split_private_key_hidden`] reads it).
-fn leaf_key_blocks_hidden(
-    content: &str,
-) -> (std::borrow::Cow<'_, str>, octocode_engine::security::Edits) {
+fn leaf_key_blocks_hidden(content: &str) -> (std::borrow::Cow<'_, str>, octocode_security::Edits) {
     if !may_hold_key_marker(content) {
-        return (content.into(), octocode_engine::security::Edits::default());
+        return (content.into(), octocode_security::Edits::default());
     }
     let last_end = content
         .lines()
@@ -127,7 +125,7 @@ fn leaf_key_blocks_hidden(
         (in_block && keyed).then(|| hidden_key(line)).flatten()
     }) {
         Some((text, edits)) => (text.into(), edits),
-        None => (content.into(), octocode_engine::security::Edits::default()),
+        None => (content.into(), octocode_security::Edits::default()),
     }
 }
 
@@ -184,7 +182,7 @@ fn hidden_key(line: &str) -> Option<(std::ops::Range<usize>, String)> {
 fn hide_lines(
     text: &str,
     mut hide: impl FnMut(&str) -> Option<(std::ops::Range<usize>, String)>,
-) -> Option<(String, octocode_engine::security::Edits)> {
+) -> Option<(String, octocode_security::Edits)> {
     let mut out = String::with_capacity(text.len());
     let mut replaced = Vec::new();
     let mut hid_any = false;
@@ -214,7 +212,7 @@ fn hide_lines(
         }
         start += piece.len();
     }
-    hid_any.then(|| (out, octocode_engine::security::Edits::of_pass(replaced)))
+    hid_any.then(|| (out, octocode_security::Edits::of_pass(replaced)))
 }
 
 /// Whether `text`, a string of a request, holds the body of a private key:
@@ -237,7 +235,7 @@ pub(crate) fn holds_private_key_body(text: &str) -> bool {
 /// full-file block guard and the localSearch match guard so redactions read
 /// identically wherever a key body is stripped.
 pub fn key_fragment_placeholder() -> String {
-    octocode_engine::security::redaction_placeholder(SPLIT_KEY_SECRET)
+    octocode_security::redaction_placeholder(SPLIT_KEY_SECRET)
 }
 
 /// Cheap trigger: does this search-match snippet contain any line shaped like a
@@ -291,7 +289,7 @@ fn redact_split_private_key(text: &str, file_path: Option<&Path>) -> Option<Stri
 fn split_private_key_hidden(
     text: &str,
     file_path: Option<&Path>,
-) -> Option<(String, octocode_engine::security::Edits)> {
+) -> Option<(String, octocode_security::Edits)> {
     let key_path = is_private_key_path(file_path);
     if !key_path && !may_hold_any_key_edge(text) {
         return None;
@@ -330,13 +328,11 @@ fn split_private_key_hidden(
 /// [`ContentSecurity::guard_native`] over the leaf as the detector left it.
 fn guard_leaf(
     content: &str,
-    scan: impl FnOnce(&str) -> octocode_engine::error::Result<Option<String>>,
+    scan: impl FnOnce(&str) -> octocode_security::Result<Option<String>>,
 ) -> Option<String> {
     let (keyed, keys) = leaf_key_blocks_hidden(content);
     let redacted = scan(&keyed)
-        .unwrap_or_else(|_| {
-            Some(octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.to_owned())
-        })
+        .unwrap_or_else(|_| Some(octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned()))
         .or_else(|| (!keys.is_empty()).then(|| keyed.into_owned()));
     redact_split_private_key(redacted.as_deref().unwrap_or(content), None).or(redacted)
 }
@@ -481,8 +477,8 @@ fn dotenv_values_hidden<'a>(
     if !named {
         return scanned;
     }
-    let placeholder = octocode_engine::security::redaction_placeholder(DOTENV_VALUE);
-    let placeholders = octocode_engine::security::placeholder_regex();
+    let placeholder = octocode_security::redaction_placeholder(DOTENV_VALUE);
+    let placeholders = octocode_security::placeholder_regex();
     let text = scanned.content.as_ref();
     let values: Vec<std::ops::Range<usize>> = dotenv_values(text)
         .into_iter()
@@ -519,7 +515,7 @@ fn dotenv_values_hidden<'a>(
         from = value.end;
     }
     out.push_str(text.get(from..).unwrap_or_default());
-    let pass = octocode_engine::security::Edits::of_pass(replaced);
+    let pass = octocode_security::Edits::of_pass(replaced);
     let mut secrets_detected = scanned.secrets_detected;
     secrets_detected.push(DOTENV_VALUE.to_owned());
     SanitizationResult {
@@ -684,9 +680,9 @@ impl ContentSecurity {
         let (keyed, keys) = private_key_blocks_hidden(content);
         let form = value_form(file_path);
         let native = if keys.is_empty() {
-            octocode_engine::security::sanitizer::sanitize_content_in(content, form)
+            octocode_security::sanitizer::sanitize_content_in(content, form)
         } else {
-            octocode_engine::security::sanitizer::sanitize_content_in(&keyed, form).map(|scanned| {
+            octocode_security::sanitizer::sanitize_content_in(&keyed, form).map(|scanned| {
                 let mut secrets_detected = vec![SPLIT_KEY_SECRET.to_owned()];
                 secrets_detected.extend(
                     scanned
@@ -710,7 +706,7 @@ impl ContentSecurity {
     /// Sanitize one string leaf of a tool result: its redacted text, or
     /// `None` when nothing in it is redacted.
     pub fn sanitize_leaf(&self, content: &str) -> Option<String> {
-        guard_leaf(content, octocode_engine::security::sanitizer::sanitize_leaf)
+        guard_leaf(content, octocode_security::sanitizer::sanitize_leaf)
     }
 
     /// [`Self::sanitize_leaf`] of a leaf of a response to the rows `own` was
@@ -729,8 +725,8 @@ impl ContentSecurity {
         }
         // Key blocks first, line by line, as every view hides them.
         let (keyed, keys) = leaf_key_blocks_hidden(content);
-        let Ok(scanned) = octocode_engine::security::sanitizer::sanitize_leaf_edits(&keyed) else {
-            return Some(octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.to_owned());
+        let Ok(scanned) = octocode_security::sanitizer::sanitize_leaf_edits(&keyed) else {
+            return Some(octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned());
         };
         // The replacements, each undone where it took only the caller's
         // bytes; then the split-key guard over that text, which shows every
@@ -759,14 +755,12 @@ impl ContentSecurity {
     pub fn sanitize_stored_leaf(&self, content: &str, source_path: Option<&str>) -> Option<String> {
         let (keyed, keys) = leaf_key_blocks_hidden(content);
         let form = value_form(source_path.map(Path::new));
-        let redacted = octocode_engine::security::sanitizer::sanitize_content_in(&keyed, form)
+        let redacted = octocode_security::sanitizer::sanitize_content_in(&keyed, form)
             .map(|scanned| match scanned.content {
                 std::borrow::Cow::Owned(clean) => Some(clean),
                 std::borrow::Cow::Borrowed(_) => None,
             })
-            .unwrap_or_else(|_| {
-                Some(octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.to_owned())
-            })
+            .unwrap_or_else(|_| Some(octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned()))
             .or_else(|| (!keys.is_empty()).then(|| keyed.into_owned()));
         redact_split_private_key(
             redacted.as_deref().unwrap_or(content),
@@ -819,15 +813,15 @@ impl ContentSecurity {
         if holds_private_key_body(text) {
             return self.sanitize_stored_leaf(text, None);
         }
-        match octocode_engine::security::sanitizer::sanitize_leaf(text) {
+        match octocode_security::sanitizer::sanitize_leaf(text) {
             Ok(scanned) => scanned,
-            Err(_) => Some(octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.to_owned()),
+            Err(_) => Some(octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned()),
         }
     }
 
     /// [`Self::sanitize_data`] of the caller's own words
     /// ([`Self::sanitize_request_words`]).
-    pub(crate) fn sanitize_request_data(&self, value: &mut serde_json::Value) {
+    pub fn sanitize_request_data(&self, value: &mut serde_json::Value) {
         let _ = super::sanitize_json(value, &mut |text: &str, _: Option<&str>| {
             Ok::<_, std::convert::Infallible>(self.sanitize_request_words(text))
         });
@@ -880,18 +874,18 @@ impl ContentSecurity {
     /// applied after it. A failed scan hides the whole text.
     fn guard_native<'a>(
         &self,
-        native: octocode_engine::error::Result<SanitizationResult<'a>>,
+        native: octocode_security::Result<SanitizationResult<'a>>,
         len: usize,
         file_path: Option<&Path>,
     ) -> SanitizationResult<'a> {
         let native = native.unwrap_or_else(|error| SanitizationResult {
-            content: octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.into(),
+            content: octocode_security::SANITIZER_FAILURE_PLACEHOLDER.into(),
             has_secrets: true,
             secrets_detected: vec!["sanitizer-failure".to_owned()],
             warnings: vec![error.to_string()],
-            edits: octocode_engine::security::Edits::of_pass([(
+            edits: octocode_security::Edits::of_pass([(
                 0..len,
-                octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.len(),
+                octocode_security::SANITIZER_FAILURE_PLACEHOLDER.len(),
             )]),
         });
         // Guard against a multi-line private key that a bounded read/search

@@ -272,3 +272,163 @@ impl WalkSnapshot {
         })
     }
 }
+
+impl crate::types::WalkSnapshot {
+    /// Extract an exact subroot [`Self`] from an ancestor snapshot without any
+    /// filesystem `readdir`s when `sub_root` was entered cleanly during the
+    /// ancestor walk.
+    #[must_use]
+    pub fn slice_subroot(&self, sub_root: &Path) -> Option<Self> {
+        use crate::types::SnapshotStep;
+        use std::cmp::Ordering;
+
+        if sub_root == self.root {
+            return None;
+        }
+        let rel_prefix = sub_root.strip_prefix(&self.root).ok()?;
+        if rel_prefix.as_os_str().is_empty() {
+            return None;
+        }
+        let prefix_depth = u32::try_from(rel_prefix.components().count()).ok()?;
+
+        if self
+            .steps
+            .iter()
+            .any(|step| matches!(step, SnapshotStep::Error { .. }))
+        {
+            return None;
+        }
+
+        let dir_start = self
+            .dirs
+            .binary_search_by(|dir| {
+                let rel = dir.strip_prefix(&self.root).unwrap_or(dir);
+                compare_rel_components(rel, rel_prefix)
+            })
+            .ok()?;
+        let mut dir_end = dir_start + 1;
+        while let Some(dir) = self.dirs.get(dir_end) {
+            if !dir.starts_with(sub_root) {
+                break;
+            }
+            dir_end += 1;
+        }
+        let dirs: Box<[PathBuf]> = self.dirs[dir_start..dir_end].to_vec().into_boxed_slice();
+
+        fn step_rel(step: &SnapshotStep) -> &Path {
+            match step {
+                SnapshotStep::Entry { rel_path, .. } | SnapshotStep::LeftOut { rel_path, .. } => {
+                    Path::new(&**rel_path)
+                }
+                SnapshotStep::Error { .. } => Path::new(""),
+            }
+        }
+        let step_start = self.steps.partition_point(|step| {
+            compare_rel_components(step_rel(step), rel_prefix) == Ordering::Less
+        });
+        let Some(SnapshotStep::Entry {
+            rel_path: root_rel,
+            file_type: root_ft,
+            ..
+        }) = self.steps.get(step_start)
+        else {
+            return None;
+        };
+        if Path::new(&**root_rel) != rel_prefix {
+            return None;
+        }
+
+        for anc in sub_root.ancestors() {
+            if anc == self.root {
+                break;
+            }
+            if let Ok(anc_rel) = anc.strip_prefix(&self.root) {
+                let git_rel = anc_rel.join(".git");
+                let pos = self.steps.partition_point(|step| {
+                    compare_rel_components(step_rel(step), &git_rel) == Ordering::Less
+                });
+                if self
+                    .steps
+                    .get(pos)
+                    .is_some_and(|step| step_rel(step) == git_rel)
+                {
+                    return None;
+                }
+            }
+        }
+
+        let mut sliced_steps = Vec::new();
+        sliced_steps.push(SnapshotStep::Entry {
+            rel_path: String::new().into_boxed_str(),
+            depth: 0,
+            file_type: *root_ft,
+        });
+
+        let mut idx = step_start + 1;
+        while let Some(step) = self.steps.get(idx) {
+            let Ok(sub_rel) = step_rel(step).strip_prefix(rel_prefix) else {
+                break;
+            };
+            if sub_rel.as_os_str().is_empty() {
+                idx += 1;
+                continue;
+            }
+            match step {
+                SnapshotStep::Entry {
+                    depth, file_type, ..
+                } => {
+                    sliced_steps.push(SnapshotStep::Entry {
+                        rel_path: sub_rel.to_string_lossy().into_owned().into_boxed_str(),
+                        depth: depth.saturating_sub(prefix_depth),
+                        file_type: *file_type,
+                    });
+                }
+                SnapshotStep::LeftOut {
+                    reason,
+                    depth,
+                    is_dir,
+                    file_type,
+                    ..
+                } => {
+                    let mut shown = crate::text::slash_path(sub_rel);
+                    if *is_dir {
+                        shown.push('/');
+                    }
+                    sliced_steps.push(SnapshotStep::LeftOut {
+                        reason: *reason,
+                        rel_path: sub_rel.to_string_lossy().into_owned().into_boxed_str(),
+                        shown: shown.into_boxed_str(),
+                        depth: depth.saturating_sub(prefix_depth),
+                        is_dir: *is_dir,
+                        file_type: *file_type,
+                    });
+                }
+                SnapshotStep::Error { .. } => return None,
+            }
+            idx += 1;
+        }
+
+        let unreadable_ignore_files: Box<[String]> = self
+            .unreadable_ignore_files
+            .iter()
+            .filter(|diag| {
+                let Some((file_part, _)) = diag.split_once(": ignore file unreadable") else {
+                    return true;
+                };
+                let Some(parent) = Path::new(file_part).parent() else {
+                    return true;
+                };
+                parent.starts_with(sub_root) || sub_root.starts_with(parent)
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+
+        Some(Self {
+            root: sub_root.to_path_buf(),
+            steps: sliced_steps.into_boxed_slice(),
+            dirs,
+            unreadable_ignore_files,
+        })
+    }
+}

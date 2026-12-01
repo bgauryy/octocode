@@ -13,8 +13,8 @@
 //! planned as [`schedule`](super::schedule) plans a named file. Manifests
 //! whose files resolve to one server (a Cargo workspace and its members)
 //! start it once, one row starts at most [`prewarm_capacity`], and every
-//! walk of one row shares the workspace walk's bounds.
-use super::workspace::{WALK_BUDGET, WALK_ENTRIES};
+//! walk of one row shares the workspace walk's entry bound.
+use super::workspace::WALK_ENTRIES;
 use super::{LspExecutionConfig, Planned, plan, prewarm_capacity, start};
 use octocode_lsp::config::ProjectManifests;
 use octocode_lsp::pool::LspClientPool;
@@ -24,7 +24,6 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
 
 /// Start, in the background, the servers of the project manifests a local
 /// row names (see the module docs). Nothing waits: matching, walks and plans
@@ -146,29 +145,25 @@ fn under_excluded_dir(paths: &PathPolicy, manifest: &Path, excluded: &[String]) 
         })
 }
 
-/// The walk bounds every manifest walk of one row shares: the workspace
-/// walk's entries and wall time.
+/// The walk bound every manifest walk of one row shares: the workspace
+/// walk's entry count.
 struct Budget {
     entries: usize,
-    started: Instant,
 }
 
 impl Budget {
     fn new() -> Self {
-        Self {
-            entries: 0,
-            started: Instant::now(),
-        }
+        Self { entries: 0 }
     }
 
-    /// Spend one walked entry; `false` once the bounds are spent.
+    /// Spend one walked entry; `false` once the bound is spent.
     fn take(&mut self) -> bool {
         self.entries += 1;
         !self.spent()
     }
 
     fn spent(&self) -> bool {
-        self.entries > WALK_ENTRIES || self.started.elapsed() > WALK_BUDGET
+        self.entries > WALK_ENTRIES
     }
 }
 

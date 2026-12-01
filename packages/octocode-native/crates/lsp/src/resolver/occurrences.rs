@@ -1,8 +1,8 @@
 //! Code occurrence ranges and their reusable parsed document.
 use super::syntax::SymbolCandidate;
 use crate::types::{LspExactPosition, LspRange};
-use octocode_engine::signatures::extractor::whole_file_deadline;
 use octocode_engine::text::LineIndex;
+use octocode_syntax::signatures::extractor::whole_file_deadline;
 
 /// Where a name occurs as code in one parsed source.
 pub struct CodeOccurrences {
@@ -103,8 +103,8 @@ impl CodeOccurrences {
         file_path: &str,
         content: &str,
         name: &str,
-    ) -> Option<octocode_engine::signatures::graph_facts::NamedSites> {
-        use octocode_engine::signatures::{extractor, graph_facts, graph_facts_grammar};
+    ) -> Option<octocode_syntax::signatures::graph_facts::NamedSites> {
+        use octocode_syntax::signatures::{extractor, graph_facts, graph_facts_grammar};
         let (entry, grammar) = graph_facts_grammar(content, file_path)?;
         let own_parse;
         let tree = if std::ptr::eq(&entry.language, self.language) {

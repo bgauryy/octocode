@@ -20,17 +20,17 @@ const SWEEP_SPACING: std::time::Duration = std::time::Duration::from_secs(30);
 /// One memo's entries as its budget reaches them.
 pub(super) trait Held: Send + Sync {
     fn clear(&self);
-    /// The use stamp of its least recently used entry.
+    /// The use stamp of its next eviction candidate.
     fn oldest(&self) -> Option<u64>;
-    /// Drop its least recently used entry if that is still the one stamped
-    /// `used`; whether it did.
+    /// Step eviction on shards whose candidate stamp is at most `used`;
+    /// whether at least one entry was freed.
     fn evict_oldest(&self, used: u64) -> bool;
     /// Drop every entry whose deadline has passed at `now`; the next deadline.
     fn sweep(&self, now: Instant) -> Option<Instant>;
 }
 
 /// Stores and reads, in order, across every memo: comparing two memos'
-/// least recently used entries finds the older.
+/// eviction candidates finds the older.
 static USES: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn next_use() -> u64 {
@@ -43,8 +43,9 @@ pub struct MemoryBudget {
     limit: fn() -> usize,
     resolved: OnceLock<usize>,
     used: AtomicUsize,
-    /// The part of `used` that live [`Reservation`]s hold: what no eviction
-    /// can free, so a grow fits only while this stays within the limit.
+    /// The part of `used` that live [`Reservation`]s and active
+    /// [`PinnedShared`] readers hold: what no eviction can free, so a grow fits
+    /// only while this stays within the limit.
     reserved: AtomicUsize,
     memos: Mutex<Vec<Weak<dyn Held>>>,
     sweeper: OnceLock<Sweeper>,
@@ -97,6 +98,12 @@ impl MemoryBudget {
         self.used.load(Ordering::Relaxed)
     }
 
+    /// The bytes pinned against eviction now by active [`Reservation`]s and
+    /// [`PinnedShared`] borrowers.
+    pub fn reserved(&self) -> usize {
+        self.reserved.load(Ordering::Acquire)
+    }
+
     /// Drop every entry of every live memo built on it. Callers must quiesce
     /// tool execution first; values already borrowed by a caller stay valid.
     pub fn clear(&self) {
@@ -146,6 +153,13 @@ impl MemoryBudget {
             bytes: 0,
         };
         held.grow(bytes).then_some(held)
+    }
+
+    /// Reserve `bytes` for a shared cached allocation ([`SharedCharge`]),
+    /// evicting idle memo entries to make room and leaving `reserved == 0`
+    /// while no active [`PinnedShared`] borrower holds it.
+    pub fn reserve_shared(&'static self, bytes: usize) -> Option<SharedCharge> {
+        self.reserve(bytes).map(Reservation::into_shared_charge)
     }
 
     /// Evict the least recently used entry across its memos until they fit.
@@ -312,9 +326,142 @@ impl Reservation<'_> {
     }
 }
 
+impl Reservation<'static> {
+    /// Convert this reservation into an idle [`SharedCharge`]: `bytes` remain
+    /// accounted once in `budget.used` until [`SharedCharge`] drops, while
+    /// `budget.reserved` returns to `0` until pinned by an active reader.
+    pub fn into_shared_charge(mut self) -> SharedCharge {
+        let budget = self.budget;
+        let bytes = self.bytes;
+        self.bytes = 0;
+        if bytes > 0 {
+            budget.reserved.fetch_sub(bytes, Ordering::AcqRel);
+        }
+        SharedCharge {
+            budget,
+            bytes,
+            active_readers: parking_lot::Mutex::new(0),
+        }
+    }
+}
+
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
         self.shrink(self.bytes);
+    }
+}
+
+/// Single-charge byte accounting for a shared `Arc`-owned cached allocation.
+///
+/// Holds `1x` `bytes` in `budget.used` for the lifetime of the value, while
+/// adding `bytes` to `budget.reserved` only while at least one [`PinnedShared`]
+/// borrower is active (`active_readers > 0`) so idle entries can be evicted by
+/// [`MemoryBudget::reclaim`].
+pub struct SharedCharge {
+    budget: &'static MemoryBudget,
+    bytes: usize,
+    active_readers: parking_lot::Mutex<usize>,
+}
+
+impl std::fmt::Debug for SharedCharge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedCharge")
+            .field("bytes", &self.bytes)
+            .field("pinned", &self.is_pinned())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SharedCharge {
+    /// Bytes held in `budget.used` for this shared allocation's lifetime.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Whether at least one active [`PinnedShared`] reader pins `bytes` in
+    /// `budget.reserved`.
+    pub fn is_pinned(&self) -> bool {
+        *self.active_readers.lock() > 0
+    }
+
+    /// Pin `owner`'s [`SharedCharge`] for an active reader, adding `bytes` to
+    /// `budget.reserved` on `0 -> 1` and releasing on `1 -> 0` when dropped.
+    pub fn pin<T>(owner: &Arc<T>, get_charge: fn(&T) -> &Self) -> PinnedShared<T> {
+        let charge = get_charge(owner.as_ref());
+        let mut readers = charge.active_readers.lock();
+        if *readers == 0 && charge.bytes > 0 {
+            charge
+                .budget
+                .reserved
+                .fetch_add(charge.bytes, Ordering::AcqRel);
+        }
+        *readers += 1;
+        drop(readers);
+        PinnedShared {
+            owner: Arc::clone(owner),
+            get_charge,
+        }
+    }
+}
+
+impl Drop for SharedCharge {
+    fn drop(&mut self) {
+        if self.bytes > 0 {
+            if *self.active_readers.get_mut() > 0 {
+                self.budget.reserved.fetch_sub(self.bytes, Ordering::AcqRel);
+            }
+            self.budget.release(self.bytes);
+        }
+    }
+}
+
+/// Active reader borrow guard keeping an `Arc<T>` alive and its
+/// [`SharedCharge`] pinned in `budget.reserved`.
+pub struct PinnedShared<T> {
+    owner: Arc<T>,
+    get_charge: fn(&T) -> &SharedCharge,
+}
+
+impl<T> std::fmt::Debug for PinnedShared<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PinnedShared")
+            .field("bytes", &self.charge().bytes())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T> PinnedShared<T> {
+    /// Underlying [`SharedCharge`] pinned by this guard.
+    pub fn charge(&self) -> &SharedCharge {
+        (self.get_charge)(self.owner.as_ref())
+    }
+}
+
+impl<T> Clone for PinnedShared<T> {
+    fn clone(&self) -> Self {
+        SharedCharge::pin(&self.owner, self.get_charge)
+    }
+}
+
+impl<T> std::ops::Deref for PinnedShared<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.owner.as_ref()
+    }
+}
+
+impl<T> Drop for PinnedShared<T> {
+    fn drop(&mut self) {
+        let charge = (self.get_charge)(self.owner.as_ref());
+        let mut readers = charge.active_readers.lock();
+        *readers = readers.saturating_sub(1);
+        if *readers == 0 && charge.bytes > 0 {
+            charge
+                .budget
+                .reserved
+                .fetch_sub(charge.bytes, Ordering::AcqRel);
+        }
     }
 }
 

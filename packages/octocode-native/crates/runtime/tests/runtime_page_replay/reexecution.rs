@@ -351,12 +351,22 @@ async fn a_saved_page_edited_in_place_answers_a_restart() {
         .expect("store")
         .flatten()
     {
-        let text = std::fs::read_to_string(entry.path()).expect("entry");
-        if let Some(at) = text.find("\"line\":") {
-            let end = at + "\"line\":".len();
-            let mut changed = text.clone();
-            changed.insert(end, '9');
-            std::fs::write(entry.path(), changed).expect("edit entry");
+        let raw = std::fs::read(entry.path()).expect("entry");
+        let mut did_edit = false;
+        if let Some(reframed) =
+            octocode_runtime_base::test_support::rewrite_stored_entry(&raw, |payload| {
+                let text = String::from_utf8_lossy(payload).into_owned();
+                if let Some(at) = text.find("\"line\":") {
+                    let end = at + "\"line\":".len();
+                    let mut changed = text;
+                    changed.insert(end, '9');
+                    *payload = changed.into_bytes();
+                    did_edit = true;
+                }
+            })
+            && did_edit
+        {
+            std::fs::write(entry.path(), reframed).expect("edit entry");
             edited += 1;
         }
     }

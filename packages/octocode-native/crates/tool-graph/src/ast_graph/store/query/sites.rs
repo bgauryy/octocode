@@ -1,7 +1,7 @@
 //! Connection strength: the distinct source occurrences (witnesses) behind
 //! each edge, counted once per loaded snapshot when an answer first needs it.
 use super::*;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// One stored edge: the snapshot keeps one per (src, kind, dst, detail).
 type EdgeKey = (u32, u8, u32, u32);
@@ -14,13 +14,13 @@ fn key(edge: &EdgeRec) -> EdgeKey {
 #[derive(Debug, Default)]
 pub(super) struct Sites {
     /// Per edge: `[production, test]` occurrences.
-    by_edge: HashMap<EdgeKey, [u64; 2]>,
+    by_edge: FxHashMap<EdgeKey, [u64; 2]>,
 }
 
 impl Sites {
     fn of(witnesses: &[super::super::format::WitnessRec]) -> Self {
-        let mut seen = HashSet::new();
-        let mut by_edge = HashMap::<EdgeKey, [u64; 2]>::new();
+        let mut seen = FxHashSet::default();
+        let mut by_edge = FxHashMap::<EdgeKey, [u64; 2]>::default();
         for witness in witnesses {
             let edge = key(&witness.edge);
             if seen.insert((edge, witness.occurrence)) {

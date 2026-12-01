@@ -1,7 +1,7 @@
 //! Test-only provider for proving admission independently of tree-sitter.
 use octocode_engine::num::saturating_u32;
-use octocode_engine::signatures::languages::{FactProvider, RegistryView};
 use octocode_engine::{graph::*, text::analysis::*};
+use octocode_syntax::signatures::languages::{FactProvider, RegistryView};
 
 #[expect(
     clippy::expect_used,
@@ -23,7 +23,7 @@ pub fn toml_registry() -> RegistryView<'static> {
         extract: extract_keys,
     }];
     RegistryView::new(
-        octocode_engine::signatures::languages::all_entries(),
+        octocode_syntax::signatures::languages::all_entries(),
         &PROVIDERS,
     )
     .expect("fixture has distinct extension")
@@ -39,7 +39,7 @@ fn extract_keys(
     }
     let mut facts = GraphFactsDocument {
         kind: "graphFacts".into(),
-        schema_version: octocode_engine::signatures::GRAPH_FACTS_SCHEMA_VERSION,
+        schema_version: octocode_syntax::signatures::GRAPH_FACTS_SCHEMA_VERSION,
         source: "native-ast".into(),
         language: "TOML conformance".into(),
         file: file.into(),

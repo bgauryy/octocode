@@ -17,9 +17,11 @@
 pub mod gh_clone_repo;
 pub mod gh_get_file_content;
 pub mod gh_get_history_item;
+pub mod gh_git;
 pub mod gh_search_code;
 pub mod gh_search_history;
 pub mod gh_search_repo;
+pub mod gh_shared;
 pub mod gh_structure;
 mod include_globs;
 #[cfg(test)]

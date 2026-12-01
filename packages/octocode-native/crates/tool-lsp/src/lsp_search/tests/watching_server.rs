@@ -188,9 +188,8 @@ fn rust_defaults_send_unopened_file_changes_before_the_next_search() {
     if !octocode_runtime_base::test_support::require_node() {
         return;
     }
-    let watching = Watching::with_options(Some(
-        octocode_lsp::config::rust_analyzer_headless_options(),
-    ));
+    let watching =
+        Watching::with_options(Some(octocode_lsp::config::rust_analyzer_headless_options()));
     watching.references();
     let path = watching.root.join("b.go");
     std::fs::write(&path, "helper()\n").expect("new importer");

@@ -252,7 +252,7 @@ async fn a_walk_of_flat_rows_and_groups_lists_every_entry_once() {
             .iter()
             .map(|row| match row.as_str() {
                 Some(path) => octocode_runtime_base::response::groups::split(
-                    octocode_tools_shared::selection::row_units::entry_name(path),
+                    octocode_runtime_base::response::groups::entry_name(path),
                 )
                 .0
                 .to_owned(),

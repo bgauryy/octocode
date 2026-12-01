@@ -37,13 +37,13 @@ fn expired_entries_are_rejected_before_decoding_their_values() {
     static DECODES: AtomicUsize = AtomicUsize::new(0);
     struct Counted;
     impl DiskCodec<String> for Counted {
-        fn encode(value: &String) -> Option<Vec<u8>> {
-            JsonCodec::encode(value)
+        fn encode(value: &String, limit: u64) -> Option<Vec<u8>> {
+            JsonCodec::encode(value, limit)
         }
 
-        fn decode(bytes: &[u8]) -> Option<String> {
+        fn decode(bytes: &[u8], limit: u64) -> Option<String> {
             DECODES.fetch_add(1, Ordering::SeqCst);
-            JsonCodec::decode(bytes)
+            JsonCodec::decode(bytes, limit)
         }
     }
 
@@ -460,10 +460,10 @@ fn invalid_old_disk_read_preserves_a_replacement() {
     }
     struct Replacing;
     impl DiskCodec<u32> for Replacing {
-        fn encode(value: &u32) -> Option<Vec<u8>> {
-            JsonCodec::encode(value)
+        fn encode(value: &u32, limit: u64) -> Option<Vec<u8>> {
+            JsonCodec::encode(value, limit)
         }
-        fn decode(bytes: &[u8]) -> Option<u32> {
+        fn decode(bytes: &[u8], limit: u64) -> Option<u32> {
             if bytes == b"corrupt" {
                 let replace = REPLACE.with(|hook| hook.borrow_mut().take());
                 if let Some(replace) = replace {
@@ -471,7 +471,7 @@ fn invalid_old_disk_read_preserves_a_replacement() {
                 }
                 return None;
             }
-            JsonCodec::decode(bytes)
+            JsonCodec::decode(bytes, limit)
         }
     }
     let dir = tempfile::tempdir().unwrap();
@@ -504,4 +504,53 @@ fn invalid_old_disk_read_preserves_a_replacement() {
         "old read must preserve the freshly published entry"
     );
     assert_eq!(*store.get(&entry).unwrap().value, 2);
+}
+
+#[test]
+fn stamp_validated_hits_skip_file_reads_while_authoritative_disk_reads_every_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let stamped = Store::<String>::new_with_tier(
+        CacheConfig::derived(),
+        Some(dir.path().into()),
+        TierPolicy::StampValidated,
+    );
+    let peer = Store::<String>::new_with_tier(
+        CacheConfig::derived(),
+        Some(dir.path().into()),
+        TierPolicy::AuthoritativeDisk,
+    );
+    let k = key("stamped", "x");
+    assert!(
+        stamped
+            .put_confirmed(k.clone(), "v1".into(), 2, CacheClass::Immutable)
+            .1
+    );
+
+    // Cold read populates L1 (`1` disk read).
+    assert_eq!(stamped.get(&k).unwrap().value.as_str(), "v1");
+    let before = crate::cache::ENTRY_READS.with(std::cell::Cell::get);
+    for _ in 0..10 {
+        assert_eq!(stamped.get(&k).unwrap().value.as_str(), "v1");
+    }
+    assert_eq!(
+        crate::cache::ENTRY_READS.with(std::cell::Cell::get) - before,
+        0,
+        "warm StampValidated reads perform 0 open+read+decode passes"
+    );
+
+    // Peer atomic replacement changes file stamp -> L1 invalidates in 1 lstat.
+    assert!(
+        peer.put_confirmed(k.clone(), "v2".into(), 2, CacheClass::Immutable)
+            .1
+    );
+    assert_eq!(stamped.get(&k).unwrap().value.as_str(), "v2");
+
+    // AuthoritativeDisk always reads disk (`2` reads for `2` calls).
+    let auth_before = crate::cache::ENTRY_READS.with(std::cell::Cell::get);
+    assert_eq!(peer.get(&k).unwrap().value.as_str(), "v2");
+    assert_eq!(peer.get(&k).unwrap().value.as_str(), "v2");
+    assert_eq!(
+        crate::cache::ENTRY_READS.with(std::cell::Cell::get) - auth_before,
+        2
+    );
 }

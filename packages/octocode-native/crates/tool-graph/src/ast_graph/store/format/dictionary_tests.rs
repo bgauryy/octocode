@@ -140,9 +140,9 @@ fn snapshot_bytes_are_pinned_across_block_boundaries() {
     t.index();
     let (bytes, _) = encode(&t);
     decode(&bytes).expect("the blocks decode");
-    // Readers of this format version hold exactly these bytes.
+    // Readers of this format version hold exactly these bytes (`zlib-rs` DEFLATE).
     assert_eq!(
         octocode_engine::digest::sha256(&bytes),
-        "8f313e1c930e6e0752f5e1637ef8695d8aae4ef5b44eb84932f7931a4c81c2f6"
+        "4f08bcf72ca9326c41184aedd154e8fe5d2ddfba96bc13fb08f2bd7f9bbefdf8"
     );
 }

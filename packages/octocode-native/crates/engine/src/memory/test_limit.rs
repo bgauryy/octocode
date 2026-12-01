@@ -4,7 +4,7 @@
 //! and restores the default when it drops, also when an assertion fails
 //! first. A lowered limit only clamps what other tests admit at once; it
 //! never refuses their work, and the structural parse budget does not read it
-//! ([`crate::structural::parse_budget`]).
+//! (`octocode_syntax::structural::parse_budget`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};

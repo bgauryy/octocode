@@ -23,6 +23,7 @@ doctest = false
 test-support = ["octocode-runtime-base/test-support", "octocode-tools-shared/test-support"]
 
 [dependencies]
+octocode-io = { path = "../io" }
 octocode-contract-types = { path = "../contract-types" }
 octocode-runtime-base = { path = "../runtime-base" }
 serde = { workspace = true }
@@ -30,9 +31,15 @@ serde_json = { workspace = true }
 regex = { workspace = true }
 hex = { workspace = true }
 memchr = { workspace = true }
+compact_str = { workspace = true }
+foldhash = { workspace = true }
+rustc-hash = { workspace = true }
+simdutf8 = { workspace = true }
 # DEFLATE compression for packed localSearch page streams (`local_search/packed.rs`).
 flate2 = { workspace = true }
 octocode-engine = { path = "../engine" }
+octocode-syntax = { path = "../syntax" }
+octocode-security = { path = "../security" }
 octocode-tools-shared = { path = "../tools-shared" }
 
 [dev-dependencies]
@@ -42,7 +49,6 @@ tempfile = { workspace = true }
 octocode-runtime-base = { path = "../runtime-base", features = ["test-support"] }
 octocode-tools-shared = { path = "../tools-shared", features = ["test-support"] }
 octocode-test-support = { path = "../test-support" }
-octocode-io = { path = "../io" }
 
 [lints]
 workspace = true

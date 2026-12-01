@@ -56,3 +56,82 @@ fn a_kept_pass_judges_as_its_scan_did() {
     assert!(!changed.lines(1, 4).expect("the read").contains(&secret));
     assert_eq!(scanned() - before, source.len() + longer.len());
 }
+
+#[test]
+fn stamped_passes_share_clean_and_redacted_judgments_across_tools_and_invalidate_on_stamp() {
+    let security = ContentSecurity::new();
+    let root = tempfile::tempdir().expect("fixture");
+    let clean_path = root.path().join("clean.rs");
+    let secret = token();
+    let secret_path = root.path().join("secret.rs");
+    let key_path = root.path().join("a.pem");
+
+    let clean_src = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0\nQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo1\n";
+    let secret_src = format!("pub const TOKEN: &str = \"{secret}\";\n");
+
+    let stamp_one = octocode_engine::stamp::SourceStamp {
+        size: clean_src.len() as u64,
+        modified_ns: 10_000,
+        changed_ns: 10_000,
+        inode: 101,
+    };
+    let scanned = octocode_runtime_base::security::scanned_on_this_thread;
+
+    // 1. `redacted_text_stamped` (localSearch) scans once and populates STAMPED_PASSES.
+    let before = scanned();
+    assert!(redacted_text_stamped(clean_src, &clean_path, Some(stamp_one), &security).is_none());
+    assert_eq!(scanned() - before, clean_src.len());
+
+    // 2. `judged_text_stamped` (astSearch / lspSearch) and `scanned_whole_stamped`
+    //    (localFetch) reuse STAMPED_PASSES with 0 rescanned bytes.
+    let before = scanned();
+    let ast_judged = judged_text_stamped(clean_src, &clean_path, Some(stamp_one), &security);
+    assert!(!ast_judged.is_redacted());
+    let fetched = scanned_whole_stamped(clean_src, &clean_path, Some(stamp_one), &security);
+    assert_eq!(&*fetched, clean_src);
+    assert_eq!(
+        scanned() - before,
+        0,
+        "cross-tool stamped hit must scan 0 bytes"
+    );
+
+    // 3. Key-named path (`id_rsa`) never reuses `clean.rs`'s pass even with identical text/stamp.
+    let key_judged = judged_text_stamped(clean_src, &key_path, Some(stamp_one), &security);
+    assert!(
+        key_judged.is_redacted(),
+        "key-named file must enforce its own path-sensitive redaction"
+    );
+
+    // 4. Redacted file also shares exact redaction across stamped callers and re-validates on stamp change.
+    let secret_stamp = octocode_engine::stamp::SourceStamp {
+        size: secret_src.len() as u64,
+        modified_ns: 20_000,
+        changed_ns: 20_000,
+        inode: 202,
+    };
+    let before = scanned();
+    let first_secret =
+        judged_text_stamped(&secret_src, &secret_path, Some(secret_stamp), &security);
+    assert!(first_secret.is_redacted());
+    assert_eq!(scanned() - before, secret_src.len());
+
+    let before = scanned();
+    let fetched_secret =
+        scanned_whole_stamped(&secret_src, &secret_path, Some(secret_stamp), &security);
+    assert!(!fetched_secret.contains(&secret));
+    assert_eq!(scanned() - before, 0);
+
+    // Modified source at a newer stamp scans fresh bytes instead of serving stale pass.
+    let updated_src = "pub const TOKEN: &str = \"harmless\";\n";
+    let newer_stamp = octocode_engine::stamp::SourceStamp {
+        size: updated_src.len() as u64,
+        modified_ns: 30_000,
+        changed_ns: 30_000,
+        inode: 202,
+    };
+    let before = scanned();
+    let updated_judged =
+        judged_text_stamped(updated_src, &secret_path, Some(newer_stamp), &security);
+    assert!(!updated_judged.is_redacted());
+    assert_eq!(scanned() - before, updated_src.len());
+}

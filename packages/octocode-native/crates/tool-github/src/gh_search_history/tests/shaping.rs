@@ -152,7 +152,7 @@ fn history_rows_carry_no_emails_or_empty_fields() {
         }"#,
     );
     for row in [
-        octocode_tools_shared::gh_shared::commit::row(&raw),
+        crate::gh_shared::commit::row(&raw),
         map_commit_list(raw.clone()),
     ] {
         assert_eq!(row["author"], "dev", "{row}");
@@ -250,7 +250,7 @@ fn row_dates_are_utc() {
         }"#,
     );
     assert_eq!(
-        octocode_tools_shared::gh_shared::commit::row(&commit)["committedAt"],
+        crate::gh_shared::commit::row(&commit)["committedAt"],
         "2024-02-29T23:30:00Z"
     );
     assert_eq!(
@@ -294,14 +294,14 @@ fn a_squash_headline_names_its_pull_request_once() {
         ("fix (#abc)", None),
     ] {
         for row in [
-            octocode_tools_shared::gh_shared::commit::row(&commit(message)),
+            crate::gh_shared::commit::row(&commit(message)),
             map_commit_list(commit(message)),
         ] {
             // The headline states the number; the row adds no copy of it.
             assert!(row.get("prNumber").is_none(), "{row}");
             let headline = row["messageHeadline"].as_str().unwrap_or_default();
             assert_eq!(
-                octocode_tools_shared::gh_shared::commit::headline_pull_request(headline),
+                crate::gh_shared::commit::headline_pull_request(headline),
                 number,
                 "{message}: {row}"
             );

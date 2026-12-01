@@ -11,16 +11,16 @@ mod rows;
 #[cfg(test)]
 mod tests;
 
+use crate::gh_shared::{
+    GhFailure, Rerun, SearchWindow, add_next, lean_rows, pick_rows, rerun_renamed, search_failure,
+    search_may_be_renamed, with_search_repair,
+};
 use octocode_contract_types::{GhSearchRepoQuery, GitHubArchive};
 use octocode_github::{
     GitHubProvider, ProviderError, RepositorySearchPage, RepositorySearchRequest, RequestContext,
 };
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::ToolData;
-use octocode_tools_shared::gh_shared::{
-    GhFailure, Rerun, SearchWindow, add_next, lean_rows, pick_rows, rerun_renamed, search_failure,
-    search_may_be_renamed, with_search_repair,
-};
 use serde_json::json;
 
 use language::ignored_language;
@@ -68,19 +68,17 @@ pub async fn run(
     // The message names the login; no repair lead exists for it.
     if let Some(owner) = missing_owner {
         return Err(GhFailure {
-            message: octocode_tools_shared::gh_shared::owner_not_found_message(owner),
+            message: crate::gh_shared::owner_not_found_message(owner),
             ..failure
         }
-        .hint(octocode_tools_shared::gh_shared::OWNER_SPELLING_HINT));
+        .hint(crate::gh_shared::OWNER_SPELLING_HINT));
     }
     // A repository that did not resolve names its owner when no such login
     // exists, as every read does.
     Err(match (context, access::owner(query)) {
         (Some(context), Some(owner)) => {
-            octocode_tools_shared::gh_shared::failed_read::name_missing_owner(
-                provider, failure, owner, context,
-            )
-            .await
+            crate::gh_shared::failed_read::name_missing_owner(provider, failure, owner, context)
+                .await
         }
         _ => failure,
     })
@@ -94,7 +92,7 @@ pub(crate) async fn execute(
     if let GhSearchRepoQuery::Get(q) = query {
         return exact_repository(provider, query, &q.owner, &q.repo, context).await;
     }
-    octocode_tools_shared::gh_shared::reject_boolean_keywords(&access::keywords(query))?;
+    crate::gh_shared::reject_boolean_keywords(&access::keywords(query))?;
     leads::reject_qualifier_keywords(&access::keywords(query))?;
     let current = access::page(query);
     let per = access::limit(query);
@@ -254,9 +252,7 @@ async fn exact_repository(
     // The row is the answer: no lead (the tool description routes to
     // ghStructure), and a renamed repository's warning names it as it is now.
     if let Some(to) = renamed {
-        value["warnings"] = json!([octocode_tools_shared::gh_shared::renamed_warning(
-            owner, repo, &to
-        )]);
+        value["warnings"] = json!([crate::gh_shared::renamed_warning(owner, repo, &to)]);
     }
     Ok(ToolData::from(value))
 }

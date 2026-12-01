@@ -34,6 +34,23 @@ pub mod checks;
 /// under: they call the tools directly, without the runtime that passes its own.
 pub const BUILD_IDENTITY: &str = "feedfacecafebeef";
 
+/// What a file under the home holds as its store's readers see it: a cache
+/// entry or link with its compressed value inflated
+/// ([`crate::cache::CompressedCodec`]), any other file as it is. A test that
+/// scans the home for text it wrote scans these bytes, so a compressed copy
+/// is found as a plain one is.
+#[must_use]
+pub fn stored_bytes(file: Vec<u8>) -> Vec<u8> {
+    crate::cache::compressed::inflated_entry(&file).unwrap_or(file)
+}
+
+/// Inflate an `OCZ1`-framed store entry, mutate its inner value bytes in
+/// place, and re-encode a valid `OCZ1` frame behind the original header line.
+#[must_use]
+pub fn rewrite_stored_entry(file: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> Option<Vec<u8>> {
+    crate::cache::compressed::rewrite_entry(file, edit)
+}
+
 /// A fresh temporary directory, removed (with everything under it) on drop.
 /// `.0` is its path.
 pub struct Fixture(

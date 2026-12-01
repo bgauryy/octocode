@@ -11,7 +11,7 @@ use super::*;
 async fn an_exact_only_ecosystem_refuses_a_version_range() {
     let http = RouteHttp::new();
     let budget = test_budget();
-    let reused = octocode_runtime_base::providers::saved_answers::ReusedSince::default();
+    let reused = octocode_providers::saved_answers::ReusedSince::default();
     let context = ArtifactProviderContext {
         http: &http,
         budget: &budget,

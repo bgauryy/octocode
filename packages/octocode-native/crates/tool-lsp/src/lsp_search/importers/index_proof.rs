@@ -306,11 +306,9 @@ pub(super) async fn verify_by_references(
     for (file, spots) in parsed {
         cancel.check().map_err(LspFailure::cancelled)?;
         let code_lines = match sources.get(&file).await {
-            Some(source) => octocode_lsp::resolver::code_occurrence_lines(
-                &file,
-                &source.content,
-                symbol,
-            ),
+            Some(source) => {
+                octocode_lsp::resolver::code_occurrence_lines(&file, &source.content, symbol)
+            }
             None => None,
         };
         let mut sites = Vec::with_capacity(spots.len());

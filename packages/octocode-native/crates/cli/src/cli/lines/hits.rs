@@ -38,62 +38,100 @@ pub(super) fn attach_span_declarations(
     if items.is_empty() {
         return None;
     }
-    let spans: Vec<Option<(u64, u64, bool)>> = items.iter().map(declaration_span).collect();
-    let mut used = vec![false; items.len()];
-    for row in matches.iter_mut() {
+    if matches.is_empty() || file_matched.is_some_and(<[u64]>::is_empty) {
+        return Some(Value::Array(items.clone()));
+    }
+    let sorted_matched = file_matched.map(|matched| {
+        let mut sorted = matched.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        sorted
+    });
+    let mut hit_queries: Vec<(u64, usize)> = Vec::with_capacity(matches.len());
+    for (match_idx, row) in matches.iter().enumerate() {
         let Some(line) = row.get("line").and_then(Value::as_u64) else {
             continue;
         };
-        if file_matched.is_some_and(|matched| !matched.contains(&line)) {
+        if sorted_matched
+            .as_ref()
+            .is_some_and(|matched| matched.binary_search(&line).is_err())
+        {
             continue;
         }
-        let mut declared_at = Vec::new();
-        for (idx, span) in spans.iter().enumerate() {
-            if let Some((start, _, is_section)) = *span
-                && !is_section
-                && start == line
-            {
-                used[idx] = true;
-                declared_at.push(items[idx].clone());
-            }
-        }
-        let enclosing = spans
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, span)| {
-                let (start, end, is_section) = (*span)?;
-                if !is_section && start == line {
-                    return None;
-                }
-                (start <= line && line <= end).then_some((
-                    end - start,
-                    std::cmp::Reverse(start),
-                    idx,
-                ))
-            })
-            .min()
-            .map(|(_, _, idx)| {
-                used[idx] = true;
-                items[idx].clone()
-            });
-        if let Some(obj) = row.as_object_mut() {
-            match declared_at.len() {
-                0 => {}
-                1 => {
-                    obj.insert(
-                        "declaration".into(),
-                        declared_at.pop().unwrap_or(Value::Null),
-                    );
-                }
-                _ => {
-                    obj.insert("declaration".into(), Value::Array(declared_at));
-                }
-            }
-            if let Some(enclosing) = enclosing {
-                obj.insert("enclosing".into(), enclosing);
+        hit_queries.push((line, match_idx));
+    }
+    if hit_queries.is_empty() {
+        return Some(Value::Array(items.clone()));
+    }
+
+    type EnclosingKey = (u64, std::cmp::Reverse<u64>, usize);
+    let mut non_section_starts: Vec<(u64, usize)> = Vec::new();
+    let mut enclosing_intervals: Vec<(u64, u64, EnclosingKey)> = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        let Some((start, end, is_section)) = declaration_span(item) else {
+            continue;
+        };
+        let key: EnclosingKey = (end - start, std::cmp::Reverse(start), idx);
+        if is_section {
+            enclosing_intervals.push((start, end, key));
+        } else {
+            non_section_starts.push((start, idx));
+            if start < end {
+                enclosing_intervals.push((start + 1, end, key));
             }
         }
     }
+
+    non_section_starts.sort_unstable();
+    enclosing_intervals.sort_unstable_by_key(|&(eff_start, _, _)| eff_start);
+    hit_queries.sort_unstable_by_key(|&(line, _)| line);
+
+    let mut used = vec![false; items.len()];
+    let mut active: std::collections::BinaryHeap<std::cmp::Reverse<(EnclosingKey, u64)>> =
+        std::collections::BinaryHeap::new();
+    let mut cursor = 0usize;
+
+    for &(line, match_idx) in &hit_queries {
+        while cursor < enclosing_intervals.len() && enclosing_intervals[cursor].0 <= line {
+            let (_, end, key) = enclosing_intervals[cursor];
+            active.push(std::cmp::Reverse((key, end)));
+            cursor += 1;
+        }
+        while active.peek().is_some_and(|top| top.0.1 < line) {
+            active.pop();
+        }
+        let enclosing_idx = active.peek().map(|top| (top.0.0).2);
+        if let Some(idx) = enclosing_idx {
+            used[idx] = true;
+        }
+
+        let lo = non_section_starts.partition_point(|&(s, _)| s < line);
+        let hi = lo + non_section_starts[lo..].partition_point(|&(s, _)| s == line);
+        for &(_, idx) in &non_section_starts[lo..hi] {
+            used[idx] = true;
+        }
+
+        if let Some(obj) = matches[match_idx].as_object_mut() {
+            match hi - lo {
+                0 => {}
+                1 => {
+                    let idx = non_section_starts[lo].1;
+                    obj.insert("declaration".into(), items[idx].clone());
+                }
+                _ => {
+                    let declared_at = non_section_starts[lo..hi]
+                        .iter()
+                        .map(|&(_, idx)| items[idx].clone())
+                        .collect();
+                    obj.insert("declaration".into(), Value::Array(declared_at));
+                }
+            }
+            if let Some(idx) = enclosing_idx {
+                obj.insert("enclosing".into(), items[idx].clone());
+            }
+        }
+    }
+
     let remaining: Vec<Value> = items
         .iter()
         .zip(used)
@@ -414,3 +452,6 @@ pub(super) fn match_note(
     }
     (!parts.is_empty()).then(|| format!("[{}]", parts.join(" ")))
 }
+
+#[cfg(test)]
+mod tests;

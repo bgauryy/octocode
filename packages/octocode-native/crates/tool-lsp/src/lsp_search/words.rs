@@ -126,7 +126,7 @@ pub(super) fn searched_text(bytes: &[u8]) -> Cow<'_, [u8]> {
 /// (the text ends there), so is one at the very end.
 pub(super) fn spells_word(bytes: &[u8], word: &[u8], opened: bool, closed: bool) -> bool {
     use octocode_engine::text::{is_ident_char, is_whole_word};
-    let Ok(name) = std::str::from_utf8(word) else {
+    let Ok(name) = simdutf8::basic::from_utf8(word) else {
         return false;
     };
     if name.is_empty() || bytes.len() < word.len() {

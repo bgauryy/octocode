@@ -86,9 +86,9 @@ impl<'a> Admission<'a> {
 
     /// The scope's refusal for the file the build's shared memory could not
     /// hold beside the files admitted so far
-    /// ([`octocode_engine::fact_scan::ScanMemory::refused`]): it is one more
+    /// ([`octocode_syntax::fact_scan::ScanMemory::refused`]): it is one more
     /// file past the build budget, worded as [`Self::admit`] words it.
-    pub(super) fn refuse_build(&self, refusal: &octocode_engine::fact_scan::Refusal) -> ToolError {
+    pub(super) fn refuse_build(&self, refusal: &octocode_syntax::fact_scan::Refusal) -> ToolError {
         let mut charged = self.charged.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(refused) = &charged.refused {
             return refused.clone();

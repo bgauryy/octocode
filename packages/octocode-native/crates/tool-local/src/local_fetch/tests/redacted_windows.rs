@@ -129,7 +129,7 @@ fn only_the_page_showing_a_redaction_warns() {
         let shows = page
             .content
             .as_deref()
-            .is_some_and(|text| text.contains(octocode_engine::security::REDACTION_PREFIX));
+            .is_some_and(|text| text.contains(octocode_security::REDACTION_PREFIX));
         assert_eq!(warned(page), shows, "page {index}: {:?}", page.warnings);
     }
     assert!(
@@ -148,7 +148,7 @@ fn a_byte_cursor_off_a_window_edge_is_refused() {
     let paths = Paths(fixture.0.clone());
     let view = redacted_view(&source, &path);
     let marker = view
-        .find(octocode_engine::security::REDACTION_PREFIX)
+        .find(octocode_security::REDACTION_PREFIX)
         .expect("a marker");
     let char_inside = view.find('é').expect("a two-byte character") + 1;
     for offset in [char_inside, marker + 3] {

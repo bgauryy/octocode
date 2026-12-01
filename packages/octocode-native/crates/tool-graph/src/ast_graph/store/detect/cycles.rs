@@ -1,6 +1,7 @@
 //! The file import graph and the file and directory cycle detectors.
 use super::*;
-use octocode_engine::graph::FileGraphNode;
+use crate::ast_graph::algorithms::{IndexedFileGraph, LoadMask};
+use crate::ast_graph::file_table::FileId;
 
 /// The file graph the stored tables hold, over the files `keep` admits:
 /// each production `imports` edge between them under its kind, and each
@@ -9,39 +10,61 @@ use octocode_engine::graph::FileGraphNode;
 /// and neither do `use` edges within one Rust module tree (`use super::x`
 /// from a child, `use child::y` from its parent): the `mod` edge already
 /// draws that tree once, downward.
-pub(crate) fn file_graph(
-    t: &GraphTables,
+pub(crate) fn file_graph<'t>(
+    t: &'t GraphTables,
     keep: &dyn Fn(u32) -> bool,
-) -> BTreeMap<String, FileGraphNode> {
-    let mut graph = BTreeMap::<String, FileGraphNode>::new();
-    for (id, node) in t.nodes.iter().enumerate() {
-        let Ok(id) = u32::try_from(id) else { break };
-        if node.kind != NodeKind::File || !keep(id) {
-            continue;
-        }
-        let entry = graph.entry(t.str(node.key).to_owned()).or_default();
+) -> IndexedFileGraph<'t> {
+    let mut files: Vec<(&'t str, u32)> = t
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, node)| {
+            let id = u32::try_from(idx).ok()?;
+            (node.kind == NodeKind::File && keep(id)).then_some((t.str(node.key), id))
+        })
+        .collect();
+    files.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+    let mut table_to_fid = vec![u32::MAX; t.nodes.len()];
+    for (fid, &(_, node_id)) in files.iter().enumerate() {
+        table_to_fid[node_id as usize] = octocode_engine::num::saturating_u32(fid);
+    }
+
+    let mut edges = Vec::with_capacity(files.len());
+    for &(_, id) in &files {
+        let mut row: Vec<(FileId, LoadMask)> = Vec::new();
         for edge in t.out(id) {
-            let target = &t.nodes[edge.dst as usize];
-            if target.kind != NodeKind::File || !keep(edge.dst) || edge.test {
+            let dst_fid = *table_to_fid.get(edge.dst as usize).unwrap_or(&u32::MAX);
+            if dst_fid == u32::MAX || edge.test {
                 continue;
             }
-            let kind = match edge.kind {
+            let edge_load = match edge.kind {
                 EdgeKind::Imports if rust_lineage(t, id, edge.dst) => continue,
-                EdgeKind::Imports => t.str(edge.detail),
-                EdgeKind::Contains if t.str(edge.detail) == MODULE_DETAIL => RUST_MODULE,
+                EdgeKind::Imports => load(t.str(edge.detail)),
+                EdgeKind::Contains if t.str(edge.detail) == MODULE_DETAIL => Load::ModuleTree,
                 _ => continue,
             };
-            entry
-                .edges
-                .entry(t.str(target.key).to_owned())
-                .or_default()
-                .insert(
-                    kind.to_owned(),
-                    if edge.line == NONE { 0 } else { edge.line },
-                );
+            row.push((FileId(dst_fid), LoadMask::of(edge_load)));
         }
+        row.sort_unstable_by_key(|&(dst, _)| dst);
+        let mut merged: Vec<(FileId, LoadMask)> = Vec::with_capacity(row.len());
+        for (dst, mask) in row {
+            if let Some((last_dst, last_mask)) = merged.last_mut()
+                && *last_dst == dst
+            {
+                last_mask.union(mask);
+            } else {
+                merged.push((dst, mask));
+            }
+        }
+        edges.push(merged);
     }
-    graph
+
+    IndexedFileGraph {
+        files: files.into_boxed_slice(),
+        table_to_fid,
+        edges,
+    }
 }
 
 pub(super) fn detect_cycles(c: &mut Ctx) {
@@ -51,31 +74,28 @@ pub(super) fn detect_cycles(c: &mut Ctx) {
     // package are normal.
     let graph = file_graph(v.t, &|f| v.file_level(f));
     let cycles = Cycles::of(&graph);
-    let ids = v
-        .files
-        .iter()
-        .map(|id| (v.key(*id), *id))
-        .collect::<BTreeMap<_, _>>();
-    let id_of = |file: &str| ids.get(file).copied();
     // Witnesses and cuts follow the dependency edges the groups were found on.
     let adj = |id: u32| {
-        cycles
-            .uses
-            .get(v.key(id))
-            .into_iter()
-            .flat_map(|node| node.edges.keys())
-            .filter_map(|target| id_of(target))
+        let fid = *graph.table_to_fid.get(id as usize).unwrap_or(&u32::MAX);
+        if fid == u32::MAX {
+            return Vec::new();
+        }
+        cycles.uses[fid as usize]
+            .iter()
+            .map(|&(target, _)| graph.node_id(target))
             .collect::<Vec<_>>()
     };
     let mut found = Vec::new();
-    for (_, files) in cycles.groups() {
-        let members = files.iter().filter_map(|f| id_of(f)).collect::<Vec<_>>();
+    for (_, group_fids) in cycles.groups() {
+        let members = group_fids
+            .iter()
+            .map(|&fid| graph.node_id(fid))
+            .collect::<Vec<_>>();
         if members.is_empty() {
             continue;
         }
         let set = members.iter().copied().collect::<BTreeSet<_>>();
-        let names = files.iter().cloned().collect::<BTreeSet<_>>();
-        let load = cycles.load_within(&names);
+        let load = cycles.load_within(group_fids);
         let witness = witness_cycle(members[0], &set, &adj);
         let cuts = feedback_arcs(&members, &adj);
         let rust = members.iter().all(|m| v.language(*m) == "rust");

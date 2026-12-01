@@ -12,7 +12,7 @@ use std::path::Path;
 /// In-memory read guard: what the scanner judges at once, so every source read
 /// whole is judged whole. Larger sources use bounded streaming windows up to
 /// `MAX_STREAM_SOURCE_BYTES`; a growing small-file read stops at this guard.
-pub const MAX_SOURCE_BYTES: u64 = octocode_engine::security::MAX_CONTENT_SIZE as u64;
+pub const MAX_SOURCE_BYTES: u64 = octocode_security::MAX_CONTENT_SIZE as u64;
 
 #[derive(Clone, Copy)]
 pub(super) enum SourceSizeLimit {
@@ -26,7 +26,7 @@ pub(super) fn source_too_large(path: &str, len: u64, limit: SourceSizeLimit) -> 
         SourceSizeLimit::Streaming => (
             format!(
                 "File too large: {len} bytes (streaming ceiling: {} bytes / 1 GiB). localFetch cannot read this path, even in ranges.",
-                octocode_tools_shared::large_source::MAX_STREAM_SOURCE_BYTES
+                crate::large_source::MAX_STREAM_SOURCE_BYTES
             ),
             "No selection lifts this source-size ceiling; choose a smaller text source or split it outside localFetch.".to_owned(),
         ),
@@ -301,9 +301,8 @@ pub(super) fn fetch_streamed(
     cancel: &impl CancellationCheck,
 ) -> LocalFetchResult {
     let path = &file.canonical;
-    let mut result = octocode_tools_shared::large_source::fetch_window(
-        q, path, source, meta, share, security, cancel,
-    );
+    let mut result =
+        crate::large_source::fetch_window(q, path, source, meta, share, security, cancel);
     if let Err(error) = name_read_file(&mut result, q, file) {
         return LocalFetchResult::error(
             local_fetch_query::path(q).to_owned(),

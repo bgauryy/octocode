@@ -331,8 +331,13 @@ fn listing_page<Q: Listing>(
         prefix,
     );
     let shown = pages.get(page - 1).cloned().unwrap_or(total..total);
-    let shown_rows =
-        rows::page_entries(&walk.rows[shown.clone()], q.view(), detail, cancel, index_store)?;
+    let shown_rows = rows::page_entries(
+        &walk.rows[shown.clone()],
+        q.view(),
+        detail,
+        cancel,
+        index_store,
+    )?;
     let files = rows::listed(&shown_rows, prefix, flat.map(|(prefix, _)| prefix.as_str()));
     // The listing's snapshot rides its continuations' cursors only: no
     // input takes it from the row.
@@ -389,7 +394,9 @@ fn listing_page<Q: Listing>(
     }
     // A sparse checkout holds only some of its repository: a listing of it
     // shows none of the rest.
-    warnings.extend(octocode_tools_shared::gh_git::sparse_miss::coverage(root));
+    warnings.extend(octocode_tools_shared::clone_scope::sparse_miss::coverage(
+        root,
+    ));
     // The walk's summary, what it skipped and its retries
     // describe the whole listing: page 1 states them once, and a sorted walk
     // states them when it ends (its paused windows carry them there).

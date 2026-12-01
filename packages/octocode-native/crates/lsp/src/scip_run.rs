@@ -7,13 +7,13 @@
 //! The run uses the routed server's command and environment, nothing of the
 //! process's, and ends when its caller stops (deadline or cancel), taking its
 //! process tree with it.
-use octocode_engine::deep_stack::caller_stopped;
-use octocode_engine::digest::HashWriter;
 use crate::config::{
     LspDiscoveryOptions, PROBE_POLL, ProbeError, default_server_for_file, is_rust_analyzer_command,
     probe_command_stdout, run_command_quiet, scip_consent,
 };
 use crate::types::LspLanguageServerConfig;
+use octocode_engine::deep_stack::caller_stopped;
+use octocode_engine::digest::HashWriter;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -68,6 +68,27 @@ pub struct ScipPlan {
     pub cargo_root: PathBuf,
     /// Hash of every input the index depends on and of the consent bit.
     pub key: String,
+}
+
+/// Directory name under a graph home where cached `.scip` indexes live.
+pub const SCIP_CACHE_DIR: &str = "scip";
+
+/// Subdirectory under a graph home where cached `.scip` indexes live.
+#[must_use]
+pub fn scip_cache_root(graph_home: &Path) -> PathBuf {
+    graph_home.join(SCIP_CACHE_DIR)
+}
+
+/// Extract the creator PID from a `{key}.{pid}.tmp` staging file written by
+/// [`ScipPlan::index`].
+#[must_use]
+pub fn scip_temp_owner_pid(file_name: &str) -> Option<u32> {
+    let stem = file_name.strip_suffix(".tmp")?;
+    let (key, pid_str) = stem.rsplit_once('.')?;
+    (!key.is_empty() && !pid_str.is_empty() && pid_str.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| pid_str.parse::<u32>().ok())
+        .flatten()
+        .filter(|&pid| pid > 0)
 }
 
 /// The cargo workspace that owns `start`: the nearest ancestor whose
@@ -229,10 +250,12 @@ impl ScipPlan {
     /// `rust-analyzer scip` run. Builds of one workspace run the indexer once:
     /// the others wait on the lock until its run ends or their caller stops,
     /// then reuse its index. The file appears atomically (a temp file,
-    /// renamed).
+    /// renamed). Inside a cache-bypass scope (`storage.cache = false`) no
+    /// earlier run's index is reused: this call runs the indexer itself.
     pub fn index(&self, cache_dir: &Path) -> Result<ScipFile, ScipError> {
         let path = self.cache_file(cache_dir);
-        if path.is_file() {
+        let reuses = !octocode_io::memo::is_cache_bypassed();
+        if reuses && path.is_file() {
             return Ok(ScipFile { path, reused: true });
         }
         std::fs::create_dir_all(cache_dir).map_err(ScipError::Cache)?;
@@ -261,7 +284,7 @@ impl ScipPlan {
                 Err(std::fs::TryLockError::Error(error)) => return Err(ScipError::Cache(error)),
             }
         }
-        if path.is_file() {
+        if reuses && path.is_file() {
             return Ok(ScipFile { path, reused: true });
         }
         let temp = cache_dir.join(format!("{}.{}.tmp", self.key, std::process::id()));
@@ -308,6 +331,14 @@ fn prune_other_keys(cache_dir: &Path, keep: &str) {
         let name = name.to_string_lossy();
         if name.ends_with(".scip") && !name.starts_with(keep) {
             let _ = std::fs::remove_file(entry.path());
+            if let Some(stem) = name.strip_suffix(".scip") {
+                let lock_path = cache_dir.join(format!("{stem}.lock"));
+                if let Ok(file) = std::fs::File::open(&lock_path)
+                    && file.try_lock().is_ok()
+                {
+                    let _ = std::fs::remove_file(&lock_path);
+                }
+            }
         }
     }
 }

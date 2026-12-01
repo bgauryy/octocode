@@ -313,7 +313,7 @@ pub(super) fn redact_key_block_lines<'a>(
     let fits = |value_line: &str, n: u32| {
         let core = strip_clip_markers(value_line).trim();
         source(n).is_some_and(|source| {
-            octocode_engine::security::placeholder_regex()
+            octocode_security::placeholder_regex()
                 .split(core)
                 .map(str::trim)
                 .all(|segment| segment.is_empty() || source.contains(segment))

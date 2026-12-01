@@ -79,3 +79,57 @@ fn https_env_api_url_is_honored() {
         "https://ghe.internal/api/v3"
     );
 }
+
+#[test]
+fn storage_cache_gates_reuse_but_not_persistence() {
+    use super::{
+        ConfigInput, FileInput, RuntimeSurface, is_cache_enabled, is_persistent_storage_enabled,
+        resolve_config, saves_cached_local_results, saves_local_results,
+    };
+    let input = |pairs: &[(&str, &str)]| ConfigInput {
+        env: env(pairs),
+        cwd: "/synthetic/cwd".into(),
+        os_home: "/synthetic".into(),
+        global_env: FileInput::Missing {
+            path: "/synthetic/home/.env".into(),
+        },
+        project_env: FileInput::Missing {
+            path: "/synthetic/cwd/.octocode/.env".into(),
+        },
+        config_file: FileInput::Missing {
+            path: "/synthetic/home/.octocoderc".into(),
+        },
+        project_config_file: FileInput::Missing {
+            path: "/synthetic/cwd/.octocode/.octocoderc".into(),
+        },
+        runtime_surface: RuntimeSurface::Mcp,
+    };
+    for (pairs, cache, persistent) in [
+        (&[][..], true, true),
+        (&[("OCTOCODE_CACHE", "false")][..], false, true),
+        (&[("OCTOCODE_STORAGE_MODE", "memory")][..], true, false),
+        (
+            &[
+                ("OCTOCODE_CACHE", "false"),
+                ("OCTOCODE_STORAGE_MODE", "memory"),
+            ][..],
+            false,
+            false,
+        ),
+    ] {
+        let resolved = resolve_config(&input(pairs)).resolved;
+        assert_eq!(is_cache_enabled(&resolved), cache, "{pairs:?}");
+        // `ghCloneRepo` and continuation stores follow `storage.mode` alone.
+        assert_eq!(
+            is_persistent_storage_enabled(&resolved),
+            persistent,
+            "{pairs:?}"
+        );
+        assert_eq!(saves_local_results(&resolved), persistent, "{pairs:?}");
+        assert_eq!(
+            saves_cached_local_results(&resolved),
+            persistent && cache,
+            "{pairs:?}"
+        );
+    }
+}

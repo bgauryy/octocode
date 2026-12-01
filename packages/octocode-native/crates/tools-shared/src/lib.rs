@@ -1,6 +1,5 @@
-//! The code every tool family shares: walks, selection and judgment, source
-//! reading and capture, GitHub query helpers and the leads rows carry. No
-//! module here names a tool.
+//! The code every tool family shares: walks, source reading and views, clone
+//! scopes and the leads rows carry. No module here names a tool.
 
 // Numeric conversions are explicit (`try_from` with a stated outcome): a
 // lossy `as` cast fails CI (`-D warnings`). Tests may cast fixture values.
@@ -18,28 +17,20 @@
 
 pub mod ast_rule;
 pub mod bounded_process;
+pub mod clone_scope;
 pub mod declarations;
-pub mod editor_lock;
 pub mod empty_walk;
-pub mod gh_git;
-pub mod gh_shared;
 pub mod import_resolution;
 pub mod judged_rows;
-pub mod judgment;
-pub mod large_source;
 pub mod leads;
 pub mod line_spans;
 pub mod match_keys;
-pub mod match_list;
 pub mod page_memo;
 #[cfg(test)]
 mod process_fixture;
 pub mod root_read;
 pub mod same_line;
-pub mod selection;
 pub mod source;
-pub mod source_capture;
-pub mod source_sections;
 pub mod source_view;
 pub mod test_code;
 #[cfg(any(test, feature = "test-support"))]

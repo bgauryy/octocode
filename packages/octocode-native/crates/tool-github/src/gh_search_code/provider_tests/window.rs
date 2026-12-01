@@ -160,7 +160,7 @@ async fn an_owner_wide_capped_search_leads_to_the_owners_repositories() {
 /// search's), as page 1 does, never the per-search size.
 #[tokio::test]
 async fn a_multi_extension_window_is_each_searchs_own() {
-    use octocode_tools_shared::gh_shared::SearchWindow;
+    use crate::gh_shared::SearchWindow;
     let server = MockServer::builder().start().await;
     let matched = 5000;
     mount_counted_search(&server, matched).await;

@@ -72,7 +72,7 @@ pub struct LocalFetchResult {
     /// `content` as a piece of the text its whole source was judged as
     /// (`None`: a view or window the whole-source pass did not return).
     /// Never serialized: the output gate reads it beside the row.
-    pub(crate) judged: Option<octocode_runtime_base::security::JudgedLeaf>,
+    pub judged: Option<octocode_runtime_base::security::JudgedLeaf>,
 }
 impl LocalFetchResult {
     /// The judged leaves of this result's wire form ([`Serialize`]):

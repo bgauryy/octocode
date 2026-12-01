@@ -18,11 +18,11 @@
 use super::LspFailure;
 use super::render::uri_to_path;
 use super::source::read_bounded_source_async;
-use octocode_engine::security::REDACTION_PREFIX;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_runtime_base::security::cut::REDACTED;
 use octocode_runtime_base::security::{ContentSecurity, JudgedText};
+use octocode_security::REDACTION_PREFIX;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::ops::Range;

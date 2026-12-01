@@ -3,14 +3,14 @@
 //! guessed, and `next.retry` asks only them again, priced; run, it judges
 //! only them.
 use super::*;
+use crate::judgment::Evaluator;
+use crate::selection::transient_fake::Transient;
 use octocode_runtime_base::config::ConfigOutput;
 use octocode_runtime_base::execution::availability::ToolAvailability;
 use octocode_runtime_base::execution::{ExecutionError, RuntimeLimits};
 use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_runtime_base::response::outcome::DomainResult;
 use octocode_runtime_base::security::{CheckedQuery, ContentSecurity};
-use octocode_tools_shared::judgment::Evaluator;
-use octocode_tools_shared::selection::transient_fake::Transient;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 

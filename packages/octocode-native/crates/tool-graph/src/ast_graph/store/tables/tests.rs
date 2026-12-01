@@ -40,7 +40,7 @@ fn json_interned_without_a_value_matches_the_value_route() {
         checked += 1;
     };
     for (file, source) in sources {
-        let facts = octocode_engine::signatures::extract_graph_facts(source, file).expect("facts");
+        let facts = octocode_syntax::signatures::extract_graph_facts(source, file).expect("facts");
         for declaration in &facts.declarations {
             check(&both_routes::Of(&declaration.test_identity));
             check(&both_routes::Of(&declaration.parse_assessment));

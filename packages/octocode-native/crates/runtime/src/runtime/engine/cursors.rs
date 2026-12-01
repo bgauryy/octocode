@@ -3,7 +3,7 @@
 //! never contains caller-editable progress.
 use super::page_replay::{Refusal, ReplayScope};
 use crate::runtime::row_indices::RowOrigin;
-use octocode_runtime_base::cache::{CacheConfig, CacheKey, Disk, Store};
+use octocode_runtime_base::cache::{CacheConfig, CacheKey, CompressedCodec, Disk, Store};
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError, StorageFault};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::cursor::{Cursor, issued};
@@ -88,14 +88,14 @@ pub(super) struct Issued {
 }
 
 pub(super) struct Registry {
-    store: Store<Issued>,
+    store: Store<Issued, CompressedCodec>,
     /// What issued tool continuations own, beside the handles (same
     /// directory and retention).
-    evidence: Store<evidence::Sealed>,
+    evidence: Store<evidence::Sealed, CompressedCodec>,
     /// The saved answers' directory, whose body files evidence links.
     answers: Option<Disk>,
     /// What they own that may not be stored
-    /// ([`octocode_runtime_base::providers::saved_answers::gate_keeps`]): this process's
+    /// ([`octocode_providers::saved_answers::gate_keeps`]): this process's
     /// memory only ([`evidence`]).
     held_evidence: Store<octocode_github::ProviderEvidence>,
     policy: ReplayScope,
@@ -449,18 +449,17 @@ fn handle(
     input: &Value,
     work: &SavedWork,
 ) -> String {
-    use octocode_engine::digest::{Nulls, canonical_json};
-    // `SavedWork` derives `Serialize` over integers, byte arrays and a
-    // `Cursor` of the same, with no map keys or custom impls, so
-    // `to_value` cannot fail and the default never stands in for a work.
-    let identity = serde_json::json!([
+    let mut access_hex = [0_u8; 64];
+    let _ = hex::encode_to_slice(access, &mut access_hex);
+    let access_str = std::str::from_utf8(&access_hex).unwrap_or_default();
+    let identity = (
         "issued-continuation",
         policy,
-        hex::encode(access),
+        access_str,
         tool.as_str(),
-        canonical_json(input.clone(), Nulls::Keep),
-        canonical_json(serde_json::to_value(work).unwrap_or_default(), Nulls::Keep),
-    ]);
+        CanonicalValue(input),
+        CanonicalWork(work),
+    );
     let digest = octocode_engine::digest::json_sha256(&identity)
         .unwrap_or_else(|| octocode_engine::digest::sha256_digest(&[]));
     let (set, member) = digest.split_at(issued::ID_BYTES);
@@ -470,6 +469,163 @@ fn handle(
         issued::encode(&id)
     };
     issued::format(&part(set), &part(member))
+}
+
+/// Borrowed canonical JSON wrapper over [`Value`] (`Nulls::Keep`) that sorts
+/// object keys alphabetically during serialization without cloning `input`.
+struct CanonicalValue<'a>(&'a Value);
+
+impl Serialize for CanonicalValue<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap, SerializeSeq};
+        match self.0 {
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+                self.0.serialize(serializer)
+            }
+            Value::Array(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(&Self(item))?;
+                }
+                seq.end()
+            }
+            Value::Object(map) => {
+                let mut out = serializer.serialize_map(Some(map.len()))?;
+                if map.keys().is_sorted() {
+                    for (key, value) in map {
+                        out.serialize_entry(key, &Self(value))?;
+                    }
+                } else {
+                    let mut entries: Vec<(&str, &Value)> =
+                        map.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                    entries.sort_unstable_by_key(|&(k, _)| k);
+                    for (key, value) in entries {
+                        out.serialize_entry(key, &Self(value))?;
+                    }
+                }
+                out.end()
+            }
+        }
+    }
+}
+
+/// Borrowed canonical JSON wrapper over [`SavedWork`] (`Nulls::Keep`) that
+/// emits every struct/variant map in alphabetical key order without allocating
+/// an intermediate `serde_json::Value`.
+struct CanonicalWork<'a>(&'a SavedWork);
+
+impl Serialize for CanonicalWork<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        struct ToolResumePayload {
+            index: Option<usize>,
+        }
+        impl Serialize for ToolResumePayload {
+            fn serialize<S2: serde::Serializer>(
+                &self,
+                serializer: S2,
+            ) -> Result<S2::Ok, S2::Error> {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("index", &self.index)?;
+                map.end()
+            }
+        }
+
+        struct RowsPayload<'a> {
+            indices: &'a [usize],
+        }
+        impl Serialize for RowsPayload<'_> {
+            fn serialize<S2: serde::Serializer>(
+                &self,
+                serializer: S2,
+            ) -> Result<S2::Ok, S2::Error> {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("indices", &self.indices)?;
+                map.end()
+            }
+        }
+
+        struct CanonicalCursor<'a>(&'a Cursor);
+        impl Serialize for CanonicalCursor<'_> {
+            fn serialize<S2: serde::Serializer>(
+                &self,
+                serializer: S2,
+            ) -> Result<S2::Ok, S2::Error> {
+                // Alphabetical order: "digest", "key", "length", "offset".
+                let mut map = serializer.serialize_map(Some(4))?;
+                map.serialize_entry("digest", &self.0.digest)?;
+                map.serialize_entry("key", &self.0.key)?;
+                map.serialize_entry("length", &self.0.length)?;
+                map.serialize_entry("offset", &self.0.offset)?;
+                map.end()
+            }
+        }
+
+        struct CanonicalPageShape<'a>(&'a PageShape);
+        impl Serialize for CanonicalPageShape<'_> {
+            fn serialize<S2: serde::Serializer>(
+                &self,
+                serializer: S2,
+            ) -> Result<S2::Ok, S2::Error> {
+                // Alphabetical order: "beside_rows", "repairs".
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("beside_rows", &self.0.beside_rows)?;
+                map.serialize_entry("repairs", &self.0.repairs)?;
+                map.end()
+            }
+        }
+
+        struct ResponsePagePayload<'a> {
+            cursor: &'a Cursor,
+            shape: &'a PageShape,
+            index: Option<usize>,
+            rows: Option<&'a [usize]>,
+        }
+        impl Serialize for ResponsePagePayload<'_> {
+            fn serialize<S2: serde::Serializer>(
+                &self,
+                serializer: S2,
+            ) -> Result<S2::Ok, S2::Error> {
+                // Alphabetical order: "cursor", "index", ["rows", ] "shape".
+                let count = if self.rows.is_some() { 4 } else { 3 };
+                let mut map = serializer.serialize_map(Some(count))?;
+                map.serialize_entry("cursor", &CanonicalCursor(self.cursor))?;
+                map.serialize_entry("index", &self.index)?;
+                if let Some(rows) = self.rows {
+                    map.serialize_entry("rows", &rows)?;
+                }
+                map.serialize_entry("shape", &CanonicalPageShape(self.shape))?;
+                map.end()
+            }
+        }
+
+        let mut outer = serializer.serialize_map(Some(1))?;
+        match self.0 {
+            SavedWork::ToolResume { index } => {
+                outer.serialize_entry("ToolResume", &ToolResumePayload { index: *index })?;
+            }
+            SavedWork::Rows { indices } => {
+                outer.serialize_entry("Rows", &RowsPayload { indices })?;
+            }
+            SavedWork::ResponsePage {
+                cursor,
+                shape,
+                index,
+                rows,
+            } => {
+                outer.serialize_entry(
+                    "ResponsePage",
+                    &ResponsePagePayload {
+                        cursor,
+                        shape,
+                        index: *index,
+                        rows: rows.as_deref(),
+                    },
+                )?;
+            }
+        }
+        outer.end()
+    }
 }
 
 #[cfg(test)]

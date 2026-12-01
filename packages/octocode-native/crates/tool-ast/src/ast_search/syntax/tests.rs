@@ -7,8 +7,8 @@ use octocode_test_support::json_fixture;
 /// chunks is a small tree. Production reads [`NODE_CHUNK`] nodes at a time.
 const TEST_CHUNK: u32 = 2_000;
 
-fn inspected(text: &str, limit: u32) -> octocode_engine::structural::SyntaxTreeInspectResult {
-    octocode_engine::structural::inspect_with_extension(
+fn inspected(text: &str, limit: u32) -> octocode_syntax::structural::SyntaxTreeInspectResult {
+    octocode_syntax::structural::inspect_with_extension(
         text,
         "fixture.ts",
         None,

@@ -538,3 +538,51 @@ fn a_write_the_filesystem_refuses_reports_its_kind() {
         );
     assert_eq!(too_big, Err(crate::cache::NotStored::Refused));
 }
+
+#[test]
+fn trim_with_min_ttl_skips_opening_headers_for_one_thousand_fresh_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let min_ttl = Duration::from_secs(3_600);
+    let store = Store::<String>::new(CacheConfig::derived(), Some(dir.path().into()))
+        .with_min_ttl(Some(min_ttl));
+    for idx in 0..1_000usize {
+        assert!(
+            store
+                .put_confirmed(
+                    key(&format!("fresh-{idx}"), "x"),
+                    "payload".into(),
+                    7,
+                    CacheClass::Idle { ttl: min_ttl },
+                )
+                .1
+        );
+    }
+    assert_eq!(entry_files(dir.path()).len(), 1_000);
+
+    let disk = Disk::with_min_ttl(dir.path().into(), Some(min_ttl));
+    let before = crate::cache::disk::HEADER_OPENS.with(std::cell::Cell::get);
+    disk.prune_expired();
+    let opens = crate::cache::disk::HEADER_OPENS.with(std::cell::Cell::get) - before;
+    assert_eq!(
+        opens, 0,
+        "fresh .entry files younger than min_ttl must perform 0 open_no_follow header reads"
+    );
+    assert_eq!(entry_files(dir.path()).len(), 1_000);
+
+    // Entries whose mtime exceeds min_ttl still open their header and prune when expired.
+    let expired_file = disk.file(&key("fresh-0", "x"));
+    fs::File::options()
+        .write(true)
+        .open(&expired_file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - min_ttl * 2)
+        .unwrap();
+    let before_aged = crate::cache::disk::HEADER_OPENS.with(std::cell::Cell::get);
+    disk.prune_expired();
+    assert_eq!(
+        crate::cache::disk::HEADER_OPENS.with(std::cell::Cell::get) - before_aged,
+        1,
+        "only the 1 entry older than min_ttl opens its header"
+    );
+    assert_eq!(entry_files(dir.path()).len(), 999);
+}

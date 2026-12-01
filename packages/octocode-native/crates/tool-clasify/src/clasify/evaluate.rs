@@ -1,13 +1,13 @@
 //! One evaluation row: capture its source when it names one, capture its
 //! assets, and judge the state.
 use super::{Row, RowOutcome, Target};
-use octocode_contract_types::ErrorCode;
-use octocode_runtime_base::execution::ExecutionContext;
-use octocode_tools_shared::judgment::{
+use crate::judgment::{
     ClassificationError, EvaluationInput, Evaluator, Judged, LongContext, RequestCap,
     shared::Evaluations,
 };
-use octocode_tools_shared::source_capture::{self, Captured, SourceReader};
+use crate::source_capture::{self, Captured, SourceReader};
+use octocode_contract_types::ErrorCode;
+use octocode_runtime_base::execution::ExecutionContext;
 
 pub(super) fn rejected(error: ClassificationError, captured: Option<Box<Captured>>) -> RowOutcome {
     RowOutcome::Judgment {
@@ -37,7 +37,7 @@ pub(super) fn evaluate_row(
     target: &Target,
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
-    gate: &octocode_runtime_base::providers::classification::gate::GateLease,
+    gate: &octocode_providers::classification::gate::GateLease,
     can_resume: bool,
 ) -> RowOutcome {
     match target {
@@ -138,7 +138,7 @@ pub(super) fn evaluate_row(
 /// `maxRequests` holds none of the requests a refusal adds (the long-window
 /// retry, the per-question re-asks): a refusal it cannot follow answers
 /// nothing, and no window bound survives the process that learned it
-/// ([`octocode_tools_shared::judgment::windows`]), so nothing is sent and the
+/// ([`crate::judgment::windows`]), so nothing is sent and the
 /// row states the whole price first. Each added request is taken at most as
 /// large as the long window.
 fn unfollowed_refusal(
@@ -197,7 +197,7 @@ impl Prepared {
         &'a self,
         row: &Row,
         sent: &'a serde_json::Value,
-        cap: Option<&'a octocode_tools_shared::judgment::RequestCap>,
+        cap: Option<&'a crate::judgment::RequestCap>,
     ) -> EvaluationInput<'a> {
         EvaluationInput {
             state: sent,
@@ -414,11 +414,11 @@ pub(super) fn judge_prepared(
     row: &Row,
     target: &Target,
     prepared: Prepared,
-    cap: Option<&octocode_tools_shared::judgment::RequestCap>,
+    cap: Option<&crate::judgment::RequestCap>,
     price: super::reply::Price,
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
-    gate: &octocode_runtime_base::providers::classification::gate::GateLease,
+    gate: &octocode_providers::classification::gate::GateLease,
     can_resume: bool,
 ) -> RowOutcome {
     let sent = prepared.sent(row);
@@ -716,7 +716,7 @@ pub(super) fn resources_row(
     resources: &serde_json::Value,
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
-    gate: &octocode_runtime_base::providers::classification::gate::GateLease,
+    gate: &octocode_providers::classification::gate::GateLease,
     can_resume: bool,
 ) -> RowOutcome {
     let none = serde_json::Map::new();
@@ -724,8 +724,7 @@ pub(super) fn resources_row(
     let expanded = source_capture::glob::expand(named, dispatcher, context);
     // The width the provider gate grants one call: more workers would only
     // wait for it.
-    let width =
-        octocode_runtime_base::providers::classification::gate::call_cap(evaluator.max_concurrency);
+    let width = octocode_providers::classification::gate::call_cap(evaluator.max_concurrency);
     // Capture and price every resource before any is sent.
     let prepared = each(expanded.resources, width, |(key, entry)| {
         let _enter = dispatcher.handle().enter();

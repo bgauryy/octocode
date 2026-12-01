@@ -18,7 +18,7 @@ pub(in crate::runtime::engine) struct Remembered<V> {
 impl<V: Clone + Send + Sync + 'static> Remembered<V> {
     pub(in crate::runtime::engine) const fn new() -> Self {
         Self {
-            memo: PageMemo::new(),
+            memo: PageMemo::reusable(),
         }
     }
 

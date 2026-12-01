@@ -21,7 +21,7 @@ pub struct PerRepository {
     /// The rules for the entries of a directory, by directory: those of the
     /// repository it is in, `None` outside one. A directory found shares its
     /// repository's rules with every directory below it.
-    dirs: RwLock<HashMap<PathBuf, Option<Arc<Gitignore>>>>,
+    dirs: RwLock<HashMap<PathBuf, Option<Arc<Gitignore>>, foldhash::fast::FixedState>>,
 }
 
 impl PerRepository {

@@ -95,7 +95,7 @@ fn api_refusals_name_what_is_missing() {
             assert_eq!(error.code, ErrorCode::NotFound);
             assert_eq!(
                 error.message,
-                octocode_tools_shared::gh_shared::repository_not_found_message("o", "r")
+                crate::gh_shared::repository_not_found_message("o", "r")
             );
             assert_eq!(
                 error.calls.as_ref().expect("search lead")["findRepository"]["tool"],
@@ -155,10 +155,7 @@ async fn existing_checkout_is_not_served_to_a_caller_without_access() {
             assert_eq!(error.code, ErrorCode::NotFound, "{error:?}");
             assert_eq!(
                 error.message,
-                octocode_tools_shared::gh_shared::repository_not_found_message(
-                    "fixture-owner",
-                    "fixture-repo"
-                )
+                crate::gh_shared::repository_not_found_message("fixture-owner", "fixture-repo")
             );
             test_support::checks::assert_absent(&serde_json::json!(error), &alice.location.path);
         }

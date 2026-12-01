@@ -11,8 +11,8 @@ The default home is `~/.octocode` on macOS and Linux or `%USERPROFILE%\.octocode
 | User settings | `.octocoderc` and `.env` in the Octocode home. Project settings come from `.octocode/` under the launch directory. [Settings precedence](CONFIGURATION.md#where-every-value-comes-from) |
 | Saved GitHub login | `credentials.json` and the `.key` file that decrypts it, in the home. Use `octocode-mcp auth logout` to clear the saved login. |
 | Cloned or materialized files | `clones/` (checkouts from `ghCloneRepo`, backed by shared bare stores in `clone-store/`) and `tmp/materialize/v5/` (files written by `ghStructure` with `materialize: true`), in the home; use the `location.path` each call returns. |
-| Saved pages and provider caches | `cache/provider-answers-v3/` for cacheable GitHub and registry HTTP replies, and `tmp/` for resumable cursors and captures, in the home. `octocode-mcp cache clear` removes both. |
-| Language servers and outlines | Managed binaries in `lsp/`, isolated server workspaces in `lsp-workspaces/`, and cached `documentSymbols` and `workspaceSymbol` outlines in `cache/lsp-symbols-v2/` (7-day idle expiry) in the home. |
+| Saved pages and provider caches | `cache/provider-answers-v4/` for cacheable GitHub and registry HTTP replies, `cache/judgment-windows-v2/` for learned model context-window bounds, and `tmp/` for resumable cursors and captures, in the home. `octocode-mcp cache clear` removes all of them. |
+| Language servers, outlines and search indexes | Managed binaries in `lsp/`, isolated server workspaces in `lsp-workspaces/`, and cached `documentSymbols` and `workspaceSymbol` outlines in `cache/lsp-symbols-v3/` (7-day idle expiry) in the home. `localSearch` and `astSearch` keep source-free subtree trigram and judgment packs in `cache/local-index-v2/`, and `localSearch` keeps the declaration outlines behind `enclosing` names in `cache/structural-outlines-v1/` (7-day idle expiry): line and byte positions and declaration kinds only, with no source text or names. |
 | Code graphs | Engine snapshots in `.octocode/graph/` in the workspace, or under `local.graphHome`. The graph package saves graphs in `.octocode/octocode-graph/` and keeps its registry and shared cache in `graph-registry/` and `graph-cache/` in the home. |
 
 <a id="materialize-git-store"></a>
@@ -35,6 +35,21 @@ To use memory mode for a project, put this in `.octocode/.octocoderc` and restar
 
 ```json
 {"storage":{"mode":"memory"}}
+```
+
+### Turn off result reuse
+
+`storage.cache` (`OCTOCODE_CACHE`, default `true`) decides whether a call can reuse what an earlier call computed. With `storage.cache = false`, every call computes its answer again: it reads no saved provider answer, outline, symbol, index or graph checkpoint, from memory or disk, and saves none. Cursors still page: the pages a call issues for its own `next` calls stay where `storage.mode` keeps them. `storage.mode` alone decides whether `ghCloneRepo` and `materialize: true` run. Some session state is not a reused result, so it is kept: language servers an MCP session already started and how they were found, the GitHub credential, refused credentials, learned model context limits, and clones.
+
+| `storage.mode` | `storage.cache` | Reuse across calls | Cursors and `next` pages | `ghCloneRepo`, `materialize` | CLI warm socket server |
+|---|---|---|---|---|---|
+| `persistent` (default) | `true` (default) | Memory and `cache/` on disk | Disk (`tmp/`), across processes | Run | Started and reused |
+| `persistent` | `false` | None | Disk (`tmp/`), across processes | Run | Not used: each CLI call runs in its own process |
+| `memory` | `true` | This process's memory only | This process's memory | Refused | Not used |
+| `memory` | `false` | None | This process's memory | Refused | Not used |
+
+```json
+{"storage":{"cache":false}}
 ```
 
 ### Clear cached work

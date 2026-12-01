@@ -39,6 +39,9 @@ impl PushDiagnosticsStore {
         Arc::new(Self::default())
     }
 
+    /// The reports are what the server said, not reused results: the store
+    /// never opts in to the cache bypass ([`Memo::reusable`]), so a call with
+    /// caching off reads what its server publishes while it waits.
     fn with_budget(budget: &'static MemoryBudget) -> Self {
         Self {
             records: Memo::new(budget),

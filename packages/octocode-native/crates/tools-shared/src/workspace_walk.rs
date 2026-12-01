@@ -2,27 +2,30 @@
 //! eliminating redundant directory walks across `structureSearch`, `localSearch`,
 //! `astSearch`, and `lspSearch`.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
+use octocode_engine::digest::HashWriter;
 use octocode_engine::error::Result;
 use octocode_engine::search::walk::{
-    Prune, SnapshotStep, WalkSnapshot, external_ignore_inputs_with,
+    GlobalIgnore, Prune, SnapshotStep, WalkSnapshot, external_ignore_inputs_with,
 };
-use octocode_engine::stamp::{Link, settle_clock};
+use octocode_engine::stamp::{Link, Proof, SourceStamp, exists, settle_clock};
 use octocode_engine::types::IgnorePolicy;
 use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_runtime_base::policy::prune;
 
-use crate::page_memo::{
-    PageMemo, Proven, Turn, Watch, directory_ignore_inputs_with, repository_markers,
-};
+use crate::page_memo::{PageMemo, Proven, Turn, directory_ignore_inputs_with, repository_markers};
+
+/// Maximum ancestor levels probed for zero-`readdir` subroot snapshot slicing.
+const ANCESTOR_SLICE_DEPTH: usize = 32;
 
 /// Process-wide proven walk snapshots governed by `octocode_engine::memory::MEMORY`.
-static SNAPSHOTS: PageMemo<Proven<WalkSnapshot>> = PageMemo::new();
+static SNAPSHOTS: PageMemo<Proven<WalkSnapshot>> = PageMemo::reusable();
 
 #[cfg(any(test, feature = "test-support"))]
 static PHYSICAL_WALKS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -80,6 +83,97 @@ impl ObtainedSnapshot {
     }
 }
 
+fn hash_bytes_framed(hasher: &mut HashWriter, bytes: &[u8]) {
+    let len = bytes.len() as u64;
+    hasher.update(len.to_le_bytes());
+    hasher.update(bytes);
+}
+
+fn snapshot_key_parts(
+    root: &Path,
+    paths_id: &str,
+    ignore: IgnorePolicy,
+    prune_names: &[String],
+    global_file: Option<&Path>,
+    global_inputs: &[PathBuf],
+) -> String {
+    let mut hasher = HashWriter::default();
+    hasher.update(b"octocode:workspace_walk:v2\0");
+    hash_bytes_framed(&mut hasher, root.as_os_str().as_encoded_bytes());
+    hash_bytes_framed(&mut hasher, paths_id.as_bytes());
+    hasher.update([
+        u8::from(ignore.include_ignored),
+        u8::from(ignore.include_hidden),
+    ]);
+    hasher.update((prune_names.len() as u64).to_le_bytes());
+    for name in prune_names {
+        hash_bytes_framed(&mut hasher, name.as_bytes());
+    }
+    match global_file {
+        Some(file) => {
+            hasher.update([1u8]);
+            hash_bytes_framed(&mut hasher, file.as_os_str().as_encoded_bytes());
+        }
+        None => hasher.update([0u8]),
+    }
+    hasher.update((global_inputs.len() as u64).to_le_bytes());
+    for input in global_inputs {
+        hash_bytes_framed(&mut hasher, input.as_os_str().as_encoded_bytes());
+    }
+    hex::encode(hasher.finalize())
+}
+
+struct KeyInputs {
+    paths_id: String,
+    prune_names: Vec<String>,
+    global_file: Option<PathBuf>,
+    global_inputs: Vec<PathBuf>,
+}
+
+impl KeyInputs {
+    fn gather(paths: &PathPolicy, default_excludes: bool, include_for_prune: &[String]) -> Self {
+        let global: GlobalIgnore = paths.global_ignore();
+        let global_file = global.file();
+        let global_inputs = global.inputs();
+        Self {
+            paths_id: paths.identity(),
+            prune_names: prune::walk_names(default_excludes, include_for_prune),
+            global_file,
+            global_inputs,
+        }
+    }
+
+    fn key_for(&self, root: &Path, ignore: IgnorePolicy) -> String {
+        snapshot_key_parts(
+            root,
+            &self.paths_id,
+            ignore,
+            &self.prune_names,
+            self.global_file.as_deref(),
+            &self.global_inputs,
+        )
+    }
+}
+
+fn ancestor_sliced_snapshot(
+    root: &Path,
+    inputs: &KeyInputs,
+    ignore: IgnorePolicy,
+) -> Option<Arc<WalkSnapshot>> {
+    for ancestor in root.ancestors().skip(1).take(ANCESTOR_SLICE_DEPTH) {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        let anc_key = inputs.key_for(ancestor, ignore);
+        if let Some(anc_snap) = SNAPSHOTS.current(&anc_key, "")
+            && let Some(sliced) = anc_snap.slice_subroot(root)
+        {
+            return Some(Arc::new(sliced));
+        }
+    }
+    None
+}
+
 /// Canonical cache key for a workspace walk snapshot.
 #[must_use]
 pub fn snapshot_key(
@@ -89,19 +183,12 @@ pub fn snapshot_key(
     default_excludes: bool,
     include_for_prune: &[String],
 ) -> String {
-    let prune_names = prune::walk_names(default_excludes, include_for_prune);
-    octocode_runtime_base::digest::json_sha256(&serde_json::json!([
-        root.to_string_lossy(),
-        paths.identity(),
-        ignore.include_ignored,
-        ignore.include_hidden,
-        prune_names,
-        format!("{:?}", paths.global_ignore()),
-    ]))
+    KeyInputs::gather(paths, default_excludes, include_for_prune).key_for(root, ignore)
 }
 
-/// Return a currently valid `Watch`-proven [`WalkSnapshot`] if one is held,
-/// without starting a walk.
+/// Return a currently valid `Watch`-proven [`WalkSnapshot`] if one is held
+/// (directly or via zero-`readdir` ancestor prefix slicing), without starting
+/// a walk.
 #[must_use]
 pub fn current_snapshot(
     root: &Path,
@@ -110,12 +197,17 @@ pub fn current_snapshot(
     default_excludes: bool,
     include_for_prune: &[String],
 ) -> Option<Arc<WalkSnapshot>> {
-    let key = snapshot_key(root, paths, ignore, default_excludes, include_for_prune);
-    SNAPSHOTS.current(&key, "")
+    let inputs = KeyInputs::gather(paths, default_excludes, include_for_prune);
+    let key = inputs.key_for(root, ignore);
+    if let Some(direct) = SNAPSHOTS.current(&key, "") {
+        return Some(direct);
+    }
+    ancestor_sliced_snapshot(root, &inputs, ignore)
 }
 
 /// Obtain a `Watch`-proven [`WalkSnapshot`] for `root`, coalescing concurrent
-/// callers on the same key via single-flight [`PageMemo::turn`].
+/// callers on the same key via single-flight [`PageMemo::turn`] and slicing
+/// live ancestor snapshots with `0` `readdir`s when available.
 ///
 /// # Errors
 /// Returns an engine error if `root` does not exist, is not a directory, or
@@ -128,11 +220,15 @@ pub fn obtain_snapshot(
     include_for_prune: &[String],
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<ObtainedSnapshot> {
-    let key = snapshot_key(root, paths, ignore, default_excludes, include_for_prune);
+    let inputs = KeyInputs::gather(paths, default_excludes, include_for_prune);
+    let key = inputs.key_for(root, ignore);
     let started = settle_clock();
     loop {
         if let Some(kept) = SNAPSHOTS.current(&key, "") {
             return Ok(ObtainedSnapshot::Replayed(kept));
+        }
+        if let Some(sliced) = ancestor_sliced_snapshot(root, &inputs, ignore) {
+            return Ok(ObtainedSnapshot::Replayed(sliced));
         }
         match SNAPSHOTS.turn(&key, &|| stop()) {
             Turn::Landed => {}
@@ -191,6 +287,53 @@ fn collect_once(
     )
 }
 
+fn capture_newest_first_proof(
+    root: &Path,
+    sources: &[PathBuf],
+    rules: &[PathBuf],
+    markers: &[PathBuf],
+    started: SystemTime,
+) -> Option<Proof> {
+    let mut watched = BTreeSet::<&Path>::new();
+    watched.insert(root);
+    for source in sources {
+        if let Some(parent) = source.parent().filter(|parent| parent.starts_with(root)) {
+            watched.insert(parent);
+        }
+        watched.insert(source);
+    }
+    let mut presence = Vec::with_capacity(markers.len() + rules.len());
+    for marker in markers {
+        presence.push((marker.clone(), exists(marker)));
+    }
+    for rule in rules {
+        if exists(rule) {
+            watched.insert(rule);
+        } else {
+            presence.push((rule.clone(), false));
+        }
+    }
+
+    let mut stamped = Vec::with_capacity(watched.len());
+    for path in watched {
+        let meta = std::fs::metadata(path).ok()?;
+        let stamp = SourceStamp::of(&meta)?;
+        stamped.push((path.to_path_buf(), stamp));
+    }
+    // Order newest-modified/changed entries first so stale hot directories
+    // fail `Proof::holds` on the very first `stat` instead of scanning cold dirs.
+    stamped.sort_by(|a, b| {
+        let a_ts = a.1.modified_ns.max(a.1.changed_ns);
+        let b_ts = b.1.modified_ns.max(b.1.changed_ns);
+        b_ts.cmp(&a_ts).then_with(|| a.0.cmp(&b.0))
+    });
+
+    Some(
+        Proof::capture_with_taken(Vec::new(), stamped, Link::Follow, Some(started))?
+            .with_presence(presence),
+    )
+}
+
 fn keep_snapshot(
     key: &str,
     root: &Path,
@@ -199,6 +342,15 @@ fn keep_snapshot(
     started: SystemTime,
     snapshot: &Arc<WalkSnapshot>,
 ) {
+    // Fast-reject before statting every directory's ignore files when `root`
+    // itself was modified within the settle window.
+    if std::fs::metadata(root)
+        .ok()
+        .and_then(|meta| SourceStamp::settled(&meta, started))
+        .is_none()
+    {
+        return;
+    }
     let global = paths.global_ignore();
     let discovery = paths.discovery_walk();
     let mut sources = snapshot.dirs().to_vec();
@@ -224,13 +376,7 @@ fn keep_snapshot(
     } else {
         repository_markers(root)
     };
-    let Some(proof) = (Watch {
-        root,
-        sources: &sources,
-        rules: &rules,
-        markers: &markers,
-    })
-    .capture(Link::Follow, Some(started)) else {
+    let Some(proof) = capture_newest_first_proof(root, &sources, &rules, &markers, started) else {
         return;
     };
     let bytes = snapshot.heap_bytes() + proof.weight();

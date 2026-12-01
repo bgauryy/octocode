@@ -4,8 +4,8 @@
 use super::guard::RowShape;
 use super::lines::VerificationLines;
 use super::*;
-use octocode_engine::security::Edits;
 use octocode_runtime_base::security::cut::{Cut, REDACTED, exposes, placed, rendered};
+use octocode_security::Edits;
 
 /// A whole source's judgment ([`octocode_runtime_base::security::JudgedText`]): `None` when
 /// the pass replaced nothing of it, so every row shows its own bytes and the
@@ -424,6 +424,12 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn judged_on_this_thread() -> usize {
     JUDGED.with(std::cell::Cell::get)
+}
+
+/// Accumulate `bytes` judged on a worker thread back into the caller thread's counter.
+#[cfg(test)]
+pub(crate) fn add_judged_on_this_thread(bytes: usize) {
+    JUDGED.with(|cell| cell.set(cell.get().saturating_add(bytes)));
 }
 
 /// The lines a row is judged with: `lo..=hi`, or its own when those are more than

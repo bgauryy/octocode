@@ -17,10 +17,9 @@
 use octocode_github::{
     GitHubProvider, ProviderError, ProviderErrorKind, ProviderErrorReason, RequestContext,
 };
+use octocode_providers::scan::{sanitize_provider_json, sanitize_provider_text};
 use octocode_runtime_base::response::result::{ToolData, remove_nulls};
-use octocode_runtime_base::security::scan::{
-    ContentScan, sanitize_provider_json, sanitize_provider_text,
-};
+use octocode_runtime_base::security::scan::ContentScan;
 use serde::Deserialize as _;
 use serde_json::Value;
 use std::path::Path;
@@ -77,7 +76,7 @@ pub use output::Output;
 /// Movable ref `query` resolves unconditionally before its history read: a
 /// `compare` row's same-repo non-SHA `headRef`, or a `commit` row's non-SHA
 /// `ref` when filters or later pages span provider batches.
-pub fn warm_ref_target(query: &Value) -> Option<octocode_tools_shared::gh_shared::WarmTarget> {
+pub fn warm_ref_target(query: &Value) -> Option<crate::gh_shared::WarmTarget> {
     let item = GhGetHistoryItemQuery::deserialize(query).ok()?;
     let owner = gh_get_history_item_query::owner(&item);
     let repo = gh_get_history_item_query::repo(&item);
@@ -90,7 +89,7 @@ pub fn warm_ref_target(query: &Value) -> Option<octocode_tools_shared::gh_shared
             if head.contains(':') || octocode_github::is_full_sha(head) {
                 return None;
             }
-            let target = octocode_tools_shared::gh_shared::WarmTarget {
+            let target = crate::gh_shared::WarmTarget {
                 owner: owner.to_owned(),
                 repo: repo.to_owned(),
                 reference: Some(head.to_owned()),
@@ -109,7 +108,7 @@ pub fn warm_ref_target(query: &Value) -> Option<octocode_tools_shared::gh_shared
             if !spans {
                 return None;
             }
-            let target = octocode_tools_shared::gh_shared::WarmTarget {
+            let target = crate::gh_shared::WarmTarget {
                 owner: owner.to_owned(),
                 repo: repo.to_owned(),
                 reference: Some(reference.to_owned()),
@@ -308,14 +307,9 @@ pub async fn execute(
         gh_get_history_item_query::owner(query),
         gh_get_history_item_query::repo(query),
     );
-    let renamed = octocode_tools_shared::gh_shared::name_canonically(
-        provider,
-        &mut output.data,
-        asked.0,
-        asked.1,
-        context,
-    )
-    .await?;
+    let renamed =
+        crate::gh_shared::name_canonically(provider, &mut output.data, asked.0, asked.1, context)
+            .await?;
     let (owner, repo) = renamed
         .as_ref()
         .map_or(asked, |(owner, repo)| (owner.as_str(), repo.as_str()));
@@ -430,7 +424,7 @@ pub async fn run(
     row: &Value,
     context: &RequestContext,
     security: &(impl ContentScan + Sync),
-) -> Result<ToolData, octocode_tools_shared::gh_shared::GhFailure> {
+) -> Result<ToolData, crate::gh_shared::GhFailure> {
     // A `matchString` the engine rejects fails before any read.
     if let Some(matcher) = &query.matcher
         && let Err(error) = matcher.result()

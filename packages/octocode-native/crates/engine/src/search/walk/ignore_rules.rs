@@ -75,7 +75,7 @@ pub fn external_ignore_inputs_with(root: &Path, global: GlobalIgnore) -> Vec<Pat
     }
     inputs.extend(real.ancestors().filter_map(git_exclude_file));
     inputs.extend(global.inputs());
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::with_hasher(foldhash::fast::FixedState::default());
     inputs.retain(|path| seen.insert(path.clone()));
     inputs
 }
@@ -94,7 +94,7 @@ pub struct IgnoreRules {
     outer_git: bool,
     global: PerRepository,
     /// The rules in force in each directory at or below the root, by path.
-    inner: RwLock<HashMap<PathBuf, Arc<Chain>>>,
+    inner: RwLock<HashMap<PathBuf, Arc<Chain>, foldhash::fast::FixedState>>,
 }
 
 /// The rules of one directory at or below the root and of each directory

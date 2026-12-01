@@ -1,0 +1,489 @@
+use std::path::Path;
+use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::cache::{bump_cache_epoch, read_cache_epoch};
+use octocode_engine::search::trigram_index::{
+    IndexPersistence, PersistedFileIndex, PersistedFilter, evict_path, known_line_count,
+};
+use octocode_engine::stamp::SourceStamp;
+
+use super::{LocalIndexStore, ROOT_MARKER, WORKSPACE_PACK_BUCKETS, is_write_circuit_error};
+
+fn stamp(seed: u64) -> SourceStamp {
+    SourceStamp {
+        size: 128 + seed,
+        modified_ns: 1_000_000 + seed,
+        changed_ns: 1_000_000 + seed,
+        inode: 500 + seed,
+    }
+}
+
+fn entry(name: &str, seed: u64, lines: u32) -> PersistedFileIndex {
+    PersistedFileIndex {
+        file_name: name.to_owned(),
+        stamp: stamp(seed),
+        ascii_only: true,
+        judged_masked: Some(0),
+        line_count: Some(lines),
+        sha256: Some([u8::try_from(seed % 251).unwrap_or(1); 32]),
+        filter: PersistedFilter::Sorted(vec![10, 20, 30].into_boxed_slice()),
+    }
+}
+
+#[test]
+fn sixteen_threads_load_cold_subtree_pack_once_without_stampede() {
+    let home = tempfile::tempdir().expect("home");
+    let ws = tempfile::tempdir().expect("workspace");
+    std::fs::create_dir_all(ws.path().join(".git")).expect(".git");
+    let sub_a = ws.path().join("packages").join("alpha").join("src");
+    let sub_b = ws.path().join("packages").join("beta").join("src");
+    std::fs::create_dir_all(&sub_a).expect("sub_a");
+    std::fs::create_dir_all(&sub_b).expect("sub_b");
+
+    let file_a = sub_a.join("a.rs");
+    let file_b = sub_b.join("b.rs");
+
+    let writer = LocalIndexStore::new(home.path().join("cache/local-index-v2"));
+    writer.record_file(&file_a, entry("a.rs", 1, 101));
+    writer.record_file(&file_b, entry("b.rs", 2, 202));
+    writer.flush();
+
+    evict_path(&file_a);
+    evict_path(&file_b);
+
+    let reader = Arc::new(LocalIndexStore::new(
+        home.path().join("cache/local-index-v2"),
+    ));
+    let barrier = Arc::new(Barrier::new(16));
+    let mut handles = Vec::with_capacity(16);
+    for idx in 0..16usize {
+        let reader = Arc::clone(&reader);
+        let barrier = Arc::clone(&barrier);
+        let dir = if idx % 2 == 0 {
+            sub_a.clone()
+        } else {
+            sub_b.clone()
+        };
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            reader.ensure_directory_loaded(&dir);
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("worker joined");
+    }
+
+    assert_eq!(
+        reader.pack_disk_reads(),
+        1,
+        "all 16 threads requesting the same cold top-level subtree pack must perform exactly 1 disk read"
+    );
+    assert_eq!(
+        known_line_count(&file_a, stamp(1), Some(reader.as_ref())),
+        Some(101)
+    );
+    assert_eq!(
+        known_line_count(&file_b, stamp(2), Some(reader.as_ref())),
+        Some(202)
+    );
+}
+
+#[test]
+fn concurrent_subtree_and_same_bucket_flushes_commute_without_data_loss() {
+    let home = tempfile::tempdir().expect("home");
+    let ws = tempfile::tempdir().expect("workspace");
+    std::fs::create_dir_all(ws.path().join(".git")).expect(".git");
+
+    let index_root = home.path().join("cache/local-index-v2");
+    let store_one = Arc::new(LocalIndexStore::new(index_root.clone()));
+    let store_two = Arc::new(LocalIndexStore::new(index_root.clone()));
+
+    // Disjoint top-level subtrees (`crates` vs `skills`) AND shared top-level
+    // subtree (`shared/mod_a` vs `shared/mod_b` mapping to the same `.pack`).
+    let dir_crates = ws.path().join("crates").join("engine");
+    let dir_skills = ws.path().join("skills").join("research");
+    let dir_shared_a = ws.path().join("shared").join("mod_a");
+    let dir_shared_b = ws.path().join("shared").join("mod_b");
+    for d in [&dir_crates, &dir_skills, &dir_shared_a, &dir_shared_b] {
+        std::fs::create_dir_all(d).expect("mkdir");
+    }
+
+    store_one.record_file(&dir_crates.join("lib.rs"), entry("lib.rs", 11, 110));
+    store_one.record_file(&dir_shared_a.join("one.rs"), entry("one.rs", 12, 120));
+
+    store_two.record_file(&dir_skills.join("skill.rs"), entry("skill.rs", 21, 210));
+    store_two.record_file(&dir_shared_b.join("two.rs"), entry("two.rs", 22, 220));
+
+    let barrier = Arc::new(Barrier::new(2));
+    let b1 = Arc::clone(&barrier);
+    let s1 = Arc::clone(&store_one);
+    let t1 = std::thread::spawn(move || {
+        b1.wait();
+        s1.flush();
+    });
+    let b2 = Arc::clone(&barrier);
+    let s2 = Arc::clone(&store_two);
+    let t2 = std::thread::spawn(move || {
+        b2.wait();
+        s2.flush();
+    });
+    t1.join().expect("flush 1");
+    t2.join().expect("flush 2");
+
+    // Verify <= 64 packfiles exist under the workspace directory.
+    let ws_dirs: Vec<_> = std::fs::read_dir(&index_root)
+        .expect("read index root")
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(ws_dirs.len(), 1);
+    let pack_count = std::fs::read_dir(ws_dirs[0].path())
+        .expect("read ws dir")
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("pack"))
+        .count();
+    assert!(
+        pack_count >= 1 && pack_count <= usize::from(WORKSPACE_PACK_BUCKETS),
+        "unexpected pack count: {pack_count}"
+    );
+
+    for path in [
+        dir_crates.join("lib.rs"),
+        dir_skills.join("skill.rs"),
+        dir_shared_a.join("one.rs"),
+        dir_shared_b.join("two.rs"),
+    ] {
+        evict_path(&path);
+    }
+    let verifier = LocalIndexStore::new(index_root);
+    assert_eq!(
+        known_line_count(&dir_crates.join("lib.rs"), stamp(11), Some(&verifier)),
+        Some(110)
+    );
+    assert_eq!(
+        known_line_count(&dir_skills.join("skill.rs"), stamp(21), Some(&verifier)),
+        Some(210)
+    );
+    assert_eq!(
+        known_line_count(&dir_shared_a.join("one.rs"), stamp(12), Some(&verifier)),
+        Some(120)
+    );
+    assert_eq!(
+        known_line_count(&dir_shared_b.join("two.rs"), stamp(22), Some(&verifier)),
+        Some(220)
+    );
+}
+
+#[test]
+fn flat_directory_exceeding_4096_files_is_indexed_completely() {
+    let home = tempfile::tempdir().expect("home");
+    let ws = tempfile::tempdir().expect("workspace");
+    std::fs::create_dir_all(ws.path().join(".git")).expect(".git");
+    let flat_dir = ws.path().join("flat");
+    std::fs::create_dir_all(&flat_dir).expect("flat dir");
+
+    let index_root = home.path().join("cache/local-index-v2");
+    let store = LocalIndexStore::new(index_root.clone());
+    for i in 0..4_500u64 {
+        let name = format!("f_{i:04}.rs");
+        store.record_file(&flat_dir.join(&name), entry(&name, i + 1, (i + 10) as u32));
+    }
+    store.flush();
+
+    evict_path(&flat_dir.join("f_0000.rs"));
+    evict_path(&flat_dir.join("f_4499.rs"));
+    let fresh = LocalIndexStore::new(index_root);
+    assert_eq!(
+        known_line_count(&flat_dir.join("f_0000.rs"), stamp(1), Some(&fresh)),
+        Some(10)
+    );
+    assert_eq!(
+        known_line_count(&flat_dir.join("f_4499.rs"), stamp(4_500), Some(&fresh)),
+        Some(4_509)
+    );
+}
+
+#[test]
+fn corrupt_pack_is_unlinked_without_failing_caller_and_recovers() {
+    let home = tempfile::tempdir().expect("home");
+    let ws = tempfile::tempdir().expect("workspace");
+    std::fs::create_dir_all(ws.path().join(".git")).expect(".git");
+    let src_dir = ws.path().join("src");
+    std::fs::create_dir_all(&src_dir).expect("src");
+
+    let index_root = home.path().join("cache/local-index-v2");
+    let writer = LocalIndexStore::new(index_root.clone());
+    let coord = writer.coord_for_dir(&src_dir);
+    let pack_path = writer.pack_path(&coord);
+
+    writer.record_file(&src_dir.join("main.rs"), entry("main.rs", 7, 77));
+    writer.flush();
+    assert!(pack_path.exists());
+
+    // Corrupt payload bytes on disk.
+    let mut raw = std::fs::read(&pack_path).expect("read pack");
+    let last = raw.len() - 1;
+    raw[last] ^= 0xFF;
+    std::fs::write(&pack_path, &raw).expect("overwrite corrupt pack");
+
+    evict_path(&src_dir.join("main.rs"));
+    let reader = LocalIndexStore::new(index_root);
+    assert_eq!(
+        known_line_count(&src_dir.join("main.rs"), stamp(7), Some(&reader)),
+        None,
+        "corrupt pack must miss cleanly without panicking"
+    );
+    assert!(
+        !pack_path.exists(),
+        "corrupt pack must be quarantined/unlinked on detection"
+    );
+
+    // Subsequent flush writes a healthy replacement pack.
+    reader.record_file(&src_dir.join("main.rs"), entry("main.rs", 7, 77));
+    reader.flush();
+    assert!(pack_path.exists());
+    evict_path(&src_dir.join("main.rs"));
+    reader.reset();
+    assert_eq!(
+        known_line_count(&src_dir.join("main.rs"), stamp(7), Some(&reader)),
+        Some(77)
+    );
+}
+
+#[test]
+fn reset_evicts_trigrams_and_pack_memo_for_coherent_rehydration() {
+    let home = tempfile::tempdir().expect("home");
+    let ws = tempfile::tempdir().expect("workspace");
+    std::fs::create_dir_all(ws.path().join(".git")).expect(".git");
+    let src = ws.path().join("app");
+    std::fs::create_dir_all(&src).expect("app");
+    let file = src.join("mod.rs");
+
+    let store = LocalIndexStore::new(home.path().join("cache/local-index-v2"));
+    store.record_file(&file, entry("mod.rs", 99, 321));
+    store.flush();
+
+    evict_path(&file);
+    store.reset();
+    assert_eq!(store.pack_disk_reads(), 0);
+    assert_eq!(known_line_count(&file, stamp(99), None), None);
+
+    // First query after eviction re-hydrates from disk.
+    assert_eq!(known_line_count(&file, stamp(99), Some(&store)), Some(321));
+    assert_eq!(store.pack_disk_reads(), 1);
+
+    // Second query hits hydrated memo without re-reading disk.
+    assert_eq!(known_line_count(&file, stamp(99), Some(&store)), Some(321));
+    assert_eq!(store.pack_disk_reads(), 1);
+
+    // Evicting both TRIGRAMS and hydrated_packs re-hydrates cleanly on next query.
+    evict_path(&file);
+    store.reset();
+    assert_eq!(known_line_count(&file, stamp(99), None), None);
+    assert_eq!(known_line_count(&file, stamp(99), Some(&store)), Some(321));
+    assert_eq!(store.pack_disk_reads(), 2);
+}
+
+#[test]
+fn write_circuit_breaker_skips_flushes_for_60s_and_recovers_after_window() {
+    assert!(is_write_circuit_error(&std::io::Error::from(
+        std::io::ErrorKind::ReadOnlyFilesystem
+    )));
+    assert!(is_write_circuit_error(&std::io::Error::from(
+        std::io::ErrorKind::PermissionDenied
+    )));
+    assert!(is_write_circuit_error(&std::io::Error::from(
+        std::io::ErrorKind::StorageFull
+    )));
+
+    let home = tempfile::tempdir().expect("home");
+    let store = LocalIndexStore::new(home.path().join("cache/local-index-v2"));
+    let t0 = Instant::now();
+
+    store.note_write_error(
+        &std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem),
+        t0,
+    );
+    assert!(store.is_circuit_open_at(t0 + Duration::from_secs(10)));
+    assert!(store.is_circuit_open_at(t0 + Duration::from_secs(59)));
+
+    // Flushes while circuit is open make zero disk write attempts.
+    let virtual_file = Path::new("/virtual/ws/src/lib.rs");
+    store.record_file(virtual_file, entry("lib.rs", 5, 50));
+    store.flush_at(t0 + Duration::from_secs(30));
+    assert_eq!(store.pack_disk_writes(), 0);
+
+    // After 60s window expires, circuit closes and flushes resume.
+    let after = t0 + Duration::from_secs(61);
+    assert!(!store.is_circuit_open_at(after));
+    store.record_file(virtual_file, entry("lib.rs", 5, 50));
+    store.flush_at(after);
+    assert_eq!(store.pack_disk_writes(), 1);
+}
+
+#[test]
+fn prune_home_sweeps_retired_dirs_missing_workspaces_deleted_files_and_expired_packs() {
+    let temp = tempfile::tempdir().expect("temp");
+    let home = temp.path().join("home");
+    let retired = home.join("cache/local-index-v1");
+    std::fs::create_dir_all(&retired).expect("retired");
+    std::fs::write(retired.join("legacy.bin"), b"old").expect("legacy");
+
+    let ws_live = temp.path().join("ws_live");
+    let ws_deleted = temp.path().join("ws_deleted");
+    let ws_expired = temp.path().join("ws_expired");
+    for ws in [&ws_live, &ws_deleted, &ws_expired] {
+        std::fs::create_dir_all(ws.join(".git")).expect("git");
+        std::fs::create_dir_all(ws.join("src")).expect("src");
+    }
+
+    let keep_file = ws_live.join("src/keep.rs");
+    let gone_file = ws_live.join("src/gone.rs");
+    let deleted_ws_file = ws_deleted.join("src/lib.rs");
+    let expired_ws_file = ws_expired.join("src/old.rs");
+    for file in [&keep_file, &gone_file, &deleted_ws_file, &expired_ws_file] {
+        std::fs::write(file, "pub fn demo_symbol() {}\n").expect("write");
+    }
+
+    let index_root = home.join("cache/local-index-v2");
+    let store = LocalIndexStore::new(index_root.clone());
+    store.record_file(&keep_file, entry("keep.rs", 10, 11));
+    store.record_file(&gone_file, entry("gone.rs", 11, 12));
+    store.record_file(&deleted_ws_file, entry("lib.rs", 20, 21));
+    store.record_file(&expired_ws_file, entry("old.rs", 30, 31));
+    store.flush();
+
+    let live_coord = store.coord_for_dir(&ws_live.join("src"));
+    let deleted_coord = store.coord_for_dir(&ws_deleted.join("src"));
+    let expired_coord = store.coord_for_dir(&ws_expired.join("src"));
+    assert!(
+        index_root
+            .join(&*live_coord.workspace_id)
+            .join(ROOT_MARKER)
+            .is_file()
+    );
+
+    // Delete `ws_deleted` wholesale and `gone.rs` inside `ws_live`.
+    std::fs::remove_dir_all(&ws_deleted).expect("remove deleted ws");
+    std::fs::remove_file(&gone_file).expect("remove deleted file");
+
+    let now = SystemTime::now();
+    let expired_pack = store.pack_path(&expired_coord);
+    std::fs::File::options()
+        .write(true)
+        .open(&expired_pack)
+        .expect("open expired pack")
+        .set_modified(now - LocalIndexStore::default_max_age() - Duration::from_secs(120))
+        .expect("backdate expired pack");
+
+    // Stale `.tmp` (> 10m) and unlocked orphan `.lock` should be swept; fresh `.tmp` stays.
+    let live_ws_dir = index_root.join(&*live_coord.workspace_id);
+    let stale_tmp = live_ws_dir.join("00.pack.999999.tmp");
+    let fresh_tmp = live_ws_dir.join("01.pack.999999.tmp");
+    let orphan_lock = live_ws_dir.join("fe.pack.lock");
+    std::fs::write(&stale_tmp, b"partial").expect("stale tmp");
+    std::fs::File::options()
+        .write(true)
+        .open(&stale_tmp)
+        .expect("open stale tmp")
+        .set_modified(now - crate::cache::CONTINUATION_IDLE - Duration::from_secs(60))
+        .expect("backdate stale tmp");
+    std::fs::write(&fresh_tmp, b"in-flight").expect("fresh tmp");
+    std::fs::write(&orphan_lock, b"").expect("orphan lock");
+
+    LocalIndexStore::prune_home(&home, u64::MAX, LocalIndexStore::default_max_age(), now);
+
+    assert!(!retired.exists(), "Directory::RETIRED must be removed");
+    assert!(
+        !index_root.join(&*deleted_coord.workspace_id).exists(),
+        "deleted workspace dir must be dropped via .root"
+    );
+    assert!(
+        !index_root.join(&*expired_coord.workspace_id).exists(),
+        "expired pack and emptied workspace dir must be removed"
+    );
+    assert!(!stale_tmp.exists(), "stale .tmp must be removed");
+    assert!(fresh_tmp.exists(), "fresh .tmp must be preserved");
+    assert!(
+        !orphan_lock.exists(),
+        "orphan unlocked .lock must be removed"
+    );
+    assert!(store.pack_path(&live_coord).is_file());
+
+    // Re-hydrating from compacted `ws_live` pack restores `keep.rs` and drops `gone.rs`.
+    evict_path(&keep_file);
+    evict_path(&gone_file);
+    let reloaded = LocalIndexStore::new(index_root);
+    assert_eq!(
+        known_line_count(&keep_file, stamp(10), Some(&reloaded)),
+        Some(11)
+    );
+    assert_eq!(
+        known_line_count(&gone_file, stamp(11), Some(&reloaded)),
+        None
+    );
+}
+
+#[test]
+fn prune_trims_oldest_packs_to_byte_budget_and_bumps_cache_epoch_monotonically() {
+    let temp = tempfile::tempdir().expect("temp");
+    let home = temp.path().join("home");
+    assert_eq!(read_cache_epoch(&home), 0);
+    let e1 = bump_cache_epoch(&home).expect("epoch 1");
+    let e2 = bump_cache_epoch(&home).expect("epoch 2");
+    assert!(e1 > 0);
+    assert!(
+        e2 > e1,
+        "bump_cache_epoch must strictly advance ({e1} -> {e2})"
+    );
+    assert_eq!(read_cache_epoch(&home), e2);
+
+    let index_root = home.join("cache/local-index-v2");
+    let store = LocalIndexStore::new(index_root.clone());
+    assert_eq!(store.initial_cache_epoch(), e2);
+
+    let base = SystemTime::now();
+    let mut coords = Vec::new();
+    for (idx, name) in ["ws_oldest", "ws_middle", "ws_newest"]
+        .into_iter()
+        .enumerate()
+    {
+        let ws = temp.path().join(name);
+        std::fs::create_dir_all(ws.join(".git")).expect("git");
+        std::fs::create_dir_all(ws.join("src")).expect("src");
+        let file = ws.join("src/lib.rs");
+        std::fs::write(&file, "pub fn budget_target() {}\n").expect("write");
+        let seed = u64::try_from(idx + 1).expect("seed");
+        let lines = u32::try_from(100 + seed).expect("lines");
+        store.record_file(&file, entry("lib.rs", seed, lines));
+        store.flush();
+        let coord = store.coord_for_dir(&ws.join("src"));
+        let pack = store.pack_path(&coord);
+        std::fs::File::options()
+            .write(true)
+            .open(&pack)
+            .expect("open pack")
+            .set_modified(base - Duration::from_secs(u64::try_from((3 - idx) * 30).expect("secs")))
+            .expect("set mtime");
+        coords.push(coord);
+    }
+
+    let newest_pack = store.pack_path(&coords[2]);
+    let single_pack_bytes = std::fs::metadata(&newest_pack).expect("meta").len();
+    let max_bytes = single_pack_bytes + single_pack_bytes / 2;
+
+    store.prune(max_bytes, LocalIndexStore::default_max_age(), base);
+
+    assert!(
+        !index_root.join(&*coords[0].workspace_id).exists(),
+        "oldest pack and emptied workspace dir must be trimmed"
+    );
+    assert!(
+        !index_root.join(&*coords[1].workspace_id).exists(),
+        "second-oldest pack and emptied workspace dir must be trimmed"
+    );
+    assert!(
+        newest_pack.is_file(),
+        "newest pack must survive within budget"
+    );
+}

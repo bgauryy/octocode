@@ -42,7 +42,7 @@ pub(super) async fn refs(
             Ok(sha) => sha,
             Err(error) => {
                 // The failure names a renamed repository as it is now.
-                let renamed = octocode_tools_shared::gh_shared::canonical_query(
+                let renamed = crate::gh_shared::canonical_query(
                     provider,
                     query,
                     query.owner.as_str(),
@@ -72,7 +72,7 @@ pub(super) async fn refs(
         };
         let mut value =
             json!({ "owner": owner, "repo": repo, "commitSha": sha, "refKind": kind.as_str() });
-        if let Some((warning, _)) = octocode_tools_shared::gh_shared::canonical_query(
+        if let Some((warning, _)) = crate::gh_shared::canonical_query(
             provider,
             query,
             query.owner.as_str(),
@@ -161,7 +161,7 @@ pub(super) async fn refs(
     }
     // The default-branch read named the canonical repository: leads use it,
     // and the tag order knows the repository's own tags by its name.
-    let (renamed_warning, canonical) = octocode_tools_shared::gh_shared::canonical_query(
+    let (renamed_warning, canonical) = crate::gh_shared::canonical_query(
         provider,
         query,
         query.owner.as_str(),
@@ -400,7 +400,7 @@ pub(super) async fn languages(
         .map(|(name, bytes)| (name, json!(bytes)))
         .collect();
     let mut value = json!({ "owner": query.owner, "repo": query.repo, "languages": languages });
-    if let Some((warning, _)) = octocode_tools_shared::gh_shared::canonical_query(
+    if let Some((warning, _)) = crate::gh_shared::canonical_query(
         provider,
         query,
         query.owner.as_str(),

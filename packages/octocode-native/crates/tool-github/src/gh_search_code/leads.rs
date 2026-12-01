@@ -6,8 +6,8 @@ use octocode_contract_types::{
     GhSearchCodeQueryMatchInItem, RegexEngine, SourceLineRange,
 };
 use octocode_runtime_base::id::ToolId;
+use octocode_runtime_base::response::broaden::{Broaden, broaden};
 use octocode_runtime_base::response::result::{Continuation, fresh_query_row, query_row};
-use octocode_tools_shared::leads::broaden::{Broaden, broaden};
 use octocode_tools_shared::leads::gh_file_read::{Target, Terms, match_read, plain_read};
 use serde_json::{Value, json};
 use std::num::NonZeroU64;

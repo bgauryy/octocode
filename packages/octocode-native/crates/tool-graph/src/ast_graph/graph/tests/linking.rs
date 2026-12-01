@@ -38,7 +38,7 @@ fn ignore_rules_always_apply() {
 fn link_file_keeps_heritage_and_call_kinds() {
     use octocode_engine::graph::{GraphFactCall, GraphFactEdge, GraphFactsDocument};
     let document = GraphFactsDocument {
-        schema_version: octocode_engine::signatures::GRAPH_FACTS_SCHEMA_VERSION,
+        schema_version: octocode_syntax::signatures::GRAPH_FACTS_SCHEMA_VERSION,
         language: "typescript".into(),
         edges: vec![
             GraphFactEdge {

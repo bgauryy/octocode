@@ -71,7 +71,7 @@ struct StampedResolved {
     resolved: Arc<Resolved>,
 }
 
-static RESOLVED: Memo<LookupKey, StampedResolved> = Memo::new(&crate::memory::MEMORY);
+static RESOLVED: Memo<LookupKey, StampedResolved> = Memo::new(&crate::memory::MEMORY).reusable();
 
 /// The global ignore rules a call walks under, shared by [`Arc`] and cached in
 /// [`crate::memory::MEMORY`] keyed by the call's git-config paths and their
@@ -90,33 +90,53 @@ impl GlobalIgnore {
     /// used when `env` has no `HOME`.
     pub fn resolve(env: &impl EnvMap, home: Option<&Path>) -> Self {
         let key = lookup_key(&|name| call_var(env, name), home.map(Path::to_path_buf));
-        let stamps: Vec<Option<SourceStamp>> = key
-            .configs
-            .iter()
-            .map(|config| {
-                std::fs::metadata(config)
-                    .ok()
-                    .and_then(|m| SourceStamp::of(&m))
-            })
-            .collect();
-        if let Some(hit) = RESOLVED.get(&key)
+        let settle_now = crate::stamp::settle_clock();
+        let mut can_cache = true;
+        let mut exists = Vec::with_capacity(key.configs.len());
+        let mut stamps = Vec::with_capacity(key.configs.len());
+        for config in &key.configs {
+            match std::fs::metadata(config) {
+                Ok(meta) => {
+                    exists.push(true);
+                    if let Some(settled) = SourceStamp::settled(&meta, settle_now) {
+                        stamps.push(Some(settled));
+                    } else {
+                        can_cache = false;
+                        stamps.push(None);
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    exists.push(false);
+                    stamps.push(None);
+                }
+                Err(_) => {
+                    can_cache = false;
+                    exists.push(false);
+                    stamps.push(None);
+                }
+            }
+        }
+        if can_cache
+            && let Some(hit) = RESOLVED.get(&key)
             && hit.value.stamps == stamps
         {
             return Self(Some(Arc::clone(&hit.value.resolved)));
         }
-        let resolved = Arc::new(resolve_from_key(&key, &stamps));
-        let weight = key.weight()
-            + resolved.weight()
-            + stamps.len() * std::mem::size_of::<Option<SourceStamp>>();
-        RESOLVED.insert(
-            key,
-            StampedResolved {
-                stamps,
-                resolved: Arc::clone(&resolved),
-            },
-            weight,
-            Some(crate::memory::IDLE),
-        );
+        let resolved = Arc::new(resolve_from_key(&key, &exists));
+        if can_cache {
+            let weight = key.weight()
+                + resolved.weight()
+                + stamps.len() * std::mem::size_of::<Option<SourceStamp>>();
+            RESOLVED.insert(
+                key,
+                StampedResolved {
+                    stamps,
+                    resolved: Arc::clone(&resolved),
+                },
+                weight,
+                Some(crate::memory::IDLE),
+            );
+        }
         Self(Some(resolved))
     }
 
@@ -160,12 +180,12 @@ fn lookup_key(
     }
 }
 
-fn resolve_from_key(key: &LookupKey, stamps: &[Option<SourceStamp>]) -> Resolved {
+fn resolve_from_key(key: &LookupKey, exists: &[bool]) -> Resolved {
     let named = key
         .configs
         .iter()
-        .zip(stamps.iter())
-        .filter(|(_, stamp)| stamp.is_some())
+        .zip(exists.iter())
+        .filter(|(_, present)| **present)
         .find_map(|(config, _)| {
             let bytes = octocode_io::read::read_file_limited(config, MAX_GIT_CONFIG_BYTES)
                 .ok()

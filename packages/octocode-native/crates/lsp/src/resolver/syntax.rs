@@ -3,12 +3,12 @@
 
 use super::line_scan::{find_symbol_in_line, hit_for};
 use super::{DEFAULT_RADIUS, check_budget, hinted_line, line_delta, order_hint_error};
-use octocode_engine::error::Result;
 use crate::types::{LspFuzzyPosition, LspResolvedSymbol};
-use octocode_engine::signatures::node_kinds::is_comment_kind;
-use octocode_engine::signatures::spelled::Spelled;
+use octocode_engine::error::Result;
 use octocode_engine::text::LineIndex;
 use octocode_engine::text::utf8_offsets::hide_bom_in_line;
+use octocode_syntax::signatures::node_kinds::is_comment_kind;
+use octocode_syntax::signatures::spelled::Spelled;
 use std::time::Instant;
 use tree_sitter::Node;
 
@@ -372,7 +372,7 @@ fn is_data_key(language_id: Option<&str>, path: &[PathStep<'_>]) -> bool {
         if path[child].field.is_some() {
             return path[child].field == Some("key")
                 && path[child - 1].kind == "pair"
-                && octocode_engine::signatures::node_kinds::is_string_kind(path[child].kind);
+                && octocode_syntax::signatures::node_kinds::is_string_kind(path[child].kind);
         }
         child -= 1;
     }

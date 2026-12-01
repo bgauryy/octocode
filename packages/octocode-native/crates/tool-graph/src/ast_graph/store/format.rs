@@ -357,6 +357,10 @@ pub(crate) struct DeclarationRec {
     pub returns: u32,
 }
 
+const _: () = assert!(std::mem::size_of::<NodeRec>() == 32);
+const _: () = assert!(std::mem::size_of::<EdgeRec>() == 20);
+const _: () = assert!(std::mem::size_of::<DeclarationRec>() == 52);
+
 /// The rows whose strings the build's secret scan replaced, by row index: a
 /// query flags a row from what the build did, not from the text it shows (a
 /// source that spells a placeholder is no replaced span). Kept in the

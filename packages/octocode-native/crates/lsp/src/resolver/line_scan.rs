@@ -2,8 +2,8 @@
 //! line or across the file, outside comments and string literals.
 
 use super::{DEFAULT_RADIUS, check_budget, hinted_line, line_delta, order_hint_error};
-use octocode_engine::error::{Error, Result};
 use crate::types::{LspExactPosition, LspResolvedSymbol};
+use octocode_engine::error::{Error, Result};
 use octocode_engine::text::utf8_offsets::{byte_to_utf16_offset, hide_bom_in_line};
 use std::time::Instant;
 
@@ -164,7 +164,8 @@ pub(super) fn find_symbol_in_line(
     let code = strip_line_comment(line);
     let mut seen = 0usize;
     for (index, _) in code.match_indices(symbol_name) {
-        if !octocode_engine::text::is_whole_word(code.as_bytes(), index, index + symbol_name.len()) {
+        if !octocode_engine::text::is_whole_word(code.as_bytes(), index, index + symbol_name.len())
+        {
             continue;
         }
         if seen == order_hint {
@@ -176,7 +177,9 @@ pub(super) fn find_symbol_in_line(
 }
 
 fn contains_word(text: &str, word: &str) -> bool {
-    octocode_engine::text::whole_word_starts(text, word).next().is_some()
+    octocode_engine::text::whole_word_starts(text, word)
+        .next()
+        .is_some()
 }
 
 fn strip_line_comment(line: &str) -> &str {

@@ -1,11 +1,11 @@
 //! Match rows and the diagnostics a scan reports.
 use super::query::{MatchQuery, Move};
-use octocode_engine::structural::{StructuralDetailedMatch, StructuralDiagnostic};
 use octocode_engine::text::analysis::{ObservedSpan, OriginProjection, SourceDescriptors};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::response::result::Continuation;
 use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::response::source_evidence::{self, ProjectionBudget, ProjectionLimits};
+use octocode_syntax::structural::{StructuralDetailedMatch, StructuralDiagnostic};
 use serde_json::{Value, json};
 use std::sync::Arc;
 

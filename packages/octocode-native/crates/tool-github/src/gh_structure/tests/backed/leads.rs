@@ -259,7 +259,7 @@ async fn a_materialize_out_of_time_resumes_without_gaps_or_a_second_tree() {
     const READ: std::time::Duration = std::time::Duration::from_millis(1_200);
     const CALL: std::time::Duration = std::time::Duration::from_secs(4);
     let server = MockServer::builder().start().await;
-    let provider = octocode_tools_shared::gh_shared::test_support::one_shot_provider(&server);
+    let provider = crate::gh_shared::test_support::one_shot_provider(&server);
     let files = 3 * provider.transport.read_concurrency();
     let entries = (0..files)
         .map(|n| TreeEntry {
@@ -356,7 +356,7 @@ async fn a_first_read_past_the_stop_is_written_so_the_walk_progresses() {
         .mount(&server)
         .await;
     }
-    let provider = octocode_tools_shared::gh_shared::test_support::one_shot_provider(&server);
+    let provider = crate::gh_shared::test_support::one_shot_provider(&server);
     let home = octocode_runtime_base::test_support::Fixture::new();
     let snapshot = Snapshot {
         owner: "a",

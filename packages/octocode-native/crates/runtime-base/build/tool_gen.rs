@@ -210,7 +210,9 @@ impl ToolArms {
             output_defaults = self.output_defaults,
             query_arms = variants
                 .iter()
-                .map(|v| format!("            octocode_contract_types::ToolQuery::{v}(_) => Self::{v},\n"))
+                .map(|v| format!(
+                    "            octocode_contract_types::ToolQuery::{v}(_) => Self::{v},\n"
+                ))
                 .collect::<String>(),
             all = variants
                 .iter()

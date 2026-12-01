@@ -42,6 +42,8 @@ pub enum SnapshotStep {
     },
 }
 
+const _: () = assert!(std::mem::size_of::<SnapshotStep>() <= 56);
+
 impl SnapshotStep {
     /// Walk depth of this step (`0` at the root).
     #[must_use]

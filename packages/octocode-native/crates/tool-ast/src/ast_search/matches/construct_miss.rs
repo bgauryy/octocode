@@ -25,7 +25,7 @@ pub(super) fn attach_construct_miss(
         return false;
     };
     let Some(kind) = scope_extension(scope)
-        .and_then(|extension| octocode_engine::structural::pattern_kind(&pattern, &extension))
+        .and_then(|extension| octocode_syntax::structural::pattern_kind(&pattern, &extension))
     else {
         return false;
     };

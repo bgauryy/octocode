@@ -222,7 +222,7 @@ fn matches_metadata(
 
 /// Whether `name` ends in one of `extensions`, normalized as a query's are
 /// (lowercase, no leading dot).
-pub(crate) fn has_extension(name: &str, extensions: &[String]) -> bool {
+pub fn has_extension(name: &str, extensions: &[String]) -> bool {
     let extension = extension_of(name, true, "");
     !extension.is_empty() && extensions.iter().any(|allowed| allowed == &extension)
 }
@@ -353,7 +353,7 @@ fn to_entry(
     }
 }
 
-pub(crate) fn normalize_extensions(values: Vec<String>) -> Vec<String> {
+pub fn normalize_extensions(values: Vec<String>) -> Vec<String> {
     values
         .into_iter()
         .map(|value| value.trim().trim_start_matches('.').to_lowercase())

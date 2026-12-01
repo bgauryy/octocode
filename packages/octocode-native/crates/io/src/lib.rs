@@ -27,6 +27,7 @@ pub mod atomic;
 pub mod budget;
 pub mod cancellation;
 pub mod civil;
+pub mod credentials;
 pub mod env;
 pub mod flight;
 pub mod http;

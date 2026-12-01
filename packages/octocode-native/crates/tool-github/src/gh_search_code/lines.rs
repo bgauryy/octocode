@@ -4,10 +4,10 @@
 //! lines are listed as `"<line>\t<text>"` (the numbered-line form), the way
 //! `grep -n` would: every line holding any requested keyword.
 use crate::gh_search_code::Withholds;
+use crate::gh_shared::text::file_text;
 use futures_util::{FutureExt as _, StreamExt as _, stream::FuturesUnordered};
 use octocode_github::{GitHubProvider, ProviderError, ProviderErrorKind, RequestContext};
 use octocode_runtime_base::security::scan::ContentScan;
-use octocode_tools_shared::gh_shared::text::file_text;
 use std::path::Path;
 
 mod blob;
@@ -310,7 +310,7 @@ pub(super) fn scan(
     // outline only when that walk cannot tell.
     let found_lines = found.iter().map(|&(index, _, _)| index).collect::<Vec<_>>();
     let near =
-        octocode_engine::signatures::graph_facts::declarations_on_lines(&text, path, &found_lines);
+        octocode_syntax::signatures::graph_facts::declarations_on_lines(&text, path, &found_lines);
     let outline = near
         .is_none()
         .then(|| octocode_tools_shared::declarations::file_document(&text, path))

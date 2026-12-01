@@ -60,7 +60,7 @@ pub enum OtherRefs {
 
 #[derive(Clone, Debug)]
 pub enum CommitLookup {
-    Found(CommitFacts),
+    Found(Box<CommitFacts>),
     /// The repository has no such commit.
     Missing,
     Failed(RepoFailure),

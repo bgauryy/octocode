@@ -141,10 +141,9 @@ pub(super) fn contextual_state<'a>(
 /// so a saved plan gets it too.
 pub(super) fn scoped(state: std::borrow::Cow<'_, Value>) -> Value {
     let mut state = state.into_owned();
-    if let (Some(question), Some(fields)) = (
-        octocode_tools_shared::selection::section_question(),
-        state.as_object_mut(),
-    ) {
+    if let (Some(question), Some(fields)) =
+        (crate::selection::section_question(), state.as_object_mut())
+    {
         fields.insert("question".into(), question.clone());
     }
     state

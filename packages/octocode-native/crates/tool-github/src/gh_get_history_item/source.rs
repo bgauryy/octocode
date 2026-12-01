@@ -5,7 +5,8 @@
 //! part by a window edge and a match never lands inside one.
 use super::SCAN_PATH;
 use octocode_github::{GitHubTransport, ProviderError};
-use octocode_runtime_base::security::scan::{ContentScan, sanitize_provider_text};
+use octocode_providers::scan::sanitize_provider_text;
+use octocode_runtime_base::security::scan::ContentScan;
 use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};

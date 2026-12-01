@@ -67,7 +67,7 @@ struct StampedConfig {
 }
 
 /// Settled-stamp cache of single-file `tsconfig`/`jsconfig` parses under `MEMORY`.
-static TSCONFIG_EMIT: PageMemo<StampedConfig> = PageMemo::new();
+static TSCONFIG_EMIT: PageMemo<StampedConfig> = PageMemo::reusable();
 
 /// One package's declaration output and the source directory it mirrors.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,8 +106,7 @@ impl BuildOutput {
                 return Some(output);
             }
             if directory.join("package.json").is_file()
-                || (in_workspace
-                    && policy.workspace_relative(directory).as_deref() == Some("."))
+                || (in_workspace && policy.workspace_relative(directory).as_deref() == Some("."))
             {
                 return None;
             }
@@ -246,8 +245,9 @@ fn read_single_config(config: &Path, policy: &PathPolicy) -> Option<Arc<ParsedCo
     let key = canonical.to_string_lossy().into_owned();
     let meta = std::fs::metadata(canonical).ok()?;
     if let Some(stamp) = SourceStamp::of(&meta)
-        && let Some(cached) =
-            TSCONFIG_EMIT.get(&key, "", |hit| (hit.stamp == stamp).then(|| hit.parsed.clone()))
+        && let Some(cached) = TSCONFIG_EMIT.get(&key, "", |hit| {
+            (hit.stamp == stamp).then(|| hit.parsed.clone())
+        })
         && let Some(hit) = cached
     {
         return hit;
@@ -364,7 +364,11 @@ fn resolve_options(
     }
     visited.remove(&canonical);
 
-    if let Some(out) = parsed.declaration_dir.as_deref().or(parsed.out_dir.as_deref()) {
+    if let Some(out) = parsed
+        .declaration_dir
+        .as_deref()
+        .or(parsed.out_dir.as_deref())
+    {
         resolved.out_dir = Some(resolve_option_path(out, directory, leaf_dir));
     }
     if let Some(root) = parsed.root_dir.as_deref() {

@@ -71,13 +71,13 @@ async fn search_of_a_missing_repository_is_not_found() {
         // the shared leads, labelled by the shared hint.
         assert_eq!(
             failure.hints,
-            [octocode_tools_shared::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()],
+            [crate::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()],
             "{row}"
         );
         let next = *failure.calls.expect("a recovery lead");
         assert_eq!(
             next,
-            octocode_tools_shared::gh_shared::repository_recovery(Some("o"), "missing"),
+            crate::gh_shared::repository_recovery(Some("o"), "missing"),
             "{row}"
         );
     }
@@ -176,7 +176,7 @@ async fn rename_lookup_runs_only_when_the_search_finds_nothing() {
     // A static notice: the response says it once, not on every row.
     assert_eq!(
         data[octocode_runtime_base::contracts::envelope::NOTICES][0],
-        octocode_tools_shared::gh_shared::renamed_warning("old", "r", &("new".into(), "r".into())),
+        crate::gh_shared::renamed_warning("old", "r", &("new".into(), "r".into())),
         "one shared rename wording: {data}"
     );
     // The row is read under the canonical name: it states it.
@@ -319,7 +319,7 @@ async fn a_commit_listing_of_a_renamed_repository_names_the_canonical_repository
     assert_eq!(data["commits"][0]["commitSha"], "aaa", "{data}");
     assert_eq!(
         data[octocode_runtime_base::contracts::envelope::NOTICES],
-        json!([octocode_tools_shared::gh_shared::renamed_warning(
+        json!([crate::gh_shared::renamed_warning(
             "old",
             "r",
             &("new".into(), "r".into())

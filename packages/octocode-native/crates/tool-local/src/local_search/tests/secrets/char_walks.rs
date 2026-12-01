@@ -45,7 +45,7 @@ fn walked(line: &str, pattern: &str) -> Vec<(u64, String)> {
 /// `value` without its redaction placeholders (a pattern's, or a span's bare
 /// one): the source text it shows.
 fn unmasked(value: &str) -> String {
-    octocode_engine::security::placeholder_regex()
+    octocode_security::placeholder_regex()
         .replace_all(value, "")
         .replace("[REDACTED]", "")
 }

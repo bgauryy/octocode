@@ -66,7 +66,7 @@ static RANKED: PageMemo<Proven<Ranked>> = PageMemo::new();
 /// The pin of the ranking each listing shape ([`shape_key`]) last kept, so a
 /// repeat of its first window is served from [`RANKED`] while that ranking's
 /// proof holds, instead of walking the scope again.
-static FIRSTS: PageMemo<String> = PageMemo::new();
+static FIRSTS: PageMemo<String> = PageMemo::reusable();
 
 #[cfg(test)]
 thread_local! {

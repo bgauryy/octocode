@@ -15,7 +15,7 @@
 use crate::security::ContentSecurity;
 use crate::security::cut::{REDACTED, rendered};
 use octocode_engine::digest::sha256_digest;
-use octocode_engine::security::Edits;
+use octocode_security::Edits;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -338,7 +338,7 @@ impl JudgedText {
             if run.end <= range.start || range.end <= run.start {
                 continue;
             }
-            let mut found = octocode_engine::security::placeholder_regex()
+            let mut found = octocode_security::placeholder_regex()
                 .find_iter(replacement)
                 .map(|placeholder| placeholder.as_str())
                 .peekable();
@@ -696,9 +696,9 @@ fn joined_lines<'a>(
 /// it serves a text without it.
 pub fn meets_written(literal: &str, fold: bool) -> bool {
     static WRITTEN: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
-        let mut written = octocode_engine::security::pattern_placeholders().to_vec();
+        let mut written = octocode_security::pattern_placeholders().to_vec();
         written.push(crate::security::key_fragment_placeholder());
-        written.push(octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.to_owned());
+        written.push(octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned());
         written.push(REDACTED.to_owned());
         written
     });
@@ -827,6 +827,12 @@ thread_local! {
 #[cfg(any(test, feature = "test-support"))]
 pub fn scanned_on_this_thread() -> usize {
     JUDGED_BYTES.with(std::cell::Cell::get)
+}
+
+/// Accumulate `bytes` scanned on a worker thread back into the caller thread's counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn add_scanned_on_this_thread(bytes: usize) {
+    JUDGED_BYTES.with(|cell| cell.set(cell.get().saturating_add(bytes)));
 }
 
 #[cfg(test)]

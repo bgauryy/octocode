@@ -11,8 +11,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// fallback. No socket is needed: admission refuses both stopped budgets.
 #[tokio::test]
 async fn stopped_tree_reads_preserve_timeout_and_cancellation() {
+    use crate::gh_shared::test_support::{default_context, one_shot_provider_at};
     use crate::gh_structure::traverse::{Listing, recursive_tree};
-    use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider_at};
 
     let endpoint = octocode_github::GitHubEndpoint::new(
         url::Url::parse("http://127.0.0.1:9/api/v3").expect("endpoint URL"),
@@ -45,8 +45,8 @@ async fn stopped_tree_reads_preserve_timeout_and_cancellation() {
 /// partial listing.
 #[tokio::test]
 async fn cancelled_child_directory_does_not_return_partial_success() {
+    use crate::gh_shared::test_support::{default_context, one_shot_provider};
     use crate::gh_structure::traverse::{Listing, Pace, walk_contents};
-    use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
     let server = MockServer::builder().start().await;
     let provider = one_shot_provider(&server);
     let listing = Listing {

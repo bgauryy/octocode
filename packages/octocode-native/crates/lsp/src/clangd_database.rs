@@ -77,7 +77,11 @@ pub fn listed_files(
         .map(|mirror| mirror.join("compile_commands.json"))
         .or_else(|| project_database(config));
     let entries = database
-        .and_then(|database| octocode_io::read::read_file_limited(database, 128 * 1024 * 1024).ok().flatten())
+        .and_then(|database| {
+            octocode_io::read::read_file_limited(database, 128 * 1024 * 1024)
+                .ok()
+                .flatten()
+        })
         .and_then(|bytes| serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).ok())
         .unwrap_or_default();
     let mut real = std::collections::HashMap::<String, PathBuf>::new();

@@ -6,6 +6,7 @@ mod build_scope;
 mod cargo;
 mod classify;
 mod edges;
+mod file_table;
 mod freshness;
 mod graph;
 mod hashing;

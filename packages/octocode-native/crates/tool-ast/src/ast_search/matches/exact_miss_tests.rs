@@ -616,7 +616,7 @@ fn a_census_that_missed_a_file_or_entry_proves_no_absence() {
     let root = Fixture::new();
     root.write("a.rs", "struct A;\n");
     std::fs::File::create(root.0.join("big.rs"))
-        .and_then(|big| big.set_len(octocode_engine::security::MAX_CONTENT_SIZE as u64 + 1))
+        .and_then(|big| big.set_len(octocode_security::MAX_CONTENT_SIZE as u64 + 1))
         .expect("big");
     let out = matched(&root, "fn $N($A: $T) {}");
     let text = message(exact_notes(&out)[0]);

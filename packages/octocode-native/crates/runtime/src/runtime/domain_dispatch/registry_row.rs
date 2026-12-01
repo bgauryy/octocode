@@ -47,7 +47,10 @@ impl DomainDispatcher {
             allow_private_registry: self.config.resolved.network.allow_private_registry,
             timeout: self.limits.network_timeout,
             max_retries: self.limits.max_retries,
-            answers: Some(&*self.provider_answers),
+            answers: self
+                .provider_answers
+                .as_deref()
+                .map(|answers| answers as &dyn octocode_github::SavedAnswers),
             tags: Some(&*tags),
             env: &env,
             share,
@@ -97,7 +100,10 @@ impl DomainDispatcher {
             cancellation: context.cancellation.clone(),
             timeout: self.limits.network_timeout,
             max_retries: self.limits.max_retries,
-            answers: Some(&*self.provider_answers),
+            answers: self
+                .provider_answers
+                .as_deref()
+                .map(|answers| answers as &dyn octocode_github::SavedAnswers),
             config: &self.config.resolved,
             github: Some(&*reader),
             osv_api: self.limits.osv_api,

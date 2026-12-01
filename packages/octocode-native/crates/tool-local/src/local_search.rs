@@ -21,6 +21,7 @@ pub mod types;
 pub mod verify;
 mod walked;
 mod window;
+pub use enclosing::SavedOutlines;
 pub use executor::{execute_local_search, execute_local_search_with_index};
 #[cfg(any(test, feature = "test-support"))]
 pub use types::LocalSearchResult;

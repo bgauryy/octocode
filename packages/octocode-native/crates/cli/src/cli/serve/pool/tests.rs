@@ -59,4 +59,17 @@ async fn evicted_managed_runtime_waits_for_in_flight_lease_before_closing() {
     drop(lease);
     drain_task.await.expect("drained cleanly");
     assert_eq!(managed.active_calls(), 0);
+    assert!(
+        managed.drain_polls() <= 2,
+        "drain_and_close should poll Notify at most twice (initial Pending + wake Ready), got {}",
+        managed.drain_polls()
+    );
+}
+
+#[test]
+fn max_connections_matches_runtime_pending_admission_limit() {
+    assert_eq!(
+        MAX_CONNECTIONS,
+        octocode_runtime_base::execution::RequestLimits::default().pending
+    );
 }

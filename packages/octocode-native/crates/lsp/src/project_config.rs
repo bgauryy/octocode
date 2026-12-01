@@ -27,7 +27,9 @@ enum FileStamp {
 impl FileStamp {
     fn of(path: &Path) -> Self {
         match std::fs::metadata(path) {
-            Ok(meta) => octocode_engine::stamp::SourceStamp::of(&meta).map_or(Self::Unknown, Self::Known),
+            Ok(meta) => {
+                octocode_engine::stamp::SourceStamp::of(&meta).map_or(Self::Unknown, Self::Known)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::Missing,
             Err(_) => Self::Unknown,
         }

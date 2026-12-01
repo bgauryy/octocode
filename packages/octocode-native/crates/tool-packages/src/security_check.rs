@@ -30,12 +30,13 @@ mod url_source;
 use crate::artifact::{ArtifactError, ArtifactHttp, SystemArtifactHttp};
 pub use advisories::{AdvisoryFuture, AdvisoryRead, GhsaFuture, GhsaRead};
 pub use commit::{CommitFacts, CommitFuture, CommitLookup, OtherRefs, Unread};
+use futures_util::StreamExt as _;
 use octocode_contract_types::{ErrorCode, SecurityCheckQuery, SecurityCheckView};
 use octocode_io::budget::{PROVIDER_BODY_BYTES, RequestBudget};
 use octocode_io::cancellation::Cancellation;
+use octocode_providers::saved_answers::{ReusedSince, disclose_reuse};
 use octocode_runtime_base::config::ResolvedConfig;
 use octocode_runtime_base::id::ToolId;
-use octocode_runtime_base::providers::saved_answers::{ReusedSince, disclose_reuse};
 use octocode_runtime_base::response::paging::{self, PartialReason};
 use octocode_runtime_base::response::result::Continuation;
 use package::Package;
@@ -399,10 +400,10 @@ struct Aliases {
 /// A record whose `affected` entries name no package (OSV's CVE records: no
 /// entry, or only a GIT range) states no package or fix; the records of its
 /// aliases, the same advisory in another database, do. Each alias no record
-/// of the row already is gets read from OSV, all at once, and its records are
-/// listed with the source that answered. A related record is another
-/// advisory and is not read, and an alias the row holds (GitHub's record of
-/// it) is not read again.
+/// of the row already is gets read from OSV, up to [`osv::CONCURRENT_READS`]
+/// at once, and its records are listed with the source that answered. A
+/// related record is another advisory and is not read, and an alias the row
+/// holds (GitHub's record of it) is not read again.
 async fn follow_aliases(results: &mut Vec<source::SourceResult>, net: &Net<'_>) -> Aliases {
     let held = results
         .iter()
@@ -434,7 +435,9 @@ async fn follow_aliases(results: &mut Vec<source::SourceResult>, net: &Net<'_>) 
         .map(|(_, alias)| Target::Advisory(alias.clone()))
         .collect::<Vec<_>>();
     let reads =
-        futures_util::future::join_all(targets.iter().map(|target| source::ask_all(target, net)))
+        futures_util::stream::iter(targets.iter().map(|target| source::ask_all(target, net)))
+            .buffered(osv::CONCURRENT_READS)
+            .collect::<Vec<_>>()
             .await;
     let mut aliases = Aliases::default();
     for ((record, alias), read) in wanted.into_iter().zip(reads) {

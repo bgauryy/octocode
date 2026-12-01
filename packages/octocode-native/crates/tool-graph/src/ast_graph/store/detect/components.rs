@@ -19,9 +19,7 @@ pub(super) fn health(v: &View) -> Value {
         .map(Vec::len)
         .collect::<Vec<_>>();
     let k = sizes.len();
-    let dag = (0..k)
-        .map(|id| &cycles.condensed.edges[&id])
-        .collect::<Vec<_>>();
+    let dag = &cycles.condensed.edges;
     // Iterators borrow each adjacency set; the DFS and reachability workspace
     // both stay linear in the component count.
     let mut order = Vec::with_capacity(k);
@@ -58,7 +56,7 @@ pub(super) fn health(v: &View) -> Value {
             } else {
                 0
             };
-            for &next in dag[id] {
+            for &next in &dag[id] {
                 bits |= reach[next];
             }
             reach[id] = bits;

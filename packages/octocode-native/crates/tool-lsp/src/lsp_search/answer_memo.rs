@@ -28,12 +28,12 @@ use std::sync::Arc;
 /// names ([`super::server_text::is_about`]), which its judgment reads again.
 struct Kept {
     row: Value,
-    about: Vec<String>,
+    about: Box<[String]>,
 }
 
 /// Kept rows against the one process budget, by key and read policy.
 static ANSWERS: octocode_tools_shared::page_memo::PageMemo<Arc<Kept>> =
-    octocode_tools_shared::page_memo::PageMemo::new();
+    octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// Partial reasons a later identical request may not repeat: the server
 /// still loading or unwell, or a request that failed. Work cut by the
@@ -109,7 +109,7 @@ impl AnswerKey {
             fingerprint,
         ]);
         Some(Self {
-            asked: octocode_engine::digest::sha256(asked.to_string().as_bytes()),
+            asked: hex::encode(octocode_engine::digest::json_sha256(&asked)?),
             policy: paths.identity(),
         })
     }
@@ -154,18 +154,39 @@ impl AnswerKey {
             return;
         };
         let about = super::server_text::noted();
-        let bytes = octocode_engine::json_size::bytes_or(row, usize::MAX)
-            .saturating_add(about.iter().map(String::len).sum::<usize>());
-        ANSWERS.put(
-            key,
-            self.policy,
-            bytes,
-            Arc::new(Kept {
-                row: row.clone(),
-                about,
-            }),
-        );
+        store_kept(&ANSWERS, key, self.policy, row, about);
     }
+}
+
+fn kept_bytes(row: &Value, about: &[String]) -> usize {
+    std::mem::size_of::<Kept>()
+        .saturating_add(octocode_engine::json_size::heap_bytes(row))
+        .saturating_add(
+            about
+                .iter()
+                .map(|s| std::mem::size_of::<String>().saturating_add(s.capacity()))
+                .sum::<usize>(),
+        )
+}
+
+fn store_kept(
+    memo: &octocode_tools_shared::page_memo::PageMemo<Arc<Kept>>,
+    key: String,
+    policy: String,
+    row: &Value,
+    about: Vec<String>,
+) {
+    let about = about.into_boxed_slice();
+    let bytes = kept_bytes(row, &about);
+    memo.put(
+        key,
+        policy,
+        bytes,
+        Arc::new(Kept {
+            row: row.clone(),
+            about,
+        }),
+    );
 }
 
 /// Whether `row` may serve an identical repeat: a settled, single-page

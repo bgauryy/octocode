@@ -125,7 +125,7 @@ impl Globs<'_> {
 /// Sets the lifting flag of each of `causes` on a lead query that spells walk
 /// flags like the contract does (`includeIgnored`, `includeHidden`,
 /// `defaultExcludes`), and nothing else.
-pub(crate) fn lift(query: &mut Value, causes: &[Cause]) {
+pub fn lift(query: &mut Value, causes: &[Cause]) {
     if let Some(fields) = query.as_object_mut() {
         for cause in causes {
             let (field, value) = cause.flag();

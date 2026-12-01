@@ -1,6 +1,6 @@
 use super::*;
+use crate::gh_shared::query::parse;
 use octocode_test_support::json_fixture;
-use octocode_tools_shared::gh_shared::query::parse;
 
 /// Rendered qualifiers keep paths as path prefixes and quote what the
 /// search syntax would otherwise read as operators or separators.

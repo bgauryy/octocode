@@ -87,8 +87,7 @@ pub(in super::super) fn canonical(path: &str) -> String {
 /// or a workspace manifest, which [`search_root`] scans to.
 pub(super) fn has_project_boundary(anchor: &Path) -> bool {
     anchor_dir(anchor).ancestors().any(|dir| {
-        dir.join(".git").exists()
-            || octocode_lsp::workspace::is_workspace_manifest_root(dir)
+        dir.join(".git").exists() || octocode_lsp::workspace::is_workspace_manifest_root(dir)
     })
 }
 
@@ -125,9 +124,7 @@ pub(super) fn sibling_projects(
         .filter(|entry| !octocode_engine::search::walk::is_hidden_name(&entry.file_name()))
         .map(|entry| entry.path())
         .filter(|path| path != root && path.is_dir())
-        .filter(|path| {
-            octocode_lsp::workspace::project_root_of_dir(path).as_deref() == Some(path)
-        })
+        .filter(|path| octocode_lsp::workspace::project_root_of_dir(path).as_deref() == Some(path))
         .filter_map(|path| authorized(&path))
         .filter(|path| {
             !stopped() && holds_file_of(path, (include, name), policy.global_ignore(), stopped)
@@ -243,7 +240,7 @@ pub(in super::super) fn widest_authorized_dir(start: &Path, policy: &PathPolicy)
 /// `*.ext` globs of the markup whose scripts `language_id`'s server cannot
 /// read unaided: only JavaScript runs in a script region.
 pub(super) fn markup_include(language_id: Option<&str>) -> Vec<String> {
-    use octocode_engine::signatures::languages::SCRIPT_BEARING_MARKUP;
+    use octocode_syntax::signatures::languages::SCRIPT_BEARING_MARKUP;
     if !octocode_lsp::family::is_typescript_family(language_id) {
         return Vec::new();
     }
@@ -256,19 +253,17 @@ pub(super) fn markup_include(language_id: Option<&str>) -> Vec<String> {
 /// Whether `file` is script-bearing markup by its extension.
 pub(super) fn is_markup(file: &str) -> bool {
     let extension = octocode_engine::text::extension_of(file, true, "");
-    octocode_engine::signatures::languages::SCRIPT_BEARING_MARKUP.contains(&extension.as_str())
+    octocode_syntax::signatures::languages::SCRIPT_BEARING_MARKUP.contains(&extension.as_str())
 }
 
 /// `*.ext` globs of every grammar in `language_id`'s family; the anchor's
 /// own extension for a language the registry does not know.
 pub(super) fn family_include(language_id: Option<&str>, anchor: &Path) -> Vec<String> {
     let family: Vec<&str> = match language_id {
-        Some(id) => {
-            octocode_lsp::family::family_of(id).map_or_else(|| vec![id], <[&str]>::to_vec)
-        }
+        Some(id) => octocode_lsp::family::family_of(id).map_or_else(|| vec![id], <[&str]>::to_vec),
         None => Vec::new(),
     };
-    let mut globs = octocode_engine::signatures::languages::all_entries()
+    let mut globs = octocode_syntax::signatures::languages::all_entries()
         .iter()
         .filter(|entry| entry.language_id.is_some_and(|id| family.contains(&id)))
         .flat_map(|entry| entry.extensions.iter())

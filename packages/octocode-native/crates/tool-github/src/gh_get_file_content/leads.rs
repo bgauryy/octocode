@@ -60,7 +60,7 @@ fn has_outline(path: &str) -> bool {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            octocode_engine::signatures::languages::find_entry(&extension.to_ascii_lowercase())
+            octocode_syntax::signatures::languages::find_entry(&extension.to_ascii_lowercase())
                 .is_some()
         })
 }

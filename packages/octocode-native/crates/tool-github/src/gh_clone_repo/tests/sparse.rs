@@ -545,7 +545,7 @@ fn a_missing_sparse_path_shares_the_checkout_of_the_paths_that_exist() {
 /// scope); a full checkout records no scope.
 #[test]
 fn a_sparse_checkout_records_its_scope_for_the_local_tools() {
-    use octocode_tools_shared::gh_git::clone_scope::clone_scope;
+    use octocode_tools_shared::clone_scope::clone_scope;
     let bench = Bench::new();
     let context = bench.context();
     for again in [false, true] {

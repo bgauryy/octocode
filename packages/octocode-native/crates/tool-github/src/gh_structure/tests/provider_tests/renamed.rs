@@ -44,7 +44,7 @@ async fn a_refs_page_of_a_renamed_repository_warns_and_leads_canonically() {
     .expect("refs");
     assert_eq!(
         out.data["warnings"],
-        json!([octocode_tools_shared::gh_shared::renamed_warning(
+        json!([crate::gh_shared::renamed_warning(
             "a",
             "b",
             &("c".into(), "d".into())
@@ -107,7 +107,7 @@ async fn languages_of_a_renamed_repository_warn_of_the_rename() {
     );
     assert_eq!(
         out.data["warnings"],
-        json!([octocode_tools_shared::gh_shared::renamed_warning(
+        json!([crate::gh_shared::renamed_warning(
             "a",
             "b",
             &("c".into(), "d".into())
@@ -174,8 +174,7 @@ async fn a_rename_every_row_shares_is_stated_once_for_the_call() {
         octocode_runtime_base::id::ToolId::GhStructure,
         rows,
     );
-    let warning =
-        octocode_tools_shared::gh_shared::renamed_warning("a", "b", &("c".into(), "d".into()));
+    let warning = crate::gh_shared::renamed_warning("a", "b", &("c".into(), "d".into()));
     assert_eq!(response["warnings"], json!([warning]), "{response}");
     let rows = response["results"].as_array().expect("rows");
     assert_eq!(rows.len(), 3, "{response}");
@@ -195,7 +194,7 @@ async fn a_rename_every_row_shares_is_stated_once_for_the_call() {
 #[tokio::test]
 async fn a_listing_of_a_renamed_repository_keeps_canonical_identity() {
     let server = MockServer::builder().start().await;
-    octocode_tools_shared::gh_shared::test_support::mount_renamed(&server).await;
+    crate::gh_shared::test_support::mount_renamed(&server).await;
     Mock::given(method("GET"))
         .and(path("/api/v3/repositories/1/commits/HEAD"))
         .respond_with(ResponseTemplate::new(200).set_body_string(SHA))
@@ -223,7 +222,7 @@ async fn a_listing_of_a_renamed_repository_keeps_canonical_identity() {
     );
     assert_eq!(
         data["warnings"],
-        json!([octocode_tools_shared::gh_shared::renamed_warning(
+        json!([crate::gh_shared::renamed_warning(
             "a",
             "b",
             &("c".into(), "d".into())

@@ -2,8 +2,8 @@
 //! its sources for each Rust `references` or `callers` answer: the reads happen
 //! once per state of those sources, and any change is seen by the next answer.
 use super::*;
-use octocode_engine::stamp::settle_written_so_far;
 use crate::test_support::TmpDir;
+use octocode_engine::stamp::settle_written_so_far;
 use std::fs;
 
 /// The includes of `file`, and how many package sources were read for them.

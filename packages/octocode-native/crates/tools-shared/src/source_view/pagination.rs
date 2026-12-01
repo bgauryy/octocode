@@ -6,7 +6,7 @@ pub mod long_lines;
 mod source_lines;
 #[cfg(any(test, feature = "test-support"))]
 pub use long_lines::placed_pieces;
-pub(crate) use long_lines::{LineWalk, gap_marker, join_window};
+pub use long_lines::{LineWalk, gap_marker, join_window};
 pub(super) use long_lines::{LongLines, Placement};
 use long_lines::{MatchFirst, filled_page, oversized_line_end};
 pub(super) use source_lines::SourceLines;
@@ -337,7 +337,12 @@ fn view_page_limited(
             let mut page = 0;
             // The page stopped at a line too long for a line page.
             let mut long = false;
-            for (at, line) in content.get(byte_offset..).unwrap_or("").split_inclusive('\n').enumerate() {
+            for (at, line) in content
+                .get(byte_offset..)
+                .unwrap_or("")
+                .split_inclusive('\n')
+                .enumerate()
+            {
                 let separator = separators(line);
                 if !separator && rows == requested_limit {
                     break;

@@ -4,7 +4,10 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -12,6 +15,7 @@ use octocode_io::cancellation::Cancellation;
 
 const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const MARKER: &str = ".last-cache-maintenance";
+const UNINITIALIZED_CACHE_EPOCH: u64 = u64::MAX;
 /// How often a live runtime checks whether the sweep is due. The marker gate
 /// still decides; a check that finds it not due reads one small file.
 const CHECK_EVERY: Duration = Duration::new(INTERVAL.as_secs() / 24, 0);
@@ -19,11 +23,26 @@ const CHECK_EVERY: Duration = Duration::new(INTERVAL.as_secs() / 24, 0);
 /// Source of the current time; tests inject one.
 pub(super) type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
-/// The periodic sweep of one runtime. Closing or dropping it stops the task.
-#[derive(Default)]
+/// The periodic sweep and cross-process cache-epoch tracker of one runtime.
+/// Closing or dropping it stops the task.
 pub(super) struct Periodic {
     stop: Cancellation,
     task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    observed_cache_epoch: AtomicU64,
+    #[cfg(test)]
+    cache_epoch_invalidations: std::sync::atomic::AtomicUsize,
+}
+
+impl Default for Periodic {
+    fn default() -> Self {
+        Self {
+            stop: Cancellation::default(),
+            task: std::sync::Mutex::new(None),
+            observed_cache_epoch: AtomicU64::new(UNINITIALIZED_CACHE_EPOCH),
+            #[cfg(test)]
+            cache_epoch_invalidations: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
 }
 
 impl Periodic {
@@ -36,6 +55,13 @@ impl Periodic {
         every: Duration,
         clock: Clock,
     ) {
+        let initial = octocode_runtime_base::cache::read_cache_epoch(&home);
+        let _ = self.observed_cache_epoch.compare_exchange(
+            UNINITIALIZED_CACHE_EPOCH,
+            initial,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -78,6 +104,47 @@ impl Periodic {
             let _ = task.await;
         }
     }
+
+    pub(super) fn record_cache_epoch(&self, epoch: u64) {
+        self.observed_cache_epoch.store(epoch, Ordering::Release);
+    }
+
+    pub(super) fn advance_cache_epoch(&self, home: &Path, fallback_initial: Option<u64>) -> bool {
+        let current = octocode_runtime_base::cache::read_cache_epoch(home);
+        let mut prev = self.observed_cache_epoch.load(Ordering::Acquire);
+        if prev == UNINITIALIZED_CACHE_EPOCH {
+            let initial = fallback_initial.unwrap_or(current);
+            prev = match self.observed_cache_epoch.compare_exchange(
+                UNINITIALIZED_CACHE_EPOCH,
+                initial,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => initial,
+                Err(actual) => actual,
+            };
+        }
+        if current == prev {
+            return false;
+        }
+        let changed = self.observed_cache_epoch.swap(current, Ordering::AcqRel) != current;
+        #[cfg(test)]
+        if changed {
+            self.cache_epoch_invalidations
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        changed
+    }
+
+    #[cfg(test)]
+    pub(super) fn observed_cache_epoch(&self) -> u64 {
+        self.observed_cache_epoch.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(super) fn cache_epoch_invalidations(&self) -> usize {
+        self.cache_epoch_invalidations.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for Periodic {
@@ -107,11 +174,13 @@ pub(super) fn run_if_due(home: &Path, capture_ttl: Duration) -> bool {
 /// [`run_if_due`] as of `now`.
 fn run_if_due_at(home: &Path, capture_ttl: Duration, now: SystemTime) -> bool {
     let tmp = home.join("tmp");
+    let scip_roots = candidate_scip_roots(home);
     if !tmp.is_dir()
         && !octocode_runtime_base::cache::Directory::ALL
             .into_iter()
             .map(|directory| directory.path(home))
             .chain(octocode_runtime_base::cache::Directory::retired(home))
+            .chain(scip_roots.iter().cloned())
             .any(|dir| dir.is_dir())
     {
         return false;
@@ -139,29 +208,50 @@ fn run_if_due_at(home: &Path, capture_ttl: Duration, now: SystemTime) -> bool {
             octocode_runtime_base::cache::Disk::new(dir).prune_expired();
         }
     }
-    // Retired store directories have no reader or writer: they go whole.
-    for dir in octocode_runtime_base::cache::Directory::retired(home) {
-        let _ = fs::remove_dir_all(dir);
+    // Retired store directories have no reader or writer: they go whole,
+    // and `local-index-v2` `.pack` shards are pruned by TTL, live roots,
+    // and byte budget.
+    let index_max_age = octocode_runtime_base::cache::LocalIndexStore::default_max_age();
+    octocode_runtime_base::cache::LocalIndexStore::prune_home(
+        home,
+        octocode_runtime_base::cache::LocalIndexStore::default_max_bytes(),
+        index_max_age,
+        now,
+    );
+    for scip_root in &scip_roots {
+        sweep_scip_cache(scip_root, index_max_age, now);
     }
     // `tmp/tree` and `tmp/tree-staging` are written by octocode-mcp 19.x
     // (19.1.0 is still its latest published release), which shares this
     // home; native never reads them, so aged entries are cleared here.
     sweep_dir(&tmp.join("tree"), INTERVAL, now);
     sweep_dir(&tmp.join("tree-staging"), INTERVAL, now);
+    // Dead-PID git staging directories left by crashed clone or materialize runs.
+    let _ = sweep_dead_pid_stages(
+        &octocode_tool_github::gh_git::stage_root(home),
+        clone_stage_pid,
+        Some((INTERVAL, now)),
+    );
+    let _ = sweep_dead_pid_stages(
+        &tmp.join("materialize-git"),
+        materialize_git_pid,
+        Some((INTERVAL, now)),
+    );
     // Materialized checkouts: each snapshot ages by its last write and is
     // removed only under its own lock, so a materialize in progress keeps
-    // it.
+    // it; empty parent directories are pruned afterwards.
     sweep_materialized(
         &octocode_tool_github::gh_structure::materialize::materialize_root(home),
         INTERVAL,
         now,
     );
+    prune_empty_dirs(&tmp.join("materialize"));
     // Rate-limit mirrors only hold facts that expire within ~1h.
     sweep_dir(&tmp.join("ratelimit"), INTERVAL, now);
     // URL captures are content-addressed directories, rewritten on every
     // recapture of the same text, so their age is their last capture.
     sweep_dir(
-        &octocode_tools_shared::source_capture::url::capture_root(home),
+        &octocode_tool_clasify::source_capture::url::capture_root(home),
         capture_ttl,
         now,
     );
@@ -275,6 +365,188 @@ fn sweep_dir(path: &PathBuf, max_age: Duration, now: SystemTime) {
             } else {
                 let _ = fs::remove_file(path);
             }
+        }
+    }
+}
+
+fn candidate_scip_roots(home: &Path) -> [PathBuf; 4] {
+    [
+        octocode_lsp::scip_run::scip_cache_root(home),
+        octocode_lsp::scip_run::scip_cache_root(&home.join("graph")),
+        octocode_lsp::scip_run::scip_cache_root(
+            &octocode_tool_graph::ast_graph::store::configured_graph_home(home),
+        ),
+        octocode_lsp::scip_run::scip_cache_root(&home.join(".octocode").join("graph")),
+    ]
+}
+
+/// Extract the creator PID from a `tmp/clone-tmp/<hash>-<name>-<pid>-<id>` stage name.
+pub(super) fn clone_stage_pid(name: &str) -> Option<u32> {
+    name.rsplit('-')
+        .nth(1)
+        .filter(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|part| part.parse::<u32>().ok())
+        .filter(|&pid| pid > 0)
+}
+
+/// Extract the creator PID from a `tmp/materialize-git/<pid>-<nonce>` store name.
+pub(super) fn materialize_git_pid(name: &str) -> Option<u32> {
+    let (pid, rest) = name.split_once('-')?;
+    (!rest.is_empty() && !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| pid.parse::<u32>().ok())
+        .flatten()
+        .filter(|&pid| pid > 0)
+}
+
+/// Remove staging entries under `dir` whose creating PID has exited, never
+/// touching live PIDs; when `unowned_max_age` is supplied, non-PID entries
+/// older than `max_age` are also swept.
+pub(super) fn sweep_dead_pid_stages(
+    dir: &Path,
+    parse_pid: fn(&str) -> Option<u32>,
+    unowned_max_age: Option<(Duration, SystemTime)>,
+) -> std::io::Result<Vec<PathBuf>> {
+    if !fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(Vec::new());
+    }
+    let mut removed = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let should_remove = match parse_pid(&name_str) {
+            Some(pid) => {
+                pid != std::process::id() && !octocode_runtime_base::process_status::is_alive(pid)
+            }
+            None => unowned_max_age.is_some_and(|(max_age, now)| {
+                fs::symlink_metadata(&path)
+                    .ok()
+                    .and_then(|meta| meta.modified().ok())
+                    .and_then(|modified| now.duration_since(modified).ok())
+                    .is_some_and(|age| age > max_age)
+            }),
+        };
+        if !should_remove {
+            continue;
+        }
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
+        if meta.is_dir() {
+            fs::remove_dir_all(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+        removed.push(path);
+    }
+    if !removed.is_empty() || unowned_max_age.is_some() {
+        let _ = fs::remove_dir(dir);
+    }
+    Ok(removed)
+}
+
+/// Recursively remove empty directories bottom-up without following symlinks.
+pub(super) fn prune_empty_dirs(root: &Path) {
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            prune_empty_dirs(&entry.path());
+        }
+    }
+    let _ = fs::remove_dir(root);
+}
+
+/// Sweep dead-PID `.tmp` staging files and expired `.scip` indexes under `scip_root`.
+pub(super) fn sweep_scip_cache(scip_root: &Path, max_age: Duration, now: SystemTime) {
+    if !fs::symlink_metadata(scip_root).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    sweep_scip_dir_inner(scip_root, max_age, now);
+    let _ = fs::remove_dir(scip_root);
+}
+
+fn sweep_scip_dir_inner(dir: &Path, max_age: Duration, now: SystemTime) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut lock_candidates = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            sweep_scip_dir_inner(&path, max_age, now);
+            let _ = fs::remove_dir(&path);
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let stale = || {
+            meta.modified()
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age > max_age)
+        };
+        if name_str.ends_with(".tmp") {
+            let dead_or_stale = match octocode_lsp::scip_run::scip_temp_owner_pid(&name_str) {
+                Some(pid) => {
+                    pid != std::process::id()
+                        && !octocode_runtime_base::process_status::is_alive(pid)
+                }
+                None => stale(),
+            };
+            if dead_or_stale {
+                let _ = fs::remove_file(&path);
+            }
+        } else if name_str.ends_with(".scip") {
+            if !stale() {
+                continue;
+            }
+            let lock_path = path.with_extension("lock");
+            let Ok(lock_file) = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&lock_path)
+            else {
+                continue;
+            };
+            if lock_file.try_lock().is_ok() {
+                let _ = fs::remove_file(&path);
+                #[cfg(not(unix))]
+                drop(lock_file);
+                let _ = fs::remove_file(&lock_path);
+                #[cfg(unix)]
+                drop(lock_file);
+            }
+        } else if name_str.ends_with(".lock") && stale() {
+            lock_candidates.push(path);
+        }
+    }
+    for lock_path in lock_candidates {
+        if lock_path.with_extension("scip").exists() {
+            continue;
+        }
+        if let Ok(file) = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            && file.try_lock().is_ok()
+        {
+            #[cfg(not(unix))]
+            drop(file);
+            let _ = fs::remove_file(&lock_path);
+            #[cfg(unix)]
+            drop(file);
         }
     }
 }

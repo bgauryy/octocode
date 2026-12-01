@@ -2,9 +2,9 @@
 //! memory watchdog, and teardown.
 
 use super::stderr::{StderrDrain, StderrReader};
-use octocode_engine::error::{Error, Result};
 use crate::spawn_limits;
 use crate::transport::{CpuClock, JsonRpcConnection};
+use octocode_engine::error::{Error, Result};
 use std::sync::{Arc, atomic::AtomicU64};
 use tokio::process::Child;
 use tokio::time::{Duration, timeout};
@@ -124,8 +124,9 @@ async fn exited_unreaped(child: &mut Child, limit: Duration) -> bool {
     let Some(pid) = child.id() else {
         return true;
     };
-    let exit =
-        tokio::task::spawn_blocking(move || octocode_engine::process::wait_for_exit_without_reaping(pid));
+    let exit = tokio::task::spawn_blocking(move || {
+        octocode_engine::process::wait_for_exit_without_reaping(pid);
+    });
     timeout(limit, exit).await.is_ok()
 }
 
@@ -143,13 +144,12 @@ pub(super) async fn lsp_spawn_program(
 ) -> Result<String> {
     if executable_has_node_shebang(validated_command).await? {
         let env = env.clone();
-        let node =
-            tokio::task::spawn_blocking(move || crate::config::current_node_command(&env))
-                .await
-                .map_err(|err| Error::new(format!("Failed to resolve Node executable: {err}")))?
-                .ok_or_else(|| {
-                    Error::new("Node executable is required to start this language server")
-                })?;
+        let node = tokio::task::spawn_blocking(move || crate::config::current_node_command(&env))
+            .await
+            .map_err(|err| Error::new(format!("Failed to resolve Node executable: {err}")))?
+            .ok_or_else(|| {
+                Error::new("Node executable is required to start this language server")
+            })?;
         args.insert(0, validated_command.to_owned());
         return Ok(node);
     }
@@ -172,7 +172,7 @@ async fn executable_has_node_shebang(path: &str) -> Result<bool> {
                 "Failed to inspect language server executable {path}: {err}"
             ))
         })?;
-    let first_line = std::str::from_utf8(&buf[..read])
+    let first_line = simdutf8::basic::from_utf8(&buf[..read])
         .ok()
         .and_then(|text| text.lines().next())
         .unwrap_or_default();

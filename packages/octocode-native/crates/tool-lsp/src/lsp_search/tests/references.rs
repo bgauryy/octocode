@@ -38,8 +38,7 @@ fn group_by_file_preserves_reference_counts_and_unique_site_lines() {
 async fn grouped_references_replace_locations_with_file_summaries() {
     let (_root_dir, root, paths) = temp_workspace();
     std::fs::write(root.join("a.ts"), "foo\nfoo\n").expect("a.ts");
-    let uri =
-        octocode_lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).expect("uri");
     let q = query(serde_json::json!({
         "operation": "references", "path": uri,
         "symbolName": "foo", "line": 1,
@@ -77,8 +76,7 @@ async fn grouped_references_replace_locations_with_file_summaries() {
 async fn recovered_alias_references_are_labeled_in_output() {
     let (_dir, root, paths) = temp_workspace();
     std::fs::write(root.join("a.ts"), "foo\nbar\n").expect("a.ts");
-    let uri =
-        octocode_lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).expect("uri");
     let q = query(serde_json::json!({
         "operation": "references", "path": uri,
         "symbolName": "foo", "line": 1

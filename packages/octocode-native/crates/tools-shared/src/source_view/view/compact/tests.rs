@@ -14,8 +14,8 @@ use std::path::Path;
 /// text is refused before any parse estimate: see
 /// `minified_text_gets_neither_view`), and the path it is read at.
 fn dense() -> (String, &'static str) {
-    let budget = octocode_engine::structural::parse_budget();
-    let calls = budget / octocode_engine::structural::BYTES_PER_TOKEN / 5 + 1000;
+    let budget = octocode_syntax::structural::parse_budget();
+    let calls = budget / octocode_syntax::structural::BYTES_PER_TOKEN / 5 + 1000;
     (
         format!("var a=[{}eval(zzz)];\n", "f(1),\n".repeat(calls)),
         "/fixture/dense.js",

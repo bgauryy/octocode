@@ -17,8 +17,8 @@ pub(super) fn shared_extension_parser(
     let selector = selector?;
     let path = path.to_string_lossy();
     let extension = octocode_engine::text::extension_of(&path, true, "");
-    let parser = octocode_engine::signatures::languages::parser_for_path(selector, &path);
-    (octocode_engine::signatures::languages::parses_path(selector, &path) && parser != extension)
+    let parser = octocode_syntax::signatures::languages::parser_for_path(selector, &path);
+    (octocode_syntax::signatures::languages::parses_path(selector, &path) && parser != extension)
         .then_some(parser)
 }
 
@@ -36,7 +36,7 @@ pub(super) fn parser_override(path: &std::path::Path, selector: Option<&str>) ->
         return None;
     }
     octocode_tools_shared::ast_rule::primary_extension(language).or_else(|| {
-        octocode_engine::signatures::languages::RegistryView::installed()
+        octocode_syntax::signatures::languages::RegistryView::installed()
             .select_one(language)
             .and_then(|entry| {
                 entry
@@ -49,9 +49,9 @@ pub(super) fn parser_override(path: &std::path::Path, selector: Option<&str>) ->
 
 pub(super) fn registered(
     path: &std::path::Path,
-) -> Option<octocode_engine::signatures::languages::RegistryEntry<'static>> {
+) -> Option<octocode_syntax::signatures::languages::RegistryEntry<'static>> {
     let extension = octocode_engine::text::extension_of(&path.to_string_lossy(), true, "");
-    octocode_engine::signatures::languages::RegistryView::installed().find(&extension)
+    octocode_syntax::signatures::languages::RegistryView::installed().find(&extension)
 }
 
 /// A file's extension as a message names it: `.ts`, or `no extension`.
@@ -71,7 +71,7 @@ pub(super) fn validate_file_language(
         path,
         selector,
         operation,
-        octocode_engine::signatures::languages::RegistryView::installed(),
+        octocode_syntax::signatures::languages::RegistryView::installed(),
     )
 }
 
@@ -79,7 +79,7 @@ fn validate_registered_language(
     path: &std::path::Path,
     selector: Option<&str>,
     operation: octocode_engine::text::analysis::AnalysisOperation,
-    registry: octocode_engine::signatures::languages::RegistryView<'_>,
+    registry: octocode_syntax::signatures::languages::RegistryView<'_>,
 ) -> Result<(), ToolError> {
     let registered = || {
         registry.find(&octocode_engine::text::extension_of(
@@ -122,15 +122,15 @@ fn validate_registered_language(
         // Only an extension of another grammar contradicts `parser`; one
         // that selects no grammar is parsed as `parser`, and any spelling
         // of the file's own grammar (`.cc` for a `.hpp`) reads it.
-        if !octocode_engine::signatures::languages::parses_path(language, &path.to_string_lossy())
+        if !octocode_syntax::signatures::languages::parses_path(language, &path.to_string_lossy())
             && let Some(entry) = registered()
             && !provider.is_some_and(|selected| selected.extensions() == entry.extensions())
         {
             let grammar = match entry {
-                octocode_engine::signatures::languages::RegistryEntry::Grammar(entry) => {
+                octocode_syntax::signatures::languages::RegistryEntry::Grammar(entry) => {
                     entry.name.to_ascii_lowercase()
                 }
-                octocode_engine::signatures::languages::RegistryEntry::Facts(entry) => {
+                octocode_syntax::signatures::languages::RegistryEntry::Facts(entry) => {
                     entry.name.to_owned()
                 }
             };
@@ -177,7 +177,7 @@ pub(super) fn cpp_header_note(
 }
 
 fn header_parse_note(path: &std::path::Path, source: &str) -> Option<String> {
-    let errors = |language| octocode_engine::structural::count_syntax_errors(source, language);
+    let errors = |language| octocode_syntax::structural::count_syntax_errors(source, language);
     let repair = "set parser:\"cpp\" (parserGlobs for a directory).";
     let c = errors("c")?;
     // A clean C parse is misread C++ only through a keyword it reads as a
@@ -199,7 +199,7 @@ fn header_parse_note(path: &std::path::Path, source: &str) -> Option<String> {
     if cpp > 0 {
         return None;
     }
-    let keyword = octocode_engine::structural::search_detailed(
+    let keyword = octocode_syntax::structural::search_detailed(
         source,
         &path.to_string_lossy(),
         Some("c"),

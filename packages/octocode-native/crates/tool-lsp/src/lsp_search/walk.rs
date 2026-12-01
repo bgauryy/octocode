@@ -70,11 +70,12 @@ impl Default for HierarchyBounds {
 impl HierarchyBounds {
     #[must_use]
     pub(super) fn for_window(char_budget: usize) -> Self {
-        let default_window = octocode_runtime_base::response::page_windows::page_budget(None).max(1);
-        let max_nodes = (char_budget.saturating_mul(MAX_HIERARCHY_NODES) / default_window)
-            .clamp(50, 2_000);
-        let max_fan_out = (char_budget.saturating_mul(MAX_HIERARCHY_FAN_OUT) / default_window)
-            .clamp(25, 500);
+        let default_window =
+            octocode_runtime_base::response::page_windows::page_budget(None).max(1);
+        let max_nodes =
+            (char_budget.saturating_mul(MAX_HIERARCHY_NODES) / default_window).clamp(50, 2_000);
+        let max_fan_out =
+            (char_budget.saturating_mul(MAX_HIERARCHY_FAN_OUT) / default_window).clamp(25, 500);
         Self {
             max_nodes,
             max_fan_out,

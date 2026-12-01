@@ -328,8 +328,10 @@ pub(super) fn enter_frame(
             state.unreadable(&std::io::Error::from(file.kind));
         }
     }
-    let reads_next =
-        query.recursive && query.max_depth.is_none_or(|max_depth| frame.depth < max_depth);
+    let reads_next = query.recursive
+        && query
+            .max_depth
+            .is_none_or(|max_depth| frame.depth < max_depth);
     frame.children = Some(children.clone());
     state.stack.push(frame);
     levels.push(ActiveLevel {

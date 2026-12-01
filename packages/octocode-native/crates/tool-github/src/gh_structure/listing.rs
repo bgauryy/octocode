@@ -157,7 +157,7 @@ pub(super) fn disclose_limits(traversal: &Traversal, page: &ListingPage<'_>, val
 /// A directory past GitHub's Contents listing limit is complete only in a
 /// checkout: the clone of the listed path at the listed commit.
 pub(super) fn clone_lead(query: &GhStructureQueryTree, scope: &Scope, commit_sha: &str) -> Value {
-    octocode_tools_shared::gh_shared::RepoPath {
+    crate::gh_shared::RepoPath {
         owner: query.owner.as_str(),
         repo: query.repo.as_str(),
         path: &scope.path,

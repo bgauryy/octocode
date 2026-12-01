@@ -7,13 +7,13 @@ use serde_json::{Value, json};
 /// A repository timestamp as its UTC day; text too short to name one
 /// passes through.
 pub(super) fn date(value: Option<String>) -> Option<String> {
-    value.map(|v| octocode_tools_shared::gh_shared::dates::utc_day(&v).unwrap_or(v))
+    value.map(|v| crate::gh_shared::dates::utc_day(&v).unwrap_or(v))
 }
 
 /// A repository timestamp whole, in UTC: rows ordered by it are told apart
 /// within a day.
 fn instant(value: Option<String>) -> Option<String> {
-    value.map(|at| octocode_tools_shared::gh_shared::dates::utc_date(Some(&at)))
+    value.map(|at| crate::gh_shared::dates::utc_date(Some(&at)))
 }
 
 /// Lowercased query topics and keyword words: a row lists these topics first.

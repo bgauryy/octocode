@@ -1,5 +1,9 @@
 //! Scope fingerprints, their invalidation proof, and file stamp comparison.
 use super::*;
+use rustc_hash::FxHashSet;
+
+#[cfg(test)]
+use octocode_engine::digest::stamped_sha256 as source_digest;
 
 /// A scope fingerprint: the digest, and the entries it covers (relative
 /// path → stamp).
@@ -52,7 +56,28 @@ pub(in crate::lsp_search) fn fingerprint(
     observed: SystemTime,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Option<Fingerprint> {
-    let key = [
+    obtain_settled_or_walked(scope, observed, stopped).map(|(found, _)| found)
+}
+
+impl FingerprintScope<'_> {
+    /// Digest over every non-generated family and project file under `self.root`
+    /// plus the covered family file set, sharing [`FINGERPRINTS`]'s single
+    /// `Proven` memo entry without a secondary `PageMemo`.
+    pub(in crate::lsp_search) fn workspace_fingerprint(
+        &self,
+        observed: SystemTime,
+        stopped: &(dyn Fn() -> bool + Sync),
+    ) -> Option<(String, Arc<FxHashSet<PathBuf>>)> {
+        let (found, workspace) = obtain_settled_or_walked(self, observed, stopped)?;
+        Some(
+            workspace
+                .unwrap_or_else(|| derive_workspace_projection(self.root, self.include, &found.1)),
+        )
+    }
+}
+
+fn fingerprint_key(scope: &FingerprintScope<'_>) -> String {
+    [
         scope.root.to_string_lossy().as_ref(),
         &scope
             .server_root
@@ -65,11 +90,28 @@ pub(in crate::lsp_search) fn fingerprint(
             ""
         },
     ]
-    .join("\u{1}");
+    .join("\u{1}")
+}
+
+type WorkspaceProjection = (String, Arc<FxHashSet<PathBuf>>);
+
+fn obtain_settled_or_walked(
+    scope: &FingerprintScope<'_>,
+    observed: SystemTime,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Option<(Fingerprint, Option<WorkspaceProjection>)> {
+    let key = fingerprint_key(scope);
     if let Some(kept) = FINGERPRINTS.current(&key, ANY_POLICY)
         && observed >= kept.observed
     {
-        return Some((kept.fingerprint.0.clone(), Arc::clone(&kept.fingerprint.1)));
+        let workspace = kept
+            .workspace
+            .as_ref()
+            .map(|(digest, covered)| (digest.clone(), Arc::clone(covered)));
+        return Some((
+            (kept.fingerprint.0.clone(), Arc::clone(&kept.fingerprint.1)),
+            workspace,
+        ));
     }
     #[cfg(test)]
     WALKS.note(scope.root);
@@ -83,13 +125,23 @@ pub(in crate::lsp_search) fn fingerprint(
         .values()
         .any(|stamp| !split_stamp(stamp).1.is_empty());
     if !any_fresh && let Some(proof) = read.proof(scope.root, started) {
-        let bytes = std::mem::size_of::<SystemTime>()
+        let workspace = (scope.server_root.is_none() && !scope.cargo_caches_unloaded)
+            .then(|| derive_workspace_projection(scope.root, scope.include, &found.1));
+        let workspace_bytes = workspace.as_ref().map_or(0, |(digest, covered)| {
+            digest.len()
+                + covered
+                    .iter()
+                    .map(|path| 32 + path.as_os_str().len())
+                    .sum::<usize>()
+        });
+        let bytes = std::mem::size_of::<SettledFingerprint>()
             + found.0.len()
             + found
                 .1
                 .iter()
                 .map(|(path, stamp)| path.len() + stamp.len() + 2 * std::mem::size_of::<String>())
                 .sum::<usize>()
+            + workspace_bytes
             + proof.weight();
         FINGERPRINTS.put_proven(
             key,
@@ -99,10 +151,55 @@ pub(in crate::lsp_search) fn fingerprint(
             Arc::new(SettledFingerprint {
                 observed,
                 fingerprint: found.clone(),
+                workspace: workspace.clone(),
             }),
         );
+        return Some((found, workspace));
     }
-    Some(found)
+    Some((found, None))
+}
+
+fn derive_workspace_projection(
+    root: &Path,
+    include: &[String],
+    entries: &BTreeMap<String, String>,
+) -> (String, Arc<FxHashSet<PathBuf>>) {
+    let extensions = include
+        .iter()
+        .filter_map(|glob| glob.strip_prefix("*."))
+        .collect::<Vec<_>>();
+    let mut covered = FxHashSet::default();
+    let mut hasher = octocode_engine::digest::HashWriter::default();
+    let mut first_line = true;
+
+    for (relative, stamp) in entries {
+        let rel_path = Path::new(relative.as_str());
+        let Some(name) = rel_path.file_name().map(|n| n.to_string_lossy()) else {
+            continue;
+        };
+        if octocode_runtime_base::policy::discovery::generated_file_pattern(&name).is_some() {
+            continue;
+        }
+        let family = extensions.is_empty()
+            || rel_path.extension().is_some_and(|extension| {
+                extensions.contains(&extension.to_string_lossy().as_ref())
+            });
+        if !family && !PROJECT_FILES.contains(&name.as_ref()) {
+            continue;
+        }
+        if !first_line {
+            hasher.update(b"\n");
+        }
+        first_line = false;
+        hasher.update(relative.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(stamp.as_bytes());
+        if family {
+            covered.insert(root.join(rel_path));
+        }
+    }
+
+    (hex::encode(hasher.finalize()), Arc::new(covered))
 }
 
 /// A metadata-only fingerprint remains the same at later observations while
@@ -111,13 +208,16 @@ pub(in crate::lsp_search) fn fingerprint(
 struct SettledFingerprint {
     observed: SystemTime,
     fingerprint: Fingerprint,
+    /// Folded workspace symbol-cache projection when `server_root` is `None`
+    /// and `cargo_caches_unloaded` is `false`.
+    workspace: Option<(String, Arc<FxHashSet<PathBuf>>)>,
 }
 
 /// Kept fingerprints, by scope root, server root and family globs, against
 /// the one process budget. Observation bounds belong to the value, not the key.
 static FINGERPRINTS: octocode_tools_shared::page_memo::PageMemo<
     octocode_tools_shared::page_memo::Proven<SettledFingerprint>,
-> = octocode_tools_shared::page_memo::PageMemo::new();
+> = octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// Scope policy is already in the key; the value checks observation validity.
 const ANY_POLICY: &str = "";
@@ -307,50 +407,10 @@ pub(in super::super) fn same_file(
     }
     match (hashed.is_empty(), hash.is_empty()) {
         (false, false) => hashed == hash,
-        (false, true) => source_digest(path, None, stopped).is_some_and(|hash| hash == hashed),
+        (false, true) => octocode_engine::digest::stamped_sha256(path, None, stopped)
+            .is_some_and(|hash| hash == hashed),
         (true, _) => true,
     }
-}
-
-/// Hash a regular source without a size cutoff or a whole-file allocation.
-/// The opened file must retain its identity and metadata throughout the read.
-fn source_digest(
-    path: &Path,
-    expected: Option<octocode_engine::stamp::SourceStamp>,
-    stopped: &(dyn Fn() -> bool + Sync),
-) -> Option<String> {
-    use std::io::Read;
-
-    if stopped() {
-        return None;
-    }
-    let (mut file, metadata) = octocode_engine::text::open_regular(path).ok()?;
-    let before = octocode_engine::stamp::cache_stamp(&metadata)?;
-    if expected.is_some_and(|expected| expected != before) {
-        return None;
-    }
-    let mut hash = octocode_engine::digest::HashWriter::default();
-    let mut buffer = vec![0; 64 * 1024].into_boxed_slice();
-    loop {
-        if stopped() {
-            return None;
-        }
-        let length = match file.read(&mut buffer) {
-            Ok(length) => length,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return None,
-        };
-        if length == 0 {
-            break;
-        }
-        hash.update(&buffer[..length]);
-    }
-    let after = octocode_engine::stamp::cache_stamp(&file.metadata().ok()?)?;
-    let current = std::fs::symlink_metadata(path).ok()?;
-    (before == after
-        && current.is_file()
-        && octocode_engine::stamp::cache_stamp(&current) == Some(before))
-    .then(|| hex::encode(hash.finalize()))
 }
 
 /// Whether any file of a walk was last written after `started`: a page
@@ -455,11 +515,10 @@ fn walk_lines(
                         .as_ref()
                         .is_some_and(|unloaded| unloaded.contains(entry.path()))
                 {
-                    local.read.watched.push(
-                        entry
-                            .path()
-                            .join(octocode_lsp::workspace::CACHEDIR_TAG),
-                    );
+                    local
+                        .read
+                        .watched
+                        .push(entry.path().join(octocode_lsp::workspace::CACHEDIR_TAG));
                     return ignore::WalkState::Skip;
                 }
                 match stamp.line(&entry, &mut local.read) {
@@ -545,7 +604,7 @@ impl Stamp<'_> {
                 .is_ok_and(|age| age >= FRESH_MTIME)
         });
         let content = if fresh {
-            source_digest(path, Some(stamp), self.stopped).ok_or(())?
+            octocode_engine::digest::stamped_sha256(path, Some(stamp), self.stopped).ok_or(())?
         } else {
             String::new()
         };

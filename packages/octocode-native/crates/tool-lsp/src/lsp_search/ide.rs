@@ -19,9 +19,9 @@
 use super::failure::LspFailure;
 use super::level::Level;
 use super::{LspExecutionConfig, LspSearchQuery, Op, anchor, locations, lsp_search_query, receipt};
+use crate::editor_lock as lock;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
-use octocode_tools_shared::editor_lock as lock;
 use serde_json::{Value, json};
 
 mod client;

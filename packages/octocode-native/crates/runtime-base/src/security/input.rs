@@ -165,7 +165,7 @@ impl Admitted {
         &self,
         text: &str,
         clean: &str,
-        edits: &octocode_engine::security::Edits,
+        edits: &octocode_security::Edits,
     ) -> Option<String> {
         restore_within(&self.spans(text), text, clean, edits)
     }
@@ -210,7 +210,7 @@ pub(super) fn restore_within(
     spans: &[std::ops::Range<usize>],
     text: &str,
     clean: &str,
-    edits: &octocode_engine::security::Edits,
+    edits: &octocode_security::Edits,
 ) -> Option<String> {
     let mut restored = String::with_capacity(clean.len());
     let mut from = 0;
@@ -665,7 +665,7 @@ impl ContentSecurity {
 /// part of any: a search for it runs. A scan that fails counts as a
 /// credential.
 fn holds_credential(text: &str) -> bool {
-    use octocode_engine::security::sanitizer::{request_holds_credential, request_literal_form};
+    use octocode_security::sanitizer::{request_holds_credential, request_literal_form};
     request_holds_credential(text).unwrap_or(true)
         || super::content::holds_private_key_body(text)
         || request_literal_form(text)
@@ -681,7 +681,7 @@ fn hidden(redacted: std::borrow::Cow<'_, str>) -> String {
     match redacted {
         std::borrow::Cow::Owned(content) => content,
         std::borrow::Cow::Borrowed(_) => {
-            octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.to_owned()
+            octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned()
         }
     }
 }

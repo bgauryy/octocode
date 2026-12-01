@@ -3,8 +3,8 @@
 use super::HistoryItemRequest;
 use super::remaining::BodyWindows;
 use super::util::string;
-use octocode_engine::security::{CONTENT_REDACTION_PREFIX, REDACTION_PREFIX};
 use octocode_runtime_base::response::cut::clean_cut;
+use octocode_security::{CONTENT_REDACTION_PREFIX, REDACTION_PREFIX};
 use serde_json::Value;
 
 /// The byte index of char `chars` in `value` (its end when past it).

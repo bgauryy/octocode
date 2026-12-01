@@ -197,7 +197,7 @@ async fn a_malformed_body_is_not_cached_and_the_retry_reads_again() {
 mod kept_answers {
     use super::super::*;
     use octocode_github::{Partition, SavedAnswer, SavedAnswers};
-    use octocode_runtime_base::providers::saved_answers::{KeptAnswers, ReusedSince};
+    use octocode_providers::saved_answers::{KeptAnswers, ReusedSince};
     use std::sync::Mutex;
 
     /// Answers each read with the next scripted answer and records what asked.

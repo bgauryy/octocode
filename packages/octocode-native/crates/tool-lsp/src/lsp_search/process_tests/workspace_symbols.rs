@@ -94,9 +94,8 @@ fn workspace_symbol_provider_coverage_is_unknown_without_losing_semantic_rows() 
                     json_fixture(r#"["workspaceSymbolOneProject"]"#),
                     "{row}"
                 );
-                let project =
-                    octocode_lsp::config::directory_representative(&anchor, &anchor)
-                        .expect("a source file loads the project");
+                let project = octocode_lsp::config::directory_representative(&anchor, &anchor)
+                    .expect("a source file loads the project");
                 let project = Path::new(&project)
                     .strip_prefix(&root)
                     .expect("inside the root")

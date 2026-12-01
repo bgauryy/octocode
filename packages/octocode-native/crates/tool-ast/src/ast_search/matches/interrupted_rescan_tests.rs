@@ -1,7 +1,7 @@
 use super::types::{Scan, ScannedFile};
 use super::*;
 use octocode_contract_types::{AstSearchQueryMatch0, ErrorCode};
-use octocode_engine::structural::{FileMatches, StructuralDiagnostic};
+use octocode_syntax::structural::{FileMatches, StructuralDiagnostic};
 use octocode_test_support::json_fixture;
 
 /// A rescan cut by the match deadline (zero matches, status truncated)

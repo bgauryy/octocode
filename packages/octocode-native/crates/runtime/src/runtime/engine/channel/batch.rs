@@ -1,13 +1,102 @@
+use octocode_io::cancellation::Cancellation;
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError};
 use octocode_runtime_base::id::{ToolFamily, ToolId};
 use octocode_runtime_base::response::outcome::DomainResult;
 use octocode_runtime_base::response::read_share;
 use octocode_runtime_base::security::CheckedQuery;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-/// How many queries of one batch run at once: read-only rows fan out one
-/// thread per query; mutating and self-scheduled tools stay ordered. Each
-/// row's own parallel work (its walk, its reads) sizes itself from the
-/// process CPU budget ([`octocode_engine::cpu`]), which every local
+/// Batch-scoped child cancellation linked to the parent request's
+/// [`Cancellation`]. Fatal row failures (`Err(ExecutionError)` or worker panics)
+/// cancel this child token so sibling rows and `run_warm` abort immediately
+/// without mutating the parent request token on ordinary completion.
+pub(super) struct BatchCancel {
+    cancellation: Cancellation,
+    stopped: Arc<AtomicBool>,
+    relay: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl BatchCancel {
+    pub(super) fn new(parent: &Cancellation, handle: Option<&tokio::runtime::Handle>) -> Self {
+        let cancellation = Cancellation::new();
+        let stopped = Arc::new(AtomicBool::new(
+            octocode_engine::deep_stack::caller_stopped(),
+        ));
+        if parent.is_cancelled() {
+            stopped.store(true, Ordering::Release);
+            cancellation.cancel();
+            return Self {
+                cancellation,
+                stopped,
+                relay: None,
+            };
+        }
+        let relay = handle.map(|handle| {
+            let parent = parent.clone();
+            let child = cancellation.clone();
+            let child_stopped = Arc::clone(&stopped);
+            handle.spawn(async move {
+                tokio::select! {
+                    biased;
+                    () = parent.cancelled() => {
+                        child_stopped.store(true, Ordering::Release);
+                        child.cancel();
+                    }
+                    () = child.cancelled() => {
+                        child_stopped.store(true, Ordering::Release);
+                    }
+                }
+            })
+        });
+        Self {
+            cancellation,
+            stopped,
+            relay,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn detached() -> Self {
+        Self {
+            cancellation: Cancellation::new(),
+            stopped: Arc::new(AtomicBool::new(
+                octocode_engine::deep_stack::caller_stopped(),
+            )),
+            relay: None,
+        }
+    }
+
+    pub(super) fn cancellation(&self) -> &Cancellation {
+        &self.cancellation
+    }
+
+    pub(super) fn cancel(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.cancellation.cancel();
+    }
+
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.cancellation.is_cancelled()
+    }
+}
+
+impl Drop for BatchCancel {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
+        self.cancellation.cancel();
+        if let Some(relay) = self.relay.take() {
+            relay.abort();
+        }
+    }
+}
+
+/// How many queries of one batch run at once: read-only rows fan out per
+/// query (capped at `host_cores()` for local tools); mutating and
+/// self-scheduled tools stay ordered. Each row's own parallel work (its walk,
+/// its reads) sizes itself from the process CPU budget
+/// ([`octocode_engine::cpu`]), which every local
 /// row counts toward while it runs, so concurrent rows and concurrent calls
 /// split the cores instead of stacking full pools. Measured on a 5-query
 /// localSearch batch over the native crates (12 cores, optimized build): one
@@ -17,10 +106,12 @@ use octocode_runtime_base::security::CheckedQuery;
 /// (2 walkers each) against the same build with full pools: 708 vs 710 ms
 /// median, 22 vs 72 peak threads; rounding the share up changed nothing.
 pub(super) fn batch_width(id: ToolId, queries: usize) -> usize {
-    if id.supports_concurrent_queries() {
-        queries.max(1)
-    } else {
+    if !id.supports_concurrent_queries() {
         1
+    } else if id.family() == ToolFamily::Local {
+        queries.clamp(1, octocode_engine::cpu::host_cores())
+    } else {
+        queries.max(1)
     }
 }
 
@@ -31,14 +122,19 @@ pub(super) fn execute_ordinary_queries(
     dispatcher: &crate::runtime::domain_dispatch::DomainDispatcher,
     context: &ExecutionContext,
 ) -> Result<Vec<DomainResult>, ExecutionError> {
+    if queries.is_empty() {
+        return Ok(Vec::new());
+    }
     let page = response_page.filter(|page| *page > 0);
     // Each row's share of the response page its output must fit.
     let share = page.map(|page| read_share::row_window(tool, page, queries.len()));
+    let batch_cancel = BatchCancel::new(&context.cancellation, Some(&dispatcher.handle));
     let within = |share: Option<usize>| ExecutionContext {
+        cancellation: batch_cancel.cancellation().clone(),
         response_window: share,
         ..context.clone()
     };
-    let context = &within(share);
+    let batch_context = &within(share);
     // Each local row running at once computes on this host: it counts toward
     // the process budget before any fan-out (here or in the row) is sized.
     let width = batch_width(tool, queries.len());
@@ -47,6 +143,7 @@ pub(super) fn execute_ordinary_queries(
     } else {
         0
     };
+    let use_cpu_pool = tool.family() == ToolFamily::Local && tool != ToolId::LspSearch;
     let _rows = (0..computing)
         .map(|_| octocode_engine::cpu::host().enter())
         .collect::<Vec<_>>();
@@ -55,26 +152,43 @@ pub(super) fn execute_ordinary_queries(
     let warm = dispatcher.plan_warm(tool, queries);
     std::thread::scope(|scope| {
         if let Some(warm) = &warm {
-            scope.spawn(octocode_io::notice::carried(|| {
-                dispatcher.run_warm(warm, context);
+            let stop = Arc::clone(&batch_cancel.stopped);
+            scope.spawn(octocode_io::notice::carried(move || {
+                octocode_engine::deep_stack::while_stoppable(&stop, || {
+                    dispatcher.run_warm(warm, batch_context);
+                });
             }));
         }
-        let execute = |query: &CheckedQuery, context: &ExecutionContext| {
-            dispatcher.execute(tool, query, context, warm.as_ref())
+        let execute = |query: &CheckedQuery, row_context: &ExecutionContext| {
+            dispatcher.execute(tool, query, row_context, warm.as_ref())
         };
-        let rows = run_batch(width, queries, |query| execute(query, context))?;
-        match (page, share) {
+        let rows = match run_batch_cancelled(width, use_cpu_pool, queries, &batch_cancel, |query| {
+            execute(query, batch_context)
+        }) {
+            Ok(rows) => rows,
+            Err(error) => {
+                batch_cancel.cancel();
+                return Err(error);
+            }
+        };
+        let filled = match (page, share) {
             (Some(page), Some(share)) if read_share::fill_together(tool) && queries.len() > 1 => {
                 let room = read_share::rows_room(tool, page, queries.len());
                 fill_page(rows, queries, (room, share), |open, share| {
-                    let context = &within(Some(share));
-                    run_batch(batch_width(tool, open.len()), open, |query| {
-                        execute(query, context)
-                    })
+                    let open_context = &within(Some(share));
+                    run_batch_cancelled(
+                        batch_width(tool, open.len()),
+                        use_cpu_pool,
+                        open,
+                        &batch_cancel,
+                        |query| execute(query, open_context),
+                    )
                 })
             }
             _ => Ok(rows),
-        }
+        };
+        batch_cancel.cancel();
+        filled
     })
 }
 
@@ -125,28 +239,133 @@ where
     }
 }
 
-/// Runs every query of a batch, `width` at once; the rows come back in query
-/// order, and a failed row fails the batch.
+/// Runs every query of a batch, at most `width` (`1..=queries.len()`) active
+/// workers at once via atomic work stealing. Rows come back in query order;
+/// only a fatal `Err(ExecutionError)` or worker panic cancels `cancel` and
+/// short-circuits sibling rows, while `Ok(R)` results (including per-query
+/// domain errors) let every sibling row finish normally.
+pub(super) fn run_batch_cancelled<Q: Sync, R: Send>(
+    width: usize,
+    use_cpu_pool: bool,
+    queries: &[Q],
+    cancel: &BatchCancel,
+    execute: impl Fn(&Q) -> Result<R, ExecutionError> + Sync,
+) -> Result<Vec<R>, ExecutionError> {
+    if queries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workers = width.clamp(1, queries.len());
+    if workers == 1 {
+        let stop = &cancel.stopped;
+        let contain_scope = octocode_engine::contain::current();
+        return octocode_engine::contain::adopt(contain_scope, || {
+            octocode_engine::deep_stack::while_stoppable(stop, || {
+                let mut rows = Vec::with_capacity(queries.len());
+                for query in queries {
+                    if cancel.is_cancelled() {
+                        return Err(ExecutionError::Cancelled);
+                    }
+                    match catch_unwind(AssertUnwindSafe(|| execute(query))) {
+                        Ok(Ok(row)) => rows.push(row),
+                        Ok(Err(error)) => {
+                            cancel.cancel();
+                            return Err(error);
+                        }
+                        Err(_) => {
+                            cancel.cancel();
+                            return Err(ExecutionError::WorkerFailed);
+                        }
+                    }
+                }
+                Ok(rows)
+            })
+        });
+    }
+
+    let execute = &execute;
+    let next_index = AtomicUsize::new(0);
+    let first_error: OnceLock<ExecutionError> = OnceLock::new();
+    let slots = (0..queries.len())
+        .map(|_| Mutex::new(None))
+        .collect::<Vec<Mutex<Option<R>>>>();
+    let record_error = |error: ExecutionError| {
+        let _: &ExecutionError = first_error.get_or_init(|| error);
+        cancel.cancel();
+    };
+    let worker = || {
+        loop {
+            if first_error.get().is_some() || cancel.is_cancelled() {
+                break;
+            }
+            let index = next_index.fetch_add(1, Ordering::Relaxed);
+            if index >= queries.len() {
+                break;
+            }
+            match catch_unwind(AssertUnwindSafe(|| execute(&queries[index]))) {
+                Ok(Ok(row)) => {
+                    *slots[index].lock().unwrap_or_else(PoisonError::into_inner) = Some(row);
+                }
+                Ok(Err(error)) => {
+                    record_error(error);
+                    break;
+                }
+                Err(_) => {
+                    record_error(ExecutionError::WorkerFailed);
+                    break;
+                }
+            }
+        }
+    };
+
+    if use_cpu_pool && workers <= octocode_engine::cpu::host_cores() {
+        let stop = &cancel.stopped;
+        let pool_outcome = octocode_engine::deep_stack::while_stoppable(stop, || {
+            octocode_engine::cpu::run_parallel(workers, |_| worker())
+        });
+        if pool_outcome.is_err() {
+            record_error(ExecutionError::WorkerFailed);
+        }
+    } else {
+        let contain_scope = octocode_engine::contain::current();
+        let stop = &cancel.stopped;
+        let run_worker = || {
+            octocode_engine::contain::adopt(contain_scope.clone(), || {
+                octocode_engine::deep_stack::while_stoppable(stop, worker);
+            });
+        };
+        std::thread::scope(|scope| {
+            for _ in 1..workers {
+                scope.spawn(octocode_io::notice::carried(run_worker));
+            }
+            run_worker();
+        });
+    }
+
+    if let Some(&error) = first_error.get() {
+        cancel.cancel();
+        return Err(error);
+    }
+    if cancel.is_cancelled() {
+        return Err(ExecutionError::Cancelled);
+    }
+    let mut rows = Vec::with_capacity(queries.len());
+    for slot in slots {
+        match slot.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            Some(row) => rows.push(row),
+            None => return Err(ExecutionError::WorkerFailed),
+        }
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
 fn run_batch<Q: Sync, R: Send>(
     width: usize,
     queries: &[Q],
     execute: impl Fn(&Q) -> Result<R, ExecutionError> + Sync,
 ) -> Result<Vec<R>, ExecutionError> {
-    if width <= 1 {
-        queries.iter().map(&execute).collect()
-    } else {
-        let execute = &execute;
-        std::thread::scope(|scope| {
-            let tasks = queries
-                .iter()
-                .map(|query| scope.spawn(octocode_io::notice::carried(move || execute(query))))
-                .collect::<Vec<_>>();
-            tasks
-                .into_iter()
-                .map(|task| task.join().map_err(|_| ExecutionError::WorkerFailed)?)
-                .collect()
-        })
-    }
+    let cancel = BatchCancel::detached();
+    run_batch_cancelled(width, false, queries, &cancel, execute)
 }
 
 #[cfg(test)]

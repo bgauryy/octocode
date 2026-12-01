@@ -131,13 +131,10 @@ pub(super) fn directory_as_workspace_root(
         // A folder of several member projects (`packages`) is searched from
         // the workspace that lists them, so every member is covered, not the
         // one project its first file belongs to.
-        let workspace = octocode_lsp::workspace::project_root_of_dir(Path::new(&directory))
-            .filter(|root| {
-                octocode_lsp::config::member_projects_under(
-                    &directory,
-                    &root.to_string_lossy(),
-                )
-                .len()
+        let workspace =
+            octocode_lsp::workspace::project_root_of_dir(Path::new(&directory)).filter(|root| {
+                octocode_lsp::config::member_projects_under(&directory, &root.to_string_lossy())
+                    .len()
                     > 1
             });
         let by_files = workspace_root_languages(&directory)
@@ -149,9 +146,8 @@ pub(super) fn directory_as_workspace_root(
             Some(file) => octocode_lsp::config::workspace_root_for_file(&file, discovery)
                 .ok()
                 .map(std::path::PathBuf::from),
-            None => workspace.or_else(|| {
-                octocode_lsp::workspace::project_root_of_dir(Path::new(&directory))
-            }),
+            None => workspace
+                .or_else(|| octocode_lsp::workspace::project_root_of_dir(Path::new(&directory))),
         };
         let root = project
             .as_deref()

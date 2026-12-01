@@ -93,7 +93,7 @@ impl Scope {
 
 /// Reads kept by scope root, server root, anchor directory and extension;
 /// each says what it read, so a later request serves it while that holds.
-static KEPT: PageMemo<Proven<Dependents>> = PageMemo::new();
+static KEPT: PageMemo<Proven<Dependents>> = PageMemo::reusable();
 
 /// The key already says what a read depends on.
 const ANY_POLICY: &str = "";
@@ -260,14 +260,12 @@ fn read_dependents(
             continue;
         };
         let probe = dir.join(format!("probe.{extension}"));
-        let own = octocode_lsp::config::workspace_root_for_file(
-            &probe.to_string_lossy(),
-            discovery,
-        )
-        .map_or_else(
-            |_| dir.to_path_buf(),
-            |own| super::paths::canonical_root(&own),
-        );
+        let own =
+            octocode_lsp::config::workspace_root_for_file(&probe.to_string_lossy(), discovery)
+                .map_or_else(
+                    |_| dir.to_path_buf(),
+                    |own| super::paths::canonical_root(&own),
+                );
         read.watched.push(entry.path().to_path_buf());
         if own != server_root {
             by_root.entry(own).or_default().push(entry.into_path());

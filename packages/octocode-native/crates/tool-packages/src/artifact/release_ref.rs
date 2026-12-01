@@ -35,7 +35,7 @@ pub enum CheckFailure {
     Request,
     /// GitHub answered with this failure (a rate limit, an authorization or
     /// a network failure). `resets` says when a rate limit lifts, as GitHub
-    /// stated it ("at <ISO time>" or "in N seconds"), so the row says when
+    /// stated it (`"at <ISO time>"` or `"in N seconds"`), so the row says when
     /// to ask again ([`Self::provider`]).
     Provider {
         kind: octocode_github::ProviderErrorKind,

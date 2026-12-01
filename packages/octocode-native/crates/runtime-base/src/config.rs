@@ -26,7 +26,8 @@ pub(crate) use resolver::get_config_value;
 #[cfg(test)]
 pub(crate) use resolver::resolve_sections;
 pub use resolver::{
-    inspector_data, is_persistent_storage_enabled, resolve_config, saves_local_results,
+    inspector_data, is_cache_enabled, is_persistent_storage_enabled, resolve_config,
+    saves_cached_local_results, saves_local_results,
 };
 pub use types::*;
 

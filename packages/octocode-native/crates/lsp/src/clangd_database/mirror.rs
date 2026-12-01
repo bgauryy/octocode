@@ -14,8 +14,8 @@ fn read_database_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
 
 fn read_database_bytes_bounded(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     let file = std::fs::File::open(path)?;
-    octocode_engine::text::read_source_from(file, Vec::new(), max_bytes, || Ok(())).map_err(|error| {
-        match error {
+    octocode_engine::text::read_source_from(file, Vec::new(), max_bytes, || Ok(())).map_err(
+        |error| match error {
             octocode_engine::text::ReadError::Io(io) => io,
             octocode_engine::text::ReadError::NotRegular => {
                 std::io::Error::other("compile_commands.json is not a regular file")
@@ -23,8 +23,8 @@ fn read_database_bytes_bounded(path: &Path, max_bytes: u64) -> std::io::Result<V
             octocode_engine::text::ReadError::TooLarge(bytes) => std::io::Error::other(format!(
                 "compile_commands.json exceeds {max_bytes} bytes ({bytes} bytes)"
             )),
-        }
-    })
+        },
+    )
 }
 
 /// Point clangd at a copy of the project's database under `home` and turn its

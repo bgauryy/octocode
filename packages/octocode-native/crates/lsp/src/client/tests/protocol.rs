@@ -1,9 +1,9 @@
 //! Wire protocol: `initialize` parameters, position encoding, and retryable errors.
 
 use super::*;
-use octocode_engine::error::Error;
 use crate::client::lifecycle::{extract_position_encoding, initialize_params};
 use crate::client::requests::is_retryable_error;
+use octocode_engine::error::Error;
 use serde_json::json;
 
 fn rpc_error(error: Value) -> Error {
@@ -528,10 +528,9 @@ async fn a_cancelled_first_watched_capture_requires_a_fresh_session() {
     use super::document_sync::client_with_fake_server_using;
     let (client, _reader, _writer) =
         client_with_fake_server_using(NativeLspClient::new(ts_config()), 64 * 1024).await;
-    let mut capture =
-        Box::pin(client.sync_watched_files(|_| {
-            std::future::pending::<octocode_engine::error::Result<WatchedFileUpdate>>()
-        }));
+    let mut capture = Box::pin(client.sync_watched_files(|_| {
+        std::future::pending::<octocode_engine::error::Result<WatchedFileUpdate>>()
+    }));
     tokio::select! {
         biased;
         result = &mut capture => panic!("capture must wait: {result:?}"),

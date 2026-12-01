@@ -349,8 +349,8 @@ pub(super) fn encode_pages(
         ranges.push(first..out.len());
     }
     let index = PageIndex {
-        pages: ranges,
-        starts,
+        pages: ranges.into_boxed_slice(),
+        starts: starts.into_boxed_slice(),
         total_files: saturating_u32(files.len()),
         total_rows: saturating_u32(files.iter().map(|file| file.matches.len()).sum::<usize>()),
     };

@@ -53,3 +53,125 @@ fn a_stopped_region_read_ends_with_the_callers_error() {
     };
     assert_eq!(error.to_string(), "stopped");
 }
+
+#[test]
+fn byte_admission_relieves_only_after_threshold_bytes_are_actually_released() {
+    use super::{ByteAdmission, RELIEF_THRESHOLD_BYTES, THREAD_SCRATCH_BYTES};
+
+    // Even under a small gate limit (< 128 MiB, where limit / 8 < 16 MiB),
+    // sub-threshold (< 512 KiB) transient admissions must never trigger relief.
+    let small_gate = ByteAdmission::new(|| 4 * 1024 * 1024);
+    for _ in 0..8 {
+        let ticket = small_gate
+            .acquire(THREAD_SCRATCH_BYTES / 2, &|| false)
+            .expect("admitted");
+        drop(ticket);
+    }
+    assert_eq!(
+        small_gate.reliefs(),
+        0,
+        "sub-threshold admissions must not trigger allocator relief"
+    );
+
+    // Cancelled scratch admissions never count toward relief even past 16 MiB.
+    let gate = ByteAdmission::new(|| 128 * 1024 * 1024);
+    for _ in 0..64 {
+        let mut scratch = gate
+            .acquire(THREAD_SCRATCH_BYTES, &|| false)
+            .expect("admitted");
+        scratch.shrink_to(THREAD_SCRATCH_BYTES / 2);
+        scratch.cancel_relief();
+        drop(scratch);
+    }
+    assert_eq!(gate.reliefs(), 0);
+
+    // Holding a 16 MiB ticket while a tiny ticket drops must NOT relieve early;
+    // relief fires once >= RELIEF_THRESHOLD_BYTES have actually been released.
+    let held = gate
+        .acquire(RELIEF_THRESHOLD_BYTES, &|| false)
+        .expect("admitted");
+    let tiny = gate.acquire(1024, &|| false).expect("admitted");
+    drop(tiny);
+    assert_eq!(
+        gate.reliefs(),
+        0,
+        "still-held bytes have not been freed yet"
+    );
+
+    drop(held);
+    assert_eq!(
+        gate.reliefs(),
+        1,
+        "draining >= RELIEF_THRESHOLD_BYTES triggers relief once"
+    );
+}
+
+#[test]
+fn with_thread_read_recovers_scratch_on_panic_and_supports_reentrant_fallback() {
+    use super::{current_thread_scratch_id, current_thread_scratch_in_use};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let first_payload = [11_u8; 1024];
+    let second_payload = [22_u8; 2048];
+    let nested_payload = [33_u8; 512];
+
+    let initial_id = Region::with_thread_read(
+        &first_payload[..],
+        first_payload.len(),
+        &|| Ok(()),
+        |buf, eof| {
+            assert!(eof);
+            assert_eq!(buf, &first_payload[..]);
+            assert!(current_thread_scratch_in_use());
+            // Re-entrant call while scratch is borrowed falls back cleanly without clobbering outer scratch.
+            Region::with_thread_read(
+                &nested_payload[..],
+                nested_payload.len(),
+                &|| Ok(()),
+                |inner, inner_eof| {
+                    assert!(inner_eof);
+                    assert_eq!(inner, &nested_payload[..]);
+                    Ok(())
+                },
+            )?;
+            assert!(current_thread_scratch_in_use());
+            Ok(current_thread_scratch_id().expect("scratch id"))
+        },
+    )
+    .expect("initial read");
+    assert!(!current_thread_scratch_in_use());
+
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
+        let _ = Region::with_thread_read(
+            &first_payload[..],
+            first_payload.len(),
+            &|| Ok(()),
+            |_buf, _eof| -> std::io::Result<()> {
+                assert!(current_thread_scratch_in_use());
+                panic!("unwind while THREAD_SCRATCH is borrowed");
+            },
+        );
+    }));
+    assert!(panicked.is_err());
+    assert!(
+        !current_thread_scratch_in_use(),
+        "ScratchGuard::drop must clear in_use on unwind"
+    );
+
+    let reused_id = Region::with_thread_read(
+        &second_payload[..],
+        second_payload.len(),
+        &|| Ok(()),
+        |buf, eof| {
+            assert!(eof);
+            assert_eq!(buf, &second_payload[..]);
+            Ok(current_thread_scratch_id().expect("scratch id"))
+        },
+    )
+    .expect("post-panic read");
+    assert_eq!(
+        initial_id, reused_id,
+        "post-panic read must reuse the exact 512 KiB Region without re-mmapping"
+    );
+    assert!(super::thread_scratch_allocations() >= 1);
+}

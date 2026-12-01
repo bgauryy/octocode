@@ -89,13 +89,7 @@ pub(super) fn row(
         // live walk does, and shows the units each request would send. Tools
         // that call out (GitHub, registries) and lspSearch, which starts
         // language servers, stay selectors.
-        match octocode_tools_shared::source_capture::read_rows(
-            tool,
-            &source["query"],
-            None,
-            reader,
-            context,
-        ) {
+        match crate::source_capture::read_rows(tool, &source["query"], None, reader, context) {
             Ok((data, _)) => {
                 let units = units::page_unit_states(&data, &source["query"]);
                 selection.insert("units".into(), json!(units.len()));
@@ -179,7 +173,7 @@ fn preview_local_resources(
     context: &ExecutionContext,
     selection: &mut Map<String, Value>,
 ) -> Option<super::reply::Price> {
-    let expanded = octocode_tools_shared::source_capture::glob::expand(named, reader, context);
+    let expanded = crate::source_capture::glob::expand(named, reader, context);
     let mut captured = Map::new();
     let mut plan = super::admission::Plan {
         first: 0,
@@ -284,7 +278,7 @@ fn reader_destinations(
 ) -> Result<Vec<Value>, ClassificationError> {
     let github = &reader.config().resolved.github.api_url;
     if let Some(raw) = source["url"].as_str() {
-        let url = octocode_tools_shared::source_capture::url::parse(raw)?;
+        let url = crate::source_capture::url::parse(raw)?;
         return Ok(vec![
             json!({"provider":"source website","origin":url.origin().ascii_serialization(),"sends":["requested URL path and query"],"when":"source capture"}),
             json!({"provider":"source website","sends":["redirect URL path and query"],"when":"source responds with a redirect to another permitted HTTPS origin"}),

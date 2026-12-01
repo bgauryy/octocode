@@ -142,11 +142,8 @@ impl WalkScope<'_> {
         }
         if !self.keep_unmatched
             && let Some(trigrams) = &self.trigrams
-            && let Some((file_len, verified_stamp, masked)) = trigrams.proven_absent_stat_or_known(
-                path,
-                known_stamp,
-                opts.index_store.as_deref(),
-            )
+            && let Some((file_len, verified_stamp, masked)) =
+                trigrams.proven_absent_stat_or_known(path, known_stamp, opts.index_store.as_deref())
         {
             if self.over_ceiling(state, file_len) {
                 return Some(verified_stamp);

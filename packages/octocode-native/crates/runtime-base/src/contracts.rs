@@ -31,7 +31,7 @@ pub(crate) use schema_facts::{
 pub use schema_facts::{
     query_declares, query_schema_max, query_schema_number, query_schema_value, schema_keyword,
 };
-pub(crate) use validate::validate_output_in_place;
+pub use validate::validate_output_in_place;
 #[cfg(any(test, feature = "test-support"))]
 pub use validate::validate_saved;
 

@@ -2,7 +2,7 @@
 use super::*;
 use crate::artifact::test_http::{RouteHttp, test_budget};
 use crate::security_check::github_double::Double;
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use octocode_test_support::json_fixture;
 
 const NOW: i64 = 1_800_000_000_000;

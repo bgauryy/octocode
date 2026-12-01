@@ -6,7 +6,7 @@ use crate::security_check::advisories::AdvisoryRead;
 use crate::security_check::github_double::{Double, net, recorded_advisories};
 use crate::security_check::repository::RepoFacts;
 use octocode_github::RefHolder;
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use octocode_test_support::json_fixture;
 
 const SHA: &str = "4f0b76e2eca13de1c1fe8b4305abc1f7d63f4b86";
@@ -23,7 +23,7 @@ fn found() -> RepoRead {
 }
 
 fn signed(heads: &[&str], on_default: Option<bool>) -> CommitLookup {
-    CommitLookup::Found(CommitFacts {
+    CommitLookup::Found(Box::new(CommitFacts {
         verified: true,
         reason: Some("valid".into()),
         heads: Some(heads.iter().map(|head| (*head).to_owned()).collect()),
@@ -31,7 +31,7 @@ fn signed(heads: &[&str], on_default: Option<bool>) -> CommitLookup {
         tags: Some(vec!["4.18.1".into()]),
         on_default,
         ..CommitFacts::default()
-    })
+    }))
 }
 
 async fn row(github: &Double) -> Value {
@@ -144,7 +144,7 @@ async fn a_commit_the_repository_lacks_draws_the_contract_rule() {
 
 #[tokio::test]
 async fn a_commit_on_no_branch_pull_or_tag_and_not_in_the_default_history_may_be_a_fork_s() {
-    let lonely = CommitLookup::Found(CommitFacts {
+    let lonely = CommitLookup::Found(Box::new(CommitFacts {
         verified: false,
         on_default: Some(false),
         heads: Some(Vec::new()),
@@ -152,7 +152,7 @@ async fn a_commit_on_no_branch_pull_or_tag_and_not_in_the_default_history_may_be
         tags: Some(Vec::new()),
         other_ref: OtherRefs::NoneHolds,
         ..CommitFacts::default()
-    });
+    }));
     let github = Double::repo(found())
         .commit(lonely)
         .page(None, Vec::new(), None);
@@ -169,7 +169,7 @@ async fn a_commit_on_no_branch_pull_or_tag_and_not_in_the_default_history_may_be
 /// the head of any branch and not in the default branch's history.
 #[tokio::test]
 async fn a_backport_on_a_release_branch_is_not_a_forks_commit() {
-    let backport = CommitLookup::Found(CommitFacts {
+    let backport = CommitLookup::Found(Box::new(CommitFacts {
         verified: true,
         on_default: Some(false),
         heads: Some(Vec::new()),
@@ -184,7 +184,7 @@ async fn a_backport_on_a_release_branch_is_not_a_forks_commit() {
             failed: None,
         }),
         ..CommitFacts::default()
-    });
+    }));
     let github = Double::repo(found())
         .commit(backport)
         .page(None, Vec::new(), None);
@@ -213,7 +213,7 @@ async fn a_backport_on_a_release_branch_is_not_a_forks_commit() {
 /// that holds the commit, and it is no fork's.
 #[tokio::test]
 async fn a_commit_only_a_tags_history_holds_is_not_a_forks_commit_and_names_the_tag() {
-    let tagged = CommitLookup::Found(CommitFacts {
+    let tagged = CommitLookup::Found(Box::new(CommitFacts {
         verified: true,
         on_default: Some(false),
         heads: Some(Vec::new()),
@@ -234,7 +234,7 @@ async fn a_commit_only_a_tags_history_holds_is_not_a_forks_commit_and_names_the_
             failed: None,
         }),
         ..CommitFacts::default()
-    });
+    }));
     let github = Double::repo(found())
         .commit(tagged)
         .page(None, Vec::new(), None);
@@ -266,7 +266,7 @@ async fn a_commit_only_a_tags_history_holds_is_not_a_forks_commit_and_names_the_
 
 #[tokio::test]
 async fn a_commit_whose_other_branches_were_not_read_is_no_forks_commit_but_names_what_was_not() {
-    let unread = CommitLookup::Found(CommitFacts {
+    let unread = CommitLookup::Found(Box::new(CommitFacts {
         verified: true,
         on_default: Some(false),
         unread: vec![Unread {
@@ -277,7 +277,7 @@ async fn a_commit_whose_other_branches_were_not_read_is_no_forks_commit_but_name
             },
         }],
         ..CommitFacts::default()
-    });
+    }));
     let github = Double::repo(found())
         .commit(unread)
         .page(None, Vec::new(), None);
@@ -327,7 +327,7 @@ async fn a_github_that_fails_leaves_the_osv_answer_and_a_partial_row_with_its_re
 
 #[tokio::test]
 async fn reads_that_fail_after_the_commit_was_found_are_named_unread() {
-    let facts = CommitLookup::Found(CommitFacts {
+    let facts = CommitLookup::Found(Box::new(CommitFacts {
         verified: true,
         unread: vec![Unread {
             what: "tags",
@@ -337,7 +337,7 @@ async fn reads_that_fail_after_the_commit_was_found_are_named_unread() {
             },
         }],
         ..CommitFacts::default()
-    });
+    }));
     let github = Double::repo(found())
         .commit(facts)
         .page(None, Vec::new(), None);
@@ -533,7 +533,7 @@ async fn an_advisory_walk_that_stops_after_a_page_says_partly_read_and_keeps_the
 #[tokio::test]
 async fn an_unread_commit_part_and_a_stopped_advisory_walk_are_both_named() {
     let published = recorded_advisories(1);
-    let facts = CommitLookup::Found(CommitFacts {
+    let facts = CommitLookup::Found(Box::new(CommitFacts {
         verified: true,
         unread: vec![Unread {
             what: "tags",
@@ -543,7 +543,7 @@ async fn an_unread_commit_part_and_a_stopped_advisory_walk_are_both_named() {
             },
         }],
         ..CommitFacts::default()
-    });
+    }));
     let github = Double::repo(found())
         .commit(facts)
         .page(None, published.clone(), Some("cursor-2"))

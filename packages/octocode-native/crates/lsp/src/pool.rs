@@ -4,15 +4,19 @@ mod pool_client;
 mod start_guards;
 mod state;
 
-use octocode_engine::error::{Error, Result};
 use crate::client::{LspLease, NativeLspClient, OpenWork};
+use crate::commands::has_path_separator;
 use crate::types::LspLanguageServerConfig;
 use acquire::GenericPool;
+use octocode_engine::error::{Error, Result};
+use octocode_engine::stamp::{Proof, settle_clock};
+use octocode_io::memo::{CostTier, Memo};
 use serde_json::Value;
 use start_guards::run_cancellation_safe_start;
 use state::{SharedResult, shared_error};
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::time::Instant;
 
@@ -64,6 +68,9 @@ pub struct LspClientPool {
     inner: Arc<GenericPool<NativeLspClient>>,
     /// The clients whose start is under way, by pool key.
     starting: Starting,
+    /// Cold `spawn_blocking` key resolutions executed on this pool.
+    #[cfg(test)]
+    blocking_key_lookups: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// The clients a pool is starting, by pool key: what a caller whose deadline
@@ -165,6 +172,8 @@ impl LspClientPool {
         Self {
             inner: Arc::new(GenericPool::new(options)),
             starting: Starting::default(),
+            #[cfg(test)]
+            blocking_key_lookups: Arc::default(),
         }
     }
 
@@ -185,7 +194,7 @@ impl LspClientPool {
         &self,
         config: LspLanguageServerConfig,
     ) -> Result<Option<(NativeLspClient, LspLease)>> {
-        let (key, family) = keys_of(&config).await?;
+        let (key, family) = self.keys_of(&config).await?;
         let leased = acquire_keyed(&self.inner, &self.starting, key, family, config).await?;
         if let Some((client, _lease)) = &leased {
             client
@@ -210,7 +219,7 @@ impl LspClientPool {
         config: LspLanguageServerConfig,
         deadline: Option<Instant>,
     ) -> Result<Acquired> {
-        let (key, family) = keys_of(&config).await?;
+        let (key, family) = self.keys_of(&config).await?;
         let Some(deadline) = deadline else {
             return acquire_keyed(&self.inner, &self.starting, key, family, config)
                 .await
@@ -243,7 +252,7 @@ impl LspClientPool {
     }
 
     pub async fn clear(&self, config: &LspLanguageServerConfig) -> Result<bool> {
-        let (key, _) = keys_of(config).await?;
+        let (key, _) = self.keys_of(config).await?;
         Ok(self.inner.clear(&key).await)
     }
 
@@ -283,7 +292,7 @@ impl LspClientPool {
         &self,
         config: &LspLanguageServerConfig,
     ) -> Result<Option<NativeLspClient>> {
-        let (key, _) = keys_of(config).await?;
+        let (key, _) = self.keys_of(config).await?;
         Ok(self
             .inner
             .state
@@ -301,7 +310,35 @@ impl LspClientPool {
         Self {
             inner: Arc::clone(&self.inner),
             starting: Arc::clone(&self.starting),
+            #[cfg(test)]
+            blocking_key_lookups: Arc::clone(&self.blocking_key_lookups),
         }
+    }
+
+    /// The pool key and family of `config`. Warm hits whose settled input
+    /// stamps still hold return synchronously from [`POOL_KEYS`] without
+    /// spawning a blocking task; cold misses resolve off the async worker
+    /// thread and cache the settled result.
+    async fn keys_of(&self, config: &LspLanguageServerConfig) -> Result<(String, String)> {
+        let question = KeyQuestion::of(config)?;
+        if let Some(keys) = cached_keys(&question) {
+            return Ok(keys);
+        }
+        #[cfg(test)]
+        self.blocking_key_lookups
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let config = config.clone();
+        tokio::task::spawn_blocking(carried_settle_clock(move || {
+            compute_and_cache_keys(&config, question)
+        }))
+        .await
+        .map_err(|error| Error::new(format!("LSP pool key task failed: {error}")))?
+    }
+
+    #[cfg(test)]
+    fn blocking_key_lookups(&self) -> usize {
+        self.blocking_key_lookups
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -343,16 +380,376 @@ fn pool_language(language_id: Option<&str>) -> Option<&str> {
     }
 }
 
-/// The pool key and family of `config`. The key asks what the launch
-/// resolves to (a rustup answer costs a process until it is kept), so it is
-/// read off the thread that serves the other callers.
-async fn keys_of(config: &LspLanguageServerConfig) -> Result<(String, String)> {
-    let config = config.clone();
-    tokio::task::spawn_blocking(move || {
-        Ok((canonical_lsp_key(&config)?, canonical_lsp_family(&config)?))
-    })
-    .await
-    .map_err(|error| Error::new(format!("LSP pool key task failed: {error}")))?
+/// Cascading workspace and toolchain manifests whose appearance or modification
+/// in `workspace_root` or an ancestor can alter workspace or launch resolution.
+const CASCADING_MANIFESTS: [&str; 8] = [
+    "Cargo.toml",
+    "package.json",
+    "tsconfig.json",
+    "jsconfig.json",
+    "pnpm-workspace.yaml",
+    "go.work",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+];
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct KeyQuestion {
+    workspace_root: PathBuf,
+    command: String,
+    args: Vec<String>,
+    language_id: Option<String>,
+    document_language_ids: BTreeMap<String, String>,
+    initialization_options: String,
+    env: BTreeMap<String, String>,
+    max_memory_mb: Option<u32>,
+    path_var: Option<OsString>,
+    home: Option<PathBuf>,
+    rustup_home: Option<PathBuf>,
+    rustup_toolchain: Option<OsString>,
+}
+
+impl KeyQuestion {
+    fn of(config: &LspLanguageServerConfig) -> Result<Self> {
+        let workspace_root = absolute_workspace_root(&config.workspace_root)?;
+        let env: BTreeMap<String, String> = config
+            .env
+            .as_ref()
+            .map(|vars| {
+                vars.iter()
+                    .map(|(key, val)| (key.clone(), val.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let initialization_options = serde_json::to_string(&canonical_init_options(
+            config.initialization_options.clone(),
+        ))
+        .map_err(|error| {
+            Error::new(format!(
+                "Failed to serialize LSP initialization options: {error}"
+            ))
+        })?;
+        let sys_home = std::env::home_dir();
+        let home = octocode_engine::process_env::call_var(&env, "HOME")
+            .map(PathBuf::from)
+            .or_else(|| sys_home.clone());
+        let rustup_home = octocode_engine::process_env::call_var(&env, "RUSTUP_HOME")
+            .map(PathBuf::from)
+            .or_else(|| sys_home.map(|dir| dir.join(".rustup")));
+        Ok(Self {
+            workspace_root,
+            command: config.command.clone(),
+            args: config.args.clone().unwrap_or_default(),
+            language_id: config.language_id.clone(),
+            document_language_ids: config.document_language_ids.clone(),
+            initialization_options,
+            path_var: octocode_engine::process_env::call_var(&env, "PATH"),
+            home,
+            rustup_home,
+            rustup_toolchain: octocode_engine::process_env::call_var(&env, "RUSTUP_TOOLCHAIN"),
+            env,
+            max_memory_mb: config.max_memory_mb,
+        })
+    }
+
+    fn byte_weight(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.workspace_root.as_os_str().len()
+            + self.command.len()
+            + self.args.iter().map(String::len).sum::<usize>()
+            + self.language_id.as_ref().map_or(0, String::len)
+            + self
+                .document_language_ids
+                .iter()
+                .map(|(k, v)| k.len() + v.len())
+                .sum::<usize>()
+            + self.initialization_options.len()
+            + self
+                .env
+                .iter()
+                .map(|(k, v)| k.len() + v.len())
+                .sum::<usize>()
+            + self.path_var.as_ref().map_or(0, |s| s.as_os_str().len())
+            + self.home.as_ref().map_or(0, |p| p.as_os_str().len())
+            + self.rustup_home.as_ref().map_or(0, |p| p.as_os_str().len())
+            + self
+                .rustup_toolchain
+                .as_ref()
+                .map_or(0, |s| s.as_os_str().len())
+    }
+}
+
+#[derive(Clone, Debug)]
+struct KeptKeys {
+    inputs: Proof,
+    key: String,
+    family: String,
+}
+
+static POOL_KEYS: Memo<KeyQuestion, KeptKeys> =
+    Memo::with_cost_tier(&octocode_engine::memory::MEMORY, CostTier::Expensive).reusable();
+
+#[cfg(test)]
+fn carried_settle_clock<R>(work: impl FnOnce() -> R) -> impl FnOnce() -> R {
+    let through = octocode_engine::stamp::settled_through();
+    move || octocode_engine::stamp::with_settled_through(through, work)
+}
+
+#[cfg(not(test))]
+fn carried_settle_clock<R>(work: impl FnOnce() -> R) -> impl FnOnce() -> R {
+    work
+}
+
+fn cached_keys(question: &KeyQuestion) -> Option<(String, String)> {
+    let hit = POOL_KEYS.get(question)?;
+    if !hit.value.inputs.holds() {
+        return None;
+    }
+    if hit.age >= octocode_engine::memory::IDLE / 2 {
+        POOL_KEYS.touch(question, octocode_engine::memory::IDLE);
+    }
+    Some((hit.value.key.clone(), hit.value.family.clone()))
+}
+
+fn compute_and_cache_keys(
+    config: &LspLanguageServerConfig,
+    question: KeyQuestion,
+) -> Result<(String, String)> {
+    let started = settle_clock();
+    let inputs = capture_key_inputs(config, &question);
+    let key = compute_lsp_key(config)?;
+    let family = compute_lsp_family(config)?;
+    if inputs.settled_before(started)
+        && !octocode_engine::deep_stack::caller_stopped()
+        && !octocode_engine::deep_stack::job_cancelled()
+    {
+        let weight = question.byte_weight()
+            + std::mem::size_of::<KeptKeys>()
+            + key.len()
+            + family.len()
+            + inputs.weight();
+        POOL_KEYS.insert(
+            question,
+            KeptKeys {
+                inputs,
+                key: key.clone(),
+                family: family.clone(),
+            },
+            weight,
+            Some(octocode_engine::memory::IDLE),
+        );
+    }
+    Ok((key, family))
+}
+
+#[derive(Default)]
+struct ProofBuilder {
+    inputs: Proof,
+    followed: BTreeSet<PathBuf>,
+    linked: BTreeSet<PathBuf>,
+}
+
+impl ProofBuilder {
+    fn follow(&mut self, path: PathBuf) {
+        if self.followed.insert(path.clone()) {
+            self.inputs.follow(path);
+        }
+    }
+
+    fn link(&mut self, path: PathBuf) {
+        if self.linked.insert(path.clone()) {
+            self.inputs.link(path);
+        }
+    }
+
+    fn into_proof(self) -> Proof {
+        self.inputs
+    }
+}
+
+fn language_toolchain_binaries(language_id: Option<&str>) -> &'static [&'static str] {
+    if super::family::is_typescript_family(language_id) {
+        return &["node"];
+    }
+    if super::family::is_c_family(language_id) {
+        return &["cc", "c++"];
+    }
+    match language_id {
+        Some("rust") => &["rustc", "cargo"],
+        Some("python") => &["python3", "python"],
+        Some("go") => &["go"],
+        Some("java" | "scala") => &["java"],
+        Some("csharp") => &["dotnet"],
+        Some("swift") => &["swift"],
+        _ => &[],
+    }
+}
+
+fn stamp_binary_candidate(proof: &mut ProofBuilder, candidate: PathBuf) {
+    #[cfg(windows)]
+    if candidate.extension().is_none() {
+        let base = candidate.as_os_str().to_owned();
+        for ext in [".exe", ".cmd", ".bat"] {
+            let mut with_ext = base.clone();
+            with_ext.push(ext);
+            let path = PathBuf::from(with_ext);
+            proof.link(path.clone());
+            proof.follow(path);
+        }
+    }
+    proof.link(candidate.clone());
+    proof.follow(candidate);
+}
+
+fn stamp_path_lookup(proof: &mut ProofBuilder, path_var: Option<&OsStr>, cwd: &Path, binary: &str) {
+    if Path::new(binary).is_absolute() || has_path_separator(binary) {
+        let candidate = if Path::new(binary).is_absolute() {
+            PathBuf::from(binary)
+        } else {
+            cwd.join(binary)
+        };
+        stamp_binary_candidate(proof, candidate);
+        return;
+    }
+    let found = which::which_in(binary, path_var, cwd).ok();
+    let holder = found.as_deref().and_then(Path::parent);
+    for dir in path_var.into_iter().flat_map(std::env::split_paths) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let resolved_dir = if dir.is_absolute() {
+            dir
+        } else {
+            cwd.join(dir)
+        };
+        let last = holder == Some(resolved_dir.as_path());
+        stamp_binary_candidate(proof, resolved_dir.join(binary));
+        if last {
+            break;
+        }
+    }
+    if let Some(found) = found {
+        proof.link(found.clone());
+        proof.follow(found);
+    }
+}
+
+fn capture_key_inputs(config: &LspLanguageServerConfig, question: &KeyQuestion) -> Proof {
+    let mut proof = ProofBuilder::default();
+    let lexical_workspace = octocode_engine::text::lexical(&question.workspace_root);
+    let real_workspace = std::fs::canonicalize(&question.workspace_root).ok();
+
+    proof.link(question.workspace_root.clone());
+    proof.follow(question.workspace_root.clone());
+    if lexical_workspace != question.workspace_root {
+        proof.link(lexical_workspace.clone());
+        proof.follow(lexical_workspace.clone());
+    }
+    if let Some(real) = &real_workspace
+        && *real != question.workspace_root
+    {
+        proof.link(real.clone());
+        proof.follow(real.clone());
+    }
+    for ancestor in question.workspace_root.ancestors().skip(1) {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                proof.link(ancestor.to_path_buf());
+            }
+            Err(_) => {
+                proof.link(ancestor.to_path_buf());
+            }
+            Ok(_) => {}
+        }
+    }
+
+    let workspace_dir = real_workspace.as_deref().unwrap_or(&lexical_workspace);
+    for marker in super::config::workspace_root_marker_names() {
+        if !marker.contains('*') {
+            proof.follow(workspace_dir.join(marker));
+        }
+    }
+    proof.follow(workspace_dir.join("pnpm-workspace.yaml"));
+    if let Ok(entries) = std::fs::read_dir(workspace_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .and_then(OsStr::to_str)
+                .is_some_and(|ext| matches!(ext, "sln" | "slnx" | "csproj"))
+            {
+                proof.follow(path);
+            }
+        }
+    }
+    for ancestor in workspace_dir.ancestors() {
+        for manifest in CASCADING_MANIFESTS {
+            proof.follow(ancestor.join(manifest));
+        }
+    }
+
+    let path_var = question.path_var.as_deref();
+    stamp_path_lookup(
+        &mut proof,
+        path_var,
+        &question.workspace_root,
+        &config.command,
+    );
+    if config.command == "pylsp"
+        && let Some(home) = &question.home
+    {
+        proof.follow(home.join(".local/bin/pylsp"));
+        let py_lib = home.join("Library/Python");
+        proof.follow(py_lib.clone());
+        if let Ok(entries) = std::fs::read_dir(py_lib) {
+            for entry in entries.flatten() {
+                proof.follow(entry.path().join("bin/pylsp"));
+            }
+        }
+    }
+    for tool in language_toolchain_binaries(config.language_id.as_deref()) {
+        stamp_path_lookup(&mut proof, path_var, &question.workspace_root, tool);
+    }
+
+    let is_rust = config.language_id.as_deref() == Some("rust")
+        || super::config::is_rust_analyzer_command(&config.command);
+    if is_rust {
+        let cargo_home = question
+            .env
+            .get("CARGO_HOME")
+            .map(PathBuf::from)
+            .or_else(|| question.home.as_ref().map(|home| home.join(".cargo")));
+        if let Some(cargo_home) = cargo_home {
+            proof.link(cargo_home.clone());
+            proof.follow(cargo_home);
+        }
+        if let Some(rustup_home) = &question.rustup_home {
+            proof.follow(rustup_home.join("settings.toml"));
+            let toolchains = rustup_home.join("toolchains");
+            proof.follow(toolchains.clone());
+            if let Ok(entries) = std::fs::read_dir(toolchains) {
+                for entry in entries.flatten() {
+                    let bin = entry.path().join("bin");
+                    for binary in ["rust-analyzer", "rustc", "cargo"] {
+                        proof.link(bin.join(binary));
+                        proof.follow(bin.join(binary));
+                    }
+                }
+            }
+        }
+    }
+
+    proof.into_proof()
+}
+
+fn canonical_init_options(options: Option<Value>) -> Value {
+    octocode_engine::digest::canonical_json(
+        options
+            // `null` options are no options: one server, not two.
+            .filter(|options| !options.is_null())
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
+        octocode_engine::digest::Nulls::Keep,
+    )
 }
 
 /// Sibling-family key of a pool entry: the workspace root, server binary and
@@ -370,6 +767,22 @@ async fn keys_of(config: &LspLanguageServerConfig) -> Result<(String, String)> {
 /// rare case; the pool's entry and memory budgets (`evict_overflow`) are
 /// the bound that keying the family by toolchain would spend.
 pub fn canonical_lsp_family(config: &LspLanguageServerConfig) -> Result<String> {
+    let question = KeyQuestion::of(config)?;
+    if let Some((_, family)) = cached_keys(&question) {
+        return Ok(family);
+    }
+    compute_and_cache_keys(config, question).map(|(_, family)| family)
+}
+
+pub fn canonical_lsp_key(config: &LspLanguageServerConfig) -> Result<String> {
+    let question = KeyQuestion::of(config)?;
+    if let Some((key, _)) = cached_keys(&question) {
+        return Ok(key);
+    }
+    compute_and_cache_keys(config, question).map(|(key, _)| key)
+}
+
+fn compute_lsp_family(config: &LspLanguageServerConfig) -> Result<String> {
     serde_json::to_string(&serde_json::json!({
         "workspaceRoot": normalize_workspace_root(&config.workspace_root)?,
         "command": config.command,
@@ -378,20 +791,12 @@ pub fn canonical_lsp_family(config: &LspLanguageServerConfig) -> Result<String> 
     .map_err(|error| Error::new(format!("Failed to serialize LSP pool family: {error}")))
 }
 
-pub fn canonical_lsp_key(config: &LspLanguageServerConfig) -> Result<String> {
+fn compute_lsp_key(config: &LspLanguageServerConfig) -> Result<String> {
     let workspace_root = normalize_workspace_root(&config.workspace_root)?;
     // What the launch resolves to, not the strings of the caller's
     // environment (`config::launch_identity`).
     let launch = super::config::launch_identity(config);
-    let initialization_options = octocode_engine::digest::canonical_json(
-        config
-            .initialization_options
-            .clone()
-            // `null` options are no options: one server, not two.
-            .filter(|options| !options.is_null())
-            .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
-        octocode_engine::digest::Nulls::Keep,
-    );
+    let initialization_options = canonical_init_options(config.initialization_options.clone());
     serde_json::to_string(&serde_json::json!({
         "workspaceRoot": workspace_root,
         "args": config.args.clone().unwrap_or_default(),
@@ -404,18 +809,22 @@ pub fn canonical_lsp_key(config: &LspLanguageServerConfig) -> Result<String> {
     .map_err(|error| Error::new(format!("Failed to serialize LSP pool key: {error}")))
 }
 
+fn absolute_workspace_root(root: &str) -> Result<PathBuf> {
+    let path = Path::new(root);
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        Ok(std::env::current_dir()
+            .map_err(|error| Error::new(format!("Failed to resolve current directory: {error}")))?
+            .join(path))
+    }
+}
+
 /// Pool-key form of a workspace root: the real path (symlinks resolved) when
 /// it exists, so a symlinked and a direct path share one server; otherwise the
 /// lexical normalization of the absolute path.
 fn normalize_workspace_root(root: &str) -> Result<String> {
-    let path = Path::new(root);
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|error| Error::new(format!("Failed to resolve current directory: {error}")))?
-            .join(path)
-    };
+    let absolute = absolute_workspace_root(root)?;
     if let Ok(real) = std::fs::canonicalize(&absolute) {
         return Ok(real.to_string_lossy().into_owned());
     }

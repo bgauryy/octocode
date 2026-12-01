@@ -231,7 +231,7 @@ async fn repeated_materialization_keeps_the_verified_snapshot_copy() {
         .expect(1)
         .mount(&server)
         .await;
-    let provider = octocode_tools_shared::gh_shared::test_support::one_shot_provider(&server);
+    let provider = crate::gh_shared::test_support::one_shot_provider(&server);
     let home = tempfile::tempdir().unwrap();
     let snapshot = Snapshot {
         commit: "1111111111111111111111111111111111111111",

@@ -34,12 +34,18 @@ pub(super) struct PageReplay {
 }
 
 pub(super) struct PageReplayMemo {
-    pub(super) store: octocode_runtime_base::cache::Store<PageReplay>,
+    pub(super) store: octocode_runtime_base::cache::Store<
+        PageReplay,
+        octocode_runtime_base::cache::CompressedCodec,
+    >,
     /// Saved responses whose envelope is [`Sanitized::held`] (text of a
     /// credential-named source): kept in this process only, in either
     /// storage mode, as held provider answers are. A later runtime answers
     /// their cursors by re-executing the pinned page.
-    held: octocode_runtime_base::cache::Store<PageReplay>,
+    held: octocode_runtime_base::cache::Store<
+        PageReplay,
+        octocode_runtime_base::cache::CompressedCodec,
+    >,
     /// The scope of saved work that depends on the workspace
     /// ([`replay_policy`]); every store but the GitHub tools' keeps its
     /// work under it.

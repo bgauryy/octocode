@@ -52,6 +52,8 @@ pub struct SourceStamp {
     pub inode: u64,
 }
 
+const _: () = assert!(std::mem::size_of::<SourceStamp>() == 32);
+
 impl SourceStamp {
     /// The longest settle window any stamp needs: two ticks of the coarsest
     /// common file time (FAT keeps whole seconds, so a stamp of whole seconds

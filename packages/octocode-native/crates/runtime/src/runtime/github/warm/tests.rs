@@ -88,3 +88,52 @@ fn search_code_clone_and_history_batches_warm_shared_movable_refs() {
     ]);
     assert!(BatchWarm::plan(ToolId::GhGetHistoryItem, &single_batch_commit, &paths).is_none());
 }
+
+#[test]
+fn search_history_batches_warm_shared_refs_and_repositories_once() {
+    let (_root, paths) = policy();
+
+    let single = checked(vec![
+        json!({"operation": "commit", "owner": "a", "repo": "b", "ref": "main"}),
+    ]);
+    assert!(BatchWarm::plan(ToolId::GhSearchHistory, &single, &paths).is_none());
+
+    let disjoint = checked(vec![
+        json!({"operation": "commit", "owner": "a", "repo": "b", "ref": "main"}),
+        json!({"operation": "commit", "owner": "c", "repo": "d", "ref": "main"}),
+    ]);
+    assert!(BatchWarm::plan(ToolId::GhSearchHistory, &disjoint, &paths).is_none());
+
+    let pinned_sha = checked(vec![
+        json!({"operation": "commit", "owner": "a", "repo": "b", "ref": "0123456789abcdef0123456789abcdef01234567", "path": "src"}),
+        json!({"operation": "commit", "owner": "a", "repo": "b", "ref": "0123456789abcdef0123456789abcdef01234567", "path": "docs"}),
+    ]);
+    assert!(BatchWarm::plan(ToolId::GhSearchHistory, &pinned_sha, &paths).is_none());
+
+    let shared_branch = checked(vec![
+        json!({"operation": "commit", "owner": "a", "repo": "b", "ref": "release/v2", "path": "src"}),
+        json!({"operation": "commit", "owner": "A", "repo": "B", "ref": "release/v2", "path": "docs"}),
+    ]);
+    let branch_warm =
+        BatchWarm::plan(ToolId::GhSearchHistory, &shared_branch, &paths).expect("shared branch");
+    assert_eq!(branch_warm.refs.len(), 1);
+    assert_eq!(branch_warm.repositories.len(), 1);
+
+    let shared_default = checked(vec![
+        json!({"operation": "commit", "owner": "a", "repo": "b", "path": "src"}),
+        json!({"operation": "commit", "owner": "a", "repo": "b", "path": "docs"}),
+    ]);
+    let default_warm =
+        BatchWarm::plan(ToolId::GhSearchHistory, &shared_default, &paths).expect("default branch");
+    assert_eq!(default_warm.refs.len(), 1);
+    assert_eq!(default_warm.repositories.len(), 1);
+
+    let shared_issues = checked(vec![
+        json!({"operation": "issue", "owner": "a", "repo": "b", "keywords": ["panic"]}),
+        json!({"operation": "pullRequest", "owner": "A", "repo": "B", "keywords": ["memory"]}),
+    ]);
+    let repo_warm =
+        BatchWarm::plan(ToolId::GhSearchHistory, &shared_issues, &paths).expect("shared repo");
+    assert!(repo_warm.refs.is_empty());
+    assert_eq!(repo_warm.repositories.len(), 1);
+}

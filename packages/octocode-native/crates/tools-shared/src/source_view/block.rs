@@ -81,7 +81,7 @@ fn leads_declaration(path: &str, line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with("#[")
         || line.starts_with('@')
-        || octocode_engine::signatures::is_comment_line(path, line).unwrap_or(false)
+        || octocode_syntax::signatures::is_comment_line(path, line).unwrap_or(false)
 }
 
 /// Declaration spans for a block read: each widened up over the doc

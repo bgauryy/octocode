@@ -198,7 +198,7 @@ pub(super) type Relocated = (PathBuf, PathBuf);
 
 /// Kept [`relocated_modules`] by package, against the one process budget,
 /// each with the proof of what its walk read.
-static RELOCATED: PageMemo<Proven<[Relocated]>> = PageMemo::new();
+static RELOCATED: PageMemo<Proven<[Relocated]>> = PageMemo::reusable();
 
 /// The package directory is the whole key.
 const ANY_POLICY: &str = "";
