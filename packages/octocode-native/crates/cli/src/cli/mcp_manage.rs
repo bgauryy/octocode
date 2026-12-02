@@ -220,19 +220,35 @@ pub(super) fn projection(client: &ClientSpec, server: Option<&Value>) -> Value {
         .and_then(Value::as_object)
         .map(|env| env.keys().cloned().collect())
         .unwrap_or_default();
-    let command = server.get("command");
-    let command = if client.shape == EntryShape::Opencode {
-        command
-            .and_then(Value::as_array)
-            .and_then(|args| args.first())
-    } else {
-        command
-    };
-    let method = command
-        .and_then(Value::as_str)
-        .and_then(Method::of_command)
-        .map(Method::name);
+    let method = detected_method(client.shape, server);
     json!({"method":method,"customCommand":method.is_none(),"enabled":if client.enable.is_some() { Some(!disabled(server)) } else { None },"envKeys":env_keys})
+}
+
+fn detected_method(shape: EntryShape, server: &Value) -> Option<&'static str> {
+    let (command, args): (&str, &[Value]) = if shape == EntryShape::Opencode {
+        let items = server.get("command").and_then(Value::as_array)?;
+        let first = items.first().and_then(Value::as_str)?;
+        (first, items.get(1..).unwrap_or(&[]))
+    } else {
+        let cmd = server.get("command").and_then(Value::as_str)?;
+        let args = server
+            .get("args")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        (cmd, args)
+    };
+    if let Some(method) = Method::of_command(command) {
+        return Some(method.name());
+    }
+    let runner = Path::new(command)
+        .file_name()
+        .and_then(|name| name.to_str())?;
+    let runner = runner
+        .strip_suffix(".exe")
+        .or_else(|| runner.strip_suffix(".cmd"))
+        .unwrap_or(runner);
+    let valid_native_args = args.is_empty() || (args.len() == 1 && args[0].as_str() == Some("mcp"));
+    (runner == "octocode-mcp" && valid_native_args).then_some("native")
 }
 
 pub(super) fn entry_enabled(client: &ClientSpec, root: &Value, server: &Value) -> Option<bool> {

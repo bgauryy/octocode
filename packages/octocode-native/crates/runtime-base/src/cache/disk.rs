@@ -9,7 +9,7 @@ mod capacity;
 mod read;
 #[cfg(test)]
 pub(super) use capacity::SCANS;
-pub(super) use capacity::{REUSE_LOCK_WAIT, Wait};
+pub(super) use capacity::{CANCEL_SLICE, REUSE_LOCK_WAIT, Wait};
 
 #[cfg(test)]
 thread_local! {

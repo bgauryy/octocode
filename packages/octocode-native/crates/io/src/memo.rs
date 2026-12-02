@@ -963,6 +963,19 @@ impl<
         self.get_with_at(key, Instant::now(), visit)
     }
 
+    /// Visit a live entry while the shard's shared read lock is held,
+    /// returning `None` when the key misses, is expired, or `visit` declines.
+    pub fn get_try_with<Q: Hash + Eq + ?Sized, R>(
+        &self,
+        key: &Q,
+        visit: impl FnOnce(&Arc<V>, &M, Duration) -> Option<R>,
+    ) -> Option<R>
+    where
+        K: Borrow<Q>,
+    {
+        self.get_try_with_at(key, Instant::now(), visit)
+    }
+
     fn get_at<Q: Hash + Eq + ?Sized>(&self, key: &Q, now: Instant) -> Option<Hit<V, M>>
     where
         K: Borrow<Q>,
@@ -983,6 +996,18 @@ impl<
     where
         K: Borrow<Q>,
     {
+        self.get_try_with_at(key, now, |value, meta, age| Some(visit(value, meta, age)))
+    }
+
+    fn get_try_with_at<Q: Hash + Eq + ?Sized, R>(
+        &self,
+        key: &Q,
+        now: Instant,
+        visit: impl FnOnce(&Arc<V>, &M, Duration) -> Option<R>,
+    ) -> Option<R>
+    where
+        K: Borrow<Q>,
+    {
         if self.bypassed() {
             return None;
         }
@@ -991,7 +1016,7 @@ impl<
             let value = Arc::clone(stored).downcast::<V>().ok()?;
             let meta = meta.downcast_ref::<M>()?;
             let f = visit.take()?;
-            Some(f(&value, meta, age))
+            f(&value, meta, age)
         })
     }
 

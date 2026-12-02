@@ -80,21 +80,43 @@ export function stageHelpers(
   return copied;
 }
 
+/** Ephemeral cache directories under `packageTmpDir()` pruned by age/count. */
+export const PRUNABLE_CACHE_DIRS = [
+  'adapter',
+  'evidence-index',
+  'json-pointer-index',
+  'protocol',
+  'protocol-cache',
+  'proxy-captures',
+  'plans',
+] as const;
+
 /** A folder's last activity: nested writes do not bump its own mtime, so take its direct entries too. */
-function newestMtimeMs(path: string) {
-  let newest = statSync(path).mtimeMs;
-  for (const entry of readdirSync(path))
+function newestMtimeMs(path: string): number | null {
+  const rootStat = statSync(path, { throwIfNoEntry: false });
+  if (!rootStat) return null;
+  let newest = rootStat.mtimeMs;
+  let entries: string[];
+  try {
+    entries = readdirSync(path);
+  } catch {
+    return newest;
+  }
+  for (const entry of entries) {
     try {
-      newest = Math.max(newest, statSync(join(path, entry)).mtimeMs);
+      const entryStat = statSync(join(path, entry), { throwIfNoEntry: false });
+      if (entryStat) newest = Math.max(newest, entryStat.mtimeMs);
     } catch {
       // An entry that vanished mid-scan does not age the folder.
     }
+  }
   return newest;
 }
 
 /**
- * Removes run folders and expired cache entries (`adapter`, `evidence-index`, `protocol`, `plans`)
- * under `runsDir` last touched more than `maxAgeMs` before `nowMs`, except `keep`.
+ * Removes run folders and expired cache entries (`adapter`, `evidence-index`, `json-pointer-index`,
+ * `protocol-cache`, `proxy-captures`, `plans`) under `runsDir` last touched more than `maxAgeMs`
+ * before `nowMs`, except `keep`.
  * Session metadata, staged helpers, and scratch root folders stay intact.
  */
 export function pruneOldRunDirs(
@@ -114,14 +136,15 @@ export function pruneOldRunDirs(
     const path = join(runsDir, name);
     if (path === keep || !RUN_DIR_RE.test(name)) continue;
     try {
-      if (nowMs - newestMtimeMs(path) <= maxAgeMs) continue;
+      const touched = newestMtimeMs(path);
+      if (touched === null || nowMs - touched <= maxAgeMs) continue;
       rmSync(path, { recursive: true, force: true });
       removed.push(path);
     } catch {
       // Best effort: `prune` reports failures; a call never fails over old folders.
     }
   }
-  for (const cacheName of ['adapter', 'evidence-index', 'protocol', 'plans']) {
+  for (const cacheName of PRUNABLE_CACHE_DIRS) {
     const cacheDir = join(runsDir, cacheName);
     let children: string[];
     try {
@@ -133,9 +156,10 @@ export function pruneOldRunDirs(
       const childPath = join(cacheDir, child);
       if (childPath === keep) continue;
       try {
-        const info = statSync(childPath);
+        const info = statSync(childPath, { throwIfNoEntry: false });
+        if (!info) continue;
         const touched = info.isDirectory()
-          ? newestMtimeMs(childPath)
+          ? (newestMtimeMs(childPath) ?? info.mtimeMs)
           : info.mtimeMs;
         if (nowMs - touched <= maxAgeMs) continue;
         rmSync(childPath, { recursive: true, force: true });

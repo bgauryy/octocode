@@ -89,6 +89,8 @@ fn expired_entries_are_rejected_before_decoding_their_values() {
             .put_confirmed(live.clone(), "body".into(), 4, CacheClass::Immutable)
             .1
     );
+    // Cold read (after clearing L1 populated by write-through) decodes once from disk.
+    store.clear_memory();
     assert_eq!(store.get(&live).expect("live value").value.as_str(), "body");
     assert_eq!(DECODES.load(Ordering::SeqCst), 1);
     let file = store.disk.as_ref().expect("disk store").file(&live);
@@ -552,5 +554,44 @@ fn stamp_validated_hits_skip_file_reads_while_authoritative_disk_reads_every_tim
     assert_eq!(
         crate::cache::ENTRY_READS.with(std::cell::Cell::get) - auth_before,
         2
+    );
+}
+
+#[test]
+fn stamp_validated_populates_l1_on_write_and_throttles_fresh_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::<String>::new_with_tier(
+        CacheConfig::derived(),
+        Some(dir.path().into()),
+        TierPolicy::StampValidated,
+    );
+    let k = key("write-through", "page-2");
+    let reads_before = crate::cache::ENTRY_READS.with(std::cell::Cell::get);
+    let headers_before = crate::cache::disk::HEADER_OPENS.with(std::cell::Cell::get);
+    assert!(
+        store
+            .put_confirmed(
+                k.clone(),
+                "payload".into(),
+                7,
+                CacheClass::Idle {
+                    ttl: Duration::from_secs(600),
+                },
+            )
+            .1
+    );
+    // First read immediately after write hits L1 with zero disk reads.
+    assert_eq!(store.get(&k).unwrap().value.as_str(), "payload");
+    assert_eq!(
+        crate::cache::ENTRY_READS.with(std::cell::Cell::get) - reads_before,
+        0,
+        "StampValidated put must populate L1 so first get does 0 disk reads"
+    );
+    // Fresh idle refresh skips disk header open + futimens.
+    assert!(store.refresh(&k));
+    assert_eq!(
+        crate::cache::disk::HEADER_OPENS.with(std::cell::Cell::get) - headers_before,
+        0,
+        "fresh L1 idle refresh must skip disk header open"
     );
 }

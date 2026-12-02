@@ -224,3 +224,36 @@ async fn request_deadline_and_cancellation_stop_discovery() {
         octocode_github::ProviderErrorKind::Cancelled
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn discovery_strips_dynamic_loader_and_shell_injection_variables() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("gh");
+    std::fs::write(
+        &executable,
+        "#!/bin/sh\n[ -z \"$LD_PRELOAD$LD_LIBRARY_PATH$DYLD_INSERT_LIBRARIES$DYLD_LIBRARY_PATH$DYLD_FRAMEWORK_PATH$BASH_ENV\" ] || exit 9\nprintf safe-token\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = std::process::Command::new(&executable).output();
+    let path = dir.path().to_str().unwrap();
+    let env = [
+        ("PATH", path),
+        (HOME_VAR, path),
+        ("LD_PRELOAD", "/tmp/evil.so"),
+        ("LD_LIBRARY_PATH", "/tmp/evil"),
+        ("DYLD_INSERT_LIBRARIES", "/tmp/evil.dylib"),
+        ("DYLD_LIBRARY_PATH", "/tmp/evil"),
+        ("DYLD_FRAMEWORK_PATH", "/tmp/evil"),
+        ("BASH_ENV", "/tmp/evil.sh"),
+    ];
+    let budget = RequestBudget::with_timeout(Duration::from_secs(30), 1);
+    let token = gh_token("github.com", env.into_iter(), &budget, &|_| false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(token.expose_secret(), "safe-token");
+}

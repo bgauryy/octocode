@@ -92,7 +92,6 @@ impl ToolRuntime {
         Self::print_startup_diagnostics(&runtime.config);
         // storage.mode=memory must not touch the disk cache at all.
         if config::is_persistent_storage_enabled(&runtime.config.resolved) {
-            super::super::maintenance::run_if_due(&runtime.config.home, runtime.limits.capture_ttl);
             runtime
                 .maintenance
                 .start_default(runtime.config.home.clone(), runtime.limits.capture_ttl);
@@ -192,6 +191,9 @@ impl ToolRuntime {
             .as_ref()
             .map(PathBuf::from)
             .unwrap_or_else(|| input.cwd.clone());
+        // Untrusted workspace `.octocode/.env` never steers global git ignore
+        // resolution or language-server toolchain / loader environment.
+        let credential_env = config.credential_env();
         let paths = PathPolicy::new(PathPolicyConfig {
             workspace_root: Some(workspace_root.clone()),
             additional_roots,
@@ -202,10 +204,10 @@ impl ToolRuntime {
             allow_credential_files: config.resolved.security.credential_files
                 == octocode_runtime_base::config::CredentialFilesPolicy::Allow,
             octocode_home: Some(octocode_home.clone()),
-            // The call's own environment names its global ignore file, so
-            // one server walks each caller's tree under that caller's rules.
+            // The caller's trusted environment (process + home `.env`) names its
+            // global ignore file, never a repository-controlled `.octocode/.env`.
             global_ignore: octocode_engine::search::walk::GlobalIgnore::resolve(
-                &config.effective_env,
+                &credential_env,
                 Some(&input.os_home),
             ),
         })
@@ -234,16 +236,14 @@ impl ToolRuntime {
         );
         let lsp_execution_config = Arc::new(octocode_tool_lsp::lsp_search::LspExecutionConfig {
             trust_project_config: config.resolved.lsp.trust_project_config,
-            env: config
-                .effective_env
-                .iter()
-                // The settings and the environment a call carries to language
-                // server discovery and start (`PATH`, the toolchain variables).
+            env: credential_env
+                .into_iter()
+                // The settings and the trusted environment a call carries to
+                // language server discovery and start (`PATH`, toolchain vars).
                 .filter(|(key, _)| {
                     octocode_engine::process_env::carried(key)
                         || config::DECLARED_ENV_KEYS.contains(&key.as_str())
                 })
-                .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
             octocode_home: Some(octocode_home),
             invocation_dir: Some(input.cwd.clone()),
@@ -359,7 +359,7 @@ impl ToolRuntime {
             local_index,
             saved_outlines,
             workspace_root,
-            maintenance: super::super::maintenance::Periodic::default(),
+            maintenance: Arc::default(),
         })
     }
 }

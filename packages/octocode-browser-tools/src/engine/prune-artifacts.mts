@@ -3,7 +3,10 @@ import { readdirSync, statSync, rmSync, existsSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { flagArgs, validateFlags } from './cli-flags.mjs';
 import { errorMessage } from './error-message.mjs';
-import { RUN_DIR_MAX_AGE_DAYS } from './sandbox-staging.mjs';
+import {
+  PRUNABLE_CACHE_DIRS,
+  RUN_DIR_MAX_AGE_DAYS,
+} from './sandbox-staging.mjs';
 import { octocodeWorkspace, packageTmpDir } from './engine-io.mjs';
 
 type RunDir = { name: string; path: string; mtimeMs: number };
@@ -56,11 +59,18 @@ const PORT_DIR_RE = /^port-\d+$/;
 
 function listDirs(dir: string): RunDir[] {
   if (!existsSync(dir)) return [];
-  return readdirSync(dir, { withFileTypes: true })
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries
     .filter(d => d.isDirectory())
-    .map(d => {
+    .flatMap(d => {
       const path = join(dir, d.name);
-      return { name: d.name, path, mtimeMs: statSync(path).mtimeMs };
+      const info = statSync(path, { throwIfNoEntry: false });
+      return info ? [{ name: d.name, path, mtimeMs: info.mtimeMs }] : [];
     });
 }
 
@@ -95,9 +105,16 @@ const removedRuns = prune(runDirs, 'run directories');
 
 function listEntries(dir: string): RunDir[] {
   if (!existsSync(dir)) return [];
-  return readdirSync(dir, { withFileTypes: true }).map(d => {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries.flatMap(d => {
     const path = join(dir, d.name);
-    return { name: d.name, path, mtimeMs: statSync(path).mtimeMs };
+    const info = statSync(path, { throwIfNoEntry: false });
+    return info ? [{ name: d.name, path, mtimeMs: info.mtimeMs }] : [];
   });
 }
 
@@ -107,8 +124,8 @@ const metaDirs = listDirs(sessionMetaBase).filter(d =>
 );
 const removedMeta = prune(metaDirs, 'session-meta directories');
 
-const cacheEntries = ['adapter', 'evidence-index', 'protocol', 'plans'].flatMap(
-  sub => listEntries(join(BASE, sub))
+const cacheEntries = PRUNABLE_CACHE_DIRS.flatMap(sub =>
+  listEntries(join(BASE, sub))
 );
 const removedCache = prune(cacheEntries, 'cache entries');
 

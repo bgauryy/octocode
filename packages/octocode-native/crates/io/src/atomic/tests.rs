@@ -142,3 +142,23 @@ fn a_failed_streamed_write_keeps_the_old_file_and_no_temporary() {
         );
     }
 }
+
+#[test]
+fn a_panicking_streamed_write_keeps_the_old_file_and_unlinks_its_temporary() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    std::fs::write(&path, "intact").unwrap();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        write_atomic_with(&path, 0o600, false, |file| -> io::Result<()> {
+            file.write_all(b"half-written")?;
+            panic!("writer panicked mid-stream");
+        })
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "intact");
+    let entries: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, vec![std::ffi::OsString::from("state.json")]);
+}

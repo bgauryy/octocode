@@ -144,6 +144,7 @@ pub fn keep_whole_source(
             &meta,
             octocode_engine::stamp::settle_clock(),
         )
+        && stamp.inode != 0
     {
         STAMPED_WHOLE_LINES.put(
             canonical.to_string_lossy().into_owned(),
@@ -162,6 +163,9 @@ pub fn known_settled_lines(
     canonical_path: &Path,
     stamp: octocode_engine::stamp::SourceStamp,
 ) -> Option<usize> {
+    if stamp.inode == 0 {
+        return None;
+    }
     let key = canonical_path.to_str()?;
     if let Some(Some(lines)) = STAMPED_WHOLE_LINES.get(key, "", |&(cached_stamp, lines)| {
         (cached_stamp == stamp).then_some(lines)
@@ -170,7 +174,7 @@ pub fn known_settled_lines(
     }
     STAMPED_JUDGED_SOURCES
         .get(key, "", |entry| {
-            (entry.stamp == stamp)
+            (entry.stamp == stamp && entry.digest.is_none())
                 .then(|| octocode_engine::text::LineCount::of(entry.raw.raw().as_bytes()))
         })
         .flatten()
@@ -202,6 +206,9 @@ pub fn judged_text_stamped(
 struct StampedPass {
     stamp: octocode_engine::stamp::SourceStamp,
     raw_len: usize,
+    /// Content digest required on filesystems without reliable inode + ctime
+    /// identity (`stamp.inode == 0`), `None` when `inode != 0`.
+    digest: Option<[u8; 32]>,
     limits: octocode_runtime_base::security::SourceLimits,
     pass: Pass,
 }
@@ -210,6 +217,7 @@ struct StampedPass {
 struct StampedJudgedSource {
     stamp: octocode_engine::stamp::SourceStamp,
     raw_len: usize,
+    digest: Option<[u8; 32]>,
     limits: octocode_runtime_base::security::SourceLimits,
     raw: Arc<JudgedText>,
     shown: Arc<JudgedText>,
@@ -224,6 +232,10 @@ static STAMPED_PASSES: PageMemo<StampedPass> = PageMemo::reusable();
 /// without re-opening unchanged files.
 static STAMPED_JUDGED_SOURCES: PageMemo<StampedJudgedSource> = PageMemo::reusable();
 
+fn inodeless_digest(stamp: octocode_engine::stamp::SourceStamp, raw: &[u8]) -> Option<[u8; 32]> {
+    (stamp.inode == 0).then(|| octocode_engine::digest::sha256_digest(raw))
+}
+
 fn stamped_pass(
     raw: &str,
     path: &Path,
@@ -231,16 +243,21 @@ fn stamped_pass(
     security: &ContentSecurity,
 ) -> Pass {
     let limits = security.limits();
+    let required_digest = settled.and_then(|stamp| inodeless_digest(stamp, raw.as_bytes()));
     if let Some(stamp) = settled
         && let Some(key) = path.to_str()
         && let Some(Some(pass_hit)) = STAMPED_PASSES.get(key, "", |entry| {
-            (entry.stamp == stamp && entry.raw_len == raw.len() && entry.limits == limits)
+            (entry.stamp == stamp
+                && entry.raw_len == raw.len()
+                && entry.digest == required_digest
+                && entry.limits == limits)
                 .then(|| entry.pass.clone())
         })
     {
         return pass_hit;
     }
-    let digest = octocode_engine::digest::sha256_digest(raw.as_bytes());
+    let digest =
+        required_digest.unwrap_or_else(|| octocode_engine::digest::sha256_digest(raw.as_bytes()));
     let found = pass(raw, &digest, path, security);
     if let Some(stamp) = settled {
         let key = path.to_string_lossy().into_owned();
@@ -255,6 +272,7 @@ fn stamped_pass(
             StampedPass {
                 stamp,
                 raw_len: raw.len(),
+                digest: required_digest,
                 limits,
                 pass: found.clone(),
             },
@@ -275,10 +293,14 @@ pub fn judged_text_cached_at(
     let settled = std::fs::symlink_metadata(path).ok().and_then(|meta| {
         octocode_engine::stamp::SourceStamp::settled(&meta, octocode_engine::stamp::settle_clock())
     });
+    let required_digest = settled.and_then(|stamp| inodeless_digest(stamp, raw.as_bytes()));
     if let Some(stamp) = settled
         && let Some(key) = path.to_str()
         && let Some(Some(hit)) = STAMPED_JUDGED_SOURCES.get(key, "", |entry| {
-            (entry.stamp == stamp && entry.raw_len == raw.len() && entry.limits == limits)
+            (entry.stamp == stamp
+                && entry.raw_len == raw.len()
+                && entry.digest == required_digest
+                && entry.limits == limits)
                 .then(|| Arc::clone(&entry.raw))
         })
     {
@@ -295,6 +317,7 @@ pub fn judged_text_cached_at(
             StampedJudgedSource {
                 stamp,
                 raw_len: raw.len(),
+                digest: required_digest,
                 limits,
                 raw: Arc::clone(&computed),
                 shown,
@@ -379,15 +402,18 @@ impl<'a> RowSources<'a> {
                 })?
             });
             if let Some(stamp) = settled
+                && stamp.inode != 0
                 && let Some(key) = path.to_str()
                 && let Some(Some(cached)) = STAMPED_JUDGED_SOURCES.get(key, "", |entry| {
-                    (entry.stamp == stamp && entry.limits == limits).then(|| {
-                        if self.shown {
-                            Arc::clone(&entry.shown)
-                        } else {
-                            Arc::clone(&entry.raw)
-                        }
-                    })
+                    (entry.stamp == stamp && entry.digest.is_none() && entry.limits == limits).then(
+                        || {
+                            if self.shown {
+                                Arc::clone(&entry.shown)
+                            } else {
+                                Arc::clone(&entry.raw)
+                            }
+                        },
+                    )
                 })
             {
                 self.security.note_judged_whole(path);
@@ -395,6 +421,28 @@ impl<'a> RowSources<'a> {
             }
             let bytes = crate::source::read_bounded(path, limits.whole_source).ok()?;
             let text = octocode_engine::text::decode(&bytes).text;
+            let required_digest =
+                settled.and_then(|stamp| inodeless_digest(stamp, text.as_bytes()));
+            if let Some(stamp) = settled
+                && stamp.inode == 0
+                && let Some(key) = path.to_str()
+                && let Some(Some(cached)) = STAMPED_JUDGED_SOURCES.get(key, "", |entry| {
+                    (entry.stamp == stamp
+                        && entry.raw_len == text.len()
+                        && entry.digest == required_digest
+                        && entry.limits == limits)
+                        .then(|| {
+                            if self.shown {
+                                Arc::clone(&entry.shown)
+                            } else {
+                                Arc::clone(&entry.raw)
+                            }
+                        })
+                })
+            {
+                self.security.note_judged_whole(path);
+                return Some(cached);
+            }
             let raw_judged = if settled.is_some() {
                 let judged_arc = Arc::new(judged_text_stamped(&text, path, settled, self.security));
                 self.security.note_judged_whole(path);
@@ -414,6 +462,7 @@ impl<'a> RowSources<'a> {
                     StampedJudgedSource {
                         stamp,
                         raw_len: text.len(),
+                        digest: required_digest,
                         limits,
                         raw: Arc::clone(&raw_judged),
                         shown: Arc::clone(&shown_judged),

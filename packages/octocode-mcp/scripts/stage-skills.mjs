@@ -57,8 +57,7 @@ function copyInto(source, target) {
       if (
         skill &&
         !parts.length &&
-        lstatSync(path).isDirectory() &&
-        !existsSync(join(path, 'SKILL.md'))
+        (!lstatSync(path).isDirectory() || !existsSync(join(path, 'SKILL.md')))
       )
         return false;
       if (!skill || !parts.length) return true;

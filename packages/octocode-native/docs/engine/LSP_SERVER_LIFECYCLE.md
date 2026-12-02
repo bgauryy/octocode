@@ -103,7 +103,7 @@ A configuration maps file extensions to launch specs:
 
 ## Pool ownership
 
-`packages/octocode-native/crates/engine/src/lsp/pool/` owns the complete pool lifecycle. One key identifies the server command, arguments, workspace, initialization options, and effective environment.
+`packages/octocode-native/crates/lsp/src/pool/` owns the complete pool lifecycle. One key identifies the server command, arguments, workspace, initialization options, and effective environment.
 
 - Concurrent starts and health checks deduplicate.
 - Active requests prevent idle shutdown.

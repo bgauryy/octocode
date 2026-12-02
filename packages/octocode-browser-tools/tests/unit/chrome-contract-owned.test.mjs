@@ -29,7 +29,7 @@ import {
   chromeSchemaFor,
   chromeShapes,
   resolveGuideTopic,
-} from '../../dist/contract.js';
+} from '../../src/contract/chrome.ts';
 import { waitCondition } from '../../dist/engine/cdp-checks/plan-condition.mjs';
 
 const pkgRoot = join(import.meta.dirname, '../..');

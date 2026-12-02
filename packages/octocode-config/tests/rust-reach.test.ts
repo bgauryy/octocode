@@ -1,9 +1,19 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { BASE_CRATE, NATIVE_CRATES, withDispatchRoots } from '../scripts/tool-contract/rust.ts';
+import {
+  BASE_CRATE,
+  NATIVE_CRATES,
+  withDispatchRoots,
+} from '../scripts/tool-contract/rust.ts';
 import { toolNames } from '../scripts/tool-contract/rust-dispatch.ts';
 import {
   blankLiterals,
@@ -77,7 +87,9 @@ pub mod error {
 `;
 
 const declared = (rust: string): string[] =>
-  [...rust.matchAll(/^pub (?:struct|enum|type) (\w+)/gm)].flatMap(([, name]) => (name ? [name] : []));
+  [...rust.matchAll(/^pub (?:struct|enum|type) (\w+)/gm)].flatMap(([, name]) =>
+    name ? [name] : []
+  );
 
 describe('generated Rust reachability', () => {
   it('keeps the root types, what they name and their impls; drops the rest', () => {
@@ -85,7 +97,9 @@ describe('generated Rust reachability', () => {
     expect(declared(kept)).toEqual(['Root', 'RootMode', 'RootPath']);
     // An impl naming a dropped type goes with it and never keeps it.
     expect(kept).not.toMatch(/From\s*<\s*Unused/);
-    expect(kept).toContain('impl ::std::convert::From<RootPath> for ::std::string::String');
+    expect(kept).toContain(
+      'impl ::std::convert::From<RootPath> for ::std::string::String'
+    );
     expect(kept).toContain('impl ::std::str::FromStr for RootPath');
     // Default functions follow their types; generic ones and `error` stay.
     expect(kept).toContain('fn default_bool');
@@ -95,7 +109,10 @@ describe('generated Rust reachability', () => {
   });
 
   it('follows a type only through code, never through docs or literals', () => {
-    expect(declared(keepReachable(generated, new Set(['Unused'])))).toEqual(['Unused', 'Deeper']);
+    expect(declared(keepReachable(generated, new Set(['Unused'])))).toEqual([
+      'Unused',
+      'Deeper',
+    ]);
     expect(declared(keepReachable(generated, new Set()))).toEqual([]);
   });
 
@@ -106,17 +123,36 @@ describe('generated Rust reachability', () => {
     expect(blanked).not.toMatch(/[}{\][]/);
     expect(blanked).toContain("&'static str");
     expect(itemRanges(blankLiterals(generated)).length).toBeGreaterThan(0);
-    expect(() => classify('const X: i64 = 1;')).toThrow(/unexpected generated Rust item/);
+    expect(() => classify('const X: i64 = 1;')).toThrow(
+      /unexpected generated Rust item/
+    );
+  });
+
+  it('handles nested block comments and raw byte/C strings in blankLiterals', () => {
+    const source =
+      '/* outer /* inner */ still Unused */ let x = br#"Unused }"#; let y = cr##"Unused {"##; pub struct Keep;';
+    const blanked = blankLiterals(source);
+    expect(blanked).toHaveLength(source.length);
+    expect(blanked).not.toContain('Unused');
+    expect(blanked).toContain('pub struct Keep;');
   });
 
   it('emits exactly the types native names or reaches', () => {
     // The pinned header (comments and constants) and the generated dispatch
     // after typify's output (a trait, a constant table) are not typify output.
-    const file = readFileSync(resolve(packageRoot, 'contract/tool_types.rs'), 'utf8');
+    const file = readFileSync(
+      resolve(packageRoot, 'contract/tool_types.rs'),
+      'utf8'
+    );
     const rust = file
       .slice(0, file.indexOf('/// How a continuation moves'))
       .split('\n')
-      .filter(line => !line.startsWith('//') && !line.startsWith('pub const ') && !line.startsWith('pub use '))
+      .filter(
+        line =>
+          !line.startsWith('//') &&
+          !line.startsWith('pub const ') &&
+          !line.startsWith('pub use ')
+      )
       .join('\n');
     const roots = withDispatchRoots(
       nativeIdentifiers(NATIVE_CRATES),
@@ -127,15 +163,22 @@ describe('generated Rust reachability', () => {
     expect(declared(keepReachable(rust, roots))).toEqual(declared(rust));
     // The base file holds exactly what native names through the base crate,
     // and the types file declares none of it again.
-    const base = readFileSync(resolve(packageRoot, 'contract/tool_types_base.rs'), 'utf8')
+    const base = readFileSync(
+      resolve(packageRoot, 'contract/tool_types_base.rs'),
+      'utf8'
+    )
       .split('\n')
       .filter(line => !line.startsWith('//'))
       .join('\n');
     const baseRoots = namesThrough(NATIVE_CRATES, BASE_CRATE);
     expect(baseRoots.has('ErrorCode')).toBe(true);
     expect(declared(keepReachable(base, baseRoots))).toEqual(declared(base));
-    expect(declared(rust).filter(name => declared(base).includes(name))).toEqual([]);
-    expect(file).toContain(`pub use ::${BASE_CRATE}::{error, ${declared(base).join(', ')}};`);
+    expect(
+      declared(rust).filter(name => declared(base).includes(name))
+    ).toEqual([]);
+    expect(file).toContain(
+      `pub use ::${BASE_CRATE}::{error, ${declared(base).join(', ')}};`
+    );
   });
 });
 
@@ -145,13 +188,27 @@ describe('the base crate split', () => {
     try {
       mkdirSync(join(dir, 'github', 'src'), { recursive: true });
       mkdirSync(join(dir, 'target'));
-      writeFileSync(join(dir, 'github', 'src', 'lib.rs'), `use base::{Wait, Kind::Spacing, nested::{Deep}};
+      writeFileSync(
+        join(dir, 'github', 'src', 'lib.rs'),
+        `use base::{Wait, Kind::Spacing, nested::{Deep}};
 // base::InComment
-fn f() -> base :: Code { let _ = "base::InString"; base::Other::new() }`);
+fn f() -> base :: Code { let _ = "base::InString"; base::Other::new() }`
+      );
       writeFileSync(join(dir, 'target', 'skipped.rs'), 'use base::Built;');
-      expect([...namesThrough(dir, 'base')].sort()).toEqual(['Code', 'Kind', 'Other', 'Wait', 'nested']);
-      writeFileSync(join(dir, 'github', 'src', 'glob.rs'), 'use base::{Wait, *};');
-      expect(() => namesThrough(dir, 'base')).toThrow(/instead of importing \*/);
+      expect([...namesThrough(dir, 'base')].sort()).toEqual([
+        'Code',
+        'Kind',
+        'Other',
+        'Wait',
+        'nested',
+      ]);
+      writeFileSync(
+        join(dir, 'github', 'src', 'glob.rs'),
+        'use base::{Wait, *};'
+      );
+      expect(() => namesThrough(dir, 'base')).toThrow(
+        /instead of importing \*/
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

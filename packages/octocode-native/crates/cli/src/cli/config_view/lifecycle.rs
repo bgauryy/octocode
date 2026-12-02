@@ -1,4 +1,4 @@
-use super::browser::IsolatedWindow;
+use super::browser::{FallbackLaunchPage, IsolatedWindow};
 use super::{HEADER_TIMEOUT, State, Tokens, backend, handle, token};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -87,11 +87,16 @@ async fn serve(no_open: bool, idle_timeout: Duration, json_out: bool) -> Result<
     let isolated = window.is_some();
     let opened_at = tokio::time::Instant::now();
     announce(&url, idle_timeout, json_out, isolated, no_open);
-    let opener = async {
-        if no_open || isolated {
-            Ok(())
-        } else {
-            open_browser(&url).await
+    let fallback_page = if no_open || isolated {
+        None
+    } else {
+        Some(FallbackLaunchPage::create(&url).ok_or(())?)
+    };
+    let fallback_target = fallback_page.as_ref().map(|page| page.target().to_owned());
+    let opener = async move {
+        match fallback_target {
+            Some(target) => open_browser(&target).await,
+            None => Ok(()),
         }
     };
     tokio::pin!(opener);
@@ -171,6 +176,7 @@ async fn serve(no_open: bool, idle_timeout: Duration, json_out: bool) -> Result<
     {
         connections.shutdown().await;
     }
+    drop(fallback_page);
     if code == 5 { Err(()) } else { Ok(code) }
 }
 

@@ -4,7 +4,7 @@
 use octocode_native::runtime::ToolRuntime;
 use std::collections::BTreeMap;
 use std::ops::Deref;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -14,6 +14,19 @@ use tokio::sync::Notify;
 /// `serve --stdio`), matching [`octocode_runtime_base::execution::RequestLimits`]
 /// default pending capacity (`64`).
 pub(super) const MAX_CONNECTIONS: usize = 64;
+
+/// Additional queued/control connections accepted on `serve --socket` while all
+/// [`MAX_CONNECTIONS`] execution slots are busy, so burst callers queue instead
+/// of stampeding into cold in-process runtimes and `{"stop": true}` control
+/// frames are never dropped.
+#[cfg(unix)]
+pub(super) const MAX_QUEUED_CONNECTIONS: usize = 256;
+
+/// The form two spellings of one directory share (symlinks resolved), or
+/// the path as given when it cannot be resolved.
+pub(super) fn same_dir_form(dir: &Path) -> PathBuf {
+    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
 
 /// Memory-derived warm runtime capacity: scales from [`octocode_engine::memory::MEMORY`]
 /// (`1` slot per `16 MiB` of process budget, floor `16`) so multi-package
@@ -126,6 +139,7 @@ pub(super) struct ManagedRuntime {
 }
 
 impl ManagedRuntime {
+    #[cfg(test)]
     pub(super) fn new(runtime: ToolRuntime) -> Arc<Self> {
         Self::with_identity(runtime, String::new())
     }
@@ -222,18 +236,117 @@ impl Drop for RuntimeLease {
 }
 
 /// Bind `rooted` as the authoritative workspace root in `env`, stripping any
-/// inherited `WORKSPACE_ROOT` or `OCTOCODE_WORKSPACE_ROOT` (case-insensitively)
-/// so parent-process environment variables cannot override `req.root` or emit
-/// unknown-`OCTOCODE_*` warnings.
+/// inherited `WORKSPACE_ROOT` (case-insensitively) so parent-process
+/// environment variables cannot override `req.root` on Windows or Unix.
 pub(super) fn bind_workspace_root_env(env: &mut BTreeMap<String, String>, rooted: &Path) {
-    env.retain(|key, _| {
-        !key.eq_ignore_ascii_case("WORKSPACE_ROOT")
-            && !key.eq_ignore_ascii_case("OCTOCODE_WORKSPACE_ROOT")
-    });
+    env.retain(|key, _| !key.eq_ignore_ascii_case("WORKSPACE_ROOT"));
     env.insert(
         "WORKSPACE_ROOT".to_owned(),
         rooted.to_string_lossy().into_owned(),
     );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LayerStamp {
+    link: Option<octocode_engine::stamp::SourceStamp>,
+    target: Option<octocode_engine::stamp::SourceStamp>,
+    present: bool,
+    missing_not_found: bool,
+}
+
+impl LayerStamp {
+    fn of(path: &Path) -> Self {
+        if path.as_os_str().is_empty() {
+            return Self {
+                link: None,
+                target: None,
+                present: false,
+                missing_not_found: true,
+            };
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(link_meta) => {
+                let link = octocode_engine::stamp::SourceStamp::of(&link_meta);
+                let target = if link_meta.file_type().is_symlink() {
+                    std::fs::metadata(path)
+                        .ok()
+                        .and_then(|meta| octocode_engine::stamp::SourceStamp::of(&meta))
+                } else {
+                    link
+                };
+                Self {
+                    link,
+                    target,
+                    present: true,
+                    missing_not_found: false,
+                }
+            }
+            Err(err) => Self {
+                link: None,
+                target: None,
+                present: false,
+                missing_not_found: err.kind() == std::io::ErrorKind::NotFound,
+            },
+        }
+    }
+}
+
+/// The 4 configuration files (`home/.env`, `cwd/.octocode/.env`,
+/// `home/.octocoderc`, `cwd/.octocode/.octocoderc`) and their metadata stamps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ConfigStamps {
+    paths: [PathBuf; 4],
+    stamps: [LayerStamp; 4],
+    invalidated: bool,
+}
+
+impl ConfigStamps {
+    pub(super) fn capture(home: &Path, cwd: Option<&Path>) -> Self {
+        let rc = octocode_runtime_base::config::CONFIG_FILE_NAME;
+        let paths = [
+            home.join(".env"),
+            cwd.map(|dir| dir.join(".octocode").join(".env"))
+                .unwrap_or_default(),
+            home.join(rc),
+            cwd.map(|dir| dir.join(".octocode").join(rc))
+                .unwrap_or_default(),
+        ];
+        let stamps = std::array::from_fn(|i| LayerStamp::of(&paths[i]));
+        Self {
+            paths,
+            stamps,
+            invalidated: false,
+        }
+    }
+
+    pub(super) fn is_fresh(&self) -> bool {
+        !self.invalidated
+            && self
+                .paths
+                .iter()
+                .zip(&self.stamps)
+                .all(|(path, expected)| LayerStamp::of(path) == *expected)
+    }
+
+    pub(super) fn refresh(&mut self) {
+        self.stamps = std::array::from_fn(|i| LayerStamp::of(&self.paths[i]));
+        self.invalidated = false;
+    }
+
+    #[cfg(unix)]
+    pub(super) fn invalidate(&mut self) {
+        self.invalidated = true;
+    }
+
+    #[cfg(unix)]
+    pub(super) fn paths(&self) -> &[PathBuf; 4] {
+        &self.paths
+    }
+
+    #[cfg(unix)]
+    pub(super) fn missing_not_found(&self, index: usize) -> bool {
+        self.stamps[index].missing_not_found
+    }
 }
 
 #[cfg(test)]

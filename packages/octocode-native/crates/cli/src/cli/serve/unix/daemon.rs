@@ -5,13 +5,15 @@ mod drain;
 pub(super) mod request;
 
 use super::super::pool::{
-    MAX_CONNECTIONS, ManagedRuntime, Recent, RuntimeLease, default_runtime_capacity,
+    MAX_CONNECTIONS, MAX_QUEUED_CONNECTIONS, ManagedRuntime, Recent, RuntimeLease,
+    default_runtime_capacity,
 };
 use super::identity::{call_identity, env_digest};
 use super::same_dir_form;
 use super::sockets::remove_stale_sockets;
 use super::startup::Startup;
 use super::surface::Surface;
+#[cfg(test)]
 pub(super) use request::handle;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -32,6 +34,13 @@ pub(super) const MAX_REQUEST_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Pause after a failed accept (for example EMFILE) so the loop cannot spin.
 pub(super) const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Maximum time an accepted connection may stay silent before sending its
+/// request header line (`5 s` under `IDLE_EXIT`, clamped to `idle` in tests).
+const HEADER_READ_BOUND: std::time::Duration = match SOCKET_REFRESH.checked_div(3) {
+    Some(window) => window,
+    None => SOCKET_REFRESH,
+};
 
 /// `octocode-mcp serve --socket <path>`: answer requests until idle.
 pub(in crate::cli) async fn run(socket: &Path) -> u8 {
@@ -102,12 +111,14 @@ pub(super) struct Daemon {
     ops: SocketOps,
     touch_state: std::cell::Cell<TouchState>,
     count_refreshed_at: std::cell::Cell<Option<std::time::Instant>>,
-    /// A [`STOP`](super::sockets::STOP) request arrived.
+    /// A `{"stop": true}` request arrived.
     pub(super) stop: tokio::sync::Notify,
     /// Clients waiting for this server to stop ([`Daemon::wait_for_stop`]).
     stopped: drain::Waiters,
     /// When a call's or a waiting client's connection says it is alive.
     pub(super) pace: super::frames::Pace,
+    /// Bounded tool-execution concurrency (`MAX_CONNECTIONS`); `stop` frames bypass it.
+    pub(super) exec_slots: std::sync::Arc<tokio::sync::Semaphore>,
     /// The server stopped taking calls ([`serve_on`] left its accept loop).
     leaving: tokio::sync::watch::Sender<bool>,
 }
@@ -138,6 +149,7 @@ impl Daemon {
             stop: tokio::sync::Notify::new(),
             stopped: std::cell::RefCell::default(),
             pace: super::frames::Pace::SERVED,
+            exec_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)),
             leaving: tokio::sync::watch::Sender::new(false),
         }
     }
@@ -272,17 +284,28 @@ impl Daemon {
 /// it. Exit code 1 when it cannot serve; 0 after serving, or when another
 /// server answers on the socket.
 pub(super) async fn serve(socket: PathBuf, announce: impl FnOnce(&Startup) -> bool) -> u8 {
-    let claimed = claim(&socket).and_then(|(listener, ours)| {
-        listener
+    let claimed = claim(&socket).and_then(|claimed| {
+        let ClaimedSocket {
+            listener,
+            identity: ours,
+            lock,
+        } = claimed;
+        match listener
             .set_nonblocking(true)
             .and_then(|()| tokio::net::UnixListener::from_std(listener))
-            .map(|listener| (listener, ours))
-            .map_err(|error| {
+        {
+            Ok(listener) => Ok((listener, ours, lock)),
+            Err(error) => {
                 remove_if_ours(&socket, ours);
-                Startup::Unavailable(format!("cannot listen on {}: {error}", socket.display()))
-            })
+                lock.cleanup();
+                Err(Startup::Unavailable(format!(
+                    "cannot listen on {}: {error}",
+                    socket.display()
+                )))
+            }
+        }
     });
-    let (listener, ours) = match claimed {
+    let (listener, ours, lock) = match claimed {
         Ok(claimed) => claimed,
         Err(outcome) => {
             let _ = announce(&outcome);
@@ -293,14 +316,17 @@ pub(super) async fn serve(socket: PathBuf, announce: impl FnOnce(&Startup) -> bo
     // leaves before it reads a call.
     if !announce(&Startup::Ready) {
         remove_if_ours(&socket, ours);
+        lock.cleanup();
         return 1;
     }
     remove_stale_sockets(&socket);
     let daemon = std::rc::Rc::new(Daemon::new(socket.clone()));
     daemon.note_fresh_bind();
-    // Remove the socket only while it is still ours.
-    serve_on(listener, &daemon, IDLE_EXIT, || {
+    // Remove the socket and release `<socket>.lock` together while still ours.
+    serve_on(listener, &daemon, IDLE_EXIT, move || {
         remove_if_ours(&socket, ours);
+        lock.cleanup();
+        drop(lock);
     })
     .await;
     shut_down(&daemon).await;
@@ -329,7 +355,7 @@ pub(super) async fn shut_down(daemon: &Daemon) {
 }
 
 /// Accept connections until nothing has been asked for `idle`, a
-/// [`STOP`](super::sockets::STOP) request arrives, or the process gets
+/// `{"stop": true}` request arrives, or the process gets
 /// SIGTERM or SIGHUP. Only a connection that
 /// sends a request counts as asking: a probe that closes without one (a
 /// starting server looking for stale sockets), or one that stays open and
@@ -346,8 +372,16 @@ pub(super) async fn serve_on(
 ) {
     use std::rc::Rc;
     use std::sync::Arc;
-    let state = Rc::new(std::cell::Cell::new((0usize, std::time::Instant::now())));
-    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    // `(connected_streams, in_flight_calls, last_asked)`
+    let state = Rc::new(std::cell::Cell::new((
+        0usize,
+        0usize,
+        std::time::Instant::now(),
+    )));
+    let max_accepted = MAX_CONNECTIONS + MAX_QUEUED_CONNECTIONS;
+    let conn_slots = Arc::new(tokio::sync::Semaphore::new(max_accepted));
+    let header_window = idle.min(HEADER_READ_BOUND);
+    let current_uid = super::sockets::current_uid();
     let poll = idle.min(SOCKET_REFRESH);
     // A fixed schedule: connections arriving between checks do not move it.
     let mut check = tokio::time::interval_at(tokio::time::Instant::now() + poll, poll);
@@ -361,8 +395,8 @@ pub(super) async fn serve_on(
             () = signalled(&mut terminate) => break,
             () = signalled(&mut hangup) => break,
             _ = check.tick() => {
-                let (active, last) = state.get();
-                if active != 0 || last.elapsed() < idle {
+                let (connected, calls, last) = state.get();
+                if connected != 0 || calls != 0 || last.elapsed() < idle {
                     continue;
                 }
                 // A connection that was already queued when the check came
@@ -379,35 +413,62 @@ pub(super) async fn serve_on(
             tokio::time::sleep(ACCEPT_BACKOFF).await;
             continue;
         };
-        // Over the cap the connection is dropped here, so its client sees EOF.
-        let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
+        // Enforce same-UID peer credentials. On macOS XNU, a fire-and-forget
+        // `{"stop":true}` writer that already closed its fd before `accept()`
+        // returns `EINVAL` from `getsockopt(LOCAL_PEERCRED)`; such half-closed
+        // connections may ONLY deliver `{"stop":true}` (never tool calls).
+        let peer_verified = match stream.peer_cred() {
+            Ok(cred) if cred.uid() == current_uid => true,
+            Ok(_) => continue,
+            Err(_) => false,
+        };
+        // Bounded queued + active connection capacity; `stop` frames bypass `exec_slots`.
+        let Ok(permit) = Arc::clone(&conn_slots).try_acquire_owned() else {
             continue;
         };
+        let (connected, calls, last) = state.get();
+        state.set((connected + 1, calls, last));
         next_id += 1;
         let id = format!("serve-{next_id}");
         let (daemon, state) = (Rc::clone(daemon), Rc::clone(&state));
         tokio::task::spawn_local(async move {
             let _permit = permit;
-            // A connection is active from its request line on.
-            let asked = handle(&daemon, stream, id, || {
-                let (active, last) = state.get();
-                state.set((active + 1, last));
-            })
+            let outcome = request::handle_with_window(
+                &daemon,
+                stream,
+                id,
+                header_window,
+                peer_verified,
+                || {
+                    let (connected, calls, last) = state.get();
+                    state.set((connected, calls + 1, last));
+                },
+            )
             .await;
-            if asked {
-                let (active, _) = state.get();
-                state.set((active.saturating_sub(1), std::time::Instant::now()));
+            match outcome {
+                request::Outcome::Asked => {
+                    let (connected, calls, _) = state.get();
+                    state.set((
+                        connected.saturating_sub(1),
+                        calls.saturating_sub(1),
+                        std::time::Instant::now(),
+                    ));
+                }
+                request::Outcome::Stop | request::Outcome::Silent => {
+                    let (connected, calls, last) = state.get();
+                    state.set((connected.saturating_sub(1), calls, last));
+                }
             }
         });
     }
-    // A connection not yet accepted is refused, so its client runs in
-    // process; one that asked nothing closes; the calls taken finish first.
+    // A connection not yet accepted is refused, so its client retries or runs
+    // in process; one that asked nothing closes; the calls taken finish first.
     drop(listener);
     leave();
     daemon.leaving.send_replace(true);
-    daemon.tell_draining(state.get().0).await;
-    let all = octocode_engine::num::saturating_u32(MAX_CONNECTIONS);
-    let _ = daemon.telling_waiters(slots.acquire_many(all)).await;
+    daemon.tell_draining(state.get().1).await;
+    let all = octocode_engine::num::saturating_u32(max_accepted);
+    let _ = daemon.telling_waiters(conn_slots.acquire_many(all)).await;
 }
 
 /// A listener for `kind`, or `None` when the process cannot register one.
@@ -449,44 +510,93 @@ pub(super) fn restrict(socket: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
 }
 
-/// Bind the socket for this server: the listener and the bound file's
-/// identity ([`socket_identity`]), restricted to its owner. Otherwise the
-/// outcome to announce instead: [`Startup::Existing`] when a server answers
-/// on it, or why none can. A stale file nobody answers on is replaced.
-///
-/// The socket directory's lock is held from bind to restriction, so two
-/// servers starting at once never both bind: the one that waited finds the
-/// other's socket answering. A bound socket answers (from its backlog) once
-/// the lock is released.
-pub(super) fn claim(
-    socket: &Path,
-) -> Result<(std::os::unix::net::UnixListener, Option<(u64, u64)>), Startup> {
+/// A bound server listener, its `(device, inode)` identity, and its lifetime
+/// `<socket>.lock` exclusive `flock` guard.
+pub(super) struct ClaimedSocket {
+    pub(super) listener: std::os::unix::net::UnixListener,
+    pub(super) identity: Option<(u64, u64)>,
+    pub(super) lock: super::sockets::SocketLock,
+}
+
+/// Bind the socket for this server: the listener, the bound file's identity
+/// ([`socket_identity`]), and the open `<socket>.lock` guard held for the
+/// server's lifetime, restricted to its owner. Otherwise the outcome to
+/// announce instead: [`Startup::Existing`] when a server answers on it or holds
+/// `<socket>.lock`, or why none can. A stale socket nobody answers on is
+/// replaced only after verifying it is a Unix domain socket.
+pub(super) fn claim(socket: &Path) -> Result<ClaimedSocket, Startup> {
     use std::os::unix::net::{UnixListener, UnixStream};
     let failed = |what: &str, error: std::io::Error| {
         Startup::Unavailable(format!("cannot {what} {}: {error}", socket.display()))
     };
-    let dir = socket
-        .parent()
-        .ok_or_else(|| Startup::Unavailable(format!("{} has no directory", socket.display())))?;
-    let _locked = lock(dir).map_err(|error| failed("lock the directory of", error))?;
+    let dir = socket.parent().ok_or_else(|| {
+        Startup::Unavailable(format!(
+            "cannot bind {}: has no directory",
+            socket.display()
+        ))
+    })?;
+    let uid = super::sockets::current_uid();
+    if super::sockets::private_dir(dir, uid).is_none() {
+        return Err(Startup::Unavailable(format!(
+            "cannot bind {}: {} is not a private directory of this user",
+            socket.display(),
+            dir.display()
+        )));
+    }
+    let _dir_locked = lock(dir).map_err(|error| failed("lock the directory of", error))?;
+    let socket_lock = match super::sockets::SocketLock::try_acquire(socket) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => return Err(Startup::Existing),
+        Err(error) => {
+            if super::sockets::is_unix_socket(socket) && UnixStream::connect(socket).is_ok() {
+                return Err(Startup::Existing);
+            }
+            return Err(failed("bind", error));
+        }
+    };
     let listener = match UnixListener::bind(socket) {
         Ok(listener) => listener,
         Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
             if UnixStream::connect(socket).is_ok() {
+                socket_lock.cleanup();
                 return Err(Startup::Existing);
             }
-            std::fs::remove_file(socket).map_err(|error| failed("replace the stale", error))?;
-            UnixListener::bind(socket).map_err(|error| failed("bind", error))?
+            if !super::sockets::is_unix_socket(socket) {
+                socket_lock.cleanup();
+                return Err(Startup::Unavailable(format!(
+                    "cannot bind {}: existing path is not a socket",
+                    socket.display()
+                )));
+            }
+            if let Err(remove_err) = std::fs::remove_file(socket) {
+                socket_lock.cleanup();
+                return Err(failed("replace the stale", remove_err));
+            }
+            match UnixListener::bind(socket) {
+                Ok(listener) => listener,
+                Err(bind_err) => {
+                    socket_lock.cleanup();
+                    return Err(failed("bind", bind_err));
+                }
+            }
         }
-        Err(error) => return Err(failed("bind", error)),
+        Err(error) => {
+            socket_lock.cleanup();
+            return Err(failed("bind", error));
+        }
     };
     let ours = socket_identity(socket);
     // A socket whose mode is left to the umask is not served.
     if let Err(error) = restrict(socket) {
         remove_if_ours(socket, ours);
+        socket_lock.cleanup();
         return Err(failed("restrict", error));
     }
-    Ok((listener, ours))
+    Ok(ClaimedSocket {
+        listener,
+        identity: ours,
+        lock: socket_lock,
+    })
 }
 
 /// An exclusive lock on `dir`, held until the returned handle drops.

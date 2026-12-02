@@ -120,7 +120,7 @@ pub struct ToolRuntime {
     /// The sandbox workspace root (configured workspaceRoot, else host cwd).
     workspace_root: PathBuf,
     /// The retention sweep a long-lived host repeats; stops on close.
-    maintenance: super::maintenance::Periodic,
+    maintenance: Arc<super::maintenance::Periodic>,
 }
 
 /// Who makes one call. Both read the same JSON envelope; they differ in
@@ -165,6 +165,36 @@ impl ToolRuntime {
     }
     pub fn inspect_config(&self) -> config::ConfigInspectorData {
         config::inspector_data(&self.input, &self.config)
+    }
+
+    pub(super) fn clone_for_call(&self) -> Self {
+        Self {
+            requests: self.requests.clone(),
+            input: self.input.clone(),
+            config: Arc::clone(&self.config),
+            analysis_capabilities: self.analysis_capabilities.clone(),
+            limits: self.limits,
+            paths: Arc::clone(&self.paths),
+            security: Arc::clone(&self.security),
+            github_services: Arc::clone(&self.github_services),
+            provider_answers: self.provider_answers.clone(),
+            lsp_pool: Arc::clone(&self.lsp_pool),
+            owns_lsp_pool: self.owns_lsp_pool,
+            page_replays: Arc::clone(&self.page_replays),
+            cursors: Arc::clone(&self.cursors),
+            section_sessions: Arc::clone(&self.section_sessions),
+            availability: Arc::clone(&self.availability),
+            evaluator: self.evaluator.clone(),
+            clasify_available: self.clasify_available,
+            lsp_execution_config: Arc::clone(&self.lsp_execution_config),
+            lsp_answers: Arc::clone(&self.lsp_answers),
+            graph_rows: Arc::clone(&self.graph_rows),
+            graph_snapshots: Arc::clone(&self.graph_snapshots),
+            local_index: self.local_index.clone(),
+            saved_outlines: self.saved_outlines.clone(),
+            workspace_root: self.workspace_root.clone(),
+            maintenance: Arc::clone(&self.maintenance),
+        }
     }
 }
 

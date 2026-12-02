@@ -23,7 +23,16 @@ pub(super) fn enum_message(
         .filter(|meant| !meant.is_empty())
         .map(|meant| format!("use {}; ", quoted_choice(&meant)))
         .unwrap_or_default();
-    let sent = received.map_or_else(String::new, |value| format!(" {value}"));
+    const MAX_SHOWN_VALUE_CHARS: usize = 120;
+    let sent = received.map_or_else(String::new, |value| {
+        let rendered = value.to_string();
+        if rendered.chars().count() > MAX_SHOWN_VALUE_CHARS {
+            let shown: String = rendered.chars().take(MAX_SHOWN_VALUE_CHARS).collect();
+            format!(" {shown}...")
+        } else {
+            format!(" {rendered}")
+        }
+    });
     format!("Value{sent} is outside the allowed enum; {meant}allowed: {allowed}")
 }
 

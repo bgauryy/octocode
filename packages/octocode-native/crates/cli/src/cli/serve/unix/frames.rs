@@ -184,6 +184,18 @@ impl<W: AsyncWrite + Unpin> Frames<W> {
         self.finish().await
     }
 
+    /// Write a pre-formatted single-line JSON frame (`line`) without
+    /// re-serializing or double-escaping its payload.
+    pub(super) async fn send_raw_line(&mut self, mut line: Vec<u8>) -> Result<(), Gone> {
+        self.finish().await?;
+        if !line.ends_with(b"\n") {
+            line.push(b'\n');
+        }
+        self.line = line;
+        self.sent = 0;
+        self.finish().await
+    }
+
     /// Finish the line in flight and write the progress lines left in
     /// `backlog`: what the reply follows.
     pub(super) async fn drain(&mut self, backlog: &Backlog) -> Result<(), Gone> {

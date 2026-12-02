@@ -4,9 +4,9 @@ use octocode_runtime_base::config::RuntimeSurface;
 use std::time::Duration;
 
 #[test]
-fn bind_workspace_root_env_strips_parent_octocode_and_workspace_root_overrides() {
+fn bind_workspace_root_env_strips_parent_workspace_root_overrides() {
     let mut env = BTreeMap::from([
-        ("OCTOCODE_WORKSPACE_ROOT".to_owned(), "/stale-a".to_owned()),
+        ("Workspace_Root".to_owned(), "/stale-a".to_owned()),
         ("workspace_root".to_owned(), "/stale-b".to_owned()),
         ("PATH".to_owned(), "/usr/bin".to_owned()),
     ]);
@@ -15,7 +15,7 @@ fn bind_workspace_root_env_strips_parent_octocode_and_workspace_root_overrides()
         env.get("WORKSPACE_ROOT").map(String::as_str),
         Some("/fresh-repo")
     );
-    assert!(!env.contains_key("OCTOCODE_WORKSPACE_ROOT"));
+    assert!(!env.contains_key("Workspace_Root"));
     assert!(!env.contains_key("workspace_root"));
     assert_eq!(env.get("PATH").map(String::as_str), Some("/usr/bin"));
 }

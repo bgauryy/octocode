@@ -427,16 +427,30 @@ fn dotenv_values(text: &str) -> Vec<std::ops::Range<usize>> {
     values
 }
 
+/// Whether `path` names a dotenv file (or a backup copy of one) whose
+/// `KEY=value` assignments are redacted by [`dotenv_values_hidden`].
+pub fn is_dotenv_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| is_dotenv_file(&name.to_ascii_lowercase()))
+}
+
+/// Placeholder shown in place of a dotenv assignment value.
+pub fn dotenv_value_placeholder() -> String {
+    octocode_security::redaction_placeholder(DOTENV_VALUE)
+}
+
 /// Where a quoted `value` (a range of `text`, one line) that its line does
 /// not close ends: the line that holds the closing quote, without its
-/// trailing blanks. `None` when the value is not quoted, closes on its line,
-/// or no quote closes it.
+/// trailing blanks, or `text.len()` (fail-closed) when no closing quote
+/// appears before EOF. `None` when the value is not quoted or closes on its
+/// own line.
 fn multi_line_end(text: &str, value: std::ops::Range<usize>) -> Option<usize> {
     let quote = text
         .get(value.clone())?
         .chars()
         .next()
-        .filter(|c| matches!(c, '"' | '\''))?;
+        .filter(|c| matches!(c, '"' | '\'' | '`'))?;
     let closes = |from: usize| {
         let mut escaped = false;
         text.get(from..)?.char_indices().find_map(|(at, c)| {
@@ -445,7 +459,9 @@ fn multi_line_end(text: &str, value: std::ops::Range<usize>) -> Option<usize> {
             hit.then_some(from + at)
         })
     };
-    let closing = closes(value.start + 1)?;
+    let Some(closing) = closes(value.start + 1) else {
+        return Some(text.len());
+    };
     if closing < value.end {
         return None;
     }
@@ -500,9 +516,8 @@ fn dotenv_values_hidden<'a>(
     for value in &values {
         out.push_str(text.get(from..value.start).unwrap_or_default());
         out.push_str(&placeholder);
-        let breaks = text
-            .get(value.clone())
-            .unwrap_or_default()
+        let slice = text.get(value.clone()).unwrap_or_default();
+        let breaks = slice
             .split_inclusive('\n')
             .filter_map(|line| {
                 line.strip_suffix("\r\n")
@@ -511,7 +526,15 @@ fn dotenv_values_hidden<'a>(
             })
             .collect::<String>();
         out.push_str(&breaks);
-        replaced.push((value.clone(), placeholder.len() + breaks.len()));
+        // If a multi-line value runs to EOF without a trailing newline, keep
+        // a non-empty final line so `split_inclusive('\n').count()` matches.
+        let tail = if value.end == text.len() && !breaks.is_empty() && !slice.ends_with('\n') {
+            out.push_str(&placeholder);
+            placeholder.len()
+        } else {
+            0
+        };
+        replaced.push((value.clone(), placeholder.len() + breaks.len() + tail));
         from = value.end;
     }
     out.push_str(text.get(from..).unwrap_or_default());

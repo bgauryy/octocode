@@ -107,15 +107,22 @@ pub struct Admitted(Vec<String>);
 
 impl Admitted {
     /// The strings of `rows`. A clasify row's `content` and an astSearch
-    /// row's `code` are evidence the gate redacts, not text it admits, and a
-    /// saved row's private progress is state the gate leaves unjudged: none
-    /// is any part of it.
+    /// row's `code` are evidence the gate redacts, not text it admits, a saved
+    /// row's private progress is state the gate leaves unjudged, and path
+    /// fields (which the input gate admits even when a filename holds a
+    /// credential) plus any credential-shaped leaf are never admitted: none is
+    /// any part of it.
     pub fn of<'a>(rows: impl IntoIterator<Item = &'a CheckedQuery>) -> Self {
         fn leaves(value: &Value, out: &mut Vec<String>) {
             match value {
-                Value::String(text) if !text.is_empty() => out.push(text.clone()),
+                Value::String(text) if !text.is_empty() && !holds_credential(text) => {
+                    out.push(text.clone());
+                }
                 Value::Array(items) => items.iter().for_each(|item| leaves(item, out)),
-                Value::Object(fields) => fields.values().for_each(|field| leaves(field, out)),
+                Value::Object(fields) => fields
+                    .iter()
+                    .filter(|(key, _)| !PATH_FIELDS.contains(&key.as_str()))
+                    .for_each(|(_, field)| leaves(field, &mut *out)),
                 _ => {}
             }
         }
@@ -126,6 +133,7 @@ impl Admitted {
                     .iter()
                     .filter(|(key, _)| *evidence != Some(key.as_str()))
                     .filter(|(key, _)| !private.contains(key))
+                    .filter(|(key, _)| !PATH_FIELDS.contains(&key.as_str()))
                     .for_each(|(_, field)| leaves(field, &mut own)),
                 other => leaves(other, &mut own),
             }

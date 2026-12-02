@@ -136,6 +136,26 @@ fn protocol_error(tool: &str, error: &RuntimeError) -> ErrorData {
     ErrorData::internal_error(message, None)
 }
 
+/// Whether `version` is a dated MCP protocol version (`YYYY-...`) at or after
+/// `2026-07-28`; `"draft-*"` strings start with letters and never match.
+pub(super) fn uses_response_meta(version: &str) -> bool {
+    version
+        .as_bytes()
+        .get(..4)
+        .is_some_and(|year| year.iter().all(u8::is_ascii_digit))
+        && version >= ProtocolVersion::V_2026_07_28.as_str()
+}
+
+fn ensure_no_cursor(request: Option<PaginatedRequestParams>) -> Result<(), ErrorData> {
+    if request
+        .and_then(|params| params.cursor)
+        .is_some_and(|cursor| !cursor.is_empty())
+    {
+        return Err(ErrorData::invalid_params("Unknown cursor", None));
+    }
+    Ok(())
+}
+
 impl Handler {
     /// The response `_meta` a 2026-07-28 request is owed: the server's
     /// identity, which that era carries on every response instead of in an
@@ -143,7 +163,7 @@ impl Handler {
     fn response_meta(&self, context: &RequestContext<RoleServer>) -> Option<MetaObject> {
         let current = context
             .protocol_version()
-            .is_some_and(|version| version.as_str() >= ProtocolVersion::V_2026_07_28.as_str());
+            .is_some_and(|version| uses_response_meta(version.as_str()));
         current.then(|| self.server_meta.clone()).flatten()
     }
 }
@@ -155,9 +175,10 @@ impl ServerHandler for Handler {
 
     async fn list_tools(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        ensure_no_cursor(request)?;
         let mut result = ListToolsResult::with_all_items(self.tools.clone());
         result.meta = self.response_meta(&context);
         Ok(result)
@@ -165,9 +186,10 @@ impl ServerHandler for Handler {
 
     async fn list_resources(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
+        ensure_no_cursor(request)?;
         let tools = self.tools.iter().map(|tool| tool.name.as_ref());
         let mut result = ListResourcesResult::with_all_items(resources::list(tools));
         result.meta = self.response_meta(&context);
@@ -176,9 +198,10 @@ impl ServerHandler for Handler {
 
     async fn list_resource_templates(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        ensure_no_cursor(request)?;
         let tools = self.tools.iter().map(|tool| tool.name.as_ref());
         let mut result = ListResourceTemplatesResult::with_all_items(resources::templates(tools));
         result.meta = self.response_meta(&context);
@@ -188,7 +211,7 @@ impl ServerHandler for Handler {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let Some(contents) = resources::read(&request.uri, |name| {
             self.tools.iter().any(|tool| tool.name == name)
@@ -198,7 +221,9 @@ impl ServerHandler for Handler {
                 None,
             ));
         };
-        Ok(ReadResourceResult::new(vec![contents]).into())
+        let mut result = ReadResourceResult::new(vec![contents]);
+        result.meta = self.response_meta(&context);
+        Ok(result.into())
     }
 
     /// rmcp hands over any request its types could not read, a known method

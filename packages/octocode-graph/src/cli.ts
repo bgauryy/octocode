@@ -65,13 +65,26 @@ const runtimeCommands = new Set(
 export async function runGraphCli(args: readonly string[]): Promise<number> {
   const topic = args[0] === 'help' ? args[1] : args[0];
   if (runtimeCommands.has(topic)) {
-    if (
-      topic === 'channel' &&
-      (args[0] === 'help' || args.includes('--help') || args.includes('-h'))
-    ) {
-      process.stdout.write(
-        `Usage: ${graphCli('channel')}\n  ${COMMANDS.channel}\n`
-      );
+    if (topic === 'mcp' || topic === 'channel') {
+      if (
+        args[0] === 'help' ||
+        args.includes('--help') ||
+        args.includes('-h')
+      ) {
+        process.stdout.write(
+          `Usage: ${graphCli(topic)}\n  ${COMMANDS[topic]}\n`
+        );
+        return 0;
+      }
+      const extra = args.slice(1);
+      if (extra.length > 0) {
+        process.stderr.write(
+          `octocode-graph ${topic}: unexpected argument ${extra[0]}\nUsage: ${graphCli(topic)}\n`
+        );
+        return 2;
+      }
+      const { serve } = await import('./runtime/mcp-server.ts');
+      await serve(topic, { exitOnClose: false });
       return 0;
     }
     const entry = fileURLToPath(import.meta.resolve(`#graph-runtime/${topic}`));

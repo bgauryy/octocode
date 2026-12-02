@@ -350,7 +350,12 @@ impl LocalIndexStore {
                 drop(in_flight);
                 let mut done = existing.done.lock();
                 while !*done {
-                    existing.ready.wait(&mut done);
+                    if octocode_engine::deep_stack::caller_stopped() {
+                        return;
+                    }
+                    let _ = existing
+                        .ready
+                        .wait_for(&mut done, super::disk::CANCEL_SLICE);
                 }
                 return;
             }
@@ -383,7 +388,8 @@ impl LocalIndexStore {
                 self.mark_pack_hydrated(coord);
             }
             Err(_) => {
-                self.mark_pack_hydrated(coord);
+                // Transient I/O error (e.g. EMFILE): do not poison the pack as
+                // hydrated so a later lookup can retry once the error clears.
             }
         }
         drop(leader);
@@ -423,7 +429,10 @@ impl LocalIndexStore {
         };
 
         let pack_path = self.pack_path(coord);
-        read_existing_pack_into(&pack_path, &mut updates);
+        if let Err(err) = read_existing_pack_into(&pack_path, &mut updates) {
+            self.note_write_error(&err, now);
+            return;
+        }
 
         let groups: Vec<SubtreeDirEntries> = updates
             .into_iter()
@@ -528,19 +537,19 @@ impl IndexPersistence for LocalIndexStore {
     }
 }
 
-fn read_existing_pack_into(pack_path: &Path, merged: &mut DirtyPackMap) {
+fn read_existing_pack_into(pack_path: &Path, merged: &mut DirtyPackMap) -> std::io::Result<()> {
     match read_file_limited(pack_path, PACK_READ_LIMIT_BYTES) {
         Ok(Some(bytes)) => {
             let Some(view) = PackView::parse(&bytes) else {
                 let _ = std::fs::remove_file(pack_path);
-                return;
+                return Ok(());
             };
             for rec in view.entries() {
                 let (Some(dir_str), Some(name_str)) =
                     (view.dir_path(rec.dir_index.get()), view.entry_name(rec))
                 else {
                     let _ = std::fs::remove_file(pack_path);
-                    return;
+                    return Ok(());
                 };
                 let dir_path = PathBuf::from(dir_str);
                 if let Some(dir_map) = merged.get_mut(&dir_path)
@@ -557,18 +566,21 @@ fn read_existing_pack_into(pack_path: &Path, merged: &mut DirtyPackMap) {
                 }
                 let Some(existing) = view.materialize_persisted_entry(rec) else {
                     let _ = std::fs::remove_file(pack_path);
-                    return;
+                    return Ok(());
                 };
                 merged
                     .entry(dir_path)
                     .or_default()
                     .insert(existing.file_name.clone(), existing);
             }
+            Ok(())
         }
         Ok(None) => {
             let _ = std::fs::remove_file(pack_path);
+            Ok(())
         }
-        Err(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
     }
 }
 
@@ -860,11 +872,15 @@ fn prune_index_dir(index_root: &Path, max_bytes: u64, max_age: Duration, now: Sy
                         }
                     } else {
                         has_fresh_staging = true;
-                        if let Some(name) = child_path.file_name().and_then(|s| s.to_str())
-                            && let Some((prefix, _)) = name.split_once(".pack.")
-                        {
-                            fresh_staging_packs
-                                .insert(child_path.with_file_name(format!("{prefix}.pack")));
+                        if let Some(name) = child_path.file_name().and_then(|s| s.to_str()) {
+                            let trimmed = name.strip_prefix('.').unwrap_or(name);
+                            if let Some((prefix, _)) = trimmed
+                                .split_once(".pack-")
+                                .or_else(|| trimmed.split_once(".pack."))
+                            {
+                                fresh_staging_packs
+                                    .insert(child_path.with_file_name(format!("{prefix}.pack")));
+                            }
                         }
                     }
                 }
@@ -883,9 +899,20 @@ fn prune_index_dir(index_root: &Path, max_bytes: u64, max_age: Duration, now: Sy
                         .duration_since(pack_mtime)
                         .is_ok_and(|age| age > max_age)
                     {
-                        if std::fs::remove_file(&child_path).is_ok() {
-                            changed = true;
-                            remove_unlocked_pack_lock(&child_path);
+                        let lock_path = child_path.with_extension("pack.lock");
+                        if let Some(guard) = try_lock_existing_or_create(&lock_path) {
+                            if std::fs::remove_file(&child_path).is_ok() {
+                                changed = true;
+                                drop(guard);
+                                remove_unlocked_pack_lock(&child_path);
+                            }
+                        } else {
+                            surviving.push(SurvivingPack {
+                                modified: pack_mtime,
+                                bytes: meta.len(),
+                                path: child_path,
+                                ws_dir: ws_dir.clone(),
+                            });
                         }
                         continue;
                     }
@@ -942,16 +969,24 @@ fn prune_index_dir(index_root: &Path, max_bytes: u64, max_age: Duration, now: Sy
         });
         for pack in &surviving {
             if total_bytes > max_bytes {
+                let lock_path = pack.path.with_extension("pack.lock");
+                let Some(guard) = try_lock_existing_or_create(&lock_path) else {
+                    retained_ws.insert(pack.ws_dir.clone());
+                    continue;
+                };
                 match std::fs::remove_file(&pack.path) {
                     Ok(()) => {
                         total_bytes = total_bytes.saturating_sub(pack.bytes);
                         changed = true;
+                        drop(guard);
                         remove_unlocked_pack_lock(&pack.path);
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                         total_bytes = total_bytes.saturating_sub(pack.bytes);
+                        drop(guard);
                     }
                     Err(_) => {
+                        drop(guard);
                         retained_ws.insert(pack.ws_dir.clone());
                     }
                 }

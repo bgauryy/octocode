@@ -18,6 +18,8 @@ const health = (...args) => script('workspace-health.mjs', ...args);
 const yarn = (...args) => ['yarn', args];
 // A step that builds Rust holds a machine-wide build slot for its whole run (packages/octocode-native/scripts/build-slot.cjs).
 const slotted = ([command, args], options) => ['node', [path.join(NATIVE, 'scripts', 'build-slot.cjs'), '--', command, ...args], options];
+const TEST_TMP = path.join(ROOT, 'scripts', 'test-tmp.mjs');
+const withTestTmp = ([command, args], options) => ['node', [TEST_TMP, command, ...args], options];
 // Shared assets have a private workspace; skill folders remain independently installable.
 const skill = (rel, ...args) => ['node', [path.join(ROOT, 'skills', rel), ...args]];
 const skillChecks = () => [
@@ -43,6 +45,7 @@ const TASKS = {
   'build:ci': ['Resolution check, then release build without native', [script('prepublish.mjs'), health('run', 'build', '--parallel', ...CI_EXCLUDE)]],
   'build:publish': ['Resolution check, all-platform native build, MCP publish build', [script('prepublish.mjs'), yarn('workspace', '@octocodeai/octocode-native', 'build:all'), yarn('workspace', 'octocode-mcp', 'build')]],
   test: ['Run every workspace test script', [health('run', 'test')]],
+  'test:scripts': ['Dev task-runner, gate, pin, walk and provider script tests', [withTestTmp(['node', ['--test', 'skills-dev/octocode-dev/scripts/*.test.mjs', 'skills-dev/octocode-dev/scripts/providers/*.test.mjs']])]],
   'test:ci': ['Skill checks, the release build without native (the tests import dist/), then tests in parallel without native, each under its coverage floors when it declares test:coverage', () => [...skillChecks(), health('run', 'build', '--parallel', ...CI_EXCLUDE), health('run', 'test', '--parallel', '--prefer', 'test:coverage', ...CI_EXCLUDE)]],
   'test:dev': ['Focused Rust tests: the test:rust build, then only the test binaries asked for, side by side, in a build slot ([--crate tool-github]... [--lib] [--] [libtest filter, e.g. local_search::])', [['node', [path.join(NATIVE, 'scripts', 'rust-tests.cjs'), 'dev'], { cwd: NATIVE }]]],
   'skills:check': ['Skill lint, shared report viewer, skill script tests, and each skill workspace bundle check', () => [...skillChecks(), ...SKILLS_COMMON()]],
@@ -53,7 +56,7 @@ const TASKS = {
   bench: ['Benchmark harness on a round manifest (packages/octocode-benchmark/harness): run starts the sessions, judge grades them blind, analyze prints paired ratios with intervals and the ledger, replay compares the evidence two pinned binaries return, test runs the harness tests (<run|judge|analyze|replay|test> <manifest> [options]; each takes --help)', [['node', [path.join(ROOT, 'packages', 'octocode-benchmark', 'harness', 'bench.mjs')]]]],
   slots: ['Who holds each machine-wide Rust build slot now (pid, lane, command, time held)', [['node', [path.join(NATIVE, 'scripts', 'build-slot.cjs'), '--status']]]],
   // The whole release gate set as a dependency graph with one summary table (gates.mjs).
-  gates: ['Release gate set in one run: build:dev, then check, deny, shear, native script tests, docs:rust, contract check, config tests, docs:verify, skills:check and test:rust side by side (cargo queues on the build slots), then the sibling core tests and typecheck; one summary table, exit 1 on any failure', [script('gates.mjs')]],
+  gates: ['Release gate set in one run: build:dev, then check, deny, shear, native script tests, dev script tests, docs:rust, contract check, config tests, docs:verify, skills:check and test:rust side by side (cargo queues on the build slots), then the sibling core tests and typecheck; one summary table, exit 1 on any failure', [script('gates.mjs')]],
   'lint:rust': ['Local clippy ratchet: plain clippy plus production-only bans and lints, whose old findings may only shrink ([--write], [--adopt])', [script('rust-lint.mjs')]],
   lint: ['Oxlint baseline (the one oxlint run), then every workspace lint:own script', [OXLINT_BASELINE, health('run', 'lint:own', '--parallel')]],
   'lint:ci': ['Lint without native workspace scripts (the oxlint baseline still covers them)', [OXLINT_BASELINE, health('run', 'lint:own', ...CI_EXCLUDE)]],

@@ -185,7 +185,7 @@ function protocolPage(
     [key]: rows.slice(offset, end),
   };
   if (end >= rows.length) return page;
-  const directory = join(packageTmpDir(), 'protocol');
+  const directory = join(packageTmpDir(), 'protocol-cache');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const file = join(directory, `${key}-${randomUUID()}.json`);
   writeFileSync(file, JSON.stringify({ ...metadata, [key]: rows }), {
@@ -263,7 +263,7 @@ async function protocolInline(
     if (fits(full)) {
       process.stdout.write(`${JSON.stringify(full)}\n`);
     } else {
-      const directory = join(packageTmpDir(), 'protocol');
+      const directory = join(packageTmpDir(), 'protocol-cache');
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       const file = join(
         directory,
@@ -384,6 +384,7 @@ async function main(argv: string[]) {
   }
   const split = args.indexOf('--'),
     tail = split < 0 ? [] : args.slice(split + 1);
+  const isScript = command === 'script';
   const { opts, positional } = parse(
     split < 0 ? args : args.slice(0, split),
     [
@@ -396,8 +397,9 @@ async function main(argv: string[]) {
       '--offset',
       '--enable',
       '--scope',
+      ...(isScript ? ['--acknowledge'] : []),
     ],
-    [...commonBooleans, '--acknowledge']
+    [...commonBooleans, ...(isScript ? [] : ['--acknowledge'])]
   );
   const permitted: readonly string[] = isOwnKey(planInputs, command)
     ? planInputs[command]
@@ -407,8 +409,17 @@ async function main(argv: string[]) {
   for (const key of ['--plan', '--json', '--params', '--options'])
     if (opts[key] !== undefined && !permitted.includes(key))
       fail(`${command} does not accept ${key}`);
-  if (opts['--acknowledge'] && command !== 'cdp')
+  if (
+    opts['--acknowledge'] !== undefined &&
+    !['cdp', 'script'].includes(command)
+  )
     fail(`${command} does not accept --acknowledge`);
+  if (command === 'script') {
+    const ackText = optionValue(opts, '--acknowledge')?.trim();
+    if (ackText !== undefined && ackText.length < 8) {
+      fail('script --acknowledge requires a reason of at least 8 characters');
+    }
+  }
   for (const key of ['--enable', '--scope'])
     if (opts[key] !== undefined && command !== 'cdp')
       fail(`${command} does not accept ${key}`);
@@ -448,6 +459,10 @@ async function main(argv: string[]) {
     if (command === 'targets')
       return execSandbox(['--list-targets', ...runner], lockEnv);
     if (command === 'script') {
+      const ackText = optionValue(opts, '--acknowledge')?.trim();
+      if (ackText !== undefined && ackText.length < 8) {
+        fail('script --acknowledge requires a reason of at least 8 characters');
+      }
       if (!positional[0]) fail('script needs a module path');
       const file = resolve(positional[0]);
       if (!existsSync(file) || !/\.(mjs|js)$/.test(file))

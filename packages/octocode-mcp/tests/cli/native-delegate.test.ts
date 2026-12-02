@@ -49,6 +49,15 @@ describe('resolveNativeBin', () => {
     }
   });
 
+  it('rejects OCTOCODE_NATIVE_BIN when it points at a directory', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'native-bin-dir-'));
+    tempDirs.push(dir);
+    const resolved = await resolveNativeBin({ OCTOCODE_NATIVE_BIN: dir });
+    expect(resolved).toEqual({
+      error: expect.stringContaining('does not point at a regular file'),
+    });
+  });
+
   it('returns the explicit path when it exists', async () => {
     const bin = makeFakeBin('process.exit(0)');
     await expect(

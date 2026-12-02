@@ -413,7 +413,11 @@ test(
         for (const command of domain.commands ?? [])
           live.add(`${domain.domain}.${command.name}`);
       // Removed from Chrome, kept classified for older builds.
-      const removed = new Set(['Network.setRequestInterception']);
+      const removed = new Set([
+        'Network.setRequestInterception',
+        'Network.continueInterceptedRequest',
+        'Network.getResponseBodyForInterception',
+      ]);
       for (const { method } of CDP_POLICY_TABLE)
         assert.ok(
           live.has(method) || removed.has(method),

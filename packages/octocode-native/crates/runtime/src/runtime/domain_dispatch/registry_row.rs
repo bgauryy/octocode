@@ -42,7 +42,7 @@ impl DomainDispatcher {
         };
         let env = self.config.credential_env();
         let call = octocode_tool_packages::artifact_search::ArtifactCall {
-            deadline: octocode_runtime_base::execution::cancel::deadline_of(context),
+            deadline: registry_call_deadline(context, self.reply_budget),
             cancellation: context.cancellation.clone(),
             allow_private_registry: self.config.resolved.network.allow_private_registry,
             timeout: self.limits.network_timeout,
@@ -96,7 +96,7 @@ impl DomainDispatcher {
                 )),
             };
         let call = octocode_tool_packages::security_check::SecurityCall {
-            deadline: octocode_runtime_base::execution::cancel::deadline_of(context),
+            deadline: registry_call_deadline(context, self.reply_budget),
             cancellation: context.cancellation.clone(),
             timeout: self.limits.network_timeout,
             max_retries: self.limits.max_retries,
@@ -145,6 +145,16 @@ fn registry_row(tool: ToolId, query: &Value, answer: Result<Value, ArtifactError
             row
         }
     }
+}
+
+fn registry_call_deadline(
+    context: &ExecutionContext,
+    reply_budget: Option<std::time::Duration>,
+) -> std::time::Instant {
+    context
+        .deadline
+        .or_else(|| reply_budget.and_then(|budget| std::time::Instant::now().checked_add(budget)))
+        .unwrap_or_else(|| octocode_runtime_base::execution::cancel::deadline_of(context))
 }
 
 #[cfg(test)]

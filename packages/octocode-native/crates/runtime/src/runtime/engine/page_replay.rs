@@ -11,11 +11,14 @@ use octocode_runtime_base::response::pager::SavedPages;
 use octocode_runtime_base::response::result::ErrorClass;
 use octocode_runtime_base::security::{CheckedQuery, Sanitized};
 
-use octocode_runtime_base::cache::{CONTINUATION_IDLE, CacheClass};
+use octocode_runtime_base::cache::{CONTINUATION_IDLE, CacheClass, NotStored};
+use octocode_runtime_base::execution::ExecutionError;
 use octocode_runtime_base::id::ToolId;
 use octocode_tool_clasify::clasify::sections::PLAN_IDLE;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::sync::Arc;
 
 /// Immutable settled output. Page reads never consult its original sources.
@@ -174,7 +177,7 @@ impl PageReplayMemo {
         cursor: &Cursor,
         mut replay: PageReplay,
         deadline: std::time::Instant,
-    ) -> (Arc<PageReplay>, bool) {
+    ) -> Result<(Arc<PageReplay>, bool), ExecutionError> {
         // The saved request names files by their shown (redacted) names, as
         // the saved response does: a file named after a credential never
         // reaches the store by its true name.
@@ -194,13 +197,30 @@ impl PageReplayMemo {
         } else {
             &self.store
         };
-        store.put_until(
+        let (value, stored) = store.put_checked(
             deadline,
             Self::key(cursor, self.scope_of(tool)),
             replay,
             weight,
             retention_of(tool),
-        )
+        );
+        match stored {
+            Ok(()) => Ok((value, true)),
+            Err(NotStored::Cancelled) => Err(ExecutionError::Cancelled),
+            Err(NotStored::Refused | NotStored::Unlocked(None)) => Ok((value, false)),
+            Err(NotStored::Unlocked(Some(kind)))
+                if matches!(
+                    kind,
+                    std::io::ErrorKind::StorageFull
+                        | std::io::ErrorKind::QuotaExceeded
+                        | std::io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+            {
+                Err(ExecutionError::StorageUnavailable(kind.into()))
+            }
+            Err(NotStored::Unlocked(Some(_))) => Ok((value, false)),
+            Err(NotStored::Failed(kind)) => Err(ExecutionError::StorageUnavailable(kind.into())),
+        }
     }
 }
 
@@ -348,6 +368,66 @@ pub(super) fn source_changed() -> RuntimeError {
     )
 }
 
+/// Borrowed canonical JSON wrapper over [`Value`] (`Nulls::Drop`) that sorts
+/// object keys alphabetically and omits `null` object members without cloning
+/// or mutating `Value`.
+struct CanonicalDropNulls<'a>(&'a Value);
+
+impl Serialize for CanonicalDropNulls<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap, SerializeSeq};
+        match self.0 {
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+                self.0.serialize(serializer)
+            }
+            Value::Array(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(&Self(item))?;
+                }
+                seq.end()
+            }
+            Value::Object(map) => {
+                if map.keys().is_sorted() {
+                    let count = map.values().filter(|value| !value.is_null()).count();
+                    let mut out = serializer.serialize_map(Some(count))?;
+                    for (key, value) in map {
+                        if !value.is_null() {
+                            out.serialize_entry(key, &Self(value))?;
+                        }
+                    }
+                    out.end()
+                } else {
+                    let mut entries: Vec<(&str, &Value)> = map
+                        .iter()
+                        .filter(|(_, value)| !value.is_null())
+                        .map(|(k, v)| (k.as_str(), v))
+                        .collect();
+                    entries.sort_unstable_by_key(|&(k, _)| k);
+                    let mut out = serializer.serialize_map(Some(entries.len()))?;
+                    for (key, value) in entries {
+                        out.serialize_entry(key, &Self(value))?;
+                    }
+                    out.end()
+                }
+            }
+        }
+    }
+}
+
+struct CanonicalQueries<'a>(&'a [CheckedQuery]);
+
+impl Serialize for CanonicalQueries<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for query in self.0 {
+            seq.serialize_element(&CanonicalDropNulls(query))?;
+        }
+        seq.end()
+    }
+}
+
 /// Identity of an executed batch: validated rows in canonical key order,
 /// original input indices and request credential. The surface (CLI or MCP) is
 /// no part of it: one saved page resumes on either. The saved handle
@@ -358,19 +438,24 @@ pub(super) fn page_replay_key(
     indices: &[usize],
     credential: Option<&octocode_github::ResolvedCredential>,
 ) -> [u8; 32] {
+    #[derive(Serialize)]
+    struct ReplayIdentity<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+        indices: &'a [usize],
+        queries: CanonicalQueries<'a>,
+        tool: &'a str,
+    }
+
     // A request-supplied token partitions replays: one caller's page never
     // answers another caller's continuation.
     let credential = credential
         .map(|credential| octocode_engine::digest::sha256(credential.expose_secret().as_bytes()));
-    let identity = json!({
-        "tool": tool,
-        "queries": queries,
-        "indices": indices,
-        "credential": credential,
-    });
-    octocode_engine::digest::sha256_digest(
-        octocode_engine::digest::canonical_json(identity, octocode_engine::digest::Nulls::Drop)
-            .to_string()
-            .as_bytes(),
-    )
+    let identity = ReplayIdentity {
+        credential,
+        indices,
+        queries: CanonicalQueries(queries),
+        tool,
+    };
+    octocode_engine::digest::json_sha256(&identity).unwrap_or_default()
 }

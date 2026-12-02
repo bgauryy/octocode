@@ -42,7 +42,7 @@ With `waitForDebuggerOnStart: true`, enable domains and call `Runtime.runIfWaiti
 
 ## Safety policy
 
-`cdp-policy.mts` requires `acknowledge: true` for the methods below (plus `Target.sendMessageToTarget` inner messages and deprecated `redirect` twins); unlisted read/diagnostic methods and viewport/media/CPU/touch/locale emulation run freely. Host `script` modules hard-block `Browser.close`, `Browser.crash`, `Browser.crashGpuProcess`, `Page.crash`, `Page.close`, `Security.setIgnoreCertificateErrors`, `Target.setRemoteLocations`, `Target.exposeDevToolsProtocol`, and `Target.sendMessageToTarget`.
+`cdp-policy.mts` requires `acknowledge: true` for the methods below (plus `Target.sendMessageToTarget` inner messages and deprecated `redirect` twins); unlisted read/diagnostic methods and viewport/media/CPU/touch/locale emulation run freely. Host `script` modules hard-block `Browser.close`, `Browser.crash`, `Browser.crashGpuProcess`, `Page.crash`, `Page.close`, `Security.setIgnoreCertificateErrors`, `Target.setRemoteLocations`, `Target.exposeDevToolsProtocol`, `Target.sendMessageToTarget`, and `WebMCP.invokeTool`.
 
 | Method | Why |
 |---|---|
@@ -195,6 +195,12 @@ With `waitForDebuggerOnStart: true`, enable domains and call `Runtime.runIfWaiti
 | `Tethering.bind` | opens or closes a port on the host that reaches the browser |
 | `Tethering.unbind` | opens or closes a port on the host that reaches the browser |
 | `FileSystem.getDirectory` | reads a directory handle of the file system |
+| `DOM.setFileInputFiles` | attaches local host files to page file inputs |
+| `Network.getRequestPostData` | reads request POST bodies which may contain credentials |
+| `Network.continueInterceptedRequest` | modifies or redirects live network requests |
+| `Network.getResponseBodyForInterception` | reads intercepted network response bodies |
+| `Fetch.enable` | intercepts browser network traffic |
+| `Runtime.addBinding` | exposes host bindings into page JS context |
 
 ### Restricted URL schemes
 

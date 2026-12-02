@@ -135,3 +135,39 @@ fn stamped_passes_share_clean_and_redacted_judgments_across_tools_and_invalidate
     assert!(!updated_judged.is_redacted());
     assert_eq!(scanned() - before, updated_src.len());
 }
+
+#[test]
+fn inodeless_stamps_verify_content_digest_on_same_size_same_mtime_overwrite() {
+    let security = ContentSecurity::new();
+    let root = tempfile::tempdir().expect("fixture");
+    let path = root.path().join("inodeless.rs");
+    let secret = token();
+    let secret_src = format!("pub const TOKEN: &str = \"{secret}\";\n");
+    let clean_src = format!(
+        "pub const TOKEN: &str = \"{}\";\n",
+        "x".repeat(secret.len())
+    );
+    assert_eq!(clean_src.len(), secret_src.len());
+
+    let inodeless = octocode_engine::stamp::SourceStamp {
+        size: clean_src.len() as u64,
+        modified_ns: 42_000,
+        changed_ns: 32,
+        inode: 0,
+    };
+
+    // Seed STAMPED_PASSES with the clean source at `inode == 0`.
+    assert!(redacted_text_stamped(&clean_src, &path, Some(inodeless), &security).is_none());
+    assert!(!judged_text_stamped(&clean_src, &path, Some(inodeless), &security).is_redacted());
+
+    // Overwriting with a secret of the exact same byte length and identical
+    // inodeless stamp MUST NOT reuse the clean pass and leak the raw secret.
+    let redacted = redacted_text_stamped(&secret_src, &path, Some(inodeless), &security)
+        .expect("secret overwrite must be redacted");
+    assert!(redacted.is_redacted());
+    assert!(!redacted.lines(1, 1).expect("line 1").contains(&secret));
+
+    let fetched = scanned_whole_stamped(&secret_src, &path, Some(inodeless), &security);
+    assert!(!fetched.contains(&secret), "{fetched}");
+    assert!(known_settled_lines(&path, inodeless).is_none());
+}

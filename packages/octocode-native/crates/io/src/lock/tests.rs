@@ -176,3 +176,65 @@ fn dropping_the_guard_releases_the_lock() {
     ));
     drop(again);
 }
+
+#[cfg(unix)]
+#[test]
+fn symlink_lock_paths_are_refused_on_open_and_remove_unheld() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target.txt");
+    std::fs::write(&target, b"keep").unwrap();
+    let link = dir.path().join("linked.lock");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    assert!(open_lock_file(&link).is_err());
+    assert!(matches!(
+        lock_path_within(&link, Duration::ZERO, Duration::from_millis(5)),
+        Err(LockError::Io(_))
+    ));
+    assert!(!remove_unheld(&link, || true));
+    assert!(link.symlink_metadata().is_ok());
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_unheld_removes_idle_regular_lock_and_respects_held_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("entry.lock");
+    let held = lock_path_within(&path, Duration::from_secs(1), Duration::from_millis(5)).unwrap();
+    assert!(!remove_unheld(&path, || true));
+    assert!(path.exists());
+    drop(held);
+    assert!(!remove_unheld(&path, || false));
+    assert!(path.exists());
+    assert!(remove_unheld(&path, || true));
+    assert!(!path.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn lock_path_within_respects_its_deadline_under_continuous_path_churn() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("churn.lock");
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let path_ref = &path;
+        let stop_ref = &stop;
+        let churner = scope.spawn(move || {
+            while !stop_ref.load(Ordering::Relaxed) {
+                let _ = std::fs::remove_file(path_ref);
+            }
+        });
+        let started = Instant::now();
+        for _ in 0..8 {
+            let outcome =
+                lock_path_within(&path, Duration::from_millis(20), Duration::from_millis(5));
+            assert!(matches!(outcome, Ok(_) | Err(LockError::Busy)));
+        }
+        stop.store(true, Ordering::Relaxed);
+        churner.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+    });
+}

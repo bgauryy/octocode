@@ -356,6 +356,21 @@ pub fn resolve_config(input: &ConfigInput) -> ConfigOutput {
     };
     diagnostics.extend(unknown_tool_names(&resolved, &source_path));
     diagnostics.extend(preset_overrides(&resolved, &setting_sources, &source_path));
+    if input.runtime_surface == RuntimeSurface::Mcp
+        && resolved.tools.preset == ToolPreset::Default
+        && resolved.tools.enabled.as_ref().is_some_and(Vec::is_empty)
+    {
+        diagnostics.push(ConfigDiagnostic {
+            severity: Severity::Warning,
+            code: EMPTY_TOOLS_ENABLED_CODE.into(),
+            field_path: Some(field::TOOLS_ENABLED.path.into()),
+            message: format!(
+                "{} is an empty list: no tools will be exposed on MCP",
+                field::TOOLS_ENABLED.display_name()
+            ),
+            source_path: source_path(field::TOOLS_ENABLED),
+        });
+    }
     // Diagnostics are data returned to tools and printed before an output
     // envelope exists. Scrub once here for both JSON and startup stderr;
     // source_path remains the exact filesystem locator.

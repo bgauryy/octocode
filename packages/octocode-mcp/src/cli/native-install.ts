@@ -9,10 +9,16 @@
 // version. A hard link shares the platform package's file and stays valid if
 // that package is removed later; a copy stands in where linking is refused.
 import {
+  accessSync,
   chmodSync,
+  closeSync,
+  constants as fsConstants,
   copyFileSync,
   linkSync,
+  lstatSync,
+  openSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
 } from 'node:fs';
@@ -36,23 +42,60 @@ export interface InstallOptions {
   version: string | undefined;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  arch?: string;
   resolveNative?: () => string;
   link?: (from: string, to: string) => void;
   /** What `bin --version` prints. */
   run?: (bin: string) => string;
 }
 
+const SHIM_PROBE_BYTES = 1024;
+
+/** True when an adjacent `.bin/octocode-mcp` regular file is a `#!` script that invokes `node`. */
+function hasNodeBinShim(packageRoot: string): boolean {
+  for (const rel of ['../.bin/octocode-mcp', '../../.bin/octocode-mcp']) {
+    const candidate = join(packageRoot, rel);
+    try {
+      const stat = lstatSync(candidate);
+      if (stat.isSymbolicLink() || !stat.isFile()) continue;
+      const fd = openSync(candidate, 'r');
+      try {
+        const buf = Buffer.alloc(SHIM_PROBE_BYTES);
+        const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+        const head = buf.subarray(0, bytesRead).toString('utf8');
+        if (head.startsWith('#!') && /\bnode\b/.test(head)) {
+          return true;
+        }
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      // Absent or unreadable shim.
+    }
+  }
+  return false;
+}
+
+function isExecutable(filePath: string): boolean {
+  try {
+    accessSync(filePath, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Why the bin must stay a Node script here, or undefined when it may be the
  * native binary: only an installed copy (inside a node_modules tree) may be
  * swapped, never the workspace source package; Windows bin shims (`.cmd`, `.ps1`) run their target with
- * Node, Yarn 2+ runs every package bin through Node, and a pnpm global
- * install keeps the `node` shim it wrote for the stub: pnpm rewrites the
- * project's shims after a script approval but not the global bin's, so the
- * swapped binary would run as `node <binary>`.
+ * Node, Yarn 2+ runs every package bin through Node, and a pnpm global/dlx
+ * install or existing node-invoking `.bin` shim keeps the `node` shim it wrote
+ * for the stub, so the swapped binary would run as `node <binary>`.
  */
 function nodeRequired(
   platform: NodeJS.Platform,
+  arch: string,
   env: NodeJS.ProcessEnv,
   packageRoot: string
 ): string | undefined {
@@ -60,15 +103,29 @@ function nodeRequired(
     return 'a source checkout, not an installed copy';
   }
   if (platform === 'win32') return 'Windows bin shims start Node';
-  const yarn = /\byarn\/(\d+)/.exec(env.npm_config_user_agent ?? '');
+  const ua = env.npm_config_user_agent ?? '';
+  const yarn = /\byarn\/(\d+)/.exec(ua);
   if (yarn && Number(yarn[1]) >= 2) {
     return `Yarn ${yarn[1]} runs package bins through Node`;
   }
   if (
-    /\bpnpm\//.test(env.npm_config_user_agent ?? '') &&
-    /[\\/]global[\\/]v\d+[\\/]/.test(packageRoot)
+    /\bpnpm\//.test(ua) &&
+    (/[\\/]global[\\/]v\d+[\\/]/.test(packageRoot) ||
+      env.npm_config_global === 'true')
   ) {
     return 'pnpm global bin shims start Node';
+  }
+  if (/[\\/]dlx[\\/]/.test(packageRoot)) {
+    return 'dlx bin shims start Node';
+  }
+  if (env.npm_config_os && env.npm_config_os !== platform) {
+    return `cross-installing for os=${env.npm_config_os}`;
+  }
+  if (env.npm_config_cpu && env.npm_config_cpu !== arch) {
+    return `cross-installing for cpu=${env.npm_config_cpu}`;
+  }
+  if (hasNodeBinShim(packageRoot)) {
+    return 'adjacent .bin shim invokes Node';
   }
   return undefined;
 }
@@ -90,11 +147,12 @@ export function installNativeBin({
   version,
   env = process.env,
   platform = process.platform,
+  arch = process.arch,
   resolveNative = resolver.resolveNativeBinaryPath,
   link = linkSync,
   run,
 }: InstallOptions): InstallOutcome {
-  const blocked = nodeRequired(platform, env, packageRoot);
+  const blocked = nodeRequired(platform, arch, env, packageRoot);
   if (blocked) return { bin: 'node', reason: blocked, expected: true };
   if (!version) {
     return { bin: 'node', reason: 'no pinned native version', expected: false };
@@ -105,9 +163,18 @@ export function installNativeBin({
     const bin = declaredBin(packageRoot);
     staged = join(dirname(bin), `.octocode.${process.pid}.tmp`);
     rmSync(staged, { force: true });
+    let linked = false;
     try {
-      link(native, staged);
+      const canHardLink =
+        link !== linkSync || platform === 'win32' || isExecutable(native);
+      if (canHardLink) {
+        link(native, staged);
+        linked = true;
+      }
     } catch {
+      // Fall through to copy + chmod when linking is refused.
+    }
+    if (!linked) {
       copyFileSync(native, staged);
       chmodSync(staged, 0o755);
     }

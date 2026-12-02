@@ -63,6 +63,13 @@ impl AuthBackend for SystemBackend<'_> {
         budget: &RequestBudget,
         refused: &(dyn Fn(&str) -> bool + Sync),
     ) -> Result<Option<secrecy::SecretString>, ProviderError> {
-        super::super::discovery::gh_token(host, self.config.effective_env(), budget, refused).await
+        let env = self.config.credential_env();
+        super::super::discovery::gh_token(
+            host,
+            env.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+            budget,
+            refused,
+        )
+        .await
     }
 }

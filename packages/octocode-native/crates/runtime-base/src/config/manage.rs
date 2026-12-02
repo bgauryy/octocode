@@ -1,10 +1,11 @@
 //! Management uses generated field metadata and never returns stored secret values.
+use super::edit::{reject_symlinked_parent, replace_private_config_scoped};
 use super::resolver::{parse_candidate, workspace_file_allowed, workspace_setting_allowed};
 use super::validation::{get_path, is_http_url, url_embeds_secret, validate_field};
 use super::{
     CONFIG_FIELDS, ConfigFieldKind, ConfigFieldSpec, ConfigOutput, KNOWN_ENV, SettingSource,
     config_revision, edit_config_json, get_config_value, parse_config_json, parse_env,
-    read_private_config, replace_private_config,
+    read_private_config,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -133,6 +134,9 @@ pub fn edit_setting(
         (None, None) if declared(key) => return Err(unknown()),
         (Some(_) | None, None) => {}
     }
+    if workspace {
+        reject_symlinked_parent(path)?;
+    }
     let original = read_private_config(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::InvalidInput {
             error
@@ -165,7 +169,7 @@ pub fn edit_setting(
             body = edit_config_json(&body, &parts[..depth], None).map_err(invalid)?;
         }
     }
-    replace_private_config(path, revision, &body, false)
+    replace_private_config_scoped(path, revision, &body, false, workspace)
         .map(|(changed, _)| match (changed, field) {
             (false, _) => SettingEdit::Unchanged,
             (true, Some(_)) => SettingEdit::Changed,
@@ -307,8 +311,23 @@ pub fn inspect_management(config: &ConfigOutput, workspace: &Path) -> Value {
             SettingSource::Default => "default",
         };
         let env_key = matches!(source, "process" | "homeEnv" | "workspaceEnv").then(|| field.env_name()).flatten();
-        let workspace_allowed=workspace_file_allowed(field);
-        let workspace_narrow_values=field.values.iter().filter(|value| !workspace_allowed && workspace_setting_allowed(field,&json!(value))).copied().collect::<Vec<_>>();
+        let workspace_allowed = workspace_file_allowed(field);
+        let workspace_narrow_values: Vec<String> = if workspace_allowed {
+            Vec::new()
+        } else if field.kind == ConfigFieldKind::Boolean {
+            [false, true]
+                .into_iter()
+                .filter(|&value| workspace_setting_allowed(field, &Value::Bool(value)))
+                .map(|value| if value { "true" } else { "false" }.to_owned())
+                .collect()
+        } else {
+            field
+                .values
+                .iter()
+                .filter(|value| workspace_setting_allowed(field, &json!(value)))
+                .map(|value| (*value).to_owned())
+                .collect()
+        };
         json!({"key":field.path,"value":shown(field,get_config_value(&config.resolved,field.path)),"homeValue":shown(field,home.cloned()),"workspaceValue":shown(field,project.cloned()),"homeSet":home_saved.is_some(),"workspaceSet":workspace_saved.is_some(),"source":source,"envKey":env_key,"workspaceAllowed":workspace_allowed,"workspaceNarrowValues":workspace_narrow_values})
     }).collect::<Vec<_>>();
     let credential_settings = CONFIG_FIELDS

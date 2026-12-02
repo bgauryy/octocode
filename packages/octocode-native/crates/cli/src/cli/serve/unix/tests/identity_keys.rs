@@ -303,6 +303,12 @@ fn different_versions_do_not_share_a_server() {
         file_identity(&meta, "20.2.0"),
         file_identity(&meta, "20.2.0")
     );
+    let built = file_identity(&meta, "20.2.0").expect("file identity");
+    assert!(built.contains(env!("OCTOCODE_BUILD_IDENTITY")), "{built}");
+    assert!(
+        built.contains(octocode_contract_types::TOOL_TYPES_CONTRACT_FINGERPRINT),
+        "{built}"
+    );
 }
 
 /// A symlink to the binary, and a spelling of its path through `..`, key

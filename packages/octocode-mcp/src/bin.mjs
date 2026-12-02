@@ -4,4 +4,7 @@
 // native binary when it can, so the command then runs without Node. A dynamic
 // import loads the launcher whether Node reads this extensionless file as an
 // ES module or as CommonJS.
-void import('../dist/index.js');
+import('../dist/index.js').catch(err => {
+  process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+  process.exitCode = 5;
+});

@@ -114,6 +114,28 @@ fn remember(asked: GhAsked, stamp: octocode_engine::stamp::SourceStamp, token: &
     );
 }
 
+fn is_unsafe_subprocess_env(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper.starts_with("LD_")
+        || upper.starts_with("DYLD_")
+        || matches!(
+            upper.as_str(),
+            "BASH_ENV"
+                | "ENV"
+                | "CDPATH"
+                | "IFS"
+                | "GCONV_PATH"
+                | "GLIBC_TUNABLES"
+                | "HOSTALIASES"
+                | "LOCALDOMAIN"
+                | "RES_OPTIONS"
+                | "PYTHONSTARTUP"
+                | "PERL5OPT"
+                | "RUBYOPT"
+                | "NODE_OPTIONS"
+        )
+}
+
 /// The token gh holds for `host`. One gh answered before under the same
 /// login state is reused, unless `refused` (GitHub rejected it): a token
 /// rotated in the keyring without a `hosts.yml` write is asked for again.
@@ -135,6 +157,7 @@ pub(super) async fn gh_token<'a>(
     }
     env.remove("GH_ENTERPRISE_TOKEN");
     env.remove("GITHUB_ENTERPRISE_TOKEN");
+    env.retain(|key, _| !is_unsafe_subprocess_env(key));
     let (asked, stamp) = GhAsked::of(host, &env);
     if let Some(stamp) = &stamp
         && let Some(token) = remembered(&asked, stamp)

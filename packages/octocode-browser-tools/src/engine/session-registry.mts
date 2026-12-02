@@ -8,8 +8,51 @@ import {
   writeFileSync,
 } from 'fs';
 import { homedir } from 'os';
-import { dirname, join } from 'path';
+import { dirname, join, resolve } from 'path';
 import { OCTOCODE_DIR, PACKAGE_TMP, cdpHttp } from './engine-io.mjs';
+
+type OctocodeConfigMod = {
+  getOctocodeHome?: (env?: Record<string, string | undefined>) => string;
+  propagateOctocodeEnv?: (opts?: { cwd?: string; trusted?: boolean }) => void;
+};
+
+async function loadOctocodeConfig(): Promise<OctocodeConfigMod | undefined> {
+  for (const rel of ['./octocode-config.mjs', './engine/octocode-config.mjs']) {
+    try {
+      const url = new URL(rel, import.meta.url);
+      return (await import(url.href)) as OctocodeConfigMod;
+    } catch {
+      // Running directly from src/ (unbuilt) or a stubbed fixture without octocode-config.mjs.
+    }
+  }
+  return undefined;
+}
+
+const octocodeConfig = await loadOctocodeConfig();
+
+/** Resolves the Octocode home directory via `@octocodeai/config` (`OCTOCODE_HOME` -> `~/.octocode`). */
+export function resolveOctocodeHome(
+  env: Record<string, string | undefined> = process.env
+): string {
+  if (octocodeConfig?.getOctocodeHome) {
+    return octocodeConfig.getOctocodeHome(env);
+  }
+  const base = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+  const override = env.OCTOCODE_HOME?.trim();
+  if (override) {
+    if (override === '~') return resolve(base);
+    if (override.startsWith('~/') || override.startsWith('~\\')) {
+      return resolve(join(base, override.slice(2)));
+    }
+    return resolve(override);
+  }
+  return join(base, OCTOCODE_DIR);
+}
+
+/** Propagates Octocode `.env` / `OCTOCODE_HOME` into `process.env` when `octocode-config.mjs` is present. */
+export function propagateOctocodeEnvIfAvailable(cwd = process.cwd()): void {
+  octocodeConfig?.propagateOctocodeEnv?.({ cwd, trusted: true });
+}
 
 export const STATE_SUBPATH = [OCTOCODE_DIR, ...PACKAGE_TMP, 'browser-state'];
 export const DEFAULT_PORT = '9222';
@@ -132,10 +175,10 @@ export function clearMatchingActiveSession(stateDir: string, port: string) {
 /** Machine-level session backup path so orphaned browsers survive deletion of a scratch workspace directory. */
 export function machineSessionFile(port: string): string | null {
   const override = process.env.OCTO_MACHINE_SESSION_DIR?.trim();
-  const home = process.env.HOME || homedir();
+  const octocodeHome = resolveOctocodeHome();
   const dir =
     override ||
-    (home ? join(home, OCTOCODE_DIR, 'chrome-devtools', 'sessions') : '');
+    (octocodeHome ? join(octocodeHome, 'chrome-devtools', 'sessions') : '');
   return dir ? join(dir, `cdp-session-${port}.json`) : null;
 }
 

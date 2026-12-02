@@ -46,18 +46,18 @@ fn independent_batches_fan_out_one_thread_per_query_and_classification_stays_ord
 fn sixteen_row_batch_never_exceeds_configured_width_in_active_workers() {
     let queries = (0_usize..16).collect::<Vec<_>>();
     let cores_width = batch_width(ToolId::LocalSearch, queries.len());
-    for (width, use_cpu_pool) in [(4_usize, false), (cores_width, true)] {
+    for width in [4_usize, cores_width] {
         let cancel = BatchCancel::detached();
         let active = AtomicUsize::new(0);
         let peak = AtomicUsize::new(0);
         let gate = (Mutex::new(0_usize), Condvar::new());
 
-        let rows = run_batch_cancelled(width, use_cpu_pool, &queries, &cancel, |&query| {
+        let rows = run_batch_cancelled(width, &queries, &cancel, |&query| {
             let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
             peak.fetch_max(now_active, Ordering::SeqCst);
             assert!(
                 now_active <= width,
-                "active workers {now_active} exceeded width {width} (cpu_pool={use_cpu_pool})"
+                "active workers {now_active} exceeded width {width}"
             );
             if query < width {
                 let (lock, ready) = &gate;
@@ -85,7 +85,7 @@ fn sixteen_row_batch_never_exceeds_configured_width_in_active_workers() {
             "peak concurrency {} exceeded width {width}",
             peak.load(Ordering::SeqCst)
         );
-        if !use_cpu_pool && width > 1 {
+        if width > 1 {
             assert!(
                 peak.load(Ordering::SeqCst) >= 2,
                 "expected concurrent execution for width {width}, observed peak {}",
@@ -129,7 +129,7 @@ fn fatal_execution_error_short_circuits_sibling_rows_and_warm_under_100ms() {
             })
         });
 
-        let batch_outcome = run_batch_cancelled(width, false, &queries, &batch_cancel, |&query| {
+        let batch_outcome = run_batch_cancelled(width, &queries, &batch_cancel, |&query| {
             started.fetch_add(1, Ordering::SeqCst);
             if query < width {
                 let (lock, ready) = &gate;
@@ -189,7 +189,7 @@ fn fatal_execution_error_short_circuits_sibling_rows_and_warm_under_100ms() {
         tokio::time::sleep(Duration::from_millis(5)).await;
         cancel_parent.cancel();
     });
-    let prop_outcome = run_batch_cancelled(2, false, &[0_usize, 1], &child_for_prop, |_| {
+    let prop_outcome = run_batch_cancelled(2, &[0_usize, 1], &child_for_prop, |_| {
         let row_cancel = child_for_prop.cancellation().clone();
         handle.block_on(async move {
             tokio::select! {
@@ -216,64 +216,118 @@ fn per_row_domain_error_does_not_cancel_siblings_and_preserves_notices() {
         "batch-row-7",
     ];
     let queries = (0_usize..8).collect::<Vec<_>>();
-    for use_cpu_pool in [false, true] {
-        let parent = Cancellation::new();
-        let batch_cancel = BatchCancel::detached();
-        let notice_scope = octocode_io::notice::Scope::default();
-        let _entered_scope = notice_scope.enter();
-        let result_notes = octocode_io::notice::ResultNotes::default();
-        let _entered_notes = result_notes.enter();
+    let parent = Cancellation::new();
+    let batch_cancel = BatchCancel::detached();
+    let notice_scope = octocode_io::notice::Scope::default();
+    let _entered_scope = notice_scope.enter();
+    let result_notes = octocode_io::notice::ResultNotes::default();
+    let _entered_notes = result_notes.enter();
 
-        let rows = run_batch_cancelled(4, use_cpu_pool, &queries, &batch_cancel, |&query| {
-            if query == 0 {
-                octocode_io::notice::raise_in_result(ROW_KINDS[0], "row-0-domain-warning");
-                return Ok(DomainResult::failure(
-                    ErrorCode::NotFound,
-                    "missing path in row 0",
-                    vec!["check path".to_owned()],
-                    None,
-                ));
-            }
-            // Wait past row 0's completion to prove row 0's per-query tool error
-            // never cancels `batch_cancel` or disturbs sibling rows.
-            std::thread::sleep(Duration::from_millis(10));
-            assert!(
-                !batch_cancel.is_cancelled(),
-                "Ok(DomainResult) tool error must never cancel BatchCancel"
-            );
-            octocode_io::notice::raise_in_result(ROW_KINDS[query], format!("row-{query}-note"));
-            Ok(DomainResult::payload(
-                json!({
-                    "row": query,
-                    "warnings": [format!("per-row-warning-{query}")],
-                }),
-                Some("hasResults"),
-            ))
-        })
-        .expect("per-row DomainResult failure is non-fatal to the batch");
-
-        assert!(!batch_cancel.is_cancelled());
-        assert!(!parent.is_cancelled());
-        assert_eq!(rows.len(), queries.len());
-        assert_eq!(rows[0].status, Some("error"));
-        assert_eq!(rows[0].data["errorCode"], json!("notFound"));
-        for (query, row) in rows.iter().enumerate().skip(1) {
-            assert_eq!(row.status, Some("hasResults"));
-            assert_eq!(row.data["row"], json!(query));
-            assert_eq!(
-                row.data["warnings"],
-                json!([format!("per-row-warning-{query}")])
-            );
+    let rows = run_batch_cancelled(4, &queries, &batch_cancel, |&query| {
+        if query == 0 {
+            octocode_io::notice::raise_in_result(ROW_KINDS[0], "row-0-domain-warning");
+            return Ok(DomainResult::failure(
+                ErrorCode::NotFound,
+                "missing path in row 0",
+                vec!["check path".to_owned()],
+                None,
+            ));
         }
+        // Wait past row 0's completion to prove row 0's per-query tool error
+        // never cancels `batch_cancel` or disturbs sibling rows.
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(
+            !batch_cancel.is_cancelled(),
+            "Ok(DomainResult) tool error must never cancel BatchCancel"
+        );
+        octocode_io::notice::raise_in_result(ROW_KINDS[query], format!("row-{query}-note"));
+        Ok(DomainResult::payload(
+            json!({
+                "row": query,
+                "warnings": [format!("per-row-warning-{query}")],
+            }),
+            Some("hasResults"),
+        ))
+    })
+    .expect("per-row DomainResult failure is non-fatal to the batch");
 
-        let collected_notes = result_notes.take();
-        assert!(collected_notes.iter().any(|n| n == "row-0-domain-warning"));
-        for query in 1..queries.len() {
-            let expected = format!("row-{query}-note");
-            assert!(
-                collected_notes.iter().any(|n| n == &expected),
-                "missing carried notice {expected} (cpu_pool={use_cpu_pool})"
-            );
-        }
+    assert!(!batch_cancel.is_cancelled());
+    assert!(!parent.is_cancelled());
+    assert_eq!(rows.len(), queries.len());
+    assert_eq!(rows[0].status, Some("error"));
+    assert_eq!(rows[0].data["errorCode"], json!("notFound"));
+    for (query, row) in rows.iter().enumerate().skip(1) {
+        assert_eq!(row.status, Some("hasResults"));
+        assert_eq!(row.data["row"], json!(query));
+        assert_eq!(
+            row.data["warnings"],
+            json!([format!("per-row-warning-{query}")])
+        );
     }
+
+    let collected_notes = result_notes.take();
+    assert!(collected_notes.iter().any(|n| n == "row-0-domain-warning"));
+    for query in 1..queries.len() {
+        let expected = format!("row-{query}-note");
+        assert!(
+            collected_notes.iter().any(|n| n == &expected),
+            "missing carried notice {expected}"
+        );
+    }
+}
+
+#[test]
+fn outer_batch_condvar_waiters_never_starve_inner_cpu_pool_parallelism() {
+    let cores = octocode_engine::cpu::host_cores().max(2);
+    let queries = (0..cores).collect::<Vec<_>>();
+    let cancel = BatchCancel::detached();
+    let waiters_ready = (Mutex::new(0_usize), Condvar::new());
+    let leader_done = (Mutex::new(false), Condvar::new());
+
+    let started = Instant::now();
+    let rows = run_batch_cancelled(cores, &queries, &cancel, |&query| {
+        if query > 0 {
+            let (lock, cvar) = &waiters_ready;
+            {
+                let mut count = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                *count += 1;
+                cvar.notify_all();
+            }
+            let (done_lock, done_cvar) = &leader_done;
+            let guard = done_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let (_guard, timed_out) = done_cvar
+                .wait_timeout_while(guard, Duration::from_secs(5), |done| !*done)
+                .unwrap_or_else(PoisonError::into_inner);
+            assert!(
+                !timed_out.timed_out(),
+                "outer condvar waiter starved inner cpu::POOL work"
+            );
+            return Ok(query);
+        }
+        // Wait until all `cores - 1` sibling batch workers are parked on `leader_done`.
+        {
+            let (lock, cvar) = &waiters_ready;
+            let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = cvar
+                .wait_timeout_while(guard, Duration::from_secs(2), |count| *count < cores - 1)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        // Dispatch full-width work onto `cpu::POOL` while `cores - 1` outer
+        // batch workers hold condvar waits; this would deadlock if outer batch
+        // workers occupied `cpu::POOL` threads.
+        let inner_ran = AtomicUsize::new(0);
+        octocode_engine::cpu::run_parallel(cores, |_| {
+            inner_ran.fetch_add(1, Ordering::Relaxed);
+        })
+        .expect("inner cpu::POOL run");
+        assert!(inner_ran.load(Ordering::Relaxed) >= 1);
+        let (done_lock, done_cvar) = &leader_done;
+        *done_lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        done_cvar.notify_all();
+        Ok(0)
+    })
+    .expect("batch completes without cpu::POOL starvation");
+
+    assert_eq!(rows, queries);
+    assert!(started.elapsed() < Duration::from_secs(5));
 }

@@ -117,7 +117,7 @@ Native change → rebuild native and the affected interface → restart MCP → 
   run focused tests (`dev test:dev --crate <crate>`) and report to the owner. Hand ownership over in one message
   that lists the files still held.
 - Gates are one command, run by the owner while nobody edits: `dev gates` (`build:dev`, then `check`, `deny`, `shear`,
-  `native scripts`, `docs:rust`, `check:tool-contract`, `config tests`, `docs:verify`, `skills:check` and `test:rust`
+  `native scripts`, `dev scripts`, `docs:rust`, `check:tool-contract`, `config tests`, `docs:verify`, `skills:check` and `test:rust`
   side by side, then `core tests` and `core typecheck`; one summary table). Then `dev prune:rust` and `df -h .`.
 - `dev contracts:regen` runs one at a time machine-wide and refuses when core does not typecheck. Still say
   "regenerating now" and "regenerate done", so the others hold core edits meanwhile. A change that removes or

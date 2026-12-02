@@ -94,4 +94,9 @@ fn clearing_refuses_a_symlinked_cache_parent_without_touching_its_target() {
     std::os::unix::fs::symlink(&outside, home.join("tmp")).unwrap();
     assert!(clear_disk(&home, dir.path(), &dir.path().join(".octocode/graph")).is_err());
     assert_eq!(std::fs::read_to_string(file).unwrap(), "keep");
+    assert_eq!(
+        octocode_runtime_base::cache::read_cache_epoch(&home),
+        0,
+        "symlink refusal happens before bumping .cache-epoch"
+    );
 }

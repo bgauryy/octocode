@@ -70,7 +70,7 @@ async function load(source) {
   return { protocol: JSON.parse(readFileSync(source, 'utf8')), chrome: null };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const args = process.argv.slice(2);
   const option = name => {
     const at = args.indexOf(name);

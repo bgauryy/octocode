@@ -282,6 +282,125 @@ pub fn number_read_rows(tool: ToolId, structured: &mut Value) {
     }
 }
 
+/// What [`number_read_row`] would do to a source read row, measured in UTF-16
+/// code units without allocating the numbered `content` string.
+pub(crate) struct ReadRowMeasure {
+    /// UTF-16 code units of `content` after numbering (JSON string body),
+    /// when `number_file_row` numbers it; `None` when `content` stays verbatim.
+    pub numbered_text_units: Option<usize>,
+    /// Whether `number_file_row` removes `sourceLineRanges`.
+    pub drop_source_line_ranges: bool,
+    /// Whether `number_read_row` removes `startLine`, `endLine`, `returnedLines`.
+    pub drop_window_fields: bool,
+}
+
+fn u64_decimal_digits(mut n: u64) -> usize {
+    let mut digits = 1usize;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+fn measure_numbered_lines(
+    content: &str,
+    ranges: &[(u64, u64)],
+    reordered: bool,
+    continues: bool,
+) -> Option<usize> {
+    use octocode_engine::json_size::string_body_units;
+    if ranges.is_empty() {
+        return None;
+    }
+    let mut records: Vec<&str> = content.split_inclusive('\n').collect();
+    while records
+        .first()
+        .is_some_and(|record| omission_span(record).is_some())
+    {
+        records.remove(0);
+    }
+    while records
+        .last()
+        .is_some_and(|record| omission_span(record).is_some())
+    {
+        records.pop();
+    }
+    let gap_units = string_body_units(GAP);
+    // `SEPARATOR` (`\t`) serializes in JSON as `\t` (2 UTF-16 code units).
+    const SEPARATOR_JSON_UNITS: usize = 2;
+    let mut units = 0usize;
+    let mut index = 0;
+    let mut prev_end: Option<u64> = None;
+    for &(start, end) in ranges {
+        if start < 1 || end < start || (!reordered && prev_end.is_some_and(|prev| start <= prev)) {
+            return None;
+        }
+        if (reordered || prev_end.is_some_and(|prev| start > prev + 1))
+            && records
+                .get(index)
+                .is_some_and(|record| omission_span(record).is_some())
+        {
+            units = units.saturating_add(gap_units);
+            index += 1;
+        }
+        prev_end = Some(end);
+        for line in start..=end {
+            let record = records.get(index)?;
+            if record.starts_with("... [") && record.contains(" omitted] ...") {
+                return None;
+            }
+            if continues && index == 0 {
+                units = units.saturating_add(string_body_units(record));
+            } else {
+                units = units
+                    .saturating_add(u64_decimal_digits(line))
+                    .saturating_add(SEPARATOR_JSON_UNITS)
+                    .saturating_add(string_body_units(record));
+            }
+            index += 1;
+        }
+    }
+    (index == records.len()).then_some(units)
+}
+
+/// Measure the exact effect of [`number_read_row`] on `data` without cloning
+/// or formatting the numbered `content` string.
+pub(crate) fn measure_read_row(data: &Value) -> ReadRowMeasure {
+    if !is_transformed(data)
+        && let Some(map) = data.as_object()
+        && let Some(ranges) = map.get("sourceLineRanges").and_then(ranges_of)
+    {
+        let continues = continued_line(data);
+        if !continues.is_some_and(|line| ranges.first().map(|range| range.0) != Some(line)) {
+            let reordered = matches!(
+                map.get("selection")
+                    .and_then(|rank| rank.get("status"))
+                    .and_then(Value::as_str),
+                Some("complete" | "partial")
+            );
+            if let Some(units) = map
+                .get("content")
+                .and_then(Value::as_str)
+                .and_then(|content| {
+                    measure_numbered_lines(content, &ranges, reordered, continues.is_some())
+                })
+            {
+                return ReadRowMeasure {
+                    numbered_text_units: Some(units),
+                    drop_source_line_ranges: true,
+                    drop_window_fields: true,
+                };
+            }
+        }
+    }
+    ReadRowMeasure {
+        numbered_text_units: None,
+        drop_source_line_ranges: false,
+        drop_window_fields: gutter_numbered(data),
+    }
+}
+
 /// Number one source-line read's row `data` in place, as
 /// [`number_read_rows`] numbers each row of a source reader.
 pub(crate) fn number_read_row(data: &mut Value) {

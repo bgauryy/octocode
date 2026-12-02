@@ -27,11 +27,25 @@
     "webmcp"
   ],
   "type": "module",
+  "types": "./dist/mcp.d.ts",
   "bin": "./bin/octocode-browser-tools.mjs",
   "exports": {
-    ".": "./dist/mcp.js",
-    "./cli": "./dist/cli.js",
-    "./runtime": "./dist/runtime.js",
+    ".": {
+      "types": "./dist/mcp.d.ts",
+      "default": "./dist/mcp.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "default": "./dist/cli.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp.d.ts",
+      "default": "./dist/mcp.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "default": "./dist/runtime.js"
+    },
     "./skill": "./skills/octocode-browser-tools/SKILL.md",
     "./skills/*": "./skills/*",
     "./package.json": "./package.json"

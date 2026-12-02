@@ -77,4 +77,14 @@ async fn a_page_that_cannot_be_retained_again_serves_from_its_own_page_to_the_en
         tail["warnings"].as_array().is_some_and(|w| !w.is_empty()),
         "{tail}"
     );
+    let tail_rows = tail["results"].as_array().expect("results array");
+    assert_eq!(
+        tail_rows.len(),
+        1,
+        "split rowParts must rejoin into a single row without duplicate index: {tail}"
+    );
+    assert!(
+        tail_rows.iter().all(|row| row.get("rowPart").is_none()),
+        "unpaged tail must never emit rowPart fragments: {tail}"
+    );
 }

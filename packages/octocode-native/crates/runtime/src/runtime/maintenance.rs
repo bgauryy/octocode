@@ -48,12 +48,24 @@ impl Default for Periodic {
 impl Periodic {
     /// Starts checking every `every` on the current tokio runtime; nothing
     /// starts outside one (a host without a runtime ends with its call).
+    #[cfg(test)]
     pub(super) fn start(
         &self,
         home: PathBuf,
         capture_ttl: Duration,
         every: Duration,
         clock: Clock,
+    ) {
+        self.start_scheduled(home, capture_ttl, every, clock, false);
+    }
+
+    fn start_scheduled(
+        &self,
+        home: PathBuf,
+        capture_ttl: Duration,
+        every: Duration,
+        clock: Clock,
+        run_immediately: bool,
     ) {
         let initial = octocode_runtime_base::cache::read_cache_epoch(&home);
         let _ = self.observed_cache_epoch.compare_exchange(
@@ -69,6 +81,13 @@ impl Periodic {
         let task = handle.spawn(async move {
             // A fixed schedule: a sweep that runs long does not move the next check.
             let mut check = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+            if run_immediately && !stop.is_cancelled() {
+                let (home, clock) = (home.clone(), Arc::clone(&clock));
+                let _ = tokio::task::spawn_blocking(move || {
+                    run_if_due_at(&home, capture_ttl, clock());
+                })
+                .await;
+            }
             loop {
                 tokio::select! {
                     () = stop.cancelled() => return,
@@ -87,9 +106,16 @@ impl Periodic {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
     }
 
-    /// [`Self::start`] with the production period and the wall clock.
+    /// Starts periodic maintenance with an immediate non-blocking background
+    /// sweep, the production period, and the wall clock.
     pub(super) fn start_default(&self, home: PathBuf, capture_ttl: Duration) {
-        self.start(home, capture_ttl, CHECK_EVERY, Arc::new(SystemTime::now));
+        self.start_scheduled(
+            home,
+            capture_ttl,
+            CHECK_EVERY,
+            Arc::new(SystemTime::now),
+            true,
+        );
     }
 
     /// Stops the task and waits for a sweep in progress to finish.
@@ -167,11 +193,26 @@ thread_local! {
 /// (e.g. `storage.mode=memory` on a fresh home), nothing is written. `false`
 /// when no sweep is due or it could not be recorded. `capture_ttl` is the URL
 /// capture retention, the same value each capture publishes as its `expiresAt`.
+#[cfg(test)]
 pub(super) fn run_if_due(home: &Path, capture_ttl: Duration) -> bool {
     run_if_due_at(home, capture_ttl, SystemTime::now())
 }
 
-/// [`run_if_due`] as of `now`.
+const LOCK_FILE: &str = ".last-cache-maintenance.lock";
+
+fn marker_is_fresh(marker: &Path, now: SystemTime) -> bool {
+    let Ok(Some(text)) = octocode_io::read::read_string_limited(marker, 1024) else {
+        return false;
+    };
+    let Ok(epoch) = text.trim().parse::<u64>() else {
+        return false;
+    };
+    let last = SystemTime::UNIX_EPOCH + Duration::from_secs(epoch);
+    now.duration_since(last)
+        .is_ok_and(|elapsed| elapsed < INTERVAL)
+}
+
+/// Sweeps existing owned cache directories when due as of `now`.
 fn run_if_due_at(home: &Path, capture_ttl: Duration, now: SystemTime) -> bool {
     let tmp = home.join("tmp");
     let scip_roots = candidate_scip_roots(home);
@@ -185,16 +226,22 @@ fn run_if_due_at(home: &Path, capture_ttl: Duration, now: SystemTime) -> bool {
         return false;
     }
     let marker = home.join(MARKER);
-    if let Ok(Some(text)) = octocode_io::read::read_string_limited(&marker, 1024)
-        && let Ok(epoch) = text.trim().parse::<u64>()
-    {
-        let last = SystemTime::UNIX_EPOCH + Duration::from_secs(epoch);
-        if now
-            .duration_since(last)
-            .is_ok_and(|elapsed| elapsed < INTERVAL)
-        {
-            return false;
-        }
+    if marker_is_fresh(&marker, now) {
+        return false;
+    }
+    // Non-blocking cross-process lock: concurrent IDE startups never run
+    // duplicate cache sweeps over the same home.
+    let lock_path = home.join(LOCK_FILE);
+    let Ok(lock_file) = octocode_io::lock::open_lock_file(&lock_path) else {
+        return false;
+    };
+    let Ok(octocode_io::lock::TryLock::Locked(_sweep_lock)) =
+        octocode_io::lock::try_lock(lock_file)
+    else {
+        return false;
+    };
+    if marker_is_fresh(&marker, now) {
+        return false;
     }
     // Clone outputs may contain local edits. Neither current outputs nor
     // older tmp/clone checkouts are cache entries or safe age-sweep targets.
@@ -204,7 +251,12 @@ fn run_if_due_at(home: &Path, capture_ttl: Duration, now: SystemTime) -> bool {
     for directory in octocode_runtime_base::cache::Directory::ALL {
         let dir = directory.path(home);
         if dir.is_dir() {
-            octocode_runtime_base::cache::Disk::new(dir).prune_expired();
+            let min_ttl = match directory {
+                octocode_runtime_base::cache::Directory::ProviderAnswers
+                | octocode_runtime_base::cache::Directory::LocalIndex => None,
+                other => other.min_ttl(),
+            };
+            octocode_runtime_base::cache::Disk::with_min_ttl(dir, min_ttl).prune_expired();
         }
     }
     // `local-index` `.pack` shards are pruned by TTL, live roots, and byte budget.

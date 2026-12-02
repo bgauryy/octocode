@@ -1,6 +1,6 @@
 # Scripts
 
-[dev.mjs](dev.mjs) is the task runner (`--help` lists tasks); call a script directly only for a flag the task does not pass. Tests sit beside each script: `node --test skills-dev/octocode-dev/scripts/*.test.mjs skills-dev/octocode-dev/scripts/providers/*.test.mjs`. `skills:check` and `test:ci` run every `*.test.mjs` under the `COLLECTIONS` in `skills/common/build.mjs`; an empty suite fails them.
+[dev.mjs](dev.mjs) is the task runner (`--help` lists tasks); call a script directly only for a flag the task does not pass. Tests sit beside each script (`dev test:scripts`): `node scripts/test-tmp.mjs node --test skills-dev/octocode-dev/scripts/*.test.mjs skills-dev/octocode-dev/scripts/providers/*.test.mjs`. `skills:check` and `test:ci` run every `*.test.mjs` under the `COLLECTIONS` in `skills/common/build.mjs`; an empty suite fails them.
 
 | Script | Task or use |
 |---|---|
@@ -26,4 +26,4 @@
 
 Tests: [artifact-freshness](artifact-freshness.test.mjs), [brew-formula](brew-formula.test.mjs), [build-plans](build-plans.test.mjs), [check-vocabulary](check-vocabulary.test.mjs), [core-build](core-build.test.mjs), [core-lint-sync](core-lint-sync.test.mjs), [docs-pinned-links](docs-pinned-links.test.mjs), [entry-symlink](entry-symlink.test.mjs), [gates](gates.test.mjs), [github-token](github-token.test.mjs), [heading-slug](heading-slug.test.mjs), [lsp-lock](lsp-lock.test.mjs), [oxlint-baseline](oxlint-baseline.test.mjs), [package-build](package-build.test.mjs), [pin](pin.test.mjs), [prepublish](prepublish.test.mjs), [profile](profile.test.mjs), [rust-lint](rust-lint.test.mjs), [rust-quality](rust-quality.test.mjs), [skill-tests](skill-tests.test.mjs), [tool-inventory](tool-inventory.test.mjs), [walk](walk.test.mjs), [workspace-health](workspace-health.test.mjs).
 
-Scripts resolve the repo root as `../../..` from this folder (`../../../..` from `lib/`). Moving the folder means updating `ROOT` in each script, the package builders that import `package-build.mjs`, and `.github/workflows/`.
+Scripts resolve the repo root as `../../..` from this folder (`../../../..` from `lib/`). Moving the folder means updating `ROOT` in each script and the package builders that import `package-build.mjs`.

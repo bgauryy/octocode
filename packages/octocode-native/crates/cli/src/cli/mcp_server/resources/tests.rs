@@ -1,4 +1,4 @@
-use super::{REFERENCES, TOOL_FLOW_PARTS, description, joined, tool_flow};
+use super::{REFERENCES, TOOL_FLOW_PARTS, description, joined, templates, tool_flow};
 
 /// Every served reference states core's description, none a native copy.
 #[test]
@@ -65,4 +65,11 @@ fn every_sibling_link_in_a_served_reference_is_served() {
             );
         }
     }
+}
+
+#[test]
+fn operation_templates_include_ast_search_and_exclude_graph_query() {
+    let listed = templates(["astSearch", "graphQuery", "localSearch"].into_iter());
+    let uris: Vec<&str> = listed.iter().map(|t| t.uri_template.as_str()).collect();
+    assert_eq!(uris, ["octocode://contract/input/astSearch/{operation}"]);
 }

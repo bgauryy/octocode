@@ -2,9 +2,9 @@
  * Self-contained Chrome DevTools contract owned directly by `@octocodeai/octocode-browser-tools`:
  * command inputs, descriptions, instructions, plan operations, recipe options, domain families, and limits.
  */
-export * from './chromeCommands.js';
-export { chromeDomainFamilies } from './chromeDomains.js';
-export { chromeFlagDenylist, chromeRecipeOptions } from './chromeOptions.js';
+export * from './chromeCommands.ts';
+export { chromeDomainFamilies } from './chromeDomains.ts';
+export { chromeFlagDenylist, chromeRecipeOptions } from './chromeOptions.ts';
 export {
   chromeEmulationGuide,
   chromeEmulationSchema,
@@ -19,4 +19,4 @@ export {
   chromeAdvertisedSchemaFor,
   chromeShapes,
   type ChromeInvocation,
-} from './chromeContract.js';
+} from './chromeContract.ts';

@@ -367,3 +367,82 @@ fn decode_equals_lossy_across_chunk_splits() {
         drop(scan);
     }
 }
+
+#[test]
+fn chunked_dotenv_multiline_quotes_never_leak_across_chunk_edges() {
+    let scan = ContentSecurity::new();
+    let path = Path::new("/w/.env.example");
+    for quote in ['"', '\'', '`'] {
+        let mut text = String::from("HEADER=alpha\nMULTI=");
+        text.push(quote);
+        text.push_str("secret-line-000\n");
+        for i in 1..40 {
+            text.push_str(&format!("continuation-secret-line-{i:03}-payload\n"));
+        }
+        text.push_str("final-secret-line");
+        text.push(quote);
+        text.push_str("\nTAIL=omega\n");
+
+        let expected = scan
+            .redact_source_lines(&text, path)
+            .expect("whole dotenv scan")
+            .0
+            .into_owned();
+        assert!(
+            !expected.contains("continuation-secret-line-"),
+            "{expected}"
+        );
+
+        for limits in [
+            Limits {
+                chunk: 48,
+                overlap: 24,
+            },
+            Limits {
+                chunk: 128,
+                overlap: 64,
+            },
+        ] {
+            let mut recorder = Recorder::new(
+                path,
+                limits,
+                super::super::memory().reserve(0).expect("room"),
+            );
+            for piece in text.as_bytes().chunks(19) {
+                recorder.feed(piece, &scan, NO_KEYS);
+            }
+            let (edits, _) = recorder.finish(&scan, NO_KEYS).expect("recorded");
+            let sealed = String::from_utf8(apply(text.as_bytes(), &edits)).expect("utf8");
+            assert!(
+                !sealed.contains("continuation-secret-line-"),
+                "leaked for quote {quote:?} {limits:?}: {sealed}"
+            );
+            assert!(
+                !sealed.contains("omega"),
+                "tail leaked for quote {quote:?}: {sealed}"
+            );
+            assert_eq!(sealed, expected, "quote {quote:?} {limits:?}");
+        }
+    }
+
+    // Unclosed multi-line quote spanning multiple chunks must fail closed to EOF.
+    let mut unclosed = String::from("OPEN=\"first-secret\n");
+    for i in 1..30 {
+        unclosed.push_str(&format!("unclosed-secret-line-{i:03}\n"));
+    }
+    let mut recorder = Recorder::new(
+        path,
+        Limits {
+            chunk: 48,
+            overlap: 24,
+        },
+        super::super::memory().reserve(0).expect("room"),
+    );
+    for piece in unclosed.as_bytes().chunks(23) {
+        recorder.feed(piece, &scan, NO_KEYS);
+    }
+    let (edits, _) = recorder.finish(&scan, NO_KEYS).expect("recorded");
+    let sealed = String::from_utf8(apply(unclosed.as_bytes(), &edits)).expect("utf8");
+    assert!(!sealed.contains("first-secret"), "{sealed}");
+    assert!(!sealed.contains("unclosed-secret-line-"), "{sealed}");
+}

@@ -65,7 +65,7 @@ export async function measure() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const r = await measure();
   if (process.argv.includes('--json')) console.log(JSON.stringify(r));
   else {

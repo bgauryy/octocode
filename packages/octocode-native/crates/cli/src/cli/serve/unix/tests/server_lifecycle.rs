@@ -389,7 +389,11 @@ async fn an_mcp_request_is_its_own_runtime_with_mcp_policy_and_bytes() {
                 .ask_mcp(&socket, &cwd, "localSearch", &input)
                 .await
                 .expect("served");
-            assert_eq!(served["mcp"]["text"], json!(expected), "the bytes");
+            assert_eq!(
+                served["mcp"]["raw"],
+                serde_json::from_str::<Value>(&expected).expect("json"),
+                "the unescaped JSON payload"
+            );
             assert_eq!(served["mcp"]["isError"], false);
             // The CLI of that directory is another runtime on the server.
             fixture
@@ -406,7 +410,11 @@ async fn an_mcp_request_is_its_own_runtime_with_mcp_policy_and_bytes() {
                 .await
                 .expect("served");
             assert_eq!(served["mcp"]["isError"], true, "{served}");
-            assert_eq!(served["mcp"]["text"], json!(refused), "the same refusal");
+            assert_eq!(
+                served["mcp"]["raw"],
+                serde_json::from_str::<Value>(&refused).expect("json"),
+                "the same refusal"
+            );
             let cli = fixture
                 .ask(&socket, &cwd, "localSearch", &input, true)
                 .await

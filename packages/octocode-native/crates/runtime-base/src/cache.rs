@@ -519,7 +519,12 @@ impl<V: Send + Sync + 'static, C: DiskCodec<V>> Store<V, C> {
             let saved = disk.write::<V, C>(&key, &value, class, &self.config, wait);
             let value = Arc::new(value);
             if let Some(memory) = &self.memory {
-                if saved.is_ok() && self.tier == TierPolicy::ContentAddressed {
+                if saved.is_ok()
+                    && matches!(
+                        self.tier,
+                        TierPolicy::ContentAddressed | TierPolicy::StampValidated
+                    )
+                {
                     if let Some(stamp) = fs::symlink_metadata(disk.file(&key))
                         .ok()
                         .and_then(|meta| SourceStamp::of(&meta))
@@ -584,6 +589,14 @@ impl<V: Send + Sync + 'static, C: DiskCodec<V>> Store<V, C> {
     pub fn refresh(&self, key: &CacheKey) -> bool {
         match &self.disk {
             Some(disk) => {
+                // Fast path: when L1 holds a stamp-matching entry whose idle
+                // age is still fresher than `ttl / TOUCH_FRACTION`, skip the
+                // double-open + `futimens` syscalls on disk.
+                if let Some(memory) = &self.memory
+                    && Self::read_disk_l1(disk, memory, key).is_some()
+                {
+                    return true;
+                }
                 let disk::TouchResult::Live(new_stamp) = disk.touch(key) else {
                     if let Some(memory) = &self.memory {
                         memory.remove(key);

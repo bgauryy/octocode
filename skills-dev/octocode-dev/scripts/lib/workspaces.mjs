@@ -4,15 +4,34 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
+export const ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '..',
+  '..',
+  '..'
+);
 
 // The skill collections, owned by skills/common/build.mjs; none in a checkout without it.
 const skillsBuild = path.join(ROOT, 'skills', 'common', 'build.mjs');
-export const SKILL_COLLECTIONS = fs.existsSync(skillsBuild) ? (await import(pathToFileURL(skillsBuild).href)).COLLECTIONS : [];
+export const SKILL_COLLECTIONS = fs.existsSync(skillsBuild)
+  ? (await import(pathToFileURL(skillsBuild).href)).COLLECTIONS
+  : [];
 // Skills a package owns beside its tool (staged with the public ones, never bundled with shared assets):
 // linted and doc-checked like a collection, but outside the shared-asset build.
-const stageSkills = path.join(ROOT, 'packages', 'octocode-mcp', 'scripts', 'stage-skills.mjs');
-export const PACKAGE_SKILL_COLLECTIONS = fs.existsSync(stageSkills) ? [...(await import(pathToFileURL(stageSkills).href)).PACKAGE_SKILLS, 'packages/octocode-graph/skills'].filter(dir => fs.existsSync(path.join(ROOT, dir))) : [];
+const stageSkills = path.join(
+  ROOT,
+  'packages',
+  'octocode-mcp',
+  'scripts',
+  'stage-skills.mjs'
+);
+export const PACKAGE_SKILL_COLLECTIONS = fs.existsSync(stageSkills)
+  ? [
+      ...(await import(pathToFileURL(stageSkills).href)).PACKAGE_SKILLS,
+      'packages/octocode-graph/skills',
+    ].filter(dir => fs.existsSync(path.join(ROOT, dir)))
+  : [];
 export const SKILL_ROOTS = [...SKILL_COLLECTIONS, ...PACKAGE_SKILL_COLLECTIONS];
 
 const PACKAGE_SCRIPT_POLICY = ['build', 'lint', 'test', 'typecheck', 'verify'];
@@ -29,16 +48,45 @@ export const OWN_SCRIPTS = { lint: 'lint:own', verify: 'verify:own' };
 //   contract/, which config's build regenerates.
 const BUILD_INPUTS = {
   // Staging copies every skill, including the bundles a skill workspace builds into its scripts/.
-  'octocode-mcp': ['@octocodeai/skills-common', '@octocodeai/skill-brainstorming', '@octocodeai/skill-scraping'],
+  'octocode-mcp': [
+    '@octocodeai/skills-common',
+    '@octocodeai/skill-brainstorming',
+    '@octocodeai/skill-scraping',
+  ],
   '@octocodeai/octocode-native': ['@octocodeai/config'],
+  '@octocodeai/octocode-graph': ['@octocodeai/config'],
+  '@octocodeai/octocode-browser-tools': [
+    '@octocodeai/config',
+    '@octocodeai/mcp-to-cli',
+  ],
   '@octocodeai/codex-plugin': ['octocode-mcp'],
   '@octocodeai/claude-plugin': ['octocode-mcp'],
 };
 const BUILD_OUTPUTS = {
-  'packages/octocode-mcp': ['dist/index.js', 'dist/native.js', 'dist/install.js', 'out/octocode-mcp'],
+  'packages/octocode-mcp': [
+    'dist/index.js',
+    'dist/native.js',
+    'dist/install.js',
+    'out/octocode-mcp',
+  ],
+  'packages/octocode-graph': ['dist/index.js', 'dist/cli.js', 'dist/mcp.js'],
+  'packages/octocode-browser-tools': [
+    'dist/runtime.js',
+    'dist/cli.js',
+    'dist/mcp.js',
+    'dist/engine/cli.mjs',
+  ],
   'packages/octocode-vscode': ['out/extension.js'],
-  'packages/octocode-claude-plugin': ['.claude-plugin/plugin.json', '.mcp.json', 'skills/octocode-get-started/SKILL.md'],
-  'packages/octocode-codex-plugin': ['plugin.json', 'mcp.json', 'skills/octocode-get-started/SKILL.md'],
+  'packages/octocode-claude-plugin': [
+    '.claude-plugin/plugin.json',
+    '.mcp.json',
+    'skills/octocode-get-started/SKILL.md',
+  ],
+  'packages/octocode-codex-plugin': [
+    'plugin.json',
+    'mcp.json',
+    'skills/octocode-get-started/SKILL.md',
+  ],
 };
 
 export function readJson(filePath) {
@@ -73,7 +121,8 @@ function resolveWorkspaceDirs(pattern) {
 
 export function discoverWorkspaces() {
   const rootPackageJson = readJson(path.join(ROOT, 'package.json'));
-  const workspaceDirs = rootPackageJson.workspaces.flatMap(resolveWorkspaceDirs);
+  const workspaceDirs =
+    rootPackageJson.workspaces.flatMap(resolveWorkspaceDirs);
   const seen = new Set();
 
   return workspaceDirs
@@ -118,7 +167,12 @@ export function getWorkspaceMap(workspaces) {
 }
 
 export function collectInternalDependencies(workspace, workspaceMap) {
-  const dependencyFields = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
+  const dependencyFields = [
+    'dependencies',
+    'devDependencies',
+    'peerDependencies',
+    'optionalDependencies',
+  ];
   const internalDependencies = new Set();
 
   for (const field of dependencyFields) {
@@ -144,7 +198,9 @@ export function collectBuildDependencies(workspace, workspaceMap) {
 export function topologicallySort(workspaces) {
   const workspaceMap = getWorkspaceMap(workspaces);
   const inDegree = new Map(workspaces.map(workspace => [workspace.name, 0]));
-  const dependents = new Map(workspaces.map(workspace => [workspace.name, new Set()]));
+  const dependents = new Map(
+    workspaces.map(workspace => [workspace.name, new Set()])
+  );
 
   for (const workspace of workspaces) {
     const dependencies = collectBuildDependencies(workspace, workspaceMap);
@@ -172,13 +228,17 @@ export function topologicallySort(workspaces) {
       inDegree.set(dependentName, remaining);
       if (remaining === 0) {
         queue.push(workspaceMap.get(dependentName));
-        queue.sort((left, right) => left.location.localeCompare(right.location));
+        queue.sort((left, right) =>
+          left.location.localeCompare(right.location)
+        );
       }
     }
   }
 
   if (sorted.length !== workspaces.length) {
-    throw new Error('Workspace dependency cycle detected while sorting health tasks');
+    throw new Error(
+      'Workspace dependency cycle detected while sorting health tasks'
+    );
   }
 
   return sorted;

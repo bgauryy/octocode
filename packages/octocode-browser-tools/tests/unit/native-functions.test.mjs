@@ -47,8 +47,17 @@ test('a native call validates input with the command schema and runs the engine'
 
 test('the package exports MCP, native functions and every skill file', () => {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  assert.equal(pkg.exports['.'], './dist/mcp.js');
-  assert.equal(pkg.exports['./runtime'], './dist/runtime.js');
+  assert.deepEqual(pkg.exports['.'], {
+    types: './dist/mcp.d.ts',
+    default: './dist/mcp.js',
+  });
+  assert.deepEqual(pkg.exports['./runtime'], {
+    types: './dist/runtime.d.ts',
+    default: './dist/runtime.js',
+  });
+  assert.ok(existsSync(join(root, 'dist/mcp.d.ts')));
+  assert.ok(existsSync(join(root, 'dist/runtime.d.ts')));
+  assert.equal(existsSync(join(root, 'dist/contract.js')), false);
   assert.equal(pkg.exports['./skills/*'], './skills/*');
   const resolved = createRequire(join(root, 'package.json')).resolve(
     '@octocodeai/octocode-browser-tools/skills/octocode-browser-tools/SKILL.md'

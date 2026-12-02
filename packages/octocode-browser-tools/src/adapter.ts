@@ -127,7 +127,8 @@ const advertising = (server: Registrar): Registrar => ({
 });
 
 export async function main(argv = process.argv.slice(2)) {
-  if (argv[0] !== '--mcp') {
+  const isMcp = argv[0] === '--mcp' || argv[0] === 'mcp';
+  if (!isMcp) {
     // Whole-input files/stdin avoid OS argument-size limits for large typed plans.
     if (argv.includes('--input')) {
       const at = argv.indexOf('--input'),
@@ -198,9 +199,13 @@ export async function main(argv = process.argv.slice(2)) {
   if (argv.length > 1) throw Error(usage);
   // Stdio MCP speaks JSON-RPC on process.stdout; route console.log/info/debug/warn to stderr so no stray log can corrupt framing.
   const writeStderr = (...items: unknown[]) => {
-    process.stderr.write(
-      `${items.map(v => (typeof v === 'string' ? v : JSON.stringify(v))).join(' ')}\n`
-    );
+    try {
+      process.stderr.write(
+        `${items.map(v => (typeof v === 'string' ? v : JSON.stringify(v))).join(' ')}\n`
+      );
+    } catch {
+      // ENOSPC / EPIPE on stderr must never crash the MCP server.
+    }
   };
   Object.assign(globalThis.console, {
     log: writeStderr,

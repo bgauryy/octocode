@@ -6,8 +6,10 @@
 //! A path with no entry inherits the effects of its nearest declared ancestor;
 //! a top-level path falls back to the file's `common` fields. Private
 //! `x-cursor` state fields are not published query fields and are skipped.
+use super::lock_poison_policy::production_text;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 const CONTRACT: &str = include_str!("../../../../octocode-config/contract/tool-contract.json");
 const COVERAGE: &str = include_str!("../../runtime-base/src/contracts/field-effect-coverage.json");
@@ -274,4 +276,194 @@ fn parent_strips_one_segment() {
     assert_eq!(parent("resources{}.query"), "resources{}");
     assert_eq!(parent("resources{}"), "resources");
     assert_eq!(parent("limit"), "");
+}
+
+fn snake_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for (idx, ch) in name.chars().enumerate() {
+        if ch.is_ascii_uppercase() && idx > 0 {
+            out.push('_');
+        }
+        out.push(ch.to_ascii_lowercase());
+    }
+    out
+}
+
+fn collect_rs_files(path: &Path, out: &mut Vec<PathBuf>) {
+    if path.is_file() {
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path.to_path_buf());
+        }
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        collect_rs_files(&entry.path(), out);
+    }
+}
+
+fn is_production_rs_file(crates: &Path, file: &Path) -> bool {
+    let rel = file
+        .strip_prefix(crates)
+        .unwrap_or(file)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let file_name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    !rel.contains("/tests/") && !rel.ends_with("/tests.rs") && !file_name.contains("test")
+}
+
+/// Resolves `tool`'s native implementation crate and primary module under
+/// `crates/`, matching `skills-dev/octocode-dev/scripts/tool-inventory.mjs`.
+fn resolve_tool_module(
+    crates: &Path,
+    tool: &str,
+    all_tool_snakes: &BTreeSet<String>,
+) -> Option<(String, Vec<PathBuf>)> {
+    let snake = snake_case(tool);
+    let mut crate_dirs: Vec<String> = std::fs::read_dir(crates)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            path.join("Cargo.toml")
+                .is_file()
+                .then(|| entry.file_name().to_string_lossy().into_owned())
+        })
+        .collect();
+    crate_dirs.sort();
+
+    let mut owner_crate = None;
+    for dir in &crate_dirs {
+        let base = crates.join(dir).join("src").join(&snake);
+        let rs = crates.join(dir).join("src").join(format!("{snake}.rs"));
+        if base.exists() || rs.exists() {
+            owner_crate = Some(dir.clone());
+            break;
+        }
+    }
+    if owner_crate.is_none() {
+        let word = regex::Regex::new(&format!(r"\b{}\b", regex::escape(tool))).expect("word regex");
+        let desc_re = regex::Regex::new(r#"(?m)^description\s*=\s*"([^"]*)""#).expect("desc regex");
+        let named: Vec<String> = crate_dirs
+            .into_iter()
+            .filter(|dir| {
+                let manifest = std::fs::read_to_string(crates.join(dir).join("Cargo.toml"))
+                    .unwrap_or_default();
+                desc_re
+                    .captures(&manifest)
+                    .and_then(|cap| cap.get(1))
+                    .is_some_and(|desc| word.is_match(desc.as_str()))
+            })
+            .collect();
+        if named.len() == 1 {
+            owner_crate = named.into_iter().next();
+        }
+    }
+    let owner_crate = owner_crate?;
+    let crate_src = crates.join(&owner_crate).join("src");
+    let mut roots = Vec::new();
+    for entry in std::fs::read_dir(&crate_src).ok()?.flatten() {
+        let path = entry.path();
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if stem == snake || !all_tool_snakes.contains(stem) {
+            roots.push(path);
+        }
+    }
+    // Shared source-view windowing (`localFetch` & `ghGetFileContent`) and
+    // structural AST rule compiler (`astSearch` `rule.*`).
+    if matches!(tool, "localFetch" | "ghGetFileContent") {
+        roots.push(crates.join("tools-shared/src/source_view"));
+    }
+    if tool == "astSearch" {
+        roots.push(crates.join("syntax/src/structural/octo"));
+    }
+    Some((owner_crate, roots))
+}
+
+#[test]
+fn every_tool_resolves_to_native_module_and_wires_published_leaf_fields_in_production_source() {
+    let (contract, coverage) = (json(CONTRACT), json(COVERAGE));
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crates directory");
+    let tools = contract["tools"].as_array().expect("tools");
+    let all_tool_snakes: BTreeSet<String> = tools
+        .iter()
+        .map(|tool| snake_case(tool_name(tool)))
+        .collect();
+
+    let mut missing_modules = Vec::new();
+    let mut unwired_fields = Vec::new();
+    for tool in tools {
+        let name = tool_name(tool);
+        let Some((_owner, mut roots)) = resolve_tool_module(crates, name, &all_tool_snakes) else {
+            missing_modules.push(name.to_owned());
+            continue;
+        };
+        for cited in declared(&coverage, name)["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let cited_path = crates.join(cited);
+            if is_production_rs_file(crates, &cited_path) {
+                roots.push(cited_path);
+            }
+        }
+        let mut rs_files = Vec::new();
+        for root in &roots {
+            collect_rs_files(root, &mut rs_files);
+        }
+        rs_files.retain(|file| is_production_rs_file(crates, file));
+        rs_files.sort();
+        rs_files.dedup();
+        assert!(
+            !rs_files.is_empty(),
+            "{name} resolved to 0 production Rust files"
+        );
+
+        let mut corpus = String::new();
+        for file in &rs_files {
+            let raw = std::fs::read_to_string(file).expect("production source");
+            corpus.push_str(&production_text(&raw));
+            corpus.push('\n');
+        }
+
+        for path in published_paths(&contract, tool) {
+            let last_seg = path.rsplit('.').next().unwrap_or(&path);
+            let leaf = last_seg.trim_end_matches(['[', ']', '{', '}']);
+            if leaf.is_empty() {
+                continue;
+            }
+            let snake = snake_case(leaf);
+            let pattern = if leaf == snake {
+                format!(r"\b{}\b", regex::escape(leaf))
+            } else {
+                format!(r"\b({}|{})\b", regex::escape(leaf), regex::escape(&snake))
+            };
+            let re = regex::Regex::new(&pattern).expect("leaf identifier regex");
+            if !re.is_match(&corpus) {
+                unwired_fields.push(format!("{name}: {path} (expected `{leaf}` or `{snake}`)"));
+            }
+        }
+    }
+
+    assert!(
+        missing_modules.is_empty(),
+        "tools with no native module under crates/: {missing_modules:?}"
+    );
+    assert!(
+        unwired_fields.is_empty(),
+        "published query fields missing from native production source:\n{}",
+        unwired_fields.join("\n")
+    );
 }

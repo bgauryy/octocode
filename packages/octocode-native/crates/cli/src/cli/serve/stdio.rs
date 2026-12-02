@@ -418,14 +418,21 @@ impl<R: tokio::io::AsyncRead + Unpin> FrameReader<R> {
     }
 }
 
+struct PoolEntry {
+    managed: Arc<ManagedRuntime>,
+    stamps: super::pool::ConfigStamps,
+}
+
 struct RuntimePool {
     lsp_pool: Arc<LspClientPool>,
     process_cwd: Option<PathBuf>,
-    entries: Mutex<Recent<Option<PathBuf>, Arc<ManagedRuntime>>>,
+    entries: Mutex<Recent<Option<PathBuf>, PoolEntry>>,
     draining: Mutex<JoinSet<()>>,
     building: octocode_io::flight::KeyedFlight<Option<PathBuf>, ()>,
     #[cfg(test)]
     closed_calls: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    builds: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     admit_gate: Option<Arc<AdmitGate>>,
 }
@@ -456,20 +463,40 @@ impl AdmitGate {
 
 impl RuntimePool {
     fn new() -> Self {
+        Self::with_process_cwd(std::env::current_dir().ok())
+    }
+
+    fn with_process_cwd(process_cwd: Option<PathBuf>) -> Self {
         Self {
             lsp_pool: Arc::default(),
-            process_cwd: std::env::current_dir().ok(),
+            process_cwd: process_cwd.map(|dir| super::pool::same_dir_form(&dir)),
             entries: Mutex::new(Recent::new(default_runtime_capacity())),
             draining: Mutex::new(JoinSet::new()),
             building: octocode_io::flight::KeyedFlight::transient(),
             #[cfg(test)]
             closed_calls: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
+            builds: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
             admit_gate: None,
         }
     }
 
-    async fn spawn_drains(&self, evicted: Vec<Arc<ManagedRuntime>>) {
+    /// Canonicalize `root` (resolving `None` and relative paths against
+    /// `self.process_cwd`) so equivalent directory spellings share one runtime.
+    fn canonical_key(&self, root: &Option<PathBuf>) -> Option<PathBuf> {
+        let resolved = match root {
+            Some(path) if path.is_relative() => match &self.process_cwd {
+                Some(base) => Some(base.join(path)),
+                None => Some(path.clone()),
+            },
+            Some(path) => Some(path.clone()),
+            None => self.process_cwd.clone(),
+        };
+        resolved.map(|dir| super::pool::same_dir_form(&dir))
+    }
+
+    async fn spawn_drains(&self, evicted: Vec<PoolEntry>) {
         if evicted.is_empty() {
             return;
         }
@@ -477,28 +504,62 @@ impl RuntimePool {
         while draining.try_join_next().is_some() {}
         for old in evicted {
             draining.spawn(async move {
-                old.drain_and_close().await;
+                old.managed.drain_and_close().await;
             });
         }
     }
 
     async fn lease_for(&self, root: &Option<PathBuf>) -> Result<RuntimeLease, RuntimeError> {
+        let key = self.canonical_key(root);
         loop {
-            let ticket = self.building.join(root.clone());
+            let ticket = self.building.join(key.clone());
             let _turn = ticket.turn().await;
+            let mut stale_entry = None;
             let expired = {
                 let mut entries = self.entries.lock().await;
-                if let Some(managed) = entries.get(root)
-                    && let Some(lease) = managed.try_lease()
-                {
-                    return Ok(lease);
+                if let Some(entry) = entries.get(&key) {
+                    if entry.stamps.is_fresh()
+                        && let Some(lease) = entry.managed.try_lease()
+                    {
+                        return Ok(lease);
+                    }
+                    stale_entry = Some((
+                        Arc::clone(&entry.managed),
+                        entry.managed.identity().to_owned(),
+                    ));
                 }
                 entries.expire(std::time::Instant::now())
             };
             self.spawn_drains(expired).await;
 
-            let host = build_host_options(root.clone());
+            if let Some((candidate, cached_identity)) = stale_entry {
+                let check_key = key.clone();
+                let current_id = tokio::task::spawn_blocking(move || {
+                    resolve_stdio_identity(check_key.as_deref())
+                })
+                .await
+                .ok()
+                .flatten();
+                if current_id.as_deref() == Some(cached_identity.as_str()) {
+                    let mut entries = self.entries.lock().await;
+                    if let Some(entry) = entries
+                        .entries
+                        .iter_mut()
+                        .find_map(|(k, v)| (*k == key).then_some(v))
+                        && entry.managed.identity() == cached_identity
+                    {
+                        entry.stamps.refresh();
+                    }
+                    if let Some(lease) = candidate.try_lease() {
+                        return Ok(lease);
+                    }
+                }
+            }
+
+            let host = build_host_options(key.clone());
             let lsp_pool = Arc::clone(&self.lsp_pool);
+            #[cfg(test)]
+            self.builds.fetch_add(1, Ordering::AcqRel);
             let built = tokio::task::spawn_blocking(move || {
                 ToolRuntime::from_host_with_lsp_pool(host, lsp_pool)
             })
@@ -509,13 +570,15 @@ impl RuntimePool {
                 payload: None,
                 validation_issues: None,
             })??;
-            let managed = ManagedRuntime::new(built);
+            let identity = built.config().identity_digest();
+            let stamps = super::pool::ConfigStamps::capture(&built.config().home, key.as_deref());
+            let managed = ManagedRuntime::with_identity(built, identity);
             let Some(lease) = managed.try_lease() else {
                 continue;
             };
             let evicted = {
                 let mut entries = self.entries.lock().await;
-                entries.insert_all(root.clone(), managed)
+                entries.insert_all(key.clone(), PoolEntry { managed, stamps })
             };
             self.spawn_drains(evicted).await;
             return Ok(lease);
@@ -529,13 +592,28 @@ impl RuntimePool {
             let mut entries = self.entries.lock().await;
             entries.drain()
         };
-        for runtime in drained {
-            runtime.drain_and_close().await;
+        for entry in drained {
+            entry.managed.drain_and_close().await;
         }
         let mut draining = self.draining.lock().await;
         while draining.join_next().await.is_some() {}
         self.lsp_pool.clear_all().await;
     }
+}
+
+fn resolve_stdio_identity(rooted: Option<&Path>) -> Option<String> {
+    use octocode_runtime_base::config::{acquire_config_input, resolve_config};
+    let cwd = match rooted {
+        Some(dir) => dir.to_path_buf(),
+        None => std::env::current_dir().ok()?,
+    };
+    let os_home = std::env::home_dir()?;
+    let mut env = octocode_io::env::vars_lossy();
+    if let Some(dir) = rooted {
+        bind_workspace_root_env(&mut env, dir);
+    }
+    let input = acquire_config_input(env, cwd, os_home, RuntimeSurface::Cli);
+    Some(resolve_config(&input).identity_digest())
 }
 
 fn build_host_options(root: Option<PathBuf>) -> HostOptions {

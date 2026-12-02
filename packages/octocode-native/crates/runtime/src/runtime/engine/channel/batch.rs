@@ -143,7 +143,6 @@ pub(super) fn execute_ordinary_queries(
     } else {
         0
     };
-    let use_cpu_pool = tool.family() == ToolFamily::Local && tool != ToolId::LspSearch;
     let _rows = (0..computing)
         .map(|_| octocode_engine::cpu::host().enter())
         .collect::<Vec<_>>();
@@ -162,7 +161,7 @@ pub(super) fn execute_ordinary_queries(
         let execute = |query: &CheckedQuery, row_context: &ExecutionContext| {
             dispatcher.execute(tool, query, row_context, warm.as_ref())
         };
-        let rows = match run_batch_cancelled(width, use_cpu_pool, queries, &batch_cancel, |query| {
+        let rows = match run_batch_cancelled(width, queries, &batch_cancel, |query| {
             execute(query, batch_context)
         }) {
             Ok(rows) => rows,
@@ -178,7 +177,6 @@ pub(super) fn execute_ordinary_queries(
                     let open_context = &within(Some(share));
                     run_batch_cancelled(
                         batch_width(tool, open.len()),
-                        use_cpu_pool,
                         open,
                         &batch_cancel,
                         |query| execute(query, open_context),
@@ -246,7 +244,6 @@ where
 /// domain errors) let every sibling row finish normally.
 pub(super) fn run_batch_cancelled<Q: Sync, R: Send>(
     width: usize,
-    use_cpu_pool: bool,
     queries: &[Q],
     cancel: &BatchCancel,
     execute: impl Fn(&Q) -> Result<R, ExecutionError> + Sync,
@@ -317,29 +314,24 @@ pub(super) fn run_batch_cancelled<Q: Sync, R: Send>(
         }
     };
 
-    if use_cpu_pool && workers <= octocode_engine::cpu::host_cores() {
-        let stop = &cancel.stopped;
-        let pool_outcome = octocode_engine::deep_stack::while_stoppable(stop, || {
-            octocode_engine::cpu::run_parallel(workers, |_| worker())
+    // Outer query workers may block on singleflight condvars (`WHOLE_FILES`)
+    // or disk locks while inner file-search steps dispatch data-parallel work
+    // onto `octocode_engine::cpu::POOL`. Running outer query fan-out on
+    // dedicated scoped OS threads keeps `cpu::POOL` strictly non-blocking so
+    // outer condvar waits can never starve inner `cpu::run_parallel` tasks.
+    let contain_scope = octocode_engine::contain::current();
+    let stop = &cancel.stopped;
+    let run_worker = || {
+        octocode_engine::contain::adopt(contain_scope.clone(), || {
+            octocode_engine::deep_stack::while_stoppable(stop, worker);
         });
-        if pool_outcome.is_err() {
-            record_error(ExecutionError::WorkerFailed);
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(octocode_io::notice::carried(run_worker));
         }
-    } else {
-        let contain_scope = octocode_engine::contain::current();
-        let stop = &cancel.stopped;
-        let run_worker = || {
-            octocode_engine::contain::adopt(contain_scope.clone(), || {
-                octocode_engine::deep_stack::while_stoppable(stop, worker);
-            });
-        };
-        std::thread::scope(|scope| {
-            for _ in 1..workers {
-                scope.spawn(octocode_io::notice::carried(run_worker));
-            }
-            run_worker();
-        });
-    }
+        run_worker();
+    });
 
     if let Some(&error) = first_error.get() {
         cancel.cancel();
@@ -365,7 +357,7 @@ fn run_batch<Q: Sync, R: Send>(
     execute: impl Fn(&Q) -> Result<R, ExecutionError> + Sync,
 ) -> Result<Vec<R>, ExecutionError> {
     let cancel = BatchCancel::detached();
-    run_batch_cancelled(width, false, queries, &cancel, execute)
+    run_batch_cancelled(width, queries, &cancel, execute)
 }
 
 #[cfg(test)]

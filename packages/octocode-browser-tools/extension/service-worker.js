@@ -1,13 +1,29 @@
 // Octocode🐙 Chrome Bridge MV3 Service Worker (Codex / Claude / Playwright-style extension bridge).
 // Connects outbound over loopback WebSocket to local `default-browser-bridge` ports (9223, 9222),
-// exposing `chrome.debugger` (full CDP) + `chrome.tabs` + `chrome.tabGroups` (purple "Octocode🐙" pill).
+// exposing `chrome.debugger` (full CDP) + `chrome.tabs` + `chrome.tabGroups` (purple "Octocode🐙" pill)
+// strictly confined to tabs owned by Octocode (`octoOwnedTabs`).
 const CANDIDATE_PORTS = [9223, 9222, 9224];
 const sockets = new Map();
 const attachedTabs = new Set();
 const octoGroupedTabs = new Map();
+const octoOwnedTabs = new Set();
+
+function assertOctoOwnedTab(tabId) {
+  if (!Number.isInteger(tabId) || tabId <= 0 || !octoOwnedTabs.has(tabId)) {
+    throw new Error(
+      `Refusing debugger access to non-Octocode tab ${String(tabId)}`
+    );
+  }
+}
 
 function injectOctocodeTabUx(tabId, groupTitle = 'Octocode🐙') {
-  if (!chrome.scripting || typeof tabId !== 'number') return;
+  if (
+    !chrome.scripting ||
+    typeof tabId !== 'number' ||
+    !octoOwnedTabs.has(tabId)
+  ) {
+    return;
+  }
   const iconUrl = chrome.runtime.getURL('icons/icon-32.png');
   const trimmed = (groupTitle || '').trim();
   const label =
@@ -78,40 +94,14 @@ function injectOctocodeTabUx(tabId, groupTitle = 'Octocode🐙') {
     .catch(() => {});
 }
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (octoGroupedTabs.has(tabId) && changeInfo.status === 'complete') {
-    injectOctocodeTabUx(tabId, octoGroupedTabs.get(tabId));
-  }
-});
-
-chrome.tabs.onRemoved.addListener(tabId => {
-  octoGroupedTabs.delete(tabId);
-});
-
-chrome.debugger.onEvent.addListener((source, method, params) => {
-  if (typeof source.tabId !== 'number') return;
-  const payload = JSON.stringify({
-    type: 'cdp-event',
-    targetId: String(source.tabId),
-    method,
-    params: params ?? {},
-  });
-  for (const ws of sockets.values()) {
-    if (ws.readyState === WebSocket.OPEN) ws.send(payload);
-  }
-});
-
-chrome.debugger.onDetach.addListener(source => {
-  if (typeof source.tabId === 'number') attachedTabs.delete(source.tabId);
-});
-
 async function ensureAttached(tabId) {
+  assertOctoOwnedTab(tabId);
   if (attachedTabs.has(tabId)) return;
   await chrome.debugger.attach({ tabId }, '1.3');
   attachedTabs.add(tabId);
 }
 
-async function handleRequest(msg) {
+async function handleExtensionRequest(msg) {
   const { method, params = {} } = msg;
   if (method === 'Browser.getVersion') {
     return {
@@ -125,7 +115,7 @@ async function handleRequest(msg) {
     const tabs = await chrome.tabs.query({});
     return {
       targetInfos: tabs
-        .filter(t => typeof t.id === 'number')
+        .filter(t => typeof t.id === 'number' && octoOwnedTabs.has(t.id))
         .map(t => ({
           targetId: String(t.id),
           type: 'page',
@@ -135,15 +125,44 @@ async function handleRequest(msg) {
         })),
     };
   }
-  if (method === 'Target.createTarget') {
+  if (method === 'Target.createTarget' || method === 'Octocode.createTab') {
     const tab = await chrome.tabs.create({
       url: params.url || 'about:blank',
       active: params.background !== true,
     });
-    return { targetId: String(tab.id) };
+    if (typeof tab.id === 'number') {
+      octoOwnedTabs.add(tab.id);
+    }
+    return { targetId: String(tab.id), tabId: tab.id };
+  }
+  if (method === 'Octocode.cdpAttach') {
+    const tabId = Number(params.tabId ?? params.targetId);
+    await ensureAttached(tabId);
+    return { attached: true, tabId };
+  }
+  if (method === 'Octocode.cdpSend') {
+    const tabId = Number(params.tabId ?? params.targetId);
+    assertOctoOwnedTab(tabId);
+    await ensureAttached(tabId);
+    const cdpMethod = String(params.method ?? '');
+    const cdpParams =
+      params.params && typeof params.params === 'object' ? params.params : {};
+    return (
+      (await chrome.debugger.sendCommand({ tabId }, cdpMethod, cdpParams)) ?? {}
+    );
+  }
+  if (method === 'Octocode.cdpDetach') {
+    const tabId = Number(params.tabId ?? params.targetId);
+    assertOctoOwnedTab(tabId);
+    if (attachedTabs.has(tabId)) {
+      await chrome.debugger.detach({ tabId }).catch(() => {});
+      attachedTabs.delete(tabId);
+    }
+    return { detached: true, tabId };
   }
   if (method === 'Target.activateTarget') {
     const tabId = Number(params.targetId);
+    assertOctoOwnedTab(tabId);
     const tab = await chrome.tabs.update(tabId, { active: true });
     if (tab?.windowId !== undefined) {
       await chrome.windows.update(tab.windowId, { focused: true });
@@ -152,10 +171,13 @@ async function handleRequest(msg) {
   }
   if (method === 'Target.closeTarget') {
     const tabId = Number(params.targetId);
+    assertOctoOwnedTab(tabId);
     if (attachedTabs.has(tabId)) {
       await chrome.debugger.detach({ tabId }).catch(() => {});
       attachedTabs.delete(tabId);
     }
+    octoOwnedTabs.delete(tabId);
+    octoGroupedTabs.delete(tabId);
     await chrome.tabs.remove(tabId);
     return { success: true };
   }
@@ -165,13 +187,16 @@ async function handleRequest(msg) {
     const rawIds = (params.targetIds ?? []).map(id => String(id));
     let tabIds = rawIds
       .map(id => Number(id))
-      .filter(n => Number.isInteger(n) && n > 0);
+      .filter(n => Number.isInteger(n) && n > 0 && octoOwnedTabs.has(n));
     if (!tabIds.length && rawIds.length && chrome.debugger?.getTargets) {
-      const wanted = new Set(rawIds);
-      const dbgTargets = await chrome.debugger.getTargets().catch(() => []);
-      tabIds = dbgTargets
-        .filter(t => wanted.has(t.id) && typeof t.tabId === 'number')
-        .map(t => t.tabId);
+      const wanted = new Set(rawIds.filter(id => !/^\d+$/.test(id)));
+      if (wanted.size > 0) {
+        const dbgTargets = await chrome.debugger.getTargets().catch(() => []);
+        tabIds = dbgTargets
+          .filter(t => wanted.has(t.id) && typeof t.tabId === 'number')
+          .map(t => t.tabId);
+        for (const id of tabIds) octoOwnedTabs.add(id);
+      }
     }
     if (!tabIds.length) return { grouped: 0, title, color };
     const firstTab = await chrome.tabs.get(tabIds[0]);
@@ -189,6 +214,7 @@ async function handleRequest(msg) {
       collapsed: false,
     });
     for (const id of tabIds) {
+      octoOwnedTabs.add(id);
       octoGroupedTabs.set(id, title);
       injectOctocodeTabUx(id, title);
     }
@@ -199,8 +225,9 @@ async function handleRequest(msg) {
       color: updated.color ?? color,
     };
   }
-  if (params.octoTargetId) {
+  if (params.octoTargetId !== undefined) {
     const tabId = Number(params.octoTargetId);
+    assertOctoOwnedTab(tabId);
     const cleanParams = { ...params };
     delete cleanParams.octoTargetId;
     await ensureAttached(tabId);
@@ -226,6 +253,13 @@ async function handleRequest(msg) {
   );
 }
 
+globalThis.__octocodeServiceWorker = {
+  handleExtensionRequest,
+  octoOwnedTabs,
+  attachedTabs,
+  octoGroupedTabs,
+};
+
 function connectPort(port) {
   const existing = sockets.get(port);
   if (
@@ -247,7 +281,7 @@ function connectPort(port) {
       }
       if (typeof msg?.id !== 'number') return;
       try {
-        const result = await handleRequest(msg);
+        const result = await handleExtensionRequest(msg);
         ws.send(JSON.stringify({ id: msg.id, result }));
       } catch (err) {
         ws.send(
@@ -280,8 +314,55 @@ function pollAll() {
   for (const port of CANDIDATE_PORTS) connectPort(port);
 }
 
-chrome.alarms.create('octocode-bridge-poll', { periodInMinutes: 0.25 });
-chrome.alarms.onAlarm.addListener(pollAll);
-chrome.runtime.onStartup.addListener(pollAll);
-chrome.runtime.onInstalled.addListener(pollAll);
-pollAll();
+if (typeof chrome !== 'undefined' && chrome?.tabs && chrome?.alarms) {
+  chrome.tabs.onCreated?.addListener(tab => {
+    if (
+      typeof tab?.id === 'number' &&
+      typeof tab?.openerTabId === 'number' &&
+      octoOwnedTabs.has(tab.openerTabId)
+    ) {
+      octoOwnedTabs.add(tab.id);
+    }
+  });
+
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (
+      octoOwnedTabs.has(tabId) &&
+      octoGroupedTabs.has(tabId) &&
+      changeInfo.status === 'complete'
+    ) {
+      injectOctocodeTabUx(tabId, octoGroupedTabs.get(tabId));
+    }
+  });
+
+  chrome.tabs.onRemoved.addListener(tabId => {
+    octoOwnedTabs.delete(tabId);
+    octoGroupedTabs.delete(tabId);
+    attachedTabs.delete(tabId);
+  });
+
+  chrome.debugger.onEvent.addListener((source, method, params) => {
+    if (typeof source.tabId !== 'number' || !octoOwnedTabs.has(source.tabId)) {
+      return;
+    }
+    const payload = JSON.stringify({
+      type: 'cdp-event',
+      targetId: String(source.tabId),
+      method,
+      params: params ?? {},
+    });
+    for (const ws of sockets.values()) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(payload);
+    }
+  });
+
+  chrome.debugger.onDetach.addListener(source => {
+    if (typeof source.tabId === 'number') attachedTabs.delete(source.tabId);
+  });
+
+  chrome.alarms.create('octocode-bridge-poll', { periodInMinutes: 0.25 });
+  chrome.alarms.onAlarm.addListener(pollAll);
+  chrome.runtime.onStartup.addListener(pollAll);
+  chrome.runtime.onInstalled.addListener(pollAll);
+  pollAll();
+}

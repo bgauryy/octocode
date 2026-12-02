@@ -114,6 +114,11 @@ fn clear_disk(home: &Path, workspace: &Path, graph: &Path) -> std::io::Result<Ve
             }
         }
     }
+    // Advance `.cache-epoch` first so concurrent runtimes invalidate their
+    // in-memory L1 memos even if a concurrent server recreates a directory
+    // while deletion proceeds, then atomically rename each existing cache
+    // directory to a sibling staging name before unlinking it recursively.
+    let _ = octocode_runtime_base::cache::bump_cache_epoch(home)?;
     let mut removed = Vec::new();
     for path in directories {
         let metadata = match std::fs::symlink_metadata(&path) {
@@ -122,7 +127,12 @@ fn clear_disk(home: &Path, workspace: &Path, graph: &Path) -> std::io::Result<Ve
             Err(error) => return Err(error),
         };
         if metadata.is_dir() {
-            std::fs::remove_dir_all(&path)?;
+            match octocode_io::atomic::unique_sibling(&path, "trash")
+                .and_then(|trash| std::fs::rename(&path, &trash).map(|()| trash))
+            {
+                Ok(trash) => std::fs::remove_dir_all(&trash)?,
+                Err(_) => std::fs::remove_dir_all(&path)?,
+            }
         } else {
             std::fs::remove_file(&path)?;
         }
@@ -139,7 +149,6 @@ fn clear_disk(home: &Path, workspace: &Path, graph: &Path) -> std::io::Result<Ve
         None,
     )?);
     super::super::maintenance::prune_empty_dirs(&materialize_parent);
-    let _ = octocode_runtime_base::cache::bump_cache_epoch(home)?;
     Ok(removed)
 }
 

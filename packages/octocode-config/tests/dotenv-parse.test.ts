@@ -58,4 +58,20 @@ describe('parseEnv', () => {
     expect(parseEnv(undefined)).toEqual({});
     expect(parseEnv('')).toEqual({});
   });
+
+  it('strips a leading UTF-8 BOM on the first key', () => {
+    expect(parseEnv('\uFEFFGH_TOKEN=abc\nOTHER=1')).toEqual({
+      GH_TOKEN: 'abc',
+      OTHER: '1',
+    });
+  });
+
+  it('strips only matching outer quote pairs and preserves inner quotes', () => {
+    expect(parseEnv('A="\'v\'"').A).toBe("'v'");
+    expect(parseEnv('B=\'"v"\'').B).toBe('"v"');
+    expect(parseEnv('C="mismatched\'').C).toBe('"mismatched\'');
+    expect(parseEnv('D=\'mismatched"').D).toBe('\'mismatched"');
+    expect(parseEnv('E="').E).toBe('"');
+    expect(parseEnv('F=value"').F).toBe('value"');
+  });
 });

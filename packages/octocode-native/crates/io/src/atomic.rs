@@ -91,27 +91,39 @@ pub fn write_atomic_with<T>(
     durable: bool,
     write: impl FnOnce(&mut File) -> io::Result<T>,
 ) -> io::Result<T> {
+    struct TempGuard<'a> {
+        path: Option<&'a Path>,
+    }
+
+    impl Drop for TempGuard<'_> {
+        fn drop(&mut self) {
+            if let Some(path) = self.path {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
     let temporary = unique_sibling(path, "tmp")?;
-    let result = (|| {
+    let written = {
+        // Declared before `file` so on unwind `file` closes before `guard` unlinks.
+        let mut guard = TempGuard { path: None };
         let mut file = create_new(&temporary, mode)?;
+        guard.path = Some(&temporary);
         let written = write(&mut file)?;
         if durable {
             file.sync_all()?;
         }
         drop(file);
         fs::rename(&temporary, path)?;
-        Ok(written)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-        return result;
-    }
+        guard.path = None;
+        written
+    };
     // The rename already happened; a directory that cannot be synced does not
     // undo it, so this step is best effort.
     if durable && let Some(parent) = path.parent() {
         let _ = sync_dir(parent);
     }
-    result
+    Ok(written)
 }
 
 /// Flush the directory `path` to disk, so an entry created, renamed or removed

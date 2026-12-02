@@ -2,36 +2,82 @@ use super::types::{
     ENV_TOKEN_VARS, EnvApplyReport, HOME_TRUSTED_ENV_KEYS, KNOWN_ENV, PROTECTED_KEYS,
     WORKSPACE_NARROW_ONLY,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+
+/// Proxy and SSL environment variables are read case-insensitively by HTTP/TLS
+/// clients on every platform, so block all casings unconditionally on every OS.
+const ALWAYS_CI_PROTECTED_KEYS: &[&str] = &[
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
+
+fn keys_match(left: &str, right: &str, case_insensitive: bool) -> bool {
+    if case_insensitive {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        left == right
+    }
+}
+
+fn key_norm(key: &str, case_insensitive: bool) -> String {
+    if case_insensitive {
+        key.to_ascii_uppercase()
+    } else {
+        key.to_owned()
+    }
+}
+
+fn is_classification_kill_switch_with(key: &str, case_insensitive: bool) -> bool {
+    super::field::CLASSIFICATION_API
+        .env_name()
+        .is_some_and(|name| keys_match(name, key, case_insensitive))
+}
 
 /// The classification credential's variable: present-but-blank in the
 /// process env, it disables clasify and every classification feature, and no
 /// home `.env` or config-file fallback may refill it.
 pub(super) fn is_classification_kill_switch(key: &str) -> bool {
-    super::field::CLASSIFICATION_API.env_name() == Some(key)
+    is_classification_kill_switch_with(key, cfg!(windows))
+}
+
+fn workspace_may_narrow_with(key: &str, value: &str, case_insensitive: bool) -> bool {
+    WORKSPACE_NARROW_ONLY.iter().any(|(name, safe)| {
+        keys_match(name, key, case_insensitive) && value.trim().eq_ignore_ascii_case(safe)
+    })
 }
 
 /// Home-trusted switches stay home-trusted (a checked-out repository must not
 /// widen where octocode writes), but a workspace may set the narrowing value
 /// the contract names, so a project that opts out of persistence keeps working.
 pub(super) fn workspace_may_narrow(key: &str, value: &str) -> bool {
-    WORKSPACE_NARROW_ONLY
-        .iter()
-        .any(|(name, safe)| *name == key && value.trim().eq_ignore_ascii_case(safe))
+    workspace_may_narrow_with(key, value, cfg!(windows))
 }
 
-/// An API key (a contract entry of type `key`): process > home `.env` >
-/// workspace `.env`, so a repository only fills a key the user has not set.
-/// `@octocodeai/config` `getKey` reads every key in this same order.
+#[cfg(test)]
 pub(super) fn is_api_key(key: &str) -> bool {
+    is_api_key_with(key, cfg!(windows))
+}
+
+fn is_api_key_with(key: &str, case_insensitive: bool) -> bool {
     KNOWN_ENV
         .iter()
-        .any(|known| known.kind == "key" && known.name == key)
+        .any(|known| known.kind == "key" && keys_match(known.name, key, case_insensitive))
+}
+
+fn is_token_var(key: &str, case_insensitive: bool) -> bool {
+    ENV_TOKEN_VARS
+        .iter()
+        .any(|token| keys_match(token, key, case_insensitive))
 }
 
 pub fn parse_env(text: Option<&str>) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let Some(text) = text else { return out };
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     for raw in text.split('\n') {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -48,15 +94,18 @@ pub fn parse_env(text: Option<&str>) -> BTreeMap<String, String> {
         if key.is_empty() {
             continue;
         }
-        // Strip at most ONE leading and ONE trailing quote, independently:
-        // `trim_*_matches` would strip all or mismatched quotes and corrupt a
-        // value like `"'v'"` (it keeps `'v'`).
+        // Strip at most ONE matching outer quote pair (`"..."` or `'...'`):
+        // preserves inner quotes (`"'v'"` -> `'v'`) and leaves unmatched
+        // quotes untouched.
         let trimmed_value = raw_value.trim();
-        let trimmed_value = trimmed_value
-            .strip_prefix(['"', '\''])
-            .unwrap_or(trimmed_value);
         let value = trimmed_value
-            .strip_suffix(['"', '\''])
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| {
+                trimmed_value
+                    .strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+            })
             .unwrap_or(trimmed_value);
         out.insert(key.to_owned(), value.to_owned());
     }
@@ -78,6 +127,14 @@ pub(crate) fn apply_env(
     merged: MergedEnv,
     target: &mut BTreeMap<String, String>,
 ) -> EnvApplyReport {
+    apply_env_with(merged, target, cfg!(windows))
+}
+
+pub(super) fn apply_env_with(
+    merged: MergedEnv,
+    target: &mut BTreeMap<String, String>,
+    case_insensitive: bool,
+) -> EnvApplyReport {
     let MergedEnv {
         map,
         sources,
@@ -90,60 +147,87 @@ pub(crate) fn apply_env(
         skipped_workspace_protected: workspace_protected,
         ..Default::default()
     };
+    // Snapshot existing keys before mutating target.
+    let mut before_by_norm: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+    for (k, v) in target.iter() {
+        let nk = key_norm(k, case_insensitive);
+        let entry = before_by_norm.entry(nk).or_insert((false, false));
+        entry.0 = true;
+        if !v.trim().is_empty() {
+            entry.1 = true;
+        }
+    }
+    let before_state = |key: &str| -> (bool, bool) {
+        before_by_norm
+            .get(&key_norm(key, case_insensitive))
+            .copied()
+            .unwrap_or((false, false))
+    };
     // Capture source decisions before mutating target: the GitHub token
     // variables keep their declared priority within a source, and a lower
     // source's token cannot mask a higher source's. Tokens are API keys, so
     // the home file outranks the workspace one.
-    let from_project = |key: &str| report.sources.get(key).map(String::as_str) == Some("project");
     let from_home = |key: &str| report.sources.get(key).map(String::as_str) == Some("global");
-    let process_selected = ENV_TOKEN_VARS.iter().any(|key| {
-        target
-            .get(*key)
-            .is_some_and(|value| !value.trim().is_empty())
+    let process_selected = target
+        .iter()
+        .any(|(key, value)| is_token_var(key, case_insensitive) && !value.trim().is_empty());
+    let home_selected = map.iter().any(|(key, value)| {
+        from_home(key) && is_token_var(key, case_insensitive) && !value.trim().is_empty()
     });
-    let home_selected = ENV_TOKEN_VARS
-        .iter()
-        .any(|key| from_home(key) && map.get(*key).is_some_and(|value| !value.trim().is_empty()));
-    let shadowed: BTreeSet<&str> = ENV_TOKEN_VARS
-        .iter()
-        .copied()
-        .filter(|key| process_selected || (home_selected && from_project(key)))
-        .collect();
     for (key, value) in &map {
         let workspace = report.sources.get(key).map(String::as_str) == Some("project");
-        if !dotenv_may_set(key, value, workspace) {
+        if !dotenv_may_set_with(key, value, workspace, case_insensitive) {
             report.skipped_protected.push(key.clone());
-        } else if target.get(key).is_some_and(|v| !v.trim().is_empty())
-            || shadowed.contains(key.as_str())
-            || (is_classification_kill_switch(key) && target.contains_key(key))
-        {
-            report.skipped_existing.push(key.clone());
         } else {
-            target.insert(key.clone(), value.clone());
-            report.applied.push(key.clone());
+            let (defined, non_blank) = before_state(key);
+            let shadowed = is_token_var(key, case_insensitive)
+                && (process_selected || (home_selected && workspace));
+            if non_blank
+                || shadowed
+                || (is_classification_kill_switch_with(key, case_insensitive) && defined)
+            {
+                report.skipped_existing.push(key.clone());
+            } else {
+                if case_insensitive {
+                    target.retain(|existing_key, _| {
+                        existing_key == key || !existing_key.eq_ignore_ascii_case(key)
+                    });
+                }
+                target.insert(key.clone(), value.clone());
+                report.applied.push(key.clone());
+            }
         }
     }
     report
+}
+
+fn dotenv_may_set_with(key: &str, value: &str, workspace: bool, case_insensitive: bool) -> bool {
+    !is_protected_key_with(key, case_insensitive)
+        || if workspace {
+            workspace_may_narrow_with(key, value, case_insensitive)
+        } else {
+            HOME_TRUSTED_ENV_KEYS
+                .iter()
+                .any(|trusted| keys_match(trusted, key, case_insensitive))
+        }
 }
 
 /// Whether a `.env` in this scope may set `key=value`. A protected key loads
 /// only from the home file when it is home-trusted, or from a workspace file
 /// when the value narrows. Loading and editing share this one rule.
 pub(super) fn dotenv_may_set(key: &str, value: &str, workspace: bool) -> bool {
-    !is_protected_key(key)
-        || if workspace {
-            workspace_may_narrow(key, value)
-        } else {
-            HOME_TRUSTED_ENV_KEYS.contains(&key)
-        }
+    dotenv_may_set_with(key, value, workspace, cfg!(windows))
 }
 
 // Windows env vars are case-insensitive: match protected keys the same way
 // there so a `.env` `Gh_Token=…` cannot dodge the exact-case check and fold
-// into `GH_TOKEN`. POSIX keeps exact-case semantics.
-fn is_protected_key(key: &str) -> bool {
+// into `GH_TOKEN`. Proxy/SSL keys are matched case-insensitively on every OS.
+fn is_protected_key_with(key: &str, case_insensitive: bool) -> bool {
     PROTECTED_KEYS.contains(&key)
-        || (cfg!(windows)
+        || ALWAYS_CI_PROTECTED_KEYS
+            .iter()
+            .any(|protected| protected.eq_ignore_ascii_case(key))
+        || (case_insensitive
             && PROTECTED_KEYS
                 .iter()
                 .any(|protected| protected.eq_ignore_ascii_case(key)))
@@ -157,6 +241,14 @@ fn file_env(text: Option<&str>) -> BTreeMap<String, String> {
 }
 
 pub(crate) fn merged_env(global: Option<&str>, project: Option<&str>) -> MergedEnv {
+    merged_env_with(global, project, cfg!(windows))
+}
+
+pub(super) fn merged_env_with(
+    global: Option<&str>,
+    project: Option<&str>,
+    case_insensitive: bool,
+) -> MergedEnv {
     let global = file_env(global);
     let project = file_env(project);
     let mut merged = MergedEnv {
@@ -164,21 +256,38 @@ pub(crate) fn merged_env(global: Option<&str>, project: Option<&str>) -> MergedE
         sources: BTreeMap::new(),
         workspace_protected: vec![],
     };
+    let mut by_norm: BTreeMap<String, String> = BTreeMap::new();
     for (k, v) in global {
+        let nk = key_norm(&k, case_insensitive);
+        if let Some(prev) = by_norm.insert(nk, k.clone())
+            && prev != k
+        {
+            merged.map.remove(&prev);
+            merged.sources.remove(&prev);
+        }
         merged.sources.insert(k.clone(), "global".into());
         merged.map.insert(k, v);
     }
     for (k, v) in project {
+        let nk = key_norm(&k, case_insensitive);
+        let existing = by_norm.get(&nk).cloned();
         // A workspace value for a protected key must not evict the trusted
         // home value for that key; it is dropped and reported.
-        if merged.map.contains_key(&k) && !dotenv_may_set(&k, &v, true) {
+        if existing.is_some() && !dotenv_may_set_with(&k, &v, true, case_insensitive) {
             merged.workspace_protected.push(k);
             continue;
         }
         // An API key the home file sets stays the home one.
-        if merged.map.contains_key(&k) && is_api_key(&k) {
+        if existing.is_some() && is_api_key_with(&k, case_insensitive) {
             continue;
         }
+        if let Some(prev) = existing
+            && prev != k
+        {
+            merged.map.remove(&prev);
+            merged.sources.remove(&prev);
+        }
+        by_norm.insert(nk, k.clone());
         merged.sources.insert(k.clone(), "project".into());
         merged.map.insert(k, v);
     }

@@ -7,7 +7,11 @@ import { fileURLToPath } from 'url';
 import { existsSync, readFileSync, realpathSync, mkdirSync } from 'fs';
 import { propagateOctocodeEnv } from './octocode-config.mjs';
 import { flagArgs } from './cli-flags.mjs';
-import { octocodeOutputBase, packageTmpDir } from './engine-io.mjs';
+import {
+  OCTOCODE_DIR,
+  octocodeOutputBase,
+  packageTmpDir,
+} from './engine-io.mjs';
 import { stageHelpers, pruneOldRunDirs } from './sandbox-staging.mjs';
 import { originViolation, readSessionMeta } from './session-meta.mjs';
 import { errorMessage } from './error-message.mjs';
@@ -94,16 +98,15 @@ function engineReadPaths(octocodeBase: string, extra: string[] = []): string[] {
 
 const CONFIG_ENTRY_REAL = safePath(CONFIG_ENTRY);
 
+/** Hard cap on concurrent warm sandbox worker processes across all ports/workspaces. */
+export const MAX_TOTAL_WARM_WORKERS = 8;
+
 /** Builds the Node `--permission` argv and hermetic env for a persistent warm runner scoped to the workspace's tmp tree. */
 export function warmSandboxSpawnConfig(cwd = process.cwd()) {
   propagateOctocodeEnv({ cwd, trusted: true });
-  const prevCwd = process.cwd();
-  let octocodeBase: string;
-  try {
-    if (prevCwd !== cwd) process.chdir(cwd);
-    octocodeBase = octocodeOutputBase();
-  } finally {
-    if (process.cwd() !== prevCwd) process.chdir(prevCwd);
+  const octocodeBase = resolve(cwd, OCTOCODE_DIR);
+  if (!existsSync(octocodeBase)) {
+    mkdirSync(octocodeBase, { recursive: true, mode: 0o700 });
   }
   const runsDir = packageTmpDir(octocodeBase);
   const helpersDir = join(runsDir, 'helpers');
@@ -129,6 +132,9 @@ export function warmSandboxSpawnConfig(cwd = process.cwd()) {
       TMPDIR: scratchDir,
       TMP: scratchDir,
       TEMP: scratchDir,
+      ...(process.env.OCTOCODE_HOME
+        ? { OCTOCODE_HOME: process.env.OCTOCODE_HOME }
+        : {}),
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
       ...(process.env.WINDIR ? { WINDIR: process.env.WINDIR } : {}),
     } as NodeJS.ProcessEnv,
@@ -139,6 +145,7 @@ export function warmSandboxSpawnConfig(cwd = process.cwd()) {
 // plus BROWSER_PLAN, never the parent env where tokens/cookies live.
 const SCRIPT_ENV_ALLOWLIST = [
   'BROWSER_PLAN',
+  'WEBMCP_ACKNOWLEDGE',
   ...new Set(Object.values(chromeRecipeOptionNames).flat()),
 ];
 /** Launches `cdp-runner.mjs` directly under Node's `--permission` model without a middleman wrapper process. */

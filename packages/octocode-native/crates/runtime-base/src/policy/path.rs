@@ -217,7 +217,7 @@ impl PathPolicy {
                     )
                     .with_path(self.display_requested(input, &absolute)));
                 }
-                if ambiguous_redacted_name(&absolute) {
+                if self.ambiguous_redacted_name(&absolute) {
                     return Err(PolicyError::new(
                         PolicyErrorCode::NotFound,
                         format!(
@@ -237,7 +237,7 @@ impl PathPolicy {
     /// that name" answer, asked of the policy itself so no caller reads the
     /// answer's wording.
     pub fn names_several_entries(&self, input: &Path) -> bool {
-        ambiguous_redacted_name(&self.expand_and_resolve(input))
+        self.ambiguous_redacted_name(&self.expand_and_resolve(input))
     }
 
     pub fn allowed_roots(&self) -> Vec<PathBuf> {
@@ -320,8 +320,83 @@ impl PathPolicy {
         })
     }
 
+    pub(super) fn is_closed(&self, path: &Path) -> bool {
+        within(&self.closed_roots, path)
+    }
+
     fn allowed(&self, path: &Path) -> bool {
-        within(&self.roots, path) && !within(&self.closed_roots, path)
+        within(&self.roots, path) && !self.is_closed(path)
+    }
+
+    /// Whether `dir` may be listed when resolving a redacted filename
+    /// component: it must resolve inside the allowed roots (and outside
+    /// closed roots) and must not be a withheld directory.
+    fn may_list_for_redacted(&self, dir: &Path) -> bool {
+        let Ok(real) = std::fs::canonicalize(dir) else {
+            return false;
+        };
+        self.allowed(&real)
+            && !self.withholds(dir, EntryKind::Dir)
+            && !self.withholds(&real, EntryKind::Dir)
+    }
+
+    /// Whether a component of `path` that holds a redaction placeholder, and
+    /// names no entry as sent, is the shown name of several entries inside an
+    /// allowed, non-withheld directory.
+    fn ambiguous_redacted_name(&self, path: &Path) -> bool {
+        let placeholders = octocode_security::placeholder_regex();
+        let mut at = PathBuf::new();
+        for part in path.components() {
+            let name = part.as_os_str().to_string_lossy();
+            let shown = at.join(part.as_os_str());
+            if placeholders.is_match(&name) && shown.symlink_metadata().is_err() {
+                return self.may_list_for_redacted(&at) && redacted_name_matches(&at, &name) > 1;
+            }
+            at = shown;
+        }
+        false
+    }
+
+    /// `path` with each component that holds a redaction placeholder resolved
+    /// to the entry it stands for, only inside allowed non-withheld directories.
+    fn resolve_redacted_names(&self, path: PathBuf) -> PathBuf {
+        let placeholders = octocode_security::placeholder_regex();
+        if !path
+            .components()
+            .any(|part| placeholders.is_match(&part.as_os_str().to_string_lossy()))
+        {
+            return path;
+        }
+        let mut resolved = PathBuf::new();
+        for part in path.components() {
+            let name = part.as_os_str().to_string_lossy();
+            let shown = resolved.join(part.as_os_str());
+            if !placeholders.is_match(&name) || shown.symlink_metadata().is_ok() {
+                resolved = shown;
+                continue;
+            }
+            if !self.may_list_for_redacted(&resolved) {
+                resolved = shown;
+                continue;
+            }
+            let mut named = std::fs::read_dir(&resolved)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.file_name())
+                .filter(|entry| {
+                    let entry = entry.to_string_lossy();
+                    octocode_security::sanitizer::sanitize_leaf(&entry)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|redacted| redacted == name)
+                });
+            resolved = match (named.next(), named.next()) {
+                (Some(only), None) => resolved.join(only),
+                _ => shown,
+            };
+        }
+        resolved
     }
 
     /// Whether `access` admits `path`: an output may also lie under an
@@ -349,7 +424,7 @@ impl PathPolicy {
             Some(root) if path.is_relative() => lexical(&root.join(path)),
             _ => absolutize(path),
         };
-        resolve_redacted_names(resolved)
+        self.resolve_redacted_names(resolved)
     }
 
     /// The top of the tree `path` lies in, where a search widened from it
@@ -492,22 +567,6 @@ enum Access {
     Output,
 }
 
-/// Whether a component of `path` that holds a redaction placeholder, and names
-/// no entry as sent, is the shown name of several entries.
-fn ambiguous_redacted_name(path: &Path) -> bool {
-    let placeholders = octocode_security::placeholder_regex();
-    let mut at = PathBuf::new();
-    for part in path.components() {
-        let name = part.as_os_str().to_string_lossy();
-        let shown = at.join(part.as_os_str());
-        if placeholders.is_match(&name) && shown.symlink_metadata().is_err() {
-            return redacted_name_matches(&at, &name) > 1;
-        }
-        at = shown;
-    }
-    false
-}
-
 /// The entries of `dir` whose redacted name is `shown`.
 fn redacted_name_matches(dir: &Path, shown: &str) -> usize {
     std::fs::read_dir(dir)
@@ -522,48 +581,6 @@ fn redacted_name_matches(dir: &Path, shown: &str) -> usize {
                 .is_some_and(|redacted| redacted == shown)
         })
         .count()
-}
-
-/// `path` with each component that holds a redaction placeholder resolved to
-/// the entry it stands for: a listing shows a file named after a credential
-/// with the placeholder in its place (`deploy-[REDACTED-GITHUBTOKENS].txt`),
-/// and that shown name is what a caller sends back. The entry is the one
-/// sibling whose redacted name equals the component; with none, or several,
-/// the component stays as sent and the path is an ordinary missing one.
-fn resolve_redacted_names(path: PathBuf) -> PathBuf {
-    let placeholders = octocode_security::placeholder_regex();
-    if !path
-        .components()
-        .any(|part| placeholders.is_match(&part.as_os_str().to_string_lossy()))
-    {
-        return path;
-    }
-    let mut resolved = PathBuf::new();
-    for part in path.components() {
-        let name = part.as_os_str().to_string_lossy();
-        let shown = resolved.join(part.as_os_str());
-        if !placeholders.is_match(&name) || shown.symlink_metadata().is_ok() {
-            resolved = shown;
-            continue;
-        }
-        let mut named = std::fs::read_dir(&resolved)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.file_name())
-            .filter(|entry| {
-                let entry = entry.to_string_lossy();
-                octocode_security::sanitizer::sanitize_leaf(&entry)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|redacted| redacted == name)
-            });
-        resolved = match (named.next(), named.next()) {
-            (Some(only), None) => resolved.join(only),
-            _ => shown,
-        };
-    }
-    resolved
 }
 
 fn within(roots: &[PathBuf], path: &Path) -> bool {

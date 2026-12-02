@@ -82,34 +82,73 @@ export type PerformanceSnapshot = {
   longTasks?: unknown[];
 };
 
-/** The URL without credentials; secret-looking query values are redacted. */
+const SENSITIVE_URL_PARAM_RE = /token|key|secret|session|auth|password|code/i;
+const SENSITIVE_HASH_FRAGMENT_RE =
+  /(?:^|[?&#])(access_token|id_token|refresh_token|csrf_token|xsrf_token|api_?key|token|code|secret|password)=([^&#]*)/gi;
+
+function redactUrlFragment(hash: string): string {
+  if (!hash || hash === '#') return hash;
+  const body = hash.startsWith('#') ? hash.slice(1) : hash;
+  const redacted = body.replace(
+    SENSITIVE_HASH_FRAGMENT_RE,
+    (match, key: string) => {
+      const prefix =
+        match.startsWith('&') || match.startsWith('?') || match.startsWith('#')
+          ? match[0]
+          : '';
+      return `${prefix}${key}=[REDACTED]`;
+    }
+  );
+  return `#${redacted}`;
+}
+
+/** The URL without credentials; secret-looking query and hash fragment values are redacted. */
 export function safeUrl(raw: string | undefined) {
+  if (!raw) return '';
+  const isRelative = raw.startsWith('/') && !raw.startsWith('//');
   try {
-    const url = new URL(raw ?? '');
+    const url = isRelative
+      ? new URL(raw, 'http://octocode-relative.local')
+      : new URL(raw);
     url.username = '';
     url.password = '';
     // A snapshot of the keys: set() rewrites the list being redacted.
     const keys = Array.from(url.searchParams.keys());
     for (const key of keys) {
-      if (/token|key|secret|session|auth|password/i.test(key))
+      if (SENSITIVE_URL_PARAM_RE.test(key))
         url.searchParams.set(key, '[REDACTED]');
+    }
+    if (url.hash) {
+      url.hash = redactUrlFragment(url.hash);
+    }
+    if (isRelative) {
+      return `${url.pathname}${url.search}${url.hash}`;
     }
     return url.href;
   } catch {
-    return raw ?? '';
+    const hashAt = raw.indexOf('#');
+    if (hashAt >= 0) {
+      return `${raw.slice(0, hashAt)}${redactUrlFragment(raw.slice(hashAt))}`;
+    }
+    return raw;
   }
 }
 
 // CDP Network.Headers: header name to value, stringified for HAR. Credential headers keep their
-// name; the value is replaced by its length.
+// name; the value is replaced by its length. Location/Referer URLs have tokens redacted.
 function headerPairs(headers: Headers = {}) {
   return Object.entries(headers).map(([name, raw]) => {
     const value = String(raw);
+    const lower = name.toLowerCase();
     return {
       name,
       value: CREDENTIAL_NAME.test(name)
         ? `[redacted ${value.length} chars]`
-        : value,
+        : lower === 'location' ||
+            lower === 'referer' ||
+            lower === 'content-location'
+          ? safeUrl(value)
+          : value,
     };
   });
 }
@@ -236,7 +275,15 @@ function harResponse(record: NetworkRecord) {
     cookies: harCookies('response', headers),
     headers: headerPairs(headers),
     content: mimeToContent(response.mimeType, record.responseBody),
-    redirectURL: response.headers?.location ?? '',
+    redirectURL: safeUrl(
+      String(
+        headers.location ??
+          headers.Location ??
+          response.headers?.location ??
+          response.headers?.Location ??
+          ''
+      )
+    ),
     headersSize: -1,
     bodySize: response.encodedDataLength ?? record.encodedDataLength ?? -1,
   };

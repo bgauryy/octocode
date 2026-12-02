@@ -82,7 +82,7 @@
     "build": "yarn check:manifest && yarn clean && node build.mjs && node ../../skills-dev/octocode-dev/scripts/package-build.mjs docs dist",
     "build:dev": "node build.mjs",
     "check:manifest": "node scripts/sync-manifest.mjs --check",
-    "clean": "rm -rf dist/ out/ coverage/",
+    "clean": "rm -rf dist/ out/ coverage/ skills/",
     "format": "prettier --write src tests",
     "lint": "yarn lint:own && yarn lint:oxlint",
     "lint:own": "yarn check:manifest && prettier --check src tests",
@@ -93,7 +93,7 @@
     "test:coverage": "node ../../scripts/test-tmp.mjs vitest run --coverage",
     "typecheck": "yarn run -T tsgo --noEmit -p tsconfig.json",
     "verify": "yarn verify:own && yarn lint:oxlint",
-    "verify:own": "yarn lint:own && yarn typecheck && yarn test:coverage"
+    "verify:own": "yarn lint:own && yarn typecheck && yarn test:coverage && yarn build"
   },
   "type": "module",
   "optionalDependencies": {

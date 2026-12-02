@@ -100,38 +100,105 @@ pub(super) fn ensure_expected(
     Ok(rendered)
 }
 
-pub(super) fn has_inline_comment(line: &str) -> bool {
-    if line.trim_start().starts_with('#') {
-        return false;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TomlMultiline {
+    Basic,
+    Literal,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct TomlLineScan {
+    started_outside_multiline: bool,
+    inline_comment: bool,
+}
+
+fn scan_toml_line(line: &str, multiline: &mut Option<TomlMultiline>) -> TomlLineScan {
+    let started_outside_multiline = multiline.is_none();
+    let trimmed_start = line.trim_start();
+    if started_outside_multiline && trimmed_start.starts_with('#') {
+        return TomlLineScan {
+            started_outside_multiline: true,
+            inline_comment: false,
+        };
     }
-    let mut quote = None;
-    let mut escaped = false;
-    let mut previous: Option<char> = None;
-    for character in line.chars() {
-        let before = previous.replace(character);
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if quote == Some('"') && character == '\\' {
-            escaped = true;
-            continue;
-        }
-        if let Some(current) = quote {
-            if character == current {
-                quote = None;
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut single_quote: Option<u8> = None;
+    let mut inline_comment = false;
+    while i < bytes.len() {
+        if let Some(kind) = *multiline {
+            match kind {
+                TomlMultiline::Basic => {
+                    if bytes[i] == b'\\' {
+                        i += if i + 1 < bytes.len() { 2 } else { 1 };
+                        continue;
+                    }
+                    if bytes[i..].starts_with(b"\"\"\"") {
+                        let mut quotes = 3;
+                        while i + quotes < bytes.len() && bytes[i + quotes] == b'"' && quotes < 5 {
+                            quotes += 1;
+                        }
+                        *multiline = None;
+                        i += quotes;
+                        continue;
+                    }
+                }
+                TomlMultiline::Literal => {
+                    if bytes[i..].starts_with(b"'''") {
+                        let mut quotes = 3;
+                        while i + quotes < bytes.len() && bytes[i + quotes] == b'\'' && quotes < 5 {
+                            quotes += 1;
+                        }
+                        *multiline = None;
+                        i += quotes;
+                        continue;
+                    }
+                }
             }
-        } else if matches!(character, '\'' | '"')
-            && before.is_none_or(|before| {
-                before.is_whitespace() || matches!(before, ':' | '=' | '[' | '{' | ',')
-            })
-        {
-            quote = Some(character);
-        } else if character == '#' {
-            return true;
+            i += 1;
+            continue;
         }
+        if let Some(q) = single_quote {
+            if q == b'"' && bytes[i] == b'\\' {
+                i += if i + 1 < bytes.len() { 2 } else { 1 };
+                continue;
+            }
+            if bytes[i] == q {
+                single_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"\"\"\"") {
+            *multiline = Some(TomlMultiline::Basic);
+            i += 3;
+            continue;
+        }
+        if bytes[i..].starts_with(b"'''") {
+            *multiline = Some(TomlMultiline::Literal);
+            i += 3;
+            continue;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            single_quote = Some(bytes[i]);
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'#' {
+            inline_comment = true;
+            break;
+        }
+        i += 1;
     }
-    false
+    TomlLineScan {
+        started_outside_multiline,
+        inline_comment,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn has_inline_comment(line: &str) -> bool {
+    scan_toml_line(line, &mut None).inline_comment
 }
 
 /// Line-based so user comments and formatting outside the Octocode table survive; `toml` re-serialization would drop them.
@@ -144,18 +211,21 @@ pub(super) fn render_toml(
     let mut rendered = String::new();
     let mut skipping = false;
     let mut found = false;
+    let mut multiline: Option<TomlMultiline> = None;
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim();
-        if trimmed.starts_with('[') {
+        let started_outside = multiline.is_none();
+        if started_outside && trimmed.starts_with('[') {
             let header = trimmed.split('#').next().unwrap_or("").trim();
             skipping =
                 header == "[mcp_servers.octocode]" || header.starts_with("[mcp_servers.octocode.");
             found |= skipping;
         }
-        if skipping && has_inline_comment(line) {
+        let scan = scan_toml_line(line, &mut multiline);
+        if skipping && scan.inline_comment {
             return Err("Inline comments inside the Octocode TOML section require manual editing to preserve their placement.".into());
         }
-        if !skipping || trimmed.starts_with('#') {
+        if !skipping || (scan.started_outside_multiline && trimmed.starts_with('#')) {
             rendered.push_str(line);
         }
     }

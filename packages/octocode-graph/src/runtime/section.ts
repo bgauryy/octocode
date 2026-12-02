@@ -8,11 +8,12 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
-import { appendFile, rename, writeFile } from 'node:fs/promises';
+import { appendFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import { basename, dirname, join, resolve } from 'node:path';
+import { writeFileAtomicSync } from './out-lock.ts';
 import { graphBuild, graphCall, readGraphs, totalOf } from './graph-pages.ts';
 import type { BuiltGraph, GraphAnswer } from './graph-pages.ts';
 import type { Load } from '../loads.ts';
@@ -653,6 +654,7 @@ export async function buildSection(
       ? dirname(path)
       : path
     : null;
+  let frozenCommitted = false;
   try {
     const ingestMs = Date.now() - t0;
     // A published snapshot names its root.
@@ -813,11 +815,11 @@ export async function buildSection(
     // read back: gzipped (lossless, `gzip -dc data.json.gz`), renamed into place complete.
     await saved.flush();
     const file = join(out, CHUNK_DATA);
-    await writeFile(`${file}.tmp`, await gzipAsync(JSON.stringify(data)));
-    await rename(`${file}.tmp`, file);
+    writeFileAtomicSync(file, await gzipAsync(JSON.stringify(data)));
+    frozenCommitted = true;
     return data;
-  } catch (error) {
-    if (frozenDir) rmSync(frozenDir, { recursive: true, force: true });
-    throw error;
+  } finally {
+    if (frozenDir && !frozenCommitted)
+      rmSync(frozenDir, { recursive: true, force: true });
   }
 }

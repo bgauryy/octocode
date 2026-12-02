@@ -12,9 +12,11 @@
 // (graph-cache.ts, namespace `search-index`) by the digest of the chunk result it was read from, so another result
 // directory whose chunks came from that cache reads no source for them.
 import { createHash } from 'node:crypto';
-import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { isSensitiveCredentialPath, safeContainedFile } from './contain.ts';
+import { writeFileAtomicSync } from './out-lock.ts';
 import {
   attachSearchIndex,
   SIDECAR_VERSION,
@@ -25,7 +27,7 @@ import { CHUNK_DATA } from './section.ts';
 import { getDerived, putDerived, type DerivedOptions } from './graph-cache.ts';
 import type { QueryData } from './query-index.ts';
 import type { FileNode } from './types.ts';
-import { absOf, prefixOf, rootOf } from '../ids.ts';
+import { prefixOf, rootOf } from '../ids.ts';
 import { attachDiskQueryReplay } from './query-replay-store.ts';
 
 /** The sidecar's file name, beside data.json. */
@@ -174,7 +176,12 @@ function docsOf(
     if (f.kind === 'package' || !root) continue;
     let source: Buffer;
     try {
-      source = readFileSync(absOf(root, f.id));
+      if (!f.id || f.id.includes('\0') || isAbsolute(f.id))
+        throw new Error('outside-root');
+      const { abs, rel } = safeContainedFile(root, f.id, 'searchable file');
+      if (isSensitiveCredentialPath(rel) || isSensitiveCredentialPath(abs))
+        throw new Error('sensitive-credential');
+      source = readFileSync(abs);
     } catch (error) {
       unread.push({
         file: f.id,
@@ -311,10 +318,8 @@ export function buildSearchIndex(
     cache
   );
   const file = join(dirname(dataPath), SEARCH_INDEX);
-  const temp = `${file}.${process.pid}.tmp`;
   try {
-    writeFileSync(temp, JSON.stringify(sidecar));
-    renameSync(temp, file);
+    writeFileAtomicSync(file, JSON.stringify(sidecar));
   } catch {
     // A result directory this process cannot write: the sidecar serves this process only.
   }

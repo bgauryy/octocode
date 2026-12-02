@@ -138,9 +138,18 @@ describe('published launcher package', () => {
           `missing ${entries.slice(index).join(', ')}`
         );
         mkdirSync(resolve(dir, entry, '..'), { recursive: true });
-        writeFileSync(resolve(dir, entry), '');
+        writeFileSync(
+          resolve(dir, entry),
+          entry === packageJson.bin ? '#!/usr/bin/env node\n' : ''
+        );
       }
       expect(run().status).toBe(0);
+
+      // A swapped native binary (non-Node shebang) in out/octocode-mcp must fail prepack.
+      writeFileSync(resolve(dir, packageJson.bin), '\x7fELFnot-a-node-stub');
+      const swapped = run();
+      expect(swapped.status).toBe(1);
+      expect(swapped.stderr).toContain('#!/usr/bin/env node');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

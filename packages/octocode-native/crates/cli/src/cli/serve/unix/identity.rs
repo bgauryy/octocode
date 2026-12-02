@@ -75,6 +75,52 @@ pub(super) fn config_access(input: &octocode_runtime_base::config::ConfigInput) 
     .collect()
 }
 
+/// Which of the 4 configuration files in `stamps` this process is denied,
+/// computed from metadata/open checks alone without reading or parsing files.
+pub(super) fn config_access_from_stamps(
+    stamps: &super::super::pool::ConfigStamps,
+    cwd: &Path,
+    os_home: &Path,
+) -> String {
+    const MAX_CONFIG_FILE_BYTES: u64 = 4 * 1024 * 1024;
+    let paths = stamps.paths();
+    let same_file = |a: &Path, b: &Path| -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+            return false;
+        };
+        ma.dev() == mb.dev() && ma.ino() == mb.ino()
+    };
+    let is_denied = |index: usize, workspace_of_home: Option<usize>| -> bool {
+        if stamps.missing_not_found(index) {
+            return false;
+        }
+        let path = &paths[index];
+        if let Some(home_index) = workspace_of_home
+            && (cwd == os_home || same_file(path, &paths[home_index]))
+        {
+            return false;
+        }
+        match std::fs::File::open(path) {
+            Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+            Ok(file) => match file.metadata() {
+                Ok(meta) => !meta.is_file() || meta.len() > MAX_CONFIG_FILE_BYTES,
+                Err(_) => true,
+            },
+        }
+    };
+    [
+        ("home .env", 0, None),
+        ("workspace .env", 1, Some(0)),
+        ("home .octocoderc", 2, None),
+        ("workspace .octocoderc", 3, Some(2)),
+    ]
+    .into_iter()
+    .filter(|(_, idx, home_idx)| is_denied(*idx, *home_idx))
+    .map(|(name, _, _)| format!("denied {name}\n"))
+    .collect()
+}
+
 /// [`process_identity`] of this process.
 pub(super) fn own_process_identity() -> String {
     process_identity(&served_env(octocode_io::env::vars_lossy()))
@@ -118,7 +164,12 @@ pub(super) fn build_identity(exe: &Path) -> Option<String> {
     file_identity(&std::fs::metadata(exe).ok()?, env!("CARGO_PKG_VERSION"))
 }
 
-/// The build `meta` describes, as `version` of the program.
+/// Compile-time source/dependency digest emitted by `crates/cli/build.rs`.
+const BUILD_IDENTITY: &str = env!("OCTOCODE_BUILD_IDENTITY");
+
+/// The build `meta` describes, as `version` of the program, mixing in the
+/// native build identity and generated contract fingerprint so any contract or
+/// source rebuild isolates its warm server even if version/size happen to match.
 pub(super) fn file_identity(meta: &std::fs::Metadata, version: &str) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let built = meta
@@ -127,16 +178,17 @@ pub(super) fn file_identity(meta: &std::fs::Metadata, version: &str) -> Option<S
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |age| age.as_nanos());
     Some(format!(
-        "{}:{}|{version}|{}|{built}",
+        "{}:{}|{version}|{BUILD_IDENTITY}|{}|{}|{built}",
         meta.dev(),
         meta.ino(),
+        octocode_contract_types::TOOL_TYPES_CONTRACT_FINGERPRINT,
         meta.len()
     ))
 }
 
 /// Salt of [`server_key`]: a change of what the key means bumps it, so a
 /// new client never reaches a server of the old meaning, which idles out.
-const KEY_VERSION: &str = "serve-key-3";
+const KEY_VERSION: &str = "serve-key-4";
 
 /// 16 hex digits over the build, the workspace and the process identity
 /// ([`process_identity`]).

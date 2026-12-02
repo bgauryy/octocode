@@ -39,8 +39,8 @@ impl SnapshotReads {
 
     /// Pin and validate the current tables of `key`; stale entries are evicted.
     fn current(&self, key: &str) -> Option<PinnedShared<Cached>> {
-        self.tables.current_with(key, &self.policy, |value| {
-            SharedCharge::pin(value, |cached| &cached.charge)
+        self.tables.try_current_with(key, &self.policy, |value| {
+            SharedCharge::try_pin(value, |cached| &cached.charge)
         })
     }
 
@@ -102,13 +102,18 @@ impl SnapshotReads {
         if table_bytes.saturating_add(overhead) > self.budget.limit() {
             return Ok(tables.into());
         }
-        let Some(charge) = self.budget.reserve_shared(table_bytes) else {
+        let Some(reservation) = self.budget.reserve(table_bytes) else {
             return Ok(tables.into());
         };
-        let value = Arc::new(Cached { tables, charge });
-        let pinned = SharedCharge::pin(&value, |cached| &cached.charge);
-        self.tables
-            .put_proven(key, self.policy.clone(), meta_bytes, proof, value);
+        let pinned = reservation
+            .into_pinned_shared(|charge| Cached { tables, charge }, |cached| &cached.charge);
+        self.tables.put_proven(
+            key,
+            self.policy.clone(),
+            meta_bytes,
+            proof,
+            Arc::clone(pinned.arc()),
+        );
         drop(leading);
         Ok(Tables::Shared(pinned))
     }

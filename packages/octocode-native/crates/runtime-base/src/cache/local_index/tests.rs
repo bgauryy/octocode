@@ -481,3 +481,85 @@ fn prune_trims_oldest_packs_to_byte_budget_and_bumps_cache_epoch_monotonically()
         "newest pack must survive within budget"
     );
 }
+
+#[test]
+fn read_existing_pack_into_propagates_io_errors_and_prune_respects_pack_locks_and_staging() {
+    let temp = tempfile::tempdir().expect("temp");
+    let home = temp.path().join("home");
+    let index_root = home.join("cache/local-index");
+    let store = LocalIndexStore::new(index_root.clone());
+
+    let ws = temp.path().join("ws_lock");
+    std::fs::create_dir_all(ws.join(".git")).expect("git");
+    std::fs::create_dir_all(ws.join("src")).expect("src");
+    let file = ws.join("src/a.rs");
+    std::fs::write(&file, "pub fn a() {}\n").expect("write");
+    store.record_file(&file, entry("a.rs", 1, 10));
+    store.flush();
+    let coord = store.coord_for_dir(&ws.join("src"));
+    let pack = store.pack_path(&coord);
+    let lock_path = store.lock_path(&coord);
+    assert!(pack.is_file());
+
+    // 1. Prune must recognize `.{bucket}.pack-{hex}.tmp` staging files and keep
+    //    their companion `.pack.lock`.
+    let ws_dir = pack.parent().expect("ws dir");
+    let staging = ws_dir.join(format!(
+        ".{}-deadbeef.tmp",
+        pack.file_name()
+            .and_then(|s| s.to_str())
+            .expect("pack name")
+    ));
+    let orphan_lock = ws_dir.join("ff.pack.lock");
+    let staged_lock = ws_dir.join("fe.pack.lock");
+    let staged_fe = ws_dir.join(".fe.pack-01234567.tmp");
+    std::fs::write(&staging, b"tmp").expect("staging");
+    std::fs::write(&orphan_lock, b"").expect("orphan lock");
+    std::fs::write(&staged_lock, b"").expect("staged lock");
+    std::fs::write(&staged_fe, b"tmp").expect("staged fe");
+
+    // 2. Age the pack past max_age, hold its `.pack.lock`, and verify prune
+    //    does NOT unlink the locked pack.
+    let now = SystemTime::now();
+    std::fs::File::options()
+        .write(true)
+        .open(&pack)
+        .expect("open pack")
+        .set_modified(now - Duration::from_secs(7200))
+        .expect("age pack");
+    let held_lock = super::try_lock_existing_or_create(&lock_path).expect("hold pack lock");
+    store.prune(0, Duration::from_secs(60), now);
+    assert!(pack.is_file(), "locked expired pack must not be unlinked");
+    assert!(
+        staged_lock.exists(),
+        "lock companion of fresh `.fe.pack-<hex>.tmp` staging file must be kept"
+    );
+    assert!(
+        !orphan_lock.exists(),
+        "unlocked orphan lock with no pack or staging file should be removed"
+    );
+    drop(held_lock);
+
+    // 3. `read_existing_pack_into` returns Err on non-NotFound I/O error
+    //    (parent path is a regular file -> ENOTDIR) instead of silently ignoring.
+    let not_a_dir = temp.path().join("not-a-dir");
+    std::fs::write(&not_a_dir, b"x").expect("regular file");
+    let bad_pack = not_a_dir.join("00.pack");
+    let mut merged = super::DirtyPackMap::default();
+    assert!(
+        super::read_existing_pack_into(&bad_pack, &mut merged).is_err(),
+        "non-NotFound I/O error must propagate so flush aborts"
+    );
+
+    // 4. `load_pack_single_flight` must not mark a pack hydrated on transient I/O error.
+    let err_root = temp.path().join("err-index");
+    std::fs::create_dir_all(&err_root).expect("err root");
+    let ws_blocker = err_root.join(&*coord.workspace_id);
+    std::fs::write(&ws_blocker, b"not a directory").expect("file blocking ws dir");
+    let err_store = LocalIndexStore::new(err_root);
+    err_store.load_pack_single_flight(&coord);
+    assert!(
+        err_store.hydrated_packs.get(&coord).is_none(),
+        "transient I/O error must not permanently mark pack hydrated"
+    );
+}

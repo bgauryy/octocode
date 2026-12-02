@@ -343,6 +343,25 @@ impl Reservation<'static> {
             active_readers: parking_lot::Mutex::new(0),
         }
     }
+
+    /// Convert this reservation into an already-pinned [`PinnedShared`]:
+    /// `bytes` remain continuously accounted in both `budget.used` and
+    /// `budget.reserved` (`active_readers == 1`) with no unpinned gap.
+    pub fn into_pinned_shared<T>(
+        mut self,
+        make: impl FnOnce(SharedCharge) -> T,
+        get_charge: fn(&T) -> &SharedCharge,
+    ) -> PinnedShared<T> {
+        let budget = self.budget;
+        let bytes = self.bytes;
+        self.bytes = 0;
+        let owner = Arc::new(make(SharedCharge {
+            budget,
+            bytes,
+            active_readers: parking_lot::Mutex::new(1),
+        }));
+        PinnedShared { owner, get_charge }
+    }
 }
 
 impl Drop for Reservation<'_> {
@@ -382,6 +401,32 @@ impl SharedCharge {
     /// `budget.reserved`.
     pub fn is_pinned(&self) -> bool {
         *self.active_readers.lock() > 0
+    }
+
+    /// Pin `owner`'s [`SharedCharge`] for an active reader when its bytes fit
+    /// within `budget.limit()` alongside concurrent reservations. Returns
+    /// `None` if `0 -> 1` reader activation would exceed `budget.limit()`.
+    pub fn try_pin<T>(owner: &Arc<T>, get_charge: fn(&T) -> &Self) -> Option<PinnedShared<T>> {
+        let charge = get_charge(owner.as_ref());
+        let mut readers = charge.active_readers.lock();
+        if *readers == 0 && charge.bytes > 0 {
+            let limit = charge.budget.limit();
+            charge
+                .budget
+                .reserved
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |reserved| {
+                    reserved
+                        .checked_add(charge.bytes)
+                        .filter(|total| *total <= limit)
+                })
+                .ok()?;
+        }
+        *readers += 1;
+        drop(readers);
+        Some(PinnedShared {
+            owner: Arc::clone(owner),
+            get_charge,
+        })
     }
 
     /// Pin `owner`'s [`SharedCharge`] for an active reader, adding `bytes` to
@@ -434,6 +479,11 @@ impl<T> PinnedShared<T> {
     /// Underlying [`SharedCharge`] pinned by this guard.
     pub fn charge(&self) -> &SharedCharge {
         (self.get_charge)(self.owner.as_ref())
+    }
+
+    /// Shared owner `Arc<T>` guarded by this pin.
+    pub fn arc(&self) -> &Arc<T> {
+        &self.owner
     }
 }
 

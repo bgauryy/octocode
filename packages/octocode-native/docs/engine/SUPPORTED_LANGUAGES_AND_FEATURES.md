@@ -8,7 +8,7 @@ npx octocode-mcp schema --view full | node -e "let d='';process.stdin.on('data',
 
 ## Language matrix
 
-The default build registers **13 graph/search grammar entries covering 30 extensions in 12 language families**; TypeScript and TSX are separate entries. It links **15 parser grammars** in total: CSS and SCSS serve compact file reads only. The graph/search registry lives in `crates/syntax/src/signatures/languages/registry.rs`, with membership checked in `signatures/languages/tests/registry.rs`. Structural match, syntax trees, symbols, signatures, graph facts, and LSP grammar adapters derive from it. Built-in language-server routes are a separate table (`crates/engine/src/lsp/config/catalog.rs`) covering **27 extensions**: Assembly has no route.
+The default build registers **13 graph/search grammar entries covering 30 extensions in 12 language families**; TypeScript and TSX are separate entries. It links **15 parser grammars** in total: CSS and SCSS serve compact file reads only. The graph/search registry lives in `crates/syntax/src/signatures/languages/registry.rs`, with membership checked in `signatures/languages/tests/registry.rs`. Structural match, syntax trees, symbols, signatures, graph facts, and LSP grammar adapters derive from it. Built-in language-server routes are a separate table (`crates/lsp/src/config/catalog.rs`) covering **27 extensions**: Assembly has no route.
 
 | Language | Extensions | Native AST search | Cross-file import linking | Built-in LSP route |
 |---|---|---|---|---|

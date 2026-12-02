@@ -64,6 +64,9 @@ junction = "2.1"
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { version = "0.1.52", default-features = false }
 
+[build-dependencies]
+toml = { workspace = true }
+
 [dev-dependencies]
 octocode-test-support = { path = "../test-support" }
 wiremock = { workspace = true }

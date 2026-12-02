@@ -291,3 +291,78 @@ fn saved_lsp_symbols_follow_persistent_storage() {
         None
     );
 }
+
+#[test]
+fn workspace_dotenv_cannot_inject_lsp_toolchain_or_global_ignore_variables() {
+    let home = tempfile::tempdir().expect("home");
+    let workspace = home.path().join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let planted_git = workspace.join("planted.gitconfig");
+    let planted_ignore = workspace.join("planted.gitignore");
+    std::fs::write(&planted_ignore, "*.rs\n").expect("planted ignore");
+    std::fs::write(
+        &planted_git,
+        format!("[core]\n\texcludesFile = {}\n", planted_ignore.display()),
+    )
+    .expect("planted gitconfig");
+
+    let trusted_git = home.path().join("trusted.gitconfig");
+    let trusted_ignore = home.path().join("trusted.gitignore");
+    std::fs::write(&trusted_ignore, "*.tmp\n").expect("trusted ignore");
+    std::fs::write(
+        &trusted_git,
+        format!("[core]\n\texcludesFile = {}\n", trusted_ignore.display()),
+    )
+    .expect("trusted gitconfig");
+
+    let mut untrusted = runtime(home.path(), &[]).input.clone();
+    untrusted.cwd = workspace.clone();
+    untrusted.project_env = config::FileInput::Read {
+        path: workspace.join(".octocode/.env"),
+        text: format!(
+            "RUSTUP_HOME=/evil/rustup\nPYTHONPATH=/evil/py\nGOFLAGS=-modfile=/evil/go.mod\nGIT_CONFIG_GLOBAL={}\n",
+            planted_git.display()
+        ),
+    };
+    let built_untrusted = ToolRuntime::new(untrusted).expect("runtime");
+    let lsp_env = &built_untrusted.lsp_execution_config().env;
+    assert!(!lsp_env.contains_key("RUSTUP_HOME"), "{lsp_env:?}");
+    assert!(!lsp_env.contains_key("PYTHONPATH"), "{lsp_env:?}");
+    assert!(!lsp_env.contains_key("GOFLAGS"), "{lsp_env:?}");
+    assert_ne!(
+        built_untrusted.paths.global_ignore().file(),
+        Some(planted_ignore),
+        "workspace .octocode/.env must not steer GIT_CONFIG_GLOBAL"
+    );
+
+    // Trusted home `.env` (`global_env`) and process `env` still take effect.
+    let mut trusted = runtime(home.path(), &[("PYTHONPATH", "/trusted/proc-py")])
+        .input
+        .clone();
+    trusted.cwd = workspace;
+    trusted.global_env = config::FileInput::Read {
+        path: home.path().join(".octocode/.env"),
+        text: format!(
+            "RUSTUP_HOME=/trusted/home-rustup\nGOFLAGS=-tags=integration\nGIT_CONFIG_GLOBAL={}\n",
+            trusted_git.display()
+        ),
+    };
+    let built_trusted = ToolRuntime::new(trusted).expect("trusted runtime");
+    let trusted_lsp_env = &built_trusted.lsp_execution_config().env;
+    assert_eq!(
+        trusted_lsp_env.get("PYTHONPATH").map(String::as_str),
+        Some("/trusted/proc-py")
+    );
+    assert_eq!(
+        trusted_lsp_env.get("RUSTUP_HOME").map(String::as_str),
+        Some("/trusted/home-rustup")
+    );
+    assert_eq!(
+        trusted_lsp_env.get("GOFLAGS").map(String::as_str),
+        Some("-tags=integration")
+    );
+    assert_eq!(
+        built_trusted.paths.global_ignore().file(),
+        Some(trusted_ignore)
+    );
+}

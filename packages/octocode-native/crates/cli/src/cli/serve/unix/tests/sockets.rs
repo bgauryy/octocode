@@ -46,7 +46,9 @@ fn received(listener: &std::os::unix::net::UnixListener) -> Vec<u8> {
 /// agent's new one.
 #[tokio::test]
 async fn a_warm_server_survives_new_servers_starting() {
+    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().expect("dir");
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("0o700");
     // More servers than any plausible per-user count.
     let sockets: Vec<_> = (0..8)
         .map(|at| dir.path().join(format!("serve-{at}.sock")))
@@ -108,6 +110,13 @@ fn the_socket_lives_under_the_temp_dir_whatever_the_home() {
     std::fs::create_dir_all(&deep).expect("deep");
     let refused = socket_in(&deep, "0123456789abcdef").expect_err("too long");
     assert!(refused.contains("too long"), "{refused}");
+    let fallback = socket_for_with_primary(&deep, "0123456789abcdef")
+        .expect("oversized primary temp_dir falls back to /tmp");
+    assert!(
+        std::os::unix::net::SocketAddr::from_pathname(&fallback).is_ok(),
+        "{}",
+        fallback.display()
+    );
 }
 
 #[test]

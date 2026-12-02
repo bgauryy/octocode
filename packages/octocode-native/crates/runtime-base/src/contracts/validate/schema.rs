@@ -37,24 +37,76 @@ pub(super) enum ValidationMode {
     ReadOnly,
 }
 
+/// Shared or mutable handle to the value being validated: read-only output
+/// validation borrows `&Value` directly with no clone.
+pub(super) enum ValueSlot<'a> {
+    Ref(&'a Value),
+    Mut(&'a mut Value),
+}
+
+impl ValueSlot<'_> {
+    pub(super) fn as_ref(&self) -> &Value {
+        match self {
+            Self::Ref(value) => value,
+            Self::Mut(value) => value,
+        }
+    }
+
+    pub(super) fn as_mut(&mut self) -> Option<&mut Value> {
+        match self {
+            Self::Ref(_) => None,
+            Self::Mut(value) => Some(value),
+        }
+    }
+
+    pub(super) fn reborrow(&mut self) -> ValueSlot<'_> {
+        match self {
+            Self::Ref(value) => ValueSlot::Ref(value),
+            Self::Mut(value) => ValueSlot::Mut(value),
+        }
+    }
+}
+
 pub(super) fn validate_schema(
     root: &Value,
     schema: &Value,
     value: &mut Value,
     path: &mut Vec<String>,
 ) -> Result<(), ContractValidationError> {
-    validate_with_mode(root, schema, value, path, ValidationMode::Output)
+    validate_with_mode(
+        root,
+        schema,
+        ValueSlot::Mut(value),
+        path,
+        ValidationMode::Output,
+    )
 }
 
 /// [`validate_schema`] for a schema with no `default` anywhere: `value` is
 /// only read ([`ValidationMode::ReadOnly`]).
+pub(super) fn validate_read_only_ref(
+    root: &Value,
+    schema: &Value,
+    value: &Value,
+    path: &mut Vec<String>,
+) -> Result<(), ContractValidationError> {
+    validate_with_mode(
+        root,
+        schema,
+        ValueSlot::Ref(value),
+        path,
+        ValidationMode::ReadOnly,
+    )
+}
+
+#[cfg(test)]
 pub(super) fn validate_read_only(
     root: &Value,
     schema: &Value,
     value: &mut Value,
     path: &mut Vec<String>,
 ) -> Result<(), ContractValidationError> {
-    validate_with_mode(root, schema, value, path, ValidationMode::ReadOnly)
+    validate_read_only_ref(root, schema, value, path)
 }
 
 pub(super) fn validate_input_schema(
@@ -63,13 +115,19 @@ pub(super) fn validate_input_schema(
     value: &mut Value,
     path: &mut Vec<String>,
 ) -> Result<(), ContractValidationError> {
-    validate_with_mode(root, schema, value, path, ValidationMode::Input)
+    validate_with_mode(
+        root,
+        schema,
+        ValueSlot::Mut(value),
+        path,
+        ValidationMode::Input,
+    )
 }
 
 pub(super) fn validate_with_mode(
     root: &Value,
     schema: &Value,
-    value: &mut Value,
+    value: ValueSlot<'_>,
     path: &mut Vec<String>,
     mode: ValidationMode,
 ) -> Result<(), ContractValidationError> {
@@ -99,7 +157,7 @@ fn normalize_integer(schema: &Value, value: &mut Value) {
 fn validate_schema_with_ref_depth(
     root: &Value,
     schema: &Value,
-    value: &mut Value,
+    mut value: ValueSlot<'_>,
     path: &mut Vec<String>,
     ref_depth: usize,
     mode: ValidationMode,
@@ -122,7 +180,7 @@ fn validate_schema_with_ref_depth(
     if mode == ValidationMode::ReadOnly
         && keywords.len() == 1
         && let Some(kind) = keywords.get("type").and_then(Value::as_str)
-        && match value {
+        && match value.as_ref() {
             Value::String(_) => kind == "string",
             Value::Bool(_) => kind == "boolean",
             Value::Null => kind == "null",
@@ -134,10 +192,12 @@ fn validate_schema_with_ref_depth(
     {
         return Ok(());
     }
-    if mode == ValidationMode::Input {
-        normalize_integer(schema, value);
+    if mode == ValidationMode::Input
+        && let Some(mutable) = value.as_mut()
+    {
+        normalize_integer(schema, mutable);
     }
-    reject_forbidden(root, schema, value, path, mode)?;
+    reject_forbidden(root, schema, value.as_ref(), path, mode)?;
     if let Some(reference) = schema.get("$ref") {
         let target = reference
             .as_str()
@@ -159,7 +219,7 @@ fn validate_schema_with_ref_depth(
                 )
             })?;
         // Every reference in a chain can carry constraints of its own.
-        validate_schema_with_ref_depth(root, target, value, path, ref_depth + 1, mode)?;
+        validate_schema_with_ref_depth(root, target, value.reborrow(), path, ref_depth + 1, mode)?;
         if keywords.len() == 1 {
             return Ok(());
         }
@@ -167,14 +227,19 @@ fn validate_schema_with_ref_depth(
 
     // Preserve successful branch defaults, but retain enclosing field errors
     // after a failed refinement so its discriminator remains diagnostic.
-    let union_issues = union_issues(root, schema, value, path, mode)?;
+    let union_issues = union_issues(root, schema, value.reborrow(), path, mode)?;
 
     let mut intersection_issues = Vec::new();
     if let Some(branches) = schema.get("allOf").and_then(Value::as_array) {
         for branch in branches {
-            if let Err(error) =
-                validate_schema_with_ref_depth(root, branch, value, path, ref_depth, mode)
-            {
+            if let Err(error) = validate_schema_with_ref_depth(
+                root,
+                branch,
+                value.reborrow(),
+                path,
+                ref_depth,
+                mode,
+            ) {
                 if error.is_contract_error() {
                     return Err(error);
                 }
@@ -183,32 +248,32 @@ fn validate_schema_with_ref_depth(
         }
     }
 
-    check_literals(schema, value, path)?;
-    let kind = declared_kind(schema, value, path)?;
+    check_literals(schema, value.as_ref(), path)?;
+    let kind = declared_kind(schema, value.as_ref(), path)?;
     let own = match kind {
-        Some("object") => validate_object(root, schema, value, path, mode),
-        Some("array") => validate_array(root, schema, value, path, mode),
-        Some("string") => validate_string(schema, value, path),
-        Some("integer") => validate_number(schema, value, path, true),
-        Some("number") => validate_number(schema, value, path, false),
-        Some("boolean") if !value.is_boolean() => Err(schema_issue(
+        Some("object") => validate_object(root, schema, value.reborrow(), path, mode),
+        Some("array") => validate_array(root, schema, value.reborrow(), path, mode),
+        Some("string") => validate_string(schema, value.as_ref(), path),
+        Some("integer") => validate_number(schema, value.as_ref(), path, true),
+        Some("number") => validate_number(schema, value.as_ref(), path, false),
+        Some("boolean") if !value.as_ref().is_boolean() => Err(schema_issue(
             "schema.type",
             path.clone(),
-            match value.as_str() {
+            match value.as_ref().as_str() {
                 Some(text @ ("true" | "false")) => {
                     format!("Expected boolean; send {text}, not \"{text}\"")
                 }
                 _ => "Expected boolean".to_owned(),
             },
             schema,
-            value,
+            value.as_ref(),
         )),
-        Some("null") if !value.is_null() => Err(schema_issue(
+        Some("null") if !value.as_ref().is_null() => Err(schema_issue(
             "schema.type",
             path.clone(),
             "Expected null",
             schema,
-            value,
+            value.as_ref(),
         )),
         Some("boolean" | "null") | None => Ok(()),
         Some(other) => Err(issue(
@@ -221,10 +286,10 @@ fn validate_schema_with_ref_depth(
     issues.extend(union_issues);
     issues.extend(intersection_issues);
     if issues.is_empty() {
-        relationships::validate(schema, value, path)?;
-        checks::validate(schema, value, path)?;
+        relationships::validate(schema, value.as_ref(), path)?;
+        checks::validate(schema, value.as_ref(), path)?;
     } else {
-        prefer_guidance(&mut issues, schema, value, path)?;
+        prefer_guidance(&mut issues, schema, value.as_ref(), path)?;
     }
     if issues.is_empty() {
         Ok(())
@@ -246,7 +311,7 @@ fn validate_schema_with_ref_depth(
 fn prefer_guidance(
     issues: &mut Vec<super::ValidationIssue>,
     schema: &Value,
-    value: &mut Value,
+    value: &Value,
     path: &[String],
 ) -> Result<(), ContractValidationError> {
     let Err(guidance) = checks::validate(schema, value, path) else {
@@ -285,7 +350,7 @@ fn prefer_guidance(
 fn reject_forbidden(
     root: &Value,
     schema: &Value,
-    value: &mut Value,
+    value: &Value,
     path: &[String],
     mode: ValidationMode,
 ) -> Result<(), ContractValidationError> {
@@ -300,7 +365,7 @@ fn reject_forbidden(
             probe(validate_with_mode(
                 root,
                 forbidden,
-                value,
+                ValueSlot::Ref(value),
                 &mut path.to_vec(),
                 mode,
             ))?
@@ -309,7 +374,7 @@ fn reject_forbidden(
             probe(validate_with_mode(
                 root,
                 forbidden,
-                &mut candidate,
+                ValueSlot::Mut(&mut candidate),
                 &mut path.to_vec(),
                 mode,
             ))?
@@ -336,14 +401,16 @@ fn reject_forbidden(
 fn union_issues(
     root: &Value,
     schema: &Value,
-    value: &mut Value,
+    value: ValueSlot<'_>,
     path: &[String],
     mode: ValidationMode,
 ) -> Result<Vec<super::ValidationIssue>, ContractValidationError> {
+    let mut value = value;
     let mut union_issues = Vec::new();
     for (keyword, exclusive) in [("oneOf", true), ("anyOf", false)] {
         if let Some(branches) = schema.get(keyword).and_then(Value::as_array)
-            && let Err(error) = union::validate(root, branches, exclusive, value, path, mode)
+            && let Err(error) =
+                union::validate(root, branches, exclusive, value.reborrow(), path, mode)
         {
             if error.is_contract_error() {
                 return Err(error);

@@ -542,10 +542,27 @@ impl<T: ?Sized + Send + Sync + 'static> PageMemo<Proven<T>> {
         policy: &str,
         pin: impl FnOnce(&Arc<T>) -> R,
     ) -> Option<R> {
-        let (pinned, proof) = self.memo.get_with(snapshot, |stored, (), _| {
+        self.try_current_with(snapshot, policy, |value| Some(pin(value)))
+    }
+
+    /// Fallibly pin or project the value stored for `snapshot` under `policy`
+    /// while the underlying memo shard's shared read lock is held, then verify
+    /// its [`Proof`] after releasing the lock. When `try_pin` returns `None`,
+    /// the stored entry is left untouched; when the proof fails, `pinned` drops
+    /// before the stale entry is evicted.
+    pub fn try_current_with<R>(
+        &self,
+        snapshot: &str,
+        policy: &str,
+        try_pin: impl FnOnce(&Arc<T>) -> Option<R>,
+    ) -> Option<R> {
+        let (pinned, proof) = self.memo.get_try_with(snapshot, |stored, (), _| {
             let (stored_policy, proven) = stored.as_ref();
-            (stored_policy == policy).then(|| (pin(&proven.value), proven.proof.clone()))
-        })??;
+            if stored_policy != policy {
+                return None;
+            }
+            Some((try_pin(&proven.value)?, proven.proof.clone()))
+        })?;
         if proof.holds() {
             self.memo.touch(snapshot, CONTINUATION_IDLE);
             Some(pinned)

@@ -528,3 +528,52 @@ async fn queued_frame_bytes_cap_applies_backpressure_and_recovers_to_zero() {
     assert_eq!(server.await.expect("server"), 0);
     assert_eq!(task_len.load(Ordering::Acquire), 0);
 }
+
+#[tokio::test]
+async fn canonical_root_keys_deduplicate_relative_and_symlink_roots_and_invalidate_on_config_edit()
+{
+    let fixture = StdioFixture::new();
+    let parent = tempfile::tempdir().expect("parent");
+    let link = parent.path().join("repo-link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&fixture.root, &link).expect("symlink");
+    #[cfg(not(unix))]
+    let link = fixture.root.clone();
+
+    let mut pool = RuntimePool::new();
+    pool.process_cwd = Some(fixture.root.clone());
+
+    let lease_none = pool.lease_for(&None).await.expect("None root");
+    let lease_dot = pool
+        .lease_for(&Some(PathBuf::from(".")))
+        .await
+        .expect("dot root");
+    let lease_link = pool
+        .lease_for(&Some(link.clone()))
+        .await
+        .expect("symlink root");
+    assert_eq!(
+        pool.builds.load(Ordering::Acquire),
+        1,
+        "None, '.', and symlink to the same directory must share 1 runtime build"
+    );
+    drop((lease_none, lease_dot, lease_link));
+
+    // Editing `.octocode/.octocoderc` with an identity-changing setting must
+    // invalidate the cached entry, rebuild once, and cache the updated runtime.
+    let rc_dir = fixture.root.join(".octocode");
+    std::fs::create_dir_all(&rc_dir).expect("rc dir");
+    std::fs::write(rc_dir.join(".octocoderc"), r#"{"lsp":{"prewarm":"off"}}"#).expect("write rc");
+    let lease_rebuilt = pool.lease_for(&None).await.expect("rebuilt");
+    let lease_reused = pool
+        .lease_for(&Some(link))
+        .await
+        .expect("reused after rebuild");
+    assert_eq!(
+        pool.builds.load(Ordering::Acquire),
+        2,
+        "config file edit must rebuild once and cache the updated runtime"
+    );
+    drop((lease_rebuilt, lease_reused));
+    pool.close_all().await;
+}

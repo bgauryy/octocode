@@ -22,7 +22,7 @@ pub(in crate::cache) const REUSE_LOCK_WAIT: Duration = Duration::from_secs(1);
         reason = "Poll interval for a cancel during a lock wait, not a deadline or evidence limit"
     )
 )]
-const CANCEL_SLICE: Duration = Duration::from_millis(100);
+pub(in crate::cache) const CANCEL_SLICE: Duration = Duration::from_millis(100);
 
 /// How long a write waits for the store's lock, and who hears that it gave
 /// up: the choice its caller makes by what the write is for.
@@ -81,14 +81,13 @@ pub(in crate::cache) struct StoreLock {
 }
 
 mod turn;
-use turn::{Turn, TurnHeld};
+use turn::{Turn, TurnError, TurnHeld};
 
 impl Disk {
-    /// The store's lock. This process's turn is waited for as long as the
-    /// write before it takes; the file lock up to `deadline`. Either wait ends
-    /// when the request this thread works for is cancelled
-    /// ([`octocode_engine::deep_stack::current_stop`]): a cancelled request
-    /// must not stay joined to a wait only the holder ends.
+    /// The store's lock. Both this process's turn and the file lock are waited
+    /// for up to `deadline`. Either wait ends when the request this thread
+    /// works for is cancelled ([`octocode_engine::deep_stack::current_stop`]):
+    /// a cancelled request must not stay joined to a wait only the holder ends.
     fn lock(&self, deadline: Instant) -> Result<StoreLock, NotLocked> {
         let unavailable = |error: io::Error| NotLocked::Unavailable(Some(error.kind()));
         octocode_io::atomic::create_private_dir_all(&self.dir).map_err(unavailable)?;
@@ -100,8 +99,11 @@ impl Disk {
                 .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
         };
         let turn = Turn::of(&self.dir)
-            .take(stopped)
-            .ok_or(NotLocked::Cancelled)?;
+            .take(deadline, stopped)
+            .map_err(|err| match err {
+                TurnError::Cancelled => NotLocked::Cancelled,
+                TurnError::Busy => NotLocked::Unavailable(None),
+            })?;
         loop {
             if stopped() {
                 return Err(NotLocked::Cancelled);
@@ -174,12 +176,49 @@ impl Disk {
         config: &CacheConfig,
         wait: Wait,
     ) -> Result<(), NotStored> {
+        struct StagedGuard(Option<PathBuf>);
+        impl Drop for StagedGuard {
+            fn drop(&mut self) {
+                if let Some(tmp) = self.0.take() {
+                    let _ = fs::remove_file(tmp);
+                }
+            }
+        }
+
         let Some(size) = parts[0].len().checked_add(parts[1].len()) else {
             return Err(NotStored::Refused);
         };
         if size as u64 > config.disk_bytes {
             return Err(NotStored::Refused);
         }
+        // Stage the payload to a private sibling `.tmp` file *before* taking
+        // `.capacity.lock`, so disk payload writes never hold the store lock.
+        if let Err(err) = octocode_io::atomic::create_private_dir_all(&self.dir) {
+            self.say_not_locked(Some(err.kind()), wait);
+            return Err(NotStored::Unlocked(Some(err.kind())));
+        }
+        let tmp_path = octocode_io::atomic::unique_sibling(path, "tmp")
+            .map_err(|err| NotStored::Failed(err.kind()))?;
+        let mut staged = StagedGuard(None);
+        {
+            let mut file = match octocode_io::atomic::create_new(&tmp_path, 0o600) {
+                Ok(file) => {
+                    staged.0 = Some(tmp_path.clone());
+                    file
+                }
+                Err(err) if refused_for_access(err.kind()) => {
+                    self.say_not_locked(Some(err.kind()), wait);
+                    return Err(NotStored::Unlocked(Some(err.kind())));
+                }
+                Err(err) => return Err(NotStored::Failed(err.kind())),
+            };
+            for part in parts {
+                if let Err(err) = file.write_all(part) {
+                    return Err(NotStored::Failed(err.kind()));
+                }
+            }
+        }
+
         let lock = match self.lock(wait.deadline()) {
             Ok(lock) => lock,
             Err(NotLocked::Cancelled) => return Err(NotStored::Cancelled),
@@ -188,26 +227,23 @@ impl Disk {
                 return Err(NotStored::Unlocked(cause));
             }
         };
-        let stored = self.publish_locked(path, parts, size as u64, config.disk_bytes);
+        let stored = self.publish_staged_locked(&tmp_path, path, size as u64, config.disk_bytes);
+        if stored.is_ok() {
+            staged.0 = None;
+        }
         drop(lock);
         stored
     }
 
-    fn publish_locked(
+    fn publish_staged_locked(
         &self,
+        tmp_path: &Path,
         path: &Path,
-        parts: [&[u8]; 2],
         size: u64,
         budget: u64,
     ) -> Result<(), NotStored> {
         self.reserve(path, size, budget)?;
-        octocode_io::atomic::write_atomic_with(path, 0o600, false, |file| {
-            for part in parts {
-                file.write_all(part)?;
-            }
-            Ok(())
-        })
-        .map_err(|error| NotStored::Failed(error.kind()))
+        fs::rename(tmp_path, path).map_err(|error| NotStored::Failed(error.kind()))
     }
 
     /// Link `from` as `to`, counted at its whole size: the budget does not

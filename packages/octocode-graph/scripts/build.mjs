@@ -108,7 +108,7 @@ if (!check) {
           ])
         ),
       },
-      packages: 'external',
+      external: ['octocode-mcp', 'octocode-mcp/*'],
       splitting: true,
       chunkNames: 'shared/[name]-[hash]',
     });

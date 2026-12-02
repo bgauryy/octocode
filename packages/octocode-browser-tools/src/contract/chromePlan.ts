@@ -3,8 +3,8 @@ import {
   chromeDomActions,
   chromeExtractionFields,
   chromeHistoryDirections,
-} from './chromeCommands.js';
-import { chromeRecipeOptions } from './chromeOptions.js';
+} from './chromeCommands.ts';
+import { chromeRecipeOptions } from './chromeOptions.ts';
 
 /** Typed browser plans for `run`; the engine re-validates order, references and targets. */
 const text = z.string().min(1);

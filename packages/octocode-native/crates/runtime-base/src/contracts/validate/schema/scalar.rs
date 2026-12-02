@@ -1,6 +1,6 @@
 use super::super::{ContractValidationError, issue, schema_issue, union};
 use super::{
-    ValidationMode, compiled_pattern, describe_unreadable_pattern, pattern_message,
+    ValidationMode, ValueSlot, compiled_pattern, describe_unreadable_pattern, pattern_message,
     validate_with_mode,
 };
 use octocode_engine::num::saturating_u64;
@@ -10,55 +10,64 @@ use url::Url;
 pub(super) fn validate_array(
     root: &Value,
     schema: &Value,
-    value: &mut Value,
+    mut value: ValueSlot<'_>,
     path: &mut Vec<String>,
     mode: ValidationMode,
 ) -> Result<(), ContractValidationError> {
-    let array = match value {
-        Value::Array(array) => array,
-        received => {
-            // A speculative probe reads only pass/fail: no repair text.
-            let message = if union::speculative() {
-                "Expected a JSON array".to_owned()
-            } else {
-                let items = schema.get("items");
-                // Wrapping is the repair only when the value is one item
-                // and the list takes one.
-                let takes_one = schema
-                    .get("minItems")
-                    .and_then(Value::as_u64)
-                    .is_none_or(|least| least <= 1);
-                let fits = takes_one
-                    && items.is_none_or(|items| {
-                        let _speculation = union::Speculation::enter();
-                        let mut candidate = received.clone();
-                        let result = validate_with_mode(
+    if !value.as_ref().is_array() {
+        let received = value.as_ref();
+        // A speculative probe reads only pass/fail: no repair text.
+        let message = if union::speculative() {
+            "Expected a JSON array".to_owned()
+        } else {
+            let items = schema.get("items");
+            // Wrapping is the repair only when the value is one item
+            // and the list takes one.
+            let takes_one = schema
+                .get("minItems")
+                .and_then(Value::as_u64)
+                .is_none_or(|least| least <= 1);
+            let fits = takes_one
+                && items.is_none_or(|items| {
+                    let _speculation = union::Speculation::enter();
+                    let result = if mode == ValidationMode::ReadOnly {
+                        validate_with_mode(
                             root,
                             items,
-                            &mut candidate,
+                            ValueSlot::Ref(received),
                             &mut path.clone(),
                             mode,
-                        );
-                        super::probe(result).unwrap_or(false)
-                    });
-                let shape = items.and_then(|items| super::object::object_shape(root, items, 0));
-                super::super::repair::array(received, fits, shape.as_deref())
-            };
-            return Err(schema_issue(
-                "schema.type",
-                path.clone(),
-                message,
-                schema,
-                received,
-            ));
-        }
-    };
+                        )
+                    } else {
+                        let mut candidate = received.clone();
+                        validate_with_mode(
+                            root,
+                            items,
+                            ValueSlot::Mut(&mut candidate),
+                            &mut path.clone(),
+                            mode,
+                        )
+                    };
+                    super::probe(result).unwrap_or(false)
+                });
+            let shape = items.and_then(|items| super::object::object_shape(root, items, 0));
+            super::super::repair::array(received, fits, shape.as_deref())
+        };
+        return Err(schema_issue(
+            "schema.type",
+            path.clone(),
+            message,
+            schema,
+            received,
+        ));
+    }
+    let len = value.as_ref().as_array().map_or(0, Vec::len);
     let mut issues = Vec::new();
-    if let Err(error) = check_size(schema, ("minItems", "maxItems"), array.len(), path) {
+    if let Err(error) = check_size(schema, ("minItems", "maxItems"), len, path) {
         issues.extend(error.issues);
     }
     if let Some(items) = schema.get("items") {
-        for (index, item) in array.iter_mut().enumerate() {
+        let mut handle_item = |index: usize, item: ValueSlot<'_>| -> bool {
             path.push(index.to_string());
             let result = validate_with_mode(root, items, item, path, mode);
             path.pop();
@@ -72,15 +81,35 @@ pub(super) fn validate_array(
                 issues.extend(error.issues);
                 // A speculative probe reads only pass/fail.
                 if union::speculative() {
-                    break;
+                    return true;
                 }
             }
+            false
+        };
+        match &mut value {
+            ValueSlot::Mut(Value::Array(array)) => {
+                for (index, item) in array.iter_mut().enumerate() {
+                    if handle_item(index, ValueSlot::Mut(item)) {
+                        break;
+                    }
+                }
+            }
+            ValueSlot::Ref(Value::Array(array)) => {
+                for (index, item) in array.iter().enumerate() {
+                    if handle_item(index, ValueSlot::Ref(item)) {
+                        break;
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    if let Some(contains) = schema.get("contains") {
+    if let Some(contains) = schema.get("contains")
+        && let Some(array) = value.as_ref().as_array()
+    {
         let mut found = false;
-        for item in array.iter_mut() {
-            if super::probe(super::validate_read_only(
+        for item in array {
+            if super::probe(super::validate_read_only_ref(
                 super::predicate_root(root, contains),
                 contains,
                 item,

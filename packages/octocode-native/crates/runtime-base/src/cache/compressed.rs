@@ -36,14 +36,16 @@ impl<V, Inner: DiskCodec<V>> DiskCodec<V> for CompressedCodec<Inner> {
         let raw_len = u32::try_from(raw.len()).ok()?;
         let crc = crc32fast::hash(&raw);
         if raw.len() >= MIN_DEFLATE_BYTES {
-            let mut encoder = flate2::write::DeflateEncoder::new(
-                Vec::with_capacity(raw.len() / 4),
-                flate2::Compression::fast(),
-            );
+            // Pre-write the 13-byte `OCZ1` header directly into the encoder
+            // buffer so compressed bytes land in place with zero extra copy.
+            let mut framed = Vec::with_capacity(HEADER_BYTES + raw.len() / 4);
+            write_header(&mut framed, DEFLATE, raw_len, crc);
+            let mut encoder =
+                flate2::write::DeflateEncoder::new(framed, flate2::Compression::fast());
             encoder.write_all(&raw).ok()?;
-            let deflated = encoder.finish().ok()?;
-            if deflated.len() < raw.len() {
-                return Some(frame(DEFLATE, raw_len, crc, &deflated));
+            let framed = encoder.finish().ok()?;
+            if framed.len() - HEADER_BYTES < raw.len() {
+                return Some(framed);
             }
         }
         Some(frame(RAW, raw_len, crc, &raw))
@@ -97,13 +99,17 @@ impl<V, Inner: DiskCodec<V>> DiskCodec<V> for CompressedCodec<Inner> {
     }
 }
 
+fn write_header(buf: &mut Vec<u8>, flags: u8, raw_len: u32, crc: u32) {
+    buf.extend_from_slice(&MAGIC);
+    buf.push(flags);
+    buf.extend_from_slice(&raw_len.to_le_bytes());
+    buf.extend_from_slice(&crc.to_le_bytes());
+}
+
 /// `payload` behind its header.
 fn frame(flags: u8, raw_len: u32, crc: u32, payload: &[u8]) -> Vec<u8> {
     let mut framed = Vec::with_capacity(HEADER_BYTES + payload.len());
-    framed.extend_from_slice(&MAGIC);
-    framed.push(flags);
-    framed.extend_from_slice(&raw_len.to_le_bytes());
-    framed.extend_from_slice(&crc.to_le_bytes());
+    write_header(&mut framed, flags, raw_len, crc);
     framed.extend_from_slice(payload);
     framed
 }

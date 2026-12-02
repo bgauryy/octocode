@@ -114,7 +114,7 @@ fn one_field_value(
             let taken = super::probe(validate_with_mode(
                 root,
                 property,
-                &mut received.clone(),
+                super::ValueSlot::Ref(received),
                 &mut Vec::new(),
                 ValidationMode::ReadOnly,
             ))?;
@@ -132,7 +132,7 @@ fn one_field_value(
             if super::probe(validate_with_mode(
                 root,
                 form,
-                &mut candidate.clone(),
+                super::ValueSlot::Ref(&candidate),
                 &mut Vec::new(),
                 ValidationMode::ReadOnly,
             ))? {
@@ -177,7 +177,7 @@ fn completed_forms(
         let accepted = super::probe(validate_with_mode(
             root,
             form,
-            &mut candidate.clone(),
+            super::ValueSlot::Ref(&candidate),
             &mut Vec::new(),
             ValidationMode::ReadOnly,
         ))?;
@@ -266,56 +266,56 @@ pub(in crate::contracts::validate) fn missing_required_text(field: &str) -> Stri
 pub(super) fn validate_object(
     root: &Value,
     schema: &Value,
-    value: &mut Value,
+    mut value: super::ValueSlot<'_>,
     path: &mut Vec<String>,
     mode: ValidationMode,
 ) -> Result<(), ContractValidationError> {
     // The received value is quoted only in an error: no copy on success.
-    let object = match value {
-        Value::Object(object) => object,
-        received => {
-            let overflow = (!union::speculative())
-                .then(|| super::super::repair::selection_overflow(schema, &root["$defs"], received))
-                .flatten();
-            if let Some(message) = overflow {
-                return Err(schema_issue(
-                    "schema.size",
-                    path.clone(),
-                    message,
-                    schema,
-                    received,
-                ));
-            }
-            let message = not_an_object(root, schema, &[schema], received)?;
+    if !value.as_ref().is_object() {
+        let received = value.as_ref();
+        let overflow = (!union::speculative())
+            .then(|| super::super::repair::selection_overflow(schema, &root["$defs"], received))
+            .flatten();
+        if let Some(message) = overflow {
             return Err(schema_issue(
-                "schema.type",
+                "schema.size",
                 path.clone(),
                 message,
                 schema,
                 received,
             ));
         }
-    };
+        let message = not_an_object(root, schema, &[schema], received)?;
+        return Err(schema_issue(
+            "schema.type",
+            path.clone(),
+            message,
+            schema,
+            received,
+        ));
+    }
     let properties = schema.get("properties").and_then(Value::as_object);
     // A speculative probe reads only pass/fail: it stops at the first issue.
     let speculative = union::speculative();
     let mut issues = Vec::new();
-    if let Err(error) = check_size(
-        schema,
-        ("minProperties", "maxProperties"),
-        object.len(),
-        path,
-    ) {
+    let len = value.as_ref().as_object().map_or(0, serde_json::Map::len);
+    if let Err(error) = check_size(schema, ("minProperties", "maxProperties"), len, path) {
         issues.extend(error.issues);
     }
-    if let Some(name_schema) = schema.get("propertyNames") {
+    if let Some(name_schema) = schema.get("propertyNames")
+        && let Some(object) = value.as_ref().as_object()
+    {
         for key in object.keys() {
-            let mut name = Value::String(key.clone());
+            let name = Value::String(key.clone());
             let mut name_path = path.clone();
             name_path.push(key.clone());
-            if let Err(error) =
-                validate_with_mode(root, name_schema, &mut name, &mut name_path, mode)
-            {
+            if let Err(error) = validate_with_mode(
+                root,
+                name_schema,
+                super::ValueSlot::Ref(&name),
+                &mut name_path,
+                mode,
+            ) {
                 issues.extend(error.issues);
             }
         }
@@ -324,9 +324,9 @@ pub(super) fn validate_object(
     if let Some(patterns) = schema.get("patternProperties").and_then(Value::as_object) {
         for (pattern, field_schema) in patterns {
             let pattern = super::compiled_pattern(pattern).map_err(super::super::internal)?;
-            for (key, field) in object.iter_mut() {
+            let mut handle_entry = |key: &String, field: super::ValueSlot<'_>| -> bool {
                 if pattern.find(key).is_none() {
-                    continue;
+                    return false;
                 }
                 patterned.insert(key.clone());
                 path.push(key.clone());
@@ -335,13 +335,33 @@ pub(super) fn validate_object(
                 if let Err(error) = result {
                     issues.extend(error.issues);
                     if speculative {
-                        return Err(ContractValidationError { issues });
+                        return true;
                     }
                 }
+                false
+            };
+            match &mut value {
+                super::ValueSlot::Mut(Value::Object(object)) => {
+                    for (key, field) in object.iter_mut() {
+                        if handle_entry(key, super::ValueSlot::Mut(field)) {
+                            return Err(ContractValidationError { issues });
+                        }
+                    }
+                }
+                super::ValueSlot::Ref(Value::Object(object)) => {
+                    for (key, field) in object.iter() {
+                        if handle_entry(key, super::ValueSlot::Ref(field)) {
+                            return Err(ContractValidationError { issues });
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
-    if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+    if schema.get("additionalProperties") == Some(&Value::Bool(false))
+        && let Some(object) = value.as_ref().as_object()
+    {
         issues.extend(unknown_fields(
             root,
             properties,
@@ -355,9 +375,9 @@ pub(super) fn validate_object(
         .get("additionalProperties")
         .filter(|value| value.is_object())
     {
-        for (key, field) in object.iter_mut() {
+        let mut handle_entry = |key: &String, field: super::ValueSlot<'_>| -> bool {
             if properties.is_some_and(|known| known.contains_key(key)) || patterned.contains(key) {
-                continue;
+                return false;
             }
             path.push(key.clone());
             let result = validate_with_mode(root, additional, field, path, mode);
@@ -365,13 +385,32 @@ pub(super) fn validate_object(
             if let Err(error) = result {
                 issues.extend(error.issues);
                 if speculative {
-                    return Err(ContractValidationError { issues });
+                    return true;
                 }
             }
+            false
+        };
+        match &mut value {
+            super::ValueSlot::Mut(Value::Object(object)) => {
+                for (key, field) in object.iter_mut() {
+                    if handle_entry(key, super::ValueSlot::Mut(field)) {
+                        return Err(ContractValidationError { issues });
+                    }
+                }
+            }
+            super::ValueSlot::Ref(Value::Object(object)) => {
+                for (key, field) in object.iter() {
+                    if handle_entry(key, super::ValueSlot::Ref(field)) {
+                        return Err(ContractValidationError { issues });
+                    }
+                }
+            }
+            _ => {}
         }
     }
     if mode != ValidationMode::ReadOnly
         && let Some(properties) = properties
+        && let Some(Value::Object(object)) = value.as_mut()
     {
         for (name, field_schema) in properties {
             if !object.contains_key(name)
@@ -385,23 +424,57 @@ pub(super) fn validate_object(
             }
         }
     }
-    issues.extend(missing_required(root, schema, properties, object, path));
+    if let Some(object) = value.as_ref().as_object() {
+        issues.extend(missing_required(root, schema, properties, object, path));
+    }
     if speculative && !issues.is_empty() {
         return Err(ContractValidationError { issues });
     }
     if let Some(properties) = properties {
-        for (name, field_schema) in properties {
-            if let Some(field) = object.get_mut(name) {
-                path.push(name.clone());
-                let result = validate_with_mode(root, field_schema, field, path, mode);
-                path.pop();
-                if let Err(error) = result {
-                    issues.extend(error.issues);
-                    if speculative {
-                        break;
+        match &mut value {
+            super::ValueSlot::Mut(Value::Object(object)) => {
+                for (name, field_schema) in properties {
+                    if let Some(field) = object.get_mut(name) {
+                        path.push(name.clone());
+                        let result = validate_with_mode(
+                            root,
+                            field_schema,
+                            super::ValueSlot::Mut(field),
+                            path,
+                            mode,
+                        );
+                        path.pop();
+                        if let Err(error) = result {
+                            issues.extend(error.issues);
+                            if speculative {
+                                break;
+                            }
+                        }
                     }
                 }
             }
+            super::ValueSlot::Ref(Value::Object(object)) => {
+                for (name, field_schema) in properties {
+                    if let Some(field) = object.get(name) {
+                        path.push(name.clone());
+                        let result = validate_with_mode(
+                            root,
+                            field_schema,
+                            super::ValueSlot::Ref(field),
+                            path,
+                            mode,
+                        );
+                        path.pop();
+                        if let Err(error) = result {
+                            issues.extend(error.issues);
+                            if speculative {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
     if issues.is_empty() {

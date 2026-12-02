@@ -397,3 +397,56 @@ fn manage_requests_name_their_operation_client_and_scope() {
         "absent"
     );
 }
+
+#[test]
+fn native_install_method_is_recognized_and_multiline_toml_brackets_do_not_break_render_toml() {
+    let native_stdio =
+        json!({"command": "/usr/local/bin/octocode-mcp", "type": "stdio", "args": []});
+    let proj_stdio = projection(spec("cursor"), Some(&native_stdio));
+    assert_eq!(proj_stdio["method"], "native");
+    assert_eq!(proj_stdio["customCommand"], false);
+
+    let native_opencode = json!({"type": "local", "command": ["/opt/bin/octocode-mcp.exe", "mcp"]});
+    let proj_opencode = projection(spec("opencode"), Some(&native_opencode));
+    assert_eq!(proj_opencode["method"], "native");
+    assert_eq!(proj_opencode["customCommand"], false);
+
+    let custom_native = json!({"command": "/usr/local/bin/octocode-mcp", "type": "stdio", "args": ["--custom-flag"]});
+    let proj_custom = projection(spec("cursor"), Some(&custom_native));
+    assert!(proj_custom["method"].is_null());
+    assert_eq!(proj_custom["customCommand"], true);
+
+    let toml_with_multiline = concat!(
+        "notes = \"\"\"\n",
+        "[mcp_servers.octocode]\n",
+        "# not a comment or section header\n",
+        "\"\"\"\n",
+        "literal = '''\n",
+        "[other_section]\n",
+        "'''\n",
+        "\n",
+        "[mcp_servers.octocode]\n",
+        "command = \"npx\"\n",
+        "args = [\"-y\", \"octocode-mcp@latest\"]\n",
+        "banner = \"\"\"\n",
+        "[unclosed_looking_header] # inside multiline value\n",
+        "\"\"\"\n",
+        "\n",
+        "[mcp_servers.other]\n",
+        "command = \"node\"\n",
+    );
+    let updated = render_toml(
+        toml_with_multiline,
+        &["mcp_servers".into(), "octocode".into()],
+        Some(&default_entry(spec("codex"), Method::Bunx)),
+    )
+    .expect("multiline TOML renders cleanly");
+    let parsed = parse_document(ConfigFormat::Toml, &updated).expect("valid TOML");
+    assert_eq!(parsed["mcp_servers"]["octocode"]["command"], "bunx");
+    assert_eq!(parsed["mcp_servers"]["other"]["command"], "node");
+    assert!(
+        parsed["notes"]
+            .as_str()
+            .is_some_and(|s| s.contains("[mcp_servers.octocode]"))
+    );
+}

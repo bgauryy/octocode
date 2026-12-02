@@ -171,9 +171,18 @@ fn maintenance_prunes_expired_store_entries_and_keeps_live_ones() {
         let dir = directory.path(home.path());
         let store = Store::<u32>::new(CacheConfig::derived(), Some(dir.clone()));
         let disk = Disk::new(dir);
+        let dir_ttl = match directory {
+            Directory::ProviderAnswers | Directory::LocalIndex => ttl,
+            other => other.min_ttl().unwrap_or(ttl).max(ttl),
+        };
+        let expiring_class = if dir_ttl == ttl {
+            PLAN_RETENTION
+        } else {
+            CacheClass::Idle { ttl: dir_ttl }
+        };
         for (name, class) in [
-            ("expired", PLAN_RETENTION),
-            ("live", PLAN_RETENTION),
+            ("expired", expiring_class),
+            ("live", expiring_class),
             ("immutable", CacheClass::Immutable),
         ] {
             assert!(store.put_confirmed(key(name), 1, 4, class).1);
@@ -181,7 +190,7 @@ fn maintenance_prunes_expired_store_entries_and_keeps_live_ones() {
             if name == "live" {
                 kept.push(file);
             } else {
-                age_entry(&file, ttl + INTERVAL);
+                age_entry(&file, dir_ttl + INTERVAL);
                 if name == "expired" {
                     expired.push(file);
                 } else {
@@ -474,4 +483,56 @@ fn maintenance_sweeps_scip_dead_pid_stages_ratelimit_empty_materialize_and_local
         remaining_ws_dirs.is_empty(),
         "deleted workspace pack dir must be pruned: {remaining_ws_dirs:?}"
     );
+}
+
+#[test]
+fn concurrent_callers_skip_duplicate_sweep_while_maintenance_lock_is_held() {
+    let home = tempfile::tempdir().unwrap();
+    let stale = home.path().join("tmp/tree/old");
+    fs::create_dir_all(&stale).unwrap();
+    age(&stale, INTERVAL * 2);
+
+    let lock_file = octocode_io::lock::open_lock_file(&home.path().join(LOCK_FILE)).unwrap();
+    let octocode_io::lock::TryLock::Locked(held) = octocode_io::lock::try_lock(lock_file).unwrap()
+    else {
+        panic!("uncontended maintenance lock");
+    };
+
+    assert!(!run_if_due(home.path(), INTERVAL));
+    assert!(stale.exists(), "contended caller skips duplicate sweep");
+
+    drop(held);
+    assert!(run_if_due(home.path(), INTERVAL));
+    assert!(!stale.exists(), "released maintenance lock allows sweep");
+}
+
+#[tokio::test]
+async fn from_host_runs_initial_maintenance_asynchronously_on_background_worker() {
+    let home = tempfile::tempdir().unwrap();
+    let stale = home.path().join("tmp/tree/old");
+    fs::create_dir_all(&stale).unwrap();
+    age(&stale, INTERVAL * 2);
+
+    let runtime = crate::runtime::ToolRuntime::from_host(crate::runtime::HostOptions {
+        cwd: Some(home.path().to_path_buf()),
+        env: Some(std::collections::BTreeMap::from([
+            (
+                "OCTOCODE_HOME".to_owned(),
+                home.path().to_string_lossy().into_owned(),
+            ),
+            ("OCTOCODE_STORAGE_MODE".to_owned(), "persistent".to_owned()),
+        ])),
+        ..crate::runtime::HostOptions::default()
+    })
+    .expect("runtime");
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while stale.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("background startup sweep removed stale tree directory");
+
+    runtime.close().await;
 }

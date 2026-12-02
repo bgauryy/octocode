@@ -1,4 +1,4 @@
-import { chromeDomainMapText } from './chromeDomains.js';
+import { chromeDomainMapText } from './chromeDomains.ts';
 /** Saved-evidence and maintenance helpers reached through the `helper` gateway tool: the one list of their names. */
 export const chromeHelperNames = [
   'snapshot-query',

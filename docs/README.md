@@ -26,6 +26,7 @@ Start with a local file from your terminal or coding agent: [install Octocode an
 | Task | Guide |
 |:--|:--|
 | Architect a multi-agent research system (gate, hub, worker lanes, caching, memory, verification) | [Autonomous research on Octocode](OCTOCODE_ORCHESTRATION.md) |
+| Load a standalone context-engineering cheat sheet and thinking prompt for KV caching, MCP/skills, memory, topologies, safety, and evals | [Agentic systems cheat sheet](OCTOCODE_AGENTIC_CHEAT_SHEET.md) |
 | Coordinate local coding-agent sessions with durable mail, shared docs, records, and path leases | [Agents communication](../packages/octocode-agents-communication/README.md) |
 | Inspect live DOM, network/HAR traffic, console errors, and coverage in Chrome | [Browser tools](../packages/octocode-browser-tools/README.md) |
 | Install reusable research, orchestration, workflow, review, and debugging skills | [Agent skills](../skills/README.md) |

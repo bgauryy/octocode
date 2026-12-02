@@ -13,7 +13,7 @@ import {
   rmSync,
   writeSync,
 } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromeSessionStore } from './chrome-contract.mjs';
@@ -42,19 +42,35 @@ export function sessionDir(workspace: string, session: string): string {
   return join(sessionsRoot(workspace), assertId(session, 's'));
 }
 
+function writeAllSync(fd: number, buf: Uint8Array): void {
+  let offset = 0;
+  while (offset < buf.length) {
+    const written = writeSync(fd, buf, offset, buf.length - offset);
+    if (written <= 0) throw Error('Short write: wrote 0 bytes');
+    offset += written;
+  }
+}
+
 /** Writes `bytes` beside `path`, syncs it, then renames it over `path`. */
 export function writeAtomic(path: string, bytes: string | Uint8Array): void {
-  const staged = `${path}.tmp-${randomBytes(6).toString('hex')}`;
+  const staged = `${path}.tmp-${process.pid}-${randomUUID()}`;
+  const buf = typeof bytes === 'string' ? Buffer.from(bytes) : bytes;
   const fd = openSync(staged, 'wx', 0o600);
+  let closed = false;
   try {
-    writeSync(fd, typeof bytes === 'string' ? Buffer.from(bytes) : bytes);
+    writeAllSync(fd, buf);
     fsyncSync(fd);
-  } finally {
     closeSync(fd);
-  }
-  try {
+    closed = true;
     renameSync(staged, path);
   } catch (error) {
+    if (!closed) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close error while unwinding a write failure.
+      }
+    }
     rmSync(staged, { force: true });
     throw error;
   }
@@ -246,7 +262,7 @@ export function acquireLease(
     throw Error(`session ${session} lease was taken concurrently`);
   }
   try {
-    writeSync(fd, Buffer.from(JSON.stringify(lease)));
+    writeAllSync(fd, Buffer.from(JSON.stringify(lease)));
     fsyncSync(fd);
   } finally {
     closeSync(fd);

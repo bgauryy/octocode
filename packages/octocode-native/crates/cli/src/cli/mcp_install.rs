@@ -11,7 +11,7 @@ mod dry_run;
 use super::mcp_clients::{self, CLIENTS};
 use super::mcp_manage::{self, Method, ServerSpec};
 pub(super) use apply::valid_server;
-use apply::{install, rollback_destination};
+use apply::{install, is_valid_rollback_target, rollback_destination};
 use clients::{client_status, list_clients, select_client, unknown_client_message};
 use dry_run::{Existing, already_installed, command_line, dry_run_report, dry_run_text};
 use octocode_contract_types::ErrorCode;
@@ -190,13 +190,6 @@ pub(super) fn run(mut args: InstallArgs) -> u8 {
     // Rollback mode: restore the backup an earlier install left beside the config
     if let Some(ref bak_str) = args.rollback {
         let bak = PathBuf::from(bak_str);
-        if !bak.exists() {
-            return fail(
-                ErrorCode::NotFound,
-                &format!("rollback: backup file not found: {}", bak.display()),
-                args.json,
-            );
-        }
         if bak.extension().and_then(|value| value.to_str()) != Some("bak") {
             return fail(
                 ErrorCode::InvalidInput,
@@ -205,6 +198,20 @@ pub(super) fn run(mut args: InstallArgs) -> u8 {
             );
         }
         let dest = rollback_destination(&bak);
+        if !is_valid_rollback_target(&bak, &dest) {
+            return fail(
+                ErrorCode::InvalidInput,
+                "rollback: target must be a JSON or TOML client configuration file outside system directories",
+                args.json,
+            );
+        }
+        if !bak.exists() {
+            return fail(
+                ErrorCode::NotFound,
+                &format!("rollback: backup file not found: {}", bak.display()),
+                args.json,
+            );
+        }
         if args.dry_run {
             if args.json {
                 return super::write_json(

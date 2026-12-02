@@ -97,7 +97,7 @@ mod unix;
 use octocode_runtime_base::id::ToolId;
 pub(super) use stdio::run as run_stdio;
 #[cfg(unix)]
-pub(super) use unix::{Remote, Surface, Warm, call, run, stop_all, stop_all_and_wait};
+pub(super) use unix::{Remote, Warm, call, run, stop_all_and_wait};
 
 /// Whether `tool` runs on the warm server: every read-only tool, so a
 /// graphQuery reuses the snapshot an earlier call decoded. A tool that
@@ -117,9 +117,6 @@ pub(super) async fn call(
 ) -> Option<u8> {
     None
 }
-
-#[cfg(not(unix))]
-pub(super) fn stop_all() {}
 
 #[cfg(not(unix))]
 pub(super) async fn run(_socket: &std::path::Path) -> u8 {
