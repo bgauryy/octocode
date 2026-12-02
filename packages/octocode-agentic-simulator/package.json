@@ -1,0 +1,40 @@
+{
+  "name": "@octocodeai/octocode-agentic-simulator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic agentic flow experiments: context, tools, compaction, caches, swarms and recovery.",
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "exports": {
+    ".": "./src/engine.mjs",
+    "./scenarios": "./src/scenarios.mjs",
+    "./schema": "./src/schema.mjs",
+    "./flows": "./src/flows.mjs",
+    "./workbench": "./src/workbench.mjs",
+    "./workflows": "./src/workflow-catalog.mjs",
+    "./orchestration": "./src/orchestration.mjs",
+    "./cache-layers": "./src/cache-layers.mjs",
+    "./research": "./src/research.mjs"
+  },
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "start": "node tools/serve.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:run": "node --test tests/*.test.mjs",
+    "test:browser": "node tests/browser.mjs",
+    "lint:own": "prettier --check src web tools tests examples README.md RFC.md RESEARCH.md WORKFLOWS.md QUESTIONS.md package.json tsconfig.json",
+    "lint:oxlint": "oxlint -c ../../.oxlintrc.json .",
+    "lint": "yarn lint:own && yarn lint:oxlint",
+    "typecheck": "tsgo --noEmit -p tsconfig.json",
+    "verify:own": "yarn build && yarn typecheck && yarn lint:own && yarn test:run",
+    "verify": "yarn verify:own && yarn lint:oxlint",
+    "test:source": "bun test tests/omp-source.test.ts",
+    "evaluate": "node tools/evaluate.mjs",
+    "research": "node tools/research.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "name": "Modular research with independent verification",
+  "agents": [{ "id": "researcher" }, { "id": "verifier" }],
+  "modules": [
+    {
+      "id": "collect",
+      "nodes": [
+        {
+          "id": "question",
+          "type": "user",
+          "agent": "researcher",
+          "tokens": 200
+        },
+        {
+          "id": "plan",
+          "type": "llm",
+          "agent": "researcher",
+          "after": ["question"]
+        },
+        {
+          "id": "read",
+          "type": "tool",
+          "agent": "researcher",
+          "tokens": 3000,
+          "evidence": ["claim"],
+          "after": ["plan"]
+        },
+        {
+          "id": "handoff",
+          "type": "message",
+          "agent": "researcher",
+          "to": "verifier",
+          "tokens": 200,
+          "after": ["read"]
+        }
+      ]
+    },
+    {
+      "id": "review",
+      "nodes": [
+        {
+          "id": "check",
+          "type": "verify",
+          "agent": "verifier",
+          "requires": ["claim"]
+        },
+        {
+          "id": "answer",
+          "type": "llm",
+          "agent": "verifier",
+          "after": ["check"]
+        }
+      ]
+    }
+  ],
+  "links": [
+    {
+      "from": { "module": "collect", "task": "handoff" },
+      "to": { "module": "review", "task": "check" }
+    }
+  ]
+}

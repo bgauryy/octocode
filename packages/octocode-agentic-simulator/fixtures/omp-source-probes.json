@@ -1,0 +1,58 @@
+{
+  "commit": "2e32ac5a8b436274a2b70de6c239714cc57a391b",
+  "scope": "Isolated unmodified OMP modules; settings and ASCII presentation dependencies mocked; no provider calls",
+  "mapping": "500 ASCII bytes mapped to 500 abstract simulator units for retention only; not a tokenizer equivalence",
+  "hashes": {
+    "session/cost-gate.ts": "f4621ae1a95cbcf3171ff1b909397805c5b3ae42bafa2b02eeee0394fb5e2208",
+    "tools/streaming-output.ts": "963518504d30bfae3aac5d40fbac4abfb252fd86f3d6c6ffe5f5f207872914c0"
+  },
+  "results": [
+    {
+      "id": "cost",
+      "hypothesis": "A $1 maxCost prevents total spend above $1",
+      "observed": "Two $0.75 streams admitted; $1.50 spent; next request refused",
+      "verdict": "Refuted: documented postpaid threshold, not a hard ceiling",
+      "cap": 1,
+      "admitted": 2,
+      "spent": 1.5,
+      "modelMatch": true,
+      "source": "session/cost-gate.ts",
+      "line": 112
+    },
+    {
+      "id": "artifact-128",
+      "hypothesis": "An artifact handle implies the original evidence is recoverable",
+      "observed": "500 source bytes; 372 omitted; sentinel absent",
+      "verdict": "Refuted: valid handle points to a lossy sample",
+      "sourceBytes": 500,
+      "capBytes": 128,
+      "omittedBytes": 372,
+      "survived": false,
+      "modelMatch": true,
+      "source": "tools/streaming-output.ts",
+      "line": 1323
+    },
+    {
+      "id": "artifact-0",
+      "hypothesis": "A zero artifact cap means capture failed",
+      "observed": "500 source bytes; 0 omitted; sentinel retained",
+      "verdict": "Refuted: OMP uses zero for unlimited capture",
+      "sourceBytes": 500,
+      "capBytes": 0,
+      "omittedBytes": 0,
+      "survived": true,
+      "modelMatch": true,
+      "source": "tools/streaming-output.ts",
+      "line": 1323
+    },
+    {
+      "id": "capture-failure",
+      "hypothesis": "Capture failure is exposed instead of advertising a complete artifact",
+      "observed": "Directory used as a file; artifactId absent; artifactError=open",
+      "verdict": "Supported in this injected failure",
+      "modelMatch": true,
+      "source": "tools/streaming-output.ts",
+      "line": 1643
+    }
+  ]
+}
