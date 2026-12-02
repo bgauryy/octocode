@@ -72,7 +72,7 @@ fn entry_values(dir: &Path) -> Vec<(Vec<u8>, serde_json::Value)> {
 #[test]
 fn a_cold_outline_reads_the_saved_one_without_parsing_and_keeps_no_source_text() {
     let home = Fixture::new();
-    let dir = home.0.join("structural-outlines-v1");
+    let dir = home.0.join("structural-outlines");
     let security = ContentSecurity::new();
     for (file, text) in [
         ("lib.rs", rust_source()),
@@ -123,7 +123,7 @@ fn a_cold_outline_reads_the_saved_one_without_parsing_and_keeps_no_source_text()
 #[test]
 fn a_saved_outline_that_does_not_fit_its_text_is_parsed_again() {
     let home = Fixture::new();
-    let saved = SavedOutlines::new(home.0.join("structural-outlines-v1"), BUILD_IDENTITY);
+    let saved = SavedOutlines::new(home.0.join("structural-outlines"), BUILD_IDENTITY);
     let text = rust_source();
     let source = home.0.join("src/misfit.rs");
     let path = source.to_string_lossy().into_owned();
@@ -168,7 +168,7 @@ fn a_saved_outline_that_does_not_fit_its_text_is_parsed_again() {
 #[test]
 fn an_outline_saved_by_another_build_is_not_read() {
     let home = Fixture::new();
-    let dir = home.0.join("structural-outlines-v1");
+    let dir = home.0.join("structural-outlines");
     let text = rust_source();
     let source = home.0.join("src/built.rs");
     let path = source.to_string_lossy().into_owned();
@@ -192,7 +192,7 @@ fn an_outline_saved_by_another_build_is_not_read() {
 #[test]
 fn only_whole_outlines_spelled_by_their_text_are_saved() {
     let home = Fixture::new();
-    let dir = home.0.join("structural-outlines-v1");
+    let dir = home.0.join("structural-outlines");
     let saved = SavedOutlines::new(dir.clone(), BUILD_IDENTITY);
     let text = rust_source();
     let path = home.0.join("src/kept.rs").to_string_lossy().into_owned();

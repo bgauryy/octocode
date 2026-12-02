@@ -10,9 +10,9 @@ The default home is `~/.octocode` on macOS and Linux or `%USERPROFILE%\.octocode
 |---|---|
 | User settings | `.octocoderc` and `.env` in the Octocode home. Project settings come from `.octocode/` under the launch directory. [Settings precedence](CONFIGURATION.md#where-every-value-comes-from) |
 | Saved GitHub login | `credentials.json` and the `.key` file that decrypts it, in the home. Use `octocode-mcp auth logout` to clear the saved login. |
-| Cloned or materialized files | `clones/` (checkouts from `ghCloneRepo`, backed by shared bare stores in `clone-store/`) and `tmp/materialize/v5/` (files written by `ghStructure` with `materialize: true`), in the home; use the `location.path` each call returns. |
-| Saved pages and provider caches | `cache/provider-answers-v4/` for cacheable GitHub and registry HTTP replies, `cache/judgment-windows-v2/` for learned model context-window bounds, and `tmp/` for resumable cursors and captures, in the home. `octocode-mcp cache clear` removes all of them. |
-| Language servers, outlines and search indexes | Managed binaries in `lsp/`, isolated server workspaces in `lsp-workspaces/`, and cached `documentSymbols` and `workspaceSymbol` outlines in `cache/lsp-symbols-v3/` (7-day idle expiry) in the home. `localSearch` and `astSearch` keep source-free subtree trigram and judgment packs in `cache/local-index-v2/`, and `localSearch` keeps the declaration outlines behind `enclosing` names in `cache/structural-outlines-v1/` (7-day idle expiry): line and byte positions and declaration kinds only, with no source text or names. |
+| Cloned or materialized files | `clones/` (checkouts from `ghCloneRepo`, backed by shared bare stores in `clone-store/`) and `tmp/materialize/trees/` (files written by `ghStructure` with `materialize: true`), in the home; use the `location.path` each call returns. |
+| Saved pages and provider caches | `cache/provider-answers/` for cacheable GitHub and registry HTTP replies, `cache/judgment-windows/` for learned model context-window bounds, and `tmp/` for resumable cursors and captures, in the home. `octocode-mcp cache clear` removes all of them. |
+| Language servers, outlines and search indexes | Managed binaries in `lsp/`, isolated server workspaces in `lsp-workspaces/`, and cached `documentSymbols` and `workspaceSymbol` outlines in `cache/lsp-symbols/` (7-day idle expiry) in the home. `localSearch` and `astSearch` keep source-free subtree trigram and judgment packs in `cache/local-index/`, and `localSearch` keeps the declaration outlines behind `enclosing` names in `cache/structural-outlines/` (7-day idle expiry): line and byte positions and declaration kinds only, with no source text or names. |
 | Code graphs | Engine snapshots in `.octocode/graph/` in the workspace, or under `local.graphHome`. The graph package saves graphs in `.octocode/octocode-graph/` and keeps its registry and shared cache in `graph-registry/` and `graph-cache/` in the home. |
 
 <a id="materialize-git-store"></a>
@@ -25,7 +25,7 @@ Use `git log HEAD` in the returned path to walk the pinned history. Branches fro
 
 Clean checkouts in the home are capped at 5 GiB by `storage.cloneCacheLimit`. After each checkout is added, the least recently used ones are removed until the total fits; a checkout in use or with local changes stays. The shared Git stores do not count toward the cap.
 
-`ghStructure` with `materialize: true` fetches only the requested blob IDs into a per-call bare store under `tmp/materialize-git/` in the home, writes verified files under `tmp/materialize/v5/`, and deletes that temporary Git store when the call ends (stores left by exited processes, or older than 24 hours, are swept automatically). When Git is unavailable, it falls back to per-file REST reads.
+`ghStructure` with `materialize: true` fetches only the requested blob IDs into a per-call bare store under `tmp/materialize-git/` in the home, writes verified files under `tmp/materialize/trees/`, and deletes that temporary Git store when the call ends (stores left by exited processes, or older than 24 hours, are swept automatically). When Git is unavailable, it falls back to per-file REST reads.
 
 ## Cache storage and lifecycle
 

@@ -86,8 +86,6 @@ fn clear_disk(home: &Path, workspace: &Path, graph: &Path) -> std::io::Result<Ve
     let directories: Vec<_> = octocode_runtime_base::cache::Directory::ALL
         .into_iter()
         .map(|dir| dir.path(home))
-        // Retired result stores have no readers or writers.
-        .chain(octocode_runtime_base::cache::Directory::retired(home))
         .chain([
             octocode_tool_github::gh_structure::materialize::materialize_root(home),
             octocode_tool_clasify::source_capture::url::capture_root(home),

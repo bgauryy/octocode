@@ -1,5 +1,5 @@
 //! Top-level-subtree `zerocopy` `.pack` store for source-free trigram and
-//! judgment metadata (`cache/local-index-v2/<workspace_id>/<bucket>.pack`).
+//! judgment metadata (`cache/local-index/<workspace_id>/<bucket>.pack`).
 //!
 //! Routes each workspace into `<= 64` subtree packfiles derived from the
 //! top-level relative directory component, hydrates cold packs under per-pack
@@ -38,10 +38,10 @@ const PACK_READ_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum `.pack` buckets per workspace (`00.pack` .. `3f.pack`).
 pub const WORKSPACE_PACK_BUCKETS: u8 = 64;
 
-/// Lower bound for default `local-index-v2` disk budget (`1 MiB`).
+/// Lower bound for default `local-index` disk budget (`1 MiB`).
 pub const LOCAL_INDEX_MIN_BYTES_FLOOR: u64 = 1024 * 1024;
 
-/// Upper bound for default `local-index-v2` disk budget (`128 MiB`).
+/// Upper bound for default `local-index` disk budget (`128 MiB`).
 pub const LOCAL_INDEX_MAX_BYTES_CEILING: u64 = 128 * 1024 * 1024;
 
 /// Monotonic stamp file written under `$OCTOCODE_HOME/cache/.cache-epoch` on `cache clear`.
@@ -188,7 +188,7 @@ impl Drop for FlightLeader<'_> {
 
 type DirtyPackMap = BTreeMap<PathBuf, BTreeMap<String, PersistedFileIndex>>;
 
-/// Persistent subtree `.pack` store rooted at `cache/local-index-v2`.
+/// Persistent subtree `.pack` store rooted at `cache/local-index`.
 pub struct LocalIndexStore {
     root: PathBuf,
     initial_cache_epoch: u64,
@@ -264,10 +264,8 @@ impl LocalIndexStore {
         }
     }
 
-    /// Sweep [`super::Directory::RETIRED`] directories under `home` and prune
-    /// `cache/local-index-v2` if present without creating any directories.
+    /// Prune `cache/local-index` if present without creating any directories.
     pub fn prune_home(home: &Path, max_bytes: u64, max_age: Duration, now: SystemTime) {
-        super::sweep_retired_directories(home);
         let root = super::Directory::LocalIndex.path(home);
         if root.is_dir() {
             let _ = prune_index_dir(&root, max_bytes, max_age, now);

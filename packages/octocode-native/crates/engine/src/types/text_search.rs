@@ -338,7 +338,7 @@ pub struct TextSearchOptions {
     /// avoiding redundant directory `readdir` walks when proven current.
     pub walk_snapshot: Option<std::sync::Arc<super::WalkSnapshot>>,
     /// Optional per-runtime persistent source-free trigram and judgment metadata
-    /// index (`cache/local-index-v1`). `None` keeps entries in process memory only.
+    /// index (`cache/local-index`). `None` keeps entries in process memory only.
     pub index_store: Option<std::sync::Arc<dyn super::IndexPersistence>>,
 }
 

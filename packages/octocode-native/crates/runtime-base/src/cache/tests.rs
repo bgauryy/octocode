@@ -51,7 +51,7 @@ pub(crate) fn age_disk_entries(dir: &Path, seconds: u64) {
 /// Saved language-server symbol answers outlive the session that read them:
 /// their store is in the inventory maintenance prunes and `cache clear`
 /// removes, under the home but not under `tmp`, and shares its directory
-/// with no other store, live or retired.
+/// with no other store.
 #[test]
 fn saved_lsp_symbols_are_a_lasting_store_of_the_inventory() {
     let home = Path::new("/home");
@@ -67,39 +67,6 @@ fn saved_lsp_symbols_are_a_lasting_store_of_the_inventory() {
         .map(|directory| directory.path(home))
         .collect();
     assert_eq!(distinct.len(), Directory::ALL.len());
-    assert!(Directory::retired(home).all(|retired| retired != symbols));
-}
-
-/// A layout bump retires the layout it replaces: for every live directory
-/// named `<name>-v<N>` with `N > 1`, `<name>-v<N-1>` is retired (a release
-/// wrote it, so the sweep must remove it), and no live directory is.
-#[test]
-fn every_superseded_layout_of_a_live_directory_is_retired() {
-    let home = Path::new("/home");
-    let retired: std::collections::BTreeSet<_> = Directory::retired(home).collect();
-    let mut versioned = 0;
-    for directory in Directory::ALL {
-        let path = directory.path(home);
-        assert!(!retired.contains(&path), "{} is live", path.display());
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap();
-        let Some((stem, version)) = name.rsplit_once("-v") else {
-            continue;
-        };
-        let Ok(version) = version.parse::<u32>() else {
-            continue;
-        };
-        versioned += 1;
-        if let Some(previous) = version.checked_sub(1).filter(|previous| *previous > 0) {
-            let superseded = path.with_file_name(format!("{stem}-v{previous}"));
-            assert!(
-                retired.contains(&superseded),
-                "{} replaced {} without retiring it",
-                path.display(),
-                superseded.display()
-            );
-        }
-    }
-    assert!(versioned > 0);
 }
 
 /// Store directories a store opens by path take their inventory entry's

@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-const FORMAT: &str = "octocode-materialize/v5";
+const FORMAT: &str = "octocode-materialize";
 const MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -176,7 +176,7 @@ async fn snapshot_lock_wait_obeys_deadline_and_cancellation() {
 #[tokio::test]
 async fn a_storage_failure_is_not_invalid_input_and_old_snapshots_are_untouched() {
     let home = tempfile::tempdir().unwrap();
-    let old = home.path().join("tmp/materialize/v2");
+    let old = home.path().join("tmp/materialize/other");
     std::fs::create_dir_all(&old).unwrap();
     std::fs::write(old.join("keep"), b"old snapshot").unwrap();
     let store = Store::open(&snapshot(home.path()), &context())

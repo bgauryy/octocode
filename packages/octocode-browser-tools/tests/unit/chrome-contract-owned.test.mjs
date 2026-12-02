@@ -623,7 +623,7 @@ describe('open.cookies, script, open/launch/proxy/flow/tabs/helper, and typed pl
             8000,
             () => {}
           ),
-        new RegExp(kind.replace('<dialog>', '<dialog>'))
+        new RegExp(RegExp.escape(kind))
       );
       const elapsed = Date.now() - t0;
       assert.ok(elapsed < 1500, `${kind} fast-fail took ${elapsed}ms`);

@@ -24,10 +24,8 @@ thread_local! {
     pub static ENTRY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The extension of an entry file. Entries of the retired JSON-envelope
-/// layout (`.json`, value base64 inside JSON) are removed by the next prune.
+/// The extension of an entry file: a header line followed by the codec's value bytes.
 pub(super) const ENTRY_EXTENSION: &str = "entry";
-const RETIRED_EXTENSION: &str = "json";
 /// The extension of a hard link another store's entry is shared through
 /// ([`Disk::link`]): its header is that store's, so its age is this store's.
 pub(super) const LINK_EXTENSION: &str = "link";
@@ -216,11 +214,8 @@ impl Disk {
 
     pub fn file(&self, key: &CacheKey) -> PathBuf {
         let mut digest = octocode_engine::digest::HashWriter::default();
-        // Domain separation: files of an older layout are never read.
-        // v2: bodies are base64 only (the number-array form was retired).
-        // v3: one opaque scope replaced the endpoint/credential pair.
-        // v4: a header line, then the codec's value bytes (no JSON envelope).
-        digest.update(b"octocode-cache-store-v4");
+        // Domain separation for cache entry filenames.
+        digest.update(b"octocode-cache-store");
         for value in [&key.namespace, &key.scope, &key.resource] {
             digest.update((value.len() as u64).to_le_bytes());
             digest.update(value.as_bytes());

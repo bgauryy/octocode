@@ -55,25 +55,6 @@ pub enum Directory {
     StructuralOutlines,
 }
 impl Directory {
-    /// Store directories a published release wrote and no code reads or
-    /// writes any more, relative to the home: the maintenance sweep and
-    /// `cache clear` remove them. `tmp/response` is the result cache of
-    /// release 20.1.0. A layout bump that ships moves the old directory here.
-    pub const RETIRED: &[&str] = &[
-        "tmp/response",
-        "cache/provider-answers-v2",
-        "cache/lsp-symbols-v1",
-        "cache/local-index-v1",
-        "cache/provider-answers-v3",
-        "cache/lsp-symbols-v2",
-        "cache/judgment-windows-v1",
-    ];
-
-    /// [`Self::RETIRED`] under `home`.
-    pub fn retired(home: &Path) -> impl Iterator<Item = PathBuf> {
-        Self::RETIRED.iter().map(|name| home.join(name))
-    }
-
     pub const ALL: [Self; 10] = [
         Self::ResponsePages,
         Self::Continuations,
@@ -94,24 +75,21 @@ impl Directory {
             Self::SectionAssessments => home.join("tmp/section-assessments"),
             Self::LspAnswers => home.join("tmp/lsp-answers"),
             Self::GraphRows => home.join("tmp/graph-rows"),
-            // Outlives its session, so not under `tmp`. The name carries the
-            // layout's version: a bump moves the old name to [`Self::RETIRED`].
-            // v4: values framed by [`CompressedCodec`].
-            Self::ProviderAnswers => home.join("cache/provider-answers-v4"),
+            // Outlives its session, so not under `tmp`; values framed by [`CompressedCodec`].
+            Self::ProviderAnswers => home.join("cache/provider-answers"),
             // Language-server outlines and workspace symbols, kept across
-            // restarts (`octocode_tool_lsp::lsp_search::SavedSymbols`). v1
-            // could hold an empty answer of a project still loading; v3
-            // frames values by [`CompressedCodec`].
-            Self::LspSymbols => home.join("cache/lsp-symbols-v3"),
+            // restarts (`octocode_tool_lsp::lsp_search::SavedSymbols`); values
+            // framed by [`CompressedCodec`].
+            Self::LspSymbols => home.join("cache/lsp-symbols"),
             // Learned model context-window bounds keyed by hashed endpoint,
             // model and window class (`octocode_tool_clasify::judgment::windows`);
-            // v2 frames values by [`CompressedCodec`].
-            Self::JudgmentWindows => home.join("cache/judgment-windows-v2"),
+            // values framed by [`CompressedCodec`].
+            Self::JudgmentWindows => home.join("cache/judgment-windows"),
             // Source-free top-level-subtree zerocopy trigram & judgment packfiles.
-            Self::LocalIndex => home.join("cache/local-index-v2"),
+            Self::LocalIndex => home.join("cache/local-index"),
             // Source-free declaration outlines of unchanged texts: coordinates
             // and kinds only (`octocode_tool_local::local_search::SavedOutlines`).
-            Self::StructuralOutlines => home.join("cache/structural-outlines-v1"),
+            Self::StructuralOutlines => home.join("cache/structural-outlines"),
         }
     }
 
@@ -159,22 +137,6 @@ impl Directory {
             Some(Self::ProviderAnswers | Self::LocalIndex) | None => {
                 (TierPolicy::StampValidated, None)
             }
-        }
-    }
-}
-
-/// Remove every [`Directory::RETIRED`] directory or file under `home`,
-/// ignoring missing paths and never following a leaf symlink into its target.
-pub fn sweep_retired_directories(home: &Path) {
-    for path in Directory::retired(home) {
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_dir() => {
-                let _ = fs::remove_dir_all(&path);
-            }
-            Ok(_) => {
-                let _ = fs::remove_file(&path);
-            }
-            Err(_) => {}
         }
     }
 }

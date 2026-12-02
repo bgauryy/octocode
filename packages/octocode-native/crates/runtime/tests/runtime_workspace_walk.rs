@@ -248,11 +248,11 @@ async fn local_index_store_persists_source_free_shards_and_preserves_masked_coun
     let warm_redactions = warm["results"][0]["data"]["summary"]["redactions"].clone();
     runtime1.close().await;
 
-    // Inspect persisted shards under cache/local-index-v2: must exist and contain zero source text or tokens.
-    let index_dir = workspace.home.join("cache").join("local-index-v2");
+    // Inspect persisted shards under cache/local-index: must exist and contain zero source text or tokens.
+    let index_dir = workspace.home.join("cache").join("local-index");
     assert!(
         index_dir.is_dir(),
-        "local-index-v2 directory should be written"
+        "local-index directory should be written"
     );
     let mut shard_count = 0usize;
     for ws_entry in std::fs::read_dir(&index_dir).expect("workspaces") {

@@ -272,7 +272,7 @@ Or run `octocode-mcp config set local.enabled true` (global) or `octocode-mcp in
 | MCP tools listed | 7 | 12 |
 | `tools/list` JSON size | 21.6k characters | 41.9k characters |
 
-Measured on November 27, 2026 (version 20.2.0); add `OCTOCODE_ENABLE_CLONE=true` to expose `ghCloneRepo`. Hosts that load tool schemas on demand (such as Claude Code) pay only for tools used.
+Measured on November 27, 2026 (version 20.0.0); add `OCTOCODE_ENABLE_CLONE=true` to expose `ghCloneRepo`. Hosts that load tool schemas on demand (such as Claude Code) pay only for tools used.
 
 <a id="all-settings-reference"></a>
 

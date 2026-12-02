@@ -115,3 +115,16 @@ fn logout_targets_configured_host_preserves_environment_and_reports_delete_failu
         assert_eq!(logout_with(&runtime, &failure, false), 4);
     }
 }
+
+#[test]
+fn clean_actor_label_keeps_printable_handles_and_strips_terminal_controls() {
+    use octocode_native::runtime::clean_actor_label;
+
+    assert_eq!(clean_actor_label("octocat"), "octocat");
+    assert_eq!(clean_actor_label("octo-app[bot]"), "octo-app[bot]");
+    assert_eq!(
+        clean_actor_label("octocat\x1b]52;c;evil\x07\r\n"),
+        "octocat]52;c;evil"
+    );
+    assert_eq!(clean_actor_label(" \t\r\n"), "");
+}

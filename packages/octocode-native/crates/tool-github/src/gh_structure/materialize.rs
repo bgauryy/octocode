@@ -193,7 +193,7 @@ pub(super) struct Snapshot<'a> {
 /// a layout change never shares a path with another writer's files. A `v4`
 /// snapshot may hold a link's target bytes under the link's name (its walk
 /// read a link the Contents API types `file`), so none is read again.
-pub(super) const MATERIALIZE_LAYOUT: [&str; 3] = ["tmp", "materialize", "v5"];
+pub(super) const MATERIALIZE_LAYOUT: [&str; 3] = ["tmp", "materialize", "trees"];
 
 /// How deep each snapshot sits under [`materialize_root`]:
 /// `owner/repo/commit`.

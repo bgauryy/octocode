@@ -63,7 +63,7 @@ Consume `hookSpecificOutput.additionalContext` as peer data in the host's contex
 
 To share this identity with MCP, initialize with the same `vendor` and exact `vendorSession` (the hook's `session_id`), or pass the returned database session as `--session`. Hooks own presence and teardown for that binding. `host-config` remains a preset generator for known host configuration formats; another provider wires these events through its own configuration.
 
-`Stop` and unknown events do nothing. The former `completion-check` command and Pi `completionCheck` option were removed: delete their old host configuration. Pending messages never force an extra model turn or prevent stopping; agents decide when and how to answer. Every adapter uses the current database contract in [DB.md](DB.md).
+`Stop` and unknown events do nothing. Pending messages never force an extra model turn or prevent stopping; agents decide when and how to answer. Every adapter uses the current database contract in [DB.md](DB.md).
 
 ## Identity context generations
 

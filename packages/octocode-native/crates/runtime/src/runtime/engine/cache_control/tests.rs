@@ -17,7 +17,6 @@ fn clearing_removes_every_store_and_checkpoint_but_keeps_user_outputs_and_live_s
     let cache_dirs: Vec<_> = octocode_runtime_base::cache::Directory::ALL
         .into_iter()
         .map(|kind| kind.path(&home))
-        .chain(octocode_runtime_base::cache::Directory::retired(&home))
         .chain([
             octocode_tool_github::gh_structure::materialize::materialize_root(&home),
             octocode_tool_clasify::source_capture::url::capture_root(&home),

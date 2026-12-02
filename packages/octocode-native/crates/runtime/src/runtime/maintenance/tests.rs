@@ -199,73 +199,6 @@ fn maintenance_prunes_expired_store_entries_and_keeps_live_ones() {
     }
 }
 
-#[test]
-fn response_cache_controls_retire_answers_with_lost_provider_headers() {
-    use octocode_github::{ProviderAnswer, SavedAnswer, SavedAnswers};
-    use octocode_providers::saved_answers::KeptAnswers;
-    use octocode_runtime_base::cache::Directory;
-
-    let home = tempfile::tempdir().unwrap();
-    // Historical layout omitted Vary in registry answers and every OSV header.
-    let legacy = home.path().join("cache/provider-answers-v2");
-    let current = Directory::ProviderAnswers.path(home.path());
-    let saved = SavedAnswer {
-        answer: ProviderAnswer {
-            request: "OSV record example@stamp".into(),
-            status: 200,
-            headers: Vec::new(),
-            body: "{\"id\":\"example\",\"modified\":\"stamp\"}".into(),
-            next: None,
-            not_found: None,
-        },
-        observed_ms: u64::try_from(octocode_runtime_base::civil_date::unix_millis()).unwrap(),
-        redirected: false,
-    };
-    let request = saved.answer.request.clone();
-    KeptAnswers::new(Some(legacy.clone())).save("origin", &request, saved.clone());
-    assert!(
-        KeptAnswers::new(Some(legacy.clone()))
-            .load("origin", &request)
-            .is_some()
-    );
-    let store = KeptAnswers::new(Some(current.clone()));
-    assert!(
-        store.load("origin", &request).is_none(),
-        "lost metadata cannot authorize reuse"
-    );
-    store.save("origin", &request, saved.clone());
-    assert!(run_if_due(home.path(), INTERVAL));
-    assert!(!legacy.exists(), "the historical provider store is retired");
-    assert_eq!(
-        KeptAnswers::new(Some(current)).load("origin", &request),
-        Some(saved)
-    );
-}
-
-/// A directory a layout bump retired goes with the daily sweep; a live
-/// store directory stays.
-#[test]
-fn maintenance_removes_retired_directories_and_keeps_live_ones() {
-    let home = tempfile::tempdir().unwrap();
-    fs::create_dir_all(home.path().join("tmp")).unwrap();
-    let retired: Vec<_> = octocode_runtime_base::cache::Directory::retired(home.path()).collect();
-    let live: Vec<_> = octocode_runtime_base::cache::Directory::ALL
-        .into_iter()
-        .map(|directory| directory.path(home.path()))
-        .collect();
-    for dir in retired.iter().chain(&live) {
-        fs::create_dir_all(dir).unwrap();
-        fs::write(dir.join("entry"), "x").unwrap();
-    }
-    assert!(run_if_due(home.path(), INTERVAL));
-    for dir in &retired {
-        assert!(!dir.exists(), "{} is retired", dir.display());
-    }
-    for dir in &live {
-        assert!(dir.join("entry").exists(), "{} is live", dir.display());
-    }
-}
-
 /// The sweep never creates a store directory that no write made.
 #[test]
 fn maintenance_creates_no_store_directory() {
@@ -468,11 +401,7 @@ fn maintenance_sweeps_scip_dead_pid_stages_ratelimit_empty_materialize_and_local
     let empty_materialize = home.join("tmp/materialize/trees/empty-owner/empty-repo");
     fs::create_dir_all(&empty_materialize).unwrap();
 
-    // 4. `local-index-v2` `.pack` for a deleted workspace + `Directory::RETIRED`.
-    let retired = home.join("cache/local-index-v1");
-    fs::create_dir_all(&retired).unwrap();
-    fs::write(retired.join("old.bin"), b"legacy").unwrap();
-
+    // 4. `local-index` `.pack` for a deleted workspace.
     let deleted_ws = temp.path().join("deleted_ws");
     fs::create_dir_all(deleted_ws.join(".git")).unwrap();
     let deleted_file = deleted_ws.join("lib.rs");
@@ -480,7 +409,7 @@ fn maintenance_sweeps_scip_dead_pid_stages_ratelimit_empty_materialize_and_local
     use octocode_engine::search::trigram_index::{
         IndexPersistence, PersistedFileIndex, PersistedFilter,
     };
-    let index_root = home.join("cache/local-index-v2");
+    let index_root = home.join("cache/local-index");
     let index_store = octocode_runtime_base::cache::LocalIndexStore::new(index_root.clone());
     index_store.record_file(
         &deleted_file,
@@ -536,7 +465,6 @@ fn maintenance_sweeps_scip_dead_pid_stages_ratelimit_empty_materialize_and_local
         !home.join("tmp/materialize").exists(),
         "empty materialize directory tree must be pruned"
     );
-    assert!(!retired.exists(), "retired cache directory must be swept");
     let remaining_ws_dirs: Vec<_> = fs::read_dir(&index_root)
         .unwrap()
         .filter_map(Result::ok)

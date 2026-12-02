@@ -91,7 +91,7 @@ Every tool in this architecture must declare what its output cannot prove, so th
 
 | Tag | Meaning | How to treat it |
 |:--|:--|:--|
-| `[measured]` | A measurement from a production deployment of this architecture (~5,000 runs). | Trust the direction; validate the magnitude on your own traffic. |
+| `[measured]` | A measurement from an internal production deployment of this multi-agent architecture (~5,000 runs; raw telemetry is private to that deployment, while reproducible Octocode engine benchmarks are tracked in [`packages/octocode-benchmark/results`](../packages/octocode-benchmark/results/README.md) and [`V20.md#results`](V20.md#results)). | Trust the direction; validate the magnitude on your own traffic. |
 | `[published]` | Backed by external primary or vendor research listed in [§16](#16-evidence). | Read the cited source; several studies test narrower conditions than folklore assumes. |
 | `[stance]` | An architectural choice that works in production here, untested by controlled A/B or external papers. | Challenge freely; [§16](#what-nothing-settles) lists the experiment needed to settle each one. |
 
@@ -493,7 +493,7 @@ Every tool envelope—and every normalized adapter wrapping Octocode's [result r
 
 **Degrading cleanly when a dimension goes offline.** When a server returns `capability_unavailable` (or `errorClass: "refused"` / `"unservable"`), the investigation continues rather than stopping. The hub has three valid moves: establish the claim through an alternate dimension, delegate to a lane with active credentials, or publish the answer naming the deciding check as unrun. Silence from an offline dimension is never reported as a negative finding.
 
-**Why the graph dimension earns its slot.** `[measured]` On a representative cross-service caller question, binding a structured dependency graph reduced run cost from **$1.53 to $0.41** by replacing iterative text-search guessing with direct edge traversal. External benchmarks show graph retrieval leads on multi-hop structure and summary questions while hybrid lexical/vector retrieval matches it on single-hop facts ([bardak.ai](https://bardak.ai/posts/graphrag-vs-rag-evidence)), with incremental extraction keeping index build cost practical ([TERAG](https://openresearch.sh/abs/2509.18667)). Use [`@octocodeai/octocode-graph`](OCTOCODE_GRAPH.md) for callers, module boundaries, cycles, and change impact—then open deciding lines with `localFetch` or `ghGetFileContent`.
+**Why the graph dimension earns its slot.** [`[measured]`](#how-this-guide-states-its-evidence) On a representative cross-service caller question, binding a structured dependency graph reduced run cost from **$1.53 to $0.41** by replacing iterative text-search guessing with direct edge traversal. External benchmarks show graph retrieval leads on multi-hop structure and summary questions while hybrid lexical/vector retrieval matches it on single-hop facts ([bardak.ai](https://bardak.ai/posts/graphrag-vs-rag-evidence)), with incremental extraction keeping index build cost practical ([TERAG](https://openresearch.sh/abs/2509.18667)). Use [`@octocodeai/octocode-graph`](OCTOCODE_GRAPH.md) for callers, module boundaries, cycles, and change impact—then open deciding lines with `localFetch` or `ghGetFileContent`.
 
 ---
 
@@ -584,7 +584,7 @@ Serialize every batched result through deterministic structural compaction—the
 
 **Universal host-side evidence store.** Alongside Octocode's native `next` cursors, bind a host-level evidence store beside every MCP server: pass results whole up to the active page ceiling, store complete payloads under their receipt ref (`e1`, `e2`, …) in a bounded LRU store, and expose a store-reader tool that pages cached payloads with zero network re-execution. Evicted entries return an explicit eviction code prompting a fresh tool call—never truncated text.
 
-`[measured]` Compacting graph edge rows from ~890 characters to ~400 characters more than doubled default first-page visibility from ~9 edges to ~20 edges without changing a single prompt word.
+[`[measured]`](#how-this-guide-states-its-evidence) Compacting graph edge rows from ~890 characters to ~400 characters more than doubled default first-page visibility from ~9 edges to ~20 edges without changing a single prompt word.
 
 ---
 
@@ -715,7 +715,7 @@ Track two character regression budgets per agent and per MCP server in automated
 - **`owned`:** Authored role prompts and server `instructions`. Repair a breach by tightening prose.
 - **`bound`:** Bound tool schemas, parameter descriptions, and output contracts. Because an upstream package upgrade can expand schemas with zero local prompt edits, repair a breach by narrowing bindings (`OCTOCODE_TOOLS_PRESET`, `TOOLS_TO_RUN`, `DISABLE_TOOLS`) or compacting owned schemas.
 
-| Production measurement (`[measured]`) | Observed value |
+| Production measurement ([`[measured]`](#how-this-guide-states-its-evidence)) | Observed value |
 |:--|:--|
 | Tool schemas as share of total agent context | ~39% |
 | Authored prompts as share of total agent context | ~33% |

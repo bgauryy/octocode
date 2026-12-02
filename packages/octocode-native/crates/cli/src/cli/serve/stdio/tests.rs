@@ -56,6 +56,7 @@ async fn completed_tasks_are_reaped_while_stdin_stays_open() {
             server_out,
             pool,
             MAX_STDIO_LINE_BYTES,
+            MAX_QUEUED_BYTES,
             std::future::pending::<()>(),
             Some(task_len_obs),
         )
@@ -117,6 +118,7 @@ async fn hundred_pipelined_requests_succeed_via_backpressure_with_zero_busy_erro
             server_out,
             pool,
             limit,
+            MAX_QUEUED_BYTES,
             std::future::pending::<()>(),
             None,
         )
@@ -213,6 +215,7 @@ async fn oversized_and_malformed_lines_emit_structured_error_replies_without_str
             server_out,
             pool,
             limit,
+            MAX_QUEUED_BYTES,
             std::future::pending::<()>(),
             None,
         )
@@ -347,6 +350,7 @@ async fn sigterm_and_broken_pipe_drain_and_close_all_runtimes() {
                 server_out,
                 pool,
                 MAX_STDIO_LINE_BYTES,
+                MAX_QUEUED_BYTES,
                 async {
                     let _ = sig_rx.await;
                 },
@@ -392,6 +396,7 @@ async fn sigterm_and_broken_pipe_drain_and_close_all_runtimes() {
                 BrokenPipeWriter,
                 pool,
                 MAX_STDIO_LINE_BYTES,
+                MAX_QUEUED_BYTES,
                 std::future::pending::<()>(),
                 None,
             )
@@ -434,4 +439,92 @@ async fn sigterm_and_broken_pipe_drain_and_close_all_runtimes() {
             .expect("shutdown_signal did not resolve on Unix signal")
             .expect("join");
     }
+}
+
+/// Byte-weighted backpressure (`max_queued_bytes`) must stop reading additional
+/// stdin frames once in-flight queued frames reach the byte cap, then drain and
+/// complete every remaining frame once earlier requests finish.
+#[tokio::test]
+async fn queued_frame_bytes_cap_applies_backpressure_and_recovers_to_zero() {
+    let fixture = StdioFixture::new();
+    let (mut client_in, server_in) = tokio::io::duplex(256 * 1024);
+    let (server_out, client_out) = tokio::io::duplex(256 * 1024);
+    let mut replies = BufReader::new(client_out);
+
+    let gate = AdmitGate::new(true);
+    let mut pool_inner = RuntimePool::new();
+    pool_inner.admit_gate = Some(Arc::clone(&gate));
+    let pool = Arc::new(pool_inner);
+
+    let task_len = Arc::new(AtomicUsize::new(0));
+    let task_len_obs = Arc::clone(&task_len);
+    // Cap queued bytes at 2 KiB while sending 20 × ~1 KiB frames (~20 KiB total).
+    let server = tokio::spawn(async move {
+        serve_stdio(
+            server_in,
+            server_out,
+            pool,
+            16 * 1024,
+            2048,
+            std::future::pending::<()>(),
+            Some(task_len_obs),
+        )
+        .await
+    });
+
+    let pad = "p".repeat(900);
+    for id in 1..=20u64 {
+        let mut line = json!({
+            "id": id,
+            "tool": "localSearch",
+            "input": { "queries": [{ "matchString": ["alpha"], "path": ".", "exclude": [format!("never-{id}-{pad}")] }] },
+            "root": fixture.root,
+        })
+        .to_string();
+        line.push('\n');
+        client_in.write_all(line.as_bytes()).await.expect("write");
+    }
+    client_in.flush().await.expect("flush");
+
+    // Wait for the first tasks to enter `handle_request`, then give the read loop
+    // several yields to ensure it stays gated well below all 20 frames.
+    while gate.admitted.load(Ordering::Acquire) < 2 {
+        let notified = gate.entered.notified();
+        if gate.admitted.load(Ordering::Acquire) >= 2 {
+            break;
+        }
+        tokio::time::timeout(Duration::from_secs(5), notified)
+            .await
+            .expect("first frames admitted");
+    }
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    let held_tasks = task_len.load(Ordering::Acquire);
+    assert!(
+        held_tasks <= 4,
+        "byte cap (2048 B) failed to stop reading ~1 KiB frames; queued tasks = {held_tasks}"
+    );
+
+    gate.hold.store(false, Ordering::Release);
+    gate.release.notify_waiters();
+    drop(client_in);
+
+    let mut seen_ok = 0usize;
+    loop {
+        let mut line = String::new();
+        let n = tokio::time::timeout(Duration::from_secs(10), replies.read_line(&mut line))
+            .await
+            .expect("did not hang")
+            .expect("read");
+        if n == 0 {
+            break;
+        }
+        let reply: Value = serde_json::from_str(&line).expect("json");
+        assert_eq!(reply["exit"], 0, "{reply}");
+        seen_ok += 1;
+    }
+    assert_eq!(seen_ok, 20, "all 20 frames must drain after gate release");
+    assert_eq!(server.await.expect("server"), 0);
+    assert_eq!(task_len.load(Ordering::Acquire), 0);
 }

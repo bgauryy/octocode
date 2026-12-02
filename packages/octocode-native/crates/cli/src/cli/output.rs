@@ -218,6 +218,15 @@ pub(in super::super) fn write_text(text: &str) -> u8 {
     }
 }
 
+pub(in super::super) fn write_err(text: &str) -> u8 {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    match writeln!(io::stderr().lock(), "{text}") {
+        Ok(()) => 0,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
+        Err(_) => 5,
+    }
+}
+
 /// Print JSON on stdout: the one writer of every JSON answer, indented for a
 /// terminal and one compact line on a pipe.
 pub(in super::super) fn write_json(value: &Value) -> u8 {

@@ -31,7 +31,7 @@ Why **`cache_read` tokens drop by `256k`–`851k` tokens** on declarative MCP ru
 
 ## 1. Round A — Frontier `T1`–`T8` (`16` cold unlabeled sessions, `2026-11-30`)
 
-- **Setup:** Isolated headless Chrome per session (`--port 9411..9418` on `@octocodeai/octocode-browser-tools@0.4.2`; `--headless --isolated` on `@playwright/mcp@0.0.77` in [site.mjs](site.mjs) + live sites), `0` preloaded skills, `0` repository reads, unlabeled directories (`t1-a..t8-a` vs `t1-b..t8-b`).
+- **Setup:** Isolated headless Chrome per session (`--port 9411..9418` on `@octocodeai/octocode-browser-tools@0.1.0`; `--headless --isolated` on `@playwright/mcp@0.0.77` in [site.mjs](site.mjs) + live sites), `0` preloaded skills, `0` repository reads, unlabeled directories (`t1-a..t8-a` vs `t1-b..t8-b`).
 - **Token model:** Exact JSON-RPC wire chars ([mcp-driver.mjs](mcp-driver.mjs)), exact off-wire host `Read` bytes, and exact assistant `output` chars from subagent `.jsonl` transcripts (`chars / 4`), with turn-by-turn prefix accumulation for `Cache-Read`.
 
 ### Per-benchmark winner summary (`T1`–`T8`)
@@ -166,7 +166,7 @@ Run cold on Google Chrome `158` (`flash` / `gemini-4-hydrogen-tiered-high`, `0` 
 
 | MCP server | Tools enabled | `tools/list` JSON Schema | `initialize` instructions | Total connect wire | Winner / trade-off |
 | --- | ---: | ---: | ---: | ---: | --- |
-| **Octocode Browser Tools (`0.4.2` unified)** | **`15` (`100%`)** | **`20,831` chars (`5,208` tok)** | `7,431` chars (`1,858` tok) | `28,262` (`7,066` tok) | **Octocode on schema vs `0.0.86`** (`0.98x`, all `15` full-lifecycle tools enabled) |
+| **Octocode Browser Tools (`0.1.0` unified)** | **`15` (`100%`)** | **`20,831` chars (`5,208` tok)** | `7,431` chars (`1,858` tok) | `28,262` (`7,066` tok) | **Octocode on schema vs `0.0.86`** (`0.98x`, all `15` full-lifecycle tools enabled) |
 | **`@playwright/mcp` (`0.0.77`)** | `23` | `17,418` chars (`4,355` tok) | `0` chars (`0` tok) | **`17,418` (`4,355` tok)** | **Playwright `0.0.77` on connect wire** (`0` instructions; needs `unsafe` for CDP) |
 | **`@playwright/mcp` (`0.0.86`)** | `25` | `21,199` chars (`5,300` tok) | `0` chars (`0` tok) | `21,199` (`5,300` tok) | Larger `tools/list` schema than Octocode (`5,300` vs `5,208` tok) |
 

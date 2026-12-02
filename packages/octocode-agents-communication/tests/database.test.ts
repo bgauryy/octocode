@@ -67,8 +67,26 @@ test('a non-current schema is refused unchanged rather than migrated', t => {
   assert.equal(inspected.schemaVersion, unsupported);
   assert.equal(inspected.expectedSchemaVersion, database.schema().schemaVersion);
   for (const [readOnly, create] of [[true, false], [false, true], [false, false]])
-    assert.throws(() => database.openDatabase(file, readOnly, create), /Incompatible agents-communication database.*existing data is not modified/);
+    assert.throws(() => database.openDatabase(file, readOnly, create), /Incompatible agents-communication database: its schema version \(2\) differs from this runtime \(1\).*existing data is not modified/);
   assert.equal(sha256(file), before);
+
+  // Wrong SQLite application_id and altered DDL must each report their own cause rather than misreporting fingerprint skew.
+  const wrongAppFile = join(workspace, 'wrong-app.sqlite');
+  const wrongApp = new DatabaseSync(wrongAppFile);
+  wrongApp.exec('PRAGMA application_id=999; PRAGMA user_version=1;');
+  wrongApp.close();
+  assert.throws(
+    () => database.openDatabase(wrongAppFile, true, false),
+    /Incompatible agents-communication database: its SQLite application_id \(999\) does not match this runtime \(1329678147\).*existing data is not modified/,
+  );
+
+  const alteredDdl = new DatabaseSync(file);
+  alteredDdl.exec('PRAGMA user_version=1; CREATE TABLE drift_extra(id INTEGER PRIMARY KEY);');
+  alteredDdl.close();
+  assert.throws(
+    () => database.openDatabase(file, true, false),
+    /Incompatible agents-communication database: its schema fingerprint differs from this runtime.*existing data is not modified/,
+  );
 });
 
 test('current-schema records are idempotent by key and store compact JSON', t => {

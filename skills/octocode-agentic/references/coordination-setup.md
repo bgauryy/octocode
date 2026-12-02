@@ -17,10 +17,10 @@ Generate the hooks through `/cli` and merge them into the host's project hook fi
 
 ```bash
 octocode-agents-communication /cli host-config --json --vendor HOST --workspace ABSOLUTE_WORKSPACE [--database ABSOLUTE_DB] \
-  | node <skill-folder>/scripts/hook-merge.mjs --file HOOK_FILE --add - --replace 'octocode-agents-communication|communication\.js host-hook|completion-check' --dry-run
+  | node <skill-folder>/scripts/hook-merge.mjs --file HOOK_FILE --add - --replace octocode-agents-communication --replace 'communication.js host-hook' --dry-run
 ```
 
-Read the preview's `settings` and `removed`: `--replace` must match only this installation's communication handlers, including old `completion-check` gates; narrow the regex when it removes anything else. Rerun without `--dry-run` to write. It keeps unrelated settings and handlers, skips identical entries (`skipped`), so reinstalling is idempotent, and never writes a preview file into a hook directory. Exit 1 `versionConflict` or 2 invalid JSON leaves the file unchanged.
+Read the preview's `settings` and `removed`: `--replace` must match only this installation's communication handlers; narrow the substring when it removes anything else. Rerun without `--dry-run` to write. It keeps unrelated settings and handlers, skips identical entries (`skipped`), so reinstalling is idempotent, and never writes a preview file into a hook directory. Exit 1 `versionConflict` or 2 invalid JSON leaves the file unchanged.
 
 | Host | Project hook file | Verify loading |
 |---|---|---|

@@ -1,5 +1,5 @@
 //! Source-free `zerocopy` packfile codec and persistence types for subtree
-//! trigram and judgment metadata (`cache/local-index-v2`).
+//! trigram and judgment metadata (`cache/local-index`).
 //!
 //! Each `.pack` file stores directory paths, per-file `SourceStamp`s, metadata
 //! flags (`ascii_only`, `judged_masked`, `line_count`, `sha256`), and aligned

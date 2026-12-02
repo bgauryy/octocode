@@ -112,10 +112,10 @@ pub struct ToolRuntime {
     /// Complete graph answer rows its first page retained for continuations.
     graph_rows: Arc<octocode_tool_graph::ast_graph::store::SavedRows>,
     graph_snapshots: Arc<octocode_tool_graph::ast_graph::store::SnapshotReads>,
-    /// Source-free persistent trigram and judgment metadata shards (`cache/local-index-v2`).
+    /// Source-free persistent trigram and judgment metadata shards (`cache/local-index`).
     local_index: Option<Arc<octocode_runtime_base::cache::LocalIndexStore>>,
     /// Source-free declaration outlines enclosing names read
-    /// (`cache/structural-outlines-v1`).
+    /// (`cache/structural-outlines`).
     saved_outlines: Option<Arc<octocode_tool_local::local_search::SavedOutlines>>,
     /// The sandbox workspace root (configured workspaceRoot, else host cwd).
     workspace_root: PathBuf,

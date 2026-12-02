@@ -1,6 +1,6 @@
 {
   "name": "@octocodeai/octocode-agents-communication",
-  "version": "0.3.0",
+  "version": "0.1.0",
   "license": "MIT",
   "description": "MCP server and /cli operations for durable cross-vendor agent coordination.",
   "type": "module",

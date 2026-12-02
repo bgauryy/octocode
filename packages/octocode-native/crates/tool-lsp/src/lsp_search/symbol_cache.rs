@@ -1,5 +1,5 @@
 //! Saved `documentSymbols` and `workspaceSymbol` answers
-//! (`cache/lsp-symbols-v3` under the Octocode home), DEFLATE-framed by
+//! (`cache/lsp-symbols` under the Octocode home), DEFLATE-framed by
 //! [`CompressedCodec`].
 //!
 //! A language server still loading its project answers late, and no server
@@ -46,7 +46,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 /// The store's namespace; the layout's version is the directory's.
-const NAMESPACE: &str = "lsp-symbols-v3";
+const NAMESPACE: &str = "lsp-symbols";
 
 /// An entry unused this long is dropped by maintenance: a later live answer
 /// saves it again. The store's byte budget bounds it too.

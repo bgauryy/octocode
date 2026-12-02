@@ -40,9 +40,12 @@ test('--replace drops only matching obsolete handlers and --dry-run writes nothi
   try {
     const file = join(dir, 'hooks.json');
     const old = nested('comm host-hook --db old');
-    old.hooks.Stop = [{ hooks: [handler('comm completion-check'), handler('notify')] }];
+    old.hooks.Stop = [{ hooks: [handler('node dist/communication.js host-hook'), handler('notify')] }];
     writeFileSync(file, JSON.stringify(old));
-    const preview = run(['--file', file, '--add', '-', '--replace', '^comm ', '--dry-run'], JSON.stringify(nested('comm host-hook --db new')));
+    const preview = run(
+      ['--file', file, '--add', '-', '--replace', 'comm host-hook', '--replace', 'communication.js host-hook', '--dry-run'],
+      JSON.stringify(nested('comm host-hook --db new')),
+    );
     assert.equal(preview.status, 0, preview.stdout);
     const body = JSON.parse(preview.stdout);
     assert.equal(body.written, false);
@@ -70,7 +73,7 @@ test('flat event arrays keep their version; conflicts and bad input leave the fi
     assert.equal(JSON.parse(conflict.stdout).error.code, 'versionConflict');
     writeFileSync(add, JSON.stringify({ hooks: { sessionStart: 'not an array' } }));
     assert.equal(run(['--file', file, '--add', add]).status, 2);
-    assert.equal(run(['--file', join(dir, 'other.json'), '--add', add, '--replace', '(']).status, 2);
+    assert.equal(run(['--file', join(dir, 'other.json'), '--add', add, '--replace', '']).status, 2);
     assert.equal(existsSync(join(dir, 'other.json')), false);
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).version, 1);
   } finally {
@@ -102,7 +105,7 @@ test('Antigravity named hook groups merge alongside unrelated groups, skip dupli
     };
     mkdirSync(join(dir, '.agents'), { recursive: true });
     writeFileSync(file, `${JSON.stringify(existing, null, 2)}\n`);
-    const mergedRun = run(['--file', file, '--add', '-', '--replace', '^comm host-hook'], JSON.stringify(fresh));
+    const mergedRun = run(['--file', file, '--add', '-', '--replace', 'comm host-hook'], JSON.stringify(fresh));
     assert.equal(mergedRun.status, 0, mergedRun.stdout + mergedRun.stderr);
     const report = JSON.parse(mergedRun.stdout);
     assert.equal(report.written, true);

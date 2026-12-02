@@ -179,7 +179,6 @@ fn run_if_due_at(home: &Path, capture_ttl: Duration, now: SystemTime) -> bool {
         && !octocode_runtime_base::cache::Directory::ALL
             .into_iter()
             .map(|directory| directory.path(home))
-            .chain(octocode_runtime_base::cache::Directory::retired(home))
             .chain(scip_roots.iter().cloned())
             .any(|dir| dir.is_dir())
     {
@@ -208,9 +207,7 @@ fn run_if_due_at(home: &Path, capture_ttl: Duration, now: SystemTime) -> bool {
             octocode_runtime_base::cache::Disk::new(dir).prune_expired();
         }
     }
-    // Retired store directories have no reader or writer: they go whole,
-    // and `local-index-v2` `.pack` shards are pruned by TTL, live roots,
-    // and byte budget.
+    // `local-index` `.pack` shards are pruned by TTL, live roots, and byte budget.
     let index_max_age = octocode_runtime_base::cache::LocalIndexStore::default_max_age();
     octocode_runtime_base::cache::LocalIndexStore::prune_home(
         home,

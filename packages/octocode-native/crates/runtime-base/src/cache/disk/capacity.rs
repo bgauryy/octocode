@@ -317,10 +317,7 @@ impl Disk {
             }
             let extension = path.extension().and_then(|ext| ext.to_str());
             // A store's other files (a plan's lock stays for good) ask nothing.
-            if !matches!(
-                extension,
-                Some(ENTRY_EXTENSION | LINK_EXTENSION | RETIRED_EXTENSION | "tmp")
-            ) {
+            if !matches!(extension, Some(ENTRY_EXTENSION | LINK_EXTENSION | "tmp")) {
                 continue;
             }
             let meta = match fs::symlink_metadata(&path) {
@@ -368,11 +365,10 @@ impl Disk {
                 if budget != u64::MAX {
                     files.push((meta.modified()?, meta.len(), path));
                 }
-            } else if extension == Some(RETIRED_EXTENSION)
-                || (extension == Some("tmp")
-                    && now
-                        .duration_since(meta.modified()?)
-                        .is_ok_and(|age| age > ORPHAN_TEMP_AGE))
+            } else if extension == Some("tmp")
+                && now
+                    .duration_since(meta.modified()?)
+                    .is_ok_and(|age| age > ORPHAN_TEMP_AGE)
             {
                 let _ = fs::remove_file(path);
             }

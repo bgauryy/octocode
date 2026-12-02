@@ -1,5 +1,5 @@
 //! Declaration outlines kept across processes without their source
-//! (`cache/structural-outlines-v1` under the Octocode home): a cold process
+//! (`cache/structural-outlines` under the Octocode home): a cold process
 //! outlining a text an earlier one outlined reads the outline back instead
 //! of parsing it again.
 //!

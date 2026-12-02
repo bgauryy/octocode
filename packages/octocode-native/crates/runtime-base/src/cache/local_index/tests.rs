@@ -44,7 +44,7 @@ fn sixteen_threads_load_cold_subtree_pack_once_without_stampede() {
     let file_a = sub_a.join("a.rs");
     let file_b = sub_b.join("b.rs");
 
-    let writer = LocalIndexStore::new(home.path().join("cache/local-index-v2"));
+    let writer = LocalIndexStore::new(home.path().join("cache/local-index"));
     writer.record_file(&file_a, entry("a.rs", 1, 101));
     writer.record_file(&file_b, entry("b.rs", 2, 202));
     writer.flush();
@@ -52,9 +52,7 @@ fn sixteen_threads_load_cold_subtree_pack_once_without_stampede() {
     evict_path(&file_a);
     evict_path(&file_b);
 
-    let reader = Arc::new(LocalIndexStore::new(
-        home.path().join("cache/local-index-v2"),
-    ));
+    let reader = Arc::new(LocalIndexStore::new(home.path().join("cache/local-index")));
     let barrier = Arc::new(Barrier::new(16));
     let mut handles = Vec::with_capacity(16);
     for idx in 0..16usize {
@@ -95,7 +93,7 @@ fn concurrent_subtree_and_same_bucket_flushes_commute_without_data_loss() {
     let ws = tempfile::tempdir().expect("workspace");
     std::fs::create_dir_all(ws.path().join(".git")).expect(".git");
 
-    let index_root = home.path().join("cache/local-index-v2");
+    let index_root = home.path().join("cache/local-index");
     let store_one = Arc::new(LocalIndexStore::new(index_root.clone()));
     let store_two = Arc::new(LocalIndexStore::new(index_root.clone()));
 
@@ -182,7 +180,7 @@ fn flat_directory_exceeding_4096_files_is_indexed_completely() {
     let flat_dir = ws.path().join("flat");
     std::fs::create_dir_all(&flat_dir).expect("flat dir");
 
-    let index_root = home.path().join("cache/local-index-v2");
+    let index_root = home.path().join("cache/local-index");
     let store = LocalIndexStore::new(index_root.clone());
     for i in 0..4_500u64 {
         let name = format!("f_{i:04}.rs");
@@ -211,7 +209,7 @@ fn corrupt_pack_is_unlinked_without_failing_caller_and_recovers() {
     let src_dir = ws.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("src");
 
-    let index_root = home.path().join("cache/local-index-v2");
+    let index_root = home.path().join("cache/local-index");
     let writer = LocalIndexStore::new(index_root.clone());
     let coord = writer.coord_for_dir(&src_dir);
     let pack_path = writer.pack_path(&coord);
@@ -259,7 +257,7 @@ fn reset_evicts_trigrams_and_pack_memo_for_coherent_rehydration() {
     std::fs::create_dir_all(&src).expect("app");
     let file = src.join("mod.rs");
 
-    let store = LocalIndexStore::new(home.path().join("cache/local-index-v2"));
+    let store = LocalIndexStore::new(home.path().join("cache/local-index"));
     store.record_file(&file, entry("mod.rs", 99, 321));
     store.flush();
 
@@ -297,7 +295,7 @@ fn write_circuit_breaker_skips_flushes_for_60s_and_recovers_after_window() {
     )));
 
     let home = tempfile::tempdir().expect("home");
-    let store = LocalIndexStore::new(home.path().join("cache/local-index-v2"));
+    let store = LocalIndexStore::new(home.path().join("cache/local-index"));
     let t0 = Instant::now();
 
     store.note_write_error(
@@ -322,12 +320,9 @@ fn write_circuit_breaker_skips_flushes_for_60s_and_recovers_after_window() {
 }
 
 #[test]
-fn prune_home_sweeps_retired_dirs_missing_workspaces_deleted_files_and_expired_packs() {
+fn prune_home_sweeps_missing_workspaces_deleted_files_and_expired_packs() {
     let temp = tempfile::tempdir().expect("temp");
     let home = temp.path().join("home");
-    let retired = home.join("cache/local-index-v1");
-    std::fs::create_dir_all(&retired).expect("retired");
-    std::fs::write(retired.join("legacy.bin"), b"old").expect("legacy");
 
     let ws_live = temp.path().join("ws_live");
     let ws_deleted = temp.path().join("ws_deleted");
@@ -345,7 +340,7 @@ fn prune_home_sweeps_retired_dirs_missing_workspaces_deleted_files_and_expired_p
         std::fs::write(file, "pub fn demo_symbol() {}\n").expect("write");
     }
 
-    let index_root = home.join("cache/local-index-v2");
+    let index_root = home.join("cache/local-index");
     let store = LocalIndexStore::new(index_root.clone());
     store.record_file(&keep_file, entry("keep.rs", 10, 11));
     store.record_file(&gone_file, entry("gone.rs", 11, 12));
@@ -393,7 +388,6 @@ fn prune_home_sweeps_retired_dirs_missing_workspaces_deleted_files_and_expired_p
 
     LocalIndexStore::prune_home(&home, u64::MAX, LocalIndexStore::default_max_age(), now);
 
-    assert!(!retired.exists(), "Directory::RETIRED must be removed");
     assert!(
         !index_root.join(&*deleted_coord.workspace_id).exists(),
         "deleted workspace dir must be dropped via .root"
@@ -438,7 +432,7 @@ fn prune_trims_oldest_packs_to_byte_budget_and_bumps_cache_epoch_monotonically()
     );
     assert_eq!(read_cache_epoch(&home), e2);
 
-    let index_root = home.join("cache/local-index-v2");
+    let index_root = home.join("cache/local-index");
     let store = LocalIndexStore::new(index_root.clone());
     assert_eq!(store.initial_cache_epoch(), e2);
 

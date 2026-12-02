@@ -20,7 +20,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, Notify, Semaphore};
 use tokio::task::JoinSet;
@@ -32,6 +32,11 @@ const MAX_STDIO_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// [`MAX_CONNECTIONS`] execution semaphore before applying `stdin` read
 /// backpressure.
 const MAX_QUEUED_REQUESTS: usize = 1024;
+
+/// Upper bound on total accepted-but-not-yet-completed stdio request line bytes
+/// (64 MiB) before applying `stdin` read backpressure; at least one maximum
+/// 16 MiB frame is always admitted when the queue is empty.
+const MAX_QUEUED_BYTES: usize = 64 * 1024 * 1024;
 
 /// Maximum raw token bytes retained while extracting `"id"` or `"tool"` from a
 /// malformed or oversized NDJSON line.
@@ -689,6 +694,7 @@ pub(in crate::cli) async fn run() -> u8 {
         tokio::io::stdout(),
         pool,
         MAX_STDIO_LINE_BYTES,
+        MAX_QUEUED_BYTES,
         shutdown_signal(
             #[cfg(unix)]
             terminate,
@@ -704,6 +710,7 @@ async fn serve_stdio<R, W>(
     output: W,
     pool: Arc<RuntimePool>,
     max_line_bytes: usize,
+    max_queued_bytes: usize,
     shutdown: impl std::future::Future<Output = ()>,
     #[cfg(test)] task_len: Option<Arc<std::sync::atomic::AtomicUsize>>,
 ) -> u8
@@ -714,9 +721,20 @@ where
     let writer = Arc::new(Mutex::new(output));
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let pipe_break = Arc::new(PipeBreak::default());
+    let queued_bytes = Arc::new(AtomicUsize::new(0));
     let mut frames = FrameReader::new(input, max_line_bytes);
     let mut tasks = JoinSet::new();
     tokio::pin!(shutdown);
+
+    struct QueuedBytesGuard {
+        counter: Arc<AtomicUsize>,
+        bytes: usize,
+    }
+    impl Drop for QueuedBytesGuard {
+        fn drop(&mut self) {
+            self.counter.fetch_sub(self.bytes, Ordering::Release);
+        }
+    }
 
     loop {
         #[cfg(test)]
@@ -724,12 +742,15 @@ where
             obs.store(tasks.len(), Ordering::Release);
         }
 
+        let can_queue = tasks.len() < MAX_QUEUED_REQUESTS
+            && (tasks.is_empty() || queued_bytes.load(Ordering::Acquire) < max_queued_bytes);
+
         let frame = tokio::select! {
             biased;
             () = &mut shutdown => break,
             () = pipe_break.broken() => break,
             Some(_) = tasks.join_next(), if !tasks.is_empty() => continue,
-            frame = frames.next_frame(), if tasks.len() < MAX_QUEUED_REQUESTS => frame,
+            frame = frames.next_frame(), if can_queue => frame,
         };
 
         let raw = match frame {
@@ -789,11 +810,18 @@ where
             }
         };
 
+        let frame_bytes = raw.len();
+        queued_bytes.fetch_add(frame_bytes, Ordering::AcqRel);
+        let bytes_guard = QueuedBytesGuard {
+            counter: Arc::clone(&queued_bytes),
+            bytes: frame_bytes,
+        };
         let pool_ref = Arc::clone(&pool);
         let writer_ref = Arc::clone(&writer);
         let slots_ref = Arc::clone(&slots);
         let pipe_ref = Arc::clone(&pipe_break);
         tasks.spawn(async move {
+            let _bytes_guard = bytes_guard;
             let Ok(permit) = slots_ref.acquire_owned().await else {
                 return;
             };

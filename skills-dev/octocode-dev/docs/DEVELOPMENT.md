@@ -26,7 +26,7 @@ Where code lives and the contract pipeline. Repo rules and the package map: `<re
 | GitHub transport, quota budget, answer reuse | `crates/github/` (`transport/saved.rs` decides when a saved answer may answer again) |
 | Providers, saved-answer store | `crates/providers/src/` |
 | Response shaping, pages, continuations, partial marks | `crates/runtime-base/src/response/` (`paging.rs`, `continuations.rs`, `cursor.rs`) |
-| Path sandbox, redaction | `crates/runtime-base/src/{policy,security}/`, `crates/security/` (`octocode-security`: the standalone secret detector) |
+| Path sandbox, redaction | `crates/runtime-base/src/{policy,security}/`, `crates/security/` (the standalone secret-detector crate) |
 | Internal limits | `crates/runtime-base/src/execution/limits.rs` (`RuntimeLimits::DEFAULT`) |
 | CLI and stdio MCP server | `crates/cli/src/cli.rs`, `crates/cli/src/cli/mcp_server*`; launcher `packages/octocode-mcp/src/index.ts`, `packages/octocode-mcp/src/cli/native-delegate.ts` |
 | Skill commands | `crates/cli/src/cli/skill/`; its build script embeds public `skills/` through the Node staging filter (Node needed at build time) |

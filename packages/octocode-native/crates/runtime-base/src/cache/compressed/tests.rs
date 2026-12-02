@@ -7,7 +7,7 @@ const LIMIT: u64 = u32::MAX as u64;
 type Codec = CompressedCodec<JsonCodec>;
 
 /// A language-server `documentSymbol` answer of `count` symbols, each with
-/// a child, the shape `cache/lsp-symbols-v3` keeps.
+/// a child, the shape `cache/lsp-symbols` keeps.
 fn symbols(count: u32) -> Value {
     let range = |line: u32, end: u32| {
         json!({

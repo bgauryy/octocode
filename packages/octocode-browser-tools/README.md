@@ -45,7 +45,7 @@ Requires **Chrome** (or Chromium) and **Node.js 24.15+**. Start from your projec
 > - **Speed — Octocode:** **`3.60x` faster** MCP exec (`61.3s` vs `220.7s`) and **`-29.5%` wall time** (`7/8` tasks) on `T1`–`T8`; **`0.63x` median (`0.74x` geomean) per-call latency** across `T1`–`T17` (`12/17` tasks; **`4.21x` faster** on `7.5 MB` ECMAScript `T16`; **`2.14x`/call** on `flash`).
 > - **Tokens — Octocode:** **`-16.4%` to `-20.8%` uncached**, **`-14.3%` to `-27.4%` cached** (`-256k` to `-851k` `cache_read` tok), **`-14.4%` to `-16.8%` billed cost** on declarative MCP runs (`T1`–`T8` frontier & `T1`–`T7` `flash`).
 
-| Pillar · Metric | Octocode (`v0.4.2`) | `@playwright/mcp` | Winner |
+| Pillar · Metric | Octocode (`v0.1.0`) | `@playwright/mcp` | Winner |
 | --- | --- | --- | --- |
 | **Quality · Checks passed** | `██████████` **`170 / 170` (`T1`–`T17`) · `34 / 34` (`T1`–`T8`)** | `█████████░` `170 / 170` · `33 / 34` (`97%`) | **Octocode** (`+WebMCP`) |
 | **Quality · Safe tasks (`0` unsafe JS)** | `██████████` **`17 / 17` (`0` unsafe, `0` leaks)** | `██░░░░░░░░` `3 / 17` (`37` unsafe, `3` leaks) | **Octocode** (`0` escapes) |
