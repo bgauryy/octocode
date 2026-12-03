@@ -248,11 +248,29 @@ impl GitHubProvider {
                 }
             }
         }
-        for files in wanted.chunks(FILES_PER_REQUEST) {
-            if context.check().is_err() {
-                return;
+        match wanted
+            .chunks(FILES_PER_REQUEST)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            [] => {}
+            [files] => {
+                if context.check().is_ok() {
+                    self.warm_chunk(&groups, files, context).await;
+                }
             }
-            self.warm_chunk(&groups, files, context).await;
+            chunks => {
+                use futures_util::stream::{self, StreamExt as _};
+                let concurrency = self.transport.read_concurrency();
+                let groups = &groups;
+                stream::iter(chunks.iter().copied())
+                    .for_each_concurrent(concurrency, |files| async move {
+                        if context.check().is_ok() && self.transport.graphql_available(context) {
+                            self.warm_chunk(groups, files, context).await;
+                        }
+                    })
+                    .await;
+            }
         }
     }
 

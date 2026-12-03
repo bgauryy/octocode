@@ -140,6 +140,8 @@ pub(crate) fn search_options(
         // it writes in their place (see `judge`).
         judge: Some(judge(octocode_runtime_base::security::SourceLimits::REAL)),
         count_masked: true,
+        walk_snapshot: None,
+        index_store: None,
     }
 }
 
@@ -148,7 +150,7 @@ pub(crate) fn search_options(
 /// searched as the text its pass serves
 /// ([`octocode_runtime_base::security::searched_text`]); a file past the whole-source size
 /// a read judges whole is searched with each line its streamed read serves
-/// differently replaced by that line ([`octocode_tools_shared::large_source::changed_lines`]).
+/// differently replaced by that line ([`crate::large_source::changed_lines`]).
 /// Either way the judge names the bytes the pass wrote, which no match takes
 /// ([`octocode_engine::types::ServedText`]).
 /// A file whose own bytes prove that text holds no match is not judged
@@ -182,27 +184,24 @@ pub(crate) fn judge(
                     }
                 }
                 let cancel = Stopped(halted);
-                let changed = octocode_tools_shared::large_source::changed_lines(
-                    path, file, &meta, &security, &cancel,
-                )
-                .map_err(|message| {
-                    // A stopped search is no failure of the file.
-                    let kind = if halted() {
-                        std::io::ErrorKind::Interrupted
-                    } else {
-                        std::io::ErrorKind::Other
-                    };
-                    std::io::Error::new(kind, message)
-                })?;
+                let changed =
+                    crate::large_source::changed_lines(path, file, &meta, &security, &cancel)
+                        .map_err(|message| {
+                            // A stopped search is no failure of the file.
+                            let kind = if halted() {
+                                std::io::ErrorKind::Interrupted
+                            } else {
+                                std::io::ErrorKind::Other
+                            };
+                            std::io::Error::new(kind, message)
+                        })?;
                 let Some((changed, _)) = changed.filter(|(changed, _)| !changed.is_empty()) else {
                     return Ok(None);
                 };
                 handle.seek(SeekFrom::Start(0))?;
                 let mut text = Vec::new();
-                let mut patched = octocode_tools_shared::large_source::Patched::new(
-                    std::io::BufReader::new(handle),
-                    &changed,
-                );
+                let mut patched =
+                    crate::large_source::Patched::new(std::io::BufReader::new(handle), &changed);
                 patched.read_to_end(&mut text)?;
                 let written = patched.written().to_vec();
                 return Ok(Some(octocode_engine::types::ServedText { text, written }));
@@ -221,12 +220,12 @@ pub(crate) fn judge(
                     Ok(())
                 }
             };
-            let (bytes, filled) = octocode_engine::memory::Region::read_from(
+            octocode_engine::memory::Region::with_thread_read(
                 handle,
                 usize::try_from(meta.len()).unwrap_or(usize::MAX),
                 &stopped,
-            )?;
-            Ok(judged_whole(path, &bytes.as_slice()[..filled], &security))
+                |slice, _| Ok(judged_whole(path, slice, &security)),
+            )
         },
     );
     // Bytes held whole, the start of a file that grew while it was searched,
@@ -237,6 +236,29 @@ pub(crate) fn judge(
             let security = octocode_runtime_base::security::ContentSecurity::with_limits(limits);
             judged_whole(path, bytes, &security)
         }),
+        stamped: Some(std::sync::Arc::new(
+            move |path: &std::path::Path,
+                  settled: Option<octocode_engine::stamp::SourceStamp>,
+                  bytes: &[u8]| {
+                #[cfg(test)]
+                JUDGED_PATHS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(path.to_path_buf());
+                let security =
+                    octocode_runtime_base::security::ContentSecurity::with_limits(limits);
+                judged_whole_stamped(path, settled, bytes, &security)
+            },
+        )),
+        #[cfg(test)]
+        note_judged: Some(std::sync::Arc::new(|path: &std::path::Path| {
+            JUDGED_PATHS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(path.to_path_buf());
+        })),
+        #[cfg(not(test))]
+        note_judged: None,
     };
     octocode_engine::types::SourceJudge {
         serve,
@@ -254,8 +276,17 @@ fn judged_whole(
     bytes: &[u8],
     security: &octocode_runtime_base::security::ContentSecurity,
 ) -> Option<octocode_engine::types::ServedText> {
+    judged_whole_stamped(path, None, bytes, security)
+}
+
+fn judged_whole_stamped(
+    path: &std::path::Path,
+    settled: Option<octocode_engine::stamp::SourceStamp>,
+    bytes: &[u8],
+    security: &octocode_runtime_base::security::ContentSecurity,
+) -> Option<octocode_engine::types::ServedText> {
     octocode_runtime_base::security::searched_text(bytes, |text| {
-        octocode_tools_shared::judged_rows::redacted_text(text, path, security)
+        octocode_tools_shared::judged_rows::redacted_text_stamped(text, path, settled, security)
     })
 }
 

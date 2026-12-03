@@ -59,7 +59,7 @@ pub(crate) fn is_pcre2(query: &LocalFetchQuery) -> bool {
     matched(query).is_some_and(|q| q.regex_engine == RegexEngine::Pcre2)
 }
 
-pub(crate) fn case_sensitive_for(query: &LocalFetchQuery, pattern: &str) -> bool {
+pub fn case_sensitive_for(query: &LocalFetchQuery, pattern: &str) -> bool {
     matched(query).is_some_and(|q| match q.case_mode {
         CaseMode::Sensitive => true,
         CaseMode::Smart => pattern.chars().any(char::is_uppercase),
@@ -69,7 +69,7 @@ pub(crate) fn case_sensitive_for(query: &LocalFetchQuery, pattern: &str) -> bool
 
 /// The lines kept around each `matchString` hit: the query's `contextLines`,
 /// else the contract's default (`limits.defaultReadContextLines`).
-pub(crate) fn context_lines(query: &LocalFetchQuery) -> octocode_engine::types::SearchContext {
+pub fn context_lines(query: &LocalFetchQuery) -> octocode_engine::types::SearchContext {
     matched(query)
         .and_then(|q| q.context_lines.as_ref())
         .map_or_else(
@@ -113,7 +113,7 @@ pub fn line_ranges(query: &LocalFetchQuery) -> Vec<LineRange> {
         .collect()
 }
 
-pub(crate) fn has_ranges(query: &LocalFetchQuery) -> bool {
+pub fn has_ranges(query: &LocalFetchQuery) -> bool {
     !ranges(query).is_empty()
 }
 
@@ -124,15 +124,15 @@ fn single_range(query: &LocalFetchQuery) -> Option<LineRange> {
     }
 }
 
-pub(crate) fn start_line(query: &LocalFetchQuery) -> Option<usize> {
+pub fn start_line(query: &LocalFetchQuery) -> Option<usize> {
     single_range(query).map(|range| range.start)
 }
 
-pub(crate) fn end_line(query: &LocalFetchQuery) -> Option<usize> {
+pub fn end_line(query: &LocalFetchQuery) -> Option<usize> {
     single_range(query).map(|range| range.end)
 }
 
-pub(crate) fn block(query: &LocalFetchQuery) -> bool {
+pub fn block(query: &LocalFetchQuery) -> bool {
     ranged_view!(query, q => q.block == Some(true), else => false)
 }
 
@@ -295,7 +295,7 @@ pub fn outline_lead(path: &str) -> Option<LocalFetchQuery> {
 /// JSON, YAML or TOML keys). Any other file has none whatever it holds.
 pub fn may_outline(path: &str) -> bool {
     let extension = octocode_engine::text::extension_of(path, true, "");
-    octocode_engine::signatures::languages::find_entry(&extension).is_some()
+    octocode_syntax::signatures::languages::find_entry(&extension).is_some()
         || octocode_runtime_base::content::DocumentFormat::of(path).is_some()
 }
 

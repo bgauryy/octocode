@@ -12,8 +12,8 @@
 //! item. No continuation is refused for it.
 use super::{LspFailure, lsp_search_query};
 use octocode_contract_types::{ErrorCode, LspSearchQuery};
-use octocode_engine::lsp::client::{ProviderAnswers, ResponseScope};
-use octocode_runtime_base::cache::{CacheConfig, CacheKey, Store};
+use octocode_lsp::client::{ProviderAnswers, ResponseScope};
+use octocode_runtime_base::cache::{CacheConfig, CacheKey, CompressedCodec, Store};
 use octocode_runtime_base::security::ContentSecurity;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,7 +37,7 @@ struct Selected {
 type Held = Vec<(String, Value)>;
 
 pub struct ContinuationAnswers {
-    store: Store<Selected>,
+    store: Store<Selected, CompressedCodec>,
     /// Always in memory, whatever the storage mode.
     held: Store<Held>,
     policy: String,

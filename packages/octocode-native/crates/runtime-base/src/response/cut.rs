@@ -13,7 +13,7 @@
 //! source is sealed window by window before it gets here, so its byte
 //! offsets count the sealed view as every other read's do.
 
-use octocode_engine::security::{CONTENT_REDACTION_PREFIX, REDACTION_PREFIX};
+use octocode_security::{CONTENT_REDACTION_PREFIX, REDACTION_PREFIX};
 use std::ops::Range;
 
 /// UTF-16 units `ch` takes inside a serialized JSON string.

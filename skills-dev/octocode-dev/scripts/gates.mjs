@@ -3,7 +3,8 @@
 //
 // A small dependency graph instead of a hand-written chain of commands:
 //   1. build        the host binary every later gate reads
-//   2. side by side lint, contract check, config tests, docs, skills, the Rust suite
+//   2. side by side lint, deny, shear, native script tests, dev script tests, docs:rust,
+//                   contract check, config tests, mcp tests, docs, skills, the Rust suite
 //                   (cargo work queues on the machine-wide build slots by itself)
 //   3. core         the sibling core's tests and typecheck, alone: they time out
 //                   when they share the machine with the Rust suite
@@ -19,7 +20,13 @@ import { fileURLToPath } from 'node:url';
 import { ROOT } from './lib/workspaces.mjs';
 
 const DEV = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dev.mjs');
-const CORE = path.resolve(ROOT, '..', 'octocode-mcp-host', 'packages', 'octocode-core');
+const CORE = path.resolve(
+  ROOT,
+  '..',
+  'octocode-mcp-host',
+  'packages',
+  'octocode-core'
+);
 
 const dev = (...args) => ['node', [DEV, ...args]];
 const yarn = (...args) => ['yarn', args];
@@ -31,21 +38,69 @@ const last = pattern => log => log.match(pattern)?.at(-1)?.trim();
  * reading in the summary; `cwd` defaults to the repository root.
  */
 export const STAGES = [
-  [{ name: 'build:dev', run: dev('build:dev'), fact: last(/^build: .*$/gm), stops: true }],
+  [
+    {
+      name: 'build:dev',
+      run: dev('build:dev'),
+      fact: last(/^build: .*$/gm),
+      stops: true,
+    },
+  ],
   [
     { name: 'check', run: dev('check'), fact: last(/^rust-lint: .*$/gm) },
-    { name: 'check:tool-contract', run: yarn('workspace', '@octocodeai/config', 'check:tool-contract') },
-    { name: 'config tests', run: yarn('workspace', '@octocodeai/config', 'test'), fact: last(/Tests\s+.*$/gm) },
+    {
+      name: 'deny',
+      run: yarn('workspace', '@octocodeai/octocode-native', 'deny'),
+      fact: last(/^advisories .*$/gm),
+    },
+    {
+      name: 'shear',
+      run: yarn('workspace', '@octocodeai/octocode-native', 'shear'),
+    },
+    {
+      name: 'native scripts',
+      run: yarn('workspace', '@octocodeai/octocode-native', 'test:scripts'),
+      fact: last(/ℹ pass \d+/gm),
+    },
+    {
+      name: 'dev scripts',
+      run: dev('test:scripts'),
+      fact: last(/ℹ pass \d+/gm),
+    },
+    { name: 'docs:rust', run: dev('docs:rust') },
+    {
+      name: 'check:tool-contract',
+      run: yarn('workspace', '@octocodeai/config', 'check:tool-contract'),
+    },
+    {
+      name: 'config tests',
+      run: yarn('workspace', '@octocodeai/config', 'test'),
+      fact: last(/Tests\s+.*$/gm),
+    },
+    {
+      name: 'mcp tests',
+      run: yarn('workspace', 'octocode-mcp', 'test'),
+      fact: last(/Tests\s+.*$/gm),
+    },
     { name: 'docs:verify', run: dev('docs:verify') },
     { name: 'skills:check', run: dev('skills:check') },
     {
       name: 'test:rust',
       run: yarn('test:rust'),
-      fact: log => [last(/^=== binaries: .*$/gm)(log), last(/Summary \[.*$/gm)(log)].filter(Boolean).join(' | ') || undefined,
+      fact: log =>
+        [last(/^=== binaries: .*$/gm)(log), last(/Summary \[.*$/gm)(log)]
+          .filter(Boolean)
+          .join(' | ') || undefined,
     },
   ],
   [
-    { name: 'core tests', run: yarn('vitest', 'run'), cwd: CORE, fact: last(/Tests\s+.*$/gm), needs: CORE },
+    {
+      name: 'core tests',
+      run: yarn('vitest', 'run'),
+      cwd: CORE,
+      fact: last(/Tests\s+.*$/gm),
+      needs: CORE,
+    },
     { name: 'core typecheck', run: yarn('typecheck'), cwd: CORE, needs: CORE },
   ],
 ];
@@ -56,15 +111,21 @@ export const RUNS = path.join(ROOT, '.octocode', 'tmp', 'gates');
 const OWNER = 'owner.pid';
 
 /** A new run folder under `runs`, named by its start time and marked as written by `pid`. */
-export function startRun(runs = RUNS, { now = new Date(), pid = process.pid } = {}) {
+export function startRun(
+  runs = RUNS,
+  { now = new Date(), pid = process.pid } = {}
+) {
   fs.mkdirSync(runs, { recursive: true });
-  const dir = fs.mkdtempSync(path.join(runs, `${now.toISOString().replace(/[:.]/g, '-')}-`));
+  const dir = fs.mkdtempSync(
+    path.join(runs, `${now.toISOString().replace(/[:.]/g, '-')}-`)
+  );
   fs.writeFileSync(path.join(dir, OWNER), String(pid));
   return dir;
 }
 
 /** Mark a run folder finished: nothing writes to it any more. */
-export const finishRun = dir => fs.rmSync(path.join(dir, OWNER), { force: true });
+export const finishRun = dir =>
+  fs.rmSync(path.join(dir, OWNER), { force: true });
 
 const processAlive = pid => {
   try {
@@ -96,20 +157,37 @@ export function pruneRuns(runs, keep, alive = processAlive) {
 
 /** Run one gate into its log; resolves with its row for the summary. */
 function runGate(gate, logDir) {
-  const log = path.join(logDir, `${gate.name.replace(/[^a-z0-9]+/gi, '-')}.log`);
+  const log = path.join(
+    logDir,
+    `${gate.name.replace(/[^a-z0-9]+/gi, '-')}.log`
+  );
   if (gate.needs && !fs.existsSync(gate.needs)) {
-    return Promise.resolve({ gate, state: 'skipped', note: `${path.relative(ROOT, gate.needs)} is not checked out`, log });
+    return Promise.resolve({
+      gate,
+      state: 'skipped',
+      note: `${path.relative(ROOT, gate.needs)} is not checked out`,
+      log,
+    });
   }
   const started = Date.now();
   const out = fs.openSync(log, 'w');
   const [command, args] = gate.run;
   return new Promise(resolve => {
-    const child = spawn(command, args, { cwd: gate.cwd ?? ROOT, stdio: ['ignore', out, out] });
+    const child = spawn(command, args, {
+      cwd: gate.cwd ?? ROOT,
+      stdio: ['ignore', out, out],
+    });
     const done = (code, note) => {
       fs.closeSync(out);
       const seconds = Math.round((Date.now() - started) / 1000);
       const text = fs.readFileSync(log, 'utf8');
-      resolve({ gate, state: code === 0 ? 'pass' : 'FAIL', seconds, note: note ?? gate.fact?.(text), log });
+      resolve({
+        gate,
+        state: code === 0 ? 'pass' : 'FAIL',
+        seconds,
+        note: note ?? gate.fact?.(text),
+        log,
+      });
     };
     child.on('error', error => done(1, `did not start: ${error.message}`));
     child.on('close', code => done(code ?? 1));
@@ -134,13 +212,20 @@ async function main() {
   let stopped;
   for (const stage of STAGES) {
     if (stopped) {
-      rows.push(...stage.map(gate => ({ gate, state: 'skipped', note: `${stopped} failed` })));
+      rows.push(
+        ...stage.map(gate => ({
+          gate,
+          state: 'skipped',
+          note: `${stopped} failed`,
+        }))
+      );
       continue;
     }
     console.log(`gates: ${stage.map(gate => gate.name).join(', ')}`);
     const ended = await Promise.all(stage.map(gate => runGate(gate, logDir)));
     rows.push(...ended);
-    stopped = ended.find(({ gate, state }) => gate.stops && state === 'FAIL')?.gate.name;
+    stopped = ended.find(({ gate, state }) => gate.stops && state === 'FAIL')
+      ?.gate.name;
   }
   console.log(`\n${summary(rows)}`);
   const failed = rows.filter(({ state }) => state === 'FAIL');
@@ -149,4 +234,8 @@ async function main() {
   process.exit(failed.length === 0 ? 0 : 1);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+)
+  await main();

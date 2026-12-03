@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { eventStream } from './lib/event-stream.ts';
 import { graphInput, runOptions } from './lib/run-options.ts';
 import { beginRun, freshOut } from './lib/run-output.ts';
-import { accept, type WsClient } from './ws.ts';
+import { accept, extractWebSocketKey, type WsClient } from './ws.ts';
 import {
   astOutline,
   defaults,
@@ -29,6 +29,7 @@ import {
   readEvents,
   reportTools,
   runPipeline,
+  safeRelativeFile,
   type LoggedRunEvent,
   type LspQuestion,
   type Publish,
@@ -82,6 +83,25 @@ const STATIC = new Set([
 ]);
 // A request body larger than this is refused whole (never cut): replies are text, not files.
 const MAX_BODY = 4 * 1024 * 1024;
+// Upper bound on retained `rows` payload items in memory across repeated refreshes.
+const MAX_RETAINED_ROWS = 50_000;
+const BASE_SECURITY_HEADERS: Record<string, string> = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+};
+const htmlCsp = (port: number) =>
+  [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    `connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port} ws://[::1]:${port}`,
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
 
 type Scalar = string | number | boolean | null;
 
@@ -148,6 +168,7 @@ interface ServerCore {
   token: string;
   L: EventLog;
   controller: AbortController;
+  closed: boolean;
   building: boolean;
   refreshing: Promise<RefreshResult> | null;
   queued: Promise<RefreshResult> | null;
@@ -192,6 +213,54 @@ function createLog({ out, persistAll }: { out: string; persistAll: boolean }) {
   const stream = eventStream<WsClient>(log);
   let nextSeq = 0;
   let t0 = Date.now();
+  let seenPlan = false;
+  let retainedRows = 0;
+  let rowIndices: number[] = [];
+
+  const compactRowAt = (idx: number) => {
+    const prev = log[idx];
+    if (
+      !prev ||
+      prev.type !== 'rows' ||
+      !Array.isArray(prev.rows) ||
+      !prev.rows.length
+    )
+      return;
+    const count =
+      typeof prev.count === 'number' ? prev.count : prev.rows.length;
+    retainedRows = Math.max(0, retainedRows - prev.rows.length);
+    log[idx] = { ...prev, count, rows: [] };
+  };
+
+  const compactFor = (e: LoggedRunEvent, index: number) => {
+    if (e.type === 'chunk-reset' && typeof e.id === 'string') {
+      const kept: number[] = [];
+      for (const idx of rowIndices) {
+        if (log[idx]?.chunk === e.id) compactRowAt(idx);
+        else kept.push(idx);
+      }
+      rowIndices = kept;
+      return;
+    }
+    if (e.type === 'plan') {
+      if (seenPlan) {
+        for (const idx of rowIndices) compactRowAt(idx);
+        rowIndices = [];
+      }
+      seenPlan = true;
+      return;
+    }
+    if (e.type === 'rows' && Array.isArray(e.rows) && e.rows.length > 0) {
+      retainedRows += e.rows.length;
+      rowIndices.push(index);
+      let head = 0;
+      while (retainedRows > MAX_RETAINED_ROWS && head < rowIndices.length - 1) {
+        compactRowAt(rowIndices[head++]);
+      }
+      if (head > 0) rowIndices = rowIndices.slice(head);
+    }
+  };
+
   const emit: LogEmit = (
     event,
     save = persistAll || event.type === 'chat',
@@ -206,7 +275,8 @@ function createLog({ out, persistAll }: { out: string; persistAll: boolean }) {
       seq,
     };
     const e = shape ? shape(envelope) : envelope;
-    log.push(e);
+    const idx = log.push(e) - 1;
+    compactFor(e, idx);
     if (save) appendFileSync(join(out, 'events.jsonl'), `${logLine(e)}\n`);
     stream.schedule();
     return e;
@@ -217,7 +287,9 @@ function createLog({ out, persistAll }: { out: string; persistAll: boolean }) {
       if (!Number.isSafeInteger(seq) || seq < nextSeq)
         throw new Error('Saved event sequence is out of order');
       // e.seq === seq: the saved event is numbered already.
-      log.push(e.seq === seq ? (e as LoggedRunEvent) : { ...e, seq });
+      const logged = e.seq === seq ? (e as LoggedRunEvent) : { ...e, seq };
+      const idx = log.push(logged) - 1;
+      compactFor(logged, idx);
       nextSeq = seq + 1;
       t0 = Math.min(t0, Date.now() - (e.t ?? 0));
     }
@@ -391,6 +463,8 @@ function startRefresh(ctx: ServerContext) {
 // One refreshRun at a time per server (they share <out>). A request during a run queues exactly one follow-up,
 // which every later request joins, so edits made meanwhile are picked up once.
 function refresh(ctx: ServerContext) {
+  if (ctx.closed)
+    return Promise.reject(new HttpError(503, 'viewer server is closed'));
   if (ctx.building)
     return Promise.reject(
       new HttpError(
@@ -412,6 +486,7 @@ function refresh(ctx: ServerContext) {
     .catch(() => {})
     .then(() => {
       ctx.queued = null;
+      if (ctx.closed) throw new HttpError(503, 'viewer server is closed');
       return startRefresh(ctx);
     });
   return ctx.queued;
@@ -434,15 +509,20 @@ function stringField(m: ViewerMessage, name: string) {
   return value;
 }
 
-function lspQuestion(m: ViewerMessage): LspQuestion {
+const LSP_OPS = new Set(['callers', 'callees', 'references', 'definition']);
+
+function lspQuestion(root: string, m: ViewerMessage): LspQuestion {
   const { line } = m;
   if (line !== undefined && typeof line !== 'number')
     throw new TypeError('line must be a number');
+  const operation = stringField(m, 'operation');
+  if (!LSP_OPS.has(operation))
+    throw new TypeError(`unsupported lsp operation: ${operation}`);
   return {
-    file: stringField(m, 'file'),
+    file: safeRelativeFile(root, stringField(m, 'file')),
     symbolName: stringField(m, 'symbolName'),
     line,
-    operation: stringField(m, 'operation'),
+    operation,
   };
 }
 
@@ -468,25 +548,58 @@ function createOps(
     query: m => answers.ops.query(m),
     wiki: m => answers.ops.wiki(m),
     ast: async m => {
-      emit({ type: 'ast', file: m.file, state: 'start' });
+      let root: string;
+      let file: string;
+      try {
+        root = questionRoot(ctx);
+        file = safeRelativeFile(root, stringField(m, 'file'));
+      } catch (error) {
+        emit({
+          type: 'ast',
+          file: typeof m.file === 'string' ? m.file.slice(0, 256) : '',
+          state: 'done',
+          symbols: [],
+          error: errorMessage(error),
+        });
+        return;
+      }
+      emit({ type: 'ast', file, state: 'start' });
       const r = await Promise.resolve()
-        .then(() => astOutline(questionRoot(ctx), stringField(m, 'file')))
+        .then(() => astOutline(root, file))
         .catch((error: unknown) => ({
           symbols: [],
           error: errorMessage(error),
         }));
-      emit({ type: 'ast', file: m.file, state: 'done', ...r });
+      emit({ type: 'ast', file, state: 'done', ...r });
     },
     lsp: async m => {
-      const req = {
-        file: m.file,
-        symbolName: m.symbolName,
-        line: m.line,
-        operation: m.operation,
-      };
+      let root: string;
+      let req: LspQuestion;
+      try {
+        root = questionRoot(ctx);
+        req = lspQuestion(root, m);
+      } catch (error) {
+        emit({
+          type: 'lspResult',
+          req: {
+            file: typeof m.file === 'string' ? m.file.slice(0, 256) : '',
+            symbolName:
+              typeof m.symbolName === 'string'
+                ? m.symbolName.slice(0, 256)
+                : '',
+            line: typeof m.line === 'number' ? m.line : undefined,
+            operation:
+              typeof m.operation === 'string' ? m.operation.slice(0, 64) : '',
+          },
+          state: 'done',
+          rows: [],
+          error: errorMessage(error),
+        });
+        return;
+      }
       emit({ type: 'lspResult', req, state: 'start' });
       const r = await Promise.resolve()
-        .then(() => lspQuery(questionRoot(ctx), lspQuestion(m)))
+        .then(() => lspQuery(root, req))
         .catch((error: unknown) => ({ rows: [], error: errorMessage(error) }));
       emit({ type: 'lspResult', req, state: 'done', ...r });
     },
@@ -519,22 +632,56 @@ function onMessage(ctx: ServerContext, text: string, client: WsClient) {
 const origins = (ctx: ServerCore) => [
   `http://127.0.0.1:${ctx.port}`,
   `http://localhost:${ctx.port}`,
+  `http://[::1]:${ctx.port}`,
 ];
+
+function parseRequestUrl(rawUrl: string | undefined): URL | null {
+  try {
+    return new URL(rawUrl ?? '/', 'http://127.0.0.1');
+  } catch {
+    return null;
+  }
+}
+
+function validHost(ctx: ServerCore, hostHeader: string | undefined): boolean {
+  if (!hostHeader) return false;
+  const host = hostHeader.trim().toLowerCase();
+  return (
+    host === `127.0.0.1:${ctx.port}` ||
+    host === `localhost:${ctx.port}` ||
+    host === `[::1]:${ctx.port}`
+  );
+}
 
 function readBody(req: IncomingMessage) {
   return new Promise<Record<string, unknown>>((ok, fail) => {
+    const declaredLength = Number(req.headers['content-length']);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY) {
+      req.resume();
+      fail(new HttpError(413, `body over ${MAX_BODY} bytes`));
+      return;
+    }
     const parts: Buffer[] = [];
     let size = 0;
-    req.on('data', (chunk: Buffer) => {
+    let tooLarge = false;
+    const onData = (chunk: Buffer) => {
+      if (tooLarge) return;
       size += chunk.length;
       if (size > MAX_BODY) {
+        tooLarge = true;
+        parts.length = 0;
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.off('error', onError);
+        // Drain kernel recv buffer without retaining bytes so the 413 + Connection: close flushes without TCP RST.
+        req.resume();
         fail(new HttpError(413, `body over ${MAX_BODY} bytes`));
-        req.destroy();
         return;
       }
       parts.push(chunk);
-    });
-    req.on('end', () => {
+    };
+    const onEnd = () => {
+      if (tooLarge) return;
       const text = Buffer.concat(parts).toString('utf8');
       // A JSON body that is not an object (null, a string) has no fields.
       try {
@@ -542,8 +689,13 @@ function readBody(req: IncomingMessage) {
       } catch {
         fail(new HttpError(400, 'body must be JSON'));
       }
-    });
-    req.on('error', fail);
+    };
+    const onError = (err: Error) => {
+      if (!tooLarge) fail(err);
+    };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
   });
 }
 
@@ -571,13 +723,45 @@ async function api(
   res: ServerResponse,
   url: URL
 ) {
-  const send = (status: number, body: unknown) =>
-    res
-      .writeHead(status, {
-        'content-type': 'application/json',
-        'cache-control': 'no-store',
-      })
-      .end(JSON.stringify(body));
+  const send = (status: number, body: unknown) => {
+    const payload = Buffer.from(JSON.stringify(body), 'utf8');
+    const headers: Record<string, string> = {
+      ...BASE_SECURITY_HEADERS,
+      'content-type': 'application/json',
+      'content-length': String(payload.length),
+      'cache-control': 'no-store',
+      ...(status === 413 ? { connection: 'close' } : {}),
+    };
+    if (status === 413 && !req.complete) {
+      // Flush the full 413 response immediately, then wait briefly for in-flight request bytes to drain
+      // so clients read the 413 instead of hitting EPIPE/RST before destroying the socket.
+      res.writeHead(413, headers);
+      res.write(payload);
+      let done = false;
+      const finish = (forceDestroy: boolean) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        req.off('end', onEnd);
+        if (!res.writableEnded) {
+          res.end(() => {
+            if (forceDestroy) req.socket?.destroy();
+          });
+        } else if (forceDestroy) {
+          req.socket?.destroy();
+        }
+      };
+      const onEnd = () => finish(false);
+      const timer = setTimeout(() => finish(true), 100);
+      timer.unref();
+      req.once('end', onEnd);
+      req.socket?.once('close', () => clearTimeout(timer));
+      return;
+    }
+    res.writeHead(status, headers).end(payload, () => {
+      if (status === 413) req.socket?.destroy();
+    });
+  };
   try {
     if (
       !sameToken(url.searchParams.get('t'), ctx.token) ||
@@ -595,13 +779,24 @@ async function api(
   }
 }
 
-async function asset(req: IncomingMessage, res: ServerResponse, name: string) {
+async function asset(
+  ctx: ServerCore,
+  req: IncomingMessage,
+  res: ServerResponse,
+  name: string
+) {
   let file: FileHandle | undefined;
   try {
     file = await openFile(join(ASSETS, name));
     const { size, mtimeNs } = await file.stat({ bigint: true });
     const etag = `W/"${size}-${mtimeNs}"`;
-    const headers = { 'cache-control': 'private, no-cache', etag };
+    const isHtml = extname(name) === '.html';
+    const headers: Record<string, string> = {
+      ...BASE_SECURITY_HEADERS,
+      ...(isHtml ? { 'content-security-policy': htmlCsp(ctx.port) } : {}),
+      'cache-control': 'private, no-cache',
+      etag,
+    };
     if (
       req.headers['if-none-match']
         ?.split(',')
@@ -620,7 +815,10 @@ async function asset(req: IncomingMessage, res: ServerResponse, name: string) {
   } catch (error) {
     if (!res.headersSent && !res.destroyed)
       res
-        .writeHead(isRecord(error) && error.code === 'ENOENT' ? 404 : 500)
+        .writeHead(
+          isRecord(error) && error.code === 'ENOENT' ? 404 : 500,
+          BASE_SECURITY_HEADERS
+        )
         .end();
     else if (!res.destroyed) res.destroy();
   } finally {
@@ -629,7 +827,25 @@ async function asset(req: IncomingMessage, res: ServerResponse, name: string) {
 }
 
 function route(ctx: ServerContext, req: IncomingMessage, res: ServerResponse) {
-  const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+  const url = parseRequestUrl(req.url);
+  if (!url) {
+    res
+      .writeHead(400, {
+        ...BASE_SECURITY_HEADERS,
+        'content-type': 'text/plain; charset=utf-8',
+      })
+      .end('Bad Request');
+    return;
+  }
+  if (!validHost(ctx, req.headers.host)) {
+    res
+      .writeHead(403, {
+        ...BASE_SECURITY_HEADERS,
+        'content-type': 'text/plain; charset=utf-8',
+      })
+      .end('Forbidden');
+    return;
+  }
   if (Object.hasOwn(API, url.pathname)) {
     void api(ctx, req, res, url);
     return;
@@ -639,22 +855,37 @@ function route(ctx: ServerContext, req: IncomingMessage, res: ServerResponse) {
     !STATIC.has(name) ||
     (name === 'live.html' && !sameToken(url.searchParams.get('t'), ctx.token))
   ) {
-    res.writeHead(404).end();
+    res.writeHead(404, BASE_SECURITY_HEADERS).end();
     return;
   }
-  void asset(req, res, name);
+  void asset(ctx, req, res, name);
 }
 
 // The socket needs this run's token and a page served by this server (Origin), so other local pages cannot attach.
 // That socket is the only way a chat message enters: it is the channel's sender gate.
 function upgrade(ctx: ServerContext, req: IncomingMessage, socket: Duplex) {
-  const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+  const url = parseRequestUrl(req.url);
+  if (!url) {
+    socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n', () =>
+      socket.destroy()
+    );
+    return;
+  }
   if (
+    !validHost(ctx, req.headers.host) ||
     url.pathname !== '/ws' ||
     !sameToken(url.searchParams.get('t'), ctx.token) ||
     !origins(ctx).includes(req.headers.origin ?? '')
   ) {
-    socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n', () =>
+      socket.destroy()
+    );
+    return;
+  }
+  if (!extractWebSocketKey(req)) {
+    socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n', () =>
+      socket.destroy()
+    );
     return;
   }
   // An http.Server upgrades over the request's net.Socket (typed here as its Duplex base).
@@ -663,7 +894,7 @@ function upgrade(ctx: ServerContext, req: IncomingMessage, socket: Duplex) {
     onDrain: ctx.L.schedule,
     onClose: () => ctx.L.clients.delete(client),
   });
-  ctx.L.clients.add(client);
+  if (client.open) ctx.L.clients.add(client);
 }
 
 async function build(ctx: ServerContext): Promise<BuildResult> {
@@ -692,6 +923,8 @@ async function build(ctx: ServerContext): Promise<BuildResult> {
 }
 
 function closeServer(ctx: ServerContext, server: Server) {
+  ctx.closed = true;
+  ctx.queued?.catch(() => {});
   ctx.controller.abort();
   ctx.refreshAbort?.abort();
   for (const c of ctx.L.clients) c.close(1001);
@@ -743,6 +976,7 @@ export async function startServer({
     token: randomBytes(16).toString('hex'),
     L,
     controller: new AbortController(),
+    closed: false,
     building: !replay,
     refreshing: null,
     queued: null,

@@ -15,7 +15,7 @@ pub fn is_hidden_name(name: &OsStr) -> bool {
 
 /// Why the walk leaves an entry out on its own (see [`EntryRule`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Skipped {
+pub enum Skipped {
     Ignored,
     Hidden,
 }
@@ -32,7 +32,7 @@ pub(crate) enum Skipped {
 /// first ([`IgnoreRules`], the walker's rules for one path); else an
 /// ignore-file `!` re-include admits the entry; else a dot entry below the
 /// root (on Windows also one with the hidden attribute) is hidden.
-pub(crate) struct EntryRule {
+pub struct EntryRule {
     /// Dot entries are left out (no `includeHidden`).
     hidden: bool,
     /// The ignore rules; `None` with `includeIgnored`.
@@ -42,7 +42,7 @@ pub(crate) struct EntryRule {
 impl EntryRule {
     /// The rule of a walk of `root` under `policy` and `global`; `None`
     /// when the policy lifts both the ignore and the dot rule.
-    pub(crate) fn of(root: &Path, policy: IgnorePolicy, global: GlobalIgnore) -> Option<Self> {
+    pub fn of(root: &Path, policy: IgnorePolicy, global: GlobalIgnore) -> Option<Self> {
         let rule = Self {
             hidden: !policy.include_hidden,
             ignored: (!policy.include_ignored).then(|| IgnoreRules::with_global(root, global)),
@@ -68,7 +68,7 @@ impl EntryRule {
     /// Whether the rules leave `entry` out, and which. With `rules` (its
     /// directory's, [`Self::enter`]) the decision has no cache lookup; both
     /// decide the same, and neither has an effect.
-    pub(crate) fn skips(
+    pub fn skips(
         &self,
         rules: Option<&DirRules>,
         entry: Probe<'_>,

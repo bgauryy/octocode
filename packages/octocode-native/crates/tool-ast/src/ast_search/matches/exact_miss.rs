@@ -10,10 +10,10 @@ use super::scan::{Keeps, scan_directory_keeping, scan_file};
 use super::scope::{resolve_scope, scope_extension};
 use super::types::{Scan, Scope};
 use octocode_contract_types::AstSearchQueryMatch0;
-use octocode_engine::structural::StructuralDetailedMatch;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::policy::path::PathPolicy;
+use octocode_syntax::structural::StructuralDetailedMatch;
 use serde_json::{Value, json};
 
 /// A declaration pattern that matched nothing, and the census of its kind's
@@ -134,7 +134,7 @@ pub(super) fn exact_miss(
                 |matches: &[StructuralDetailedMatch]| matches.first().map(|found| found.start_line);
             let line = first_line(file.matches.held()).or_else(|| {
                 let parser = Some(file.parser.as_str()).filter(|parser| !parser.is_empty());
-                let found = octocode_engine::structural::search_detailed(
+                let found = octocode_syntax::structural::search_detailed(
                     &source,
                     &path.to_string_lossy(),
                     parser,
@@ -147,7 +147,7 @@ pub(super) fn exact_miss(
                 .zip(q.pattern_text())
                 .zip(scope_extension(scope))
                 .map(|((line, pattern), extension)| {
-                    octocode_engine::structural::pattern_differences(
+                    octocode_syntax::structural::pattern_differences(
                         &pattern, &extension, &source, line,
                     )
                 })
@@ -205,7 +205,7 @@ fn longest_name(q: MatchQuery<'_>, scope: &Scope) -> Option<String> {
     q.pattern_text()
         .zip(scope_extension(scope))
         .and_then(|(pattern, extension)| {
-            octocode_engine::structural::pattern_qualifier(&pattern, &extension)
+            octocode_syntax::structural::pattern_qualifier(&pattern, &extension)
         })
         .and_then(|qualified| {
             qualified
@@ -223,7 +223,7 @@ mod tests;
 /// The kinds a census counts: the declaration's own, the others the pattern
 /// matches as it, and the fuller forms a near miss may take (a definition
 /// beside a signature pattern).
-fn census_kinds(declaration: &octocode_engine::structural::PatternDeclaration) -> Vec<&str> {
+fn census_kinds(declaration: &octocode_syntax::structural::PatternDeclaration) -> Vec<&str> {
     let mut kinds = vec![declaration.kind.as_str()];
     for kind in declaration
         .alternate_kinds
@@ -247,7 +247,7 @@ fn kinds_rule(kinds: &[&str]) -> Value {
 
 /// The rule listing every declaration of a pattern's kinds
 /// ([`census_kinds`]), in the wrapper the pattern spells around it.
-fn kind_rule(declaration: &octocode_engine::structural::PatternDeclaration) -> Value {
+fn kind_rule(declaration: &octocode_syntax::structural::PatternDeclaration) -> Value {
     let mut rule = kinds_rule(&census_kinds(declaration));
     if let Some(inside) = &declaration.inside {
         rule["inside"] = json!({"kind": inside});
@@ -259,8 +259,8 @@ fn kind_rule(declaration: &octocode_engine::structural::PatternDeclaration) -> V
 pub(super) fn pattern_declaration(
     q: MatchQuery<'_>,
     scope: &Scope,
-) -> Option<octocode_engine::structural::PatternDeclaration> {
-    octocode_engine::structural::pattern_declaration(&q.pattern_text()?, &scope_extension(scope)?)
+) -> Option<octocode_syntax::structural::PatternDeclaration> {
+    octocode_syntax::structural::pattern_declaration(&q.pattern_text()?, &scope_extension(scope)?)
 }
 
 /// The hint of a pattern that spells the smaller form of a declaration (a

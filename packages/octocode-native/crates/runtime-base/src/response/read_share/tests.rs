@@ -79,3 +79,69 @@ fn only_unjudged_source_rows_read_again_for_free_fill_together() {
     ));
     assert!(!reads_on(&json!({"content": "1\n"})));
 }
+
+#[test]
+fn published_chars_matches_full_materialization_across_numbering_shapes() {
+    fn reference_published_chars(row: &Value) -> Published {
+        let mut staged = json!({"results":[{"index":0,"data":row}]});
+        crate::response::notices::place(&mut staged, "results");
+        let data = &mut staged["results"][0]["data"];
+        crate::response::numbered::number_read_row(data);
+        crate::response::pages::publish_rows(&mut staged);
+        let data = &mut staged["results"][0]["data"];
+        as_cursors(data);
+        let walk = extract_linear_walk_chars(data);
+        Published {
+            row: utf16_units(data).unwrap_or(0) + walk,
+            text: data["content"].as_str().map_or(0, string_body_units),
+        }
+    }
+
+    let cases = [
+        json!({
+            "path": "a.rs",
+            "content": "alpha\nbeta 😀\tgamma\n",
+            "sourceLineRanges": [{"startLine": 10, "endLine": 11}],
+            "startLine": 10,
+            "endLine": 11,
+            "returnedLines": 2
+        }),
+        json!({
+            "path": "b.rs",
+            "content": "first\nsecond\n... [5 lines omitted] ...\nten\n",
+            "sourceLineRanges": [
+                {"startLine": 1, "endLine": 2},
+                {"startLine": 8, "endLine": 8}
+            ],
+            "startLine": 1,
+            "endLine": 8,
+            "returnedLines": 3
+        }),
+        json!({
+            "path": "c.rs",
+            "content": "tail of line 5\nline six\n",
+            "sourceLineRanges": [{"startLine": 5, "endLine": 6}],
+            "partial": {"continuedLine": 5},
+            "next": {"nextPage": {"tool": "localFetch", "args": {"queries": [{"path": "c.rs"}]}}}
+        }),
+        json!({
+            "path": "d.rs",
+            "content": "1\talready numbered\n2\tsecond\n",
+            "startLine": 1,
+            "endLine": 2,
+            "returnedLines": 2
+        }),
+        json!({
+            "path": "e.rs",
+            "content": "plain without ranges\n",
+            "totalLines": 1
+        }),
+    ];
+
+    for case in cases {
+        let fast = published_chars(&case);
+        let slow = reference_published_chars(&case);
+        assert_eq!(fast.row, slow.row, "row chars mismatch for {case}");
+        assert_eq!(fast.text, slow.text, "text chars mismatch for {case}");
+    }
+}

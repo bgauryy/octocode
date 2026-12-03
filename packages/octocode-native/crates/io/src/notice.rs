@@ -236,12 +236,15 @@ pub fn progress_sink() -> Option<Progress> {
 }
 
 /// `work`, made to run in the caller's [`Scope`] on whichever thread runs
-/// it: how work handed to another thread keeps its call's notices.
+/// it: how work handed to another thread keeps its call's notices, result
+/// notes and cache-bypass state ([`crate::memo::is_cache_bypassed`]).
 pub fn carried<R>(work: impl FnOnce() -> R) -> impl FnOnce() -> R {
     let (scope, notes) = (Scope::current(), ResultNotes::current());
+    let bypass = crate::memo::is_cache_bypassed();
     move || {
         let _in = scope.as_ref().map(Scope::enter);
         let _noting = notes.as_ref().map(ResultNotes::enter);
+        let _bypass = crate::memo::enter_cache_bypass(bypass);
         work()
     }
 }

@@ -17,7 +17,7 @@ fn missing_items_list_where_the_right_one_is() {
         assert_eq!(
             next[name]["input"]["queries"][0],
             json!({"operation":operation,"owner":"o","repo":"r",
-                "limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+                "limit":crate::gh_shared::RECOVERY_LIMIT}),
             "{next}"
         );
         assert!(recovery(ProviderErrorKind::RateLimited, None, &query).is_none());
@@ -47,8 +47,8 @@ fn missing_items_list_where_the_right_one_is() {
 /// compare the default branch with itself.
 #[tokio::test]
 async fn a_missing_ref_is_recovered_inside_the_tool() {
+    use crate::gh_shared::test_support::{default_context, one_shot_provider};
     use octocode_runtime_base::security::scan::Passthrough;
-    use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -168,8 +168,8 @@ async fn a_missing_ref_is_recovered_inside_the_tool() {
 /// repository that was never redirected states none.
 #[tokio::test]
 async fn a_missing_ref_of_a_renamed_repository_names_the_rename() {
+    use crate::gh_shared::test_support::{default_context, one_shot_provider};
     use octocode_runtime_base::security::scan::Passthrough;
-    use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 

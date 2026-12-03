@@ -2,6 +2,7 @@
 // Repo task runner for the Octocode monorepo; replaces the root package.json scripts.
 // Usage: node skills-dev/octocode-dev/scripts/dev.mjs <task> [args...]   (--help lists tasks)
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOT, SKILL_ROOTS, discoverWorkspaces } from './lib/workspaces.mjs';
@@ -17,6 +18,8 @@ const health = (...args) => script('workspace-health.mjs', ...args);
 const yarn = (...args) => ['yarn', args];
 // A step that builds Rust holds a machine-wide build slot for its whole run (packages/octocode-native/scripts/build-slot.cjs).
 const slotted = ([command, args], options) => ['node', [path.join(NATIVE, 'scripts', 'build-slot.cjs'), '--', command, ...args], options];
+const TEST_TMP = path.join(ROOT, 'scripts', 'test-tmp.mjs');
+const withTestTmp = ([command, args], options) => ['node', [TEST_TMP, command, ...args], options];
 // Shared assets have a private workspace; skill folders remain independently installable.
 const skill = (rel, ...args) => ['node', [path.join(ROOT, 'skills', rel), ...args]];
 const skillChecks = () => [
@@ -42,6 +45,7 @@ const TASKS = {
   'build:ci': ['Resolution check, then release build without native', [script('prepublish.mjs'), health('run', 'build', '--parallel', ...CI_EXCLUDE)]],
   'build:publish': ['Resolution check, all-platform native build, MCP publish build', [script('prepublish.mjs'), yarn('workspace', '@octocodeai/octocode-native', 'build:all'), yarn('workspace', 'octocode-mcp', 'build')]],
   test: ['Run every workspace test script', [health('run', 'test')]],
+  'test:scripts': ['Dev task-runner, gate, pin, walk and provider script tests', [withTestTmp(['node', ['--test', 'skills-dev/octocode-dev/scripts/*.test.mjs', 'skills-dev/octocode-dev/scripts/providers/*.test.mjs']])]],
   'test:ci': ['Skill checks, the release build without native (the tests import dist/), then tests in parallel without native, each under its coverage floors when it declares test:coverage', () => [...skillChecks(), health('run', 'build', '--parallel', ...CI_EXCLUDE), health('run', 'test', '--parallel', '--prefer', 'test:coverage', ...CI_EXCLUDE)]],
   'test:dev': ['Focused Rust tests: the test:rust build, then only the test binaries asked for, side by side, in a build slot ([--crate tool-github]... [--lib] [--] [libtest filter, e.g. local_search::])', [['node', [path.join(NATIVE, 'scripts', 'rust-tests.cjs'), 'dev'], { cwd: NATIVE }]]],
   'skills:check': ['Skill lint, shared report viewer, skill script tests, and each skill workspace bundle check', () => [...skillChecks(), ...SKILLS_COMMON()]],
@@ -52,7 +56,7 @@ const TASKS = {
   bench: ['Benchmark harness on a round manifest (packages/octocode-benchmark/harness): run starts the sessions, judge grades them blind, analyze prints paired ratios with intervals and the ledger, replay compares the evidence two pinned binaries return, test runs the harness tests (<run|judge|analyze|replay|test> <manifest> [options]; each takes --help)', [['node', [path.join(ROOT, 'packages', 'octocode-benchmark', 'harness', 'bench.mjs')]]]],
   slots: ['Who holds each machine-wide Rust build slot now (pid, lane, command, time held)', [['node', [path.join(NATIVE, 'scripts', 'build-slot.cjs'), '--status']]]],
   // The whole release gate set as a dependency graph with one summary table (gates.mjs).
-  gates: ['Release gate set in one run: build:dev, then check, contract check, config tests, docs:verify, skills:check and test:rust side by side (cargo queues on the build slots), then the sibling core tests and typecheck; one summary table, exit 1 on any failure', [script('gates.mjs')]],
+  gates: ['Release gate set in one run: build:dev, then check, deny, shear, native script tests, dev script tests, docs:rust, contract check, config tests, docs:verify, skills:check and test:rust side by side (cargo queues on the build slots), then the sibling core tests and typecheck; one summary table, exit 1 on any failure', [script('gates.mjs')]],
   'lint:rust': ['Local clippy ratchet: plain clippy plus production-only bans and lints, whose old findings may only shrink ([--write], [--adopt])', [script('rust-lint.mjs')]],
   lint: ['Oxlint baseline (the one oxlint run), then every workspace lint:own script', [OXLINT_BASELINE, health('run', 'lint:own', '--parallel')]],
   'lint:ci': ['Lint without native workspace scripts (the oxlint baseline still covers them)', [OXLINT_BASELINE, health('run', 'lint:own', ...CI_EXCLUDE)]],
@@ -67,8 +71,8 @@ const TASKS = {
   'clean:cache': ['Drop stale native build copies; compiled dependencies stay warm', [yarn('workspace', '@octocodeai/octocode-native', 'clean:cache')]],
   'prune:rust': ['Delete native target/ outputs no build:dev, test:rust or lint:rust run of the last 7 days used, and copied binaries; refuses while cargo runs ([--dry-run] [--days N])', [['node', [path.join(NATIVE, 'scripts', 'target-hygiene.cjs'), 'prune']]]],
   'docs:verify': ['Docs links, catalog, config keys, publishing contracts', [script('docs-verify.mjs')]],
-  // Every intra-doc link in the native crates resolves; private items are documented, so links to them count too.
-  'docs:rust': ['Native rustdoc with broken intra-doc links denied (cargo doc --no-deps --document-private-items, in a build slot)', () => [slotted(['cargo', ['doc', '--locked', '--no-deps', '--document-private-items', '--workspace']], { cwd: NATIVE, env: { ...process.env, RUSTDOCFLAGS: [process.env.RUSTDOCFLAGS, '-D rustdoc::broken_intra_doc_links'].filter(Boolean).join(' ') } })]],
+  // Every intra-doc link in the native crates resolves; [workspace.lints.rustdoc] in Cargo.toml owns the lint levels.
+  'docs:rust': ['Native rustdoc with broken intra-doc links denied (cargo doc --no-deps --document-private-items, in a build slot)', () => [slotted(['cargo', ['doc', '--locked', '--no-deps', '--document-private-items', '--workspace']], { cwd: NATIVE })]],
   'deps:dedupe': ['One version range per external dependency (--fix rewrites)', [script('dedupe-deps.mjs')]],
   'contracts:regen': ['Regenerate the tool contract, one run at a time machine-wide: core typecheck (refuses when it fails), core build, install pinned dependencies, generate the contract, then the tool-flow route table', [script('contracts-regen.mjs')]],
   setup: ['Use sibling core locally (--reset for registry, --dry-run to preview, --install to install)', [script('dev-setup.mjs')]],
@@ -81,7 +85,11 @@ const TASKS = {
   fuzz: ['A longer libFuzzer campaign (600 s per target; [--seconds N] [target...])', [slotted(script('rust-quality.mjs', 'fuzz'))]],
   miri: ['The selected Miri tests on the pinned nightly, with a deadline', [slotted(script('rust-quality.mjs', 'miri'))]],
   mutants: ['Mutation test of chosen code, never per commit (-f <file>, --in-diff <diff>, -p <package>; slow: copies the tree and builds it)', [yarn('workspace', '@octocodeai/octocode-native', 'mutants')]],
-  profile: ['Profile one tool flow: instructions, peak memory, flamegraph, top frames (<tool> <query json> [--phase first|repeat|page:N|one] [--cwd DIR]; --heap, --build)', [['python3', ['-I', '-B', path.join(HERE, 'profile', 'profile.py')]]]],
+  profile: ['Profile one tool flow: instructions, peak memory, flamegraph, top frames (<tool> <query json> [--phase first|repeat|page:N|one] [--cwd DIR]; --heap, --build)', () => {
+    const profiler = path.join(HERE, 'profile', 'profile.py');
+    if (!existsSync(profiler)) throw new Error(`${path.relative(ROOT, profiler)} is not present in this checkout (gitignored local harness)`);
+    return [['python3', ['-I', '-B', profiler]]];
+  }],
   'llvm-lines': ['LLVM IR lines per generic instantiation of one crate ([package] [--timings])', [slotted(script('rust-quality.mjs', 'llvm-lines'))]],
 };
 

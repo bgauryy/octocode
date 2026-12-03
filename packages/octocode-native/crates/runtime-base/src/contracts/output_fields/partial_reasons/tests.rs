@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 /// (`source_view`, the GitHub search rule) is listed for each of them.
 fn trees(tool: ToolId) -> &'static [&'static str] {
     const SOURCE_VIEW: &str = "tools-shared/src/source_view";
-    const GITHUB_SEARCH: &str = "tools-shared/src/gh_shared/search.rs";
+    const GITHUB_SEARCH: &str = "tool-github/src/gh_shared/search.rs";
     match tool {
         GraphBuild => &[
             "tool-graph/src/ast_graph/store/ingest",
@@ -15,14 +15,14 @@ fn trees(tool: ToolId) -> &'static [&'static str] {
         GraphQuery => &["tool-graph/src/ast_graph/store/query"],
         LocalSearch => &[
             "tool-local/src/local_search",
-            "tools-shared/src/large_source",
+            "tool-local/src/large_source",
             "engine/src/search/text_search",
             SOURCE_VIEW,
         ],
         LocalFetch => &[
             "tool-local/src/local_fetch",
-            "tools-shared/src/large_source",
-            "tools-shared/src/source_capture",
+            "tool-local/src/large_source",
+            "tool-clasify/src/source_capture",
             SOURCE_VIEW,
         ],
         GhGetFileContent => &["tool-github/src/gh_get_file_content", SOURCE_VIEW],

@@ -505,6 +505,34 @@ fn a_refused_request_value_is_never_admitted_text() {
             r#"{"background": "review"}"#
         ))])
     );
+    // Credential-shaped path fields are admitted by the input gate so callers
+    // can address files, but Admitted::of must never admit PATH_FIELDS or
+    // credential-shaped strings so output redaction can never be undone.
+    let path_row = ContentSecurity::new()
+        .check_input(
+            json!({"path": format!("deploy-{token}.txt")}),
+            crate::security::InputPolicy::LocalQuery,
+        )
+        .expect("path field admitted");
+    assert!(
+        Admitted::of([&path_row]).is_empty(),
+        "path fields must not enter Admitted"
+    );
+    let echoed = json!({"error": format!("failed to read deploy-{token}.txt")});
+    let sealed = ContentSecurity::new()
+        .seal_judged(
+            echoed,
+            &JudgedLeaves::default(),
+            &Admitted::of([&path_row]),
+            crate::security::Pii::default(),
+            || Ok::<_, std::convert::Infallible>(()),
+        )
+        .unwrap_or_else(|never| match never {})
+        .into_value();
+    assert!(
+        !sealed["error"].as_str().expect("error").contains(&token),
+        "credential in path must stay redacted in output: {sealed}"
+    );
 }
 
 /// A `name@version` spec is not an address: masking it would destroy the

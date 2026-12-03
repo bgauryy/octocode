@@ -41,7 +41,7 @@ When no GitHub token is found, `install` prints how to add one; `--json` reports
 
 ## Tools and opt-ins
 
-The contract has 17 tools. MCP exposes 7 by default: the GitHub and package tools. Local tools need `OCTOCODE_ENABLE_LOCAL=true`, or a [tool preset](#choose-a-tool-preset) names the whole set. Graph tools come from the separate [Octocode Graph](../packages/octocode-graph/README.md) MCP server. Cloning, advisory lookups and classification have their own opt-ins. Check your client's tool list after a restart. [Availability and opt-ins](CONFIGURATION.md#tool-availability-cli-and-mcp)
+The contract has 17 tools. Fifteen run in `octocode-mcp`, and two (`graphBuild`, `graphQuery`) run in the [Octocode Graph](../packages/octocode-graph/README.md) CLI. MCP exposes 7 by default: the GitHub and package tools. Local tools need `OCTOCODE_ENABLE_LOCAL=true`, or a [tool preset](#choose-a-tool-preset) names the whole set. Saved-graph MCP tools come from the separate [Octocode Graph](../packages/octocode-graph/README.md) MCP server. Cloning, advisory lookups and classification have their own opt-ins. Check your client's tool list after a restart. [Availability and opt-ins](CONFIGURATION.md#tool-availability-cli-and-mcp)
 
 ### Choose a tool preset
 
@@ -101,4 +101,4 @@ Pass this object as the tool arguments. The result contains the first line of th
 | The agent reads a different project | Check the client's launch directory and `WORKSPACE_ROOT`. Relative paths resolve against the workspace root. |
 | A setting or key changed but has no effect | Restart the MCP server. |
 
-[Configuration](CONFIGURATION.md) · [Authentication](AUTHENTICATION.md) · [Security](SECURITY.md)
+[All user guides](README.md) · [Configuration](CONFIGURATION.md) · [Authentication](AUTHENTICATION.md) · [Security](SECURITY.md) · [Autonomous research](OCTOCODE_ORCHESTRATION.md)

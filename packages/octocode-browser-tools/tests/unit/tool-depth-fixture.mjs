@@ -13,7 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { freePort } from '../fixtures/free-port.mjs';
-import { connectStdio } from '../../dist/runtime.js';
+import { connectStdio } from '../fixtures/mcp-client.mjs';
 
 const bin = join(import.meta.dirname, '../../bin/octocode-browser-tools.mjs');
 const chromeCandidates = [

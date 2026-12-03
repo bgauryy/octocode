@@ -1,6 +1,7 @@
 {
   "name": "@octocodeai/octocode-graph",
   "version": "0.1.0",
+  "mcpName": "io.github.bgauryy/octocode-graph",
   "type": "module",
   "license": "MIT",
   "description": "Build, query and serve repository graphs using Octocode.",
@@ -51,7 +52,7 @@
     "lint:oxlint": "yarn run -T oxlint -c ../../.oxlintrc.json .",
     "lint": "yarn lint:own && yarn lint:oxlint",
     "typecheck": "yarn run -T tsgo -p tsconfig.json && yarn run -T tsgo -p tsconfig.browser.json",
-    "test:run": "node --test tests/*.test.mjs",
+    "test:run": "node ../../scripts/test-tmp.mjs node --test tests/*.test.mjs",
     "test": "yarn build && yarn test:run",
     "verify:own": "yarn build && yarn lint:own && yarn typecheck && yarn test:run",
     "verify": "yarn verify:own && yarn lint:oxlint",
@@ -59,7 +60,7 @@
     "docs:check": "node scripts/check-doc-examples.mjs"
   },
   "dependencies": {
-    "octocode-mcp": "20.0.0"
+    "octocode-mcp": "^20.0.0"
   },
   "publishConfig": {
     "access": "public"

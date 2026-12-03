@@ -148,16 +148,7 @@ async fn acquire(
         .await
 }
 
-/// How a runtime paces its GitHub requests. `Octokit` is production;
-/// `Unpaced` is the test seam (through the runtime's internal limits): the
-/// limits GitHub's headers report still hold, the client-side search pacing
-/// does not.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum GitHubPacing {
-    #[default]
-    Octokit,
-    Unpaced,
-}
+pub use octocode_io::budget::GitHubPacing;
 
 /// Process-wide registry of per-key executor state.
 /// Account keys kept before idle ones are dropped.

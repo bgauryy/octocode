@@ -63,7 +63,7 @@ npx -y octocode-mcp config set KEY --stdin # a secret; keeps it out of shell his
 npx -y octocode-mcp config unset KEY       # fall back to the next source
 ```
 
-`set` and `unset` write the home `.env`. Details: [configuration reference](references/configuration.md).
+Both `config set` and `config unset` update your home `.env`; full rules: [configuration reference](references/configuration.md).
 
 ## What you get
 
@@ -72,7 +72,7 @@ The answer leads with the conclusion and its confidence. Each claim sits beside 
 | Result | Also includes |
 |---|---|
 | Decision | Verdict, risk, verification |
-| Root cause | Cause, affected contract, fix, verification |
+| Root cause | Underlying cause, broken contract, fix and verification |
 | Refactor | Scope, preserved invariants, changes, verification commands with exit codes |
 
 A saved report uses the status `Confirmed`, `Likely`, `Refuted` or `Open`, with the sections Answer, Scope, Evidence, Gaps and Checks.

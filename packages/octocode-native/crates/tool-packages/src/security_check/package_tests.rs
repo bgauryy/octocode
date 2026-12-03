@@ -10,7 +10,7 @@ use super::*;
 use crate::artifact::test_http::{RouteHttp, test_budget};
 use crate::security_check::osv_double::OsvPages;
 use octocode_contract_types::ArtifactType;
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use octocode_test_support::json_fixture;
 use serde_json::json;
 
@@ -3267,6 +3267,56 @@ fn a_missing_scoped_npm_name_searches_its_scope() {
     let error = not_on_registry(ArtifactType::Npm, &package, None);
     let lead = &error.calls.expect("lead")["broadenSearch"]["input"]["queries"][0];
     assert_eq!(lead["keywords"], json!(["@octocodeai"]), "{lead}");
+}
+
+#[tokio::test]
+async fn an_uppercase_scoped_npm_name_emits_a_lowercase_repair_lead() {
+    let http = RouteHttp::new();
+    let query: octocode_contract_types::SecurityCheckQuery = serde_json::from_value(json!({
+        "operation": "package",
+        "ecosystem": "npm",
+        "packageName": "@OctocodeAI/mcp",
+        "version": "1.2.3"
+    }))
+    .expect("valid SecurityCheckQuery");
+    let budget = crate::artifact::test_http::test_budget();
+    let reused = octocode_providers::saved_answers::ReusedSince::default();
+    let config = octocode_runtime_base::config::ResolvedConfig::default();
+    let share = crate::artifact::CallShare::new();
+    let net = crate::security_check::Net {
+        http: &http,
+        budget: &budget,
+        answers: None,
+        reused: &reused,
+        config: &config,
+        github: None,
+        osv_api: "https://api.osv.dev",
+        share: &share,
+    };
+    let error = crate::security_check::run(&query, &net)
+        .await
+        .expect_err("uppercase @Scope/pkg refused before registry lookup");
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("@octocodeai/mcp")),
+        "{:?}",
+        error.hints
+    );
+    let repair = &error.calls.expect("repair call")["repair"];
+    assert_eq!(repair["tool"], "securityCheck", "{repair}");
+    let repaired_query = &repair["input"]["queries"][0];
+    assert_eq!(
+        repaired_query["packageName"], "@octocodeai/mcp",
+        "{repaired_query}"
+    );
+    assert_eq!(repaired_query["version"], "1.2.3", "{repaired_query}");
+    octocode_runtime_base::contracts::validate(
+        ToolId::SecurityCheck.as_str(),
+        repair["input"].clone(),
+    )
+    .expect("repaired SecurityCheck input validates");
 }
 
 /// A crate version OSV clears that the registry yanked is no upgrade: the row

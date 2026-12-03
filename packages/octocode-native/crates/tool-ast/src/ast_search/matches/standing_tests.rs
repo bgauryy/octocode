@@ -95,7 +95,7 @@ fn chain(
         };
         query = next["input"]["queries"][0].clone();
     }
-    unreachable!()
+    panic!("unexpected standing")
 }
 
 fn ranked(root: &Fixture, extra: Value) -> Value {

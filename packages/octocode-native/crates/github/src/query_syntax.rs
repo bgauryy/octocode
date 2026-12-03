@@ -32,10 +32,10 @@ fn bare_term(value: &str) -> bool {
 
 /// `"..."` with no interior quote or backslash: already one closed phrase.
 fn closed_phrase(value: &str) -> bool {
-    value.len() >= 2 && value.starts_with('"') && value.ends_with('"') && {
-        let inner = &value[1..value.len() - 1];
-        !inner.contains(['"', '\\']) && !inner.trim().is_empty()
-    }
+    value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .is_some_and(|inner| !inner.contains(['"', '\\']) && !inner.trim().is_empty())
 }
 
 /// Quote `value` as one phrase. Double quotes and backslashes inside it are

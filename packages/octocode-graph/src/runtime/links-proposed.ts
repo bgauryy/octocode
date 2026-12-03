@@ -11,8 +11,13 @@
 // accepted it at the current hashes. A changed quote drops a link back to what the machine checks show.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { writeGraph } from './lib/write-graph.ts';
+import { isAbsolute, join } from 'node:path';
+import {
+  canonicalizeTarget,
+  isSensitiveCredentialPath,
+  safeContainedFile,
+} from './contain.ts';
+import { withOutLockSync, writeFileAtomicSync } from './out-lock.ts';
 import type { GraphData, Link } from './types.ts';
 
 export type ProposedRelation = 'documents' | 'configures' | 'relates';
@@ -77,8 +82,57 @@ export function readProposed(out: string): ProposedLink[] {
     .links;
 }
 
+function isLockedByThisProcess(out: string): boolean {
+  try {
+    const lockPath = join(canonicalizeTarget(out), '.graph-write.lock');
+    const raw = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown };
+    return raw?.pid === process.pid;
+  } catch {
+    return false;
+  }
+}
+
+const lockOutSync = <T>(out: string, fn: () => T): T =>
+  isLockedByThisProcess(out) ? fn() : withOutLockSync(out, fn);
+
 function writeProposed(out: string, links: ProposedLink[]) {
-  writeGraph(join(out, STORE), { version: 1, links });
+  writeFileAtomicSync(
+    join(out, STORE),
+    `${JSON.stringify({ version: 1, links }, null, 2)}\n`
+  );
+}
+
+function assertSafeRepoPath(
+  root: string,
+  candidate: string,
+  label: string
+): { abs: string; rel: string } {
+  if (!candidate || candidate.includes('\0') || isAbsolute(candidate)) {
+    throw new LinkRefused(
+      'invalid',
+      `${label} must be a relative path inside ${root}`
+    );
+  }
+  let resolved: { abs: string; rel: string };
+  try {
+    resolved = safeContainedFile(root, candidate, label);
+  } catch (error) {
+    throw new LinkRefused(
+      'invalid',
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+  if (
+    isSensitiveCredentialPath(candidate) ||
+    isSensitiveCredentialPath(resolved.rel) ||
+    isSensitiveCredentialPath(resolved.abs)
+  ) {
+    throw new LinkRefused(
+      'invalid',
+      `${label} references a sensitive credential file: ${candidate}`
+    );
+  }
+  return resolved;
 }
 
 // The start line of every occurrence of a quote in a file, whitespace-normalized on both sides: the file's text is
@@ -115,7 +169,15 @@ interface Checked {
 }
 
 function checkAnchor(root: string, a: Anchor): Checked {
-  const file = join(root, a.path);
+  let file: string;
+  try {
+    file = assertSafeRepoPath(root, a.path, 'anchor path').abs;
+  } catch {
+    return {
+      anchor: { ...a, hash: sha(normalize(a.quote)) },
+      state: 'missing',
+    };
+  }
   if (!existsSync(file))
     return {
       anchor: { ...a, hash: sha(normalize(a.quote)) },
@@ -144,14 +206,14 @@ function checkAnchor(root: string, a: Anchor): Checked {
   return { anchor: { ...a, hash }, state: 'stale' };
 }
 
-// The endpoints a link may name: graph files and symbols, and any file under the root (a doc or a config).
+// The endpoints a link may name: graph files and symbols, and any safe non-credential file under the root (a doc or a config).
 function knows(
   D: Pick<GraphData, 'files' | 'symbols'>,
-  root: string,
-  id: string
+  id: string,
+  absFile: string
 ) {
   if (id.includes('#')) return (D.symbols ?? []).some(s => s.id === id);
-  return (D.files ?? []).some(f => f.id === id) || existsSync(join(root, id));
+  return (D.files ?? []).some(f => f.id === id) || existsSync(absFile);
 }
 
 // `likely`: an anchor quoting one endpoint also names the other (its file name or its symbol name).
@@ -222,70 +284,102 @@ function validate(p: unknown): LinkProposal {
  */
 export function proposeLink(out: string, input: unknown): ProposedLink {
   const p = validate(input);
-  const D = readGraph(out);
-  const root = D.section;
-  for (const id of [p.source, p.target])
-    if (!knows(D, root, id))
-      throw new LinkRefused(
-        'unknown-endpoint',
-        `${id} is no graph file, symbol or file under ${root}`
-      );
-  for (const id of [p.source, p.target])
-    if (!p.anchors.some(a => a.path === fileOf(id)))
-      throw new LinkRefused(
-        'missing-anchor',
-        `no anchor in ${fileOf(id)}, the file of endpoint ${id}`
-      );
-  const anchors = p.anchors.map(a => {
-    const file = join(root, a.path);
-    if (!existsSync(file))
-      throw new LinkRefused(
-        'citation-file',
-        `${a.path} is not a file under ${root}`
-      );
-    const lines = readFileSync(file, 'utf8').split('\n');
-    const end = a.endLine ?? a.line;
-    if (a.line < 1 || end > lines.length || end < a.line)
-      throw new LinkRefused(
-        'citation-line',
-        `${a.path} has ${lines.length} lines, not ${a.line}-${end}`
-      );
-    const at = occurrences(lines, a.quote);
-    if (!at.some(n => n >= a.line && n <= end))
-      throw new LinkRefused(
-        'quote-mismatch',
-        `${a.path}:${a.line}${a.endLine ? `-${end}` : ''} does not hold the quote`
-      );
-    if (at.length > 1)
-      throw new LinkRefused(
-        'quote-not-unique',
-        `the quote occurs ${at.length} times in ${a.path} (lines ${at.join(', ')}): quote more`
-      );
-    return { ...a, hash: sha(normalize(a.quote)) };
+  return lockOutSync(out, () => {
+    const D = readGraph(out);
+    const root = D.section;
+    const endpointFiles = new Map<string, { abs: string; rel: string }>();
+    for (const [label, id] of [
+      ['source', p.source],
+      ['target', p.target],
+    ] as const) {
+      const resolved = assertSafeRepoPath(root, fileOf(id), label);
+      endpointFiles.set(id, resolved);
+    }
+    const anchorFiles = p.anchors.map((a, idx) =>
+      assertSafeRepoPath(root, a.path, `anchors[${idx}].path`)
+    );
+    for (const id of [p.source, p.target]) {
+      const resolved = endpointFiles.get(id)!;
+      if (!knows(D, id, resolved.abs))
+        throw new LinkRefused(
+          'unknown-endpoint',
+          `${id} is no graph file, symbol or file under ${root}`
+        );
+    }
+    for (const id of [p.source, p.target]) {
+      const epRel = endpointFiles.get(id)!.rel;
+      if (
+        !p.anchors.some(
+          (a, idx) => a.path === fileOf(id) || anchorFiles[idx].rel === epRel
+        )
+      )
+        throw new LinkRefused(
+          'missing-anchor',
+          `no anchor in ${fileOf(id)}, the file of endpoint ${id}`
+        );
+    }
+    const anchors = p.anchors.map((a, idx) => {
+      const { abs: file, rel } = anchorFiles[idx];
+      if (!existsSync(file))
+        throw new LinkRefused(
+          'citation-file',
+          `${a.path} is not a file under ${root}`
+        );
+      const lines = readFileSync(file, 'utf8').split('\n');
+      const end = a.endLine ?? a.line;
+      if (a.line < 1 || end > lines.length || end < a.line)
+        throw new LinkRefused(
+          'citation-line',
+          `${a.path} has ${lines.length} lines, not ${a.line}-${end}`
+        );
+      const at = occurrences(lines, a.quote);
+      if (!at.some(n => n >= a.line && n <= end))
+        throw new LinkRefused(
+          'quote-mismatch',
+          `${a.path}:${a.line}${a.endLine ? `-${end}` : ''} does not hold the quote`
+        );
+      if (at.length > 1)
+        throw new LinkRefused(
+          'quote-not-unique',
+          `the quote occurs ${at.length} times in ${a.path} (lines ${at.join(', ')}): quote more`
+        );
+      return { ...a, path: rel, hash: sha(normalize(a.quote)) };
+    });
+    const normalizedProposal: LinkProposal = {
+      ...p,
+      source: p.source.includes('#')
+        ? `${endpointFiles.get(p.source)!.rel}#${p.source.split('#').slice(1).join('#')}`
+        : endpointFiles.get(p.source)!.rel,
+      target: p.target.includes('#')
+        ? `${endpointFiles.get(p.target)!.rel}#${p.target.split('#').slice(1).join('#')}`
+        : endpointFiles.get(p.target)!.rel,
+      anchors,
+    };
+    const id = linkId(normalizedProposal);
+    const list = readProposed(out);
+    const link: ProposedLink = {
+      ...normalizedProposal,
+      id,
+      anchors,
+      confidence: machineConfidence(normalizedProposal),
+      check: 'ok',
+    };
+    const nextList = [...list.filter(l => l.id !== id), link];
+    writeProposed(out, nextList);
+    mirror(out, D, nextList);
+    return link;
   });
-  const id = linkId(p);
-  const list = readProposed(out);
-  const link: ProposedLink = {
-    ...p,
-    id,
-    anchors,
-    confidence: machineConfidence(p),
-    check: 'ok',
-  };
-  writeProposed(out, [...list.filter(l => l.id !== id), link]);
-  mirror(out, D);
-  return link;
 }
 
 export function removeLink(out: string, id: string) {
-  const list = readProposed(out);
-  if (!list.some(l => l.id === id))
-    throw new LinkRefused('invalid', `no proposed link ${id}`);
-  writeProposed(
-    out,
-    list.filter(l => l.id !== id)
-  );
-  mirror(out, readGraph(out));
+  lockOutSync(out, () => {
+    const list = readProposed(out);
+    if (!list.some(l => l.id === id))
+      throw new LinkRefused('invalid', `no proposed link ${id}`);
+    const nextList = list.filter(l => l.id !== id);
+    writeProposed(out, nextList);
+    mirror(out, readGraph(out), nextList);
+  });
 }
 
 /** A reviewer other than the proposer confirms a link whose quotes still hold. */
@@ -294,59 +388,61 @@ export function reviewLink(
   id: string,
   reviewer: string
 ): ProposedLink {
-  const list = readProposed(out);
-  const link = list.find(l => l.id === id);
-  if (!link) throw new LinkRefused('invalid', `no proposed link ${id}`);
-  if (!reviewer.trim() || reviewer === link.proposedBy)
-    throw new LinkRefused(
-      'invalid',
-      'a link is confirmed by a reviewer other than its proposer'
-    );
-  if (link.check !== 'ok')
-    throw new LinkRefused(
-      'quote-mismatch',
-      `the link is ${link.check}: propose it again with current quotes`
-    );
-  const reviewed = {
-    ...link,
-    confidence: 'confirmed' as const,
-    reviewedBy: reviewer,
-  };
-  writeProposed(
-    out,
-    list.map(l => (l.id === id ? reviewed : l))
-  );
-  mirror(out, readGraph(out));
-  return reviewed;
+  return lockOutSync(out, () => {
+    const list = readProposed(out);
+    const link = list.find(l => l.id === id);
+    if (!link) throw new LinkRefused('invalid', `no proposed link ${id}`);
+    if (!reviewer.trim() || reviewer === link.proposedBy)
+      throw new LinkRefused(
+        'invalid',
+        'a link is confirmed by a reviewer other than its proposer'
+      );
+    if (link.check !== 'ok')
+      throw new LinkRefused(
+        'quote-mismatch',
+        `the link is ${link.check}: propose it again with current quotes`
+      );
+    const reviewed = {
+      ...link,
+      confidence: 'confirmed' as const,
+      reviewedBy: reviewer,
+    };
+    const nextList = list.map(l => (l.id === id ? reviewed : l));
+    writeProposed(out, nextList);
+    mirror(out, readGraph(out), nextList);
+    return reviewed;
+  });
 }
 
 /** Check every stored link's quotes against the files now: re-anchor, or mark stale or missing. */
 export function recheckProposed(out: string, root: string): ProposedLink[] {
-  const list = readProposed(out);
-  if (!list.length) return list;
-  const next = list.map(l => {
-    const checked = l.anchors.map(a => checkAnchor(root, a));
-    const missing = checked.some(c => c.state === 'missing');
-    const stale = checked.some(c => c.state === 'stale');
-    const check: ProposedLink['check'] = missing
-      ? 'missing'
-      : stale
-        ? 'stale'
-        : 'ok';
-    return {
-      ...l,
-      anchors: checked.map(c => c.anchor),
-      check,
-      // A link whose text no longer holds keeps only what the machine checks show.
-      ...(check !== 'ok' &&
-        l.confidence === 'confirmed' && {
-          confidence: machineConfidence(l),
-          reviewedBy: undefined,
-        }),
-    };
+  return lockOutSync(out, () => {
+    const list = readProposed(out);
+    if (!list.length) return list;
+    const next = list.map(l => {
+      const checked = l.anchors.map(a => checkAnchor(root, a));
+      const missing = checked.some(c => c.state === 'missing');
+      const stale = checked.some(c => c.state === 'stale');
+      const check: ProposedLink['check'] = missing
+        ? 'missing'
+        : stale
+          ? 'stale'
+          : 'ok';
+      return {
+        ...l,
+        anchors: checked.map(c => c.anchor),
+        check,
+        // A link whose text no longer holds keeps only what the machine checks show.
+        ...(check !== 'ok' &&
+          l.confidence === 'confirmed' && {
+            confidence: machineConfidence(l),
+            reviewedBy: undefined,
+          }),
+      };
+    });
+    writeProposed(out, next);
+    return next;
   });
-  writeProposed(out, next);
-  return next;
 }
 
 /** Proposed links as data.json links (rule `agent`), witnessed by their first anchor in the source file. */
@@ -383,10 +479,10 @@ function readGraph(out: string): SavedGraph {
 }
 
 // data.json shows the current proposed links beside the ones its docs gave.
-function mirror(out: string, D: SavedGraph) {
+function mirror(out: string, D: SavedGraph, proposed = readProposed(out)) {
   D.links = [
     ...(D.links ?? []).filter(l => l.rule !== 'agent'),
-    ...asLinks(readProposed(out)),
+    ...asLinks(proposed),
   ];
-  writeGraph(join(out, 'data.json'), D);
+  writeFileAtomicSync(join(out, 'data.json'), JSON.stringify(D));
 }

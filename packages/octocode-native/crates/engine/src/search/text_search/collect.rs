@@ -3,7 +3,7 @@
 use super::file_search::{FileSearcher, build_searcher};
 use super::file_terms::FileTerms;
 use super::mode::{MatchWork, Mode, match_work, only_matching};
-use super::state::{CollectState, FileRec, Held};
+use super::state::{CollectResult, CollectState, FileRec, Held};
 use super::visit::WalkScope;
 use super::walk_rule::build_walk_builder;
 use super::{
@@ -14,8 +14,8 @@ use crate::types::{PatternSyntax, SearchContext, SearchSort, SourceValues, TextS
 use grep_matcher::Matcher;
 use grep_searcher::BinaryDetection;
 use ignore::WalkState;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 /// Per-worker collection buffer. Workers push into their own `Vec` and merge
 /// into the shared state on drop, after `build_parallel().run()` finishes,
@@ -70,7 +70,7 @@ pub(super) fn byte_ceiling(opts: &TextSearchOptions) -> u64 {
 /// writing into `state`. The walk stops at the next entry once `cancelled()`
 /// returns true or `state.stop` is raised, as it is once what it keeps
 /// passes `held`.
-pub(super) fn collect<M: Matcher + Sync>(
+pub(super) fn collect<M: Matcher + Clone + Send + Sync>(
     opts: &TextSearchOptions,
     (matcher, terms): (&M, &[M]),
     mode: Mode,
@@ -80,6 +80,22 @@ pub(super) fn collect<M: Matcher + Sync>(
 ) -> Result<()> {
     let (walk_builder, scope) = walk_scope(opts, mode, state, control)?;
     let scope = &scope;
+    if let Some(snapshot) = opts.walk_snapshot.as_deref()
+        && !Path::new(&opts.path).is_file()
+    {
+        collect_from_snapshot(
+            snapshot,
+            scope,
+            &*path_filter,
+            (matcher, terms),
+            mode,
+            (state, held),
+        );
+        if let Some(store) = opts.index_store.as_deref() {
+            store.flush();
+        }
+        return Ok(());
+    }
     let worker = || {
         let path_filter = Arc::clone(&path_filter);
         let mut worker_recs = WorkerRecs {
@@ -102,7 +118,375 @@ pub(super) fn collect<M: Matcher + Sync>(
         walk_builder.build_parallel().run(|| Box::new(worker()));
     }
     scope.record_unreadable_ignore_files();
+    if let Some(store) = opts.index_store.as_deref() {
+        store.flush();
+    }
     Ok(())
+}
+
+fn collect_from_snapshot<M: Matcher + Clone + Send + Sync>(
+    snapshot: &crate::search::walk::WalkSnapshot,
+    scope: &WalkScope<'_>,
+    path_filter: &dyn TextSearchPathFilter,
+    (matcher, terms): (&M, &[M]),
+    mode: Mode,
+    (state, held): (&CollectState, &Arc<Held>),
+) {
+    use crate::search::walk::{Probe, SkipReason, SnapshotStep};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let max_depth_usize = scope.opts.max_depth.map(|max| max as usize + 1);
+    let mut candidates = Vec::new();
+    let mut skip_deeper_than: Option<u32> = None;
+
+    for step in snapshot.steps() {
+        if scope.halted() {
+            break;
+        }
+        if let Some(cut) = skip_deeper_than {
+            if step.depth() > cut {
+                continue;
+            }
+            skip_deeper_than = None;
+        }
+        let depth_usize = step.depth() as usize;
+        if max_depth_usize.is_some_and(|max| depth_usize > max) {
+            continue;
+        }
+        match step {
+            SnapshotStep::Error { message, .. } => {
+                state.record_error(message.to_string());
+            }
+            SnapshotStep::LeftOut {
+                reason,
+                rel_path,
+                depth,
+                is_dir,
+                file_type,
+                ..
+            } => {
+                let path = snapshot.resolve(rel_path);
+                if *depth > 0 && scope.selection.prunes(&path, *is_dir) {
+                    if *is_dir {
+                        skip_deeper_than = Some(*depth);
+                    }
+                    continue;
+                }
+                match reason {
+                    SkipReason::Ignored => path_filter.skipped_ignored(&path, *is_dir),
+                    SkipReason::Hidden => path_filter.skipped_hidden(&path, *is_dir),
+                    SkipReason::Pruned => {
+                        let _ = path_filter.allows_entry(&path, *file_type);
+                    }
+                }
+                if *is_dir {
+                    skip_deeper_than = Some(*depth);
+                }
+            }
+            SnapshotStep::Entry {
+                rel_path,
+                depth,
+                file_type,
+            } => {
+                let path = snapshot.resolve(rel_path);
+                let is_dir = file_type.is_some_and(|ft| ft.is_dir());
+                if *depth > 0 && scope.selection.prunes(&path, is_dir) {
+                    if is_dir {
+                        skip_deeper_than = Some(*depth);
+                    }
+                    continue;
+                }
+                if !path_filter.allows_entry(&path, *file_type) {
+                    if is_dir && *depth > 0 {
+                        skip_deeper_than = Some(*depth);
+                    }
+                    continue;
+                }
+                scope.note_depth_cut(
+                    Probe {
+                        path: &path,
+                        depth: depth_usize,
+                        file_type: *file_type,
+                    },
+                    is_dir,
+                );
+                if max_depth_usize == Some(depth_usize) && is_dir {
+                    skip_deeper_than = Some(*depth);
+                    continue;
+                }
+                if file_type.is_some_and(|ft| ft.is_file()) {
+                    candidates.push(path);
+                } else if file_type.is_some_and(|ft| ft.is_symlink()) {
+                    path_filter.skipped_symlink(&path);
+                }
+            }
+        }
+    }
+
+    for msg in snapshot.unreadable_ignore_files() {
+        state.record_error(msg.clone());
+    }
+
+    if candidates.is_empty() || scope.halted() {
+        return;
+    }
+
+    let next = AtomicUsize::new(0);
+    let workers = crate::cpu::host().share().min(candidates.len());
+    struct StopOnUnwind<'a> {
+        stop: &'a std::sync::atomic::AtomicBool,
+        completed: bool,
+    }
+    impl Drop for StopOnUnwind<'_> {
+        fn drop(&mut self) {
+            if !self.completed {
+                self.stop.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    if workers <= 1 {
+        let run_single = || {
+            let mut unwind_guard = StopOnUnwind {
+                stop: &state.stop,
+                completed: false,
+            };
+            let mut worker_recs = WorkerRecs {
+                local: Vec::new(),
+                state,
+            };
+            let mut files = file_searcher(scope, mode, (matcher, terms), (&state.stop, held));
+            while let Some(path) = candidates.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if scope.halted() {
+                    break;
+                }
+                scope.search_entry(state, path, &mut files, &mut worker_recs);
+            }
+            unwind_guard.completed = true;
+        };
+        if let Err(panic) = crate::cpu::run_parallel(1, |_| run_single()) {
+            panic.resume_unwind();
+        }
+        return;
+    }
+
+    let order = lpt_candidate_order(&candidates, workers);
+    let slots: Vec<OnceLock<SlotOutcome>> =
+        (0..candidates.len()).map(|_| OnceLock::new()).collect();
+    let run_worker = || {
+        let mut unwind_guard = StopOnUnwind {
+            stop: &state.stop,
+            completed: false,
+        };
+        let worker_state = CollectState::new();
+        let mut worker_recs = WorkerRecs {
+            local: Vec::new(),
+            state: &worker_state,
+        };
+        let mut files = file_searcher(scope, mode, (matcher, terms), (&state.stop, held));
+        let mut seen_errors = 0u64;
+        while let Some(&walk_idx) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if scope.halted() {
+                break;
+            }
+            scope.search_entry(
+                &worker_state,
+                &candidates[walk_idx],
+                &mut files,
+                &mut worker_recs,
+            );
+            let rec = worker_recs.local.pop().map(Box::new);
+            let current_errors = worker_state.error_count.load(Ordering::Relaxed);
+            let first_error = if current_errors > seen_errors {
+                seen_errors = current_errors;
+                worker_state
+                    .first_error
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                    .map(String::into_boxed_str)
+            } else {
+                None
+            };
+            if rec.is_some() || first_error.is_some() {
+                let _ = slots[walk_idx].set(SlotOutcome { rec, first_error });
+            }
+        }
+        let snapshot = worker_state.snapshot();
+        unwind_guard.completed = true;
+        snapshot
+    };
+    let worker_snapshots = match crate::cpu::run_parallel(workers, |_| run_worker()) {
+        Ok(snapshots) => snapshots,
+        Err(panic) => panic.resume_unwind(),
+    };
+    for snapshot in worker_snapshots {
+        merge_worker_snapshot(state, snapshot);
+    }
+    assemble_walk_order_slots(state, slots);
+}
+
+/// Upper bound on candidate `symlink_metadata` probes for LPT scheduling so
+/// very large cold walks never pay an unbounded `lstat` pass up front.
+const MAX_LPT_STAT_CANDIDATES: usize = 16_384;
+
+struct SlotOutcome {
+    rec: Option<Box<FileRec>>,
+    first_error: Option<Box<str>>,
+}
+
+/// Longest-processing-time-first execution order over `candidates`: larger
+/// files run first so a late multi-megabyte file never becomes a single-worker
+/// tail straggler, while equal-sized files keep their ascending walk index.
+fn lpt_candidate_order(candidates: &[PathBuf], workers: usize) -> Vec<usize> {
+    let len = candidates.len();
+    let mut order: Vec<usize> = (0..len).collect();
+    if len <= 1 || len > MAX_LPT_STAT_CANDIDATES {
+        return order;
+    }
+    let sizes = candidate_sizes(candidates, workers);
+    order.sort_unstable_by(|&a, &b| {
+        let size_a = sizes.get(a).copied().unwrap_or(0);
+        let size_b = sizes.get(b).copied().unwrap_or(0);
+        size_b.cmp(&size_a).then_with(|| a.cmp(&b))
+    });
+    order
+}
+
+fn candidate_sizes(candidates: &[PathBuf], workers: usize) -> Vec<u64> {
+    let stat_len = |path: &Path| std::fs::symlink_metadata(path).map_or(0, |meta| meta.len());
+    if candidates.len() < 256 || workers <= 1 {
+        return candidates.iter().map(|path| stat_len(path)).collect();
+    }
+    let chunk_len = candidates.len().div_ceil(workers).max(1);
+    let chunks: Vec<&[PathBuf]> = candidates.chunks(chunk_len).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<std::sync::OnceLock<Vec<u64>>> = (0..chunks.len())
+        .map(|_| std::sync::OnceLock::new())
+        .collect();
+    if let Err(panic) = crate::cpu::run_parallel(chunks.len().min(workers), |_| {
+        while let Some((idx, chunk)) = {
+            let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            chunks.get(idx).map(|chunk| (idx, *chunk))
+        } {
+            let _ = results[idx].set(chunk.iter().map(|path| stat_len(path)).collect());
+        }
+    }) {
+        panic.resume_unwind();
+    }
+    let mut out = Vec::with_capacity(candidates.len());
+    for slot in results {
+        if let Some(part) = slot.into_inner() {
+            out.extend(part);
+        }
+    }
+    out
+}
+
+fn merge_worker_snapshot(state: &CollectState, snapshot: CollectResult) {
+    use std::sync::atomic::Ordering;
+
+    state
+        .files_searched
+        .fetch_add(snapshot.files_searched, Ordering::Relaxed);
+    state
+        .masked_spans
+        .fetch_add(snapshot.masked_spans, Ordering::Relaxed);
+    state
+        .bytes_searched
+        .fetch_add(snapshot.bytes_searched, Ordering::Relaxed);
+    state
+        .files_matched
+        .fetch_add(snapshot.files_matched, Ordering::Relaxed);
+    state
+        .submatches
+        .fetch_add(snapshot.submatches, Ordering::Relaxed);
+    state
+        .matched_lines
+        .fetch_add(snapshot.matched_lines, Ordering::Relaxed);
+    if snapshot.size_skipped {
+        state.size_skipped.store(true, Ordering::Relaxed);
+    }
+    for path in snapshot.binary_files {
+        state.record_binary(Path::new(&path));
+    }
+    if snapshot.skipped_binary_count > 0 {
+        state
+            .skipped_binary_count
+            .fetch_add(snapshot.skipped_binary_count, Ordering::Relaxed);
+        let mut shared = state
+            .skipped_binary_extensions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for group in snapshot.skipped_binary_extensions {
+            let (count, names) = shared.entry(group.extension).or_default();
+            *count = count.saturating_add(group.count);
+            names.extend(group.names);
+        }
+    }
+    state
+        .file_terms_dropped
+        .fetch_add(snapshot.file_terms_dropped, Ordering::Relaxed);
+    state
+        .depth_cut_dirs
+        .fetch_add(snapshot.depth_cut_dirs, Ordering::Relaxed);
+    state
+        .scope_left_out
+        .fetch_add(snapshot.scope_left_out, Ordering::Relaxed);
+    if snapshot.cancelled {
+        state.cancelled.store(true, Ordering::Relaxed);
+    }
+    state
+        .error_count
+        .fetch_add(u64::from(snapshot.error_count), Ordering::Relaxed);
+    state
+        .pattern_error_count
+        .fetch_add(u64::from(snapshot.pattern_error_count), Ordering::Relaxed);
+    state
+        .changed_error_count
+        .fetch_add(u64::from(snapshot.changed_error_count), Ordering::Relaxed);
+    for grown in snapshot.grown_files {
+        state.record_grown(Path::new(&grown.path), grown.bytes);
+    }
+    state
+        .test_files_excluded
+        .fetch_add(snapshot.test_code_excluded.files, Ordering::Relaxed);
+    state.test_lines_excluded.fetch_add(
+        u64::from(snapshot.test_code_excluded.lines),
+        Ordering::Relaxed,
+    );
+}
+
+fn assemble_walk_order_slots(state: &CollectState, slots: Vec<OnceLock<SlotOutcome>>) {
+    let mut ordered_recs = Vec::new();
+    let mut first_slot_error: Option<String> = None;
+    for slot in slots {
+        if let Some(outcome) = slot.into_inner() {
+            if first_slot_error.is_none()
+                && let Some(err) = outcome.first_error
+            {
+                first_slot_error = Some(err.into_string());
+            }
+            if let Some(rec) = outcome.rec {
+                ordered_recs.push(*rec);
+            }
+        }
+    }
+    if let Some(err) = first_slot_error {
+        let mut detail = state
+            .first_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if detail.is_none() {
+            *detail = Some(err);
+        }
+    }
+    if !ordered_recs.is_empty() {
+        state
+            .recs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(ordered_recs);
+    }
 }
 
 /// The walker a search of `opts` runs and what every worker reads while it
@@ -116,6 +500,20 @@ pub(super) fn walk_scope<'a>(
     // The walk takes this call's share of the process CPU budget
     // (`walk_builder`, `cpu`); the result is put in its order afterwards.
     let (walk_builder, rule, selection) = build_walk_builder(opts)?;
+    let spelled = super::rust_spelling(opts, &opts.pattern);
+    let judge_gate = super::judge_gate::JudgeGate::of(opts, &spelled);
+    let trigrams = if super::file_search::read_race_active() {
+        None
+    } else {
+        let avoids_written = super::judge_gate::JudgeGate::pattern_avoids_written(opts, &spelled);
+        crate::search::trigram_index::TrigramQuery::for_text_search(
+            opts,
+            &spelled,
+            judge_gate.gates(),
+            avoids_written,
+        )
+    };
+    let term_set = super::mode::build_term_set(opts, mode);
     let scope = WalkScope {
         opts,
         rule: rule.map(Arc::new),
@@ -133,10 +531,10 @@ pub(super) fn walk_scope<'a>(
         max_file_bytes: byte_ceiling(opts),
         keep_unmatched: mode == Mode::FilesWithoutMatch,
         file_terms: FileTerms::new(opts),
-        judge_gate: super::judge_gate::JudgeGate::of(
-            opts,
-            &super::rust_spelling(opts, &opts.pattern),
-        ),
+        judge_gate,
+        trigrams,
+        term_set,
+        settle_now: crate::stamp::settle_clock(),
         drains: false,
         open_gate: None,
     };
@@ -144,11 +542,13 @@ pub(super) fn walk_scope<'a>(
 }
 
 /// One worker's searchers for the files `scope` admits, stopped by `stop`,
-/// which they raise once what they keep passes `held`.
-pub(super) fn file_searcher<'a, M: Matcher>(
+/// which they raise once what they keep passes `held`. Clones `matcher` and
+/// `terms` per worker so each worker thread owns its regex scratch `Pool` slot
+/// without cross-thread mutex contention.
+pub(super) fn file_searcher<'a, M: Matcher + Clone>(
     scope: &'a WalkScope<'_>,
     mode: Mode,
-    (matcher, terms): (&'a M, &'a [M]),
+    (matcher, terms): (&M, &[M]),
     (stop, held): (&'a std::sync::atomic::AtomicBool, &'a Arc<Held>),
 ) -> FileSearcher<'a, M> {
     let opts = scope.opts;
@@ -161,7 +561,7 @@ pub(super) fn file_searcher<'a, M: Matcher>(
     };
     FileSearcher {
         opts,
-        matcher,
+        matcher: matcher.clone(),
         searcher: build_searcher(opts, context, BinaryDetection::quit(b'\x00')),
         prefix_searcher: None,
         context,
@@ -184,8 +584,12 @@ pub(super) fn file_searcher<'a, M: Matcher>(
         // the cut is the same on every run.
         cancelled: (!scope.drains).then_some(&*scope.cancelled),
         copy: scope.file_terms.is_some(),
-        terms,
+        terms: terms.to_vec(),
+        term_set: scope.term_set.as_ref(),
         gate: &scope.judge_gate,
         read: super::file_search::ReadDigest::new(opts.values.hashed()),
     }
 }
+
+#[cfg(test)]
+mod tests;

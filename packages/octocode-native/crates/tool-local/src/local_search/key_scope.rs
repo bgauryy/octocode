@@ -68,15 +68,20 @@ pub fn holds(path: &[Step], scope: &[Step]) -> bool {
 
 /// The lines of one document a scope keeps, and of them the lines that
 /// also hold members outside it.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ScopeLines {
     /// 1-based inclusive spans of the kept lines, merged, in line order.
-    spans: Vec<[u32; 2]>,
+    spans: std::sync::Arc<Vec<[u32; 2]>>,
     /// Kept lines where a member or element outside the scope starts too
     /// (a one-line object or array, a minified document): a line is kept
     /// whole, so a hit there may lie outside the scope.
     shared: Vec<u32>,
 }
+
+static STAMPED_SCOPES: octocode_tools_shared::page_memo::PageMemo<(
+    octocode_engine::stamp::SourceStamp,
+    std::sync::Arc<ScopeLines>,
+)> = octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// How each line stands to a scope, as the document scan tells it.
 struct LineJudge<'a> {
@@ -98,9 +103,10 @@ impl LineJudge<'_> {
             return;
         }
         let line = octocode_engine::num::saturating_u32(line);
-        match self.lines.spans.last_mut() {
+        let spans = std::sync::Arc::make_mut(&mut self.lines.spans);
+        match spans.last_mut() {
             Some([_, end]) if end.saturating_add(1) == line => *end = line,
-            _ => self.lines.spans.push([line, line]),
+            _ => spans.push([line, line]),
         }
         if outside {
             self.lines.shared.push(line);
@@ -150,6 +156,50 @@ fn scope_lines(scope: &[Step], path: &Path, text: &str) -> ScopeLines {
     judge.lines
 }
 
+fn cached_or_compute_scope_lines(
+    key_path: &str,
+    scope: &[Step],
+    path: &Path,
+    in_memory_bytes: Option<&[u8]>,
+) -> Option<std::sync::Arc<ScopeLines>> {
+    use octocode_engine::stamp::{SourceStamp, settle_clock};
+
+    let path_key = path.to_string_lossy();
+    let settled = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.file_type().is_file())
+        .and_then(|m| SourceStamp::settled(&m, settle_clock()));
+
+    if let Some(stamp) = settled
+        && let Some((cached_stamp, cached)) =
+            STAMPED_SCOPES.get(path_key.as_ref(), key_path, Clone::clone)
+        && cached_stamp == stamp
+    {
+        return Some(cached);
+    }
+
+    let text: std::borrow::Cow<'_, str> = match in_memory_bytes {
+        Some(bytes) => String::from_utf8_lossy(bytes),
+        None => std::borrow::Cow::Owned(document(path)?),
+    };
+    let computed = std::sync::Arc::new(scope_lines(scope, path, &text));
+
+    if let Some(stamp) = settled
+        && in_memory_bytes.is_none_or(|b| b.len() as u64 == stamp.size)
+    {
+        let weight = std::mem::size_of::<(SourceStamp, ScopeLines)>()
+            + computed.spans.len() * std::mem::size_of::<[u32; 2]>()
+            + computed.shared.len() * std::mem::size_of::<u32>();
+        STAMPED_SCOPES.put(
+            path_key.into_owned(),
+            key_path.to_owned(),
+            weight,
+            (stamp, std::sync::Arc::clone(&computed)),
+        );
+    }
+    Some(computed)
+}
+
 /// The disclosure of the hits in `files` (paths under `output_root`) that lie
 /// on lines `key_path` keeps but shares with members outside it: their
 /// lines are kept whole, so they may lie outside the key path. `None` when
@@ -166,10 +216,10 @@ pub(super) fn shared_note(
         if !match_keys::is_keyed_path(&source) || paths.validate_read(&source).is_err() {
             continue;
         }
-        let Some(text) = document(&source) else {
+        let Some(scoped) = cached_or_compute_scope_lines(key_path, &scope, &source, None) else {
             continue;
         };
-        let shared = scope_lines(&scope, &source, &text).shared;
+        let shared = &scoped.shared;
         let on_shared = |line: u32, last: Option<u32>| {
             let at = shared.partition_point(|shared| *shared < line);
             shared
@@ -207,16 +257,30 @@ fn document(path: &Path) -> Option<String> {
         .map(|source| String::from_utf8_lossy(&source.bytes).into_owned())
 }
 
-/// The engine scope of `keyPath`: JSON and TOML files only, each kept to
+/// The engine scope of `keyPath`: JSON, TOML, and YAML files, each kept to
 /// the lines of the value at the key path.
 pub(super) fn line_scope(key_path: &str) -> LineScope {
+    let key_owned = std::sync::Arc::<str>::from(key_path);
     let scope = std::sync::Arc::new(steps(key_path));
+    let key_for_path = std::sync::Arc::clone(&key_owned);
+    let scope_for_path = std::sync::Arc::clone(&scope);
+    let key_for_bytes = key_owned;
+    let scope_for_bytes = scope;
     LineScope {
         holds: std::sync::Arc::new(match_keys::is_keyed_path),
         spans: std::sync::Arc::new(move |path: &Path| {
-            let text = document(path).unwrap_or_default();
-            std::sync::Arc::new(scope_lines(&scope, path, &text).spans)
+            cached_or_compute_scope_lines(&key_for_path, &scope_for_path, path, None).map_or_else(
+                || std::sync::Arc::new(Vec::new()),
+                |s| std::sync::Arc::clone(&s.spans),
+            )
         }),
+        spans_of_bytes: Some(std::sync::Arc::new(move |path: &Path, bytes: &[u8]| {
+            cached_or_compute_scope_lines(&key_for_bytes, &scope_for_bytes, path, Some(bytes))
+                .map_or_else(
+                    || std::sync::Arc::new(Vec::new()),
+                    |s| std::sync::Arc::clone(&s.spans),
+                )
+        })),
     }
 }
 

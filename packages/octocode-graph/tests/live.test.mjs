@@ -49,7 +49,11 @@ for (const [script, args] of Object.entries({
     const options = {
       cwd,
       encoding: 'utf8',
-      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: join(cwd, 'absent-cli') },
+      env: {
+        ...process.env,
+        OCTOCODE_HOME: HOME,
+        OCTOCODE_CLI: join(cwd, 'absent-cli'),
+      },
     };
     const direct = spawnSync(
       process.execPath,
@@ -506,7 +510,11 @@ test('an incompatible CLI stops before listing files or building a chunk', () =>
     [join(here, 'commands', 'build.ts'), root, '--out', root],
     {
       encoding: 'utf8',
-      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: `${process.execPath} ${cli}` },
+      env: {
+        ...process.env,
+        OCTOCODE_HOME: HOME,
+        OCTOCODE_CLI: `${process.execPath} ${cli}`,
+      },
     }
   );
   assert.notEqual(r.status, 0);
@@ -529,7 +537,12 @@ test('a refused file listing stops with the native cause', () => {
     {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: cli, TEST_REFUSE_LIST: '1' },
+      env: {
+        ...process.env,
+        OCTOCODE_HOME: HOME,
+        OCTOCODE_CLI: cli,
+        TEST_REFUSE_LIST: '1',
+      },
     }
   );
   assert.notEqual(run.status, 0);
@@ -578,7 +591,12 @@ test('a graph without an advertised LSP tool keeps its calls and skips confirmat
     {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: cli, TEST_NO_LSP: '1' },
+      env: {
+        ...process.env,
+        OCTOCODE_HOME: HOME,
+        OCTOCODE_CLI: cli,
+        TEST_NO_LSP: '1',
+      },
     }
   );
   assert.equal(run.status, 0, run.stderr);
@@ -611,7 +629,11 @@ test('the headless run streams rows whose fold is data.json, and every node and 
     {
       encoding: 'utf8',
       cwd: root,
-      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: `${process.execPath} ${cli}` },
+      env: {
+        ...process.env,
+        OCTOCODE_HOME: HOME,
+        OCTOCODE_CLI: `${process.execPath} ${cli}`,
+      },
     }
   );
   assert.equal(r.status, 0, r.stderr);
@@ -781,7 +803,11 @@ test('the stitched graph answers a query before the first LSP probe and publishe
   const result = spawnSync(
     process.execPath,
     ['--input-type=module', '-e', source],
-    { cwd: root, encoding: 'utf8', env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: cli } }
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: cli },
+    }
   );
   assert.equal(result.status, 0, result.stderr);
 });
@@ -814,7 +840,11 @@ for (const script of ['commands/build.ts', 'commands/serve.ts']) {
             value,
           ],
           {
-            env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: join(root, 'missing-cli') },
+            env: {
+              ...process.env,
+              OCTOCODE_HOME: HOME,
+              OCTOCODE_CLI: join(root, 'missing-cli'),
+            },
             encoding: 'utf8',
           }
         );
@@ -842,7 +872,11 @@ for (const script of ['commands/build.ts', 'commands/serve.ts']) {
           : []),
       ],
       {
-        env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: join(root, 'missing-cli') },
+        env: {
+          ...process.env,
+          OCTOCODE_HOME: HOME,
+          OCTOCODE_CLI: join(root, 'missing-cli'),
+        },
         encoding: 'utf8',
       }
     );
@@ -928,7 +962,11 @@ test('concurrent builds record complete tool events in their own result director
   const child = spawnSync(
     process.execPath,
     ['--input-type=module', '-e', source],
-    { cwd: root, env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: cli }, encoding: 'utf8' }
+    {
+      cwd: root,
+      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: cli },
+      encoding: 'utf8',
+    }
   );
   assert.equal(child.status, 0, child.stderr);
 });
@@ -973,7 +1011,11 @@ for (const script of ['commands/build.ts', 'commands/serve.ts']) {
           ...args,
         ],
         {
-          env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: join(root, 'missing-cli') },
+          env: {
+            ...process.env,
+            OCTOCODE_HOME: HOME,
+            OCTOCODE_CLI: join(root, 'missing-cli'),
+          },
           encoding: 'utf8',
         }
       );
@@ -1086,13 +1128,85 @@ test('a listing outside the workspace root resolves its paths against the root i
   const project = join(outside, 'clone');
   const script = join(outside, 'fake-cli.mjs');
   // The engine answers a path in an allowed root outside the workspace with that root and paths relative to it.
-  writeFileSync(script, `
+  writeFileSync(
+    script,
+    `
     const tool = process.argv[2];
     if (tool === 'config') { console.log(JSON.stringify({ key: 'WORKSPACE_ROOT', value: '/elsewhere/workspace' })); process.exit(0); }
     console.log(JSON.stringify({ results: [{ index: 0, data: { root: ${JSON.stringify(outside)}, files: [{ dir: 'clone', files: ['a.ts'] }, { dir: 'clone/src', files: ['b.ts'] }] } }] }));
-  `);
+  `
+  );
   const source = `import { listFiles } from ${JSON.stringify(new URL('../src/runtime/pipeline.ts', import.meta.url).href)}; console.log(JSON.stringify(await listFiles(${JSON.stringify(project)}, () => {})));`;
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8', env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: `${process.execPath} ${script}` } });
+  const child = spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', source],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        OCTOCODE_HOME: HOME,
+        OCTOCODE_CLI: `${process.execPath} ${script}`,
+      },
+    }
+  );
   assert.equal(child.status, 0, child.stderr);
   assert.deepEqual(JSON.parse(child.stdout), ['a.ts', 'src/b.ts']);
+});
+
+test('WebSocket decoder rejects oversized headers immediately, enforces RFC 6455 framing, and safeRelativeFile blocks traversal', async () => {
+  const { safeRelativeFile } = await import('../src/runtime/pipeline.ts');
+  const { splitCliOverride } = await import('../src/runtime/lib.ts');
+
+  // 64-bit masked header claiming 1 GiB fails immediately on the 10-byte header without buffering payload.
+  const errs = [];
+  const hugeHeader = Buffer.alloc(14);
+  hugeHeader[0] = 0x81;
+  hugeHeader[1] = 0x80 | 127;
+  hugeHeader.writeBigUInt64BE(1024n * 1024n * 1024n, 2);
+  const feed = decoder(
+    {
+      onMessage: () => {},
+      onControl: () => {},
+      onError: e => errs.push(e.message),
+    },
+    1024
+  );
+  feed(hugeHeader);
+  feed(clientFrame('ignored-after-error'));
+  assert.deepEqual(errs, ['WebSocket payload exceeds limit']);
+
+  // Unexpected continuation frame and RSV bits are rejected.
+  const badCont = [];
+  decoder({
+    onMessage: () => {},
+    onControl: () => {},
+    onError: e => badCont.push(e.message),
+  })(clientFrame('orphan', { opcode: 0 }));
+  assert.deepEqual(badCont, ['unexpected continuation frame']);
+
+  const badRsv = [];
+  const rsvFrame = Buffer.from([0x91, 0x80, 1, 2, 3, 4]);
+  decoder({
+    onMessage: () => {},
+    onControl: () => {},
+    onError: e => badRsv.push(e.message),
+  })(rsvFrame);
+  assert.deepEqual(badRsv, ['reserved WebSocket bits are unsupported']);
+
+  // safeRelativeFile keeps valid inner paths and blocks absolute or `..` traversal.
+  assert.equal(safeRelativeFile('/repo/root', 'src/index.ts'), 'src/index.ts');
+  assert.throws(
+    () => safeRelativeFile('/repo/root', '../etc/passwd'),
+    /stay inside/
+  );
+  assert.throws(
+    () => safeRelativeFile('/repo/root', '/etc/passwd'),
+    /relative path/
+  );
+
+  // splitCliOverride preserves quoted paths with spaces.
+  assert.deepEqual(
+    splitCliOverride('"/opt/My Node/bin/node" "/path with spaces/cli.cjs"'),
+    ['/opt/My Node/bin/node', '/path with spaces/cli.cjs']
+  );
 });

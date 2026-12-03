@@ -75,7 +75,7 @@ pub fn external_ignore_inputs_with(root: &Path, global: GlobalIgnore) -> Vec<Pat
     }
     inputs.extend(real.ancestors().filter_map(git_exclude_file));
     inputs.extend(global.inputs());
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::with_hasher(foldhash::fast::FixedState::default());
     inputs.retain(|path| seen.insert(path.clone()));
     inputs
 }
@@ -94,7 +94,7 @@ pub struct IgnoreRules {
     outer_git: bool,
     global: PerRepository,
     /// The rules in force in each directory at or below the root, by path.
-    inner: RwLock<HashMap<PathBuf, Arc<Chain>>>,
+    inner: RwLock<HashMap<PathBuf, Arc<Chain>, foldhash::fast::FixedState>>,
 }
 
 /// The rules of one directory at or below the root and of each directory
@@ -150,6 +150,7 @@ impl IgnoreRules {
 
     /// The chain of `dir` with `level` its own rules, kept for the walk.
     fn chained(&self, dir: &Path, level: Level) -> Arc<Chain> {
+        let dir_is_root = level.has_git;
         let mut levels = vec![Arc::new(level)];
         if let Some(parent) = dir
             .parent()
@@ -158,7 +159,9 @@ impl IgnoreRules {
             levels.extend(self.chain(parent).levels.iter().cloned());
         }
         let any_git = self.outer_git || levels.iter().any(|level| level.has_git);
-        let global = any_git.then(|| self.global.for_entries_of(dir)).flatten();
+        let global = any_git
+            .then(|| self.global.for_entries_of_known(dir, Some(dir_is_root)))
+            .flatten();
         Arc::clone(
             self.inner
                 .write()
@@ -401,7 +404,9 @@ impl<'a> Verdicts<'a> {
 
 /// The last line of `file` that spells `pattern` (later rules win).
 fn rule_line(file: &Path, pattern: &str) -> Option<usize> {
-    let text = std::fs::read_to_string(file).ok()?;
+    let text = octocode_io::read::read_string_limited(file, 4 * 1024 * 1024)
+        .ok()
+        .flatten()?;
     text.lines()
         .enumerate()
         .filter(|(_, line)| line.trim_end() == pattern)

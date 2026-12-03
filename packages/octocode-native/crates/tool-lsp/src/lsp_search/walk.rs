@@ -13,7 +13,7 @@
 //! collected as data.
 
 use super::failure::LspFailure;
-use octocode_engine::lsp::client::NativeLspClient;
+use octocode_lsp::client::NativeLspClient;
 use serde_json::Value;
 
 mod bfs;
@@ -43,17 +43,45 @@ pub(super) use {
     request::class_uses_warning,
 };
 
-/// Distinct nodes one walk call expands toward (roots included): a page of
-/// the walk, not a limit on it (`depth` has no maximum; the request sets
-/// it). Past it, edges to new nodes below the anchor wait for the next page
-/// and the anchor's own results stay listed but unexpanded; each such
-/// parent carries a resumable continuation that walks its remaining levels,
-/// so every node stays reachable.
+/// Baseline hierarchy page bounds at the default response character window.
 pub(super) const MAX_HIERARCHY_NODES: usize = 200;
-/// Results kept per expanded node below the anchor on one page; a wider node
-/// resumes as the anchor of its own continuation, where every result is kept
-/// (the anchor's results are paged, never cut).
+/// Baseline per-node fan-out below the anchor at the default response window.
 pub(super) const MAX_HIERARCHY_FAN_OUT: usize = 50;
+
+/// Page bounds of one hierarchy walk, scaled proportionally to the caller's
+/// response character window (`charLimit` / `response_window`) rather than
+/// fixed literals. Every overflow remains resumable via executable
+/// continuations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HierarchyBounds {
+    pub(super) max_nodes: usize,
+    pub(super) max_fan_out: usize,
+}
+
+impl Default for HierarchyBounds {
+    fn default() -> Self {
+        Self {
+            max_nodes: MAX_HIERARCHY_NODES,
+            max_fan_out: MAX_HIERARCHY_FAN_OUT,
+        }
+    }
+}
+
+impl HierarchyBounds {
+    #[must_use]
+    pub(super) fn for_window(char_budget: usize) -> Self {
+        let default_window =
+            octocode_runtime_base::response::page_windows::page_budget(None).max(1);
+        let max_nodes =
+            (char_budget.saturating_mul(MAX_HIERARCHY_NODES) / default_window).clamp(50, 2_000);
+        let max_fan_out =
+            (char_budget.saturating_mul(MAX_HIERARCHY_FAN_OUT) / default_window).clamp(25, 500);
+        Self {
+            max_nodes,
+            max_fan_out,
+        }
+    }
+}
 
 /// One hierarchy expansion request kind.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,6 +148,7 @@ pub(super) struct Resume {
 
 #[derive(Debug, Default)]
 pub(super) struct HierarchyWalk {
+    pub(super) bounds: HierarchyBounds,
     pub(super) edges: Vec<HierarchyEdge>,
     pub(super) failures: Vec<LspFailure>,
     /// Edges to new nodes dropped by [`MAX_HIERARCHY_NODES`].

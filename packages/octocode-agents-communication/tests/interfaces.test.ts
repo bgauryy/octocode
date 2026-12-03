@@ -4,10 +4,10 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import manifest from '../package.json' with { type: 'json' };
 import { createCommunicationCli } from '../dist/cli.js';
-import { commandHelp, parseCommandInput } from '@octocodeai/mcp-to-cli';
+const { commandHelp, parseCommandInput } = await import('@octocodeai/mcp-to-cli').catch(() => import('../../mcp-to-cli/dist/index.js'));
 import type { JsonRecord } from './json-record.ts';
 import { execFileSync, root, tempWorkspace } from './helpers.ts';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 const { catalog } = await import('../dist/runtime.js');
 const entry = join(root, 'bin/octocode-agents-communication.mjs');
 const launch = (args: string[]): JsonRecord => JSON.parse(execFileSync(process.execPath, [entry, '/cli', ...args, '--json'], { encoding: 'utf8', timeout: 10000 }));
@@ -107,3 +107,17 @@ test('streaming CLI emits no extra result frame after MCP EOF', t => {
   const output = execFileSync(process.execPath, [entry, '/cli', 'mcp', '--managed', '--vendor', 'generic', '--name', 'stream', '--workspace', workspace, '--database', join(workspace, 'db.sqlite'), '--json'], { input: '', encoding: 'utf8', timeout: 10000 });
   assert.equal(output, '');
 });
+
+test('published dist bundles and declarations contain no non-node bare imports', () => {
+  const dist = join(root, 'dist');
+  const bareImport = /(?:^|[\r\n;])\s*(?:import|export)\s+(?:type\s+)?(?:[^;\r\n]*?\s+from\s+)?['"](?!node:|\.\.?\/)([^'"]+)['"]/g;
+  const leaks: string[] = [];
+  for (const rel of readdirSync(dist, { recursive: true, encoding: 'utf8' })) {
+    if (!rel.endsWith('.d.ts') && !rel.endsWith('.js')) continue;
+    const text = readFileSync(join(dist, rel), 'utf8');
+    for (const match of text.matchAll(bareImport)) leaks.push(`${rel} -> ${match[1]}`);
+  }
+  assert.deepEqual(leaks, []);
+  assert.equal(readdirSync(join(dist, 'types')).includes('mcp-to-cli'), false);
+});
+

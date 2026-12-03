@@ -38,7 +38,7 @@ impl StartLines {
 
 /// Every analysis's documents, by [`Analysis`], digest and path; a text no
 /// analysis can read is kept as `None`, so it is not tried again either.
-static DOCUMENTS: PageMemo<Option<Arc<GraphFactsDocument>>> = PageMemo::new();
+static DOCUMENTS: PageMemo<Option<Arc<GraphFactsDocument>>> = PageMemo::reusable();
 
 /// What a kept document was extracted for.
 enum Analysis<'a> {
@@ -53,7 +53,7 @@ enum Analysis<'a> {
 
 impl Analysis<'_> {
     fn extract(&self, source: &str, path: &str) -> Option<GraphFactsDocument> {
-        use octocode_engine::signatures as engine;
+        use octocode_syntax::signatures as engine;
         match self {
             Self::Declarations(Some(extension)) => {
                 engine::extract_declarations_document_with_extension(source, path, extension)
@@ -135,7 +135,7 @@ pub fn graph_facts(source: &str, path: &str) -> Option<Arc<GraphFactsDocument>> 
 }
 
 /// The declarations of `source` whose `extends` / `implements` clause names
-/// `name`, with those edges ([`octocode_engine::signatures::extract_named_heritage`]);
+/// `name`, with those edges ([`octocode_syntax::signatures::extract_named_heritage`]);
 /// `None` when only the whole facts can tell.
 pub fn named_heritage(source: &str, path: &str, name: &str) -> Option<Arc<GraphFactsDocument>> {
     Analysis::NamedHeritage(name).of(source, path)

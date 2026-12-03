@@ -54,7 +54,7 @@ impl Operation<'_, '_> {
             && importers::SiteProof::of(self.language_id) == importers::SiteProof::DefinitionChain
             && self.client.documents_sent() != sent_before
         {
-            let (again, _, _) = octocode_engine::lsp::client::asked_again(get_spelled_locations(
+            let (again, _, _) = octocode_lsp::client::asked_again(get_spelled_locations(
                 self.client,
                 self.snippet_policy,
                 self.cancel,
@@ -84,7 +84,7 @@ impl Operation<'_, '_> {
             None
         } else {
             let declared = self.declarations().await?;
-            let undeclared = |snippet: &octocode_engine::lsp::types::LspCodeSnippet| {
+            let undeclared = |snippet: &octocode_lsp::types::LspCodeSnippet| {
                 !declared.contains(&site_start(snippet))
             };
             found.retain(undeclared);
@@ -211,7 +211,7 @@ impl Operation<'_, '_> {
         declared: Option<&HashSet<(String, u32, u32)>>,
         seen: &mut HashSet<String>,
         failures: &mut RequestFailures,
-    ) -> Result<Vec<octocode_engine::lsp::types::LspCodeSnippet>, LspFailure> {
+    ) -> Result<Vec<octocode_lsp::types::LspCodeSnippet>, LspFailure> {
         let request = |anchor: &importers::Anchor| {
             let (path, line, character) = (anchor.path.clone(), anchor.line, anchor.character);
             async move {
@@ -321,7 +321,7 @@ impl Operation<'_, '_> {
                 known_files,
                 window: WindowRequest::of(self.query),
                 proof: importers::SiteProof::of(self.language_id),
-                reads_imports: octocode_engine::lsp::family::is_typescript_family(self.language_id),
+                reads_imports: octocode_lsp::family::is_typescript_family(self.language_id),
             },
         )
         .await
@@ -335,7 +335,7 @@ impl Operation<'_, '_> {
 /// far, so each page keeps the files of its own window, and the anchor's on the
 /// first page: every file is listed once.
 fn keep_this_pages_answer(
-    found: &mut Vec<octocode_engine::lsp::types::LspCodeSnippet>,
+    found: &mut Vec<octocode_lsp::types::LspCodeSnippet>,
     index_backed: Option<&Importers>,
     anchor_file: &str,
     later_window: bool,

@@ -474,7 +474,7 @@ fn uses_in_code(symbol: &str, file: &str, question: Question) -> bool {
             return Some(true);
         };
         Some(
-            octocode_engine::lsp::resolver::code_occurrences(file, &text, symbol).is_none_or(
+            octocode_lsp::resolver::code_occurrences(file, &text, symbol).is_none_or(
                 |occurrences| {
                     !occurrences.lines.is_empty()
                         && question.may_answer(symbol, file, &text, &occurrences)

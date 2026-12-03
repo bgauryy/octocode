@@ -207,7 +207,7 @@ impl<'a, 'b, 'c> Input<'a, 'b, 'c> {
             .take(len)
             .map_err(|_| invalid("truncated source string"))?;
         let value =
-            std::str::from_utf8(value).map_err(|_| invalid("source string is not UTF-8"))?;
+            simdutf8::basic::from_utf8(value).map_err(|_| invalid("source string is not UTF-8"))?;
         self.budget.string(value)
     }
     pub(super) fn finish(&self) -> Result<(), SourceError> {

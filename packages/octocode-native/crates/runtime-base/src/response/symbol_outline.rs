@@ -111,6 +111,13 @@ fn enclosing_rows(rows: &[Value]) -> Vec<Option<usize>> {
         };
         match stack.iter().rposition(|&ancestor| names(ancestor)) {
             Some(position) => {
+                #[cfg_attr(
+                    octocode_clippy_ratchet,
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "Pop closed sibling scopes off the ancestor stack; drops no outline row"
+                    )
+                )]
                 stack.truncate(position + 1);
                 enclosing.push(Some(stack[position]));
             }

@@ -139,7 +139,7 @@ impl<'a> Cursor<'a> {
 
     fn text(&mut self) -> Result<&'a str, ScipError> {
         let at = self.at;
-        std::str::from_utf8(self.payload()?).map_err(|_| ScipError::Utf8 { at })
+        simdutf8::basic::from_utf8(self.payload()?).map_err(|_| ScipError::Utf8 { at })
     }
 
     fn skip(&mut self, wire: u64) -> Result<(), ScipError> {

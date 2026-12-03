@@ -56,7 +56,7 @@ pub(super) fn judge_rows(data: &mut Value, sources: &RowSources<'_>, places: Nam
     judge_rows_with(data, sources, places, &Known::default());
 }
 
-/// [`judge_rows`], each judged source taken from `known` when it holds the
+/// `judge_rows`, each judged source taken from `known` when it holds the
 /// row's file, else read and judged now and kept in `known`.
 pub(super) fn judge_rows_with(
     data: &mut Value,

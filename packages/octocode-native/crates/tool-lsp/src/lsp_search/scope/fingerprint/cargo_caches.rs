@@ -1,6 +1,6 @@
 //! Which Cargo cache directories rust-analyzer leaves out
 //! ([`UnloadedCargoCaches`]).
-use octocode_engine::lsp::workspace::{CACHEDIR_TAG, UnloadedCargoCaches};
+use octocode_lsp::workspace::{CACHEDIR_TAG, UnloadedCargoCaches};
 use std::path::Path;
 
 fn write(root: &Path, relative: &str, content: &str) {

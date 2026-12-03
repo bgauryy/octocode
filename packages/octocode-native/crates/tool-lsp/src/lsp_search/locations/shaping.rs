@@ -147,14 +147,34 @@ pub(in super::super) async fn judge_content(
             judged.push(None);
             continue;
         };
-        let text = files.judge(&source.content, std::path::Path::new(&path), |digest| {
-            octocode_tools_shared::judged_rows::judged(
+        let file_path = std::path::Path::new(&path);
+        let settled = std::fs::symlink_metadata(file_path)
+            .ok()
+            .filter(|meta| u64::try_from(source.content.len()).ok() == Some(meta.len()))
+            .and_then(|meta| {
+                octocode_engine::stamp::SourceStamp::settled(
+                    &meta,
+                    octocode_engine::stamp::settle_clock(),
+                )
+            });
+        let text = if settled.is_some() {
+            let judged_arc = octocode_tools_shared::judged_rows::judged_text_cached_at(
                 &source.content,
-                digest,
-                std::path::Path::new(&path),
+                file_path,
                 security,
-            )
-        });
+            );
+            files.judged_whole(file_path);
+            judged_arc
+        } else {
+            files.judge(&source.content, file_path, |digest| {
+                octocode_tools_shared::judged_rows::judged(
+                    &source.content,
+                    digest,
+                    file_path,
+                    security,
+                )
+            })
+        };
         let mut line = first;
         let mut out = String::with_capacity(content.len());
         for record in content.split_inclusive('\n') {
@@ -164,7 +184,7 @@ pub(in super::super) async fn judge_content(
             }
             let body = record.trim_end_matches(['\n', '\r']);
             // A window cut from the view a read serves is judged already.
-            if body.contains(octocode_engine::security::REDACTION_PREFIX) {
+            if body.contains(octocode_security::REDACTION_PREFIX) {
                 out.push_str(record);
             } else {
                 out.push_str(&text.fragment(line, None, body).0);

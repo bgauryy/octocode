@@ -12,12 +12,13 @@ import {
   existsSync,
   linkSync,
   readFileSync,
+  renameSync,
   rmSync,
   utimesSync,
-  writeFileSync,
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { atomicTempPath, writeFileAtomicSync } from './out-lock.ts';
 import { CHUNK_DATA } from './section.ts';
 import { planChunks } from './plan.ts';
 import { chunkFreshness } from './verify.ts';
@@ -338,20 +339,27 @@ async function rerun(
   for (const c of state.chunks)
     emit({ type: 'chunk-reset', id: c.id, files: resetFiles(c, state, []) });
   const listed: string[] = [];
-  // A `skeleton` event carries one listing page's files.
-  const D = await runPipeline({
-    root,
-    out,
-    opts,
-    signal,
-    publish,
-    cache,
-    emit: e => {
-      if (e.type === 'skeleton') listed.push(...(e as SkeletonEvent).files);
-      emit(e);
-    },
-  });
-  writeFileSync(
+  const staged = stagePrevious(out);
+  let D: GraphData;
+  try {
+    // A `skeleton` event carries one listing page's files.
+    D = await runPipeline({
+      root,
+      out,
+      opts,
+      signal,
+      publish,
+      cache,
+      emit: e => {
+        if (e.type === 'skeleton') listed.push(...(e as SkeletonEvent).files);
+        emit(e);
+      },
+    });
+    staged.commit();
+  } finally {
+    staged.cleanup();
+  }
+  writeFileAtomicSync(
     join(out, LISTING),
     JSON.stringify(
       [...new Set(listed)].filter(p => !p.startsWith('..')).filter(state.keep)
@@ -384,11 +392,12 @@ async function unchanged(
     utimesSync(join(out, 'data.json'), now, now);
     return state.D;
   }
+  keepPrevious(out);
   state.D.links = docs.links;
   state.D.unresolvedLinks = docs.unresolved;
   state.D.uncoveredFiles = found.files.filter(p => !chunkOf(p, state.chunks));
   writeGraph(join(out, 'data.json'), state.D);
-  writeFileSync(join(out, LISTING), JSON.stringify(found.files));
+  writeFileAtomicSync(join(out, LISTING), JSON.stringify(found.files));
   return state.D;
 }
 
@@ -443,23 +452,48 @@ async function restitch(
           run: false,
           note: `refresh: LSP not rerun (lsp ${opts.lsp}); calls are graph-only`,
         };
-  await finishRun(D, ctx, phase, lsp);
-  writeFileSync(join(out, LISTING), JSON.stringify(found.files));
+  const staged = stagePrevious(out);
+  try {
+    await finishRun(D, ctx, phase, lsp);
+    staged.commit();
+  } finally {
+    staged.cleanup();
+  }
+  writeFileAtomicSync(join(out, LISTING), JSON.stringify(found.files));
   return D;
 }
 
-// The graph this refresh replaces stays as previous.json, for `octocode-graph diff <out>`. A hard link costs no copy:
-// writeGraph renames a new file over data.json, so the old content lives on under the second name.
-function keepPrevious(out: string) {
+// Stages the current data.json into a UUID temp sibling and atomically renames it onto previous.json only after
+// the replacement graph succeeds, so no-op or failed refreshes never clobber previous.json.
+function stagePrevious(out: string) {
   const current = join(out, 'data.json');
   const previous = join(out, 'previous.json');
-  rmSync(previous, { force: true });
+  const temp = atomicTempPath(previous);
   try {
-    linkSync(current, previous);
+    linkSync(current, temp);
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'EXDEV'))
       throw error;
-    copyFileSync(current, previous);
+    copyFileSync(current, temp);
+  }
+  let committed = false;
+  return {
+    commit() {
+      renameSync(temp, previous);
+      committed = true;
+    },
+    cleanup() {
+      if (!committed) rmSync(temp, { force: true });
+    },
+  };
+}
+
+function keepPrevious(out: string) {
+  const staged = stagePrevious(out);
+  try {
+    staged.commit();
+  } finally {
+    staged.cleanup();
   }
 }
 
@@ -496,7 +530,6 @@ async function refreshResult({
   recordRun(root, out, text => emit({ type: 'note', level: 'warn', text }));
   const contract = await prepareGraphRun();
   const state = loadResult(out, opts);
-  keepPrevious(out);
   state.extensions = contract.extensions;
   const options = state.options;
   const detected = await detect(state, {
@@ -510,7 +543,16 @@ async function refreshResult({
     added: detected.added,
     removed: detected.removed,
   };
-  if (detected.plan.length || state.D.coverage.bindingScope !== 'repository') {
+  const hasTreeChange = Boolean(
+    detected.plan.length ||
+    detected.changed.size ||
+    detected.added.length ||
+    detected.removed.length
+  );
+  if (
+    detected.plan.length ||
+    (hasTreeChange && state.D.coverage.bindingScope !== 'repository')
+  ) {
     const D = await rerun(state, {
       root,
       out,

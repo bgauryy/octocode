@@ -82,9 +82,9 @@ fn a_recorded_clone_scope_rides_on_a_path_it_excludes() {
     );
 
     let git_dir = octocode_engine::search::walk::checkout_git_dir(&sparse).expect("git dir");
-    crate::gh_git::clone_scope::write_record(
+    crate::clone_scope::write_record(
         &git_dir,
-        &crate::gh_git::clone_scope::CloneRecord {
+        &crate::clone_scope::CloneRecord {
             owner: "o".into(),
             repo: "r".into(),
             commit_sha: "6ecc29b9c8c84d08a7e860f7f69c22b113b480ea".into(),

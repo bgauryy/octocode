@@ -159,7 +159,7 @@ impl<'a> AdmittedSource<'a> {
     pub fn text(&self) -> &str {
         &self.text
     }
-    /// This source as a read shows it ([`crate::structural::JudgeText`]):
+    /// This source as a read shows it (`octocode_syntax::structural::JudgeText`):
     /// each of `hidden` (ascending, disjoint byte ranges of its text, each
     /// with the text a read shows in its place: a placeholder and the line
     /// breaks it keeps) replaced by that text, and the source admitted as the
@@ -171,7 +171,7 @@ impl<'a> AdmittedSource<'a> {
     /// place, its letters and digits first, then `x`, line breaks kept, so
     /// what a hidden value sits in (a string, a name) parses as it did.
     /// Returns the shown text too: what a match's texts are restated from
-    /// ([`crate::structural::restore_texts`]).
+    /// (`octocode_syntax::structural::restore_texts`).
     #[must_use]
     pub fn judged(self, hidden: &[(std::ops::Range<usize>, String)]) -> (Self, String) {
         let mut shown = String::with_capacity(self.text.len());

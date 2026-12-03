@@ -10,6 +10,8 @@ pub struct Error {
     kind: ErrorKind,
 }
 
+const _: () = assert!(std::mem::size_of::<Error>() <= 40);
+
 /// Machine-readable cause of an [`Error`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -94,7 +96,8 @@ impl RpcError {
 
     /// `true` when the request may be re-sent as-is: ContentModified always;
     /// ServerCancelled only when the server set `data.retriggerRequest`.
-    pub(crate) fn is_retryable(&self) -> bool {
+    #[must_use]
+    pub fn is_retryable(&self) -> bool {
         match self.code {
             ErrorCode::ContentModified => true,
             ErrorCode::ServerCancelled => self
@@ -172,6 +175,8 @@ impl Display for ErrorCode {
 }
 
 impl Error {
+    #[cold]
+    #[inline(never)]
     pub fn new(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
@@ -181,6 +186,8 @@ impl Error {
 
     /// A peer-returned JSON-RPC error. The reason keeps code, message, and
     /// data so rendered output stays as informative as the raw error object.
+    #[cold]
+    #[inline(never)]
     pub fn rpc(error: RpcError) -> Self {
         let mut reason = format!("LSP error {}: {}", error.code, error.message);
         if let Some(data) = &error.data {
@@ -193,6 +200,8 @@ impl Error {
     }
 
     /// An error of the given kind.
+    #[cold]
+    #[inline(never)]
     pub fn with_kind(kind: ErrorKind, reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
@@ -201,6 +210,8 @@ impl Error {
     }
 
     /// A failed filesystem access, classified by its [`std::io::ErrorKind`].
+    #[cold]
+    #[inline(never)]
     pub fn io(error: &std::io::Error, reason: impl Into<String>) -> Self {
         let kind = match error.kind() {
             std::io::ErrorKind::NotFound => ErrorKind::NotFound,
@@ -210,6 +221,8 @@ impl Error {
         Self::with_kind(kind, reason)
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn timeout(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
@@ -217,6 +230,8 @@ impl Error {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn connection_closed(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
@@ -224,6 +239,8 @@ impl Error {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn resource_exhausted(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
@@ -232,6 +249,8 @@ impl Error {
     }
 
     /// The walk was stopped by its caller.
+    #[cold]
+    #[inline(never)]
     pub fn cancelled() -> Self {
         Self::with_kind(ErrorKind::Cancelled, "cancelled")
     }
@@ -241,7 +260,8 @@ impl Error {
     }
 
     /// The typed JSON-RPC error, when the peer returned one.
-    pub(crate) fn rpc_error(&self) -> Option<&RpcError> {
+    #[must_use]
+    pub fn rpc_error(&self) -> Option<&RpcError> {
         match &self.kind {
             ErrorKind::Rpc(error) => Some(error),
             _ => None,
@@ -263,6 +283,44 @@ impl From<crate::text::analysis::SourceError> for Error {
     fn from(source: crate::text::analysis::SourceError) -> Self {
         let reason = source.to_string();
         Self::with_kind(ErrorKind::SourceCorrespondence(Box::new(source)), reason)
+    }
+}
+
+impl From<octocode_security::Error> for Error {
+    fn from(error: octocode_security::Error) -> Self {
+        Self::new(error.to_string())
+    }
+}
+
+/// Why a graph scan failed. The two `languageGlobs` refusals are typed so the
+/// runtime maps them to their `errorCode` without reading message text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphScanError {
+    /// A `languageGlobs` pattern is malformed or over its limits.
+    InvalidGlob(String),
+    /// A `languageGlobs` key selects no single registered grammar.
+    UnsupportedLanguage(String),
+    /// Walking or reading the tree failed, including a caller's path check.
+    Failed(String),
+    Source(crate::text::analysis::SourceError),
+}
+
+impl std::fmt::Display for GraphScanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidGlob(message) => write!(f, "[ast.language.invalidGlob] {message}"),
+            Self::UnsupportedLanguage(message) => write!(f, "[ast.language.unsupported] {message}"),
+            Self::Failed(message) => f.write_str(message),
+            Self::Source(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for GraphScanError {}
+
+impl From<String> for GraphScanError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
     }
 }
 

@@ -22,7 +22,7 @@ pub(super) fn match_tier(candidate: &str, query: &str) -> u8 {
 /// The language id of a project-marker extension (`.rs` → `rust`), from the
 /// engine's grammar registry.
 pub(super) fn language_name(extension: &str) -> &'static str {
-    octocode_engine::signatures::languages::find_entry(extension.trim_start_matches('.'))
+    octocode_syntax::signatures::languages::find_entry(extension.trim_start_matches('.'))
         .and_then(|entry| entry.language_id)
         .unwrap_or("unknown")
 }
@@ -56,8 +56,8 @@ pub(super) fn binding_rank(kind: &str) -> u8 {
 
 /// The canonical files a references answer already names.
 pub(super) fn known_files(
-    found: &[octocode_engine::lsp::types::LspCodeSnippet],
-    recovered: &[octocode_engine::lsp::types::LspCodeSnippet],
+    found: &[octocode_lsp::types::LspCodeSnippet],
+    recovered: &[octocode_lsp::types::LspCodeSnippet],
 ) -> HashSet<String> {
     found
         .iter()
@@ -67,9 +67,7 @@ pub(super) fn known_files(
 }
 
 /// A location's canonical file and start position.
-pub(super) fn site_start(
-    snippet: &octocode_engine::lsp::types::LspCodeSnippet,
-) -> (String, u32, u32) {
+pub(super) fn site_start(snippet: &octocode_lsp::types::LspCodeSnippet) -> (String, u32, u32) {
     (
         super::super::scope::canonical_uri(&snippet.uri),
         snippet.range.start.line,
@@ -240,7 +238,7 @@ pub(in crate::lsp_search) fn directory_members(
     if directory_languages(directory, workspace_root).first() != Some(&".ts") {
         return None;
     }
-    let mut files = octocode_engine::lsp::config::member_projects_under(directory, workspace_root)
+    let mut files = octocode_lsp::config::member_projects_under(directory, workspace_root)
         .into_iter()
         .filter_map(|member| {
             let file = representative_source_for(&member.to_string_lossy(), ".ts")?;
@@ -434,7 +432,7 @@ impl Operation<'_, '_> {
     /// (`next.sourceDefinition`).
     async fn source_definition(
         &mut self,
-        found: &[octocode_engine::lsp::types::LspCodeSnippet],
+        found: &[octocode_lsp::types::LspCodeSnippet],
     ) -> Option<octocode_contract_types::LocalFetchQuery> {
         use super::super::build_output::{
             BuildOutput, declaration_lines, identifier_at, is_declaration_file,
@@ -526,7 +524,7 @@ impl Operation<'_, '_> {
     pub(super) async fn location_request(
         &self,
         request: LocationRequest,
-    ) -> Result<Vec<octocode_engine::lsp::types::LspCodeSnippet>, LspFailure> {
+    ) -> Result<Vec<octocode_lsp::types::LspCodeSnippet>, LspFailure> {
         get_locations(
             self.client,
             self.snippet_policy,

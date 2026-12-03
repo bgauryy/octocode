@@ -197,7 +197,7 @@ pub(super) fn tree_lead(
 /// as a whole word (`def` is not in `default`): where a parsed file's tree
 /// is compared with the query's shape.
 pub(super) fn anchor_line(q: MatchQuery<'_>, scope: &Scope, file: &std::path::Path) -> Option<u64> {
-    let anchors = octocode_engine::structural::query_anchors(None, q.rule().as_ref())?;
+    let anchors = octocode_syntax::structural::query_anchors(None, q.rule().as_ref())?;
     let source = scope.parse_source(file).ok().flatten()?;
     super::super::source::matched_text(file, &source)
         .ok()?

@@ -10,16 +10,16 @@
 // graph files the diff lists. Reported are the violations the base does not have whose source changed or whose chain
 // crosses a changed file. No base: the answer says so and reports every violation.
 import { execFile } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, extname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { refreshGraph, type RefreshSummary } from './api.ts';
+import {
+  canonicalizeTarget,
+  isSensitiveCredentialPath,
+  withinPath,
+} from './contain.ts';
+import { writeFileAtomicSync } from './out-lock.ts';
 import { readEvents } from './pipeline.ts';
 import { graphPath, resultDir } from './query.ts';
 import type { QueryData } from './query-index.ts';
@@ -58,6 +58,8 @@ export interface CheckOptions {
   baseline?: string;
   /** Record every current violation as known in the baseline file. */
   writeBaseline?: boolean;
+  /** Optional containment roots restricting where `writeBaseline` may write (must also end in `.json`). */
+  confineWriteTo?: readonly string[];
   /** Report only what changed since this git revision (the pull-request overlay). */
   since?: string;
   format?: CheckFormat;
@@ -120,20 +122,46 @@ export interface CheckOutcome {
   report: CheckReport;
 }
 
-const readJson = (path: string, what: string): unknown => {
+const MAX_RULES_FILE_BYTES = 4 * 1024 * 1024;
+
+function sanitizeJsonError(error: unknown): string {
+  if (error instanceof SyntaxError) {
+    return error.message
+      .replace(/"[^"]*"/g, '<redacted>')
+      .replace(/'[^']*'/g, '<redacted>');
+  }
+  if (
+    error instanceof Error &&
+    'code' in error &&
+    typeof error.code === 'string'
+  )
+    return error.code;
+  return 'invalid JSON';
+}
+
+const readJson = (path: string, what: string, maxBytes?: number): unknown => {
+  if (isSensitiveCredentialPath(path))
+    throw new CheckError(
+      `${what} ${path} references a sensitive credential path`
+    );
   try {
+    if (maxBytes !== undefined) {
+      const st = statSync(path);
+      if (st.size > maxBytes)
+        throw new CheckError(
+          `${what} ${path} exceeds ${maxBytes} bytes (${st.size} bytes)`
+        );
+    }
     return JSON.parse(readFileSync(path, 'utf8'));
   } catch (error) {
+    if (error instanceof CheckError) throw error;
     throw new CheckError(
-      `${what} ${path} is not readable JSON: ${error instanceof Error ? error.message : String(error)}`
+      `${what} ${path} is not readable JSON: ${sanitizeJsonError(error)}`
     );
   }
 };
 const writeJson = (path: string, value: unknown) => {
-  mkdirSync(dirname(path), { recursive: true });
-  const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`);
-  renameSync(temp, path);
+  writeFileAtomicSync(path, `${JSON.stringify(value, null, 2)}\n`);
 };
 
 /** The rules a report and a SARIF log describe: every named rule, and not-in-allowed when allowed rules exist. */
@@ -197,24 +225,53 @@ export async function runCheck(
   const rulesPath = resolve(
     options.rules ?? join(root, '.octocode', 'graph-rules.json')
   );
+  if (isSensitiveCredentialPath(rulesPath))
+    throw new CheckError(
+      `rules file ${rulesPath} references a sensitive credential path`
+    );
   if (!existsSync(rulesPath))
     throw new CheckError(
       `no rules file at ${rulesPath}: write one (skills/octocode-graph/references/rules.md) or pass --rules <file>`
     );
   const set = parse(
-    () => parseRules(readJson(rulesPath, 'rules file')),
+    () => parseRules(readJson(rulesPath, 'rules file', MAX_RULES_FILE_BYTES)),
     rulesPath
   );
   const baselinePath = resolve(
     options.baseline ?? join(dirname(rulesPath), 'graph-rules.baseline.json')
   );
+  if (isSensitiveCredentialPath(baselinePath))
+    throw new CheckError(
+      `baseline ${baselinePath} references a sensitive credential path`
+    );
+  if (options.writeBaseline && options.confineWriteTo) {
+    if (extname(baselinePath).toLowerCase() !== '.json')
+      throw new CheckError(
+        `baseline write path must use a .json extension: ${baselinePath}`
+      );
+    const canonicalBaseline = canonicalizeTarget(baselinePath);
+    const allowedRoots = options.confineWriteTo
+      .filter(Boolean)
+      .map(r => canonicalizeTarget(r));
+    if (
+      !allowedRoots.length ||
+      !allowedRoots.some(allowed => withinPath(canonicalBaseline, allowed))
+    ) {
+      throw new CheckError(
+        `baseline write path ${baselinePath} must stay inside the repository or graph output directory`
+      );
+    }
+  }
   const hasBaseline = existsSync(baselinePath);
   if (options.baseline && !hasBaseline && !options.writeBaseline)
     throw new CheckError(`no baseline file at ${baselinePath}`);
   const baseline =
     hasBaseline && !options.writeBaseline
       ? parse(
-          () => parseBaseline(readJson(baselinePath, 'baseline')),
+          () =>
+            parseBaseline(
+              readJson(baselinePath, 'baseline', MAX_RULES_FILE_BYTES)
+            ),
           baselinePath
         )
       : null;

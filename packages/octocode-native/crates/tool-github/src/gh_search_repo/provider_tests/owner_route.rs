@@ -2,9 +2,9 @@
 //! request in this process, and the first one in the next process on the
 //! same rate-limit state directory, list without the organization probe.
 use super::*;
+use crate::gh_shared::test_support::mock_endpoint;
 use octocode_github::{GitHubBudget, GitHubEndpoint, GitHubProvider, GitHubTransport, RetryPolicy};
 use octocode_test_support::json_fixture;
-use octocode_tools_shared::gh_shared::test_support::mock_endpoint;
 use std::path::Path;
 
 /// `me` is a user, the token's own login: `/orgs/me/repos` is 404 and the

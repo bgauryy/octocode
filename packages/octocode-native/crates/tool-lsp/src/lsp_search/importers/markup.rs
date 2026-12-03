@@ -6,9 +6,9 @@
 //! export of another module) changes nothing.
 use super::reach::{AnchorModule, read_checked};
 use super::*;
-use octocode_engine::signatures::markup::{markup_reads, markup_scripts};
 use octocode_engine::text::extension_of;
 use octocode_runtime_base::response::paging::mark_partial;
+use octocode_syntax::signatures::markup::{markup_reads, markup_scripts};
 
 /// Whether readable markup `content` of `file` uses `symbol`: an import that
 /// binds it from a module that may be the anchor's, or, with no module export

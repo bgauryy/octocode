@@ -301,7 +301,7 @@ async fn an_excluded_frontier_leads_to_its_callers_not_deeper() {
     let (_dir, root, paths) = temp_workspace();
     let file = root.join("graph.test.ts");
     std::fs::write(&file, "// graph\n").expect("graph.test.ts");
-    let uri = octocode_engine::lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
     let mut chain = graph(&[("root", &["child"])]);
     chain.uri = Some(uri.clone());
     let walk = walk_from(
@@ -355,4 +355,17 @@ async fn an_excluded_frontier_leads_to_its_callers_not_deeper() {
     // A frontier the scope keeps is listed: the row carries no call.
     let kept = row_for("only");
     assert!(leads(&kept).is_empty(), "{kept}");
+}
+
+#[test]
+fn hierarchy_bounds_scale_with_response_window() {
+    let default_window = octocode_runtime_base::response::page_windows::page_budget(None);
+    let baseline = super::super::walk::HierarchyBounds::for_window(default_window);
+    assert_eq!(baseline, super::super::walk::HierarchyBounds::default());
+    let wide = super::super::walk::HierarchyBounds::for_window(default_window * 4);
+    assert!(wide.max_nodes > baseline.max_nodes);
+    assert!(wide.max_fan_out > baseline.max_fan_out);
+    let narrow = super::super::walk::HierarchyBounds::for_window(default_window / 8);
+    assert!(narrow.max_nodes < baseline.max_nodes);
+    assert!(narrow.max_fan_out < baseline.max_fan_out);
 }

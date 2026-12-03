@@ -2,10 +2,10 @@ use octocode_contract_types::{
     AstParser, AstSearchQuerySyntaxTreeContent, AstSearchQuerySyntaxTreePath, ErrorCode,
 };
 use octocode_engine::num::{saturating_u32, saturating_usize};
-use octocode_engine::structural::SyntaxTreeInspectOptions;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::{ToolError, query_row};
 use octocode_runtime_base::{execution::cancel::CancellationCheck, policy::path::PathPolicy};
+use octocode_syntax::structural::SyntaxTreeInspectOptions;
 use serde_json::{Value, json};
 
 mod pricing;
@@ -235,7 +235,7 @@ fn run_syntax(
 /// deadline census must restart rather than change a continuation's coverage.
 fn view_snapshot(
     source: &str,
-    result: &octocode_engine::structural::SyntaxTreeInspectResult,
+    result: &octocode_syntax::structural::SyntaxTreeInspectResult,
 ) -> String {
     octocode_runtime_base::digest::json_sha256(&json!([
         "syntax-view-v1",
@@ -274,7 +274,7 @@ fn check_line(q: SyntaxQuery<'_>, line: u32, content: &str) -> Result<(), ToolEr
 /// One read page: its nodes (and the walk's status and diagnostics), whether
 /// a later page holds more, and its `pagination` facts.
 struct TreePage {
-    r: octocode_engine::structural::SyntaxTreeInspectResult,
+    r: octocode_syntax::structural::SyntaxTreeInspectResult,
     more: bool,
     facts: octocode_runtime_base::response::pages::PageFacts,
 }
@@ -284,7 +284,7 @@ struct TreePage {
 /// path, grammar and `namedOnly`, so an entry can never serve another
 /// source; the page budget is its policy.
 struct Walked {
-    r: octocode_engine::structural::SyntaxTreeInspectResult,
+    r: octocode_syntax::structural::SyntaxTreeInspectResult,
     windows: Vec<std::ops::Range<usize>>,
     prices: pricing::Prices,
 }
@@ -341,10 +341,10 @@ impl Source<'_> {
         q: SyntaxQuery<'_>,
         offset: u32,
         limit: u32,
-    ) -> Result<octocode_engine::structural::SyntaxTreeInspectResult, ToolError> {
+    ) -> Result<octocode_syntax::structural::SyntaxTreeInspectResult, ToolError> {
         #[cfg(test)]
         INSPECTIONS.with(|count| count.set(count.get() + 1));
-        Ok(octocode_engine::structural::inspect_with_extension(
+        Ok(octocode_syntax::structural::inspect_with_extension(
             self.content,
             &self.path.to_string_lossy(),
             self.extension.as_deref(),
@@ -417,7 +417,7 @@ fn read_page(
     let facts = PageFacts::open(window.start, window.len(), more)
         .with_total(total)
         .out_of_range(read_all && page > 1 && page > windows.len());
-    let r = octocode_engine::structural::SyntaxTreeInspectResult {
+    let r = octocode_syntax::structural::SyntaxTreeInspectResult {
         source_templates: walked.r.source_templates.clone(),
         nodes: walked.r.nodes[window].to_vec(),
         total_nodes: walked.r.total_nodes,
@@ -432,7 +432,7 @@ fn read_page(
 /// the page's source descriptors; a plain row is its own line.
 fn priced_windows(
     q: SyntaxQuery<'_>,
-    result: &octocode_engine::structural::SyntaxTreeInspectResult,
+    result: &octocode_syntax::structural::SyntaxTreeInspectResult,
     prices: &mut pricing::Prices,
     source: &Source<'_>,
     maps: &mut octocode_engine::text::analysis::MapBudget<'_>,
@@ -448,8 +448,8 @@ fn priced_windows(
 
 /// Replays stay within the first walk's observed census and coverage facts.
 fn append_observed_window(
-    target: &mut octocode_engine::structural::SyntaxTreeInspectResult,
-    rest: octocode_engine::structural::SyntaxTreeInspectResult,
+    target: &mut octocode_syntax::structural::SyntaxTreeInspectResult,
+    rest: octocode_syntax::structural::SyntaxTreeInspectResult,
     start: u32,
     expected: u32,
 ) -> Result<(), ToolError> {

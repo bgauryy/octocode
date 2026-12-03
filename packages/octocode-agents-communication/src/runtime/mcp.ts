@@ -8,7 +8,7 @@ import { isObject, wellFormed, type JsonObject } from './validation.js';
 import { VERSION } from './version.js';
 import { MAX_FRAME } from './wire.js';
 import { compact, compactAscii, parseJsonBytes } from './json-text.js';
-import { McpBinding, initTool, type McpArgs } from './mcp-binding.js';
+import { McpBinding, initTool, isAutoSessionEnabled, type McpArgs } from './mcp-binding.js';
 import { boundCaller, callerIdentity, type Caller } from './caller.js';
 
 const ERRORS = { parse: -32700, request: -32600, method: -32601 } as const;
@@ -16,11 +16,12 @@ const IDLE_TICK_MS = 100;
 const BLANK = /^[ \t\n\r\v\f]*$/;
 
 export async function run(args: McpArgs, emit: (value: unknown) => void): Promise<void> {
-  catalog.selectedTools(args.tools);
+  const effectiveSelection = args.tools ?? (isAutoSessionEnabled(args) ? 'editing' : undefined);
+  catalog.selectedTools(effectiveSelection);
   const binding = new McpBinding(args);
   try {
     await binding.start();
-    await serve(binding, args.tools, emit);
+    await serve(binding, effectiveSelection, emit);
   } finally {
     await binding.close();
   }
@@ -196,8 +197,15 @@ async function serve(binding: McpBinding, selection: string | undefined, emit: (
       let result: unknown;
       let changed = false;
       if (method === 'initialize') {
+        let instructions: string;
+        try {
+          instructions = binding.instructions();
+        } catch (failure) {
+          error(id, ERRORS.request, describe(failure));
+          continue;
+        }
         result = {
-          instructions: binding.instructions(),
+          instructions,
           protocolVersion: '2024-11-05',
           capabilities: { tools: canInitialize ? { listChanged: true } : {} },
           serverInfo: { name: 'octocode-agents-communication', version: VERSION },

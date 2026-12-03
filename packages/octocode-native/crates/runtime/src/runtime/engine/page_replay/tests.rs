@@ -256,3 +256,125 @@ fn a_refusal_states_the_lifetime_of_its_tool() {
         }
     }
 }
+
+#[test]
+fn canonical_drop_nulls_replay_key_matches_canonical_json_byte_for_byte() {
+    let queries = [CheckedQuery::checked(serde_json::json!({
+        "z": 1,
+        "dropMe": null,
+        "nested": {"b": [null, {"k": "v", "n": null}], "a": true}
+    }))];
+    let expected = octocode_engine::digest::sha256_digest(
+        octocode_engine::digest::canonical_json(
+            serde_json::json!({
+                "tool": "localSearch",
+                "queries": queries,
+                "indices": [0, 2],
+                "credential": null,
+            }),
+            octocode_engine::digest::Nulls::Drop,
+        )
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(
+        page_replay_key("localSearch", &queries, &[0, 2], None),
+        expected
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn page_replay_insert_distinguishes_write_failure_from_oversized_refusal() {
+    use octocode_runtime_base::config::{FileInput, RuntimeSurface};
+    use std::collections::BTreeMap;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let cwd = temp.path().join("ws");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let input = octocode_runtime_base::config::ConfigInput {
+        env: BTreeMap::from([
+            ("OCTOCODE_HOME".into(), home.to_string_lossy().into_owned()),
+            ("OCTOCODE_STORAGE_MODE".into(), "persistent".into()),
+        ]),
+        cwd: cwd.clone(),
+        os_home: home.clone(),
+        global_env: FileInput::Missing {
+            path: home.join(".env"),
+        },
+        project_env: FileInput::Missing {
+            path: cwd.join(".octocode/.env"),
+        },
+        config_file: FileInput::Missing {
+            path: home.join(".octocoderc"),
+        },
+        project_config_file: FileInput::Missing {
+            path: cwd.join(".octocoderc"),
+        },
+        runtime_surface: RuntimeSurface::Cli,
+    };
+    let resolved = octocode_runtime_base::config::resolve_config(&input);
+    let memo = PageReplayMemo::new(&resolved, &cwd);
+
+    let make_cursor = |offset: usize| Cursor {
+        key: [7; 32],
+        digest: [offset as u8; 32],
+        length: 800,
+        offset,
+    };
+    let make_replay = |text: String| PageReplay {
+        access: [1; 32],
+        github_identity: None,
+        structured: Sanitized::scrubbed(serde_json::json!({"results": [{"data": text}]})),
+        response_query: serde_json::json!({"queries": []}),
+        failure: None,
+        pages: SavedPages::default(),
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+
+    // 1. Normal insert succeeds and creates `.lock` in `tmp/response-pages`.
+    let (_, kept) = memo
+        .insert(
+            "localSearch",
+            &make_cursor(1),
+            make_replay("small".into()),
+            deadline,
+        )
+        .expect("initial write");
+    assert!(kept);
+
+    // 2. Oversized entry (> disk_bytes) returns `Ok((_, false))` (`NotStored::Refused`).
+    let store_limit = octocode_runtime_base::cache::CacheConfig::derived().disk_bytes as usize;
+    let (_, oversized_kept) = memo
+        .insert(
+            "localSearch",
+            &make_cursor(2),
+            make_replay("x".repeat(store_limit)),
+            deadline,
+        )
+        .expect("oversized entry falls back cleanly without StorageUnavailable");
+    assert!(!oversized_kept);
+
+    // 3. A filesystem write/publish fault (`NotStored::Failed`, e.g. a directory
+    //    blocking an `.entry` path during `Disk::publish`) surfaces
+    //    `Err(ExecutionError::StorageUnavailable(...))` instead of silently
+    //    claiming `Ok((_, false))`.
+    let pages_dir = octocode_runtime_base::cache::Directory::ResponsePages.path(&home);
+    let blocked_entry = octocode_runtime_base::cache::Disk::new(pages_dir.clone()).file(
+        &PageReplayMemo::key(&make_cursor(3), memo.scope_of("localSearch")),
+    );
+    std::fs::create_dir_all(&blocked_entry).unwrap();
+    let write_outcome = memo.insert(
+        "localSearch",
+        &make_cursor(3),
+        make_replay("small-2".into()),
+        deadline,
+    );
+    assert!(
+        matches!(write_outcome, Err(ExecutionError::StorageUnavailable(_))),
+        "expected StorageUnavailable on NotStored::Failed, got: {:?}",
+        write_outcome.err()
+    );
+}

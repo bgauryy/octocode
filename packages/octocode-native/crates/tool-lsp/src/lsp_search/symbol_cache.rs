@@ -1,5 +1,6 @@
 //! Saved `documentSymbols` and `workspaceSymbol` answers
-//! (`cache/lsp-symbols-v2` under the Octocode home).
+//! (`cache/lsp-symbols` under the Octocode home), DEFLATE-framed by
+//! [`CompressedCodec`].
 //!
 //! A language server still loading its project answers late, and no server
 //! keeps its index across restarts. An outline depends on one file and a
@@ -13,7 +14,7 @@
 //! `lsp-servers.json`, is served alike:
 //!
 //! - the server ([`server_identity`]): its pool key
-//!   ([`canonical_lsp_key`](octocode_engine::lsp::pool::canonical_lsp_key):
+//!   ([`canonical_lsp_key`](octocode_lsp::pool::canonical_lsp_key):
 //!   workspace root, arguments, initialization options, the launch it
 //!   resolves to), with the size and modification time of its program and of
 //!   each argument naming a file (a script it runs): a new build or option
@@ -35,18 +36,17 @@
 //! keeps local results off disk (`security.credentialFiles: allow`), no
 //! directory, so nothing is read or written.
 use super::*;
-use octocode_engine::lsp::types::LspLanguageServerConfig;
 use octocode_engine::search::walk::GlobalIgnore;
-use octocode_runtime_base::cache::{CacheClass, CacheConfig, CacheKey, Store};
+use octocode_lsp::types::LspLanguageServerConfig;
+use octocode_runtime_base::cache::{CacheClass, CacheConfig, CacheKey, CompressedCodec, Store};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 /// The store's namespace; the layout's version is the directory's.
-const NAMESPACE: &str = "lsp-symbols-v2";
+const NAMESPACE: &str = "lsp-symbols";
 
 /// An entry unused this long is dropped by maintenance: a later live answer
 /// saves it again. The store's byte budget bounds it too.
@@ -61,7 +61,7 @@ pub(super) const WORKSPACE_SAVED: &str = "Answered from the workspace symbols sa
 /// The store of saved symbol answers. The default keeps nothing.
 #[derive(Clone, Default)]
 pub struct SavedSymbols {
-    store: Option<Arc<Store<Saved>>>,
+    store: Option<Arc<Store<Saved, CompressedCodec>>>,
     dir: Option<PathBuf>,
 }
 
@@ -160,7 +160,7 @@ pub(super) fn received(answer: &Value, capped_at: Option<(usize, &str)>) {
 /// A key and, for workspace symbols, the files its fingerprint covers.
 struct Keyed {
     key: Key,
-    covered: Option<HashSet<PathBuf>>,
+    covered: Option<Arc<rustc_hash::FxHashSet<PathBuf>>>,
 }
 
 /// The store's part in one `documentSymbols` or `workspaceSymbol` request:
@@ -196,7 +196,7 @@ impl Lookup {
             PathBuf::from(&scope.root),
             PathBuf::from(&config.workspace_root),
         ];
-        let global = scope.global_ignore;
+        let global = scope.global_ignore.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let work: Box<dyn FnOnce() -> Option<Keyed> + Send> = match lsp_search_query::op(query) {
@@ -205,7 +205,7 @@ impl Lookup {
                 let path = target.path.clone();
                 Box::new(move || {
                     let roots = roots.iter().map(PathBuf::as_path).collect::<Vec<_>>();
-                    if !savable_file(Path::new(&path), &roots, global) {
+                    if !savable_file(Path::new(&path), &roots, &global) {
                         return None;
                     }
                     let identity = server_identity(&config)?;
@@ -221,14 +221,13 @@ impl Lookup {
                 Box::new(move || {
                     let root = Path::new(&config.workspace_root);
                     let [scope_root, _] = &roots;
-                    if !savable_dir(root, &[scope_root.as_path(), root], global) {
+                    if !savable_dir(root, &[scope_root.as_path(), root], &global) {
                         return None;
                     }
                     let identity = server_identity(&config)?;
-                    let fingerprint =
-                        workspace_fingerprint(root, &include, global, WALK_BOUND, &|| {
-                            stopped.load(Ordering::Relaxed)
-                        })?;
+                    let fingerprint = workspace_fingerprint(root, &include, global, &|| {
+                        stopped.load(Ordering::Relaxed)
+                    })?;
                     Some(Keyed {
                         key: workspace_key(&identity, &config, &name, &fingerprint.digest),
                         covered: Some(fingerprint.covered),
@@ -281,7 +280,7 @@ impl Lookup {
         mut self,
         store: &SavedSymbols,
         row: &Value,
-        client: &octocode_engine::lsp::client::NativeLspClient,
+        client: &octocode_lsp::client::NativeLspClient,
         received: &Received,
         cancel: &dyn CancellationCheck,
     ) -> Result<(), LspFailure> {
@@ -423,7 +422,7 @@ impl Hit<'_, '_> {
 mod fingerprint;
 mod key;
 
-use fingerprint::{WALK_BOUND, names_only, savable_dir, savable_file, workspace_fingerprint};
+use fingerprint::{names_only, savable_dir, savable_file, workspace_fingerprint};
 use key::{Key, outline_key, server_identity, workspace_key};
 
 #[cfg(test)]

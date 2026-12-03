@@ -4,19 +4,17 @@
 use super::super::format::{GraphTables, SnapshotReader};
 use octocode_engine::memory::MEMORY;
 use octocode_engine::stamp::{Link, Proof};
-use octocode_io::memo::Reservation;
+use octocode_io::memo::{MemoryBudget, PinnedShared, SharedCharge};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
-use octocode_tools_shared::page_memo::{PageMemo, Proven};
+use octocode_tools_shared::page_memo::{PageMemo, Proven, Turn};
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 pub struct SnapshotReads {
     policy: String,
+    budget: &'static MemoryBudget,
     tables: PageMemo<Proven<Cached>>,
-    // Decoding is synchronous. One owner prevents concurrent workers from
-    // allocating duplicate occurrence tables before the first can publish.
-    loading: Mutex<()>,
 }
 
 impl std::fmt::Debug for SnapshotReads {
@@ -29,8 +27,9 @@ impl SnapshotReads {
     pub fn new(policy: String) -> Self {
         Self {
             policy,
-            tables: PageMemo::new(),
-            loading: Mutex::new(()),
+            budget: &MEMORY,
+            // Decoded tables a later query reuses: none with caching off.
+            tables: PageMemo::reusable(),
         }
     }
 
@@ -38,9 +37,11 @@ impl SnapshotReads {
         self.tables.clear();
     }
 
-    /// The current tables of `key`; ones whose proof fails are evicted.
-    fn current(&self, key: &str) -> Option<Arc<Cached>> {
-        self.tables.current(key, &self.policy)
+    /// Pin and validate the current tables of `key`; stale entries are evicted.
+    fn current(&self, key: &str) -> Option<PinnedShared<Cached>> {
+        self.tables.try_current_with(key, &self.policy, |value| {
+            SharedCharge::try_pin(value, |cached| &cached.charge)
+        })
     }
 
     pub(super) fn read(
@@ -52,8 +53,6 @@ impl SnapshotReads {
         cancel: &dyn CancellationCheck,
     ) -> Result<Tables, String> {
         cancel.check()?;
-        let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
-        cancel.check()?;
         let mode = match operation {
             "witnesses" => "witnesses",
             "unresolved" => "unresolved",
@@ -63,12 +62,23 @@ impl SnapshotReads {
         // provenance; equal graph bytes alone do not make scopes identical.
         let key =
             octocode_runtime_base::digest::json_sha256(&json!([self.policy, dir, manifest, mode]));
-        if let Some(hit) = self.current(&key) {
-            if mode != "topology" {
-                reader.resume_evidence(&hit.tables)?;
+        let leading = loop {
+            cancel.check()?;
+            if let Some(hit) = self.current(&key) {
+                if mode != "topology" {
+                    reader.resume_evidence(&hit.tables)?;
+                }
+                return Ok(Tables::Shared(hit));
             }
-            return Ok(Tables::Shared(hit));
-        }
+            match self.tables.turn(&key, &|| cancel.check().is_err()) {
+                Turn::Landed => continue,
+                Turn::Lead(leading) => break Some(leading),
+                Turn::Stopped => {
+                    cancel.check()?;
+                    break None;
+                }
+            }
+        };
         // Unknown or unsettled stamps never authorize a retained read.
         let proof = Proof::capture(
             [dir.join(super::GRAPH_FILE), dir.join(super::MANIFEST_FILE)],
@@ -84,34 +94,39 @@ impl SnapshotReads {
         let Some(proof) = proof.filter(Proof::holds) else {
             return Ok(tables.into());
         };
-        let weight = tables
-            .selective_weight()
-            .saturating_add(proof.weight())
-            .saturating_add(key.len());
-        // Keep a lifetime charge on the Arc as well as the memo's eviction
-        // weight: eviction cannot make a still-borrowed allocation free.
-        // This is conservative accounting, not a cap on transient decode RSS.
-        let Some(reservation) = MEMORY.reserve(weight) else {
+        let table_bytes = tables.selective_weight();
+        let meta_bytes = proof.weight();
+        let overhead = meta_bytes
+            .saturating_add(key.len())
+            .saturating_add(self.policy.len());
+        if table_bytes.saturating_add(overhead) > self.budget.limit() {
+            return Ok(tables.into());
+        }
+        let Some(reservation) = self.budget.reserve(table_bytes) else {
             return Ok(tables.into());
         };
-        let value = Arc::new(Cached {
-            tables,
-            _reservation: reservation,
-        });
-        self.tables
-            .put_proven(key, self.policy.clone(), weight, proof, Arc::clone(&value));
-        Ok(Tables::Shared(value))
+        let pinned = reservation
+            .into_pinned_shared(|charge| Cached { tables, charge }, |cached| &cached.charge);
+        self.tables.put_proven(
+            key,
+            self.policy.clone(),
+            meta_bytes,
+            proof,
+            Arc::clone(pinned.arc()),
+        );
+        drop(leading);
+        Ok(Tables::Shared(pinned))
     }
 }
 
 pub(super) struct Cached {
     tables: GraphTables,
-    _reservation: Reservation<'static>,
+    charge: SharedCharge,
 }
 
 pub(super) enum Tables {
     Owned(Box<GraphTables>),
-    Shared(Arc<Cached>),
+    Shared(PinnedShared<Cached>),
 }
 impl Default for Tables {
     fn default() -> Self {
@@ -144,175 +159,15 @@ impl std::ops::DerefMut for Tables {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::*;
-    use super::*;
-    use octocode_runtime_base::execution::cancel::NeverCancel;
-    use octocode_runtime_base::test_support::workspace_policy;
-    use std::sync::Arc;
-
-    #[test]
-    fn export_pages_share_tables_but_keep_readers_and_budgets_local() {
-        let (dir, _) = selective_tests::fixture();
-        octocode_engine::stamp::settle_written_so_far();
-        let options = QueryOptions {
-            op: "witnesses".into(),
-            workspace: Some(dir.0.clone()),
-            snapshots: Some(Arc::new(SnapshotReads::new("test-policy".into()))),
-            ..Default::default()
-        };
-        let paths = workspace_policy(&dir.0);
-        let first = load::load(&options, &paths, &NeverCancel).unwrap();
-        let second = load::load(&options, &paths, &NeverCancel).unwrap();
-        assert!(
-            std::ptr::eq(&*first.t, &*second.t),
-            "export pages must reuse the immutable tables"
-        );
-        assert!(!std::ptr::eq(
-            first.selective.as_ref().unwrap(),
-            second.selective.as_ref().unwrap()
-        ));
-    }
-
-    #[test]
-    fn retained_reads_match_uncached_pages_across_modes_and_budgets() {
-        let (dir, _) = selective_tests::fixture();
-        octocode_engine::stamp::settle_written_so_far();
-        let snapshots = Arc::new(SnapshotReads::new("policy".into()));
-        let paths = workspace_policy(&dir.0);
-        for op in [
-            "witnesses",
-            "unresolved",
-            "symbols",
-            "callers",
-            "stats",
-            "find",
-        ] {
-            for (offset, budget, provenance) in
-                [(0, 4096, false), (9, 2048, true), (3, 8192, false)]
-            {
-                let options = QueryOptions {
-                    op: op.into(),
-                    target: Some(if op == "callers" { "fn0000" } else { "code.ts" }.into()),
-                    workspace: Some(dir.0.clone()),
-                    snapshots: Some(snapshots.clone()),
-                    offset: Some(offset),
-                    limit: Some(7),
-                    response_window: Some(budget),
-                    include_provenance: provenance,
-                    ..Default::default()
-                };
-                let shared = query(&options, &paths);
-                let plain = query(
-                    &QueryOptions {
-                        snapshots: None,
-                        ..options
-                    },
-                    &paths,
-                );
-                assert_eq!(shared.class, plain.class, "{op}");
-                assert_eq!(shared.value, plain.value, "{op}/{offset}/{budget}");
-                if offset != 0 && op != "find" {
-                    assert_eq!(
-                        shared.validation["decodedNodes"], 0,
-                        "{op}: {}",
-                        shared.validation
-                    );
-                }
-            }
+impl SnapshotReads {
+    pub(super) fn with_budget(policy: String, budget: &'static MemoryBudget) -> Self {
+        Self {
+            policy,
+            budget,
+            tables: PageMemo::with_budget(budget),
         }
-    }
-
-    #[test]
-    fn retained_reads_recheck_policy_freshness_manifest_and_snapshot_bytes() {
-        let (dir, graph) = selective_tests::fixture();
-        octocode_engine::stamp::settle_written_so_far();
-        let options = QueryOptions {
-            op: "witnesses".into(),
-            workspace: Some(dir.0.clone()),
-            snapshots: Some(Arc::new(SnapshotReads::new("policy".into()))),
-            limit: Some(7),
-            check_freshness: true,
-            ..Default::default()
-        };
-        let paths = workspace_policy(&dir.0);
-        let first = load::load(&options, &paths, &NeverCancel).unwrap();
-        let manifest_path = graph.parent().unwrap().join(MANIFEST_FILE);
-        let mut manifest: Value =
-            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-        manifest["cacheTest"] = json!("different manifest, same graph digest");
-        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-        octocode_engine::stamp::settle_written_so_far();
-        let changed = load::load(&options, &paths, &NeverCancel).unwrap();
-        assert!(!std::ptr::eq(&*first.t, &*changed.t));
-        dir.write("app/new.ts", "export const added = 1;");
-        let fresh = query(&options, &paths);
-        assert_eq!(fresh.value["freshness"]["fresh"], false, "{}", fresh.value);
-        let outside = octocode_runtime_base::test_support::Fixture::new();
-        let denied = query(
-            &QueryOptions {
-                graph: Some(graph.to_string_lossy().into_owned()),
-                ..options.clone()
-            },
-            &workspace_policy(&outside.0),
-        );
-        assert!(!matches!(
-            denied.class,
-            ExitClass::Success | ExitClass::Empty
-        ));
-        let bytes = std::fs::read(&graph).unwrap();
-        let (offset, length) = selective_tests::section(&bytes, b"WITN");
-        let mut corrupt = bytes;
-        corrupt[offset + length - 1] ^= 0xff;
-        let modified = std::fs::metadata(&graph).unwrap().modified().unwrap();
-        std::fs::write(&graph, corrupt).unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&graph)
-            .unwrap()
-            .set_times(std::fs::FileTimes::new().set_modified(modified))
-            .unwrap();
-        let failed = query(&options, &paths);
-        assert_eq!(
-            failed.value["errorCode"], "snapshotIncompatible",
-            "{}",
-            failed.value
-        );
-    }
-
-    #[test]
-    fn clearing_releases_retention_without_invalidating_an_active_reader() {
-        let (dir, _) = selective_tests::fixture();
-        octocode_engine::stamp::settle_written_so_far();
-        let snapshots = Arc::new(SnapshotReads::new("policy".into()));
-        let options = QueryOptions {
-            op: "symbols".into(),
-            workspace: Some(dir.0.clone()),
-            snapshots: Some(snapshots.clone()),
-            ..Default::default()
-        };
-        let paths = workspace_policy(&dir.0);
-        let first = load::load(&options, &paths, &NeverCancel).unwrap();
-        let Tables::Shared(held) = &first.t else {
-            panic!("retained fixture")
-        };
-        let charged = held._reservation.bytes();
-        assert!(charged >= held.tables.selective_weight());
-        snapshots.clear_memory();
-        assert_eq!(
-            held._reservation.bytes(),
-            charged,
-            "active borrowers remain charged after eviction"
-        );
-        let next = load::load(&options, &paths, &NeverCancel).unwrap();
-        assert!(!std::ptr::eq(&*first.t, &*next.t));
-        assert_eq!(first.t.nodes.len(), next.t.nodes.len());
-        struct Cancelled;
-        impl CancellationCheck for Cancelled {
-            fn check(&self) -> Result<(), String> {
-                Err("cancelled".into())
-            }
-        }
-        assert!(load::load(&options, &paths, &Cancelled).is_err());
     }
 }
+
+#[cfg(test)]
+mod tests;

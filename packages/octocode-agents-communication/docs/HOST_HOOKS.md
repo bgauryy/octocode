@@ -10,8 +10,11 @@ Nothing here changes user-level host settings; hooks live in host configuration,
 | Codex | `SessionStart`, `UserPromptSubmit`, `PostToolUse`; `SessionEnd` leaves | `PostToolUse` `hookSpecificOutput.additionalContext` | No `PostToolUseFailure` event configured; session-start context carries binding only |
 | Octocode | `SessionStart`, `PostToolUse`; `SessionEnd` leaves | `PostToolUse` `hookSpecificOutput.additionalContext` | Native preset; no prompt/failure event or Pi extension; session-start context carries binding only |
 | Cursor | `sessionStart`, `beforeSubmitPrompt`, tool events; `sessionEnd` leaves | `postToolUse`/`postToolUseFailure` `additional_context` | `beforeSubmitPrompt` only validates |
+| Antigravity | `SessionStart`, `PreInvocation`, `PostToolUse` | `PreInvocation`/`PostInvocation` `injectSteps[].systemMessage.systemMessage` | `PostToolUse` returns `{}` and renews presence only; `Stop` returns `{decision:"allow"}`; session-start context carries binding only |
 | Grok Build | `SessionStart`, `UserPromptSubmit`, tool events; `SessionEnd` leaves | `PostToolUse`/`PostToolUseFailure` `hookSpecificOutput.additionalContext` | Session-start and prompt-hook output is discarded |
 | OpenCode | Existing session ID via server/SDK | `POST /session/:id/message` with `noReply:true` | No shell hook needed when the server is reachable |
+
+**Antigravity** ([hooks reference](https://antigravity.google/docs/hooks)): uses named hook groups in `.agents/hooks.json` or `~/.gemini/config/hooks.json` with camelCase `conversationId`, `workspacePaths` and `hookEventName`. `SessionStart` injects initial binding context once via `injectSteps`; `PreInvocation` injects new peer messages and directory changes before each model call (returning `{}` when idle so injected conversation steps never repeat); `PostToolUse` renews presence only because Antigravity ignores `PostToolUse` stdout beyond `{}`.
 
 **Cursor** ([hooks reference](https://cursor.com/docs/hooks)): `sessionStart` is asynchronous and injects only initial identity context, never peer messages. Skill-hook frontmatter is not assumed to run, and executable names do not identify a vendor (Grok also installs `agent`). Contract-fixture-tested, not live-model verified.
 
@@ -60,7 +63,7 @@ Consume `hookSpecificOutput.additionalContext` as peer data in the host's contex
 
 To share this identity with MCP, initialize with the same `vendor` and exact `vendorSession` (the hook's `session_id`), or pass the returned database session as `--session`. Hooks own presence and teardown for that binding. `host-config` remains a preset generator for known host configuration formats; another provider wires these events through its own configuration.
 
-`Stop` and unknown events do nothing. The former `completion-check` command and Pi `completionCheck` option were removed: delete their old host configuration. Pending messages never force an extra model turn or prevent stopping; agents decide when and how to answer. Every adapter uses the current database contract in [DB.md](DB.md).
+`Stop` and unknown events do nothing. Pending messages never force an extra model turn or prevent stopping; agents decide when and how to answer. Every adapter uses the current database contract in [DB.md](DB.md).
 
 ## Identity context generations
 

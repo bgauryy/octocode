@@ -1,7 +1,7 @@
 //! A hit too large to line-scan is disclosed with its bound, and the other hits still resolve.
 use super::*;
+use crate::gh_shared::test_support::fixture_context;
 use octocode_test_support::json_fixture;
-use octocode_tools_shared::gh_shared::test_support::fixture_context;
 
 #[tokio::test]
 async fn an_oversized_blob_is_named_with_its_bound_and_a_small_one_still_resolves() {

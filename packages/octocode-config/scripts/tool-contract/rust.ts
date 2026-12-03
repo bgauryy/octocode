@@ -344,9 +344,9 @@ function finished(generated: string): string {
 }
 
 /** JSON Schema patterns use Unicode mode in both admission and typed decoding. */
-function unicodePatterns(generated: string): string {
+export function unicodePatterns(generated: string): string {
   return generated.replace(
-    /::\s*regress\s*::\s*Regex\s*::\s*new\s*\(\s*("(?:\\.|[^"\\])*")\s*,?\s*\)/g,
+    /::\s*regress\s*::\s*Regex\s*::\s*new\s*\(\s*("(?:\\.|[^"\\])*"|r(#*)"[\s\S]*?"\2)\s*,?\s*\)/g,
     '::regress::Regex::with_flags($1, "u")'
   );
 }

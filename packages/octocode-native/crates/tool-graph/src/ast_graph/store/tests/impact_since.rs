@@ -308,4 +308,21 @@ fn impact_since_labels_unmapped_changes_and_skips_the_graph_home() {
         "{}",
         out.value
     );
+
+    // A file removed from the index (`git rm --cached`) while still present on
+    // disk is reported as Deleted by `git diff` and Added by `git ls-files --others`;
+    // because it existed at `HEAD` and still exists now, its net change is `modified`.
+    assert!(git(&["add", "todo.md"]) && git(&["commit", "-qm", "track todo"]));
+    assert!(git(&["rm", "-q", "--cached", "todo.md"]));
+    let net = json!(summary_list(root, None, "unmapped", since));
+    assert_eq!(
+        net,
+        json_fixture(
+            r#"[
+                {"path": "notes.md", "status": "deleted"},
+                {"path": "todo.md", "status": "modified"}
+            ]"#
+        ),
+        "index-deleted + untracked-present path must be modified, not added"
+    );
 }

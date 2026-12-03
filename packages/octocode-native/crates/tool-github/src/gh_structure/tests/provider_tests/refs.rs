@@ -7,7 +7,7 @@ use octocode_test_support::json_fixture;
 /// page silently duplicates some tags and loses others.
 #[tokio::test]
 async fn tag_listing_failure_never_emits_an_incompatible_order_cursor() {
-    use octocode_tools_shared::gh_shared::test_support::one_shot_provider;
+    use crate::gh_shared::test_support::one_shot_provider;
 
     let server = server().await;
     mount_json(
@@ -146,14 +146,14 @@ async fn a_missing_repository_leads_to_a_repository_search() {
     assert_eq!(owner["tool"], "ghSearchRepo", "{owner}");
     assert_eq!(
         owner["input"]["queries"][0],
-        json!({"operation":"list","owner":"a","limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+        json!({"operation":"list","owner":"a","limit":crate::gh_shared::RECOVERY_LIMIT}),
         "{owner}"
     );
     // The name search lists repositories named like it under any owner:
     // the shared hint labels both leads.
     assert_eq!(
         failure.hints,
-        [octocode_tools_shared::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
+        [crate::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
     );
 }
 

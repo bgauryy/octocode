@@ -44,6 +44,31 @@ pub fn execute_local_search(
     cancel: &impl CancellationCheck,
     response_window: Option<usize>,
 ) -> Result<LocalSearchResult, ToolError> {
+    execute_local_search_with_index(
+        build,
+        query,
+        paths,
+        security,
+        cancel,
+        response_window,
+        None,
+        None,
+    )
+}
+
+/// [`execute_local_search`] with the optional persistent stores: the
+/// [`octocode_engine::search::trigram_index::IndexPersistence`] index and
+/// the [`SavedOutlines`](super::SavedOutlines) enclosing names read.
+pub fn execute_local_search_with_index(
+    build: &'static str,
+    query: &LocalSearchQuery,
+    paths: &PathPolicy,
+    security: &ContentSecurity,
+    cancel: &impl CancellationCheck,
+    response_window: Option<usize>,
+    index_store: Option<Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
+    outlines: Option<Arc<super::SavedOutlines>>,
+) -> Result<LocalSearchResult, ToolError> {
     cancel.check().map_err(ToolError::cancelled)?;
     let (resumed, query) = super::window::resumed(query)?;
     let query = &*query;
@@ -64,6 +89,8 @@ pub fn execute_local_search(
         cancel,
         (response_window, terms),
         resumed,
+        index_store,
+        outlines,
     )
     .map_err(written)?;
     if let Some(pause) = scan.paused.take() {
@@ -124,6 +151,7 @@ pub(super) fn page_of(
     } else {
         root.as_path()
     };
+    let saved = scan.outlines.take();
     let scope = PageScope {
         query,
         paths,
@@ -132,6 +160,7 @@ pub(super) fn page_of(
         security,
         cancel,
         judged: &scan.learned.judged,
+        outlines: saved.as_deref(),
     };
     let shaped = match scan.seek.take() {
         Some(packed) => shape_stored_page(&scope, &packed)?,
@@ -310,13 +339,13 @@ pub(super) fn shape_page(
     // A whole scan is encoded before the page reorders and fills it;
     // deflated only if the page's cursor keeps it (see
     // `manifest::put_checked`).
-    let mut packed = (fresh && whole)
+    let mut packed = (fresh && whole && !parsed.files.is_empty())
         .then(|| super::manifest::encode_checked(parsed, &cancelled))
         .flatten();
     // The files with a key-block scan, by path (the frames of a seekable
     // scan are written in page order): each page that shows one reads it
     // again.
-    let key_scans = if fresh && !whole {
+    let key_scans = if fresh && !whole && !redaction.key_files.is_empty() {
         redaction
             .key_files
             .iter()
@@ -326,7 +355,7 @@ pub(super) fn shape_page(
         std::collections::HashSet::new()
     };
     order_files(query, &mut parsed.files);
-    let mut cut = CutOutlines::new();
+    let mut cut = CutOutlines::default();
     let mut outline = |files: &[(usize, &octocode_engine::types::TextSearchFile)]| {
         outline_for_cut(scope, files, &mut cut)
     };
@@ -358,10 +387,17 @@ pub(super) fn shape_page(
             validate_matched(paths, &output_root.join(&parsed.files[*index].path))?;
         }
     }
-    // A seekable scan is encoded once its cut is made and before the page
-    // verifies its own rows: a stored page holds values as the scan had
-    // them, never as one page materialized them.
-    if fresh && !whole {
+    // Only encode or keep `packed` when `cursor` will actually store the scan
+    // (multi-page result or an explicit snapshot request).
+    let keeps_scan = !parsed.files.is_empty()
+        && (local_search_query::snapshot(query).is_some()
+            || local_search_query::page(query).max(1) < layout.total_pages);
+    if !keeps_scan {
+        packed = None;
+    } else if fresh && !whole {
+        // A seekable scan is encoded once its cut is made and before the page
+        // verifies its own rows: a stored page holds values as the scan had
+        // them, never as one page materialized them.
         packed = super::page_view::encode_pages(
             parsed,
             &layout,
@@ -442,7 +478,7 @@ fn shape_stored_page(
         &mut view.parsed,
         &view.layout,
         (&mut redacted, &super::verify::Withheld::new()),
-        (&mut CutOutlines::new(), &mut outlines),
+        (&mut CutOutlines::default(), &mut outlines),
     )?;
     Ok(Shaped {
         packed: None,

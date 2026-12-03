@@ -17,7 +17,9 @@ mod review;
 mod shaped;
 
 use missing_patch::inventory_patch_flag;
-pub(super) use missing_patch::{WITHHELD, missing_patch_reason, source_readable_without_patch};
+pub(super) use missing_patch::{
+    WITHHELD, has_patch_text, missing_patch_reason, source_readable_without_patch,
+};
 pub(super) use review::review_selection;
 pub(super) use shaped::ShapedFiles;
 
@@ -110,8 +112,8 @@ pub(super) fn change_counts(file: &Value) -> String {
 /// (GraphQL file nodes never carry a patch).
 fn is_omitted(file: &Value) -> bool {
     str_at(file, "/patchUnavailable") == Some("omitted")
-        || (file.get("patch").is_none()
-            && file.get("sha").is_some()
+        || (!has_patch_text(file)
+            && file.get("sha").and_then(Value::as_str).is_some()
             && missing_patch_reason(file) == Some("omitted"))
 }
 
@@ -214,7 +216,7 @@ pub(super) fn group_by_directory(
                 .filter(|(_, other)| *other == dir)
                 .map(|(member, _)| {
                     let name = str_at(member, "/filename").unwrap_or("");
-                    json!(render(member, &name[dir.len() + 1..]))
+                    json!(render(member, name.get(dir.len() + 1..).unwrap_or(name)))
                 })
                 .collect::<Vec<_>>();
             let mut group = Map::new();

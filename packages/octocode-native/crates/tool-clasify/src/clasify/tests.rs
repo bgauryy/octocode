@@ -63,7 +63,7 @@ fn models_mark_the_default_model_only_when_listed() {
 /// its own error beside the others' answers.
 #[test]
 fn each_resource_is_judged_whole_and_a_failure_stays_with_it() {
-    use octocode_tools_shared::judgment::Judged;
+    use crate::judgment::Judged;
     let row = Row {
         context: None,
         goal: None,
@@ -95,7 +95,7 @@ fn each_resource_is_judged_whole_and_a_failure_stays_with_it() {
         query: Value::Null,
     };
     let local = |path: &str| json!({"tool":"localFetch","query":{"path":path}});
-    let missing = octocode_tools_shared::judgment::ClassificationError::new(
+    let missing = crate::judgment::ClassificationError::new(
         ErrorCode::NotFound,
         "No file matches the glob 'gone/*.md'.",
         "Check the glob.",
@@ -209,7 +209,7 @@ fn local(path: &str) -> Value {
 
 fn answered_by(model: &str, noul: f64) -> RowOutcome {
     RowOutcome::Judgment {
-        judged: Ok(octocode_tools_shared::judgment::Judged {
+        judged: Ok(crate::judgment::Judged {
             answers: vec![json!({"type":"noul","noul":noul})],
             model: model.into(),
             input_tokens: 40,
@@ -225,7 +225,7 @@ fn answered_by(model: &str, noul: f64) -> RowOutcome {
     }
 }
 
-pub fn failed_with(error: octocode_tools_shared::judgment::ClassificationError) -> RowOutcome {
+pub fn failed_with(error: crate::judgment::ClassificationError) -> RowOutcome {
     RowOutcome::Judgment {
         judged: Err(error),
         captured: None,
@@ -249,7 +249,7 @@ fn resource(key: &str, source: Value, outcome: RowOutcome) -> evaluate::Resource
 #[test]
 fn a_failed_resource_keeps_its_spend_leads_and_recovery() {
     let row = resources_row(json!({"big":local("big.md"),"ok":local("ok.md")}));
-    let mut error = octocode_tools_shared::judgment::ClassificationError::new(
+    let mut error = crate::judgment::ClassificationError::new(
         ErrorCode::ClassificationContextTooLarge,
         "The selected source exceeds the window.",
         "Judge it in sections.",
@@ -295,7 +295,7 @@ fn a_failed_resource_keeps_its_spend_leads_and_recovery() {
 fn a_resources_row_whose_every_resource_failed_fails_like_them() {
     let row = resources_row(json!({"a":local("a.md"),"b":local("b.md")}));
     let refused = || {
-        failed_with(octocode_tools_shared::judgment::ClassificationError::new(
+        failed_with(crate::judgment::ClassificationError::new(
             ErrorCode::ClassificationProviderError,
             "The provider refused.",
             "Retry later.",
@@ -374,7 +374,7 @@ fn the_sections_lead_keeps_the_rows_resource_keys() {
 fn an_unexpanded_glob_offers_no_read_of_its_pattern() {
     let glob = local("docs/*.md");
     let row = resources_row(json!({"g":glob}));
-    let stopped = octocode_tools_shared::judgment::ClassificationError::new(
+    let stopped = crate::judgment::ClassificationError::new(
         ErrorCode::Cancelled,
         "The call stopped before its source was captured.",
         "Retry.",
@@ -417,10 +417,9 @@ fn an_unexpanded_glob_offers_no_read_of_its_pattern() {
 #[test]
 fn evaluate_usage_spells_tokens_like_selection_usage() {
     let evaluate = super::reply::evaluation_usage(1, 1, 1, 0);
-    let sections = serde_json::to_value(
-        octocode_tools_shared::judgment::stats::ClassificationUsage::default().output(),
-    )
-    .expect("usage");
+    let sections =
+        serde_json::to_value(crate::judgment::stats::ClassificationUsage::default().output())
+            .expect("usage");
     for key in evaluate.as_object().expect("object").keys() {
         assert!(
             sections.get(key).is_some(),
@@ -438,7 +437,7 @@ fn evaluate_answers_name_their_type_by_key_only() {
         judged: Ok(judged), ..
     } = answered_by("jev-1.14.0", 0.9)
     else {
-        unreachable!()
+        panic!("unexpected row")
     };
     let out = reply::answered(&row, judged, None, None);
     assert_eq!(
@@ -462,7 +461,7 @@ fn classification_disclosures_keep_resource_coverage_and_failed_resource_recover
         judged: Ok(judged), ..
     } = &mut ok
     {
-        judged.long_context_retry = Some(octocode_tools_shared::judgment::LongContextRetry {
+        judged.long_context_retry = Some(crate::judgment::LongContextRetry {
             refused_calls: 1,
             unreported_calls: 0,
         });
@@ -590,7 +589,7 @@ fn a_row_is_admitted_by_its_first_round_within_its_cap_or_what_it_names() {
                 tokens: 0,
                 window: None,
             };
-            let full = octocode_tools_shared::judgment::RequestCap::ceiling(at_most, retries);
+            let full = crate::judgment::RequestCap::ceiling(at_most, retries);
             for max in 1..=12_u64 {
                 match super::admission::admit(Some(max), plan, 0, retries) {
                     Ok(admitted) => {

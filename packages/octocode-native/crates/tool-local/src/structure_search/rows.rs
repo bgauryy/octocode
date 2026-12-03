@@ -16,7 +16,7 @@ mod window;
 
 #[cfg(test)]
 pub(super) use line_counts::line_count_reads;
-pub(super) use line_counts::{Lines, count_lines};
+pub(super) use line_counts::{Lines, count_lines_with_index};
 pub(super) use window::{Ranking, digest_entry, rows_of};
 
 /// What a listed entry is: anything that is neither a directory nor a
@@ -235,6 +235,7 @@ pub(super) fn page_entries(
     view: StructureSearchView,
     detail: Option<&PathPolicy>,
     cancel: &dyn CancellationCheck,
+    index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
 ) -> Result<Vec<(String, String)>, ToolError> {
     if view == StructureSearchView::Paths {
         return Ok(rows
@@ -252,7 +253,7 @@ pub(super) fn page_entries(
         .iter()
         .map(|row| (row.kind != EntryKind::Directory).then_some(row.source.as_path()))
         .collect::<Vec<_>>();
-    let (lines, _) = count_lines(&files, paths, cancel, None)?;
+    let (lines, _) = count_lines_with_index(&files, paths, cancel, None, index_store)?;
     Ok(rows
         .iter()
         .zip(lines)

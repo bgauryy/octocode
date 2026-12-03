@@ -201,6 +201,7 @@ pub(super) fn execute_listing<Q: Listing>(
     cancel: &dyn CancellationCheck,
     response_window: Option<usize>,
     budget: std::time::Duration,
+    index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
 ) -> Result<Value, ToolError> {
     let validated = validated_root(q.path(), paths, cancel)?;
     let root = validated.canonical.as_path();
@@ -225,7 +226,18 @@ pub(super) fn execute_listing<Q: Listing>(
     let page = q.page();
     let (walk, stored) = walked(page, q.snapshot(), &policy, || {
         windows::ranked_window(q, (root, security), &policy, requested).map_or_else(
-            || walk_listing(q, root, paths, security, cancel, requested, budget),
+            || {
+                walk_listing(
+                    q,
+                    root,
+                    paths,
+                    security,
+                    cancel,
+                    requested,
+                    budget,
+                    index_store,
+                )
+            },
             Ok,
         )
     })?;
@@ -278,7 +290,7 @@ pub(super) fn execute_listing<Q: Listing>(
         snapshot,
         (root, &prefix, flat.as_ref()),
         requested,
-        (deferred_detail.then_some(paths), cancel),
+        (deferred_detail.then_some(paths), cancel, index_store),
     )?;
     let walk_flags = q.walk().under(paths.global_ignore());
     note_path_in_name_regex(&mut out, q);
@@ -301,7 +313,11 @@ fn listing_page<Q: Listing>(
         Option<&(String, Option<std::path::PathBuf>)>,
     ),
     requested: usize,
-    (detail, cancel): (Option<&PathPolicy>, &dyn CancellationCheck),
+    (detail, cancel, index_store): (
+        Option<&PathPolicy>,
+        &dyn CancellationCheck,
+        Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
+    ),
 ) -> Result<Value, ToolError> {
     let page = q.page();
     let total = walk.rows.len();
@@ -315,7 +331,13 @@ fn listing_page<Q: Listing>(
         prefix,
     );
     let shown = pages.get(page - 1).cloned().unwrap_or(total..total);
-    let shown_rows = rows::page_entries(&walk.rows[shown.clone()], q.view(), detail, cancel)?;
+    let shown_rows = rows::page_entries(
+        &walk.rows[shown.clone()],
+        q.view(),
+        detail,
+        cancel,
+        index_store,
+    )?;
     let files = rows::listed(&shown_rows, prefix, flat.map(|(prefix, _)| prefix.as_str()));
     // The listing's snapshot rides its continuations' cursors only: no
     // input takes it from the row.
@@ -372,7 +394,9 @@ fn listing_page<Q: Listing>(
     }
     // A sparse checkout holds only some of its repository: a listing of it
     // shows none of the rest.
-    warnings.extend(octocode_tools_shared::gh_git::sparse_miss::coverage(root));
+    warnings.extend(octocode_tools_shared::clone_scope::sparse_miss::coverage(
+        root,
+    ));
     // The walk's summary, what it skipped and its retries
     // describe the whole listing: page 1 states them once, and a sorted walk
     // states them when it ends (its paused windows carry them there).

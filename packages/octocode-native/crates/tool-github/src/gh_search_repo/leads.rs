@@ -2,10 +2,10 @@
 use super::{FILTERS, GhSearchRepoQuery};
 use crate::qualifier_keywords::{Qualifier, qualifier};
 use octocode_runtime_base::id::ToolId;
-use octocode_runtime_base::response::result::{Continuation, ToolData, query_row};
-use octocode_tools_shared::leads::broaden::{
+use octocode_runtime_base::response::broaden::{
     Broaden, PHRASE_WORDS_HINT, broaden, set_broadened, set_no_broader,
 };
+use octocode_runtime_base::response::result::{Continuation, ToolData, query_row};
 use serde_json::{Value, json};
 
 /// The search a lead copies, from its first page: defaults and the brief

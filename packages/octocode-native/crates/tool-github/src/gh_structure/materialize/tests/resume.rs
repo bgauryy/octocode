@@ -161,14 +161,14 @@ async fn resumed_materialization_keeps_prior_skips_and_incomplete_coverage() {
         entry("kept.rs", source),
         entry("last.rs", source),
     ];
-    let provider = octocode_tools_shared::gh_shared::test_support::one_shot_provider(&server);
+    let provider = crate::gh_shared::test_support::one_shot_provider(&server);
     let first = super::materialize_tree(&provider, &snapshot, &entries, 0, "", &context())
         .await
         .unwrap()
         .unwrap();
     assert!(first.gap, "the oversized text file is missing");
     let offset = first.next_offset.expect("the rate limit left one file");
-    let provider = octocode_tools_shared::gh_shared::test_support::one_shot_provider(&server);
+    let provider = crate::gh_shared::test_support::one_shot_provider(&server);
     let last = super::materialize_tree(&provider, &snapshot, &entries, offset, "", &context())
         .await
         .unwrap()

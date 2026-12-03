@@ -6,7 +6,7 @@ import { continuationSchema, identitySchema, statusSchema } from './defs.ts';
 export const presenceCommands: readonly CommandDefinition[] = [
   {
     name: "join",
-    description: "Register identity; reuse supplied ID. Presence lasts 60s: listen or heartbeat every 15s.",
+    description: "Register identity; reuse supplied ID. Bootstrap presence expires in 60s unless renewed via heartbeat (or listen every 15s); static MCP hosts ignoring notifications/tools/list_changed should pass --session <id> or --auto-session.",
     input: z.strictObject({
       name: z.string().min(1).max(256).describe("Introduce yourself with your existing agent name when available; otherwise choose one. Conflicts get a numeric suffix; use the returned name."),
       vendor: z.string().min(1).max(256).describe("Your provider/host label; preserve it in caller metadata on each tool call."),
@@ -23,6 +23,7 @@ export const presenceCommands: readonly CommandDefinition[] = [
       vendor: z.string(),
       vendorSession: z.string().optional(),
       expiresAt: z.int(),
+      hints: z.array(z.string()).optional(),
     }).describe("The new identity; name may carry a -2, -3 suffix."),
   },
   {

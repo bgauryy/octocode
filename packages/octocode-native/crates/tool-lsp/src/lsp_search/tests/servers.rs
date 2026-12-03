@@ -62,7 +62,7 @@ async fn an_oversized_source_is_refused_with_a_read_of_it() {
     let file = root.join("bundle.min.ts");
     let handle = std::fs::File::create(&file).expect("source");
     handle
-        .set_len(octocode_engine::lsp::MAX_LSP_SOURCE_BYTES + 1)
+        .set_len(octocode_lsp::MAX_LSP_SOURCE_BYTES + 1)
         .expect("size");
     let row = serde_json::json!({
         "operation": "documentSymbols", "path": file.to_string_lossy()
@@ -284,7 +284,7 @@ fn workspace_symbol_accepts_directory_path() {
     let resolved = resolve_paths(
         &mut q,
         &paths,
-        &octocode_engine::lsp::config::LspDiscoveryOptions::default(),
+        &octocode_lsp::config::LspDiscoveryOptions::default(),
     )
     .expect("a directory path is the root");
     let src = root.join("src").canonicalize().expect("canonical");
@@ -302,7 +302,7 @@ fn workspace_symbol_accepts_directory_path() {
         resolve_paths(
             &mut refs,
             &paths,
-            &octocode_engine::lsp::config::LspDiscoveryOptions::default()
+            &octocode_lsp::config::LspDiscoveryOptions::default()
         )
         .is_err()
     );

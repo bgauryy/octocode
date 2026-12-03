@@ -480,3 +480,61 @@ fn an_edit_during_the_build_publishes_what_was_read_and_marks_it_stale() {
         again.value
     );
 }
+
+#[test]
+fn cache_bypass_skips_facts_checkpoint_and_snapshot_reuse_while_publishing() {
+    let dir = workspace();
+    let root = dir.0.to_path_buf();
+    let job = super::super::super::graph::checkpoint::job_path(
+        &root.join(".octocode/graph/.facts"),
+        &root.join("a").canonicalize().unwrap(),
+    );
+
+    {
+        let _bypass = octocode_io::memo::enter_cache_bypass(true);
+        let first = run(&root, "a", &NeverCancel);
+        assert_eq!(first.class, ExitClass::Success, "{}", first.value);
+        assert!(
+            Path::new(first.value["dir"].as_str().unwrap())
+                .join(MANIFEST_FILE)
+                .is_file(),
+            "requested graph snapshot still publishes under cache bypass"
+        );
+        assert!(
+            !job.exists(),
+            "cache bypass must not write .facts extraction checkpoints"
+        );
+
+        let second = run(&root, "a", &NeverCancel);
+        assert_eq!(second.class, ExitClass::Success, "{}", second.value);
+        assert!(
+            second.value.get("reused").is_none(),
+            "cache bypass must recompute instead of reusing a prior snapshot: {}",
+            second.value
+        );
+        assert_eq!(
+            second.value["extraction"]["parsedFiles"],
+            second.value["scan"]["filesScanned"]
+        );
+        assert_eq!(second.value["extraction"]["reusedFiles"], 0);
+        assert!(!job.exists());
+    }
+
+    // Even after a normal build populates `.facts`, a bypassed build ignores both
+    // the saved snapshot and the `.facts` checkpoint.
+    dir.write("a/lib.ts", "export function f() { return 99; }\n");
+    octocode_engine::stamp::settle_written_so_far();
+    let cached = run(&root, "a", &NeverCancel);
+    assert_eq!(cached.class, ExitClass::Success, "{}", cached.value);
+    assert!(job.exists(), "normal build populates .facts");
+
+    let _bypass = octocode_io::memo::enter_cache_bypass(true);
+    let fresh = run(&root, "a", &NeverCancel);
+    assert_eq!(fresh.class, ExitClass::Success, "{}", fresh.value);
+    assert!(fresh.value.get("reused").is_none(), "{}", fresh.value);
+    assert_eq!(
+        fresh.value["extraction"]["parsedFiles"],
+        fresh.value["scan"]["filesScanned"]
+    );
+    assert_eq!(fresh.value["extraction"]["reusedFiles"], 0);
+}

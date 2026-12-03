@@ -31,9 +31,10 @@ mod global_ignore;
 mod ignore_rules;
 pub(crate) mod ordered;
 pub(crate) mod read_ahead;
+pub mod snapshot;
 
 pub use entry_rule::is_hidden_name;
-pub(crate) use entry_rule::{EntryRule, Skipped};
+pub use entry_rule::{EntryRule, Skipped};
 pub use global_ignore::{GlobalIgnore, PerRepository};
 #[cfg(test)]
 pub(crate) use ignore_rules::LEVELS_STATED;
@@ -41,7 +42,8 @@ pub use ignore_rules::{
     DirRules, IGNORE_FILES, IgnoreReason, IgnoreRules, ListedRules, UnreadableRule,
     checkout_git_dir, common_git_dir, external_ignore_inputs, external_ignore_inputs_with,
 };
-pub(crate) use ordered::{Judge, OrderedWalk, Probe, Step, listed, listed_rules};
+pub use ordered::{Judge, OrderedWalk, Probe, Step, listed, listed_rules};
+pub use snapshot::{SkipReason, SnapshotStep, WalkSnapshot};
 
 /// A walk's cancellation: polled between entries; `true` ends the walk.
 pub type Stop<'a> = dyn Fn() -> bool + Sync + 'a;
@@ -145,7 +147,7 @@ impl GlobalFilter {
 /// Directory names a walk never descends into, at any depth below its root.
 /// The engine has no default list: the runtime prune policy names them.
 #[derive(Clone, Debug, Default)]
-pub struct Prune(Arc<HashSet<OsString>>);
+pub struct Prune(Arc<HashSet<OsString, foldhash::fast::FixedState>>);
 
 impl Prune {
     pub fn new<S: AsRef<OsStr>>(names: impl IntoIterator<Item = S>) -> Self {
@@ -219,7 +221,7 @@ impl RootedPrune {
             || self
                 .repository
                 .get_or_init(|| {
-                    let rules = IgnoreRules::with_global(&self.root, self.global);
+                    let rules = IgnoreRules::with_global(&self.root, self.global.clone());
                     rules.in_repository().then_some(rules)
                 })
                 .as_ref()

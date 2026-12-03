@@ -79,7 +79,7 @@ pub(in super::super) const NAMED_WORK: usize = 3;
 /// further on.
 pub(in super::super) fn still_working(
     server: &str,
-    work: &[octocode_engine::lsp::client::OpenWork],
+    work: &[octocode_lsp::client::OpenWork],
     waited: std::time::Duration,
 ) -> String {
     const RETRY: &str = "The work continues in the background; retry this call.";
@@ -139,12 +139,12 @@ const NO_PROJECT: octocode_runtime_base::response::paging::PartialReason =
 const NO_PROJECT_REASON: &str = "No Cargo.toml or rust-project.json is above this file, and rust-analyzer analyzes no file outside one; empty is not absence.";
 
 /// Whether the query's file lies outside the project its language server
-/// needs ([`octocode_engine::lsp::workspace::outside_required_project`]).
+/// needs ([`octocode_lsp::workspace::outside_required_project`]).
 fn without_project(query: &LspSearchQuery) -> bool {
     lsp_search_query::path(query)
         .map(uri_to_path)
         .is_some_and(|path| {
-            octocode_engine::lsp::workspace::outside_required_project(std::path::Path::new(&path))
+            octocode_lsp::workspace::outside_required_project(std::path::Path::new(&path))
         })
 }
 

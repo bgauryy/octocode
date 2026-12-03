@@ -6,7 +6,7 @@ pub mod long_lines;
 mod source_lines;
 #[cfg(any(test, feature = "test-support"))]
 pub use long_lines::placed_pieces;
-pub(crate) use long_lines::{LineWalk, gap_marker, join_window};
+pub use long_lines::{LineWalk, gap_marker, join_window};
 pub(super) use long_lines::{LongLines, Placement};
 use long_lines::{MatchFirst, filled_page, oversized_line_end};
 pub(super) use source_lines::SourceLines;
@@ -276,7 +276,7 @@ fn view_page_limited(
             if let Some((line_end, _)) = resume {
                 end = line_end;
             }
-            let text = content[offset..end].to_owned();
+            let text = content.get(offset..end).unwrap_or("").to_owned();
             let last = first + line_count(&text).saturating_sub(1);
             let opens_inside = opens_inside && !text.is_empty();
             Page {
@@ -337,7 +337,12 @@ fn view_page_limited(
             let mut page = 0;
             // The page stopped at a line too long for a line page.
             let mut long = false;
-            for (at, line) in content[byte_offset..].split_inclusive('\n').enumerate() {
+            for (at, line) in content
+                .get(byte_offset..)
+                .unwrap_or("")
+                .split_inclusive('\n')
+                .enumerate()
+            {
                 let separator = separators(line);
                 if !separator && rows == requested_limit {
                     break;
@@ -392,7 +397,7 @@ fn view_page_limited(
             {
                 return in_rows(filled, content);
             }
-            let text = content[byte_offset..end_byte].to_owned();
+            let text = content.get(byte_offset..end_byte).unwrap_or("").to_owned();
             Page {
                 text,
                 pagination: Pagination {
@@ -487,10 +492,11 @@ fn whole_line_page(mut page: Page, offset: usize) -> Page {
 /// starts (the view's length after its last line), or `None` past that.
 fn advance_lines(view: &str, mut at: usize, count: usize) -> Option<usize> {
     for _ in 0..count {
-        if at >= view.len() {
+        let rest = view.get(at..)?;
+        if rest.is_empty() {
             return None;
         }
-        at = view[at..].find('\n').map_or(view.len(), |end| at + end + 1);
+        at = rest.find('\n').map_or(view.len(), |end| at + end + 1);
     }
     Some(at)
 }

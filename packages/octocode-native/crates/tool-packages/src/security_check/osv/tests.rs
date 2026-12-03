@@ -5,7 +5,7 @@ use crate::artifact::test_http::{RouteHttp, test_budget};
 use crate::security_check::ecosystem::osv_name;
 use crate::security_check::osv_double::OsvPages;
 use octocode_contract_types::ArtifactType;
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use octocode_test_support::json_fixture;
 use serde_json::json;
 
@@ -578,7 +578,7 @@ async fn an_ecosystem_osv_cannot_order_is_asked_by_name_and_compared_here() {
 /// limit, one read for each distinct record, and a walk that resumes exactly.
 mod batch_walk {
     use super::*;
-    use octocode_runtime_base::providers::saved_answers::KeptAnswers;
+    use octocode_providers::saved_answers::KeptAnswers;
     use octocode_test_support::json_fixture;
     use std::collections::BTreeMap;
 

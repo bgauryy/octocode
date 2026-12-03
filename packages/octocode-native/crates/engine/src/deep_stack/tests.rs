@@ -6,16 +6,6 @@ use std::time::Instant;
 
 const SHORT: Duration = Duration::from_millis(50);
 
-/// Run `f` as if it were a pool job whose caller already stopped.
-pub(crate) fn run_as_cancelled_job<T: Default>(f: impl FnOnce() -> T) -> T {
-    let cancel = Arc::new(AtomicBool::new(false));
-    let previous = CURRENT_CANCEL.with(|slot| slot.replace(Some(Arc::clone(&cancel))));
-    cancel.store(true, Ordering::Relaxed);
-    let result = catch_unwind(AssertUnwindSafe(f)).unwrap_or_default();
-    CURRENT_CANCEL.with(|slot| *slot.borrow_mut() = previous);
-    result
-}
-
 /// Spin until the job is cancelled (or a safety cap elapses), counting
 /// iterations in `ticks`; flags `exited` on return.
 fn spin_until_cancelled(ticks: &AtomicUsize, exited: &AtomicBool) -> u32 {
@@ -203,48 +193,56 @@ fn nested_deep_stack_calls_run_inline_instead_of_deadlocking() {
 }
 
 #[test]
-fn thread_allocator_is_reused_and_reset_between_jobs() {
-    let first = with_thread_allocator(|allocator| {
-        allocator.alloc_slice_copy(&vec![0_u8; 64 * 1024]);
-        (allocator as *const Allocator, allocator.capacity())
-    });
-    let second = with_thread_allocator(|allocator| {
-        (
-            allocator as *const Allocator,
-            allocator.capacity(),
-            allocator.used_bytes(),
-        )
-    });
-    assert_eq!(first.0, second.0, "same arena instance");
-    assert!(
-        second.1 >= 64 * 1024,
-        "arena chunk retained across jobs: {}",
-        second.1
-    );
-    assert_eq!(second.2, 0, "arena reset before reuse");
-    // Re-entrant use falls back to a fresh arena instead of panicking.
-    let nested = with_thread_allocator(|_| with_thread_allocator(Allocator::used_bytes));
-    assert_eq!(nested, 0);
-}
+fn run_parallel_on_deep_stack_propagates_notices_and_inline_job_cancellation() {
+    let workers = crate::cpu::host_cores().min(pool_threads()).max(1);
+    let scope = octocode_io::notice::Scope::default();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let skipped_when_stopped = AtomicBool::new(false);
 
-#[test]
-fn oversized_arena_is_released_after_the_job() {
-    with_thread_allocator(|allocator| {
-        allocator.alloc_slice_copy(&vec![0_u8; MAX_RETAINED_ARENA_BYTES + 1]);
-    });
-    let capacity = with_thread_allocator(Allocator::capacity);
-    assert!(capacity <= MAX_RETAINED_ARENA_BYTES, "{capacity}");
-}
-
-#[test]
-fn oversized_arena_is_released_when_the_job_panics() {
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        with_thread_allocator(|allocator| {
-            allocator.alloc_slice_copy(&vec![0_u8; MAX_RETAINED_ARENA_BYTES + 1]);
-            panic!("parse failed after allocating");
+    {
+        let _entered = scope.enter();
+        while_stoppable(&stopped, || {
+            run_parallel_on_deep_stack(workers, |idx| {
+                assert!(
+                    std::thread::current()
+                        .name()
+                        .is_some_and(|n| n.starts_with("octocode-deep-stack-"))
+                );
+                if idx == 0 {
+                    octocode_io::notice::raise(
+                        "deep-stack-parallel-test",
+                        "deep-stack worker notice",
+                    );
+                    stopped.store(true, Ordering::SeqCst);
+                    let out = run_on_deep_stack(|| 42usize);
+                    skipped_when_stopped.store(out == 0, Ordering::SeqCst);
+                }
+            });
         });
-    }));
-    assert!(result.is_err());
-    let capacity = THREAD_ALLOCATOR.with(|cell| cell.borrow().capacity());
-    assert!(capacity <= MAX_RETAINED_ARENA_BYTES, "{capacity}");
+    }
+
+    assert_eq!(scope.notices(), vec!["deep-stack worker notice".to_owned()]);
+    assert!(
+        skipped_when_stopped.load(Ordering::SeqCst),
+        "already-stopped caller scope on deep_stack must skip inline run_on_deep_stack"
+    );
+
+    // Also verify mid-job cancellation while running inline on deep_stack under while_stoppable.
+    let mid_stop = Arc::new(AtomicBool::new(false));
+    let observed_mid_cancel = AtomicBool::new(false);
+    while_stoppable(&mid_stop, || {
+        run_parallel_on_deep_stack(1, |_| {
+            let stop_ref = Arc::clone(&mid_stop);
+            let cancelled = run_on_deep_stack(move || {
+                assert!(!job_cancelled());
+                stop_ref.store(true, Ordering::SeqCst);
+                job_cancelled()
+            });
+            observed_mid_cancel.store(cancelled, Ordering::SeqCst);
+        });
+    });
+    assert!(
+        observed_mid_cancel.load(Ordering::SeqCst),
+        "inline run_on_deep_stack must inherit while_stoppable flag into job_cancelled()"
+    );
 }

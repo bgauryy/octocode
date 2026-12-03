@@ -303,6 +303,12 @@ fn different_versions_do_not_share_a_server() {
         file_identity(&meta, "20.2.0"),
         file_identity(&meta, "20.2.0")
     );
+    let built = file_identity(&meta, "20.2.0").expect("file identity");
+    assert!(built.contains(env!("OCTOCODE_BUILD_IDENTITY")), "{built}");
+    assert!(
+        built.contains(octocode_contract_types::TOOL_TYPES_CONTRACT_FINGERPRINT),
+        "{built}"
+    );
 }
 
 /// A symlink to the binary, and a spelling of its path through `..`, key
@@ -341,4 +347,27 @@ fn a_hard_link_is_one_build_and_a_copy_is_another() {
     let identity = build_identity(&real).expect("real");
     assert_eq!(build_identity(&linked), Some(identity.clone()));
     assert_ne!(build_identity(&copied), Some(identity));
+}
+
+/// Memory storage or `storage.cache = false` runs the call in process: no
+/// warm server is started or reused. `ghCloneRepo` keeps following
+/// `storage.mode` alone.
+#[test]
+fn only_persistent_cached_calls_use_a_warm_server() {
+    use octocode_runtime_base::config::is_persistent_storage_enabled;
+    let home = tempfile::tempdir().expect("home");
+    let cwd = tempfile::tempdir().expect("cwd");
+    for (env, warm, persistent) in [
+        (&[][..], true, true),
+        (&[("OCTOCODE_CACHE", "false")][..], false, true),
+        (&[("OCTOCODE_STORAGE_MODE", "memory")][..], false, false),
+    ] {
+        let (config, _) = identity(home.path(), cwd.path(), env);
+        assert_eq!(serves_warm(&config.resolved), warm, "{env:?}");
+        assert_eq!(
+            is_persistent_storage_enabled(&config.resolved),
+            persistent,
+            "{env:?}"
+        );
+    }
 }

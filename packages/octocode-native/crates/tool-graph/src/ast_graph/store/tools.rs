@@ -569,7 +569,7 @@ pub struct Store<'a> {
     pub home: Option<&'a Path>,
     /// Language-server discovery settings: where the user's consent to a
     /// SCIP index is read from (graphBuild only).
-    pub lsp: Option<&'a octocode_engine::lsp::config::LspDiscoveryOptions>,
+    pub lsp: Option<&'a octocode_lsp::config::LspDiscoveryOptions>,
 }
 
 /// One validated graphBuild row: ingest a snapshot of its path.

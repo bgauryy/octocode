@@ -52,6 +52,8 @@ pub struct SourceStamp {
     pub inode: u64,
 }
 
+const _: () = assert!(std::mem::size_of::<SourceStamp>() == 32);
+
 impl SourceStamp {
     /// The longest settle window any stamp needs: two ticks of the coarsest
     /// common file time (FAT keeps whole seconds, so a stamp of whole seconds
@@ -118,7 +120,7 @@ impl SourceStamp {
     }
 
     /// The settle window this stamp needs: twice the larger of its own
-    /// granularity ([`SourceStamp::granularity_ns`]) and
+    /// granularity (`SourceStamp::granularity_ns`) and
     /// [`SourceStamp::COARSE_CLOCK_TICK`]. A later write gets a time at most
     /// one granule or tick behind its real time, so a stamp older than two
     /// of them cannot hide it. A whole-second stamp gets

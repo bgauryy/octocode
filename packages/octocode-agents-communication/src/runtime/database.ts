@@ -257,13 +257,24 @@ export function schema(): SchemaIdentity {
   return identity;
 }
 
-export function compatible(db: Database, info: Metadata = metadata(db)): boolean {
+function mismatchReason(db: Database, info: Metadata): string | null {
   const current = schema();
-  return info.applicationId === current.applicationId && info.schemaVersion === current.schemaVersion && fingerprint(db) === current.schemaSha256;
+  if (info.applicationId !== current.applicationId)
+    return `its SQLite application_id (${info.applicationId}) does not match this runtime (${current.applicationId})`;
+  if (info.schemaVersion !== current.schemaVersion)
+    return `its schema version (${info.schemaVersion}) differs from this runtime (${current.schemaVersion})`;
+  if (fingerprint(db) !== current.schemaSha256)
+    return 'its schema fingerprint differs from this runtime';
+  return null;
 }
 
-export function validate(db: Database, info?: Metadata): void {
-  if (!compatible(db, info)) throw new ValidationError('Incompatible agents-communication database: its schema fingerprint differs from this runtime. Use a fresh --database; existing data is not modified.');
+export function compatible(db: Database, info: Metadata = metadata(db)): boolean {
+  return mismatchReason(db, info) === null;
+}
+
+export function validate(db: Database, info: Metadata = metadata(db)): void {
+  const reason = mismatchReason(db, info);
+  if (reason) throw new ValidationError(`Incompatible agents-communication database: ${reason}. Use a fresh --database; existing data is not modified.`);
 }
 
 /** Describes a database file without modifying it. */

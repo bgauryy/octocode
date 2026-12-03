@@ -24,14 +24,14 @@ test('flags without values and every error share one stdout shape', () => withDi
   }
 }));
 
-test('provider-usage --check reports the key state offline and never prints the key', () => {
-  const env = { ...process.env };
+test('provider-usage --check reports the key state offline and never prints the key', () => withDir((dir) => {
+  const env = { ...process.env, OCTOCODE_HOME: dir };
   delete env.SCRAPING_ANT;
-  const missing = node('provider-usage.mjs', ['--check'], { env });
+  const missing = node('provider-usage.mjs', ['--check'], { env, cwd: dir });
   assert.equal(missing.status, 1);
   assert.equal(JSON.parse(missing.stdout).error.code, 'missingKey');
-  const set = node('provider-usage.mjs', ['--check'], { env: { ...env, SCRAPING_ANT: 'sk-secret-value' } });
+  const set = node('provider-usage.mjs', ['--check'], { env: { ...env, SCRAPING_ANT: 'sk-secret-value' }, cwd: dir });
   assert.equal(set.status, 0);
   assert.equal(JSON.parse(set.stdout).key, 'set');
   assert.ok(!set.stdout.includes('sk-secret-value'));
-});
+}));

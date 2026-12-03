@@ -37,6 +37,8 @@ pub struct DomainResult {
     pub judged: crate::security::JudgedLeaves,
 }
 
+const _: () = assert!(std::mem::size_of::<DomainResult>() <= 184);
+
 impl DomainResult {
     /// A tool's own payload. Typed error codes use the shared failure class,
     /// whether a tool returns its error as a payload or as a ToolError.
@@ -59,6 +61,8 @@ impl DomainResult {
 
     /// The one error row: `error`, `errorCode`, then `hints` (when any) and
     /// `next` (when any). Arms add context fields to `data` afterwards.
+    #[cold]
+    #[inline(never)]
     pub fn failure(
         code: ErrorCode,
         message: impl Into<String>,
@@ -98,6 +102,8 @@ impl DomainResult {
     /// `rateLimitRemaining`, `rateLimitReset` sibling and no raw provider
     /// dump. Arms add identity fields (owner/repo/path) afterwards. Other error emitters
     /// (clasify's resource errors) mirror these field names.
+    #[cold]
+    #[inline(never)]
     pub fn provider(
         code: ErrorCode,
         message: impl Into<String>,
@@ -114,15 +120,10 @@ impl DomainResult {
         // The status rides only when `errorCode` does not already name it
         // (a 404 is `notFound`; a 5xx, an unmapped status or a status the
         // provider read differently carries its number).
-        if let Some(status) = upstream.http_status.filter(|status| {
-            let named = octocode_github::ProviderErrorKind::from_status(*status);
-            named.code() != code
-                || matches!(
-                    named,
-                    octocode_github::ProviderErrorKind::Server
-                        | octocode_github::ProviderErrorKind::HttpStatus
-                )
-        }) {
+        if let Some(status) = upstream
+            .http_status
+            .filter(|status| http_status_error_code(*status) != Some(code))
+        {
             data["httpStatus"] = json!(status);
         }
         if let Some(rate_limit) = upstream.rate_limit {
@@ -144,6 +145,21 @@ impl From<crate::response::result::ToolError> for DomainResult {
             error.hints,
             error.calls.map(|next| *next),
         )
+    }
+}
+
+/// Specific `ErrorCode` already implied by a client HTTP status (`4xx`);
+/// `None` for `5xx` and unmapped statuses, which always keep `httpStatus`.
+const fn http_status_error_code(status: u16) -> Option<octocode_contract_types::ErrorCode> {
+    use octocode_contract_types::ErrorCode;
+    match status {
+        401 => Some(ErrorCode::Authentication),
+        403 => Some(ErrorCode::PermissionDenied),
+        404 | 410 => Some(ErrorCode::NotFound),
+        400 | 422 => Some(ErrorCode::InvalidInput),
+        429 => Some(ErrorCode::RateLimited),
+        451 => Some(ErrorCode::Unavailable),
+        _ => None,
     }
 }
 

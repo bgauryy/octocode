@@ -18,15 +18,147 @@ use octocode_tool_lsp::lsp_search::lsp_search_query;
 use octocode_tool_lsp::lsp_search::{LspExecutionConfig, prewarm};
 use serde_json::Value;
 use std::{
-    path::PathBuf,
-    sync::{Arc, OnceLock},
+    collections::HashSet,
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
+type AnchorTargetKey = (PathBuf, OsString);
+
+/// Batch-scoped deduplication of LSP anchor and manifest prewarm scheduling
+/// across sibling rows of one multi-query local call.
+#[derive(Default)]
+pub(crate) struct BatchPrewarm {
+    anchor_targets: Mutex<HashSet<AnchorTargetKey>>,
+    manifest_paths: Mutex<HashSet<PathBuf>>,
+}
+
+impl BatchPrewarm {
+    pub(crate) fn should_schedule_anchor(
+        &self,
+        file: &Path,
+        discovery: &octocode_lsp::config::LspDiscoveryOptions,
+    ) -> bool {
+        let classifier = file_classifier(file);
+        let parent = file.parent().map(Path::to_path_buf);
+        if let Some(parent_dir) = &parent {
+            let seen = self
+                .anchor_targets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&(parent_dir.clone(), classifier.clone()));
+            if seen {
+                return false;
+            }
+        }
+        let root =
+            octocode_lsp::config::workspace_root_for_file(&file.to_string_lossy(), discovery)
+                .ok()
+                .map(PathBuf::from)
+                .or_else(|| parent.clone())
+                .unwrap_or_else(|| file.to_path_buf());
+        let mut targets = self
+            .anchor_targets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(parent_dir) = parent {
+            targets.insert((parent_dir, classifier.clone()));
+        }
+        targets.insert((root, classifier))
+    }
+
+    pub(crate) fn unseen_manifest_paths(
+        &self,
+        paths: &PathPolicy,
+        query: &Value,
+        data: &Value,
+    ) -> Vec<Value> {
+        let candidates = collect_manifest_candidates(query, data);
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let mut seen = self
+            .manifest_paths
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        candidates
+            .into_iter()
+            .filter(|candidate| seen.insert(paths.expand_and_resolve(Path::new(candidate))))
+            .map(Value::String)
+            .collect()
+    }
+}
+
+fn file_classifier(file: &Path) -> OsString {
+    match file.extension() {
+        Some(ext) => {
+            let mut tag = OsString::from(".");
+            tag.push(ext);
+            tag
+        }
+        None => file
+            .file_name()
+            .map(OsStr::to_os_string)
+            .unwrap_or_default(),
+    }
+}
+
+fn collect_manifest_candidates(query: &Value, data: &Value) -> Vec<String> {
+    let root = data.get("root").and_then(Value::as_str);
+    let mut named = Vec::new();
+    for item in data
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        match item {
+            Value::String(entry) => named.push(join_manifest_dir(root, strip_entry_fields(entry))),
+            Value::Object(row) => {
+                named.extend(row.get("path").and_then(Value::as_str).map(str::to_owned));
+                let dir = row.get("dir").and_then(Value::as_str);
+                let entries = row.get("files").and_then(Value::as_array);
+                for entry in dir.and(entries).into_iter().flatten() {
+                    let name = entry
+                        .as_str()
+                        .or_else(|| entry.get("name").and_then(Value::as_str));
+                    named.extend(name.map(|name| join_manifest_dir(dir, strip_entry_fields(name))));
+                }
+            }
+            _ => {}
+        }
+    }
+    named.extend(
+        [data, query]
+            .into_iter()
+            .filter_map(|value| value.get("path").and_then(Value::as_str))
+            .map(str::to_owned),
+    );
+    named
+}
+
+fn strip_entry_fields(entry: &str) -> &str {
+    let name = octocode_runtime_base::response::groups::entry_fields(entry)
+        .map_or(entry, |(name, _)| name);
+    name.strip_suffix('/').unwrap_or(name)
+}
+
+fn join_manifest_dir(dir: Option<&str>, name: &str) -> String {
+    match dir {
+        None | Some("" | ".") => name.to_owned(),
+        Some(dir) => format!("{dir}/{name}"),
+    }
+}
+
 /// What the rows of one batch share ([`DomainDispatcher::plan_warm`]): the
-/// GitHub warm-up of what they name, and a package tool's call share.
+/// GitHub warm-up of what they name, a package tool's call share, batch-scoped
+/// `localFetch` single-flight sharing, and batch-deduplicated LSP prewarming.
 pub(crate) struct RowsShare {
     github: Option<github::BatchWarm>,
     packages: Option<octocode_tool_packages::CallShare>,
+    local_fetch: Option<Arc<octocode_tool_local::local_fetch::executor::LocalFetchBatchShare>>,
+    local_prewarm: Option<BatchPrewarm>,
 }
 
 impl RowsShare {
@@ -46,14 +178,14 @@ pub(crate) struct DomainDispatcher {
     pub egress_paths: Arc<PathPolicy>,
     pub security: Arc<ContentSecurity>,
     pub(super) github_services: Arc<OnceLock<Result<github::GitHubServices, ProviderError>>>,
-    pub(super) provider_answers: Arc<octocode_runtime_base::providers::saved_answers::KeptAnswers>,
+    pub(super) provider_answers: Option<Arc<octocode_providers::saved_answers::KeptAnswers>>,
     pub(super) github_access: github::ResponseAccess,
     pub config: Arc<ConfigOutput>,
     /// Internal limits: the runtime's code constants.
     pub limits: octocode_runtime_base::execution::RuntimeLimits,
     pub home: PathBuf,
     pub handle: tokio::runtime::Handle,
-    pub lsp_pool: Arc<octocode_engine::lsp::pool::LspClientPool>,
+    pub lsp_pool: Arc<octocode_lsp::pool::LspClientPool>,
     pub lsp_execution_config: Arc<LspExecutionConfig>,
     pub lsp_answers: Arc<octocode_tool_lsp::lsp_search::ContinuationAnswers>,
     /// What a row's waits may take when the caller set no budget: the
@@ -67,7 +199,9 @@ pub(crate) struct DomainDispatcher {
     pub availability: Arc<octocode_runtime_base::execution::availability::ToolAvailability>,
     /// A provider key is configured and clasify is available.
     pub(crate) clasify_available: bool,
-    pub(crate) evaluator: octocode_tools_shared::judgment::Evaluator,
+    pub(crate) evaluator: octocode_tool_clasify::judgment::Evaluator,
+    pub(crate) local_index: Option<Arc<octocode_runtime_base::cache::LocalIndexStore>>,
+    pub(crate) saved_outlines: Option<Arc<octocode_tool_local::local_search::SavedOutlines>>,
 }
 
 #[cfg(test)]
@@ -135,7 +269,20 @@ impl DomainDispatcher {
         let packages = (matches!(tool, ToolId::ArtifactSearch | ToolId::SecurityCheck)
             && queries.len() > 1)
             .then(octocode_tool_packages::CallShare::new);
-        (github.is_some() || packages.is_some()).then_some(RowsShare { github, packages })
+        let local_fetch = (tool == ToolId::LocalFetch && queries.len() > 1)
+            .then(octocode_tool_local::local_fetch::executor::LocalFetchBatchShare::new);
+        let local_prewarm = (tool.family() == ToolFamily::Local
+            && tool != ToolId::LspSearch
+            && queries.len() > 1
+            && self.config.resolved.lsp.prewarm != octocode_runtime_base::config::LspPrewarm::Off)
+            .then(BatchPrewarm::default);
+        (github.is_some() || packages.is_some() || local_fetch.is_some() || local_prewarm.is_some())
+            .then_some(RowsShare {
+                github,
+                packages,
+                local_fetch,
+                local_prewarm,
+            })
     }
 
     /// The GitHub warm-up of [`Self::plan_warm`], to completion; nothing when
@@ -176,13 +323,13 @@ impl DomainDispatcher {
         let _enter = self.handle.enter();
         context.check()?;
         let packages = warm.and_then(|warm| warm.packages.as_ref());
-        let warm = warm.and_then(|warm| warm.github.as_ref());
+        let github_warm = warm.and_then(|warm| warm.github.as_ref());
         let mut result = execute_row(|| match tool.family() {
-            ToolFamily::GitHub => self.execute_github(tool, query, context, egress, warm),
+            ToolFamily::GitHub => self.execute_github(tool, query, context, egress, github_warm),
             ToolFamily::Local if tool == ToolId::LspSearch => {
                 self.execute_lsp(query, context, egress)
             }
-            ToolFamily::Local => self.execute_local(tool, query, context, egress),
+            ToolFamily::Local => self.execute_local(tool, query, context, egress, warm),
             // Clasify runs its own batch, never a domain row.
             ToolFamily::Remote if tool.is_clasify() => Err(ExecutionError::UnroutedTool),
             ToolFamily::Remote if tool == ToolId::SecurityCheck => {
@@ -255,6 +402,7 @@ impl DomainDispatcher {
         query: &Value,
         context: &ExecutionContext,
         egress: bool,
+        warm: Option<&RowsShare>,
     ) -> Result<DomainResult, ExecutionError> {
         let context = ExecutionContext {
             response_window: local_response_window(tool, context, self.limits.auto_page_chars),
@@ -272,37 +420,50 @@ impl DomainDispatcher {
         // The row already runs on a blocking or scoped worker thread inside
         // the runtime context ([`Self::execute`]): no further thread hop.
         let discovery = self.lsp_execution_config.discovery();
-        let result = dispatch::execute_local(
-            tool,
-            query,
-            &context,
-            &dispatch::LocalEnv {
-                memory_only: !octocode_runtime_base::config::is_persistent_storage_enabled(
-                    &self.config.resolved,
-                ),
-                graph_home: self
-                    .config
-                    .resolved
-                    .local
-                    .graph_home
-                    .as_deref()
-                    .map(std::path::Path::new),
-                lsp: Some(&discovery),
-                cargo: self
-                    .config
-                    .env_value(octocode_runtime_base::config::environment::OCTOCODE_CARGO),
-                paths: self.local_paths(tool, egress),
-                security: &self.security,
-                clasify: self.clasify_available,
-                graph_rows: Some(&self.graph_rows),
-                graph_snapshots: Some(&self.graph_snapshots),
-            },
-        )?;
+        let env = dispatch::LocalEnv {
+            // A graph build's extraction checkpoint (`.facts`) is what a
+            // later build reuses: kept only where storage persists and
+            // caching is on.
+            memory_only: !(octocode_runtime_base::config::is_persistent_storage_enabled(
+                &self.config.resolved,
+            ) && octocode_runtime_base::config::is_cache_enabled(
+                &self.config.resolved,
+            )),
+            graph_home: self
+                .config
+                .resolved
+                .local
+                .graph_home
+                .as_deref()
+                .map(std::path::Path::new),
+            lsp: Some(&discovery),
+            cargo: self
+                .config
+                .env_value(octocode_runtime_base::config::environment::OCTOCODE_CARGO),
+            paths: self.local_paths(tool, egress),
+            security: &self.security,
+            clasify: self.clasify_available,
+            graph_rows: Some(&self.graph_rows),
+            graph_snapshots: Some(&self.graph_snapshots),
+            local_index: self.local_index.as_ref(),
+            saved_outlines: self.saved_outlines.as_ref(),
+        };
+        let local_fetch_share = warm.and_then(|share| share.local_fetch.as_ref());
+        let result = match local_fetch_share {
+            Some(share) => {
+                octocode_tool_local::local_fetch::executor::with_batch_share(share, || {
+                    dispatch::execute_local(tool, query, &context, &env)
+                })?
+            }
+            None => dispatch::execute_local(tool, query, &context, &env)?,
+        };
+        let batch_prewarm = warm.and_then(|share| share.local_prewarm.as_ref());
         // Start the server of the file the row names in the background, one
-        // file per row; a file with no configured server starts none. The
-        // pool bounds it: at most three start at once.
+        // unique target per batch; a file with no configured server starts
+        // none. The pool bounds it: at most three start at once.
         if let Some(file) =
             prewarm_query.and_then(|query| prewarm::anchor_file(&self.paths, query, &result.data))
+            && batch_prewarm.is_none_or(|batch| batch.should_schedule_anchor(&file, &discovery))
         {
             prewarm::schedule(
                 &self.handle,
@@ -313,14 +474,31 @@ impl DomainDispatcher {
             );
         }
         if warms_manifests(prewarm, tool) {
-            prewarm::manifest::schedule_manifests(
-                &self.handle,
-                &self.lsp_pool,
-                &self.paths,
-                &self.lsp_execution_config,
-                query,
-                &result.data,
-            );
+            match batch_prewarm {
+                Some(batch) => {
+                    let unseen = batch.unseen_manifest_paths(&self.paths, query, &result.data);
+                    if !unseen.is_empty() {
+                        prewarm::manifest::schedule_manifests(
+                            &self.handle,
+                            &self.lsp_pool,
+                            &self.paths,
+                            &self.lsp_execution_config,
+                            &Value::Null,
+                            &serde_json::json!({ "files": unseen }),
+                        );
+                    }
+                }
+                None => {
+                    prewarm::manifest::schedule_manifests(
+                        &self.handle,
+                        &self.lsp_pool,
+                        &self.paths,
+                        &self.lsp_execution_config,
+                        query,
+                        &result.data,
+                    );
+                }
+            }
         }
         Ok(result)
     }
@@ -407,7 +585,7 @@ async fn within_request<F: Future>(
         () = context.cancellation.cancelled() => {
             Err(context.check().err().unwrap_or(ExecutionError::Cancelled))
         }
-        output = octocode_engine::lsp::with_caller_deadline(deadline, work) => Ok(output),
+        output = octocode_lsp::with_caller_deadline(deadline, work) => Ok(output),
     }
 }
 
@@ -462,3 +640,6 @@ fn execute_row(
 
 #[cfg(test)]
 mod row_tests;
+
+#[cfg(test)]
+mod tests;

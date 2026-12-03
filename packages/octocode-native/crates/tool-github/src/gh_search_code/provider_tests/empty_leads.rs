@@ -149,7 +149,7 @@ async fn an_empty_owner_search_states_unproven_absence_and_lists_repositories() 
     );
     assert_eq!(
         listing["input"]["queries"][0],
-        json!({"operation":"list","owner":"octo","limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+        json!({"operation":"list","owner":"octo","limit":crate::gh_shared::RECOVERY_LIMIT}),
         "{}",
         out.data
     );

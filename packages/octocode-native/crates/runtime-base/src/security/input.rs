@@ -107,15 +107,22 @@ pub struct Admitted(Vec<String>);
 
 impl Admitted {
     /// The strings of `rows`. A clasify row's `content` and an astSearch
-    /// row's `code` are evidence the gate redacts, not text it admits, and a
-    /// saved row's private progress is state the gate leaves unjudged: none
-    /// is any part of it.
+    /// row's `code` are evidence the gate redacts, not text it admits, a saved
+    /// row's private progress is state the gate leaves unjudged, and path
+    /// fields (which the input gate admits even when a filename holds a
+    /// credential) plus any credential-shaped leaf are never admitted: none is
+    /// any part of it.
     pub fn of<'a>(rows: impl IntoIterator<Item = &'a CheckedQuery>) -> Self {
         fn leaves(value: &Value, out: &mut Vec<String>) {
             match value {
-                Value::String(text) if !text.is_empty() => out.push(text.clone()),
+                Value::String(text) if !text.is_empty() && !holds_credential(text) => {
+                    out.push(text.clone());
+                }
                 Value::Array(items) => items.iter().for_each(|item| leaves(item, out)),
-                Value::Object(fields) => fields.values().for_each(|field| leaves(field, out)),
+                Value::Object(fields) => fields
+                    .iter()
+                    .filter(|(key, _)| !PATH_FIELDS.contains(&key.as_str()))
+                    .for_each(|(_, field)| leaves(field, &mut *out)),
                 _ => {}
             }
         }
@@ -126,6 +133,7 @@ impl Admitted {
                     .iter()
                     .filter(|(key, _)| *evidence != Some(key.as_str()))
                     .filter(|(key, _)| !private.contains(key))
+                    .filter(|(key, _)| !PATH_FIELDS.contains(&key.as_str()))
                     .for_each(|(_, field)| leaves(field, &mut own)),
                 other => leaves(other, &mut own),
             }
@@ -165,7 +173,7 @@ impl Admitted {
         &self,
         text: &str,
         clean: &str,
-        edits: &octocode_engine::security::Edits,
+        edits: &octocode_security::Edits,
     ) -> Option<String> {
         restore_within(&self.spans(text), text, clean, edits)
     }
@@ -210,7 +218,7 @@ pub(super) fn restore_within(
     spans: &[std::ops::Range<usize>],
     text: &str,
     clean: &str,
-    edits: &octocode_engine::security::Edits,
+    edits: &octocode_security::Edits,
 ) -> Option<String> {
     let mut restored = String::with_capacity(clean.len());
     let mut from = 0;
@@ -466,7 +474,11 @@ impl ContentSecurity {
             && let Some(state) = object.get(field)
         {
             let refusal = match state {
-                _ if serialized => (state.to_string().chars().count() > limit).then(|| {
+                _ if serialized => octocode_engine::json_size::serialized_chars_at_most(
+                    state, limit,
+                )
+                .is_none()
+                .then(|| {
                     format!(
                         "Parameter {field} exceeds maximum serialized length ({limit} characters)"
                     )
@@ -661,7 +673,7 @@ impl ContentSecurity {
 /// part of any: a search for it runs. A scan that fails counts as a
 /// credential.
 fn holds_credential(text: &str) -> bool {
-    use octocode_engine::security::sanitizer::{request_holds_credential, request_literal_form};
+    use octocode_security::sanitizer::{request_holds_credential, request_literal_form};
     request_holds_credential(text).unwrap_or(true)
         || super::content::holds_private_key_body(text)
         || request_literal_form(text)
@@ -677,7 +689,7 @@ fn hidden(redacted: std::borrow::Cow<'_, str>) -> String {
     match redacted {
         std::borrow::Cow::Owned(content) => content,
         std::borrow::Cow::Borrowed(_) => {
-            octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.to_owned()
+            octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned()
         }
     }
 }

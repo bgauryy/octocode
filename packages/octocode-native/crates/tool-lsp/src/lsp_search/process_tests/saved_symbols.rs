@@ -108,7 +108,7 @@ impl Workspace {
         let home = Fixture::new();
         let workspace = Self {
             _dir: dir,
-            store: home.0.join("cache/lsp-symbols-v2"),
+            store: octocode_runtime_base::cache::Directory::LspSymbols.path(&home.0),
             _home: home,
             root,
         };
@@ -336,7 +336,7 @@ fn repeated_saved_answers_start_their_server_once() {
     ) else {
         panic!("the file has a server");
     };
-    let key = octocode_engine::lsp::pool::canonical_lsp_key(&target.config).expect("key");
+    let key = octocode_lsp::pool::canonical_lsp_key(&target.config).expect("key");
     assert!(
         execution
             .prewarm_state

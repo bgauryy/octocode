@@ -48,7 +48,9 @@ Tone is set in the request: sharp and dry by default; "brutal", "harsh" or "no m
 
 The answer leads with the worst proven finding and a scope-qualified assessment. Each finding is one row:
 
-`**<severity> · <path:line>.** <trigger> → <mechanism> → <consequence>. Evidence: … Repair: … Check: … Confidence: … <punchline>`
+```text
+**<severity> · <path:line>.** <trigger> → <mechanism> → <consequence>. Evidence: … Repair: … Check: … Confidence: … <punchline>
+```
 
 Severity is `Critical`, `High`, `Medium` or `Low`. A fix order follows. If no finding holds, the agent names the scope it reviewed. When you ask for fixes, it applies the smallest repair per finding, runs the relevant checks and reports repaired, failed and outstanding items.
 

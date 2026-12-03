@@ -9,7 +9,7 @@ One graph is queried and stored; the build has one intermediate:
 - `BuiltGraph` (`tool-graph/src/ast_graph/types.rs`): the linker's output for one scan, per-file facts plus the file graph (target file and edge kinds with their first line). Ingest projects it and drops it; nothing stores or queries it.
 - `GraphTables` (`ast_graph/store/format.rs`): file, symbol and package nodes joined by compact relationship edges, with separate occurrence witnesses, unresolved sites, declaration evidence, diagnostics, file digests, components and entries. It is the snapshot `graph.bin` holds and the one model every graphQuery operation, `drift` included, reads. Current extraction emits `contains`, `imports`, `uses`, `calls`, `inherits` and `passes`. A `passes` relation observes a named value supplied as an argument; propagation and invocation remain unsupported.
 
-The graph-facts scan (`engine/src/fact_scan/`) crosses the Rust package boundary as `GraphFactsMappedScan<T>`: `scan_walked_graph_facts` takes a `walk_graph_fact_files` walk, hands each parsed file to the caller's map as a borrowed `GraphFactsView`, and keeps only what the map returns. `FactsSource` picks full graph facts (`Graph`), validated reusable graph facts (`CachedGraph`), or the caller's cached declarations (`Declarations`).
+The graph-facts scan (`syntax/src/fact_scan/`) crosses the Rust package boundary as `GraphFactsMappedScan<T>`: `scan_walked_graph_facts` takes a `walk_graph_fact_files` walk, hands each parsed file to the caller's map as a borrowed `GraphFactsView`, and keeps only what the map returns. `FactsSource` picks full graph facts (`Graph`), validated reusable graph facts (`CachedGraph`), or the caller's cached declarations (`Declarations`).
 
 ## Ingestion flow
 
@@ -1079,7 +1079,7 @@ identity, reverse-graph invariants, SCC partitioning, and native response parity
 
 ```bash
 node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-path packages/octocode-native/Cargo.toml -p octocode-engine --no-default-features graph::
-node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-path packages/octocode-native/Cargo.toml -p octocode-engine --no-default-features --test graph_benchmark frozen_graph_correctness_receipt_is_stable -- --exact
+node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-path packages/octocode-native/Cargo.toml -p octocode-engine --no-default-features --test integration graph_benchmark::frozen_graph_correctness_receipt_is_stable -- --exact
 node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-path packages/octocode-native/Cargo.toml -p octocode-tool-graph ast_graph
 ```
 

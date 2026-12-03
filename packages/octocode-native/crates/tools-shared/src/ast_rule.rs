@@ -5,7 +5,7 @@
 use octocode_contract_types::ErrorCode;
 use std::collections::{BTreeMap, BTreeSet};
 
-use octocode_engine::signatures::languages;
+use octocode_syntax::signatures::languages;
 
 /// A contract `parserGlobs` map as parser id → root-relative globs.
 pub fn parser_globs(
@@ -41,7 +41,7 @@ pub fn language_globs(
 /// `languageGlobs` compiled against a scan root, by the rules the graph-facts
 /// scan applies: each rule's parser extension and matcher.
 #[derive(Default)]
-pub struct GlobParsers(Vec<octocode_engine::fact_scan::ParserOverride>);
+pub struct GlobParsers(Vec<octocode_syntax::fact_scan::ParserOverride>);
 
 impl GlobParsers {
     /// No map compiles to no rules. A malformed glob is `invalidGlob`; a key
@@ -49,9 +49,9 @@ impl GlobParsers {
     pub fn compile(
         root: &std::path::Path,
         map: Option<&BTreeMap<String, Vec<String>>>,
-    ) -> Result<Self, octocode_engine::fact_scan::GraphScanError> {
+    ) -> Result<Self, octocode_engine::error::GraphScanError> {
         let rules = map.map(language_globs);
-        octocode_engine::fact_scan::parser_overrides(root, rules.as_deref()).map(Self)
+        octocode_syntax::fact_scan::parser_overrides(root, rules.as_deref()).map(Self)
     }
 
     /// The parser extension the rules select for `path`; none when no rule
@@ -69,10 +69,10 @@ impl GlobParsers {
 }
 
 /// A diagnostic that says the query does not compile in the file's grammar.
-pub fn is_compile_failure(diagnostic: &octocode_engine::structural::StructuralDiagnostic) -> bool {
+pub fn is_compile_failure(diagnostic: &octocode_syntax::structural::StructuralDiagnostic) -> bool {
     matches!(
         diagnostic.code.as_str(),
-        octocode_engine::structural::COMPILE_FAILED | octocode_engine::structural::RULE_INVALID
+        octocode_syntax::structural::COMPILE_FAILED | octocode_syntax::structural::RULE_INVALID
     )
 }
 
@@ -105,7 +105,7 @@ pub fn diagnostic_recovery(code: &str, engine: Option<&str>) -> Option<String> {
 /// One engine diagnostic as a row entry: `path` only when it names a file
 /// other than the row's own, and `recovery` only when there is one.
 pub fn diagnostic_row(
-    d: &octocode_engine::structural::StructuralDiagnostic,
+    d: &octocode_syntax::structural::StructuralDiagnostic,
     path: Option<&str>,
 ) -> serde_json::Value {
     let mut row = serde_json::json!({"code":d.code,"severity":d.severity,"stage":d.stage,"message":d.message});
@@ -179,7 +179,7 @@ pub fn compile_check(
 ) -> Result<(), RuleError> {
     let mut first_error = None;
     for extension in extensions {
-        let result = octocode_engine::structural::search_detailed(
+        let result = octocode_syntax::structural::search_detailed(
             "",
             &format!("pattern.{extension}"),
             None,

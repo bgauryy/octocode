@@ -9,9 +9,9 @@ use super::scan::parser_extension;
 use super::types::{Group, Grouped, Nesting, SKIP_CODES, ScannedFile, Scope};
 use super::{file_list, row_chars};
 use octocode_engine::num::saturating_u32;
-use octocode_engine::structural::{FileMatches, StructuralDiagnostic};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::response::result::ToolError;
+use octocode_syntax::structural::{FileMatches, StructuralDiagnostic};
 use octocode_tools_shared::ast_rule::is_compile_failure;
 use serde_json::json;
 
@@ -166,7 +166,7 @@ pub(super) enum RebuildError {
 
 /// Show the matches `slices` names of each file a page shows (`groups`, in
 /// order): a held file's rows, or a priced file's rows rebuilt from its
-/// scanned bytes (see [`octocode_engine::structural::file_matches`]); every
+/// scanned bytes (see [`octocode_syntax::structural::file_matches`]); every
 /// rebuilt row must cost what the scan priced it at. A file whose scanned
 /// bytes did not finish matching this time (an execution limit) is shown
 /// without rows, as the scan shows a file its limit cut: each such file's
@@ -253,7 +253,7 @@ fn rebuild_file(
     };
     #[cfg(test)]
     super::page_rows::rebuilt(source);
-    let matches = match octocode_engine::structural::file_matches(
+    let matches = match octocode_syntax::structural::file_matches(
         source,
         &parser_extension(scope, source),
         None,
@@ -265,8 +265,8 @@ fn rebuild_file(
         ),
         &|| cancel.check().is_err(),
     ) {
-        Ok(octocode_engine::structural::Rebuilt::Matches(matches)) => matches,
-        Ok(octocode_engine::structural::Rebuilt::Incomplete(diagnostics)) => {
+        Ok(octocode_syntax::structural::Rebuilt::Matches(matches)) => matches,
+        Ok(octocode_syntax::structural::Rebuilt::Incomplete(diagnostics)) => {
             return Ok(RebuiltFile::Incomplete(diagnostics));
         }
         Err(error) => {
@@ -274,7 +274,7 @@ fn rebuild_file(
                 error,
             )));
         }
-        Ok(octocode_engine::structural::Rebuilt::Changed) => {
+        Ok(octocode_syntax::structural::Rebuilt::Changed) => {
             return Err(RebuildError::SourceChanged);
         }
     };

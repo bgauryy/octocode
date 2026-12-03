@@ -689,3 +689,39 @@ fn root_help_names_every_request_field_of_the_contract() {
         );
     }
 }
+
+#[test]
+fn missing_subcommand_under_json_produces_structured_invalid_input_envelope() {
+    let err = clap::Command::new("octocode-mcp")
+        .arg(
+            clap::Arg::new("json")
+                .long("json")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .subcommand(clap::Command::new("sub").arg_required_else_help(true))
+        .try_get_matches_from(["octocode-mcp", "--json", "sub"])
+        .expect_err("subcommand with arg_required_else_help and --json");
+    assert_eq!(
+        err.kind(),
+        clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    );
+    let envelope = super::parse::clap_error_envelope(&err);
+    assert_eq!(envelope["errorCode"], "invalidInput", "{envelope}");
+    assert!(
+        envelope["error"]
+            .as_str()
+            .is_some_and(|msg| !msg.is_empty()),
+        "{envelope}"
+    );
+    assert_eq!(
+        super::parse::parse_args_on(
+            ["octocode-mcp", "--json"],
+            super::parse::Terminals {
+                stdin: true,
+                stdout: true,
+            },
+        )
+        .err(),
+        Some(2)
+    );
+}

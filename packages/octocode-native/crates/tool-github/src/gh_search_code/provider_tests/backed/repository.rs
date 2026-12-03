@@ -58,7 +58,7 @@ async fn renamed_repository_is_followed_with_every_filter() {
     assert!(data.get("isPartial").is_none(), "{data}");
     assert_eq!(
         data["warnings"][0],
-        octocode_tools_shared::gh_shared::renamed_warning("a", "b", &("c".into(), "d".into())),
+        crate::gh_shared::renamed_warning("a", "b", &("c".into(), "d".into())),
         "one shared rename wording: {data}"
     );
     // The rows name the canonical repository (a row, or the page once).
@@ -148,7 +148,7 @@ async fn an_unsearchable_renamed_repository_is_followed() {
     assert_eq!(out.data["files"][0]["path"], "src/lib.rs", "{}", out.data);
     assert_eq!(
         out.data["warnings"][0],
-        octocode_tools_shared::gh_shared::renamed_warning("a", "b", &("c".into(), "d".into())),
+        crate::gh_shared::renamed_warning("a", "b", &("c".into(), "d".into())),
         "{}",
         out.data
     );
@@ -180,6 +180,6 @@ async fn inaccessible_repository_drops_the_incomplete_retry() {
         error.reason,
         Some(octocode_github::ProviderErrorReason::RepositoryNotFound)
     );
-    let failure = octocode_tools_shared::gh_shared::search_failure(error);
+    let failure = crate::gh_shared::search_failure(error);
     assert!(failure.message.contains("private"), "{}", failure.message);
 }

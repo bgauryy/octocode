@@ -116,7 +116,7 @@ async fn a_filtered_search_of_a_renamed_repository_reruns_under_its_new_name() {
     assert_eq!(out.data["repositories"][0]["repo"], "new", "{}", out.data);
     assert_eq!(
         out.data["warnings"][0],
-        octocode_tools_shared::gh_shared::renamed_warning("o", "old", &("o".into(), "new".into())),
+        crate::gh_shared::renamed_warning("o", "old", &("o".into(), "new".into())),
         "{}",
         out.data
     );

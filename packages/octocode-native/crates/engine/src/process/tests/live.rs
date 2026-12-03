@@ -56,9 +56,9 @@ fn spawn_shell(script: &str) -> std::process::Child {
 fn tree_cpu_clock_reads_this_process_work() {
     let clock = TreeCpuClock::new(std::process::id());
     let before = clock.read().expect("this process is readable");
-    let started = crate::test_cpu::thread_cpu_time();
+    let started = octocode_test_support::cpu::thread_cpu_time();
     let mut spin = 0u64;
-    while crate::test_cpu::thread_cpu_time() - started < Duration::from_millis(30) {
+    while octocode_test_support::cpu::thread_cpu_time() - started < Duration::from_millis(30) {
         spin = std::hint::black_box(spin.wrapping_add(1));
     }
     let after = clock.read().expect("still readable");
@@ -130,4 +130,78 @@ fn tree_walk_and_kill_reach_a_setsid_grandchild() {
 fn parent_pid_of_this_process_is_a_positive_pid() {
     let parent = parent_pid(std::process::id());
     assert!(parent.is_some_and(|pid| pid > 0), "{parent:?}");
+}
+
+#[test]
+fn contain_spawns_isolated_process_group_signals_and_reaps_cleanly() {
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "sleep 60"]);
+    crate::process::contain(&mut cmd);
+    let mut child = cmd.spawn().expect("spawn contained child");
+    let child_pid = child.id();
+    let raw_pid = libc::pid_t::try_from(child_pid).expect("pid fits pid_t");
+    // SAFETY: `getpgid` reads the process group ID of `raw_pid` without side effects.
+    let pgid = unsafe { libc::getpgid(raw_pid) };
+    assert_eq!(
+        pgid, raw_pid,
+        "contain() must place the child in its own process group"
+    );
+    assert!(
+        descendants(std::process::id())
+            .iter()
+            .any(|process| process.pid == child_pid),
+        "contained child must be visible in parent's descendants"
+    );
+    kill_tree(child_pid);
+    let status = child.wait().expect("reap contained child");
+    assert!(!status.success(), "killed child should not exit 0");
+    assert!(process_gone(child_pid), "contained child must be gone");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn contained_child_terminates_when_middle_parent_receives_sigkill() {
+    const HELPER_ENV: &str = "OCTOCODE_TEST_CONTAIN_PDEATHSIG_PID_FILE";
+    if let Some(pid_file) = std::env::var_os(HELPER_ENV) {
+        let pid_file = std::path::PathBuf::from(pid_file);
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "sleep 60"]);
+        crate::process::contain(&mut cmd);
+        let _grandchild = cmd.spawn().expect("spawn contained grandchild");
+        let tmp_file = pid_file.with_extension("tmp");
+        std::fs::write(&tmp_file, _grandchild.id().to_string()).expect("write tmp pid");
+        std::fs::rename(&tmp_file, &pid_file).expect("publish pid file");
+        loop {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pid_file = dir.path().join("grandchild.pid");
+    let exe = std::env::current_exe().expect("current test executable");
+    let mut middle = std::process::Command::new(exe)
+        .args([
+            "contained_child_terminates_when_middle_parent_receives_sigkill",
+            "--nocapture",
+        ])
+        .env(HELPER_ENV, &pid_file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn middle parent");
+
+    let grandchild_pid = wait_for_pid_file(&pid_file);
+    middle.kill().expect("abrupt SIGKILL to middle parent");
+    let middle_status = middle.wait().expect("reap middle parent");
+    assert!(!middle_status.success());
+
+    let gone = process_gone(grandchild_pid);
+    if !gone {
+        kill_tree(grandchild_pid);
+    }
+    assert!(
+        gone,
+        "PR_SET_PDEATHSIG must terminate contained grandchild on abrupt parent SIGKILL"
+    );
 }

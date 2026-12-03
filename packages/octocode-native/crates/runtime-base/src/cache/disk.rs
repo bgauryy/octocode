@@ -1,4 +1,5 @@
 use super::{CacheClass, CacheConfig, CacheKey, DiskCodec};
+use octocode_engine::stamp::SourceStamp;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -8,12 +9,23 @@ mod capacity;
 mod read;
 #[cfg(test)]
 pub(super) use capacity::SCANS;
-pub(super) use capacity::{REUSE_LOCK_WAIT, Wait};
+pub(super) use capacity::{CANCEL_SLICE, REUSE_LOCK_WAIT, Wait};
 
-/// The extension of an entry file. Entries of the retired JSON-envelope
-/// layout (`.json`, value base64 inside JSON) are removed by the next prune.
+#[cfg(test)]
+thread_local! {
+    /// Entry header opens [`expired`] ran on this thread.
+    pub(in crate::cache) static HEADER_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// Full entry file reads [`Disk::read`] ran on this thread (the saved-answer
+    /// tests of `octocode-providers` count them too).
+    pub static ENTRY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The extension of an entry file: a header line followed by the codec's value bytes.
 pub(super) const ENTRY_EXTENSION: &str = "entry";
-const RETIRED_EXTENSION: &str = "json";
 /// The extension of a hard link another store's entry is shared through
 /// ([`Disk::link`]): its header is that store's, so its age is this store's.
 pub(super) const LINK_EXTENSION: &str = "link";
@@ -62,6 +74,13 @@ impl DiskHeader {
     /// is skew while it stays within the class's own lifetime; past it the
     /// date cannot be true, so the entry is as old as that lifetime and
     /// expires like any other ([`Self::skewed`]).
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Converts stored unix-second header timestamps into entry age Duration"
+        )
+    )]
     pub(super) fn age(&self, file: &fs::File, now: u64) -> Duration {
         if self.class.idle().is_some()
             && let Ok(used) = file.metadata().and_then(|meta| meta.modified())
@@ -97,6 +116,13 @@ impl DiskHeader {
 
 /// Age past which a `.tmp` file in the store is a crash leftover; a live
 /// write holds its temp file for milliseconds.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Crash-leftover age threshold for orphaned .tmp files during cache pruning"
+    )
+)]
 const ORPHAN_TEMP_AGE: Duration = Duration::from_secs(10 * 60);
 
 /// Whether a failed read means the entry itself is unusable (a symlink, a
@@ -116,7 +142,7 @@ fn entry_is_invalid(error: &std::io::Error) -> bool {
 
 /// An idle entry's use is recorded once it has aged this fraction of its
 /// lifetime: a read can shorten what it keeps by at most this share.
-const TOUCH_FRACTION: u32 = 64;
+pub(super) const TOUCH_FRACTION: u32 = 64;
 
 /// How much of an entry file [`expired`] reads: its header line.
 const HEADER_BYTES: usize = 512;
@@ -125,6 +151,8 @@ const HEADER_BYTES: usize = 512;
 /// its header line alone, never its value. A file whose header does not
 /// parse is not judged here (its read evicts it).
 fn expired(path: &std::path::Path, now: u64) -> bool {
+    #[cfg(test)]
+    HEADER_OPENS.with(|opens| opens.set(opens.get() + 1));
     let Ok(file) = crate::private_file::open_no_follow(path, false) else {
         return false;
     };
@@ -161,20 +189,33 @@ fn touch_file(file: &fs::File, path: &std::path::Path) {
 
 pub struct Disk {
     dir: PathBuf,
+    min_ttl: Option<Duration>,
+}
+
+/// Outcome of [`Disk::touch`].
+#[derive(Clone, Copy, Debug)]
+pub(super) enum TouchResult {
+    Missing,
+    Live(Option<SourceStamp>),
 }
 
 impl Disk {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self { dir, min_ttl: None }
+    }
+
+    pub fn with_min_ttl(dir: PathBuf, min_ttl: Option<Duration>) -> Self {
+        Self { dir, min_ttl }
+    }
+
+    pub(super) fn set_min_ttl(&mut self, min_ttl: Option<Duration>) {
+        self.min_ttl = min_ttl;
     }
 
     pub fn file(&self, key: &CacheKey) -> PathBuf {
         let mut digest = octocode_engine::digest::HashWriter::default();
-        // Domain separation: files of an older layout are never read.
-        // v2: bodies are base64 only (the number-array form was retired).
-        // v3: one opaque scope replaced the endpoint/credential pair.
-        // v4: a header line, then the codec's value bytes (no JSON envelope).
-        digest.update(b"octocode-cache-store-v4");
+        // Domain separation for cache entry filenames.
+        digest.update(b"octocode-cache-store");
         for value in [&key.namespace, &key.scope, &key.resource] {
             digest.update((value.len() as u64).to_le_bytes());
             digest.update(value.as_bytes());
@@ -197,17 +238,33 @@ impl Disk {
         self.dir.join(format!("{ENTRY_LOCK_PREFIX}{stem}.lock"))
     }
 
-    /// Whether `key`'s entry exists and is live; if so it counts as used now.
-    pub(super) fn touch(&self, key: &CacheKey) -> bool {
+    /// Whether `key`'s entry exists and is live; if so it counts as used now
+    /// and returns its post-touch [`SourceStamp`].
+    pub(super) fn touch(&self, key: &CacheKey) -> TouchResult {
         let path = self.file(key);
         // A use of an expired entry restarts nothing: its lifetime is over,
         // and a touch would serve it again until a scan removes it.
         if expired(&path, now_unix()) {
-            return false;
+            return TouchResult::Missing;
         }
-        crate::private_file::open_no_follow(&path, false)
-            .map(|file| touch_file(&file, &path))
-            .is_ok()
+        let Ok(file) = crate::private_file::open_no_follow(&path, false) else {
+            return TouchResult::Missing;
+        };
+        touch_file(&file, &path);
+        let stamp = fs::symlink_metadata(&path)
+            .ok()
+            .and_then(|meta| SourceStamp::of(&meta));
+        TouchResult::Live(stamp)
+    }
+
+    /// Update an already stamp-validated idle entry's `mtime` and return its
+    /// refreshed [`SourceStamp`].
+    pub(super) fn touch_idle_file(path: &std::path::Path) -> Option<SourceStamp> {
+        let file = crate::private_file::open_no_follow(path, false).ok()?;
+        touch_file(&file, path);
+        fs::symlink_metadata(path)
+            .ok()
+            .and_then(|meta| SourceStamp::of(&meta))
     }
 
     /// Give this directory its own hard link to the entry `source` holds under
@@ -248,8 +305,9 @@ impl Disk {
         &self,
         key: &CacheKey,
         config: &CacheConfig,
-    ) -> Option<(V, CacheClass, Duration, usize)> {
-        let stored = match read::entry::<V, C>(&self.file(key), config) {
+    ) -> Option<(V, CacheClass, Duration, usize, Option<SourceStamp>)> {
+        let path = self.file(key);
+        let stored = match read::entry::<V, C>(&path, config) {
             Ok(stored) => stored,
             Err(error) => {
                 if entry_is_invalid(&error) {
@@ -266,9 +324,18 @@ impl Disk {
             .idle()
             .is_none_or(|ttl| stored.age >= ttl / TOUCH_FRACTION)
         {
-            touch_file(&stored.file, &self.file(key));
+            touch_file(&stored.file, &path);
         }
-        Some((stored.value, stored.header.class, stored.age, stored.bytes))
+        let stamp = fs::symlink_metadata(&path)
+            .ok()
+            .and_then(|meta| SourceStamp::of(&meta));
+        Some((
+            stored.value,
+            stored.header.class,
+            stored.age,
+            stored.bytes,
+            stamp,
+        ))
     }
 
     pub(super) fn write<V, C: DiskCodec<V>>(
@@ -279,7 +346,7 @@ impl Disk {
         config: &CacheConfig,
         wait: Wait,
     ) -> Result<(), NotStored> {
-        let Some(value) = C::encode(value) else {
+        let Some(value) = C::encode(value, config.disk_bytes) else {
             return Err(NotStored::Refused);
         };
         self.write_encoded(key, &value, class, config, wait)

@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { once } from 'node:events';
@@ -204,6 +205,20 @@ describe.skipIf(!posix)('installNativeBin', () => {
     expect(statSync(layout.bin).mode & 0o111).not.toBe(0);
   });
 
+  it('copies and chmods when the native binary is missing execute permission', () => {
+    const layout = installedLayout();
+    chmodSync(layout.native, 0o644);
+    const outcome = installNativeBin({
+      packageRoot: layout.packageRoot,
+      version: VERSION,
+      env: {},
+      resolveNative: () => layout.native,
+    });
+    expect(outcome).toEqual({ bin: 'native', path: layout.bin });
+    expect(statSync(layout.bin).ino).not.toBe(statSync(layout.native).ino);
+    expect(statSync(layout.bin).mode & 0o111).toBe(0o111);
+  });
+
   describe('keeps the Node launcher bin, untouched', () => {
     const kept = (
       layout: ReturnType<typeof installedLayout>,
@@ -262,14 +277,14 @@ describe.skipIf(!posix)('installNativeBin', () => {
 
     it('when the binary cannot run here', () => {
       const layout = installedLayout();
-      chmodSync(layout.native, 0o644);
+      writeFileSync(layout.native, '#!/no/such/interpreter\n', { mode: 0o755 });
       const outcome = installNativeBin({
         packageRoot: layout.packageRoot,
         version: VERSION,
         env: {},
         resolveNative: () => layout.native,
       });
-      kept(layout, outcome, /EACCES/);
+      kept(layout, outcome, /ENOENT|ENOEXEC|EACCES/);
     });
 
     it('on Windows, whose bin shims start Node', () => {
@@ -306,6 +321,79 @@ describe.skipIf(!posix)('installNativeBin', () => {
       kept(layout, outcome, /pnpm global/, true);
     });
 
+    it('when pnpm reports npm_config_global=true regardless of directory layout', () => {
+      const layout = installedLayout();
+      const outcome = installNativeBin({
+        packageRoot: layout.packageRoot,
+        version: VERSION,
+        env: {
+          npm_config_user_agent: 'pnpm/10.20.0 npm/? node/v24 darwin',
+          npm_config_global: 'true',
+        },
+        resolveNative: () => layout.native,
+      });
+      kept(layout, outcome, /pnpm global/, true);
+    });
+
+    it('inside a dlx cache directory', () => {
+      const layout = installedLayout(VERSION, ['cache', 'dlx', 'hash123']);
+      const outcome = installNativeBin({
+        packageRoot: layout.packageRoot,
+        version: VERSION,
+        env: {},
+        resolveNative: () => layout.native,
+      });
+      kept(layout, outcome, /dlx/, true);
+    });
+
+    it('when cross-installing for a different os or cpu', () => {
+      const layoutOs = installedLayout();
+      kept(
+        layoutOs,
+        installNativeBin({
+          packageRoot: layoutOs.packageRoot,
+          version: VERSION,
+          platform: 'darwin',
+          env: { npm_config_os: 'linux' },
+          resolveNative: () => layoutOs.native,
+        }),
+        /cross-installing for os=linux/,
+        true
+      );
+
+      const layoutCpu = installedLayout();
+      kept(
+        layoutCpu,
+        installNativeBin({
+          packageRoot: layoutCpu.packageRoot,
+          version: VERSION,
+          arch: 'arm64',
+          env: { npm_config_cpu: 'x64' },
+          resolveNative: () => layoutCpu.native,
+        }),
+        /cross-installing for cpu=x64/,
+        true
+      );
+    });
+
+    it('when an adjacent regular .bin/octocode-mcp shim invokes node', () => {
+      const layout = installedLayout();
+      const binDir = join(layout.packageRoot, '..', '.bin');
+      mkdirSync(binDir, { recursive: true });
+      writeFileSync(
+        join(binDir, 'octocode-mcp'),
+        '#!/bin/sh\nexec node "$basedir/../octocode-mcp/out/octocode-mcp" "$@"\n',
+        { mode: 0o755 }
+      );
+      const outcome = installNativeBin({
+        packageRoot: layout.packageRoot,
+        version: VERSION,
+        env: {},
+        resolveNative: () => layout.native,
+      });
+      kept(layout, outcome, /adjacent \.bin shim invokes Node/, true);
+    });
+
     it('in a source checkout, which no node_modules directory contains', () => {
       const layout = installedLayout(VERSION, [], 'packages');
       const outcome = installNativeBin({
@@ -329,7 +417,7 @@ describe.skipIf(!posix)('installNativeBin', () => {
     });
   });
 
-  it('optimizes under Yarn 1, npm, pnpm and Bun', () => {
+  it('optimizes under Yarn 1, npm, pnpm and Bun (and ignores symlinked .bin entries)', () => {
     for (const agent of [
       'yarn/1.22.22 npm/? node/v24.15.0 darwin arm64',
       'npm/11.17.0 node/v24.15.0 darwin arm64',
@@ -337,6 +425,12 @@ describe.skipIf(!posix)('installNativeBin', () => {
       'bun/1.4.3 npm/? node/v24.15.0 darwin arm64',
     ]) {
       const layout = installedLayout();
+      const binDir = join(layout.packageRoot, '..', '.bin');
+      mkdirSync(binDir, { recursive: true });
+      symlinkSync(
+        '../octocode-mcp/out/octocode-mcp',
+        join(binDir, 'octocode-mcp')
+      );
       expect(
         installNativeBin({
           packageRoot: layout.packageRoot,

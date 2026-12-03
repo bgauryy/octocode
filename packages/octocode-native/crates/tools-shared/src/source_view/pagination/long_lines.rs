@@ -101,7 +101,7 @@ pub(super) struct MatchFirst {
 /// streamed one (`tools::large_source`) walks the line's own bytes with the
 /// same steps, so both serve one contract.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LineWalk {
+pub struct LineWalk {
     /// The line's bytes, its line break included.
     line: std::ops::Range<usize>,
     /// The line's match windows: sorted, disjoint, inside the line, every
@@ -113,7 +113,7 @@ pub(crate) struct LineWalk {
 /// that last one when closer than the row around a page
 /// ([`octocode_runtime_base::response::page_windows::ROW_SKELETON_CHARS`]): the bytes between
 /// them cost less shown with them than marked and paged apart.
-pub(crate) fn join_window(windows: &mut Vec<(usize, usize)>, (from, to): (usize, usize)) {
+pub fn join_window(windows: &mut Vec<(usize, usize)>, (from, to): (usize, usize)) {
     match windows.last_mut() {
         Some(before)
             if from.saturating_sub(before.1)
@@ -128,7 +128,7 @@ pub(crate) fn join_window(windows: &mut Vec<(usize, usize)>, (from, to): (usize,
 impl LineWalk {
     /// The walk of the bytes `line` with the match `windows` (sorted,
     /// disjoint, inside the line, clean cuts), near ones joined.
-    pub(crate) fn new(
+    pub fn new(
         line: std::ops::Range<usize>,
         windows: impl IntoIterator<Item = (usize, usize)>,
     ) -> Self {
@@ -143,19 +143,19 @@ impl LineWalk {
     }
 
     /// The line's match windows, near ones joined.
-    pub(crate) fn windows(&self) -> &[(usize, usize)] {
+    pub fn windows(&self) -> &[(usize, usize)] {
         &self.windows
     }
 
     /// The first byte the walk shows: its first match window's.
-    pub(crate) fn first(&self) -> usize {
+    pub fn first(&self) -> usize {
         self.windows
             .first()
             .map_or(self.line.start, |window| window.0)
     }
 
     /// The match window holding byte `at`, by its index.
-    pub(crate) fn window_at(&self, at: usize) -> Option<usize> {
+    pub fn window_at(&self, at: usize) -> Option<usize> {
         let index = self.windows.partition_point(|window| window.1 <= at);
         self.windows
             .get(index)
@@ -166,7 +166,7 @@ impl LineWalk {
     /// The byte the walk shows after the windows before index `taken`: the
     /// next window's first, else the first byte no window holds; `None` when
     /// the line has none left.
-    pub(crate) fn after_windows(&self, taken: usize) -> Option<usize> {
+    pub fn after_windows(&self, taken: usize) -> Option<usize> {
         self.windows
             .get(taken)
             .map(|window| window.0)
@@ -189,7 +189,7 @@ impl LineWalk {
     /// Where the run of the walk holding byte `at` ends (a match window, or
     /// the bytes between two), and the byte the walk shows after it (`None`:
     /// the line is done).
-    pub(crate) fn run(&self, at: usize) -> (usize, Option<usize>) {
+    pub fn run(&self, at: usize) -> (usize, Option<usize>) {
         let next = self.windows.partition_point(|window| window.1 <= at);
         match self.windows.get(next) {
             Some(&(start, end)) if start <= at => (end, self.after_windows(next + 1)),
@@ -336,7 +336,7 @@ impl MatchFirst {
 /// bytes `start..end` between them (the source's, for a selection view; as
 /// the page's offset names them), which the line's later pages show.
 /// It sits on a line of its own, so the windows around it stay verbatim.
-pub(crate) fn gap_marker(start: usize, end: usize) -> String {
+pub fn gap_marker(start: usize, end: usize) -> String {
     format!("\n... [bytes {start}-{end} on later pages] ...\n")
 }
 

@@ -9,12 +9,12 @@ use super::patch_hop::DiffCursors;
 use super::pr_menu::{ChangeSides, change_reads, without_match_string};
 use super::util::str_at;
 use crate::gh_get_history_item::gh_get_history_item_query;
+use crate::gh_shared::ensure_calls;
 use octocode_contract_types::GhGetHistoryItemQuery;
 use octocode_runtime_base::response::pages::SpanFacts;
 use octocode_runtime_base::response::paging::push_warnings;
 use octocode_runtime_base::response::result::Continuation;
 use octocode_runtime_base::response::result::wire_query;
-use octocode_tools_shared::gh_shared::ensure_calls;
 use serde_json::{Value, json};
 
 /// What a commit's or comparison's file page leaves for its continuations
@@ -329,7 +329,11 @@ pub(super) fn literal_prefix(pattern: &str) -> Option<String> {
     let glob = pattern.find(octocode_engine::search::glob::GLOB_META);
     let prefix = match glob {
         None => pattern,
-        Some(at) => pattern[..at].rsplit_once('/').map_or("", |(dir, _)| dir),
+        Some(at) => pattern
+            .get(..at)
+            .unwrap_or_default()
+            .rsplit_once('/')
+            .map_or("", |(dir, _)| dir),
     };
     let prefix = prefix.trim_start_matches("./");
     if prefix.is_empty() {

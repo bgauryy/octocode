@@ -1,9 +1,9 @@
 use octocode_contract_types::{OutputSourceEvidence, OutputSourceSnapshot};
-use octocode_engine::structural::SyntaxTreeInspectResult;
 use octocode_engine::text::analysis::{AdmittedSource, BoundSource, MapBudget, UnitHandle};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::response::source_evidence::{self, ProjectionBudget, ProjectionLimits};
+use octocode_syntax::structural::SyntaxTreeInspectResult;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry};
 use std::ops::Range;
@@ -140,7 +140,8 @@ pub(super) fn windows(
     let costs = DescriptorCosts::new(&catalog, &mut projection, cancel)?;
     prices.extend(result, &bound, maps, &mut projection, cancel)?;
     let mut windows = Vec::new();
-    let mut seen = HashSet::with_capacity(records);
+    let mut seen =
+        HashSet::with_capacity_and_hasher(records, foldhash::fast::FixedState::default());
     let mut used = 0usize;
     let mut start = 0;
     for (index, node) in result.nodes.iter().enumerate() {
@@ -154,7 +155,7 @@ pub(super) fn windows(
             .closures
             .get(unit_id.as_str())
             .ok_or_else(invalid_closure)?;
-        let added = |seen: &HashSet<_>| {
+        let added = |seen: &HashSet<_, foldhash::fast::FixedState>| {
             records
                 .iter()
                 .filter(|(kind, id, _)| !seen.contains(&(*kind, *id)))

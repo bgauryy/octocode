@@ -3,7 +3,7 @@
 //! server says it on stderr after it starts; `install` says it after writing
 //! an entry, where the client is known.
 use super::tool_package::ToolPackage;
-use octocode_runtime_base::providers::github::{GITHUB_LOGIN_COMMAND, GITHUB_TOKEN_GUIDE};
+use octocode_providers::github::{GITHUB_LOGIN_COMMAND, GITHUB_TOKEN_GUIDE};
 
 /// The notice the MCP server writes to its log: it cannot know the client,
 /// so the token line shows the common `env` shape.

@@ -5,7 +5,7 @@ description: "Load this skill first when a live Chrome page must be driven: log 
 
 # Octocode Browser Tools
 
-Prefer the connected MCP tools (`initialize.instructions` carries the live contract, WebMCP rules, and HTTP agent discovery paths). Both MCP and `/cli` expose the same unified 15-tool surface (`open`, `tabs`, `wait`, `run`, `flow`, `check`, `cdp`, `protocol`, `schema`, `query`, `session`, `proxy`, `script`, `helper`, `cleanup`) with all tools enabled:
+Prefer the connected MCP tools (`initialize.instructions` carries the live contract, WebMCP rules, and HTTP agent discovery paths). MCP and `/cli` expose the same unified 15-tool surface (`open`, `tabs`, `wait`, `run`, `flow`, `check`, `cdp`, `protocol`, `schema`, `query`, `session`, `proxy`, `script`, `helper`, `cleanup`):
 
 ```bash
 npx -y @octocodeai/octocode-browser-tools /cli open --url https://app.example.com --headless true --json
@@ -15,12 +15,14 @@ npx -y @octocodeai/octocode-browser-tools /cli run --plan '{"observe":{"network"
 
 ## High-leverage workflow & schema rules
 
-- **Session scope**: `open` launches headless isolated Chrome by default (`headless: false` for visible; `defaultBrowser: true` or `open.cookies` uses purple `'Octocode🐙'` after user consent; `tabs {action:"open"}` creates isolated multi-account contexts). Never pass `url` or `headless` in `run.connection`.
-- **Step & wait rules**: flat `role` + `name` matches text, `aria-label`, and `aria-labelledby` across interactive, table, menu, landmark, and list roles (standard CSS `selector` only, never `:has-text`); `action: "rightclick"` (or `press` `Shift+F10` / `ContextMenu`) opens context menus; `holdMs` on `click`/`rightclick`/`hover` holds trusted press or hover for `N` ms; omit target on page-level `press` (`{op:"act", action:"press", key:"Escape"}`); `wait` supports standalone timers (`{ms}`) and browser conditions (`role`+`name`, `selector`, `ref`, `text`, `value`, `url`, `expression`, `loadState: "load"|"networkIdle"`, `timeoutMs`); `evaluate` awaits Promises by default (`awaitPromise: false` disables); `extract.fields` accepts `text`, `href`, `value`, `role`, `name`, `title`, `src`, `html`, or any HTML attribute (`data-sku`); `snapshot`, `screenshot`, and `pdf` auto-save to `files` (only `extract`, `evaluate`, `webmcp`, `cdp` take `save`).
+- **Session scope**: `open` launches headless isolated Chrome by default (`headless: false` for visible; `defaultBrowser: true` or `open.cookies` uses purple `'Octocode🐙'` after user consent — enable `chrome://inspect/#remote-debugging` for full CDP on `defaultBrowser`; `tabs {action:"open"}` creates isolated multi-account contexts). Never pass `url` or `headless` in `run.connection`.
+- **Targets & actions**: flat `role` + `name` matches text, `aria-label`, and `aria-labelledby` across interactive, table, menu, landmark, and list roles (standard CSS `selector` only, never `:has-text`); `action: "rightclick"` (or `press` `Shift+F10` / `ContextMenu`) opens context menus; `holdMs` on `click`/`rightclick`/`hover` holds trusted input for `N` ms; omit target on page-level `press` (`{op:"act", action:"press", key:"Escape"}`).
+- **Waits & extraction**: `wait` supports standalone timers (`{ms}`) and browser conditions (`role`+`name`, `selector`, `ref`, `text`, `value`, `url`, `expression`, `loadState: "load"|"networkIdle"`, `timeoutMs`); `evaluate` awaits Promises by default (`awaitPromise: false` disables); `extract.fields` accepts `text`, `href`, `value`, `role`, `name`, `title`, `src`, `html`, or any HTML attribute (`data-sku`).
+- **Saved outputs**: `snapshot`, `screenshot`, and `pdf` auto-save to `files` (only `extract`, `evaluate`, `webmcp`, `cdp` take `save`).
 
 | Task | Best call |
 | --- | --- |
-| Saved capture already on disk | `query` (rows `where`/`cursor`/`limit` or byte `offset`/`length`) or `octocode-mcp localSearch` (`includeHidden:true, includeIgnored:true, defaultExcludes:false`) before recapturing. |
+| Saved capture on disk | `query` (rows `where`/`cursor`/`limit` or byte `offset`/`length`) or `octocode-mcp localSearch` (`includeHidden:true, includeIgnored:true, defaultExcludes:false`) before recapturing. |
 | Health triage, 4xx/5xx & source maps | `check {recipe:"dev-check", options:{DEV_URL}}`, `check {recipe:"source-map", options:{SOURCEMAP_SCRIPT}}`, `check {recipe:"coverage", options:{COVERAGE_URL}}`. |
 | Closed Shadow DOM or virtual clock | Batch in one `run` (standalone `cdp` disconnects per call): Shadow DOM `cdp {method:"DOM.getDocument", params:{depth:-1, pierce:true}}`; virtual timers `listen {id:"vt", event:"Emulation.virtualTimeBudgetExpired"}` → `cdp {method:"Emulation.setVirtualTimePolicy", params:{policy:"pauseIfNetworkFetchesPending", budget:30000}}` → `waitEvent {listener:"vt"}`. |
 | Flows, protocol & guides | `flow {action:"list"}` → `flow {action:"show", name}`; `schema {command:"run", operation}`; `protocol {member:"*"}`; `schema {topic:"operating"}` (indexes all 19 guides). |

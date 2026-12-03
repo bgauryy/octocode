@@ -107,9 +107,9 @@ pub(in crate::local_search) fn redact_scan(
 /// that may be key material stays unpriced: its file needs the whole-file
 /// key-block scan of [`redact_file`].
 pub(in crate::local_search) fn scan_inspector() -> octocode_engine::types::DeferredInspector {
-    octocode_engine::types::DeferredInspector(std::sync::Arc::new(move |path, hit| {
-        if octocode_runtime_base::security::snippet_may_hold_key_material(&hit.value) {
-            hit.value = String::new();
+    octocode_engine::types::DeferredInspector(std::sync::Arc::new(move |path, line_text, hit| {
+        if octocode_runtime_base::security::snippet_may_hold_key_material(line_text) {
+            hit.value.clear();
             hit.deferred = Some(0);
             return;
         }
@@ -117,10 +117,9 @@ pub(in crate::local_search) fn scan_inspector() -> octocode_engine::types::Defer
         // is judged with its whole source, never here: alone, a value named
         // a secret on another line reads as data, and code as configuration.
         let _ = path;
-        hit.deferred = None;
-        let price = crate::local_search::layout::row_chars(hit, false);
+        let price = crate::local_search::layout::row_chars_with_value(hit, line_text, false);
         hit.deferred = Some(saturating_u32(price));
-        hit.value = String::new();
+        hit.value.clear();
     }))
 }
 
@@ -314,7 +313,7 @@ pub(super) fn redact_key_block_lines<'a>(
     let fits = |value_line: &str, n: u32| {
         let core = strip_clip_markers(value_line).trim();
         source(n).is_some_and(|source| {
-            octocode_engine::security::placeholder_regex()
+            octocode_security::placeholder_regex()
                 .split(core)
                 .map(str::trim)
                 .all(|segment| segment.is_empty() || source.contains(segment))

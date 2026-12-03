@@ -1,11 +1,11 @@
 use super::{Captured, Input, Row, Target};
+use crate::source_capture;
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::id::{
     error_class,
     error_codes::{self, ErrorClass},
 };
-use octocode_tools_shared::source_capture;
 use serde_json::{Value, json};
 
 /// What cuts an image row the provider window rejects: each image question
@@ -179,9 +179,7 @@ pub(super) fn sections_over(
         });
         // Two rows may show one key for different sources: the later one
         // takes the first free `<key>-<n>`.
-        let key = octocode_tools_shared::source_capture::glob::free_key(&wanted, |key| {
-            resources.contains_key(key)
-        });
+        let key = crate::source_capture::glob::free_key(&wanted, |key| resources.contains_key(key));
         resources.insert(key, source);
     }
     let mut call = json!({"operation":"sections","resources":resources,"questions":questions});

@@ -157,14 +157,31 @@ impl<V: Send + Sync + 'static> PageMemo<V> {
         }
     }
 
+    /// [`Self::new`] as a cache of results a fresh request reuses, which a
+    /// cache-bypass scope (`storage.cache = false`) bypasses
+    /// ([`Memo::reusable`]). A store a continuation reads (keyed by the
+    /// snapshot its first page issued, or a paused window's standing) never
+    /// is one.
+    pub const fn reusable() -> Self {
+        Self {
+            memo: Memo::new(&octocode_engine::memory::MEMORY).reusable(),
+            flights: Flights::new(),
+        }
+    }
+
     /// A store drawing on `budget` alone, for a test whose kept values must
     /// not be evicted by other tests filling the process budget.
-    #[cfg(test)]
-    const fn with_budget(budget: &'static octocode_io::memo::MemoryBudget) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub const fn with_budget(budget: &'static octocode_io::memo::MemoryBudget) -> Self {
         Self {
             memo: Memo::new(budget),
             flights: Flights::new(),
         }
+    }
+
+    /// Maximum byte weight [`Self`]'s shared [`octocode_io::memo::MemoryBudget`] can retain.
+    pub fn budget_limit(&self) -> usize {
+        self.memo.budget_limit()
     }
 
     /// The requests waiting on the flight computing `key` now, for tests.
@@ -513,6 +530,47 @@ impl<T: ?Sized + Send + Sync + 'static> PageMemo<Proven<T>> {
             |stored| (Arc::clone(&stored.value), stored.proof.clone()),
             Some,
         )
+    }
+
+    /// Pin or project the value stored for `snapshot` under `policy` while the
+    /// underlying memo shard's shared read lock is held, then verify its
+    /// [`Proof`] after releasing the lock. If the proof fails, `pinned` drops
+    /// before the stale entry is evicted.
+    pub fn current_with<R>(
+        &self,
+        snapshot: &str,
+        policy: &str,
+        pin: impl FnOnce(&Arc<T>) -> R,
+    ) -> Option<R> {
+        self.try_current_with(snapshot, policy, |value| Some(pin(value)))
+    }
+
+    /// Fallibly pin or project the value stored for `snapshot` under `policy`
+    /// while the underlying memo shard's shared read lock is held, then verify
+    /// its [`Proof`] after releasing the lock. When `try_pin` returns `None`,
+    /// the stored entry is left untouched; when the proof fails, `pinned` drops
+    /// before the stale entry is evicted.
+    pub fn try_current_with<R>(
+        &self,
+        snapshot: &str,
+        policy: &str,
+        try_pin: impl FnOnce(&Arc<T>) -> Option<R>,
+    ) -> Option<R> {
+        let (pinned, proof) = self.memo.get_try_with(snapshot, |stored, (), _| {
+            let (stored_policy, proven) = stored.as_ref();
+            if stored_policy != policy {
+                return None;
+            }
+            Some((try_pin(&proven.value)?, proven.proof.clone()))
+        })?;
+        if proof.holds() {
+            self.memo.touch(snapshot, CONTINUATION_IDLE);
+            Some(pinned)
+        } else {
+            drop(pinned);
+            self.evict(snapshot);
+            None
+        }
     }
 
     /// Store `value`, about `bytes` large, with what proves it current.

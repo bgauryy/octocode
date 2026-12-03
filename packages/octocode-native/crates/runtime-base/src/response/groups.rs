@@ -139,6 +139,12 @@ pub fn entry_fields(entry: &str) -> Option<(&str, &str)> {
     entry.strip_suffix(')')?.rsplit_once(" (")
 }
 
+/// The name of a listing entry `<name>[/][ (<fields>)]`.
+#[must_use]
+pub fn entry_name(entry: &str) -> &str {
+    entry_fields(entry).map_or(entry, |(name, _)| name)
+}
+
 /// What a read that was given a whole listing entry as its path says, once
 /// the entry's own path (`bare`) is known to exist.
 #[must_use]

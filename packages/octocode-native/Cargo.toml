@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engine", "crates/github", "crates/io", "crates/contract-base", "crates/contract-types", "crates/runtime-base", "crates/tools-shared", "crates/tool-graph", "crates/tool-lsp", "crates/tool-github", "crates/tool-local", "crates/tool-ast", "crates/tool-packages", "crates/tool-clasify", "crates/test-support", "crates/runtime", "crates/cli"]
+members = ["crates/engine", "crates/syntax", "crates/security", "crates/lsp", "crates/github", "crates/io", "crates/contract-base", "crates/contract-types", "crates/runtime-base", "crates/providers", "crates/tools-shared", "crates/tool-graph", "crates/tool-lsp", "crates/tool-github", "crates/tool-local", "crates/tool-ast", "crates/tool-packages", "crates/tool-clasify", "crates/test-support", "crates/runtime", "crates/cli"]
 default-members = ["crates/cli"]
 # libFuzzer targets: their own workspace and lockfile (fuzz/Cargo.toml).
 exclude = ["fuzz"]
@@ -26,7 +26,6 @@ repository = "https://github.com/bgauryy/octocode.git"
 # `features = [...]` are additive on top of the baseline declared here (see
 # tokio / windows-sys).
 [workspace.dependencies]
-lru = "0.19.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 memchr = "2"
@@ -51,10 +50,22 @@ bytes = "1"
 base64 = "0.23"
 getrandom = "0.4"
 secrecy = "0.10"
-flate2 = "1"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+crc32fast = "1"
+foldhash = "0.2"
+rustc-hash = "2"
+parking_lot = "0.12"
+zerocopy = { version = "0.8", features = ["derive"] }
+compact_str = { version = "0.10", features = ["serde"] }
+indexmap = { version = "2", features = ["serde"] }
+simdutf8 = "0.1"
 toml = { version = "1", features = ["preserve_order"] }
+tree-sitter = "0.27"
 ignore = "0.4"
 globset = "0.4"
+regress = "0.12"
+hyper = "1"
+hyper-util = { version = "0.1", default-features = false }
 tempfile = "3"
 wiremock = "0.6"
 
@@ -81,6 +92,9 @@ unreachable_pub = "warn"
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
+# Every crate is `publish = false` and `docs:rust` runs with `--document-private-items`,
+# so intra-doc links to crate-private items resolve in the generated docs.
+private_intra_doc_links = "allow"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
@@ -90,6 +104,7 @@ expect_used = "deny"
 panic = "deny"
 todo = "deny"
 unimplemented = "deny"
+unreachable = "deny"
 dbg_macro = "deny"
 # Every `unsafe` block states why it is sound in a `// SAFETY:` comment.
 undocumented_unsafe_blocks = "deny"
@@ -134,6 +149,10 @@ strip = "symbols"
 codegen-units = 16
 # The layers below the tools, split out of octocode-native: the same reasoning.
 [profile.release.package.octocode-runtime-base]
+codegen-units = 16
+[profile.release.package.octocode-providers]
+codegen-units = 16
+[profile.release.package.octocode-lsp]
 codegen-units = 16
 # The tool crates split out of octocode-native: the same reasoning.
 [profile.release.package.octocode-tools-shared]
@@ -197,6 +216,14 @@ debug = false
 # Panic messages keep file:line; backtrace frames in these crates lose it.
 [profile.dev.package.octocode-native]
 debug = false
+[profile.dev.package.octocode-syntax]
+debug = false
+[profile.dev.package.octocode-runtime-base]
+debug = false
+[profile.dev.package.octocode-providers]
+debug = false
+[profile.dev.package.octocode-lsp]
+debug = false
 [profile.dev.package.octocode-tools-shared]
 debug = false
 [profile.dev.package.octocode-tool-graph]
@@ -235,8 +262,8 @@ opt-level = 3
 opt-level = 3
 
 # Edited graph builds inflate cached extraction records and the previous snapshot's
-# evidence dictionary. Keep the DEFLATE codec optimized in the local development binary.
-[profile.dev.package.miniz_oxide]
+# evidence dictionary. Keep the SIMD DEFLATE codec optimized in the local development binary.
+[profile.dev.package.zlib-rs]
 opt-level = 3
 
 # Contract validation, row shaping and every tool result move `serde_json::Value`

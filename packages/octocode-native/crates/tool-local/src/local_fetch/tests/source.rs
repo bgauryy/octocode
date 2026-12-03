@@ -292,10 +292,10 @@ fn concurrent_rows_own_independent_preparations() {
         results.iter().all(|result| result.error.is_none()),
         "{results:?}"
     );
-    assert_eq!(
-        scan.0.load(Ordering::Relaxed),
-        rows.len(),
-        "each row prepares its own source"
+    let scans = scan.0.load(Ordering::Relaxed);
+    assert!(
+        (2..=rows.len()).contains(&scans),
+        "distinct paths never share a scan, while same-path rows may share a retained scan: {scans}"
     );
     assert_eq!(
         results[2].content.as_deref(),

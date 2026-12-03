@@ -31,6 +31,6 @@ impl ListedFiles {
 }
 
 /// The stamp an `lstat` of `path` reads now.
-pub(crate) fn stamp_of(path: &Path) -> Option<SourceStamp> {
+pub fn stamp_of(path: &Path) -> Option<SourceStamp> {
     SourceStamp::of(&std::fs::symlink_metadata(path).ok()?)
 }

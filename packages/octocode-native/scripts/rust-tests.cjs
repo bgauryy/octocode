@@ -52,7 +52,7 @@ const SELECTIONS = [
   // Every workspace crate in one selection: `dev-unify` (crates/runtime) gives its
   // non-test units the features `build:dev` compiles, so the tests reuse that build
   // and no crate compiles a second copy for a narrower selection.
-  ['--locked', '-p', 'octocode-native', '-p', 'octocode-runtime-base', '-p', 'octocode-tools-shared', '-p', 'octocode-tool-graph', '-p', 'octocode-tool-lsp', '-p', 'octocode-tool-github', '-p', 'octocode-tool-local', '-p', 'octocode-tool-ast', '-p', 'octocode-tool-packages', '-p', 'octocode-tool-clasify', '-p', 'octocode-github', '-p', 'octocode-io', '-p', 'octocode-cli', '-p', 'octocode-engine', '-p', 'octocode-contract-types', '-p', 'octocode-test-support', '--features', 'octocode-native/dev-unify'],
+  ['--locked', '-p', 'octocode-native', '-p', 'octocode-runtime-base', '-p', 'octocode-providers', '-p', 'octocode-tools-shared', '-p', 'octocode-tool-graph', '-p', 'octocode-tool-lsp', '-p', 'octocode-tool-github', '-p', 'octocode-tool-local', '-p', 'octocode-tool-ast', '-p', 'octocode-tool-packages', '-p', 'octocode-tool-clasify', '-p', 'octocode-github', '-p', 'octocode-io', '-p', 'octocode-cli', '-p', 'octocode-engine', '-p', 'octocode-syntax', '-p', 'octocode-security', '-p', 'octocode-lsp', '-p', 'octocode-contract-types', '-p', 'octocode-test-support', '--features', 'octocode-native/dev-unify'],
 ];
 
 // What nextest runs, one process per test: each is a literal piece of a test's name. libtest's
@@ -74,13 +74,13 @@ const PROCESS_TESTS = [
   // (2026-11-18: stderr_ring failed under the side-by-side unit run, 30 s initialize
   // timeout; one rustup test failed there, each passing alone.)
   // A node fake language server per test, through the client or the runtime.
-  'lsp::client::tests::',
+  'client::tests::',
   'runtime_local::lsp_ast',
   'runtime_local::lsp_rows',
   'runtime_one_walk::channels',
   // Process supervision: children held, limited, killed and reaped.
   'process::tests::live',
-  'lsp::spawn_limits::tests',
+  'spawn_limits::tests',
   'bounded_process::tests',
   // Fake servers, daemons and windows a test starts and signals (2026-11-18: the live checks'
   // fake servers missed their 30 s initialize and the stand-in browser its 15 s start under the
@@ -96,6 +96,7 @@ const PROCESS_TESTS = [
   'a_rustup_proxy_resolves_only_when_the_toolchain_rustup_selects_ships_the_component',
   'a_toolchain_matched_rustup_component_wins_over_the_managed_install',
   'auth::discovery::tests',
+  'auth::discovery::containment_tests',
   'auth_discovery::',
   // Writers re-executed from this test binary, sharing one disk budget.
   'cache::tests::capacity::independent_processes_share_one_disk_budget',
@@ -289,7 +290,7 @@ async function runDev(args, { buildEnv, env }) {
       }
       wanted.add(crate);
     }
-    const chosen = binaries.filter(binary => (wanted.size === 0 || wanted.has(binary.crate)) && (!lib || binary.kind === 'lib'));
+    const chosen = binaries.filter(binary => (wanted.size === 0 || wanted.has(binary.crate)) && (!lib || ['lib', 'rlib', 'bin'].includes(binary.kind)));
     // All at once, so no order to keep; a filtered run's times are not the binaries' own, so
     // they never replace the full run's in DURATIONS, which orders test:rust.
     const { threads } = budget(env);

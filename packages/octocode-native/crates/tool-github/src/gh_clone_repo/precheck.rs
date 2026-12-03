@@ -3,9 +3,9 @@
 //! fails the row in a few requests instead of after the fetch.
 use super::pin::Pin;
 use super::{GhCloneRepoQuery, GitError, Sparse};
+use crate::gh_shared::{RepoPath, ref_recovery};
 use octocode_contract_types::ErrorCode;
 use octocode_github::{GitHubProvider, RequestContext, TreeRequest};
-use octocode_tools_shared::gh_shared::{RepoPath, ref_recovery};
 
 /// What the commit's tree says of one requested path.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -41,7 +41,7 @@ pub(super) async fn require_a_path(
         return Ok(());
     }
     let first = sparse.paths()[0].as_str();
-    let directory = octocode_tools_shared::gh_shared::locate_path_at(
+    let directory = crate::gh_shared::locate_path_at(
         provider,
         &RepoPath {
             owner,

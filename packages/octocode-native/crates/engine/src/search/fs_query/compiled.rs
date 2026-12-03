@@ -109,10 +109,11 @@ impl CompiledQuery {
         refuse_unprovable_permissions(&options, cfg!(unix))?;
         let shape = walk_shape(&options);
         let root = PathBuf::from(options.path);
+        let global_for_prune = options.global_ignore.clone();
         let defaults = options
             .default_exclude_dir
             .as_ref()
-            .map(|names| Prune::new(names).at_with(&root, options.global_ignore));
+            .map(|names| Prune::new(names).at_with(&root, global_for_prune));
         let name_filter = NameFilter::new(
             &root,
             options.names.as_deref().unwrap_or_default(),
@@ -204,9 +205,8 @@ impl CompiledQuery {
 /// which entries it lists): a [`WalkCursor`](crate::types::fs_resume::WalkCursor) continues only a walk of the
 /// same shape.
 fn walk_shape(options: &FileSystemQueryOptions) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (
+    use std::hash::BuildHasher;
+    foldhash::fast::FixedState::default().hash_one((
         &options.path,
         options.include_root,
         options.recursive,
@@ -215,9 +215,7 @@ fn walk_shape(options: &FileSystemQueryOptions) -> u64 {
         options.ignore.include_hidden,
         &options.exclude,
         &options.default_exclude_dir,
-    )
-        .hash(&mut hasher);
-    hasher.finish()
+    ))
 }
 
 impl CompiledQuery {

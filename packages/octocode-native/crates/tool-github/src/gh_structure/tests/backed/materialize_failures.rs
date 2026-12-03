@@ -2,9 +2,9 @@
 //! shape every partial answer has, and a filesystem failure is no
 //! configuration problem.
 use super::*;
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use octocode_test_support::json_fixture;
 use octocode_test_support::mock_http::mount_json;
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use serde_json::{Value, json};
 use wiremock::MockServer;
 

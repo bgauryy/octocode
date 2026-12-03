@@ -10,16 +10,8 @@
 //! A job runs to completion unless its caller's work is cancelled: a caller
 //! running under [`while_stoppable`] whose flag is raised stops waiting and
 //! raises the job's cancel flag. No clock ends a job, so what a job returns
-//! never depends on machine load. Walks poll [`job_cancelled`] and stop
-//! descending, and a job still queued when its caller stopped is skipped. The
-//! oxc parser itself is a single non-interruptible call (bounded by the input
-//! size cap); everything after it checks the flag.
-//!
-//! Each pool thread also owns one reusable oxc [`Allocator`], handed out via
-//! [`with_thread_allocator`] and `reset()` before every job. Between jobs they
-//! hold at most [`MAX_POOL_THREADS`] x [`MAX_RETAINED_ARENA_BYTES`], whatever the
-//! inputs were, so they draw on no memory budget: an arena in use belongs to the
-//! thread running on it, and no other thread could release it.
+//! never depends on machine load. Walks poll `job_cancelled` and stop
+//! descending, and a job still queued when its caller stopped is skipped.
 
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -28,15 +20,9 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use oxc_allocator::Allocator;
-
-pub(crate) const STACK_SIZE: usize = 64 * 1024 * 1024;
+pub const STACK_SIZE: usize = 64 * 1024 * 1024;
 const MIN_POOL_THREADS: usize = 2;
 const MAX_POOL_THREADS: usize = 16;
-/// Arena capacity retained between jobs. `reset()` keeps the current chunk;
-/// after an unusually large file, drop it instead of pinning that memory on
-/// an idle worker forever.
-const MAX_RETAINED_ARENA_BYTES: usize = 16 * 1024 * 1024;
 /// How often a waiting caller looks at its stop flag: the latency of a
 /// cancellation, not a limit on the job.
 const STOP_POLL: Duration = Duration::from_millis(20);
@@ -47,58 +33,54 @@ fn pool_threads() -> usize {
         .clamp(MIN_POOL_THREADS, MAX_POOL_THREADS)
 }
 
+fn build_pool(threads: usize) -> Option<rayon::ThreadPool> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .stack_size(STACK_SIZE)
+        .thread_name(|index| format!("octocode-deep-stack-{index}"))
+        .build()
+        .ok()
+}
+
 fn pool() -> Option<&'static rayon::ThreadPool> {
-    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(pool_threads())
-            .stack_size(STACK_SIZE)
-            .thread_name(|index| format!("octocode-deep-stack-{index}"))
-            .build()
-            .ok()
-    })
-    .as_ref()
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Some(pool) = POOL.get() {
+        return Some(pool);
+    }
+    let _guard = INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pool) = POOL.get() {
+        return Some(pool);
+    }
+    let desired = pool_threads();
+    let built = build_pool(desired)
+        .or_else(|| {
+            (desired > MIN_POOL_THREADS)
+                .then(|| build_pool(MIN_POOL_THREADS))
+                .flatten()
+        })
+        .or_else(|| build_pool(1))?;
+    let _ = POOL.set(built);
+    POOL.get()
 }
 
 thread_local! {
     static CURRENT_CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     /// The stop flag of the work this thread runs, set by [`while_stoppable`].
     static CALLER_STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
-    static THREAD_ALLOCATOR: RefCell<Allocator> = RefCell::new(Allocator::default());
 }
 
 /// `true` once the caller of the running deep-stack job stopped waiting for
 /// it. Walks poll this to stop early; always `false` off the pool.
-pub(crate) fn job_cancelled() -> bool {
+#[must_use]
+pub fn job_cancelled() -> bool {
     CURRENT_CANCEL.with(|slot| {
         slot.borrow()
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
     })
-}
-
-/// Run `f` with this thread's reusable oxc arena, reset first. A re-entrant
-/// call (arena already borrowed) falls back to a fresh arena.
-pub(crate) fn with_thread_allocator<R>(f: impl FnOnce(&Allocator) -> R) -> R {
-    THREAD_ALLOCATOR.with(|cell| match cell.try_borrow_mut() {
-        Ok(mut allocator) => {
-            allocator.reset();
-            let retained = RetainedArena(&mut allocator);
-            f(retained.0)
-        }
-        Err(_) => f(&Allocator::default()),
-    })
-}
-
-/// A recovered parser panic must release oversized scratch space too.
-struct RetainedArena<'a>(&'a mut Allocator);
-
-impl Drop for RetainedArena<'_> {
-    fn drop(&mut self) {
-        if self.0.capacity() > MAX_RETAINED_ARENA_BYTES {
-            *self.0 = Allocator::default();
-        }
-    }
 }
 
 struct CallerStopScope(Option<Arc<AtomicBool>>);
@@ -127,7 +109,8 @@ pub fn current_stop() -> Option<Arc<AtomicBool>> {
 
 /// `true` once the work this thread runs ([`while_stoppable`]) was stopped:
 /// what it would do next is not wanted, a fallback included.
-pub(crate) fn caller_stopped() -> bool {
+#[must_use]
+pub fn caller_stopped() -> bool {
     CALLER_STOP.with(|slot| {
         slot.borrow()
             .as_ref()
@@ -154,9 +137,7 @@ fn on_pool_thread(pool: &rayon::ThreadPool) -> bool {
 /// Run a parser or recursive AST walk on the large-stack pool and wait for it
 /// until it finishes or the caller's work is stopped ([`while_stoppable`]).
 /// Panics, pool-construction failure and a stopped caller yield `T::default()`.
-pub(crate) fn run_on_deep_stack<T: Send + Default + 'static>(
-    f: impl FnOnce() -> T + Send + 'static,
-) -> T {
+pub fn run_on_deep_stack<T: Send + Default + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     if caller_stopped() || job_cancelled() {
         return T::default();
     }
@@ -165,9 +146,17 @@ pub(crate) fn run_on_deep_stack<T: Send + Default + 'static>(
     };
     // Nested call from a pool job: already on a large stack, and blocking on
     // our own pool could deadlock once every worker waits. Run inline under
-    // the outer job's cancel flag.
+    // the outer job's cancel flag (or the caller's stoppable flag when a
+    // parallel scan runs directly on the deep-stack pool).
     if on_pool_thread(pool) {
-        return catch_unwind(AssertUnwindSafe(f)).unwrap_or_default();
+        let inherited = CURRENT_CANCEL
+            .with(|slot| slot.borrow().is_none())
+            .then(current_stop)
+            .flatten();
+        return match inherited {
+            Some(stop) => run_job(&stop, f),
+            None => catch_unwind(AssertUnwindSafe(f)).unwrap_or_default(),
+        };
     }
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::sync_channel::<T>(1);
@@ -198,7 +187,7 @@ pub(crate) fn run_on_deep_stack<T: Send + Default + 'static>(
 /// in `f` is recorded in the caller's containment scope and resumes on the
 /// caller. A call from a pool thread runs inline, on the large stack it is
 /// on. `None` when no pool could be built: nothing ran.
-pub(crate) fn run_borrowing_on_deep_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
+pub fn run_borrowing_on_deep_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
     let pool = pool()?;
     Some(if on_pool_thread(pool) {
         f()
@@ -208,5 +197,112 @@ pub(crate) fn run_borrowing_on_deep_stack<T: Send>(f: impl FnOnce() -> T + Send)
     })
 }
 
+/// Run `workers` cooperative workers directly on the 64 MiB-stack pool,
+/// carrying the caller's notice, stop and containment scopes to every worker.
+/// When `workers == 0` nothing runs; when no pool could be built, worker `0`
+/// runs inline on the caller's thread. A panic in any worker is contained on
+/// the pool thread and resumed on the caller once all workers finish.
+pub fn run_parallel_on_deep_stack(workers: usize, f: impl Fn(usize) + Sync) {
+    if workers == 0 {
+        return;
+    }
+    let Some(pool) = pool() else {
+        f(0);
+        return;
+    };
+    let workers = workers.min(pool.current_num_threads()).max(1);
+    if workers == 1 {
+        if on_pool_thread(pool) {
+            f(0);
+            return;
+        }
+        let stop = current_stop();
+        let contain_scope = crate::contain::current();
+        #[cfg(any(test, feature = "test-hooks"))]
+        let settled = crate::stamp::settled_through();
+        let task = octocode_io::notice::carried(|| {
+            catch_unwind(AssertUnwindSafe(|| {
+                let run_one = || {
+                    crate::contain::adopt(contain_scope, || match &stop {
+                        Some(flag) => while_stoppable(flag, || f(0)),
+                        None => f(0),
+                    });
+                };
+                #[cfg(any(test, feature = "test-hooks"))]
+                crate::stamp::with_settled_through(settled, run_one);
+                #[cfg(not(any(test, feature = "test-hooks")))]
+                run_one();
+            }))
+        });
+        if let Err(payload) = pool.install(task) {
+            std::panic::resume_unwind(payload);
+        }
+        return;
+    }
+    let f = &f;
+    let stop = current_stop();
+    let contain_scope = crate::contain::current();
+    #[cfg(any(test, feature = "test-hooks"))]
+    let settled = crate::stamp::settled_through();
+    let first_panic: std::sync::Mutex<Option<Box<dyn std::any::Any + Send + 'static>>> =
+        std::sync::Mutex::new(None);
+    let panic_slot = &first_panic;
+    let stop_ref = &stop;
+    let mut tasks = (0..workers)
+        .map(|worker_idx| {
+            let contain_scope = contain_scope.clone();
+            octocode_io::notice::carried(move || {
+                let outcome = catch_unwind(AssertUnwindSafe(|| {
+                    let run_worker = || {
+                        crate::contain::adopt(contain_scope, || match stop_ref {
+                            Some(flag) => while_stoppable(flag, || f(worker_idx)),
+                            None => f(worker_idx),
+                        });
+                    };
+                    #[cfg(any(test, feature = "test-hooks"))]
+                    crate::stamp::with_settled_through(settled, run_worker);
+                    #[cfg(not(any(test, feature = "test-hooks")))]
+                    run_worker();
+                }));
+                if let Err(payload) = outcome {
+                    let mut guard = panic_slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if guard.is_none() {
+                        *guard = Some(payload);
+                    }
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    pool.scope(|scope| {
+        let inline = tasks.pop();
+        for task in tasks {
+            scope.spawn(move |_| task());
+        }
+        if let Some(task) = inline {
+            task();
+        }
+    });
+    if let Some(payload) = first_panic
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+/// Run `f` as if it were a pool job whose caller already stopped (tests of
+/// the parse and scan engines that poll [`job_cancelled`]).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn run_as_cancelled_job<T: Default>(f: impl FnOnce() -> T) -> T {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let previous = CURRENT_CANCEL.with(|slot| slot.replace(Some(Arc::clone(&cancel))));
+    cancel.store(true, Ordering::Relaxed);
+    let result = catch_unwind(AssertUnwindSafe(f)).unwrap_or_default();
+    CURRENT_CANCEL.with(|slot| *slot.borrow_mut() = previous);
+    result
+}
+
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

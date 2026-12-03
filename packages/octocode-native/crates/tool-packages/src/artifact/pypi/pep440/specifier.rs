@@ -95,8 +95,9 @@ impl Clause {
     /// or `~=` with a single release number.
     fn parse(written: &str) -> Option<(Self, bool)> {
         const OPERATORS: [&str; 8] = ["===", "~=", "==", "!=", "<=", ">=", "<", ">"];
-        let operator = *OPERATORS.iter().find(|op| written.starts_with(**op))?;
-        let value = written[operator.len()..].trim();
+        let (operator, value) = OPERATORS
+            .into_iter()
+            .find_map(|op| Some((op, written.strip_prefix(op)?.trim())))?;
         if value.is_empty() || value.contains(char::is_whitespace) {
             return None;
         }

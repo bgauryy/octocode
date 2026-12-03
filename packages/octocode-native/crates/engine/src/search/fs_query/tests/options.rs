@@ -164,3 +164,28 @@ fn entries_before_budget_after_are_listed_and_spend_no_budget() {
         assert_eq!(cut.time_cut.is_some(), after < 4, "after {after}");
     }
 }
+
+#[test]
+fn iterative_walker_traverses_150_levels_deep_without_recursion_cap_or_skips() {
+    let root = TmpDir::new();
+    let mut current = root.to_path_buf();
+    for depth in 0..150 {
+        current = current.join(format!("d{depth}"));
+    }
+    fs::create_dir_all(&current).expect("create 150-level nested directory");
+    let leaf = current.join("deep_leaf.rs");
+    fs::write(&leaf, "pub fn deep() {}\n").expect("write deep leaf");
+
+    let found = query_file_system_inner(FileSystemQueryOptions {
+        path: root.to_string_lossy().into_owned(),
+        entry_type: Some(EntryType::File),
+        ..Default::default()
+    })
+    .expect("150-level walk must succeed");
+    assert_eq!(
+        found.skipped, 0,
+        "no synthetic unreadable skips at depth > 100"
+    );
+    assert_eq!(found.entries.len(), 1);
+    assert!(found.entries[0].relative_path.ends_with("deep_leaf.rs"));
+}

@@ -1,4 +1,4 @@
-use octocode_engine::signatures::languages::family_extensions;
+use octocode_syntax::signatures::languages::family_extensions;
 use octocode_test_support::json_fixture;
 fn language_include_globs(language: &str) -> Option<Vec<String>> {
     family_extensions(language).map(|extensions| {
@@ -11,7 +11,7 @@ fn language_include_globs(language: &str) -> Option<Vec<String>> {
 
 #[test]
 fn directory_language_globs_derive_from_the_canonical_grammar_registry() {
-    let cuda_enabled = octocode_engine::signatures::languages::grammar_capabilities()
+    let cuda_enabled = octocode_syntax::signatures::languages::grammar_capabilities()
         .iter()
         .any(|capability| {
             capability.structural_search && capability.extensions.iter().any(|ext| ext == "cu")

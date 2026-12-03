@@ -7,7 +7,7 @@ pub(super) use octocode_runtime_base::test_support::temp_workspace;
 pub(super) fn graph_ts(root: &std::path::Path) -> (std::path::PathBuf, String) {
     let file = root.join("graph.ts");
     std::fs::write(&file, "// graph\n").expect("graph.ts");
-    let uri = octocode_engine::lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
     (file, uri)
 }
 

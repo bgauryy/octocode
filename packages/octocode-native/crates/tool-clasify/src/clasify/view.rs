@@ -213,7 +213,13 @@ fn short_source_leads(fields: &mut Map<String, Value>) {
     related.retain(|call| {
         let sections = call["tool"] == ToolId::Clasify.as_str()
             && call["input"]["queries"][0]["operation"] == "sections";
-        !sections || (call.to_string().chars().count() as u64) < read_chars
+        !sections
+            || (read_chars > 0
+                && octocode_engine::json_size::serialized_chars_at_most(
+                    call,
+                    usize::try_from(read_chars - 1).unwrap_or(usize::MAX),
+                )
+                .is_some())
     });
     if related.is_empty() {
         fields.shift_remove("related");

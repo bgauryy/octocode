@@ -198,11 +198,14 @@ fn names_an_extra(requirement: &str) -> bool {
         return false;
     };
     marker.match_indices("extra").any(|(at, word)| {
-        let standalone = marker[..at]
-            .chars()
-            .next_back()
+        let standalone = marker
+            .get(..at)
+            .and_then(|prefix| prefix.chars().next_back())
             .is_none_or(|before| !(before.is_ascii_alphanumeric() || before == '_'));
-        standalone && marker[at + word.len()..].trim_start().starts_with("==")
+        standalone
+            && marker
+                .get(at + word.len()..)
+                .is_some_and(|rest| rest.trim_start().starts_with("=="))
     })
 }
 

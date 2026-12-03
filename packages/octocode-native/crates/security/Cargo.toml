@@ -1,0 +1,38 @@
+[package]
+name = "octocode-security"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Secret detection and content redaction: known credential formats, a build-time literal prescan, byte-exact redaction edits"
+license.workspace = true
+repository.workspace = true
+keywords = ["secrets", "redaction", "security", "sanitize"]
+categories = ["text-processing"]
+autobins = false
+autoexamples = false
+autobenches = false
+
+# No doctests: nextest runs the tests (crates/runtime/Cargo.toml).
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+# No dependency on another Octocode crate: the crate is reusable on its own.
+[dependencies]
+aho-corasick = "1"
+hex = { workspace = true }
+memchr = { workspace = true }
+regex = { workspace = true }
+regex-syntax = "0.8"
+serde = { workspace = true }
+sha2 = { workspace = true }
+
+# The detector's prescan gate is extracted from the pattern table at build time.
+[build-dependencies]
+regex-syntax = "0.8"
+
+[dev-dependencies]
+proptest = "1"

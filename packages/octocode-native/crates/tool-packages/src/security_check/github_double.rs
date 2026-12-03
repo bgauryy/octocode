@@ -213,7 +213,7 @@ impl RepositoryRead for Double {
 pub(super) fn net<'a>(
     http: &'a crate::artifact::test_http::RouteHttp,
     budget: &'a octocode_io::budget::RequestBudget,
-    reused: &'a octocode_runtime_base::providers::saved_answers::ReusedSince,
+    reused: &'a octocode_providers::saved_answers::ReusedSince,
     config: &'a octocode_runtime_base::config::ResolvedConfig,
     github: &'a dyn RepositoryRead,
 ) -> super::Net<'a> {

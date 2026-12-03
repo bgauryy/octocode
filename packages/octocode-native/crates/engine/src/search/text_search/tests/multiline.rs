@@ -137,7 +137,7 @@ fn a_multiline_block_is_one_row_per_group_of_matches_sharing_lines() {
 #[test]
 fn a_long_line_in_a_multiline_block_keeps_its_window() {
     let t = TmpDir::new();
-    let filler = "y".repeat(crate::security::LONG_LINE_BYTES + 1);
+    let filler = "y".repeat(octocode_security::LONG_LINE_BYTES + 1);
     let long = format!("{filler} needle");
     t.write("hits.txt", format!("needle one\n{long}\nzz\n"));
     for context in [

@@ -2580,7 +2580,7 @@ async function main() {
   process.on('SIGINT', shutdown);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   main().catch(err => {
     process.stderr.write(
       `${err instanceof Error ? err.stack || err.message : String(err)}\n`

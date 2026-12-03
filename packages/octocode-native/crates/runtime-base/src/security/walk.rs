@@ -177,7 +177,7 @@ fn judge_json(
     let mut redacted: Vec<Hidden> = Vec::new();
     let mut changed = false;
     let mut marks = if judged.is_empty() {
-        HashMap::new()
+        HashMap::default()
     } else {
         judged.resolve(value)
     };
@@ -302,17 +302,22 @@ fn redacted_values(original: &str, clean: &str, out: &mut Vec<(String, String)>)
             }
             continue;
         }
-        let placeholders: Vec<_> = octocode_engine::security::placeholder_regex()
+        let placeholders: Vec<_> = octocode_security::placeholder_regex()
             .find_iter(after)
             .collect();
         let Some(last) = placeholders.last() else {
             continue;
         };
         last_placeholder = Some(last.as_str());
-        let Some(rest) = before.strip_prefix(&after[..placeholders[0].start()]) else {
+        let Some(prefix) = after.get(..placeholders[0].start()) else {
             continue;
         };
-        let tail = &after[last.end()..];
+        let Some(rest) = before.strip_prefix(prefix) else {
+            continue;
+        };
+        let Some(tail) = after.get(last.end()..) else {
+            continue;
+        };
         let Some(mut rest) = rest.strip_suffix(tail) else {
             continue;
         };
@@ -321,12 +326,14 @@ fn redacted_values(original: &str, clean: &str, out: &mut Vec<(String, String)>)
         for (index, placeholder) in placeholders.iter().enumerate() {
             let separator = placeholders
                 .get(index + 1)
-                .map(|next| &after[placeholder.end()..next.start()])
+                .and_then(|next| after.get(placeholder.end()..next.start()))
                 .filter(|separator| !separator.is_empty());
             match separator.and_then(|separator| rest.find(separator).map(|at| (at, separator))) {
                 Some((at, separator)) => {
-                    push_value(&rest[..at], placeholder.as_str(), out);
-                    rest = &rest[at + separator.len()..];
+                    if let Some(head) = rest.get(..at) {
+                        push_value(head, placeholder.as_str(), out);
+                    }
+                    rest = rest.get(at + separator.len()..).unwrap_or_default();
                 }
                 None => {
                     push_value(rest, placeholder.as_str(), out);
@@ -340,7 +347,7 @@ fn redacted_values(original: &str, clean: &str, out: &mut Vec<(String, String)>)
 fn push_value(value: &str, placeholder: &str, out: &mut Vec<(String, String)>) {
     if value.chars().count() >= MIN_PROPAGATED_SECRET_CHARS
         && value.chars().any(char::is_alphanumeric)
-        && !octocode_engine::security::placeholder_regex().is_match(value)
+        && !octocode_security::placeholder_regex().is_match(value)
     {
         out.push((value.to_owned(), placeholder.to_owned()));
     }

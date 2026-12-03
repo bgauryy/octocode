@@ -10,9 +10,12 @@ use std::{
 use tokio::sync::watch;
 
 type RefKey = (String, String, String);
+type RepoKey = (String, String);
 
 /// A ref's resolution and the spelling of the repository it was asked under.
 type RefAnswer = ((String, String), Result<String, ProviderError>);
+/// A repository page's resolution and the spelling it was asked under.
+type RepoAnswer = ((String, String), Result<ResponsePage, ProviderError>);
 
 fn lower(name: &str) -> String {
     name.to_ascii_lowercase()
@@ -26,6 +29,7 @@ fn lower(name: &str) -> String {
 pub struct RefMemo {
     known: watch::Sender<bool>,
     refs: Mutex<HashMap<RefKey, RefAnswer>>,
+    repositories: Mutex<HashMap<RepoKey, RepoAnswer>>,
     /// The request that resolved the refs: what it observed of each
     /// repository is what a row that reads its answer would have observed.
     observed: Mutex<Option<RequestContext>>,
@@ -52,6 +56,7 @@ impl RefMemo {
         Self {
             known: watch::channel(false).0,
             refs: Mutex::default(),
+            repositories: Mutex::default(),
             observed: Mutex::default(),
             warms_files: false,
             warms_pull_requests: false,
@@ -187,6 +192,44 @@ impl RefMemo {
             .get(&Self::reference_key(owner, repo, reference))
             // An error names the repository as it was asked: only that
             // spelling reads it; another resolves for itself.
+            .filter(|((asked_owner, asked_repo), resolved)| {
+                resolved.is_ok() || (asked_owner == owner && asked_repo == repo)
+            })
+            .map(|(_, resolved)| resolved.clone())
+    }
+
+    fn repository_key(owner: &str, repo: &str) -> RepoKey {
+        (lower(owner), lower(repo))
+    }
+
+    /// Records the `GET /repos/{owner}/{repo}` page warmed for the batch.
+    pub fn record_repository_page(
+        &self,
+        owner: &str,
+        repo: &str,
+        resolved: Result<ResponsePage, ProviderError>,
+    ) {
+        self.repositories
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                Self::repository_key(owner, repo),
+                ((owner.to_owned(), repo.to_owned()), resolved),
+            );
+    }
+
+    /// What the batch's repository read answered for `owner/repo`, once the
+    /// warm-up is done; `None` when the batch did not read it.
+    pub(crate) async fn repository_page(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> Option<Result<ResponsePage, ProviderError>> {
+        let _ = self.known.subscribe().wait_for(|known| *known).await;
+        self.repositories
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&Self::repository_key(owner, repo))
             .filter(|((asked_owner, asked_repo), resolved)| {
                 resolved.is_ok() || (asked_owner == owner && asked_repo == repo)
             })

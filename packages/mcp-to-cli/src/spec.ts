@@ -73,11 +73,17 @@ export interface CliCommand {
   run: (input: Record<string, unknown>, context?: { signal?: AbortSignal }) => Promise<unknown> | unknown;
 }
 
-export interface CliSpec {
+export type McpCliCommand = Omit<CliCommand, 'source' | 'schema' | 'inputSchema'> & {
+  source: 'mcp';
+  schema?: never;
+  inputSchema: JsonSchema;
+};
+
+export interface CliSpec<TCommand extends CliCommand = CliCommand> {
   name: string;
   instructions: string;
   version: string;
-  commands: readonly CliCommand[];
+  commands: readonly TCommand[];
 }
 
 export interface DefineCommandInput {
@@ -123,6 +129,14 @@ function assertCommandName(name: string): void {
   }
 }
 
+export function defineCommand(
+  input: Omit<DefineCommandInput, 'schema' | 'source' | 'inputSchema'> & {
+    inputSchema: JsonSchema;
+    source?: 'mcp';
+    schema?: undefined;
+  },
+): McpCliCommand;
+export function defineCommand(input: DefineCommandInput): CliCommand;
 export function defineCommand(input: DefineCommandInput): CliCommand {
   assertCommandName(input.name);
   const source = input.source ?? (input.schema && !input.inputSchema ? 'zod' : 'mcp');
@@ -149,12 +163,12 @@ export function defineCommand(input: DefineCommandInput): CliCommand {
   };
 }
 
-export function defineCli(input: {
+export function defineCli<TCommand extends CliCommand = CliCommand>(input: {
   name: string;
   instructions: string;
   version?: string;
-  commands: readonly CliCommand[];
-}): CliSpec {
+  commands: readonly TCommand[];
+}): CliSpec<TCommand> {
   const seen = new Set<string>();
   for (const command of input.commands) {
     assertCommandName(command.name);

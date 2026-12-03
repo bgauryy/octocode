@@ -55,8 +55,8 @@ pub(super) fn interrupted_rescan(q: MatchQuery<'_>, scan: &Scan) -> Option<ToolE
         file.diagnostics.iter().any(|diagnostic| {
             matches!(
                 diagnostic.code.as_str(),
-                octocode_engine::structural::MATCH_DEADLINE
-                    | octocode_engine::structural::PARSE_INTERRUPTED
+                octocode_syntax::structural::MATCH_DEADLINE
+                    | octocode_syntax::structural::PARSE_INTERRUPTED
             )
         })
     });

@@ -51,7 +51,7 @@ pub(crate) fn age_disk_entries(dir: &Path, seconds: u64) {
 /// Saved language-server symbol answers outlive the session that read them:
 /// their store is in the inventory maintenance prunes and `cache clear`
 /// removes, under the home but not under `tmp`, and shares its directory
-/// with no other store, live or retired.
+/// with no other store.
 #[test]
 fn saved_lsp_symbols_are_a_lasting_store_of_the_inventory() {
     let home = Path::new("/home");
@@ -67,5 +67,26 @@ fn saved_lsp_symbols_are_a_lasting_store_of_the_inventory() {
         .map(|directory| directory.path(home))
         .collect();
     assert_eq!(distinct.len(), Directory::ALL.len());
-    assert!(Directory::retired(home).all(|retired| retired != symbols));
+}
+
+/// Store directories a store opens by path take their inventory entry's
+/// tier and retention floor: a renamed layout keeps both.
+#[test]
+fn a_store_opened_on_an_inventory_directory_takes_its_defaults() {
+    let home = Path::new("/home");
+    for directory in Directory::ALL {
+        let (tier, min_ttl) = Directory::defaults_for_path(&directory.path(home));
+        match directory {
+            Directory::SectionAssessments => assert_eq!(tier, TierPolicy::AuthoritativeDisk),
+            _ => assert_eq!(tier, TierPolicy::StampValidated),
+        }
+        match directory {
+            Directory::ProviderAnswers | Directory::LocalIndex => assert_eq!(min_ttl, None),
+            _ => assert_eq!(min_ttl, directory.min_ttl()),
+        }
+    }
+    assert_eq!(
+        Directory::defaults_for_path(Path::new("/elsewhere/store")),
+        (TierPolicy::StampValidated, None)
+    );
 }

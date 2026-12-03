@@ -1,7 +1,11 @@
 //! A text search kept to the lines a scope names in each file.
 
+/// Compute kept 1-based line spans directly from already-read source bytes.
+pub type LineSpansOfBytes =
+    dyn Fn(&std::path::Path, &[u8]) -> std::sync::Arc<Vec<[u32; 2]>> + Send + Sync;
+
 /// Keep only hit lines inside each file's kept spans (for example the lines
-/// of the value at a key path in a JSON or TOML document). A file the scope
+/// of the value at a key path in a JSON, TOML, or YAML document). A file the scope
 /// cannot hold any kept line of is left out unread; any other has its spans
 /// read once, on its first hit, so a file without hits is never parsed.
 #[derive(Clone)]
@@ -10,6 +14,8 @@ pub struct LineScope {
     pub holds: std::sync::Arc<super::test_code::PathTest>,
     /// A file's kept 1-based line spans, inclusive, in line order.
     pub spans: std::sync::Arc<super::test_code::LineSpans>,
+    /// Optional zero-reread span evaluator when the file's bytes are already in memory.
+    pub spans_of_bytes: Option<std::sync::Arc<LineSpansOfBytes>>,
 }
 
 impl LineScope {

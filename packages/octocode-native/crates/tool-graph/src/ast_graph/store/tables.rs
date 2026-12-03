@@ -14,9 +14,10 @@ use super::format::{
 };
 use super::workspace::{Declared, Workspace};
 use crate::ast_graph::edges::Load;
+use crate::ast_graph::hashing::{FastMap as HashMap, FastSet as HashSet};
 use crate::ast_graph::types::{BuiltGraph, Declaration, DiagnosticCode, FileFacts, ImportOutcome};
-use octocode_engine::signatures::TYPE_DECLARATION_KINDS;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use octocode_syntax::signatures::TYPE_DECLARATION_KINDS;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod argument_bindings;
 mod arguments;
@@ -50,7 +51,7 @@ pub(super) const UNSUPPORTED_ARGUMENT_GROUP: &str = "unsupported-argument-group"
 #[derive(Default)]
 struct Interner {
     hasher: crate::ast_graph::hashing::FastState,
-    newest: HashMap<u64, u32, crate::ast_graph::hashing::IdentityState>,
+    newest: std::collections::HashMap<u64, u32, crate::ast_graph::hashing::IdentityState>,
     /// By id: the previous id with the same hash, else [`NONE`].
     older: Vec<u32>,
     strings: Vec<String>,
@@ -73,7 +74,7 @@ impl Interner {
             text.clear();
             text.extend_from_slice(b"null");
         }
-        let id = self.id(std::str::from_utf8(&text).unwrap_or("null"));
+        let id = self.id(simdutf8::basic::from_utf8(&text).unwrap_or("null"));
         self.scratch = text;
         id
     }
@@ -146,7 +147,7 @@ pub(crate) fn project_with_scip(
         built,
         indexes: &symbols.indexes,
         star_targets: &star_targets,
-        memo: std::cell::RefCell::new(HashMap::new()),
+        memo: std::cell::RefCell::new(HashMap::default()),
     };
     projector.use_edges(&resolver);
     let calls = projector.call_edges(&resolver, &symbols, scip);
@@ -320,7 +321,7 @@ fn symbol_keys(
     // Repeats of each name, all and other than data members: a field beside
     // its same-named method takes the line suffix, so the method keeps the
     // key it has without the field.
-    let mut repeats = HashMap::<&str, (u32, u32)>::new();
+    let mut repeats = HashMap::<&str, (u32, u32)>::default();
     for (decl, name) in ordered.iter().zip(&names) {
         let repeat = repeats.entry(name.as_str()).or_default();
         repeat.0 += 1;
@@ -330,11 +331,11 @@ fn symbol_keys(
     // A repeated name's suffix is its place among the same-named
     // declarations that take one, in source order: a line inserted above
     // them moves no key, so `drift` sees no relation change.
-    let mut ordinals = HashMap::<&str, u32>::new();
+    let mut ordinals = HashMap::<&str, u32>::default();
     // The last suffix each repeated key took past a collision: every suffix
     // below it is taken (keys are never released), so the next collision
     // resumes there instead of trying `.2` again, in linear work.
-    let mut last = HashMap::<String, u32>::new();
+    let mut last = HashMap::<String, u32>::default();
     ordered
         .iter()
         .zip(&names)

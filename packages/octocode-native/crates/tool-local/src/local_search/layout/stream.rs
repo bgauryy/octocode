@@ -63,10 +63,15 @@ pub(super) fn stream_pages(
         .map(|(index, file)| (index, per_file..file.matches.len()));
     let mut pages: Vec<PageRows> = Vec::new();
     let mut page: PageRows = Vec::new();
-    // Each file on the page and its entry's position.
+    // When `per_file == usize::MAX` (the default stream layout), each file
+    // visits in one contiguous run, so `page.last()` and `current_paged`
+    // replace per-page HashMap/HashSet allocations across dense scans.
+    let single_pass = per_file == usize::MAX;
+    // Each file on the page and its entry's position (used only when `!single_pass`).
     let mut slot = std::collections::HashMap::<usize, usize>::new();
-    // Files whose `pagination` this page already counts.
+    // Files whose `pagination` this page already counts (used only when `!single_pass`).
     let mut paged = std::collections::HashSet::<usize>::new();
+    let mut current_paged: Option<usize> = None;
     // Each file entry's own chars and its `pagination`'s, priced once: a
     // file rides several pages.
     let mut entries_chars = vec![None::<(usize, usize)>; files.len()];
@@ -87,22 +92,31 @@ pub(super) fn stream_pages(
             let more_after = row.is_some_and(|row| row + 1 < file.matches.len());
             let name = row.map_or(RowName::None, |row| (costs.name)(index, row));
             let row_chars = row.map_or(0, |row| (costs.row)(&file.matches[row]));
-            let cost = |slot: &std::collections::HashMap<usize, usize>,
-                        paged: &std::collections::HashSet<usize>| {
+            let step_cost = |page: &PageRows,
+                             current_paged: Option<usize>,
+                             slot: &std::collections::HashMap<usize, usize>,
+                             paged: &std::collections::HashSet<usize>| {
+                let on_page = if single_pass {
+                    page.last().is_some_and(|(last, _)| *last == index)
+                } else {
+                    slot.contains_key(&index)
+                };
+                let already_paged = if single_pass {
+                    current_paged == Some(index)
+                } else {
+                    paged.contains(&index)
+                };
                 row_chars
                     + name.chars()
-                    + if slot.contains_key(&index) {
-                        0
-                    } else {
-                        file_chars
-                    }
-                    + if more_after && !paged.contains(&index) {
+                    + if on_page { 0 } else { file_chars }
+                    + if more_after && !already_paged {
                         pagination
                     } else {
                         0
                     }
             };
-            let over_budget = used + cost(&slot, &paged) > budget || listed >= limit;
+            let added = step_cost(&page, current_paged, &slot, &paged);
+            let over_budget = used + added > budget || listed >= limit;
             if !page.is_empty() && over_budget {
                 pages.push(std::mem::take(&mut page));
                 if through.is_some_and(|through| pages.len() > through) {
@@ -111,25 +125,43 @@ pub(super) fn stream_pages(
                     pages.push(vec![(index, span)]);
                     return pages;
                 }
-                slot.clear();
-                paged.clear();
+                if single_pass {
+                    current_paged = None;
+                } else {
+                    slot.clear();
+                    paged.clear();
+                }
                 used = 0;
                 listed = 0;
             }
-            used += cost(&slot, &paged);
+            used += step_cost(&page, current_paged, &slot, &paged);
             listed += 1;
             if more_after {
-                paged.insert(index);
+                if single_pass {
+                    current_paged = Some(index);
+                } else {
+                    paged.insert(index);
+                }
             }
             let span = row.map_or(0..0, |row| row..row + 1);
-            match slot.get_mut(&index) {
-                Some(position) => {
-                    let range = &mut page[*position].1;
+            if single_pass {
+                if let Some((last_idx, range)) = page.last_mut()
+                    && *last_idx == index
+                {
                     *range = range.start.min(span.start)..range.end.max(span.end);
-                }
-                None => {
-                    slot.insert(index, page.len());
+                } else {
                     page.push((index, span));
+                }
+            } else {
+                match slot.get_mut(&index) {
+                    Some(position) => {
+                        let range = &mut page[*position].1;
+                        *range = range.start.min(span.start)..range.end.max(span.end);
+                    }
+                    None => {
+                        slot.insert(index, page.len());
+                        page.push((index, span));
+                    }
                 }
             }
         }

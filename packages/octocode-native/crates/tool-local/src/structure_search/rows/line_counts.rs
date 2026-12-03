@@ -69,13 +69,25 @@ fn line_count_workers(entries: usize) -> usize {
 /// walk still advances). With the deadline passed first, also the index of
 /// the first file left uncounted: the counts are a prefix of `files` up to
 /// it.
+#[cfg(test)]
 pub(crate) fn count_lines(
     files: &[Option<&std::path::Path>],
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
     deadline: Option<std::time::Instant>,
 ) -> Result<(Vec<Option<Lines>>, Option<usize>), ToolError> {
+    count_lines_with_index(files, paths, cancel, deadline, None)
+}
+
+pub(crate) fn count_lines_with_index(
+    files: &[Option<&std::path::Path>],
+    paths: &PathPolicy,
+    cancel: &dyn CancellationCheck,
+    deadline: Option<std::time::Instant>,
+    index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
+) -> Result<(Vec<Option<Lines>>, Option<usize>), ToolError> {
     let first_file = files.iter().position(Option::is_some);
+    let settle_now = octocode_engine::stamp::settle_clock();
     let mut indexes = (0..files.len()).collect::<Vec<_>>();
     // Per file: `None` once the deadline passed, else its count (`None`
     // for an entry that is not a file).
@@ -91,7 +103,7 @@ pub(crate) fn count_lines(
             if late {
                 return Ok(None);
             }
-            line_count(path, paths, cancel).map(Some)
+            line_count_at(path, paths, cancel, settle_now, index_store).map(Some)
         },
     )?;
     let mut lines = vec![None; files.len()];
@@ -103,6 +115,13 @@ pub(crate) fn count_lines(
         }
     }
     if let Some(at) = cut {
+        #[cfg_attr(
+            octocode_clippy_ratchet,
+            expect(
+                clippy::disallowed_methods,
+                reason = "Keep counted prefix up to returned budget cut `at`; caller end_window resumes from `at` on the next page"
+            )
+        )]
         lines.truncate(at);
     }
     Ok((lines, cut))
@@ -185,14 +204,33 @@ impl Utf16Lines {
 /// The lines of the file at `path`, revalidated against the path policy
 /// right before it is read. `None` for a listed link to a directory: like a
 /// directory it has no lines, and is no failed read.
+#[cfg(test)]
 fn line_count(
     path: &std::path::Path,
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
 ) -> Result<Option<Lines>, ToolError> {
+    line_count_at(
+        path,
+        paths,
+        cancel,
+        octocode_engine::stamp::settle_clock(),
+        None,
+    )
+}
+
+fn line_count_at(
+    path: &std::path::Path,
+    paths: &PathPolicy,
+    cancel: &dyn CancellationCheck,
+    settle_now: std::time::SystemTime,
+    index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
+) -> Result<Option<Lines>, ToolError> {
+    use octocode_engine::stamp::SourceStamp;
     use std::io::Read;
-    #[cfg(test)]
-    record_line_count_read(path);
+    static STAMPED_LINES: octocode_tools_shared::page_memo::PageMemo<(SourceStamp, Lines)> =
+        octocode_tools_shared::page_memo::PageMemo::reusable();
+
     cancel.check().map_err(ToolError::cancelled)?;
     // Revalidate immediately before reading: discovery authorization is not
     // permission to follow a changed link or open a special file: a link to
@@ -201,11 +239,61 @@ fn line_count(
     let Ok(validated) = paths.validate(path) else {
         return Ok(Some(Lines::Unreadable));
     };
-    if validated.canonical.is_dir() {
+    let Ok(meta) = std::fs::symlink_metadata(&validated.canonical) else {
+        return Ok(Some(Lines::Unreadable));
+    };
+    if meta.is_dir() {
         return Ok(None);
     }
-    let Ok((mut file, _)) = octocode_engine::text::open_regular(&validated.canonical) else {
+    if !meta.file_type().is_file() {
         return Ok(Some(Lines::Unreadable));
+    }
+    let canonical_key = validated.canonical.to_string_lossy();
+    if let Some(stamp) = SourceStamp::settled(&meta, settle_now) {
+        if let Some((cached_stamp, cached_lines)) =
+            STAMPED_LINES.get(canonical_key.as_ref(), "", |entry| *entry)
+            && cached_stamp == stamp
+        {
+            return Ok(Some(cached_lines));
+        }
+        if let Some(known) =
+            octocode_tools_shared::judged_rows::known_settled_lines(&validated.canonical, stamp)
+                .or_else(|| {
+                    octocode_engine::search::trigram_index::known_line_count(
+                        &validated.canonical,
+                        stamp,
+                        index_store,
+                    )
+                })
+        {
+            let result = Lines::Counted(known);
+            STAMPED_LINES.put(
+                canonical_key.into_owned(),
+                String::new(),
+                std::mem::size_of::<(SourceStamp, Lines)>(),
+                (stamp, result),
+            );
+            return Ok(Some(result));
+        }
+    }
+    #[cfg(test)]
+    record_line_count_read(path);
+    let Ok((mut file, open_meta)) = octocode_engine::text::open_regular(&validated.canonical)
+    else {
+        return Ok(Some(Lines::Unreadable));
+    };
+    let remember = |result: Lines, file: &std::fs::File| {
+        if let Some(stamp) = SourceStamp::settled(&open_meta, settle_now)
+            && octocode_engine::text::unchanged_since(file, &open_meta)
+        {
+            STAMPED_LINES.put(
+                canonical_key.into_owned(),
+                String::new(),
+                std::mem::size_of::<(SourceStamp, Lines)>(),
+                (stamp, result),
+            );
+        }
+        Ok(Some(result))
     };
     let mut buffer = [0_u8; 16 * 1024];
     // Newlines terminate lines; a non-empty final line without one still counts.
@@ -216,10 +304,12 @@ fn line_count(
         cancel.check().map_err(ToolError::cancelled)?;
         match file.read(&mut buffer) {
             Ok(0) => {
-                if let Some(wide) = wide {
-                    return Ok(Some(wide.finish()));
-                }
-                return Ok(Some(Lines::Counted(lines.lines())));
+                let result = if let Some(wide) = wide {
+                    wide.finish()
+                } else {
+                    Lines::Counted(lines.lines())
+                };
+                return remember(result, &file);
             }
             Ok(bytes) => {
                 let read = &buffer[..bytes];
@@ -227,16 +317,16 @@ fn line_count(
                     if octocode_engine::text::sniff(read)
                         == octocode_engine::text::BinaryVerdict::Binary
                     {
-                        return Ok(Some(Lines::Binary));
+                        return remember(Lines::Binary, &file);
                     }
                     wide = Utf16Lines::of(read);
                 }
                 if let Some(wide) = wide.as_mut() {
                     if !wide.feed(read) {
-                        return Ok(Some(Lines::Binary));
+                        return remember(Lines::Binary, &file);
                     }
-                } else if read.contains(&0) {
-                    return Ok(Some(Lines::Binary));
+                } else if memchr::memchr(0, read).is_some() {
+                    return remember(Lines::Binary, &file);
                 } else {
                     lines.feed(read);
                 }

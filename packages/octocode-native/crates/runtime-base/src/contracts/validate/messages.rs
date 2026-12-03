@@ -786,14 +786,14 @@ fn in_row_terms(tool_name: &str, example: &Value, rejected: Option<&Rejected<'_>
                 let mut candidates = if inside.iter().any(|fault| fault.len() == 1) {
                     Vec::new()
                 } else {
-                    sampled(tool_name, own, &inside)
+                    sampled(tool_name, row, own, &inside)
                 };
                 candidates.extend(without_faults(own, &inside));
                 if candidates.is_empty() {
                     candidates.extend(placeholder(field, value));
                 }
                 if candidates.is_empty() {
-                    candidates.extend(sampled(tool_name, own, &inside));
+                    candidates.extend(sampled(tool_name, row, own, &inside));
                 }
                 candidates
             }
@@ -844,7 +844,7 @@ fn in_row_terms(tool_name: &str, example: &Value, rejected: Option<&Rejected<'_>
             .filter(|fault| fault.first() == Some(field))
             .map(Vec::as_slice)
             .collect::<Vec<_>>();
-        let mut candidates = sampled(tool_name, own, &inside);
+        let mut candidates = sampled(tool_name, row, own, &inside);
         if !inside.iter().any(|fault| fault.len() == 1) {
             candidates.extend(without_faults(own, &inside));
         }
@@ -906,6 +906,31 @@ fn in_row_terms(tool_name: &str, example: &Value, rejected: Option<&Rejected<'_>
         }
         let mut candidate = shown.clone();
         candidate.insert(field.clone(), value.clone());
+        if tool_name == "ghStructure"
+            && field == "operation"
+            && value == "refs"
+            && !candidate.contains_key("refKinds")
+            && let Some(sent_op) = row.get("operation").and_then(Value::as_str)
+        {
+            let kind = if super::repair::same_name(sent_op, "tag")
+                || super::repair::same_name(sent_op, "tags")
+            {
+                Some("tags")
+            } else if super::repair::same_name(sent_op, "branch")
+                || super::repair::same_name(sent_op, "branches")
+            {
+                Some("branches")
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                let mut narrowed = candidate.clone();
+                narrowed.insert("refKinds".into(), serde_json::json!([kind]));
+                if accepted(&narrowed) {
+                    candidate = narrowed;
+                }
+            }
+        }
         if accepted(&candidate) {
             shown = candidate;
         }

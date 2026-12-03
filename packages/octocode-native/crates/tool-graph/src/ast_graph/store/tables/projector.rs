@@ -81,7 +81,7 @@ impl<'a> Projector<'a> {
             unextracted: BTreeMap::new(),
             declarations: Vec::new(),
             file_nodes: BTreeMap::new(),
-            roles: HashMap::new(),
+            roles: HashMap::default(),
             languages,
             unparsed,
             test_code: root_test_code(&built.root)?,
@@ -196,7 +196,7 @@ impl<'a> Projector<'a> {
             derivation_version: self.strings.id(&format!(
                 "graph-analysis:{}/facts:{}",
                 super::super::super::ANALYSIS_VERSION,
-                octocode_engine::signatures::GRAPH_FACTS_SCHEMA_VERSION,
+                octocode_syntax::signatures::GRAPH_FACTS_SCHEMA_VERSION,
             )),
         }
     }
@@ -261,9 +261,9 @@ impl<'a> Projector<'a> {
         // serves as a unique-name call target.
         let unique_target = !self.has_role(file, ROLE_NOT_AUTHORED | ROLE_DECLARATION);
         let mut index = FileIndex {
-            decl_nodes: HashMap::new(),
-            by_name: HashMap::new(),
-            exports: HashMap::new(),
+            decl_nodes: HashMap::default(),
+            by_name: HashMap::default(),
+            exports: HashMap::default(),
         };
         for (decl, key) in ordered.iter().zip(&keys) {
             let id = octocode_engine::num::saturating_u32(self.nodes.len());

@@ -34,7 +34,7 @@ pub(super) fn inspect_continue_main(client: &ClientSpec, path: &Path) -> Value {
         Ok(root) => root,
         Err(error) => {
             row["status"] = json!("invalid");
-            row["error"] = json!(error);
+            row["error"] = json!(error.as_str());
             return row;
         }
     };

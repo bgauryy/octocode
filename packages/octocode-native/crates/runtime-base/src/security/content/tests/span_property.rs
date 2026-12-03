@@ -120,7 +120,7 @@ fn joined(pieces: &[&Piece]) -> String {
 /// `out` is `pieces` with each secret replaced by one placeholder and
 /// nothing else changed.
 fn assert_spans_only(pieces: &[&Piece], out: &str, what: &str) {
-    let placeholders = octocode_engine::security::placeholder_regex();
+    let placeholders = octocode_security::placeholder_regex();
     let mut at = 0;
     for (index, piece) in pieces.iter().enumerate() {
         match piece {

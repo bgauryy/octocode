@@ -53,7 +53,7 @@ fn the_workspace_warms_its_largest_project_per_family() {
     );
     write(&root.join("tool/main.py"), "x = 1\n");
     write(&root.join("README.md"), "docs\n");
-    let plans = workspace_plans(&root, &paths, &execution, super::MAX_PREWARM_KEYS);
+    let plans = workspace_plans(&root, &paths, &execution, super::prewarm_capacity());
     let files = plans
         .iter()
         .map(|planned| {
@@ -74,7 +74,7 @@ fn a_workspace_without_supported_files_starts_nothing() {
     let paths = octocode_runtime_base::test_support::workspace_policy(&root);
     write(&root.join("README.md"), "docs\n");
     write(&root.join("data/rows.csv"), "a,b\n");
-    assert!(workspace_plans(&root, &paths, &execution, super::MAX_PREWARM_KEYS).is_empty());
+    assert!(workspace_plans(&root, &paths, &execution, super::prewarm_capacity()).is_empty());
 }
 
 /// Every prewarm start is planned here: a lead's file, a read or search hit,
@@ -88,11 +88,11 @@ fn fetched_code_plans_no_start() {
     let paths = octocode_runtime_base::test_support::workspace_policy(&root);
     let open = LspExecutionConfig::with_path();
     assert!(plan(&paths, &open, &root.join("a.ts")).is_some());
-    assert!(!workspace_plans(&root, &paths, &open, MAX_PREWARM_KEYS).is_empty());
+    assert!(!workspace_plans(&root, &paths, &open, prewarm_capacity()).is_empty());
     let fetched = LspExecutionConfig {
         fetched_code_roots: vec![root.clone()],
         ..LspExecutionConfig::with_path()
     };
     assert!(plan(&paths, &fetched, &root.join("a.ts")).is_none());
-    assert!(workspace_plans(&root, &paths, &fetched, MAX_PREWARM_KEYS).is_empty());
+    assert!(workspace_plans(&root, &paths, &fetched, prewarm_capacity()).is_empty());
 }

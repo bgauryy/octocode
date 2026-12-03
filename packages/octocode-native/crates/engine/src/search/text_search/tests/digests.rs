@@ -156,7 +156,7 @@ fn a_file_kept_by_a_stopped_walk_carries_its_digest() {
     options.values = SourceValues::Deferred;
     // The walk is stopped as the file's hit is recorded, before its search ends.
     options.inspect_deferred = Some(crate::types::DeferredInspector(Arc::new(
-        |_: &Path, hit: &mut crate::types::TextSearchMatch| {
+        |_: &Path, _: &str, hit: &mut crate::types::TextSearchMatch| {
             STOP.store(true, Ordering::Relaxed);
             hit.value = String::new();
             hit.deferred = Some(0);

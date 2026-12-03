@@ -147,6 +147,7 @@ export function depths(G: Graph, { comp, comps }: Components) {
 // outgoing edges spread theirs evenly. Power iteration until the L1 change is below `tolerance`.
 export function pagerank(G: Graph, { damping = 0.85, tolerance = 1e-10 } = {}) {
   const { n, out } = G;
+  if (n === 0) return { rank: new Float64Array(0), iterations: 0 };
   const strength = new Float64Array(n);
   for (let u = 0; u < n; u++)
     for (let k = out.offsets[u]; k < out.offsets[u + 1]; k++)
@@ -158,9 +159,11 @@ export function pagerank(G: Graph, { damping = 0.85, tolerance = 1e-10 } = {}) {
     let dangling = 0;
     for (let u = 0; u < n; u++) if (!strength[u]) dangling += r[u];
     next.fill((1 - damping) / n + (damping * dangling) / n);
-    for (let u = 0; u < n; u++)
+    for (let u = 0; u < n; u++) {
+      if (!strength[u]) continue;
       for (let k = out.offsets[u]; k < out.offsets[u + 1]; k++)
         next[out.targets[k]] += (damping * r[u] * out.weights[k]) / strength[u];
+    }
     diff = 0;
     for (let u = 0; u < n; u++) diff += Math.abs(next[u] - r[u]);
     [r, next] = [next, r];
@@ -255,6 +258,7 @@ export function louvain(adj: Neighbors) {
   }
   return { membership, modularity: modularity(adj, membership) };
 }
+const MAX_LOUVAIN_PASSES = 64;
 function localMoving(g: Neighbors) {
   const n = g.length;
   const k = g.map(m => [...m.values()].reduce((a, w) => a + w, 0));
@@ -262,7 +266,11 @@ function localMoving(g: Neighbors) {
   const community = Array.from({ length: n }, (_, i) => i),
     tot = [...k];
   let moved = false;
-  for (let improved = m2 > 0; improved;) {
+  for (
+    let pass = 0, improved = m2 > 0;
+    improved && pass < MAX_LOUVAIN_PASSES;
+    pass++
+  ) {
     improved = false;
     for (let i = 0; i < n; i++) {
       const best = bestCommunity(g, i, { community, tot, k, m2 });
@@ -292,10 +300,11 @@ function bestCommunity(
   const own = community[i];
   const gain = (c: number) =>
     (links.get(c) ?? 0) - ((tot[c] - (c === own ? k[i] : 0)) * k[i]) / m2;
+  const eps = 1e-12 * Math.max(1, m2);
   let best = own,
     bestGain = gain(own);
   for (const c of links.keys())
-    if (gain(c) > bestGain + 1e-12) {
+    if (gain(c) > bestGain + eps) {
       best = c;
       bestGain = gain(c);
     }

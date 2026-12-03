@@ -20,6 +20,7 @@ fn json_lines_two_to_three(read: &std::sync::Arc<std::sync::Mutex<Vec<String>>>)
             );
             std::sync::Arc::new(vec![[2, 3]])
         }),
+        spans_of_bytes: None,
     }
 }
 

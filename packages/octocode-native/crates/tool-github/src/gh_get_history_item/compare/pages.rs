@@ -10,9 +10,9 @@ use crate::gh_get_history_item::pr_menu::{base_public_query, remove_key};
 use crate::gh_get_history_item::util::{array, str_at};
 use crate::gh_get_history_item::window::WindowState;
 use crate::gh_get_history_item::{HistoryItemRequest, ItemOperation, validation};
+use crate::gh_shared::commit;
 use octocode_github::ProviderError;
 use octocode_runtime_base::response::paging::push_warnings;
-use octocode_tools_shared::gh_shared::commit;
 use serde_json::{Value, json};
 
 /// The comparison's commit page a read asked for.

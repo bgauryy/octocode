@@ -187,7 +187,7 @@ pub(super) fn narrow_capped(q: &HistorySearch, items: &[Value]) -> Option<(PastW
                 .iter()
                 .find_map(|pointer| item.pointer(pointer))
                 .and_then(Value::as_str)
-                .map(|date| octocode_tools_shared::gh_shared::dates::utc_date(Some(date)))
+                .map(|date| crate::gh_shared::dates::utc_date(Some(date)))
         })
     };
     let original = same_query(q);

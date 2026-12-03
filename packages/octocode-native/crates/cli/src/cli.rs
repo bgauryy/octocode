@@ -218,9 +218,30 @@ pub(crate) async fn run(args: Args) -> u8 {
         } if !json_out && interactive_session() => {
             return config_view::run(false, commands::VIEW_IDLE_SECONDS, false).await;
         }
-        Command::Serve { socket } => return serve::run(&socket).await,
+        Command::Serve { stdio: true, .. } => return serve::run_stdio().await,
+        Command::Serve {
+            socket: Some(socket),
+            ..
+        } => return serve::run(&socket).await,
+        Command::Serve {
+            socket: None,
+            stdio: false,
+        } => return 2,
         Command::Mcp => mcp_server::run().await,
         Command::Tool(tool) => return run_tool(tool, mode).await,
+        Command::Install(args)
+            if args.list
+                || args.check
+                || args.remove
+                || args.dry_run
+                || args.rollback.is_some() =>
+        {
+            return mcp_install::run(mcp_install::InstallArgs {
+                json: mode.json,
+                github_token: true,
+                ..args
+            });
+        }
         command => command,
     };
     let runtime = match ToolRuntime::from_host(cli_host()) {
@@ -241,10 +262,10 @@ fn cli_host() -> HostOptions {
 }
 
 /// The exit code of a login or logout; one that succeeded stops the warm
-/// servers, which may still remember the credential it replaced.
-fn credential_changed(code: u8) -> u8 {
+/// servers and waits for them to drain so none remembers the old credential.
+async fn credential_changed(code: u8) -> u8 {
     if code == 0 {
-        serve::stop_all();
+        let _ = serve::stop_all_and_wait().await;
     }
     code
 }
@@ -334,10 +355,13 @@ async fn dispatch(
                 hostname,
                 force,
                 refresh,
-            } => credential_changed(
-                system::login(runtime, hostname.as_deref(), force, refresh, json_out).await,
-            ),
-            AuthCommand::Logout => credential_changed(system::logout(runtime, json_out)),
+            } => {
+                credential_changed(
+                    system::login(runtime, hostname.as_deref(), force, refresh, json_out).await,
+                )
+                .await
+            }
+            AuthCommand::Logout => credential_changed(system::logout(runtime, json_out)).await,
         },
         Command::Cache {
             command: commands::CacheCommand::Clear,

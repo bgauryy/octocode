@@ -9,18 +9,18 @@
 //! engine touches the file.
 
 use super::render::decode_uri_path;
-use octocode_engine::lsp::client::SnippetReadPolicy;
+use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use octocode_engine::text::LineIndex;
+use octocode_lsp::client::SnippetReadPolicy;
 use octocode_runtime_base::policy::path::PathPolicy;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Upper bound on a source file synced to the language server via `didOpen`.
 /// The engine's single LSP source bound: a document above this is oversize-diagnosed rather than read
 /// uncapped and streamed to the server.
-pub(super) const MAX_LSP_DIDOPEN_BYTES: u64 = octocode_engine::lsp::MAX_LSP_SOURCE_BYTES;
+pub(super) const MAX_LSP_DIDOPEN_BYTES: u64 = octocode_lsp::MAX_LSP_SOURCE_BYTES;
 
 /// Why a bounded source read failed.
 #[derive(Debug)]
@@ -160,7 +160,7 @@ impl Source {
             .get(end)
             .copied()
             .unwrap_or(self.content.len());
-        &self.content[from..to]
+        self.content.get(from..to).unwrap_or_default()
     }
 }
 
@@ -178,7 +178,7 @@ pub struct SourceCache<'a> {
     authorized: HashMap<String, bool>,
     /// Paths whose file is larger than any source a language server is sent
     /// ([`MAX_LSP_DIDOPEN_BYTES`]).
-    too_large: std::collections::HashSet<String>,
+    too_large: HashSet<String>,
     /// Files read from disk, for tests of the once-per-request read.
     #[cfg(test)]
     reads: usize,
@@ -190,7 +190,7 @@ impl<'a> SourceCache<'a> {
             paths,
             sources: HashMap::new(),
             authorized: HashMap::new(),
-            too_large: std::collections::HashSet::new(),
+            too_large: HashSet::new(),
             #[cfg(test)]
             reads: 0,
         }

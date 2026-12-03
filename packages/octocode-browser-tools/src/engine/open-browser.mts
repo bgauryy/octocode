@@ -2,7 +2,7 @@
 
 import { stopProxyFor } from './cdp-proxy.mjs';
 import { connectCDP } from './cdp-connection.mjs';
-import { spawn, spawnSync } from 'child_process';
+import { execFileSync, spawn, spawnSync } from 'child_process';
 import { platform } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
@@ -208,6 +208,17 @@ function writeSession(pid: number | undefined, wsUrl?: string) {
 }
 
 function killChromeTree(pid: number, sig: NodeJS.Signals): boolean {
+  if (platform() === 'win32' && pid > 0) {
+    try {
+      execFileSync('taskkill', ['/T', '/F', '/PID', String(pid)], {
+        stdio: 'ignore',
+        timeout: 5000,
+      });
+      return true;
+    } catch {
+      // Fall through to process.kill if taskkill failed or process already exited.
+    }
+  }
   if (platform() !== 'win32' && pid > 1) {
     try {
       process.kill(-pid, sig);
@@ -1099,7 +1110,7 @@ if (REAL_PROFILE || DEFAULT_BROWSER) {
   );
 } else {
   usingIsolatedProfile = true;
-  mkdirSync(HEADLESS_PROFILE_DIR, { recursive: true });
+  mkdirSync(HEADLESS_PROFILE_DIR, { recursive: true, mode: 0o700 });
   userDataDir = HEADLESS_PROFILE_DIR;
   if (!HEADLESS)
     console.error(

@@ -1,7 +1,8 @@
 //! The saved symbol answers' key, store and workspace fingerprint.
-use super::fingerprint::{Bound, Fingerprint};
+use super::fingerprint::Fingerprint;
 use super::*;
 use octocode_runtime_base::test_support::Fixture;
+use std::time::Duration;
 
 /// Set `path`'s modification time `ago` before now: a file the fingerprint
 /// no longer counts as just written.
@@ -105,7 +106,7 @@ fn a_saved_answer_round_trips_on_disk_and_memory_storage_keeps_nothing() {
         answer: json!([{"name": "a", "kind": 12}]),
         capped_at: Some((128, "narrow symbolName".to_owned())),
     };
-    let store_dir = root.join("home/cache/lsp-symbols-v2");
+    let store_dir = octocode_runtime_base::cache::Directory::LspSymbols.path(&root.join("home"));
     assert!(SavedSymbols::new(Some(store_dir.clone())).save(&key, saved.clone()));
     let restarted = SavedSymbols::new(Some(store_dir.clone()));
     assert_eq!(restarted.load(&key), Some(saved.clone()));
@@ -122,12 +123,52 @@ fn a_saved_answer_round_trips_on_disk_and_memory_storage_keeps_nothing() {
     assert!(memory.directory().is_none());
 }
 
-fn fingerprint(root: &Path, bound: Bound) -> Option<Fingerprint> {
+/// A saved outline is DEFLATE-framed on disk: a 100-symbol answer's
+/// `.entry` file, header included, is at least three times smaller than
+/// the answer's JSON, and reads back whole.
+#[test]
+fn a_saved_outline_entry_is_at_least_three_times_smaller_than_its_json() {
+    let dir = Fixture::new();
+    let root = dir.0.canonicalize().expect("root");
+    let config = server(&root);
+    let key = outline(&config, "fn a() {}\n");
+    let range = |line: u32| json!({"start": {"line": line, "character": 0}, "end": {"line": line + 9, "character": 1}});
+    let saved = Saved {
+        answer: (0..100u32)
+            .map(|index| {
+                json!({
+                    "name": format!("symbol_{index}"),
+                    "kind": 12,
+                    "range": range(index * 10),
+                    "selectionRange": range(index * 10),
+                    "children": [],
+                })
+            })
+            .collect(),
+        capped_at: None,
+    };
+    let store_dir = octocode_runtime_base::cache::Directory::LspSymbols.path(&root.join("home"));
+    assert!(SavedSymbols::new(Some(store_dir.clone())).save(&key, saved.clone()));
+    let entries: Vec<_> = std::fs::read_dir(&store_dir)
+        .expect("store")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "entry"))
+        .collect();
+    let [entry] = entries.as_slice() else {
+        panic!("one entry, found {entries:?}");
+    };
+    let on_disk = std::fs::metadata(entry).expect("entry").len() as f64;
+    let json = serde_json::to_vec(&saved).expect("json").len() as f64;
+    assert!(json / on_disk >= 3.0, "{json} B JSON took {on_disk} B");
+    assert_eq!(SavedSymbols::new(Some(store_dir)).load(&key), Some(saved));
+}
+
+fn fingerprint(root: &Path) -> Option<Fingerprint> {
     workspace_fingerprint(
         root,
         &["*.ts".to_owned(), "*.js".to_owned()],
         GlobalIgnore::default(),
-        bound,
         &|| false,
     )
 }
@@ -144,7 +185,7 @@ fn the_workspace_fingerprint_leaves_out_dependencies_and_build_output() {
     write_old(&root, "target/debug/build.ts", "export const t = 1;\n");
     write_old(&root, "dist/bundle.js", "var b;\n");
     let minified = write_old(&root, "src/vendor.min.js", "var m;\n");
-    let base = fingerprint(&root, WALK_BOUND).expect("fingerprint");
+    let base = fingerprint(&root).expect("fingerprint");
     assert!(base.covered.contains(&source), "{:?}", base.covered);
     assert!(!base.covered.contains(&dependency));
     assert!(!base.covered.contains(&minified));
@@ -155,49 +196,53 @@ fn the_workspace_fingerprint_leaves_out_dependencies_and_build_output() {
     write_old(&root, "target/debug/new.ts", "export const n = 1;\n");
     write_old(&root, "node_modules/y/index.ts", "export const y = 1;\n");
     assert_eq!(
-        fingerprint(&root, WALK_BOUND).expect("fingerprint").digest,
+        fingerprint(&root).expect("fingerprint").digest,
         base.digest,
         "dependency and build changes keep the fingerprint"
     );
     std::fs::write(&source, "export const a = 2;\n").expect("edit");
     age(&source, Duration::from_secs(120));
-    let edited = fingerprint(&root, WALK_BOUND).expect("fingerprint").digest;
+    let edited = fingerprint(&root).expect("fingerprint").digest;
     assert_ne!(edited, base.digest, "a source edit");
     write_old(&root, "src/b.ts", "export const b = 1;\n");
     assert_ne!(
-        fingerprint(&root, WALK_BOUND).expect("fingerprint").digest,
+        fingerprint(&root).expect("fingerprint").digest,
         edited,
         "a source added"
     );
 }
 
-/// Past its file bound, when stopped, or with a file just written, the walk
-/// gives no fingerprint: nothing is cached for that workspace.
+/// A stopped walk returns `None`, whereas freshly written files are
+/// content-hashed so active editing keeps `SavedSymbols` usable without
+/// same-tick staleness.
 #[test]
-fn past_the_walk_bound_there_is_no_fingerprint() {
+fn stopped_walk_returns_none_and_fresh_files_hash_content() {
     let dir = Fixture::new();
     let root = dir.0.canonicalize().expect("root");
     for name in ["a", "b", "c"] {
         write_old(&root, &format!("src/{name}.ts"), "export {};\n");
     }
-    let bound = |files| Bound {
-        files,
-        time: WALK_BOUND.time,
-    };
-    assert!(fingerprint(&root, bound(3)).is_some());
-    assert!(fingerprint(&root, bound(2)).is_none(), "one file past it");
     let stopped = workspace_fingerprint(
         &root,
         &["*.ts".to_owned()],
         GlobalIgnore::default(),
-        WALK_BOUND,
         &|| true,
     );
     assert!(stopped.is_none(), "a stopped walk");
-    std::fs::write(root.join("src/fresh.ts"), "export {};\n").expect("write");
-    assert!(
-        fingerprint(&root, WALK_BOUND).is_none(),
-        "a file written within the settle window"
+
+    let fresh_path = root.join("src/fresh.ts");
+    std::fs::write(&fresh_path, "export const v = 1;\n").expect("write");
+    let first_fresh = fingerprint(&root).expect("fresh file hashes content");
+    assert!(first_fresh.covered.contains(&fresh_path));
+    let second_fresh = fingerprint(&root).expect("repeated fresh fingerprint");
+    assert_eq!(first_fresh.digest, second_fresh.digest);
+
+    // Same-length edit within the fresh window changes the content digest.
+    std::fs::write(&fresh_path, "export const v = 2;\n").expect("rewrite");
+    let edited_fresh = fingerprint(&root).expect("rewritten fresh file");
+    assert_ne!(
+        edited_fresh.digest, first_fresh.digest,
+        "fresh content hash distinguishes same-size edits"
     );
 }
 
@@ -210,7 +255,7 @@ fn a_file_in_a_dependency_tree_is_never_saved() {
     let server_root = root.join("packages/app");
     let roots = [root.as_path(), server_root.as_path()];
     let global = GlobalIgnore::default();
-    assert!(savable_file(&server_root.join("src/a.ts"), &roots, global));
+    assert!(savable_file(&server_root.join("src/a.ts"), &roots, &global));
     for refused in [
         "node_modules/x/index.d.ts",
         "packages/app/node_modules/x/index.d.ts",
@@ -219,13 +264,13 @@ fn a_file_in_a_dependency_tree_is_never_saved() {
         "packages/app/src/bundle.min.js",
     ] {
         assert!(
-            !savable_file(&root.join(refused), &roots, global),
+            !savable_file(&root.join(refused), &roots, &global),
             "{refused} is not saved"
         );
     }
     let outside = Fixture::new();
     assert!(
-        !savable_file(&outside.0.join("a.ts"), &roots, global),
+        !savable_file(&outside.0.join("a.ts"), &roots, &global),
         "a file under neither root"
     );
 }
@@ -234,7 +279,7 @@ fn a_file_in_a_dependency_tree_is_never_saved() {
 /// file the fingerprint covers.
 #[test]
 fn a_workspace_answer_naming_an_uncovered_file_is_not_saved() {
-    let covered = HashSet::from([PathBuf::from("/w/src/a.ts")]);
+    let covered = rustc_hash::FxHashSet::from_iter([PathBuf::from("/w/src/a.ts")]);
     let symbol = |path: &str| json!({"name": "a", "kind": 12, "location": {"uri": format!("file://{path}")}});
     assert!(names_only(&json!([symbol("/w/src/a.ts")]), &covered));
     assert!(names_only(&Value::Null, &covered), "an empty answer");
@@ -258,4 +303,26 @@ fn an_empty_workspace_answer_is_not_a_saved_absence() {
     assert!(no_symbols(&Value::Null));
     assert!(no_symbols(&json!([])));
     assert!(!no_symbols(&json!([{"name": "a", "kind": 12}])));
+}
+
+#[test]
+fn settled_workspace_fingerprint_shares_covered_set_and_invalidates_on_edit() {
+    let dir = Fixture::new();
+    let root = dir.0.canonicalize().expect("root");
+    let file = write_old(&root, "src/index.ts", "export const v = 1;\n");
+    // Wait past 2 * SourceStamp::COARSE_CLOCK_TICK (40ms) so directory stamps are settled.
+    std::thread::sleep(Duration::from_millis(60));
+
+    let first = fingerprint(&root).expect("first");
+    let second = fingerprint(&root).expect("second");
+    assert_eq!(first.digest, second.digest);
+    assert!(
+        Arc::ptr_eq(&first.covered, &second.covered),
+        "warm call reuses Proven<SettledFingerprint> + DERIVED without re-walking"
+    );
+
+    std::fs::write(&file, "export const v = 222;\n").expect("edit");
+    age(&file, Duration::from_secs(120));
+    let third = fingerprint(&root).expect("third");
+    assert_ne!(third.digest, first.digest, "stamp change invalidates memo");
 }

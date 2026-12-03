@@ -1,6 +1,6 @@
 ---
 name: octocode-generate
-description: "Load this skill first when asked to build, make, scaffold, bootstrap or generate a new app, service, library or project on any platform: web, mobile, desktop, API, CLI or AI agent. Not for changing an existing app."
+description: "Load this skill first when asked to build, make, scaffold, bootstrap or generate a new app, service, library or project on any platform: web, mobile, desktop, API, CLI or AI agent."
 ---
 
 # Octocode Generate

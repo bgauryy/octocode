@@ -244,7 +244,7 @@ async fn a_client_that_leaves_during_a_blocked_write_cancels_its_call() {
     let result = tokio::time::timeout(BOUND, async {
         tokio::select! {
             result = attending => result,
-            () = left => unreachable!("leaving never ends"),
+            () = left => panic!("leaving never ends"),
         }
     })
     .await

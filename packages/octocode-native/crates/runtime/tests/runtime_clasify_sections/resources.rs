@@ -315,7 +315,7 @@ async fn partial_redacted_context_is_unsupported_without_blocking_healthy_sectio
 /// the lib test `quiet_identity`.)
 #[tokio::test]
 async fn next_quiet_of_a_github_plan_checks_the_github_identity_first() {
-    use octocode_runtime_base::providers::github::{CredentialStore, StoredCredentials};
+    use octocode_providers::github::{CredentialStore, StoredCredentials};
     let provider = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/v1/systemone"))

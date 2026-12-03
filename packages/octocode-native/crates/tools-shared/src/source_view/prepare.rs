@@ -96,7 +96,7 @@ impl Source<'_> {
 }
 
 /// Every spelling a redaction writes: a detector's or whole-content
-/// placeholder ([`octocode_engine::security::placeholder_regex`]) and the
+/// placeholder ([`octocode_security::placeholder_regex`]) and the
 /// bare [`octocode_runtime_base::security::cut::REDACTED`].
 #[expect(clippy::expect_used, reason = "static pattern, valid by construction")]
 fn written_placeholder() -> &'static regex::Regex {
@@ -207,7 +207,7 @@ impl<'a> Prepared<'a> {
 /// What the line-preserving secret pass changed on a keyed text: the
 /// redacted text when it changed anything, and the lines it changed with the
 /// placeholders each gained.
-pub(crate) struct Redaction {
+pub struct Redaction {
     text: Option<String>,
     lines: Vec<(usize, usize)>,
 }
@@ -245,7 +245,7 @@ impl<'a> Prepared<'a> {
     /// The secret pass over the keyed text, line by line, keeping the line
     /// count. The scanner's refusal (`ContentSecurityLimit` for a source too
     /// large to judge) is the error.
-    pub(crate) fn redaction(
+    pub fn redaction(
         &self,
         path: &std::path::Path,
         security: &impl ContentScan,
@@ -255,7 +255,7 @@ impl<'a> Prepared<'a> {
 
     /// [`Self::redaction`] of a whole source's text: the same pass, taken
     /// from the one kept of this text at this path
-    /// ([`crate::judged_rows::scanned_whole`]) when the scan is the
+    /// ([`crate::judged_rows::scanned_whole_stamped`]) when the scan is the
     /// process's scanner and no key-block pass changed the text (the keyed
     /// text is then the source's decoded text, which that pass is kept by).
     /// A read of bytes already judged cuts from that pass and scans nothing.
@@ -267,8 +267,19 @@ impl<'a> Prepared<'a> {
         let Some(real) = security.kept().filter(|_| !self.key_blocks_redacted) else {
             return self.redaction(path, security);
         };
+        let settled = std::fs::symlink_metadata(path)
+            .ok()
+            .filter(|meta| u64::try_from(self.raw_bytes).ok() == Some(meta.len()))
+            .and_then(|meta| {
+                octocode_engine::stamp::SourceStamp::settled(
+                    &meta,
+                    octocode_engine::stamp::settle_clock(),
+                )
+            });
         let whole = octocode_runtime_base::security::scan::redact_with(&self.keyed, |text| {
-            Ok(crate::judged_rows::scanned_whole(text, path, real))
+            Ok(crate::judged_rows::scanned_whole_stamped(
+                text, path, settled, real,
+            ))
         })?;
         Ok(self.redacted(whole))
     }
@@ -291,7 +302,7 @@ impl<'a> Prepared<'a> {
 
     /// This source sealed by `redaction`: its text and every line either pass
     /// changed.
-    pub(crate) fn sealed(self, redaction: Redaction) -> SealedView<'a> {
+    pub fn sealed(self, redaction: Redaction) -> SealedView<'a> {
         let mut redacted_lines = self.key_block_lines;
         add_redacted_lines(&mut redacted_lines, &redaction.lines);
         SealedView {
@@ -504,7 +515,7 @@ fn one_line_recovery(q: &LocalFetchQuery, keyed: &str, result: &mut LocalFetchRe
 
 /// A failed selection retains its typed error. Ranges past the file end
 /// offer a related read of the last window.
-pub(crate) fn extraction_error(
+pub fn extraction_error(
     q: &LocalFetchQuery,
     error: ExtractionError,
     total_lines: usize,

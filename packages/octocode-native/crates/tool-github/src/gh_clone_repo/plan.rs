@@ -5,9 +5,9 @@ use super::{
     CloneLocation, CloneResult, GhCloneRepoQuery, GitContext, GitError, Sparse, check_control,
     control, policy_denied, storage,
 };
+use crate::gh_git::endpoint::{repository_url, web_root};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::policy::PolicyErrorCode;
-use octocode_tools_shared::gh_git::endpoint::{repository_url, web_root};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -130,14 +130,14 @@ impl Plan<'_> {
 
     /// What the checkout of `commit` holding the sparse `paths` (`None`:
     /// all of it) records for the local tools
-    /// ([`octocode_tools_shared::gh_git::clone_scope`]).
+    /// ([`octocode_tools_shared::clone_scope`]).
     pub(super) fn record(
         &self,
         commit: &str,
         paths: Option<Vec<String>>,
         root_files: bool,
-    ) -> octocode_tools_shared::gh_git::clone_scope::CloneRecord {
-        octocode_tools_shared::gh_git::clone_scope::CloneRecord {
+    ) -> octocode_tools_shared::clone_scope::CloneRecord {
+        octocode_tools_shared::clone_scope::CloneRecord {
             owner: self.query.owner.to_string(),
             repo: self.query.repo.to_string(),
             commit_sha: commit.to_ascii_lowercase(),

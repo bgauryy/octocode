@@ -29,13 +29,42 @@ import {
   summarize,
 } from './live-har-format.mjs';
 
-const MONITOR_MS = Number.parseInt(process.env.MONITOR_MS ?? '30000', 10);
-const SLOW_MS = Number.parseInt(process.env.SLOW_MS ?? '1000', 10);
-const MAX_STDOUT_ITEMS = Number.parseInt(
-  process.env.MAX_STDOUT_ITEMS ?? '10',
-  10
-);
-const MONITOR_URL = process.env.MONITOR_URL || '';
+export type HarMonitorConfig = {
+  monitorMs: number;
+  slowMs: number;
+  maxStdoutItems: number;
+  monitorUrl: string;
+  maxRecords: number;
+  maxEvents: number;
+  maxBodyBytes: number;
+};
+
+function envInt(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+  min = 0
+): number {
+  const raw = env[name]?.trim();
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed >= min ? parsed : fallback;
+}
+
+/** Reads live-HAR monitor limits dynamically per monitor start rather than at module import time. */
+export function readHarMonitorConfig(
+  env: NodeJS.ProcessEnv = process.env
+): HarMonitorConfig {
+  return {
+    monitorMs: envInt(env, 'MONITOR_MS', 30000, 0),
+    slowMs: envInt(env, 'SLOW_MS', 1000, 0),
+    maxStdoutItems: envInt(env, 'MAX_STDOUT_ITEMS', 10, 0),
+    monitorUrl: env.MONITOR_URL || '',
+    maxRecords: envInt(env, 'OCTO_HAR_MAX_RECORDS', 5000, 1),
+    maxEvents: envInt(env, 'OCTO_HAR_MAX_EVENTS', 10000, 1),
+    maxBodyBytes: envInt(env, 'OCTO_HAR_MAX_BODY_BYTES', 16384, 0),
+  };
+}
 
 /** The runner adds its run-folder helpers; a bare session runs the monitor without them. */
 type MonitorSession = Session &
@@ -107,7 +136,8 @@ function watchNetwork(
   on: Session['on'],
   records: Map<string, NetworkRecord>,
   pushEvent: (event: MonitorEvent) => void,
-  bodyReads: Promise<unknown>[]
+  bodyReads: Promise<unknown>[],
+  cfg: HarMonitorConfig
 ) {
   const requestKey = (requestId: string, meta: { sessionId?: string }) =>
     JSON.stringify([meta.sessionId || null, requestId]);
@@ -192,7 +222,18 @@ function watchNetwork(
         prior.response = redirectResponse;
         prior.end = Date.now();
         prior.complete = true;
-        records.set(`${requestKey(requestId, meta)}:redirect:${hop++}`, prior);
+        if (records.size < cfg.maxRecords) {
+          records.set(
+            `${requestKey(requestId, meta)}:redirect:${hop++}`,
+            prior
+          );
+        }
+      }
+      if (
+        !records.has(requestKey(requestId, meta)) &&
+        records.size >= cfg.maxRecords
+      ) {
+        return;
       }
       records.set(requestKey(requestId, meta), {
         extras: extrasOf(requestKey(requestId, meta)),
@@ -232,7 +273,7 @@ function watchNetwork(
         console.log(
           `[NETWORK_ERROR] ${response.status} ${record.method} ${safeUrl(record.url)} ${ms}ms`
         );
-      } else if (ms >= SLOW_MS && slowPrinted++ < MAX_STDOUT_ITEMS) {
+      } else if (ms >= cfg.slowMs && slowPrinted++ < cfg.maxStdoutItems) {
         console.log(
           `[METRIC] slow-request status=${response.status} method=${record.method} ms=${ms} url=${safeUrl(record.url)}`
         );
@@ -261,8 +302,9 @@ function watchNetwork(
       const status = record.response?.status ?? 0;
       const mime = record.response?.mimeType ?? '';
       if (
+        cfg.maxBodyBytes > 0 &&
         status >= 400 &&
-        (encodedDataLength ?? 0) <= 16384 &&
+        (encodedDataLength ?? 0) <= cfg.maxBodyBytes &&
         (!mime || /json|text|xml|javascript/i.test(mime))
       ) {
         bodyReads.push(
@@ -277,7 +319,7 @@ function watchNetwork(
               const decoded = res.base64Encoded
                 ? Buffer.from(res.body, 'base64').toString('utf8')
                 : res.body;
-              if (Buffer.byteLength(decoded, 'utf8') <= 16384) {
+              if (Buffer.byteLength(decoded, 'utf8') <= cfg.maxBodyBytes) {
                 record.responseBody = redactBodyText(decoded, mime);
               }
             })
@@ -324,13 +366,7 @@ function watchNetwork(
 
 export async function run(
   cdp: MonitorSession,
-  {
-    onReady,
-    monitorMs = MONITOR_MS,
-    url = MONITOR_URL,
-    waitUntil,
-    idleMs = 500,
-  }: {
+  options: {
     onReady?: () => Promise<void>;
     monitorMs?: number;
     url?: string;
@@ -339,6 +375,14 @@ export async function run(
     idleMs?: number;
   } = {}
 ) {
+  const cfg = readHarMonitorConfig();
+  const {
+    onReady,
+    monitorMs = cfg.monitorMs,
+    url = cfg.monitorUrl,
+    waitUntil,
+    idleMs = 500,
+  } = options;
   if (![monitorMs, idleMs].every(ms => Number.isSafeInteger(ms) && ms >= 0))
     throw new Error('Invalid monitorMs or idleMs');
   const captureStartedAt = Date.now();
@@ -350,6 +394,7 @@ export async function run(
   writeFileSync(eventsPath, '', { mode: 0o600, flag: 'wx' });
   console.log(`[ARTIFACT] EVENTS ${eventsPath}`);
   const pushEvent = (event: MonitorEvent) => {
+    if (events.length >= cfg.maxEvents) return;
     const safeEvent = { at: new Date().toISOString(), ...event };
     events.push(safeEvent);
     appendFileSync(eventsPath, `${JSON.stringify(safeEvent)}\n`);
@@ -368,7 +413,7 @@ export async function run(
   let settled = false;
   let progress: ReturnType<typeof setInterval> | undefined;
   try {
-    watchNetwork(cdp, subscriptions.on, records, pushEvent, bodyReads);
+    watchNetwork(cdp, subscriptions.on, records, pushEvent, bodyReads, cfg);
     watchPageErrors(subscriptions.on, pushEvent);
     subscriptions.on('Page.loadEventFired', onLoad);
     await cdp.send('Runtime.enable');
@@ -480,7 +525,7 @@ export async function run(
     events,
     resourceEntries,
     performanceSnapshot,
-    slowMs: SLOW_MS,
+    slowMs: cfg.slowMs,
     monitorMs,
   });
   summary.actualMonitorMs = Date.now() - captureStartedAt;
@@ -522,7 +567,7 @@ export async function run(
   console.log(
     `[METRIC] requests=${summary.counts.requests} failed=${summary.counts.failed} slow=${summary.counts.slow} exceptions=${summary.counts.exceptions} consoleErrors=${summary.counts.consoleErrors} longTasks=${summary.counts.longTasks}`
   );
-  printFindings(summary, MAX_STDOUT_ITEMS);
+  printFindings(summary, cfg.maxStdoutItems);
   for (const failure of summary.failures.slice(0, 3)) {
     const bodyNote =
       typeof failure.responseBody === 'string' && failure.responseBody

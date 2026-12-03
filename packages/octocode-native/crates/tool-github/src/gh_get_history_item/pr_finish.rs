@@ -9,6 +9,7 @@ use super::util::str_at;
 use super::{HistoryItemRequest, Sections};
 use crate::gh_get_history_item::gh_get_history_item_query;
 use crate::gh_get_history_item::sections::Section;
+use crate::gh_shared::ensure_calls;
 use octocode_contract_types::{
     GhGetFileContentQuery, GhGetHistoryItemChannel, GhGetHistoryItemQuery,
 };
@@ -16,7 +17,6 @@ use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::paging::{mark_partial, push_warnings};
 use octocode_runtime_base::response::result::wire_query;
 use octocode_runtime_base::response::result::{Continuation, ToolData, insert_next};
-use octocode_tools_shared::gh_shared::ensure_calls;
 use serde_json::{Map, Value, json};
 
 mod metadata;

@@ -3,10 +3,10 @@ use gaps::ScopeGaps;
 use groups::{fill_page, group_files};
 use memo::{SCANS, fresh_scan, remember_scan, scan_key, stored_scan};
 use octocode_engine::num::saturating_u32;
-use octocode_engine::structural::{StructuralDemand, StructuralDetailedMatch};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::{execution::cancel::CancellationCheck, policy::path::PathPolicy};
+use octocode_syntax::structural::{StructuralDemand, StructuralDetailedMatch};
 use qualified::qualified_miss;
 use query::OwnedMatch;
 use render::render_match_page;
@@ -63,12 +63,12 @@ fn match_price(
 fn demand<'a>(
     q: MatchQuery<'_>,
     price: &'a (dyn Fn(&StructuralDetailedMatch) -> u32 + Sync),
-    pages: Option<(&'a octocode_engine::structural::PageStarts<'a>, bool)>,
+    pages: Option<(&'a octocode_syntax::structural::PageStarts<'a>, bool)>,
 ) -> StructuralDemand<'a> {
     match pages {
         _ if file_list(q) => StructuralDemand::Count,
         Some((page_starts, resumes_inside)) => {
-            StructuralDemand::Paged(octocode_engine::structural::PagedWindow {
+            StructuralDemand::Paged(octocode_syntax::structural::PagedWindow {
                 price,
                 page_starts,
                 resumes_inside,
@@ -85,7 +85,20 @@ pub fn execute_match(
     cancel: &dyn CancellationCheck,
     response_window: Option<usize>,
 ) -> Result<Value, ToolError> {
-    run_match_under(build, q, paths, cancel, response_window)
+    execute_match_with_index(build, q, paths, cancel, response_window, None)
+}
+
+pub(super) fn execute_match_with_index(
+    build: &'static str,
+    q: MatchQuery<'_>,
+    paths: &PathPolicy,
+    cancel: &dyn CancellationCheck,
+    response_window: Option<usize>,
+    index_store: Option<
+        &std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>,
+    >,
+) -> Result<Value, ToolError> {
+    run_match_under_with_index(build, q, paths, cancel, response_window, index_store)
         .map(octocode_runtime_base::response::result::finished)
 }
 
@@ -129,12 +142,15 @@ fn fresh_window(
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
     (continues, budget): (bool, usize),
+    index_store: Option<
+        &std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>,
+    >,
 ) -> Result<Fresh, ToolError> {
     let ranked = !scope.is_file && standing::ranks_whole_scope(q);
     let (mut scan, mut started) = if continues && ranked {
-        standing::rescan(q, scope, paths, cancel)?
+        standing::rescan(q, scope, paths, cancel, index_store)?
     } else {
-        fresh_scan(q, scope, paths, cancel, budget)?
+        fresh_scan(q, scope, paths, cancel, budget, index_store)?
     };
     let moved = || {
         Fresh::Answered(octocode_runtime_base::response::result::stale_snapshot(
@@ -149,7 +165,7 @@ fn fresh_window(
     }
     let mut from_start = None;
     if !continues && ranked {
-        match standing::advance(q, scope, paths, cancel, (scan, started))? {
+        match standing::advance(q, scope, paths, cancel, (scan, started), index_store)? {
             standing::Ranked::Paused(page) => return Ok(Fresh::Answered(page)),
             standing::Ranked::Moved => return Ok(moved()),
             standing::Ranked::Whole(whole, first_started) => {
@@ -165,14 +181,28 @@ fn fresh_window(
     Ok(Fresh::Scanned(from_start, Box::new(scan), started))
 }
 
-/// [`execute_match`] as the build `build` would answer: the build is an input
-/// of every snapshot, so a page minted by another build is refused.
+#[cfg(test)]
 fn run_match_under(
     build: &str,
     q: MatchQuery<'_>,
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
     response_window: Option<usize>,
+) -> Result<Value, ToolError> {
+    run_match_under_with_index(build, q, paths, cancel, response_window, None)
+}
+
+/// [`execute_match`] as the build `build` would answer: the build is an input
+/// of every snapshot, so a page minted by another build is refused.
+fn run_match_under_with_index(
+    build: &str,
+    q: MatchQuery<'_>,
+    paths: &PathPolicy,
+    cancel: &dyn CancellationCheck,
+    response_window: Option<usize>,
+    index_store: Option<
+        &std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>,
+    >,
 ) -> Result<Value, ToolError> {
     cancel.check().map_err(ToolError::cancelled)?;
     let scope = resolve_scope(q, paths, cancel)?;
@@ -190,7 +220,14 @@ fn run_match_under(
     let from_start;
     let (q, scan, started) = match stored {
         Some(scan) => (q, scan, octocode_engine::stamp::settle_clock()),
-        None => match fresh_window((build, q), &scope, paths, cancel, (continues, budget))? {
+        None => match fresh_window(
+            (build, q),
+            &scope,
+            paths,
+            cancel,
+            (continues, budget),
+            index_store,
+        )? {
             Fresh::Answered(out) => return Ok(out),
             Fresh::Scanned(whole, scan, started) => {
                 from_start = whole;
@@ -227,8 +264,15 @@ fn run_match_under(
             if let Some(stale) = q.snapshot() {
                 SCANS.evict(&stale);
             }
-            return run_match_under(build, q, paths, cancel, response_window)
-                .map(octocode_runtime_base::response::result::finished);
+            return run_match_under_with_index(
+                build,
+                q,
+                paths,
+                cancel,
+                response_window,
+                index_store,
+            )
+            .map(octocode_runtime_base::response::result::finished);
         }
         if let Some(error) = interrupted_rescan(q, &scan) {
             return Err(error);
@@ -271,8 +315,15 @@ fn run_match_under(
                 if let Some(stale) = q.snapshot() {
                     SCANS.evict(&stale);
                 }
-                return run_match_under(build, q, paths, cancel, response_window)
-                    .map(octocode_runtime_base::response::result::finished);
+                return run_match_under_with_index(
+                    build,
+                    q,
+                    paths,
+                    cancel,
+                    response_window,
+                    index_store,
+                )
+                .map(octocode_runtime_base::response::result::finished);
             }
             return Ok(octocode_runtime_base::response::result::stale_snapshot(
                 octocode_runtime_base::response::result::restart_query(

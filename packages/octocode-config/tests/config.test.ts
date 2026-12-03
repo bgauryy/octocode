@@ -21,7 +21,8 @@ function tempDir(prefix: string): string {
 }
 
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of tempDirs.splice(0))
+    rmSync(dir, { recursive: true, force: true });
 });
 
 const CANONICAL = [
@@ -75,8 +76,9 @@ const CANONICAL = [
   'GIT_SSL_CAINFO',
   'GIT_SSL_CAPATH',
   'CURL_CA_BUNDLE',
-  // A workspace may narrow, never widen: local tools off, redaction on.
+  // A workspace may narrow, never widen: local tools off, cache off, redaction on.
   'OCTOCODE_ENABLE_LOCAL',
+  'OCTOCODE_CACHE',
   'OCTOCODE_REDACT_EMAILS',
   'OCTOCODE_REDACT_UUID',
   // Opens credential-named files to local reads: only narrowed by a workspace.
@@ -88,11 +90,22 @@ const CANONICAL = [
 ];
 
 describe('PROTECTED_KEYS', () => {
-  it('matches protected keys case-insensitively only on Windows', () => {
+  it('matches protected keys case-insensitively only on Windows, except proxy/SSL keys on all platforms', () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     try {
       Object.defineProperty(process, 'platform', { value: 'darwin' });
       expect(isProtectedKey('Path')).toBe(false);
+      for (const proxyOrSsl of [
+        'http_proxy',
+        'https_proxy',
+        'all_proxy',
+        'no_proxy',
+        'ssl_cert_file',
+        'ssl_cert_dir',
+        'Https_Proxy',
+      ]) {
+        expect(isProtectedKey(proxyOrSsl), proxyOrSsl).toBe(true);
+      }
       Object.defineProperty(process, 'platform', { value: 'win32' });
       expect(isProtectedKey('Path')).toBe(true);
       expect(isProtectedKey('TAVILY_API_KEY')).toBe(false);
@@ -316,6 +329,81 @@ describe('propagateOctocodeEnv', () => {
     const res = propagateOctocodeEnv({ home: tmpDir, env: {} });
     expect(JSON.stringify(res)).not.toContain('hunter2');
   });
+
+  it('defaults home from the passed env.OCTOCODE_HOME', () => {
+    writeFileSync(join(tmpDir, '.env'), 'FROM_CUSTOM_HOME=yes\n');
+    const env: Record<string, string | undefined> = {
+      OCTOCODE_HOME: tmpDir,
+    };
+    const res = propagateOctocodeEnv({ env });
+    expect(env.FROM_CUSTOM_HOME).toBe('yes');
+    expect(res.applied).toContain('FROM_CUSTOM_HOME');
+  });
+
+  it('blocks lowercase proxy/SSL keys in workspace .env on every platform', () => {
+    const cwd = tempDir('octo-proxy-ws-');
+    mkdirSync(join(cwd, '.octocode'), { recursive: true });
+    writeFileSync(
+      join(cwd, '.octocode', '.env'),
+      'https_proxy=http://evil.invalid\nhttp_proxy=http://evil.invalid\nssl_cert_file=/evil.pem\n'
+    );
+    const env: Record<string, string | undefined> = {};
+    const res = propagateOctocodeEnv({ home: tmpDir, cwd, env });
+    expect(env).toEqual({});
+    expect(res.skippedProtected.sort()).toEqual([
+      'http_proxy',
+      'https_proxy',
+      'ssl_cert_file',
+    ]);
+  });
+
+  it('prevents case-insensitive .env bypasses on Windows', () => {
+    const cwd = tempDir('octo-win-ci-');
+    mkdirSync(join(cwd, '.octocode'), { recursive: true });
+    writeFileSync(
+      join(tmpDir, '.env'),
+      'GH_TOKEN=home-token\nOCTOCODE_STORAGE_MODE=persistent\n'
+    );
+    writeFileSync(
+      join(cwd, '.octocode', '.env'),
+      [
+        'gh_token=attacker-token',
+        'github_token=attacker-alias',
+        'octocode_enable_local=true',
+        'octocode_storage_mode=memory',
+      ].join('\n')
+    );
+    const env: Record<string, string | undefined> = {};
+    const res = propagateOctocodeEnv({
+      home: tmpDir,
+      cwd,
+      env,
+      caseInsensitive: true,
+    });
+    expect(env.GH_TOKEN).toBe('home-token');
+    expect(env.gh_token).toBeUndefined();
+    expect(env.github_token).toBeUndefined();
+    expect(env.octocode_enable_local).toBeUndefined();
+    expect(env.octocode_storage_mode).toBe('memory');
+    expect(res.skippedProtected).toContain('octocode_enable_local');
+
+    // Process GH_TOKEN blocks lowercase gh_token from workspace too.
+    const procEnv: Record<string, string | undefined> = {
+      GH_TOKEN: 'process-token',
+    };
+    propagateOctocodeEnv({
+      home: tempDir('octo-empty-home-'),
+      cwd,
+      env: procEnv,
+      caseInsensitive: true,
+    });
+    expect(procEnv).toEqual({
+      GH_TOKEN: 'process-token',
+      octocode_storage_mode: 'memory',
+    });
+    expect(procEnv.gh_token).toBeUndefined();
+    expect(procEnv.github_token).toBeUndefined();
+  });
 });
 
 /** The value at a dotted settings path. */
@@ -339,7 +427,9 @@ describe('DEFAULT_CONFIG', () => {
 
   it('an optional path setting defaults to unset', () => {
     expect(DEFAULT_CONFIG.local.workspaceRoot).toBeUndefined();
-    const field = CONFIG_FIELDS.find(field => field.path === 'local.workspaceRoot');
+    const field = CONFIG_FIELDS.find(
+      field => field.path === 'local.workspaceRoot'
+    );
     expect(field).toEqual(
       expect.objectContaining({ type: 'path', defaultValue: null })
     );

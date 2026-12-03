@@ -48,7 +48,7 @@ pub(super) fn minified(text: &str, path: &str) -> Option<Minified> {
         return None;
     }
     let extension = octocode_engine::text::extension_of(path, true, "");
-    octocode_engine::signatures::languages::find_entry(&extension)?;
+    octocode_syntax::signatures::languages::find_entry(&extension)?;
     // Runs of word bytes, as a lexer cuts identifiers and numbers.
     let (mut words, mut in_word) = (0usize, false);
     for &byte in text.as_bytes() {

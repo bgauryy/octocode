@@ -1,13 +1,13 @@
 //! One evaluation row: capture its source when it names one, capture its
 //! assets, and judge the state.
 use super::{Row, RowOutcome, Target};
-use octocode_contract_types::ErrorCode;
-use octocode_runtime_base::execution::ExecutionContext;
-use octocode_tools_shared::judgment::{
+use crate::judgment::{
     ClassificationError, EvaluationInput, Evaluator, Judged, LongContext, RequestCap,
     shared::Evaluations,
 };
-use octocode_tools_shared::source_capture::{self, Captured, SourceReader};
+use crate::source_capture::{self, Captured, SourceReader};
+use octocode_contract_types::ErrorCode;
+use octocode_runtime_base::execution::ExecutionContext;
 
 pub(super) fn rejected(error: ClassificationError, captured: Option<Box<Captured>>) -> RowOutcome {
     RowOutcome::Judgment {
@@ -37,7 +37,7 @@ pub(super) fn evaluate_row(
     target: &Target,
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
-    gate: &octocode_runtime_base::providers::classification::gate::GateLease,
+    gate: &octocode_providers::classification::gate::GateLease,
     can_resume: bool,
 ) -> RowOutcome {
     match target {
@@ -138,7 +138,7 @@ pub(super) fn evaluate_row(
 /// `maxRequests` holds none of the requests a refusal adds (the long-window
 /// retry, the per-question re-asks): a refusal it cannot follow answers
 /// nothing, and no window bound survives the process that learned it
-/// ([`octocode_tools_shared::judgment::windows`]), so nothing is sent and the
+/// ([`crate::judgment::windows`]), so nothing is sent and the
 /// row states the whole price first. Each added request is taken at most as
 /// large as the long window.
 fn unfollowed_refusal(
@@ -197,7 +197,7 @@ impl Prepared {
         &'a self,
         row: &Row,
         sent: &'a serde_json::Value,
-        cap: Option<&'a octocode_tools_shared::judgment::RequestCap>,
+        cap: Option<&'a crate::judgment::RequestCap>,
     ) -> EvaluationInput<'a> {
         EvaluationInput {
             state: sent,
@@ -262,6 +262,19 @@ pub(super) fn preview_text(
         return Ok(None);
     }
     prepare_with_state(row, target, dispatcher, context, state).map(Some)
+}
+
+/// Raw local or literal text state for `collapse: true` preview (`None` when binary).
+pub(super) fn preview_local_state(
+    target: &Target,
+    dispatcher: &dyn SourceReader,
+    context: &ExecutionContext,
+) -> Result<Option<serde_json::Value>, ClassificationError> {
+    match judged_state(target, dispatcher, context, false) {
+        Ok((state, _)) => Ok(Some(state)),
+        Err(error) if error.code == ErrorCode::BinaryFileUnsupported => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn prepare_with_state(
@@ -401,11 +414,11 @@ pub(super) fn judge_prepared(
     row: &Row,
     target: &Target,
     prepared: Prepared,
-    cap: Option<&octocode_tools_shared::judgment::RequestCap>,
+    cap: Option<&crate::judgment::RequestCap>,
     price: super::reply::Price,
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
-    gate: &octocode_runtime_base::providers::classification::gate::GateLease,
+    gate: &octocode_providers::classification::gate::GateLease,
     can_resume: bool,
 ) -> RowOutcome {
     let sent = prepared.sent(row);
@@ -567,12 +580,12 @@ fn no_hits(source: &serde_json::Value) -> ClassificationError {
 }
 
 /// The refusal of literal content the provider's window refused at this
-/// size earlier in this process ([`Evaluator::known_refused`]): it has no
+/// size for an earlier request ([`Evaluator::known_refused`]): it has no
 /// sections, so nothing was sent.
 fn known_too_large() -> ClassificationError {
     ClassificationError::new(
         ErrorCode::ClassificationStateTooLarge,
-        "The provider refused a request this large for this model and window earlier in this process, so this one was not sent.",
+        "The provider refused a request this large for this model and window for an earlier request, so this one was not sent.",
         "Send less content, or save it under the workspace and judge that path as a source.",
     )
 }
@@ -703,7 +716,7 @@ pub(super) fn resources_row(
     resources: &serde_json::Value,
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
-    gate: &octocode_runtime_base::providers::classification::gate::GateLease,
+    gate: &octocode_providers::classification::gate::GateLease,
     can_resume: bool,
 ) -> RowOutcome {
     let none = serde_json::Map::new();
@@ -711,8 +724,7 @@ pub(super) fn resources_row(
     let expanded = source_capture::glob::expand(named, dispatcher, context);
     // The width the provider gate grants one call: more workers would only
     // wait for it.
-    let width =
-        octocode_runtime_base::providers::classification::gate::call_cap(evaluator.max_concurrency);
+    let width = octocode_providers::classification::gate::call_cap(evaluator.max_concurrency);
     // Capture and price every resource before any is sent.
     let prepared = each(expanded.resources, width, |(key, entry)| {
         let _enter = dispatcher.handle().enter();
@@ -723,7 +735,11 @@ pub(super) fn resources_row(
                 dispatcher,
                 context,
                 can_resume,
-            );
+            )
+            .map(|prepared| {
+                let one = prepared.plan(evaluator, row);
+                (prepared, one)
+            });
             (source, prepared)
         });
         (key, prepared)
@@ -741,8 +757,7 @@ pub(super) fn resources_row(
         window: Some(evaluator.request_window(row.long_context == Some(true))),
     };
     for (_, entry) in &prepared {
-        if let Ok((_, Ok(prepared))) = entry {
-            let one = prepared.plan(evaluator, row);
+        if let Ok((_, Ok((_, one)))) = entry {
             plan.first = plan.first.saturating_add(one.first);
             plan.at_most = plan.at_most.saturating_add(one.at_most);
             plan.bounded &= one.bounded;
@@ -758,11 +773,10 @@ pub(super) fn resources_row(
     let resources = each(prepared, width, |(key, entry)| {
         let _enter = dispatcher.handle().enter();
         match entry {
-            Ok((source, Ok(prepared))) => {
+            Ok((source, Ok((prepared, one)))) => {
                 let target = Target::Source(source.clone());
                 // A capped row's resources share its one cap; an uncapped
                 // row's are each held to their own ceiling, as a source is.
-                let one = prepared.plan(evaluator, row);
                 let own = super::admission::own_ceiling(one, retries);
                 let (cap, price) = if row.max_requests.is_some() {
                     let room = admitted.price.room;

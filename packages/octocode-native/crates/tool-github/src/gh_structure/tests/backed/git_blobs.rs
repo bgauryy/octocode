@@ -2,6 +2,11 @@
 //! the same files, bytes, skips and manifest, in a request or two instead of
 //! one read per file. The remote is a local bare repository; the REST path
 //! is the mock server.
+use crate::gh_git::blobs::BlobSource;
+use crate::gh_git::{
+    GitConfig, GitError, GitOutput, GitRunControl, GitRunRequest, GitRunner, GitSetup, SystemGit,
+};
+use crate::gh_shared::test_support::{mock_endpoint, one_shot_provider};
 use crate::gh_structure::materialize::{MaterializeOutcome, Snapshot, materialize_tree};
 use crate::gh_structure::{EntryKind, TreeEntry};
 use octocode_github::{CredentialSource, RequestContext, ResolvedCredential};
@@ -10,11 +15,6 @@ use octocode_runtime_base::execution::cancel::{CancellationCheck, NeverCancel};
 use octocode_runtime_base::policy::path::{PathPolicy, PathPolicyConfig};
 use octocode_runtime_base::test_support::Fixture;
 use octocode_test_support::json_fixture;
-use octocode_tools_shared::gh_git::blobs::BlobSource;
-use octocode_tools_shared::gh_git::{
-    GitConfig, GitError, GitOutput, GitRunControl, GitRunRequest, GitRunner, GitSetup, SystemGit,
-};
-use octocode_tools_shared::gh_shared::test_support::{mock_endpoint, one_shot_provider};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -876,8 +876,7 @@ async fn the_throwaway_store_never_outlives_the_call() {
     );
     let error = materialize(&server, &remote, &home.0, Some(&blobs), 0)
         .await
-        .err()
-        .expect("a cancelled call fails");
+        .expect_err("a cancelled call fails");
     assert_eq!(error.kind, octocode_github::ProviderErrorKind::Cancelled);
     assert!(leftover_stores(&home.0).is_empty(), "after cancel");
 

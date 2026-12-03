@@ -16,13 +16,15 @@ fn rows_keep_line_order_with_numeric_lines() {
 }
 
 #[test]
-fn only_json_and_toml_extensions_count() {
+fn only_json_toml_and_yaml_extensions_count() {
     for (path, keyed) in [
         ("package.json", true),
         ("tsconfig.JSONC", true),
         ("a.json5", true),
         ("Cargo.toml", true),
         ("pyproject.TOML", true),
+        ("ci.yaml", true),
+        ("workflow.YML", true),
         ("a.jsonl", false),
         ("a.js", false),
         ("Cargo.lock", false),

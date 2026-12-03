@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { connectStdio, cliFromMcp, runCli, spec } from '../../dist/runtime.js';
+import { runCli, spec } from '../../dist/runtime.js';
+import { connectStdio, cliFromMcp } from '../fixtures/mcp-client.mjs';
 import { chromeCommands } from '../../dist/engine/chrome-contract.mjs';
 import { fixture, data, typedCli } from './agent-fixture.mjs';
 

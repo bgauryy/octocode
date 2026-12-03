@@ -3,8 +3,8 @@
 //! synchronizes, so it walks nothing.
 
 use super::*;
-use octocode_engine::lsp::client::LspClientOptions;
-use octocode_engine::lsp::pool::{LspClientPool, LspPoolOptions};
+use octocode_lsp::client::LspClientOptions;
+use octocode_lsp::pool::{LspClientPool, LspPoolOptions};
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_test_support::json_fixture;
 use std::time::Duration;
@@ -188,9 +188,8 @@ fn rust_defaults_send_unopened_file_changes_before_the_next_search() {
     if !octocode_runtime_base::test_support::require_node() {
         return;
     }
-    let watching = Watching::with_options(Some(
-        octocode_engine::lsp::config::rust_analyzer_headless_options(),
-    ));
+    let watching =
+        Watching::with_options(Some(octocode_lsp::config::rust_analyzer_headless_options()));
     watching.references();
     let path = watching.root.join("b.go");
     std::fs::write(&path, "helper()\n").expect("new importer");

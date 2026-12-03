@@ -22,20 +22,20 @@ mod proc_table;
 mod teardown;
 
 #[cfg(any(test, unix))]
-pub(crate) use identity::Process;
+pub use identity::Process;
 #[cfg(unix)]
 pub use identity::parent_pid;
 pub use job::Job;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub(crate) use metrics::TreeCpuClock;
+pub use metrics::TreeCpuClock;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) use metrics::tree_memory_bytes;
+pub use metrics::tree_memory_bytes;
 #[cfg(any(test, target_os = "linux"))]
 use proc_table::{children_from_table, read_proc_table};
 #[cfg(unix)]
 pub use teardown::exited_without_reaping;
 #[cfg(unix)]
-pub(crate) use teardown::wait_for_exit_without_reaping;
+pub use teardown::wait_for_exit_without_reaping;
 pub use teardown::{
     TreeSnapshot, kill_tree, kill_tree_blocking, kill_tree_blocking_with, kill_tree_with,
 };
@@ -52,7 +52,7 @@ const MAX_TREE_PROCESSES: usize = 4_096;
 /// and cannot be found this way; callers snapshot the tree before killing any
 /// of it.
 #[cfg(unix)]
-pub(crate) fn descendants(root: u32) -> Vec<Process> {
+pub fn descendants(root: u32) -> Vec<Process> {
     walk_descendants(root, children_lookup())
 }
 
@@ -130,13 +130,36 @@ fn children_lookup() -> impl Fn(u32) -> Vec<Process> {
     |_| Vec::new()
 }
 
-/// Give a child its own process group before spawning it. Windows containment
-/// is attached immediately after spawn through [`Job`].
+/// Give a child its own process group before spawning it, and on Linux ask
+/// the kernel to `SIGKILL` the child if its parent dies abruptly. Windows
+/// containment is attached immediately after spawn through [`Job`].
 pub fn contain(command: &mut std::process::Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: `getpid()` has no preconditions and reads the parent
+            // process ID before `fork()` so the child can close the race window
+            // where the parent dies between `fork()` and `prctl`.
+            let parent_pid = unsafe { libc::getpid() };
+            // SAFETY: `pre_exec` runs in the forked child before `exec` using
+            // only async-signal-safe `libc` syscalls (`prctl`, `getppid`,
+            // `_exit`) on `Copy` integer state captured before `fork()`,
+            // without heap allocation or lock acquisition.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() != parent_pid {
+                        libc::_exit(1);
+                    }
+                    Ok(())
+                });
+            }
+        }
     }
     #[cfg(not(unix))]
     let _ = command;

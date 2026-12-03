@@ -33,7 +33,7 @@ const DECLARATION_KEYWORDS: &[&[u8]] = &[
 /// The name a declaration head introduces as its last word: `fn merge`,
 /// `pub(crate) fn merge`, `export default class Merge`, `let mut merge`,
 /// `@Override public String merge`, a Go method `func (r *T) merge`. One walk
-/// ([`declares_at`]) both marks a matched line `declaration` and reads a
+/// (`declares_at`) both marks a matched line `declaration` and reads a
 /// search such as `pub fn merge` as a declaration, so the two agree. A head
 /// written up to its signature's opening (`fn merge(`, `fn merge<T>`)
 /// names the identifier its last word starts with. `None` for any other
@@ -55,7 +55,7 @@ pub fn declared_name(text: &str) -> Option<&str> {
 
 /// Whether `line` declares `name`: an occurrence of it there, as a whole
 /// identifier, is the name a declaration introduces in code (the row flag a
-/// search hit on it carries, [`line_rank`]), not a use, a comment or a
+/// search hit on it carries, `line_rank`), not a use, a comment or a
 /// string. What a read takes to stand for a misremembered declaration head
 /// (`fn apply(` for `pub(crate) fn apply<T>(`).
 pub fn declares_name(line: &str, name: &str) -> bool {

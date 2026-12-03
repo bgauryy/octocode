@@ -65,7 +65,7 @@ fn chain(root: &Fixture, start: Value, budgets: &[Duration], forget: bool) -> (V
         };
         query = next["input"]["queries"][0].clone();
     }
-    unreachable!()
+    panic!("unexpected continuation")
 }
 
 fn sorted(root: &Fixture, by: &str, order: &str) -> Value {

@@ -9,40 +9,13 @@ use octocode_contract_types::{ErrorCode, GhGetFileContentQuery};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::gh_shared::{GhFailure, locate_path, missing_path};
 use octocode_github::{ContentRequest, GitHubProvider, ProviderError, RequestContext};
 use octocode_runtime_base::response::result::ToolData;
 use octocode_runtime_base::security::scan::ContentScan;
-use octocode_tools_shared::gh_shared::{GhFailure, locate_path, missing_path};
 use shape::{Fetched, shape};
 
-/// The ref and path a first-page read of one file reads: where the
-/// batch-wide warm-up starts.
-#[derive(Clone)]
-pub struct WarmTarget {
-    pub owner: String,
-    pub repo: String,
-    pub reference: Option<String>,
-    /// The repository path the row reads.
-    pub path: String,
-}
-
-impl WarmTarget {
-    /// Whether the ref needs a request to resolve (a full SHA does not).
-    pub fn resolves(&self) -> bool {
-        !self
-            .reference
-            .as_deref()
-            .is_some_and(octocode_github::is_full_sha)
-    }
-
-    /// Whether `other` names the same repository ref (owner and repository
-    /// case-insensitively, the ref as spelled).
-    pub fn same_ref(&self, other: &Self) -> bool {
-        self.owner.eq_ignore_ascii_case(&other.owner)
-            && self.repo.eq_ignore_ascii_case(&other.repo)
-            && self.reference == other.reference
-    }
-}
+pub use crate::gh_shared::WarmTarget;
 
 /// The ref and path `query` reads ([`execute`]), when it reads one: a valid
 /// first-page read of a path inside the repository at a branch, tag, SHA or
@@ -53,7 +26,7 @@ pub fn warm_target(query: &Value, withholds: impl Fn(&str) -> bool) -> Option<Wa
     if access::progress(&query).is_some_and(|progress| progress.offset != 0) {
         return None;
     }
-    let path = octocode_tools_shared::gh_shared::listing_path(access::path(&query)).ok()?;
+    let path = crate::gh_shared::listing_path(access::path(&query)).ok()?;
     // A withheld path is refused by the row before any request.
     (!path.is_empty() && !withholds(&path)).then(|| WarmTarget {
         owner: access::owner(&query).to_owned(),
@@ -143,18 +116,14 @@ pub async fn run<S: ContentScan + Clone + Send + Sync + 'static>(
         let failure = errors::failure(error, query, None, None);
         let mut at = errors::repo_path(query);
         at.reference = read_commit.as_deref().or(at.reference);
-        return Err(octocode_tools_shared::gh_shared::submodule_failure(
-            provider,
-            &at,
-            request_context,
-            failure,
-        )
-        .await);
+        return Err(
+            crate::gh_shared::submodule_failure(provider, &at, request_context, failure).await,
+        );
     }
     // A path failure comes after its ref resolved: its recovery leads pin
     // that commit, as the read's own continuations do, and name a renamed
     // repository as it is now.
-    let scope = octocode_tools_shared::gh_shared::read_failure_scope(
+    let scope = crate::gh_shared::read_failure_scope(
         provider,
         access::owner(query),
         access::repo(query),
@@ -167,12 +136,12 @@ pub async fn run<S: ContentScan + Clone + Send + Sync + 'static>(
     let error = scope.error;
     let commit = scope.commit.as_deref();
     let asked = access::reference(query).map(str::to_owned);
-    let canonical = scope.canonical.and_then(|(owner, repo)| {
-        octocode_tools_shared::gh_shared::with_repo(query, &owner, &repo).ok()
-    });
+    let canonical = scope
+        .canonical
+        .and_then(|(owner, repo)| crate::gh_shared::with_repo(query, &owner, &repo).ok());
     let renamed = canonical.is_some();
     let query = canonical.as_ref().unwrap_or(query);
-    let at = octocode_tools_shared::gh_shared::RepoPath {
+    let at = crate::gh_shared::RepoPath {
         reference: commit.or(asked.as_deref()),
         ..errors::repo_path(query)
     };
@@ -189,7 +158,7 @@ pub async fn run<S: ContentScan + Clone + Send + Sync + 'static>(
     if named {
         failure.message = at.not_found_message(asked.as_deref());
     }
-    Err(octocode_tools_shared::gh_shared::with_read_recovery(
+    Err(crate::gh_shared::with_read_recovery(
         provider,
         failure,
         octocode_runtime_base::id::ToolId::GhGetFileContent,
@@ -202,7 +171,7 @@ pub async fn run<S: ContentScan + Clone + Send + Sync + 'static>(
 }
 
 /// The query with its `path` as the repository names it
-/// ([`octocode_tools_shared::gh_shared::listing_path`], the rule every GitHub tool
+/// ([`crate::gh_shared::listing_path`], the rule every GitHub tool
 /// reads a repository path by), so the read, its continuations and its
 /// recovery leads name one path; `None` when it already does. A path that
 /// climbs above the root, or names only the root, is invalid input, refused
@@ -210,7 +179,7 @@ pub async fn run<S: ContentScan + Clone + Send + Sync + 'static>(
 fn resolved_at(
     query: &GhGetFileContentQuery,
 ) -> Result<Option<GhGetFileContentQuery>, ProviderError> {
-    let path = octocode_tools_shared::gh_shared::listing_path(access::path(query))?;
+    let path = crate::gh_shared::listing_path(access::path(query))?;
     if path.is_empty() {
         return Err(ProviderError::new(
             octocode_github::ProviderErrorKind::Validation,
@@ -281,10 +250,10 @@ pub(crate) async fn execute<S: ContentScan + Clone + Send + Sync + 'static>(
         Err(target) => return Ok(Err(target)),
     };
     // The one text rule localFetch reads by: binary is refused here, once.
-    octocode_tools_shared::gh_shared::text::admit_read(&acquired)?;
+    crate::gh_shared::text::admit_read(&acquired)?;
     // A renamed repository: later requests and every lead use the canonical
     // name (a redirect-free read of a never-redirected name costs nothing).
-    let (renamed_warning, canonical) = octocode_tools_shared::gh_shared::canonical_query(
+    let (renamed_warning, canonical) = crate::gh_shared::canonical_query(
         provider,
         query,
         access::owner(query),
@@ -347,7 +316,7 @@ pub(crate) async fn execute<S: ContentScan + Clone + Send + Sync + 'static>(
 /// cut again. Only the process's own scanner's work is kept, and never a
 /// ranked read (its judge answers may differ).
 static SHAPED: octocode_tools_shared::page_memo::PageMemo<GhGetFileContentResult> =
-    octocode_tools_shared::page_memo::PageMemo::new();
+    octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// The [`SHAPED`] key and policy of this read; `None` when it is not kept.
 fn shaped_key(
@@ -358,11 +327,13 @@ fn shaped_key(
 ) -> Option<(String, String)> {
     let scanner = security.kept()?;
     let query = serde_json::to_string(query).ok()?;
+    let content_id = match acquired.blob.as_deref().filter(|oid| !oid.is_empty()) {
+        Some(oid) => format!("blob:{oid}:{}", acquired.bytes.len()),
+        None => octocode_engine::digest::sha256(&acquired.bytes),
+    };
     let key = format!(
-        "{}\n{}\n{}\n{}\n{query}\n{:?}\n{:?}\n{:?}",
-        octocode_engine::digest::sha256(&acquired.bytes),
+        "{content_id}\n{}\n{}\n{query}\n{:?}\n{:?}\n{:?}",
         acquired.resolved_ref,
-        acquired.blob.as_deref().unwrap_or_default(),
         acquired.raw_response_bytes,
         fetched.window,
         fetched.renamed_warning,

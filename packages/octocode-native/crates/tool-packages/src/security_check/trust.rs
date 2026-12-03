@@ -46,7 +46,7 @@ enum Repo {
     /// It names a repository GitHub does not host.
     Elsewhere(String),
     Github {
-        read: RepoRead,
+        read: Box<RepoRead>,
         status: &'static str,
     },
 }
@@ -106,7 +106,10 @@ pub(super) async fn read(registered: Registered, confirmed: &Confirmed, net: &Ne
                 if matches!(read, RepoRead::Found(_) | RepoRead::Moved(_)) {
                     advisories = Some(listing(&owner, &name, confirmed, net).await);
                 }
-                Repo::Github { read, status }
+                Repo::Github {
+                    read: Box::new(read),
+                    status,
+                }
             }
         },
     };
@@ -209,11 +212,8 @@ impl Trust {
     /// Whether GitHub has no repository of the name this version gives.
     pub(super) fn repository_missing(&self) -> bool {
         matches!(
-            self.repo,
-            Repo::Github {
-                read: RepoRead::Missing,
-                ..
-            }
+            &self.repo,
+            Repo::Github { read, .. } if matches!(**read, RepoRead::Missing)
         )
     }
 
@@ -458,10 +458,8 @@ impl Trust {
                 None => data["sources"] = json!([source]),
             }
         }
-        if let Repo::Github {
-            read: RepoRead::Failed(failure),
-            ..
-        } = &self.repo
+        if let Repo::Github { read, .. } = &self.repo
+            && let RepoRead::Failed(failure) = &**read
         {
             super::source::state_refusal(data, failure);
             super::source::source_failed(data, std::slice::from_ref(&failure.why));

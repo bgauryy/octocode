@@ -2,7 +2,7 @@
 //! states its column, and its value is the line's own text there. It offers
 //! the complete line as a separate read.
 use super::*;
-use octocode_engine::security::LONG_LINE_BYTES;
+use octocode_security::LONG_LINE_BYTES;
 use octocode_test_support::json_fixture;
 
 #[test]

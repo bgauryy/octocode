@@ -22,7 +22,7 @@ Identify the target, revision and executor. Write a plan runnable from the plan 
 |---|---|
 | Pin by input type, discover code/tests, inspect commands or map a diff | [Code-map recipes](references/code-map.md) · [change scope, claims, existing tests](references/code-map-scope.md) |
 | Select technique, level, independent oracle or stable fixtures | [Case design](references/case-design.md) · [levels and oracles](references/case-oracles.md) |
-| Plan sections, case fields, executor contract, results format | [output.md](output.md) routes each section's reference |
+| Plan sections, case fields, executor contract, results format | [Plan sections](references/plan-sections.md) · [case format](references/plan-cases.md) · [executor and results](references/plan-executor.md) · [output.md](output.md) |
 | Source, semantic or runtime proof limits | [Evidence rules](references/evidence.md) |
 
 Return as [output.md](output.md) leads: `Ready`, `Draft` or `Blocked` is plan readiness, never passed tests.

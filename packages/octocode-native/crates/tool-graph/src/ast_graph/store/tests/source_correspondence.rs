@@ -184,8 +184,8 @@ fn every_query_identity_and_argument_page_carries_exact_descriptor_closure() {
 
 #[test]
 fn registry_only_toml_provider_reaches_normal_ingest_store_find_and_stats() {
-    use octocode_engine::signatures::languages::RegistryView;
     use octocode_engine::text::analysis::AnalysisOperation;
+    use octocode_syntax::signatures::languages::RegistryView;
     use octocode_test_support::conformance::toml_registry;
     let registry = toml_registry();
     let provider = registry.find("toml").unwrap();

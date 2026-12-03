@@ -53,12 +53,20 @@ pub(super) struct ClientSpec {
     home: fn(&Dirs) -> PathBuf,
 }
 
-struct Dirs {
-    home: PathBuf,
-    app_support: PathBuf,
-    config: PathBuf,
+pub(super) struct Dirs {
+    pub(super) home: PathBuf,
+    pub(super) app_support: PathBuf,
+    pub(super) config: PathBuf,
     /// `CODEX_HOME`, which moves Codex's directory.
-    codex_home: Option<PathBuf>,
+    pub(super) codex_home: Option<PathBuf>,
+}
+
+pub(super) fn zed_settings_path(dirs: &Dirs, windows: bool) -> PathBuf {
+    if windows {
+        dirs.app_support.join("Zed").join("settings.json")
+    } else {
+        dirs.config.join("zed").join("settings.json")
+    }
 }
 
 impl Dirs {
@@ -133,7 +141,7 @@ pub(super) static CLIENTS: [ClientSpec; 14] = [
     ClientSpec {
         shape: EntryShape::Untyped,
         servers: "context_servers",
-        ..ClientSpec::stdio("zed", |dirs| dirs.config.join("zed").join("settings.json"))
+        ..ClientSpec::stdio("zed", |dirs| zed_settings_path(dirs, cfg!(windows)))
     },
     ClientSpec {
         shape: EntryShape::Opencode,

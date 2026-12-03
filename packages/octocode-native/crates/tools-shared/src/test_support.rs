@@ -1,6 +1,5 @@
 //! Fixtures shared by the tools' tests, here because they need this crate's
-//! selection and source views; the generic ones are
-//! `octocode_runtime_base::test_support`.
+//! source views; the generic ones are `octocode_runtime_base::test_support`.
 #![expect(
     clippy::panic,
     reason = "fixtures for tests, compiled only for them (`test`, `test-support`): a broken fixture fails its test at once"

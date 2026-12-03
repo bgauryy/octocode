@@ -78,7 +78,7 @@ fn a_section_state_scopes_every_question_to_its_target() {
     let question = sent["question"].as_str().expect("section scope");
     assert!(question.contains("target"), "{question}");
     assert_eq!(
-        octocode_tools_shared::selection::section_question().and_then(serde_json::Value::as_str),
+        crate::selection::section_question().and_then(serde_json::Value::as_str),
         Some(question),
         "the contract's text, verbatim"
     );

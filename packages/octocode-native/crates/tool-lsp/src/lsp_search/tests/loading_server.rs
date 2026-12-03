@@ -3,8 +3,8 @@
 //! server answers `[]` until its load ends; what differs is when it says so.
 
 use super::*;
-use octocode_engine::lsp::client::LspClientOptions;
-use octocode_engine::lsp::pool::{LspClientPool, LspPoolOptions};
+use octocode_lsp::client::LspClientOptions;
+use octocode_lsp::pool::{LspClientPool, LspPoolOptions};
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_test_support::json_fixture;
 use serde_json::Value;
@@ -203,7 +203,7 @@ impl Loading {
         self.runtime
             .block_on(async {
                 let deadline = deadline.map(|after| tokio::time::Instant::now() + after);
-                octocode_engine::lsp::with_caller_deadline(
+                octocode_lsp::with_caller_deadline(
                     deadline,
                     crate::lsp_search::execute(
                         self.query(),

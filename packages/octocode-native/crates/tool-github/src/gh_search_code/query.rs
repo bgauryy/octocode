@@ -1,7 +1,7 @@
 //! ghSearchCode query syntax.
+use crate::gh_shared::query::SearchTerms;
 use octocode_contract_types::GhSearchCodeQuery;
 use octocode_github::{qualifier_value, search_phrase};
-use octocode_tools_shared::gh_shared::query::SearchTerms;
 
 /// What `path` names in the search. GitHub's `path:` qualifier matches a
 /// directory prefix and never a file's own path; `filename:` given the full

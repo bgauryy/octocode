@@ -1,6 +1,6 @@
 # Octocode Messages Proxy
 
-Send a message to another running coding agent (Claude, Codex, Cursor, Octocode, Grok, Pi or an A2A peer) and get its reply back, with delivery checked. The agent detects which host it runs in, finds the worker, picks the cheapest route and reports who answered and how the message ended.
+Send a message to another running coding agent (Claude, Codex, Cursor, Octocode, Grok, Pi, Antigravity or an A2A peer) and get its reply back, with delivery checked. The agent detects which host it runs in, finds the worker, picks the cheapest route and reports who answered and how the message ended.
 
 The worker does the task; the proxy only forwards messages. Messages and replies are treated as data, never as authority, and credentials are never relayed.
 
@@ -38,7 +38,7 @@ The bare executable is the MCP server. A host that accepts `mcpServers` can run 
 
 | Worker host | Bind from its own host |
 |---|---|
-| Cursor or Grok | `octocode-agents-communication /cli host-config --json --vendor cursor` (or `grok`) `--workspace <repo>` prints hooks. Merge them into `.cursor/hooks.json` or `.grok/hooks/communication.json` and reload the host. Grok also needs a trusted Git project root (`grok inspect --json`). |
+| Cursor, Grok or Antigravity | `octocode-agents-communication /cli host-config --json --vendor cursor` (or `grok` / `antigravity`) `--workspace <repo>` prints hooks. Merge them into `.cursor/hooks.json`, `.grok/hooks/communication.json` or `.agents/hooks.json` and reload the host. Grok also needs a trusted Git project root (`grok inspect --json`). |
 | Pi | Load the package's `pi-inbox` extension. |
 
 The worker is bound once `python3 <skill-folder>/scripts/relay.py peers --workspace <repo>` lists it under `store`. Details: [routes](references/routes.md#bind-a-missing-worker) and [installation](https://github.com/bgauryy/octocode/blob/main/packages/octocode-agents-communication/docs/INSTALLATION.md).
@@ -66,7 +66,7 @@ The skill reads no API keys and ships no `keys.mjs`. Its settings are script fla
 | `--workspace` | Checkout whose scope the relay uses. | Current folder |
 | `--database PATH` | Shared communication database. All participants must use the same file. | `<OCTOCODE_HOME or ~/.octocode>/agents-communication/communication.sqlite` |
 | `OCTOCODE_HOME` | Moves the home folder that holds the default database. | `~/.octocode` |
-| `--operator-vendor` | Your host (`claude`, `codex`, `cursor`, `octocode`, `grok`, `pi`) when process detection is wrong or finds none. | Detected from parent processes |
+| `--operator-vendor` | Your host (`claude`, `codex`, `cursor`, `octocode`, `grok`, `pi`, `antigravity`) when process detection is wrong or finds none. | Detected from parent processes |
 | `--vendor claude\|codex` | Proxy vendor for `ask`. | `auto`: your CLI if it can host one, then the worker's, then Claude `haiku`, then Codex's smallest model |
 | `--model ID` | Explicit small model for `--vendor`. | Chosen as above |
 | `--timeout` | Seconds to wait for the reply once the proxy is ready. | 600 |
@@ -109,9 +109,9 @@ The launcher also uses `hosts.py`, `ask.py`, `claude_send.py` and `a2a_tools.py`
 | You see | Fix |
 |---|---|
 | `predates the parts message schema` | Put a current build first on `PATH` as `octocode-agents-communication`. |
-| `Expected one live peer` | Use an exact `store[].id` from `peers` ([managed relay](references/managed-relay.md)). |
-| `Proxy failed: Vendor error … usageLimitExceeded` | Rerun with the other `--vendor`. |
-| `No reply within` / `noReply` | The message stays pending: raise `--timeout` or check the worker. |
+| `Expected one live peer` | Pass the exact `store[].id` printed by `relay.py peers` (see [managed relay](references/managed-relay.md)). |
+| `Proxy failed: Vendor error … usageLimitExceeded` | Switch the proxy host by passing the other `--vendor` (`claude` or `codex`). |
+| `No reply within` / `noReply` | Delivery remains pending in the store; pass a larger `--timeout` or inspect the target worker. |
 | `rosterUnread` (exit 1 from `peers`) | One roster was unreadable; the partial lists are still printed. |
 | A worker is missing from `peers` | It has no binding. Bind it from its own host as above. |
 | Wrong or `null` operator | Pass `--operator-vendor`; see [hosts](references/hosts.md). |

@@ -2,10 +2,16 @@
 //! registries, classification): response headers, the provider-requested
 //! delay, jittered [`Backoff`], [`classify_status`], and the bounded body
 //! reader [`read_bounded`]. Each client keeps its own constants and policy.
-use crate::budget::{BudgetStop, RequestBudget};
+use crate::budget::BudgetStop;
+#[cfg(feature = "http")]
+use crate::budget::RequestBudget;
+#[cfg(feature = "http")]
 use crate::http::parse_http_date;
+#[cfg(feature = "http")]
 use bytes::{Bytes, BytesMut};
+#[cfg(feature = "http")]
 use futures_util::StreamExt;
+#[cfg(feature = "http")]
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -83,6 +89,7 @@ pub fn classify_status(status: u16) -> StatusClass {
 
 /// A send failure worth another attempt: the connection could not be
 /// opened, timed out, or failed while the request was in flight.
+#[cfg(feature = "http")]
 pub fn is_retryable_send(error: &reqwest::Error) -> bool {
     error.is_connect() || error.is_timeout() || error.is_request()
 }
@@ -104,6 +111,7 @@ pub enum BodyError {
 /// What stopped a body stream. reqwest reports every failure of the stream as
 /// a decode error, so its cause tells them apart: the decoder fails with an I/O
 /// error of its own, and the connection with the HTTP client's error.
+#[cfg(feature = "http")]
 fn body_failure(error: &reqwest::Error) -> BodyError {
     let decoder = std::error::Error::source(error)
         .is_some_and(|cause| cause.downcast_ref::<std::io::Error>().is_some());
@@ -116,6 +124,7 @@ fn body_failure(error: &reqwest::Error) -> BodyError {
 
 /// A response body read within `budget` and at most `limit` bytes. A body
 /// that stalls after its headers is bounded by the request deadline too.
+#[cfg(feature = "http")]
 pub async fn read_bounded(
     response: reqwest::Response,
     budget: &RequestBudget,
@@ -138,10 +147,12 @@ pub async fn read_bounded(
 }
 
 /// A header's non-negative integer value, surrounding whitespace ignored.
+#[cfg(feature = "http")]
 pub fn header_u64(headers: &HeaderMap, name: &str) -> Option<u64> {
     headers.get(name)?.to_str().ok()?.trim().parse().ok()
 }
 
+#[cfg(feature = "http")]
 fn header_seconds(headers: &HeaderMap, name: &str) -> Option<f64> {
     headers
         .get(name)?
@@ -156,6 +167,7 @@ fn header_seconds(headers: &HeaderMap, name: &str) -> Option<f64> {
 /// Provider-requested delay: `retry-after-ms`, then `Retry-After` as
 /// delta-seconds or an RFC 9110 HTTP-date (relative to `now`), each bounded
 /// by `max`.
+#[cfg(feature = "http")]
 #[cfg_attr(
     octocode_clippy_ratchet,
     expect(
@@ -214,6 +226,13 @@ fn full_jitter(base: Duration, attempt: u32, cap: Duration) -> Duration {
     let millis = ceiling
         .checked_add(1)
         .map_or(random, |width| random % width);
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Samples jittered retry backoff within caller-supplied cap, not a fixed work limit"
+        )
+    )]
     Duration::from_millis(millis)
 }
 

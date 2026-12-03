@@ -19,12 +19,12 @@
 //! questions as a `sections` call over the source.
 use super::sections::{self, JudgedSection};
 use super::{Row, recovery, reply};
+use crate::judgment::stats::ClassificationUsage;
+use crate::source_capture::{self, SourceReader};
 use octocode_contract_types::ErrorCode;
+use octocode_providers::classification::gate::GateLease;
 use octocode_runtime_base::execution::ExecutionContext;
 use octocode_runtime_base::id::ToolId;
-use octocode_runtime_base::providers::classification::gate::GateLease;
-use octocode_tools_shared::judgment::stats::ClassificationUsage;
-use octocode_tools_shared::source_capture::{self, SourceReader};
 use serde_json::{Map, Value, json};
 
 /// A `noul` answer at or above this is a yes: its section is worth reading.
@@ -61,7 +61,7 @@ pub(super) fn judge(
     row: &Row,
     source: &Value,
     refused: u64,
-    cap: Option<&octocode_tools_shared::judgment::RequestCap>,
+    cap: Option<&crate::judgment::RequestCap>,
     admits: &dyn Fn(u64) -> bool,
     gate: &GateLease,
     dispatcher: &dyn SourceReader,

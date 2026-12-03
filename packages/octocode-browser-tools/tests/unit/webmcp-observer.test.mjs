@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
-import { connectStdio } from '../../dist/runtime.js';
+import { connectStdio } from '../fixtures/mcp-client.mjs';
 import {
   formatWebMcpLine,
   isConsequentialWebMcpTool,

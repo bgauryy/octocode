@@ -54,9 +54,9 @@ use write::Writer;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PageIndex {
     /// Page `p` is the frames `pages[p - 1]`.
-    pub(super) pages: Vec<std::ops::Range<u32>>,
+    pub(super) pages: Box<[std::ops::Range<u32>]>,
     /// Page `p` starts at row `starts[p - 1]` of every file's rows.
-    pub(super) starts: Vec<u32>,
+    pub(super) starts: Box<[u32]>,
     /// Files the scan matched.
     pub(super) total_files: u32,
     /// Rows of every file.
@@ -111,7 +111,10 @@ pub(super) struct FrameWriter {
     ends: Vec<FrameEnd>,
     files: usize,
     /// Each file's deferred-value classes, shared by its frames.
-    classes: std::collections::HashMap<usize, std::collections::HashMap<[u8; 32], u64>>,
+    classes: rustc_hash::FxHashMap<
+        usize,
+        std::collections::HashMap<[u8; 32], u64, foldhash::fast::FixedState>,
+    >,
 }
 
 impl FrameWriter {
@@ -122,7 +125,7 @@ impl FrameWriter {
             out: Writer::new(Vec::new(), max_raw),
             ends: Vec::new(),
             files,
-            classes: std::collections::HashMap::new(),
+            classes: rustc_hash::FxHashMap::default(),
         }
     }
 
@@ -244,7 +247,11 @@ impl Encoded {
     ) -> Option<Packed> {
         let (ends, seek) = match self.seek {
             Some((ends, index)) => {
-                let files = ends.iter().map(|frame| frame.file).collect::<Vec<_>>();
+                let files = ends
+                    .iter()
+                    .map(|frame| frame.file)
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice();
                 (
                     ends.iter().map(|frame| frame.end).collect(),
                     Some((files, index)),
@@ -362,11 +369,17 @@ impl Deflating {
     }
 
     /// The deflated bytes, their streams and the frames they hold.
-    fn finish(mut self, max_packed: usize) -> Option<(Vec<u8>, Vec<Stream>, Vec<Frame>)> {
+    fn finish(mut self, max_packed: usize) -> Option<PackedParts> {
         self.close(max_packed)?;
-        Some((self.bytes, self.streams, self.frames))
+        Some((
+            self.bytes.into_boxed_slice(),
+            self.streams.into_boxed_slice(),
+            self.frames.into_boxed_slice(),
+        ))
     }
 }
+
+type PackedParts = (Box<[u8]>, Box<[Stream]>, Box<[Frame]>);
 
 /// Where one deflate stream sits in [`Packed::bytes`], and its raw length.
 #[derive(Clone, Copy, Debug)]
@@ -388,16 +401,16 @@ struct Frame {
 /// A scan deflated by [`Encoded::deflate_checked`].
 pub(super) struct Packed {
     /// The deflated streams, one after another.
-    bytes: Vec<u8>,
-    streams: Vec<Stream>,
+    bytes: Box<[u8]>,
+    streams: Box<[Stream]>,
     /// Each frame's place in `streams`.
-    frames: Vec<Frame>,
+    frames: Box<[Frame]>,
     /// Bytes every frame takes unpacked.
     raw_len: usize,
     files: usize,
     stats: TextSearchStats,
     /// A seekable scan's file of each frame, and its pages.
-    seek: Option<(Vec<u32>, PageIndex)>,
+    seek: Option<(Box<[u32]>, PageIndex)>,
 }
 
 impl Packed {

@@ -54,7 +54,7 @@ export const sections: ContractInput['sections'] = {
         default: null,
         displayDefault: '<workspace>/.octocode/graph',
         description:
-          "Directory in which graphBuild keeps its snapshots, in place of the workspace's .octocode/graph, shared by every workspace: a build then writes nothing in the repository and may scan any allowed directory, such as a ghCloneRepo checkout. Octocode creates the directory if needed and writes only in its own octocode-graph folder there, never reading or removing anything else; the setting grants local tools no read access to it. A build of a path that contains it is refused.",
+          "Directory in which graphBuild keeps its snapshots, in place of the workspace's .octocode/graph, shared by every workspace: a build then writes nothing in the repository and can scan any allowed directory, such as a ghCloneRepo checkout. Octocode creates the directory if needed and writes only in its own octocode-graph folder there, never reading or removing anything else; the setting grants local tools no read access to it. A build of a path that contains it is refused.",
         notes:
           'Home-only, so a repository cannot choose where Octocode writes.',
         env: {
@@ -148,7 +148,7 @@ export const sections: ContractInput['sections'] = {
         type: 'enum',
         values: ['prompt', 'off', 'auto'],
         description:
-          'Whether `octocode-mcp lsp-server install` may download a managed language server: prompt (ask), off, or auto.',
+          'Whether `octocode-mcp lsp-server install` can download a managed language server: prompt (ask), off, or auto.',
         env: {
           name: 'OCTOCODE_LSP_AUTO_INSTALL',
           dotenv: 'home',
@@ -159,7 +159,7 @@ export const sections: ContractInput['sections'] = {
         type: 'boolean',
         default: false,
         description:
-          'Trust a project .octocode/lsp-servers.json. Security-sensitive: a trusted project config can launch server binaries.',
+          'Trust a project .octocode/lsp-servers.json. Security-sensitive: a trusted project configuration can launch server binaries.',
         env: {
           name: 'OCTOCODE_TRUST_PROJECT_LSP_CONFIG',
           dotenv: 'home',
@@ -236,7 +236,7 @@ export const sections: ContractInput['sections'] = {
         typeName: 'CredentialFilesPolicy',
         values: ['withhold', 'allow'],
         description:
-          'Whether local read and search tools may read the known credential files (.env and .env.*, credentials.json, .netrc, .npmrc, id_rsa*, *.pem and the like): withhold them, or allow them in the workspace and allowed paths so results match ripgrep. Known secret formats stay redacted. Credential directories such as .ssh, .aws and .git, the Octocode home, and known credential files directly in your home or in its dot directories (~/.npmrc, ~/.codex/auth.json) stay withheld; every other file, such as ~/.zshrc or a shell history, follows the allowed roots like any file. Graph snapshots, clasify and classification never read these files, and allow keeps saved local results in memory, so a cursor ends with its process.',
+          'Whether local read and search tools and GitHub file and patch reads can read the known credential files (.env and .env.*, including .env.example, credentials.json, .netrc, .npmrc, id_rsa*, *.pem and the like): withhold them, or allow them in the workspace, allowed paths and GitHub repositories. Known secret formats stay redacted. Credential directories such as .ssh, .aws and .git, the Octocode home, and known credential files directly in your home or in its dot directories (~/.npmrc, ~/.codex/auth.json) stay withheld; every other file, such as ~/.zshrc or a shell history, follows the allowed roots like any file. Graph snapshots, clasify and classification never read these files, and allow keeps saved results in memory, so a cursor ends with its process.',
         notes:
           'Security-sensitive: redaction recognizes known secret formats only, so a secret in no known format can appear in results. Home-only, so a repository cannot turn it on.',
         env: {
@@ -251,6 +251,17 @@ export const sections: ContractInput['sections'] = {
   storage: {
     title: 'Runtime storage',
     fields: {
+      cache: {
+        type: 'boolean',
+        default: true,
+        description:
+          'Reuse cached local indexes, walk snapshots, parsed outlines, LSP symbol and answer caches, provider answers and warm CLI daemon sessions across calls. Off bypasses cross-request RAM and disk reuse caches while keeping within-turn pagination cursors and explicit ghCloneRepo checkouts working.',
+        env: {
+          name: 'OCTOCODE_CACHE',
+          dotenv: 'home',
+          workspaceNarrowsTo: 'false',
+        },
+      },
       mode: {
         type: 'enum',
         typeName: 'StorageMode',
@@ -268,7 +279,7 @@ export const sections: ContractInput['sections'] = {
         type: 'string',
         default: '5GiB',
         description:
-          'Byte cap for the clean ghCloneRepo checkouts under the Octocode home, as a whole number with an optional binary unit (B, KiB, MiB, GiB, TiB; K, M, G, T, KB, MB, GB and TB mean the same): "5GiB", "512MiB", "1073741824". After a new checkout is published, the least recently used checkouts are removed until the total fits. A checkout in use, one with local changes, and the one just published stay. 0 means no cap. An invalid value is reported and the default applies. The shared object stores behind the checkouts are not counted.',
+          'Byte cap for the clean ghCloneRepo checkouts under the Octocode home, as a whole number with an optional binary unit (B, KiB, MiB, GiB, TiB; K, M, G, T, KB, MB, GB and TB mean the same): "5GiB", "512MiB", "1073741824". After a new checkout is published, the least recently used checkouts are removed until the total fits. A checkout in use, one with local changes, and the newly published one stay. 0 means no cap. An invalid value is reported and the default applies. The shared object stores behind the checkouts are not counted.',
         env: {
           name: 'OCTOCODE_CLONE_CACHE_LIMIT',
           dotenv: 'home',

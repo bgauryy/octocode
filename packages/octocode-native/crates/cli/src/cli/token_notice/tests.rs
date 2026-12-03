@@ -1,5 +1,5 @@
 use super::{install_notice, startup_notice};
-use octocode_runtime_base::providers::github::GITHUB_TOKEN_GUIDE;
+use octocode_providers::github::GITHUB_TOKEN_GUIDE;
 
 #[test]
 fn the_startup_notice_gives_both_ways_and_the_guide() {

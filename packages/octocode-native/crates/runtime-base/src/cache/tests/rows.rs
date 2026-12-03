@@ -114,37 +114,75 @@ fn chunks_without_a_manifest_are_not_a_set() {
 
 #[test]
 fn a_lost_or_damaged_chunk_reads_as_absent_not_short() {
+    let is_chunk = |file: &std::path::Path| {
+        let inflated = crate::test_support::stored_bytes(fs::read(file).unwrap());
+        !inflated
+            .windows(b"\"chunks\"".len())
+            .any(|w| w == b"\"chunks\"")
+    };
     let (dir, store) = stores(10);
     assert!(store.put(&key("set", "a"), &rows(), idle()));
     let files = entry_files(dir.path());
-    // Remove one entry that is not the manifest: some page needs it.
-    let victim = files
-        .iter()
-        .find(|file| fs::read(file).unwrap().len() > 400)
-        .unwrap();
+    // Remove one entry that is not the manifest: every window checks all
+    // chunks via `refresh`, so the incomplete set reads as absent everywhere.
+    let victim = files.iter().find(|file| is_chunk(file)).unwrap();
     fs::remove_file(victim).unwrap();
+    for at in (0..ROWS).step_by(10) {
+        assert!(store.window(&key("set", "a"), at, at + 10).is_none());
+    }
+    // A damaged chunk (one file corrupted): the intersecting window rejects
+    // the bad OCZ1 frame while non-intersecting windows only `refresh` it.
+    assert!(store.put(&key("set", "a"), &rows(), idle()));
+    let one_chunk = entry_files(dir.path())
+        .into_iter()
+        .find(|file| is_chunk(file))
+        .unwrap();
+    let mut bytes = fs::read(&one_chunk).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    fs::write(&one_chunk, bytes).unwrap();
+    store.clear_memory();
     let mut absent = 0;
+    let mut present = 0;
     for at in (0..ROWS).step_by(10) {
         if store.window(&key("set", "a"), at, at + 10).is_none() {
             absent += 1;
+        } else {
+            present += 1;
         }
     }
     assert!(absent > 0);
-    // A damaged chunk: same length, other bytes.
-    assert!(store.put(&key("set", "a"), &rows(), idle()));
-    for file in entry_files(dir.path()) {
-        let mut bytes = fs::read(&file).unwrap();
-        if bytes.len() > 400 {
-            let last = bytes.len() - 3;
-            bytes[last] = b'Z';
-            fs::write(&file, bytes).unwrap();
-        }
+    assert!(present > 0);
+}
+
+#[test]
+fn chunks_and_manifests_are_ocz1_framed_and_compressed_on_disk() {
+    let (dir, store) = stores(10);
+    let set = rows();
+    let raw_bytes: usize = set
+        .iter()
+        .map(|r| serde_json::to_vec(r).unwrap().len())
+        .sum();
+    assert!(store.put(&key("set", "a"), &set, idle()));
+    let files = entry_files(dir.path());
+    assert!(!files.is_empty());
+    let mut disk_total = 0usize;
+    for file in &files {
+        let bytes = fs::read(file).unwrap();
+        disk_total += bytes.len();
+        let newline = memchr::memchr(b'\n', &bytes).expect("header newline");
+        assert_eq!(
+            bytes.get(newline + 1..newline + 5),
+            Some(b"OCZ1".as_slice()),
+            "every RowStore entry must carry an OCZ1 frame"
+        );
     }
     assert!(
-        (0..ROWS)
-            .step_by(10)
-            .any(|at| store.window(&key("set", "a"), at, at + 10).is_none())
+        disk_total * 2 < raw_bytes,
+        "expected >=2x DEFLATE savings on disk ({disk_total} B vs {raw_bytes} B raw)"
     );
+    store.clear_memory();
+    assert_eq!(store.window(&key("set", "a"), 0, ROWS).unwrap().rows, set);
 }
 
 #[test]

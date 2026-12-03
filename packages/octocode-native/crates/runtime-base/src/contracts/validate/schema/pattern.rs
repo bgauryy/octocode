@@ -2,27 +2,25 @@ use super::super::ValidationIssue;
 use regress::Regex;
 use serde_json::Value;
 
-/// Compiled schema patterns, keyed by source. Patterns come from the embedded
-/// contract (a small fixed set), so the cache stays bounded. The ECMAScript
-/// engine matches generated wire types; cache hits reuse the compiled pattern.
-type PatternCache = std::collections::HashMap<String, Result<std::sync::Arc<Regex>, String>>;
+/// Compiled schema patterns, keyed by source and weighed in [`octocode_engine::memory::MEMORY`].
+/// The ECMAScript engine matches generated wire types; cache hits reuse the compiled pattern.
+static PATTERNS: octocode_io::memo::Memo<String, Result<std::sync::Arc<Regex>, String>> =
+    octocode_io::memo::Memo::new(&octocode_engine::memory::MEMORY);
 
-pub(super) fn pattern_cache() -> &'static std::sync::Mutex<PatternCache> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<PatternCache>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(Default::default)
+#[cfg(test)]
+pub(super) fn has_cached_pattern(pattern: &str) -> bool {
+    PATTERNS.get(pattern).is_some()
 }
 
 pub(super) fn compiled_pattern(pattern: &str) -> Result<std::sync::Arc<Regex>, String> {
-    let mut cache = pattern_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(compiled) = cache.get(pattern) {
-        return compiled.clone();
+    if let Some(hit) = PATTERNS.get(pattern) {
+        return (*hit.value).clone();
     }
     let compiled = Regex::with_flags(pattern, "u")
         .map(std::sync::Arc::new)
         .map_err(|error| error.to_string());
-    cache.insert(pattern.to_owned(), compiled.clone());
+    let weight = pattern.len().saturating_mul(8).saturating_add(256);
+    PATTERNS.insert(pattern.to_owned(), compiled.clone(), weight, None);
     compiled
 }
 

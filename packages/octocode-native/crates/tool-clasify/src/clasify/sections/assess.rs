@@ -2,19 +2,17 @@
 //! after its provider requests.
 use super::emit::{Held, answered_cell, attach_continuations, emit, terminal_saved};
 use super::{Budget, Outcome, Runtime, Session, error_value, token};
+use crate::judgment::stats::ClassificationUsage;
+use crate::judgment::{ClassificationError, EvaluationInput, QuestionOutcomes, RequestCap};
+use crate::source_capture::SourceReader;
 use futures_util::{StreamExt as _, stream};
 use octocode_contract_types::{
     ClasifyChannel, ClasifyQuery, ClasifyQuerySectionsAssessment,
     ClasifyQuerySectionsAssessmentOperation, ClasifyView, ErrorCode,
 };
+use octocode_providers::classification::gate::{GateLease, call_cap};
 use octocode_runtime_base::execution::ExecutionContext;
-use octocode_runtime_base::providers::classification::gate::{GateLease, call_cap};
 use octocode_runtime_base::response::result::{Continuation, insert_next};
-use octocode_tools_shared::judgment::stats::ClassificationUsage;
-use octocode_tools_shared::judgment::{
-    ClassificationError, EvaluationInput, QuestionOutcomes, RequestCap,
-};
-use octocode_tools_shared::source_capture::SourceReader;
 use serde_json::json;
 
 /// Characters of the sections still to judge.
@@ -39,7 +37,7 @@ pub(super) fn assess_and_save(
     gate: &GateLease,
 ) -> Result<Outcome, ClassificationError> {
     let mut usage = ClassificationUsage::default();
-    let (admitted, deferred_by_sibling) =
+    let (admitted, pending, admitted_inputs, plan, deferred_by_sibling) =
         admit_units(session, shared, !runtime.can_resume, dispatcher);
     let judged_chars = admitted
         .iter()
@@ -66,14 +64,9 @@ pub(super) fn assess_and_save(
     // Every admitted unit is judged concurrently under the call's budget and
     // gate; results apply in admitted order, so the pinned model and every
     // mismatch decision match a serial run whatever order calls finish in.
-    let pending: Vec<Vec<usize>> = admitted
-        .iter()
-        .map(|&[resource, unit]| pending_of(&session.resources[resource].units[unit]))
-        .collect();
     // The page's price, and the ceiling it is held to: the row's
     // `maxRequests`, which its admission fits, else the provider's windows
     // ([`RequestCap::implicit`]).
-    let plan = plan_of(session, &admitted, dispatcher);
     let room = dispatcher.evaluator().retry_room();
     let held = match session.max_requests {
         Some(max) => super::super::admission::within(max, plan, room),
@@ -84,8 +77,14 @@ pub(super) fn assess_and_save(
         .unwrap_or_else(|| RequestCap::implicit(plan.at_most, room));
     usage.requests_planned = Some(held.price.planned);
     usage.requests_ceiling = held.price.ceiling;
-    let inputs = inputs(session, &admitted, &pending);
-    let results = judge_units(session, &inputs, dispatcher, context, gate, Some(&cap));
+    let results = judge_units(
+        session,
+        &admitted_inputs,
+        dispatcher,
+        context,
+        gate,
+        Some(&cap),
+    );
     let (settled, deferred) = apply_results(
         session,
         &admitted,
@@ -133,33 +132,31 @@ pub(super) fn assess_and_save(
     let held = if runtime.can_resume {
         let held = attach_continuations(&mut output, session);
         // The kept page in view details, replayed without inference.
-        let Ok(assessment) = token(&session.id, ordinal).try_into() else {
-            unreachable!("a batch token is a valid assessment token");
-        };
-        let details = ClasifyQuery {
-            subtype_0: None,
-            subtype_1: None,
-            subtype_2: None,
-            subtype_3: Some(ClasifyQuerySectionsAssessment {
-                assessment,
-                main_goal: None,
-                operation: ClasifyQuerySectionsAssessmentOperation::Sections,
-                view: Some(ClasifyView::Details),
-            }),
-        };
-        insert_next(
-            &mut output["next"],
-            ClasifyChannel::Details,
-            Continuation::continued_query(details),
-        );
+        if let Ok(assessment) = token(&session.id, ordinal).try_into() {
+            let details = ClasifyQuery {
+                subtype_0: None,
+                subtype_1: None,
+                subtype_2: None,
+                subtype_3: Some(ClasifyQuerySectionsAssessment {
+                    assessment,
+                    main_goal: None,
+                    operation: ClasifyQuerySectionsAssessmentOperation::Sections,
+                    view: Some(ClasifyView::Details),
+                }),
+            };
+            insert_next(
+                &mut output["next"],
+                ClasifyChannel::Details,
+                Continuation::continued_query(details),
+            );
+        }
         held
     } else {
         Held::default()
     };
-    if remaining > 0 {
-        let Ok(assessment) = token(&session.id, ordinal + 1).try_into() else {
-            unreachable!("a batch token is a valid assessment token");
-        };
+    if remaining > 0
+        && let Ok(assessment) = token(&session.id, ordinal + 1).try_into()
+    {
         let next = ClasifyQuery {
             subtype_0: None,
             subtype_1: None,
@@ -317,6 +314,44 @@ pub(super) fn pending(session: &Session) -> Vec<[usize; 2]> {
         .collect()
 }
 
+fn sends_for_inputs(
+    session: &Session,
+    built: &[Input],
+    dispatcher: &dyn SourceReader,
+) -> Vec<crate::judgment::Sends> {
+    let evaluator = dispatcher.evaluator();
+    if built.len() <= 4 {
+        built
+            .iter()
+            .map(|input| evaluator.sends(input.evaluation(session, None), session.model.as_deref()))
+            .collect()
+    } else {
+        let cpu = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+        let width = call_cap(evaluator.max_concurrency).max(cpu.min(8));
+        let refs: Vec<&Input> = built.iter().collect();
+        super::super::evaluate::each(refs, width, |input| {
+            evaluator.sends(input.evaluation(session, None), session.model.as_deref())
+        })
+    }
+}
+
+fn sum_plan(sends: &[crate::judgment::Sends]) -> super::super::admission::Plan {
+    let (first, at_most) = sends.iter().fold((0_u64, 0_u64), |(first, at_most), one| {
+        (
+            first.saturating_add(one.first),
+            at_most.saturating_add(one.at_most),
+        )
+    });
+    super::super::admission::Plan {
+        first,
+        at_most,
+        bounded: true,
+        units: sends.len(),
+        tokens: 0,
+        window: None,
+    }
+}
+
 /// The requests judging `units` (their pending questions) sends: each
 /// one's first round, and every request its refusals can add.
 pub(super) fn plan_of(
@@ -324,30 +359,13 @@ pub(super) fn plan_of(
     units: &[[usize; 2]],
     dispatcher: &dyn SourceReader,
 ) -> super::super::admission::Plan {
-    let evaluator = dispatcher.evaluator();
     let pending = units
         .iter()
         .map(|&[resource, unit]| pending_of(&session.resources[resource].units[unit]))
         .collect::<Vec<_>>();
-    let (first, at_most) =
-        inputs(session, units, &pending)
-            .iter()
-            .fold((0_u64, 0_u64), |(first, at_most), input| {
-                let sends =
-                    evaluator.sends(input.evaluation(session, None), session.model.as_deref());
-                (
-                    first.saturating_add(sends.first),
-                    at_most.saturating_add(sends.at_most),
-                )
-            });
-    super::super::admission::Plan {
-        first,
-        at_most,
-        bounded: true,
-        units: units.len(),
-        tokens: 0,
-        window: None,
-    }
+    let built = inputs(session, units, &pending);
+    let sends = sends_for_inputs(session, &built, dispatcher);
+    sum_plan(&sends)
 }
 
 /// The questions of `unit` still pending, in question order.
@@ -359,6 +377,14 @@ fn pending_of(unit: &super::Unit) -> Vec<usize> {
         .collect()
 }
 
+type AdmittedBatch = (
+    Vec<[usize; 2]>,
+    Vec<Vec<usize>>,
+    Vec<Input>,
+    super::super::admission::Plan,
+    bool,
+);
+
 /// The units this batch assesses, as `[resource, unit]`, in plan order
 /// while the shared budget admits them and, with `maxRequests`, while their
 /// first round fits it (the first always does: a section is one request);
@@ -369,25 +395,69 @@ fn admit_units(
     shared: &Budget,
     whole: bool,
     dispatcher: &dyn SourceReader,
-) -> (Vec<[usize; 2]>, bool) {
+) -> AdmittedBatch {
+    let all_pending = pending(session);
+    if all_pending.is_empty() {
+        return (Vec::new(), Vec::new(), Vec::new(), sum_plan(&[]), false);
+    }
+    let evaluator = dispatcher.evaluator();
     let mut admitted = Vec::new();
+    let mut admitted_pending = Vec::new();
+    let mut admitted_inputs = Vec::new();
+    let mut admitted_sends = Vec::new();
     let mut first = 0_u64;
-    for at in pending(session) {
-        if let Some(max) = session.max_requests {
-            let more = plan_of(session, &[at], dispatcher).first;
-            if !admitted.is_empty() && first.saturating_add(more) > max {
-                return (admitted, false);
+    let mut deferred_by_sibling = false;
+
+    for at in all_pending {
+        let unit_ref = &session.resources[at[0]].units[at[1]];
+        let unit_pending = pending_of(unit_ref);
+        let unit_input = Input {
+            state: super::super::rows::scoped(super::super::rows::contextual_state(
+                &unit_ref.state,
+                session.context.as_deref(),
+            )),
+            questions: unit_pending
+                .iter()
+                .map(|&index| session.questions[&session.keys[index]].clone())
+                .collect(),
+        };
+        let unit_sends = if session.max_requests.is_some() {
+            let one = evaluator.sends(
+                unit_input.evaluation(session, None),
+                session.model.as_deref(),
+            );
+            if let Some(max) = session.max_requests {
+                if !admitted.is_empty() && first.saturating_add(one.first) > max {
+                    break;
+                }
+                first = first.saturating_add(one.first);
             }
-            first = first.saturating_add(more);
-        }
-        let unit = &session.resources[at[0]].units[at[1]];
-        if !shared.admit(unit.chars, whole) {
-            let deferred_by_sibling = admitted.is_empty() && shared.has_admissions();
-            return (admitted, deferred_by_sibling);
+            Some(one)
+        } else {
+            None
+        };
+        if !shared.admit(unit_ref.chars, whole) {
+            deferred_by_sibling = admitted.is_empty() && shared.has_admissions();
+            break;
         }
         admitted.push(at);
+        admitted_pending.push(unit_pending);
+        admitted_inputs.push(unit_input);
+        if let Some(one) = unit_sends {
+            admitted_sends.push(one);
+        }
     }
-    (admitted, false)
+    if admitted_sends.len() != admitted_inputs.len() {
+        admitted_sends = sends_for_inputs(session, &admitted_inputs, dispatcher);
+    }
+    let plan = sum_plan(&admitted_sends);
+    (
+        admitted,
+        admitted_pending,
+        admitted_inputs,
+        plan,
+        deferred_by_sibling,
+    )
 }
 
 /// Apply each admitted unit's answers, in admitted order, to its pending

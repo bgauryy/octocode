@@ -6,8 +6,8 @@
 //! a page ranked by comments shows the whole count its order follows; a
 //! listing's item names its target branch, a search item does not.
 use super::{HistoryOperation, HistorySearch, gh_search_history_query};
+use crate::gh_shared::history::WHOLE_COUNT_UNREAD;
 use octocode_github::{GitHubTransport, ProviderError, RequestContext};
-use octocode_tools_shared::gh_shared::history::WHOLE_COUNT_UNREAD;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -89,9 +89,11 @@ pub(super) async fn read(
     if items.is_empty() || !wanted.any() {
         return Ok(None);
     }
+    let mut seen = std::collections::HashSet::new();
     let ids = items
         .iter()
         .filter_map(|item| item.get("node_id")?.as_str().map(str::to_owned))
+        .filter(|id| seen.insert(id.clone()))
         .collect::<Vec<_>>();
     let nodes = if ids.is_empty() || !transport.graphql_available(context) {
         HashMap::new()

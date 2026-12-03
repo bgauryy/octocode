@@ -63,7 +63,7 @@ The IDE buttons (Cursor, VS Code, VS Code Insiders, Windsurf, Kiro) add the loca
 | Read GitHub code | `ghSearchRepo` finds repositories. `ghSearchCode` finds code on the default branch. `ghStructure` browses a tree at a ref, and `ghGetFileContent` reads a file there. | Default |
 | Trace a change | `ghSearchHistory` finds commits, pull requests and issues. `ghGetHistoryItem` opens their patches or discussions and compares revisions. | Default |
 | Look up a package | `artifactSearch` resolves a package version to registry metadata, dependencies and upstream source when available. | Default |
-| Explore dependencies | `graphBuild` creates a snapshot. `graphQuery` finds importers, cycles and files a change can affect. | Graph package CLI; its MCP server serves `build_graph` and `query_graph` |
+| Explore dependencies | `graphBuild` creates a snapshot. `graphQuery` finds importers, cycles and files a change can affect. | Graph package CLI; its MCP server serves six saved-graph tools (`build_graph`, `query_graph`, `refresh_graph`, `diff_graph`, `check_graph`, `link_graph`) |
 | Search a GitHub repository locally | `ghCloneRepo` returns a checkout path for local tools. Requires Git and persistent storage. | CLI default · MCP opt-in |
 | Check known vulnerabilities | `securityCheck` looks up advisories for a package version, repository or commit and reports affected ranges and known fixes. | CLI default · MCP opt-in |
 | Read by meaning | `clasify` answers questions about files, images and web pages, or filters search results by meaning. | Provider key on both |
@@ -121,6 +121,6 @@ npx -y octocode-mcp skill install octocode-research --platform codex --project-d
 
 ## Documentation
 
-[User guides and reference](docs/README.md) · [CLI](docs/OCTOCODE_CLI.md) · [MCP client setup](docs/OCTOCODE_MCP.md) · [Tool catalog](docs/OCTOCODE_TOOLS.md) · [Language support](packages/octocode-native/docs/engine/SUPPORTED_LANGUAGES_AND_FEATURES.md)
+[User guides and reference](docs/README.md) · [CLI](docs/OCTOCODE_CLI.md) · [MCP client setup](docs/OCTOCODE_MCP.md) · [Configuration](docs/CONFIGURATION.md) · [Tool catalog](docs/OCTOCODE_TOOLS.md) · [Autonomous research](docs/OCTOCODE_ORCHESTRATION.md) · [Language support](packages/octocode-native/docs/engine/SUPPORTED_LANGUAGES_AND_FEATURES.md)
 
 [VS Code extension](packages/octocode-vscode/README.md) · [Claude Code plugin](packages/octocode-claude-plugin/README.md) · [Codex plugin](packages/octocode-codex-plugin/README.md) · [Benchmarks](packages/octocode-benchmark/README.md) · [Contributing](AGENTS.md) · [MIT license](LICENSE)

@@ -1,4 +1,4 @@
-Load when writing DeepSeek queries or operators, or reading a DeepSeek response, cost or error. Keys and endpoints: [search APIs](search-apis.md).
+Load when writing DeepSeek queries or operators, or reading a DeepSeek response, cost or error. Authentication and `DEEPSEEK_BASE_URL`: [search APIs](search-apis.md).
 
 # DeepSeek search
 

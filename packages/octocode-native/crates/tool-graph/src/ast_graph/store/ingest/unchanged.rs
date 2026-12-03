@@ -20,7 +20,7 @@ pub(super) fn build_identity(
         options,
         cargo,
         registry_identity,
-        octocode_engine::security::patterns_identity(),
+        octocode_security::patterns_identity(),
         scip,
     )
 }
@@ -37,7 +37,7 @@ struct Versions {
 impl Versions {
     const CURRENT: Self = Self {
         format: format::FORMAT_VERSION,
-        facts: octocode_engine::signatures::GRAPH_FACTS_SCHEMA_VERSION,
+        facts: octocode_syntax::signatures::GRAPH_FACTS_SCHEMA_VERSION,
         analysis: super::super::super::ANALYSIS_VERSION,
     };
 }
@@ -102,7 +102,7 @@ pub(super) fn reuse(
     cancel: &dyn CancellationCheck,
     started: Instant,
 ) -> Reuse {
-    if options.refresh || !home.is_dir() {
+    if options.refresh || octocode_io::memo::is_cache_bypassed() || !home.is_dir() {
         return Reuse::Build { judged: None };
     }
     let Ok(root) = paths.validate(&options.path) else {
@@ -164,7 +164,7 @@ pub(super) fn published_meanwhile(
 ) -> Option<(String, GraphOutput)> {
     let root = paths.validate(&options.path).ok()?.canonical;
     let (id, _) = newest(home, &root.to_string_lossy())?;
-    if options.refresh || judged == Some(id.as_str()) {
+    if options.refresh || octocode_io::memo::is_cache_bypassed() || judged == Some(id.as_str()) {
         return None;
     }
     match current(options, home, paths, identity, cancel, started) {

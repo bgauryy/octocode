@@ -550,7 +550,7 @@ fn a_key_path_over_files_it_cannot_read_says_why_and_leads_without_it() {
             .expect("row");
         let hints = row["hints"].to_string();
         assert!(
-            hints.contains("keyPath reads only .json, .jsonc, .json5 and .toml files"),
+            hints.contains("keyPath reads only .json, .jsonc, .json5, .toml, .yaml and .yml files"),
             "{path}: {row}"
         );
         assert!(

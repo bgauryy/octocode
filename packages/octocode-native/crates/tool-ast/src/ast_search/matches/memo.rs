@@ -1,10 +1,10 @@
 use super::MatchQuery;
-use super::scan::{Keeps, scan_directory_keeping, scan_file};
+use super::scan::{Keeps, scan_directory_keeping_with_index, scan_file};
 use super::snapshot::memo_source_unchanged;
 use super::types::{Scan, Scope};
-use octocode_engine::structural::{FileMatches, StructuralDiagnostic};
 use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::{execution::cancel::CancellationCheck, policy::path::PathPolicy};
+use octocode_syntax::structural::{FileMatches, StructuralDiagnostic};
 use serde_json::json;
 
 /// Scans kept for the continuation pages of a multi-page result.
@@ -130,12 +130,23 @@ pub(super) fn fresh_scan(
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
     budget: usize,
+    index_store: Option<
+        &std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>,
+    >,
 ) -> Result<(Scan, std::time::SystemTime), ToolError> {
     let started = octocode_engine::stamp::settle_clock();
     let scan = if scope.is_file {
         scan_file(q, scope, paths, cancel)?
     } else {
-        scan_directory_keeping(q, scope, paths, cancel, None, Keeps::Page(Some(budget)))?
+        scan_directory_keeping_with_index(
+            q,
+            scope,
+            paths,
+            cancel,
+            None,
+            Keeps::Page(Some(budget)),
+            index_store,
+        )?
     };
     cancel.check().map_err(ToolError::cancelled)?;
     Ok((scan, started))

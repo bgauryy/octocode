@@ -4,7 +4,7 @@ mod diagnostics;
 mod evidence;
 mod model;
 mod test_identity;
-pub(crate) use arguments::argument_occurrence_id;
+pub use arguments::argument_occurrence_id;
 pub use arguments::{
     ARGUMENT_DERIVATION, GraphArgumentBinding, GraphArgumentForm, GraphArgumentGroup,
     GraphArgumentGroupObservation, GraphArgumentObservation, GraphArgumentSlot,

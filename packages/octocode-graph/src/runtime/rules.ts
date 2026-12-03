@@ -202,6 +202,167 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const groupsIn = (re: RegExp) =>
   (new RegExp(`${re.source}|`).exec('')?.length ?? 1) - 1;
 
+const MAX_RULE_PATTERN_LENGTH = 512;
+const LEGACY_PATTERN_CEILING = 2_048;
+
+interface QuantifierSpan {
+  end: number;
+  maxRepeat: number;
+}
+
+function readQuantifier(source: string, at: number): QuantifierSpan | null {
+  if (at >= source.length) return null;
+  const ch = source[at];
+  if (ch === '*' || ch === '+') {
+    const end = source[at + 1] === '?' ? at + 2 : at + 1;
+    return { end, maxRepeat: Infinity };
+  }
+  if (ch === '?') {
+    const end = source[at + 1] === '?' ? at + 2 : at + 1;
+    return { end, maxRepeat: 1 };
+  }
+  if (ch === '{') {
+    const m = /^\{(\d+)(?:,(\d*))?\}/.exec(source.slice(at));
+    if (!m) return null;
+    const min = Number(m[1]);
+    const maxRepeat =
+      m[2] === undefined ? min : m[2] === '' ? Infinity : Number(m[2]);
+    let end = at + m[0].length;
+    if (source[end] === '?') end++;
+    return { end, maxRepeat };
+  }
+  return null;
+}
+
+// Linear O(N) structural scanner over regex tokens that rejects nested repetition quantifiers
+// (e.g. `(a+)+`, `(.*a){10}`, `([a-z]*)*`, `(\++)+`) and overlapping quantified alternations (`(a|a)+`, `(a|ab)+`).
+function findRedosHazard(source: string): string | null {
+  interface GroupFrame {
+    hasRepeatedAtom: boolean;
+    branches: string[];
+    currentLead: string | null;
+  }
+  const stack: GroupFrame[] = [];
+  let inCharClass = false;
+  let i = 0;
+
+  const recordLead = (token: string) => {
+    const top = stack[stack.length - 1];
+    if (top && top.currentLead === null) top.currentLead = token;
+  };
+
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === '\\') {
+      const escaped = source.slice(i, Math.min(i + 2, source.length));
+      i += 2;
+      if (!inCharClass) {
+        recordLead(
+          escaped === '\\d' || escaped === '\\w' || escaped === '\\s'
+            ? '*'
+            : escaped
+        );
+        const q = readQuantifier(source, i);
+        if (q) {
+          if (q.maxRepeat > 1 && stack.length > 0)
+            stack[stack.length - 1].hasRepeatedAtom = true;
+          i = q.end;
+        }
+      }
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') {
+        inCharClass = false;
+        i++;
+        const q = readQuantifier(source, i);
+        if (q) {
+          if (q.maxRepeat > 1 && stack.length > 0)
+            stack[stack.length - 1].hasRepeatedAtom = true;
+          i = q.end;
+        }
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      recordLead('*');
+      i++;
+      continue;
+    }
+    if (ch === '(') {
+      i++;
+      if (source[i] === '?') {
+        i++;
+        if (source[i] === ':' || source[i] === '=' || source[i] === '!') {
+          i++;
+        } else if (source[i] === '<') {
+          i++;
+          if (source[i] === '=' || source[i] === '!') {
+            i++;
+          } else {
+            const close = source.indexOf('>', i);
+            if (close > i) i = close + 1;
+          }
+        }
+      }
+      stack.push({ hasRepeatedAtom: false, branches: [], currentLead: null });
+      continue;
+    }
+    if (ch === '|') {
+      const top = stack[stack.length - 1];
+      if (top) {
+        top.branches.push(top.currentLead ?? '');
+        top.currentLead = null;
+      }
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      const frame = stack.pop();
+      i++;
+      const q = readQuantifier(source, i);
+      if (frame) {
+        frame.branches.push(frame.currentLead ?? '');
+        if (q && q.maxRepeat > 1) {
+          if (frame.hasRepeatedAtom)
+            return 'nested quantifier in regular expression (catastrophic backtracking hazard)';
+          if (frame.branches.length > 1) {
+            const seen = new Set<string>();
+            for (const lead of frame.branches) {
+              if (lead === '*' || seen.has('*') || seen.has(lead)) {
+                return 'overlapping quantified alternation in regular expression (catastrophic backtracking hazard)';
+              }
+              seen.add(lead);
+            }
+          }
+          if (stack.length > 0) stack[stack.length - 1].hasRepeatedAtom = true;
+        } else if (frame.hasRepeatedAtom && stack.length > 0) {
+          stack[stack.length - 1].hasRepeatedAtom = true;
+        }
+        recordLead(frame.branches[0] ?? '*');
+      }
+      if (q) i = q.end;
+      continue;
+    }
+    if (ch === '^' || ch === '$') {
+      i++;
+      continue;
+    }
+    recordLead(ch === '.' ? '*' : ch);
+    i++;
+    const q = readQuantifier(source, i);
+    if (q) {
+      if (q.maxRepeat > 1 && stack.length > 0)
+        stack[stack.length - 1].hasRepeatedAtom = true;
+      i = q.end;
+    }
+  }
+  return null;
+}
+
 /** Parse a rules file (scheme/rules.json); every problem is a RulesError naming its place in the file. */
 export function parseRules(value: unknown): RuleSet {
   const problems = problemsOf(schema as Schema, value, '');
@@ -210,8 +371,31 @@ export function parseRules(value: unknown): RuleSet {
   const rules: Rule[] = [];
   const regex = (p: Pattern | undefined, where: string) => {
     if (p === undefined) return undefined;
+    const items = Array.isArray(p) ? p : [p];
+    const source = sourceOf(p);
+    if (source.length > LEGACY_PATTERN_CEILING) {
+      problems.push(
+        `${where}: regular expression exceeds ${LEGACY_PATTERN_CEILING} characters`
+      );
+      return undefined;
+    }
+    if (
+      source.length > MAX_RULE_PATTERN_LENGTH ||
+      items.some(item => item.length > MAX_RULE_PATTERN_LENGTH)
+    ) {
+      problems.push(
+        `${where}: regular expression exceeds ${MAX_RULE_PATTERN_LENGTH} characters`
+      );
+      return undefined;
+    }
     try {
-      return new RegExp(sourceOf(p));
+      const compiled = new RegExp(source);
+      const hazard = findRedosHazard(source);
+      if (hazard) {
+        problems.push(`${where}: unsafe regular expression: ${hazard}`);
+        return undefined;
+      }
+      return compiled;
     } catch (error) {
       problems.push(
         `${where}: invalid regular expression (${error instanceof Error ? error.message : String(error)})`
@@ -225,7 +409,7 @@ export function parseRules(value: unknown): RuleSet {
     ...(m?.path && { text: sourceOf(m.path) }),
     where,
   });
-  // A template compiles once per set of captured groups; the shape (each $N as any text) must compile now.
+  // A template compiles once per set of captured groups; the shape (each $N as escaped literal text) must compile now.
   const template = (
     p: Pattern | undefined,
     where: string,
@@ -240,7 +424,7 @@ export function parseRules(value: unknown): RuleSet {
         problems.push(
           `${where} uses $${n} but ${fromWhere}.path has ${groups} group${groups === 1 ? '' : 's'}`
         );
-    if (!regex(source.replace(GROUP, '.*'), where)) return undefined;
+    if (!regex(source.replace(GROUP, 'a'), where)) return undefined;
     return { source, where, compiled: new Map() };
   };
   const named = new Map<string, string>();

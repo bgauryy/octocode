@@ -94,7 +94,15 @@ pub fn parse_http_date(value: &str, now: SystemTime) -> Option<SystemTime> {
         .checked_mul(86_400)?
         .checked_add(hour * 3600 + minute * 60 + second)?;
     if seconds >= 0 {
-        UNIX_EPOCH.checked_add(Duration::from_secs(u64::try_from(seconds).ok()?))
+        #[cfg_attr(
+            octocode_clippy_ratchet,
+            expect(
+                clippy::disallowed_methods,
+                reason = "Converts RFC 9110 HTTP-date seconds into a UNIX_EPOCH timestamp, not a work limit"
+            )
+        )]
+        let since_epoch = Duration::from_secs(u64::try_from(seconds).ok()?);
+        UNIX_EPOCH.checked_add(since_epoch)
     } else {
         #[cfg_attr(
             octocode_clippy_ratchet,

@@ -1,6 +1,6 @@
 //! The rows of a source larger than one judged whole. A read of such a
 //! source streams it and cuts every window from one judgment of the stream
-//! ([`octocode_tools_shared::large_source::served_lines`]); a search row of it shows
+//! ([`crate::large_source::served_lines`]); a search row of it shows
 //! the same decision: its lines as that read serves them, and a matchOnly
 //! span cut from them by position. A row whose lines the read cannot serve
 //! is withheld, never shown as the search matched it.
@@ -10,7 +10,7 @@ use super::lines::{VerificationLines, VerifyReadError, read_verification_lines};
 use super::settle::{self, RowLines};
 use super::*;
 use crate::local_search::sources::{Digest, Expected};
-use octocode_engine::security::Edits;
+use octocode_security::Edits;
 
 /// The raw lines of `rows`' spans, and the digest of every byte read.
 fn raw_lines(
@@ -60,7 +60,7 @@ fn windows_of(
     windows
 }
 
-/// [`super::guard_source_secrets`] for `source`, a file of `meta.len()` bytes
+/// [`super::guard::guard_source_secrets_noting`] for `source`, a file of `meta.len()` bytes
 /// past [`octocode_runtime_base::security::SourceLimits::whole_source`], open as `opened`.
 pub(super) fn guard_large(
     file: &mut octocode_engine::types::TextSearchFile,
@@ -120,7 +120,7 @@ pub(super) fn guard_large(
     let known = hex::encode(digest);
     // A read that serves nothing of this source says why on its own row: no
     // row of it is shown.
-    let Ok(served) = octocode_tools_shared::large_source::served_lines(
+    let Ok(served) = crate::large_source::served_lines(
         source,
         opened,
         meta,
@@ -260,7 +260,7 @@ fn judged_lines(
     if raw.len() > room {
         return None;
     }
-    let redactions = octocode_tools_shared::large_source::redactions(&raw, &clean);
+    let redactions = crate::large_source::redactions(&raw, &clean);
     // The redactions must turn the raw lines into the served ones exactly.
     let mut rebuilt = String::with_capacity(clean.len());
     let mut from = 0;

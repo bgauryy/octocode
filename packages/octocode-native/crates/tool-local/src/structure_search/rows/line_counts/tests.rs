@@ -33,6 +33,38 @@ fn line_counts_stop_at_the_deadline_as_a_prefix() {
     assert_eq!(cut, Some(3));
 }
 
+#[test]
+fn settled_line_counts_reuse_cached_stamp_and_invalidate_on_edit() {
+    let root = tempfile::tempdir().expect("root");
+    let file = root.path().join("settled.rs");
+    std::fs::write(&file, "a\nb\nc\n").expect("write");
+    octocode_engine::stamp::with_settled_through(Some(std::time::SystemTime::now()), || {
+        let paths = octocode_runtime_base::test_support::workspace_policy(root.path());
+        let never = &octocode_runtime_base::execution::cancel::NeverCancel;
+        let before = line_count_reads(root.path());
+        assert_eq!(
+            line_count(&file, &paths, never).unwrap(),
+            Some(Lines::Counted(3))
+        );
+        assert_eq!(line_count_reads(root.path()) - before, 1);
+
+        // Repeat against unchanged settled stamp skips opening and reading the file.
+        assert_eq!(
+            line_count(&file, &paths, never).unwrap(),
+            Some(Lines::Counted(3))
+        );
+        assert_eq!(line_count_reads(root.path()) - before, 1);
+
+        // Modifying the file moves its stamp and forces a fresh read.
+        std::fs::write(&file, "a\nb\nc\nd\ne\n").expect("rewrite");
+        assert_eq!(
+            line_count(&file, &paths, never).unwrap(),
+            Some(Lines::Counted(5))
+        );
+        assert_eq!(line_count_reads(root.path()) - before, 2);
+    });
+}
+
 /// Line counting opens files on a bounded pool: at most
 /// [`FILE_OPEN_WORKERS`] at once whatever the core count, never more
 /// than there are entries, and always one.
@@ -149,4 +181,84 @@ fn utf16_text_counts_its_lines() {
     std::fs::write(&file, long).expect("file");
     let (counted, _) = count_lines(&[Some(file.as_path())], &paths, never, None).expect("count");
     assert_eq!(counted, [Some(Lines::Counted(4000))]);
+}
+
+#[test]
+fn line_count_reuses_indexed_source_lines_without_reopening_file() {
+    let root = tempfile::tempdir().expect("root");
+    let file = root.path().join("indexed.rs");
+    let content = b"fn alpha() {}\nfn beta() {}\nfn gamma() {}\n";
+    std::fs::write(&file, content).expect("write");
+
+    octocode_engine::stamp::with_settled_through(Some(std::time::SystemTime::now()), || {
+        let canonical = std::fs::canonicalize(&file).expect("canonical");
+        let meta = std::fs::symlink_metadata(&canonical).expect("meta");
+        let stamp = octocode_engine::stamp::SourceStamp::settled(
+            &meta,
+            octocode_engine::stamp::settle_clock(),
+        )
+        .expect("settled");
+        octocode_engine::search::trigram_index::record_bytes(&canonical, stamp, content, None);
+
+        let paths = octocode_runtime_base::test_support::workspace_policy(root.path());
+        let never = &octocode_runtime_base::execution::cancel::NeverCancel;
+        let before = line_count_reads(root.path());
+        assert_eq!(
+            line_count(&file, &paths, never).expect("count"),
+            Some(Lines::Counted(3))
+        );
+        assert_eq!(
+            line_count_reads(root.path()) - before,
+            0,
+            "file already indexed in trigram_index must not be reopened for line counting"
+        );
+    });
+}
+
+#[test]
+fn line_count_reuses_whole_sources_and_judged_sources_without_reopening_file() {
+    let root = tempfile::tempdir().expect("root");
+    let whole = root.path().join("whole.rs");
+    let judged = root.path().join("judged.rs");
+    let whole_bytes = b"let a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;\n";
+    let judged_text = "pub fn one() {}\npub fn two() {}\n";
+    std::fs::write(&whole, whole_bytes).expect("write whole");
+    std::fs::write(&judged, judged_text).expect("write judged");
+
+    octocode_engine::stamp::with_settled_through(Some(std::time::SystemTime::now()), || {
+        let security = octocode_runtime_base::security::ContentSecurity::new();
+        let digest = octocode_engine::digest::sha256_digest(whole_bytes);
+        octocode_tools_shared::judged_rows::keep_whole_source(
+            &digest,
+            &whole,
+            &security,
+            octocode_tools_shared::judged_rows::WholeSource {
+                lines: 4,
+                redacted_text: None,
+            },
+        );
+        let canonical_judged = std::fs::canonicalize(&judged).expect("canonical");
+        let _ = octocode_tools_shared::judged_rows::judged_text_cached_at(
+            judged_text,
+            &canonical_judged,
+            &security,
+        );
+
+        let paths = octocode_runtime_base::test_support::workspace_policy(root.path());
+        let never = &octocode_runtime_base::execution::cancel::NeverCancel;
+        let before = line_count_reads(root.path());
+        assert_eq!(
+            line_count(&whole, &paths, never).expect("whole count"),
+            Some(Lines::Counted(4))
+        );
+        assert_eq!(
+            line_count(&judged, &paths, never).expect("judged count"),
+            Some(Lines::Counted(2))
+        );
+        assert_eq!(
+            line_count_reads(root.path()) - before,
+            0,
+            "files present in WHOLE_SOURCES or STAMPED_JUDGED_SOURCES must incur 0 disk reads"
+        );
+    });
 }

@@ -42,7 +42,7 @@ For example, a top-level `next` of `{"tool":"localSearch","input":{"cursor":"…
 
 ## Pages and size
 
-Set `responseChars` beside `queries` on the first call to request a page size, for example `{"queries":[…],"responseChars":8000}`. A `limit` you set cuts the list too, so the reply also carries a top-level `next`: it holds only the rows past your limit. Follow it when your claim needs those rows; a stated `pagination.total` already counts every row. An indivisible value can exceed the target and sets `oversized`. Fixed envelope fields, repeated context and the executable `next` call can also take the delivered page above the target. When a row spans pages, `rowPart` gives the order of its pieces. Append collection items, keep repeated identifiers once and join split text at the returned JSON pointer. Use the output schema's `collectionPaths` when joining results in a script. For source byte windows, use `offset` to put the text in file order.
+Set `responseChars` beside `queries` on the first call to request a page size (default `20000`), for example `{"queries":[…],"responseChars":8000}`. A `limit` you set cuts the list too, so the reply also carries a top-level `next`: it holds only the rows past your limit. Follow it when your claim needs those rows; a stated `pagination.total` already counts every row. An indivisible value can exceed the target and sets `oversized`. Fixed envelope fields, repeated context and the executable `next` call can also take the delivered page above the target. When a row spans pages, `rowPart` gives the order of its pieces. Append collection items, keep repeated identifiers once and join split text at the returned JSON pointer. Use the output schema's `collectionPaths` when joining results in a script. For source byte windows, use `offset` to put the text in file order.
 
 ## Errors and recovery
 
@@ -56,4 +56,4 @@ An error row's `errorClass` names the recovery:
 | `transient` | Send the call again unchanged when `retryable` is true, then report what stays unread. |
 | `restart` | The snapshot expired or the source changed (`staleSnapshot`): drop the pages you have and send `next.restart` unchanged. |
 
-[CLI exit codes](OCTOCODE_CLI.md#exit-codes) · [Storage and cursor lifetime](STORAGE_AND_LIMITS.md#cache-storage-and-lifecycle)
+[All user guides](README.md) · [Tool reference](OCTOCODE_TOOLS.md) · [CLI exit codes](OCTOCODE_CLI.md#exit-codes) · [Storage and cursor lifetime](STORAGE_AND_LIMITS.md#cache-storage-and-lifecycle) · [Autonomous research](OCTOCODE_ORCHESTRATION.md)

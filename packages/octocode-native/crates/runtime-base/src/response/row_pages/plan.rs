@@ -45,58 +45,57 @@ pub(super) struct PreparedRows {
     tool: crate::id::ToolId,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `utf16_units` passes executed by [`PreparedRows::new`] on this thread.
+    static ROW_UTF16_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn measure_utf16(value: &Value) -> usize {
+    #[cfg(test)]
+    ROW_UTF16_PASSES.with(|passes| passes.set(passes.get() + 1));
+    octocode_engine::json_size::utf16_units(value).unwrap_or(0)
+}
+
 impl PreparedRows {
     /// `rows` without their per-call provider facts: pages are planned on
     /// evidence alone, and [`RowPlan::build_page`] attaches the facts after
     /// the cut, so a run with them and one without cut the same pages.
     pub(super) fn new(mut rows: Vec<Value>, tool: crate::id::ToolId) -> Self {
         let first_names = tool.first_fragment_fields();
-        let before = rows
-            .iter()
-            .map(|row| octocode_engine::json_size::utf16_units(row).unwrap_or(0))
-            .collect::<Vec<_>>();
-        let first_fields = rows
-            .iter_mut()
-            .map(|row| {
-                let mut fields = Map::new();
-                for pointer in first_names {
-                    let Some((parent, name)) = pointer.rsplit_once('/') else {
-                        continue;
-                    };
-                    let key = crate::json_pointer::unescape(name);
-                    let Some(value) = row
-                        .pointer_mut(parent)
-                        .and_then(Value::as_object_mut)
-                        .and_then(|object| object.shift_remove(&key))
-                    else {
-                        continue;
-                    };
-                    let segments = parent
-                        .split('/')
-                        .skip(1)
-                        .map(crate::json_pointer::unescape)
-                        .chain(std::iter::once(key))
-                        .collect::<Vec<_>>();
-                    insert_field(&mut fields, &segments, value);
-                }
-                fields
-            })
-            .collect::<Vec<_>>();
-        // Each row is measured once more, without its first-fragment fields.
-        let chars: Vec<usize> = rows
-            .iter()
-            .map(|row| octocode_engine::json_size::utf16_units(row).unwrap_or(0))
-            .collect();
-        let reserves = chars
-            .iter()
-            .zip(&before)
-            .map(|(chars, before)| before.saturating_sub(*chars))
-            .collect::<Vec<_>>();
-        let sizes = chars
-            .iter()
-            .zip(&reserves)
-            .map(|(chars, reserve)| chars + 1 + reserve)
-            .collect();
+        let mut first_fields = Vec::with_capacity(rows.len());
+        let mut reserves = Vec::with_capacity(rows.len());
+        let mut sizes = Vec::with_capacity(rows.len());
+        for row in &mut rows {
+            let mut fields = Map::new();
+            let mut reserve = 0_usize;
+            for pointer in first_names {
+                let Some((parent, name)) = pointer.rsplit_once('/') else {
+                    continue;
+                };
+                let key = crate::json_pointer::unescape(name);
+                let Some(object) = row.pointer_mut(parent).and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                let Some(value) = object.shift_remove(&key) else {
+                    continue;
+                };
+                let comma = usize::from(!object.is_empty());
+                let key_chars = 2 + octocode_engine::json_size::string_body_units(&key);
+                reserve += comma + key_chars + 1 + measure_utf16(&value);
+                let segments = parent
+                    .split('/')
+                    .skip(1)
+                    .map(crate::json_pointer::unescape)
+                    .chain(std::iter::once(key))
+                    .collect::<Vec<_>>();
+                insert_field(&mut fields, &segments, value);
+            }
+            let chars = measure_utf16(row);
+            first_fields.push(fields);
+            reserves.push(reserve);
+            sizes.push(chars + 1 + reserve);
+        }
         Self {
             rows,
             first_fields,
@@ -336,3 +335,6 @@ fn plan_row(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

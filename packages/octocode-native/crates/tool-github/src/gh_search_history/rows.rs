@@ -1,9 +1,10 @@
 //! Result rows: provider items mapped to the published row shapes.
+use crate::gh_shared::commit::{self, person};
+use crate::gh_shared::dates::utc_value;
 use octocode_github::ProviderError;
+use octocode_providers::scan::sanitize_provider_json;
 use octocode_runtime_base::response::result::remove_null_fields;
-use octocode_runtime_base::security::scan::{ContentScan, sanitize_provider_json};
-use octocode_tools_shared::gh_shared::commit::{self, person};
-use octocode_tools_shared::gh_shared::dates::utc_value;
+use octocode_runtime_base::security::scan::ContentScan;
 use serde_json::{Value, json};
 use std::path::Path;
 

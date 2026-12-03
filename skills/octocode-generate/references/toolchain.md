@@ -1,6 +1,6 @@
 # Toolchain
 
-Load when choosing lint, format, typecheck, test, build, hooks or CI; the JavaScript lint lanes, the `typecheck` script, test tools and build tools are in [lint, typecheck, test and build](toolchain-lint-test.md). Versions as of 2026-11-25: run `check-versions.mjs` on the final set (`--help` lists the 11 registries and their range syntax). `apply-template.mjs --list` shows each template; `ci-js` writes one CI step per gate script the project has, for any JavaScript framework. Typical sets: a framework app `base ci-js dependabot`, plus `format-prettier` when the scaffold set up no formatter; a Node.js TypeScript service or library `base node-ts ci-js <lint-lane> dependabot`; another stack `base <stack> dependabot`.
+Load when choosing lint, format, typecheck, test, build, hooks or CI; the JavaScript lint lanes, the `typecheck` script, test tools and build tools are in [lint, typecheck, test and build](toolchain-lint-test.md). Run `check-versions.mjs` on the final set (`--help` lists the 11 registries and their range syntax). `apply-template.mjs --list` shows each template; `ci-js` writes one CI step per gate script the project has, for any JavaScript framework. Typical sets: a framework app `base ci-js dependabot`, plus `format-prettier` when the scaffold set up no formatter; a Node.js TypeScript service or library `base node-ts ci-js <lint-lane> dependabot`; another stack `base <stack> dependabot`.
 
 ## Gates per ecosystem
 

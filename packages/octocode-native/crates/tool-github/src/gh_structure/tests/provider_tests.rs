@@ -1,9 +1,9 @@
 //! Provider-backed ghStructure tests against a mock GitHub server.
 use super::*;
+use crate::gh_shared::test_support::{default_context, mock_provider};
 use octocode_github::RetryPolicy;
 use octocode_test_support::json_fixture;
 use octocode_test_support::mock_http::{mount_folder_tree, mount_json};
-use octocode_tools_shared::gh_shared::test_support::{default_context, mock_provider};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 

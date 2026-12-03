@@ -10,9 +10,9 @@ use octocode_contract_types::{
 };
 use octocode_io::retry::classify_status;
 use octocode_runtime_base::security::ContentSecurity;
-use octocode_tool_ast::ast_search::execute_ast;
-use octocode_tool_local::local_search::{SearchStatus, execute_local_search};
-use octocode_tool_local::structure_search::execute_structure;
+use octocode_tool_ast::ast_search::execute_ast_with_index;
+use octocode_tool_local::local_search::{SearchStatus, execute_local_search_with_index};
+use octocode_tool_local::structure_search::execute_structure_with_index;
 use serde_json::Value;
 
 /// The runtime-owned services a local row runs against.
@@ -22,7 +22,7 @@ pub(super) struct LocalEnv<'a> {
     pub graph_home: Option<&'a std::path::Path>,
     /// Language-server discovery settings: where a graph build reads the
     /// user's consent to a SCIP index.
-    pub lsp: Option<&'a octocode_engine::lsp::config::LspDiscoveryOptions>,
+    pub lsp: Option<&'a octocode_lsp::config::LspDiscoveryOptions>,
     pub paths: &'a PathPolicy,
     pub security: &'a ContentSecurity,
     pub cargo: Option<&'a str>,
@@ -32,6 +32,10 @@ pub(super) struct LocalEnv<'a> {
     pub graph_rows: Option<&'a std::sync::Arc<octocode_tool_graph::ast_graph::store::SavedRows>>,
     pub graph_snapshots:
         Option<&'a std::sync::Arc<octocode_tool_graph::ast_graph::store::SnapshotReads>>,
+    pub local_index: Option<&'a std::sync::Arc<octocode_runtime_base::cache::LocalIndexStore>>,
+    /// Where localSearch's enclosing-name outlines outlive the process.
+    pub saved_outlines:
+        Option<&'a std::sync::Arc<octocode_tool_local::local_search::SavedOutlines>>,
 }
 
 /// Execute one local-filesystem row. The caller routes by [`ToolId`]; a tool
@@ -52,6 +56,8 @@ pub(super) fn execute_local(
         cargo,
         graph_rows,
         graph_snapshots,
+        local_index,
+        saved_outlines,
     } = env;
     // Generated query types carry the meta fields, so every tool parses the
     // validated row as-is through `parse_query`.
@@ -111,13 +117,19 @@ pub(super) fn execute_local(
         ToolId::LocalSearch => {
             let request = parsed!(LocalSearchQuery);
             let (security, judged) = security.for_request();
-            let result = execute_local_search(
+            let store_arc = local_index.map(|s| {
+                std::sync::Arc::clone(s)
+                    as std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>
+            });
+            let result = execute_local_search_with_index(
                 crate::build_identity::BUILD_IDENTITY,
                 &request,
                 paths,
                 &security,
                 context,
                 context.response_window,
+                store_arc,
+                saved_outlines.cloned(),
             );
             match result {
                 Ok(result) => {
@@ -134,9 +146,18 @@ pub(super) fn execute_local(
         }
         ToolId::StructureSearch => {
             let request = parsed!(StructureSearchQuery);
+            let index_store = local_index.map(|store| {
+                store.as_ref() as &dyn octocode_engine::search::trigram_index::IndexPersistence
+            });
             Ok(
-                match execute_structure(&request, paths, security, context, context.response_window)
-                {
+                match execute_structure_with_index(
+                    &request,
+                    paths,
+                    security,
+                    context,
+                    context.response_window,
+                    index_store,
+                ) {
                     Ok(data) => value_result(data),
                     Err(error) => error.into(),
                 },
@@ -145,14 +166,19 @@ pub(super) fn execute_local(
         ToolId::AstSearch => {
             let request = parsed!(AstSearchQuery);
             let (security, judged) = security.for_request();
+            let store_arc = local_index.map(|store| {
+                std::sync::Arc::clone(store)
+                    as std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>
+            });
             Ok(
-                match execute_ast(
+                match execute_ast_with_index(
                     crate::build_identity::BUILD_IDENTITY,
                     &request,
                     paths,
                     &security,
                     context,
                     context.response_window,
+                    store_arc.as_ref(),
                 ) {
                     Ok(data) => {
                         let mut row = value_result(data);

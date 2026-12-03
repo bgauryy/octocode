@@ -17,4 +17,4 @@ Large crates are split because one crate's frontend runs on a single thread. Ext
 4. The test selection in `scripts/rust-tests.cjs`, the `dev-test` alias in `.cargo/config.toml` and `bacon.toml` (`tests/build-publication.test.cjs` keeps them equal); its `test-support` feature in `dev-unify`.
 5. `clippy-baseline.json`: move the findings with `node skills-dev/octocode-dev/scripts/rust-lint.mjs --rekey <old crate> <new crate>` (`--dry-run` first); it refuses when per-lint totals would change.
 
-Then run `$DEV check` and `$DEV test:dev --crate <crate>`, and when build time motivated the split, compare `--timings` by CPU to confirm the critical path moved.
+Then run `dev check` and `dev test:dev --crate <crate>`, and when build time motivated the split, compare `--timings` by CPU to confirm the critical path moved.

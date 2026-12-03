@@ -4,7 +4,7 @@
 use super::super::ingest::{REDACTIONS, Scan, build_for_ingest, project_graph};
 use super::*;
 use crate::ast_graph::limits::{LIMITS, Limits, Tally};
-use octocode_engine::signatures::languages::RegistryView;
+use octocode_syntax::signatures::languages::RegistryView;
 
 fn options(dir: &Path) -> IngestOptions {
     IngestOptions {

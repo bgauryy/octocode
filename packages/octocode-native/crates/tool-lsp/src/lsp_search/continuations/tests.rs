@@ -154,7 +154,7 @@ fn answered(value: Value) -> ResponseScope {
     }
 }
 
-/// Every byte the store wrote under `dir`, as text.
+/// Every byte the store wrote under `dir` (inflating `OCZ1` frames), as text.
 fn stored_bytes(dir: &std::path::Path) -> String {
     let mut text = String::new();
     for entry in std::fs::read_dir(dir).expect("store directory").flatten() {
@@ -162,9 +162,17 @@ fn stored_bytes(dir: &std::path::Path) -> String {
         if path.is_dir() {
             text.push_str(&stored_bytes(&path));
         } else {
-            text.push_str(&String::from_utf8_lossy(
-                &std::fs::read(&path).expect("stored file"),
-            ));
+            let raw = std::fs::read(&path).expect("stored file");
+            if path.extension().and_then(|e| e.to_str()) == Some("entry") {
+                let newline = memchr::memchr(b'\n', &raw).expect("header newline");
+                assert_eq!(
+                    raw.get(newline + 1..newline + 5),
+                    Some(b"OCZ1".as_slice()),
+                    "LspAnswers entry must be OCZ1-framed"
+                );
+            }
+            let inflated = octocode_runtime_base::test_support::stored_bytes(raw);
+            text.push_str(&String::from_utf8_lossy(&inflated));
         }
     }
     text

@@ -32,6 +32,8 @@ const PLACEHOLDER = /\{\{([A-Za-z][A-Za-z0-9_]*)\}\}/g;
 const TYPES: ParamType[] = ['string', 'number', 'boolean'];
 const SECRET_NAME = /pass(word)?|secret|token|api_?key|credential/i;
 export const REDACTED = '[REDACTED]';
+export const MAX_FLOW_REPEAT = 1000;
+export const MAX_EXPANDED_STEPS = 5000;
 
 export const flowsDir = (workspace: string) =>
   join(workspace, '.octocode', 'octocode-browser-tools', 'flows');
@@ -434,12 +436,23 @@ export function expandFlow(
   const base = def.plan as { steps: unknown[] } & Json;
   // Reference numbers address the complete template after repeat expansion, before optional pruning.
   const original = [...(base.steps ?? [])];
+  if (original.length > MAX_EXPANDED_STEPS) {
+    throw new Error(`Flow exceeds maximum step count (${MAX_EXPANDED_STEPS})`);
+  }
   if (def.repeat) {
     const count =
       Number(values[def.repeat.param] ?? 0) + (def.repeat.offset ?? 0);
     if (!Number.isSafeInteger(count) || count < 0)
       throw new Error(
         `Param ${def.repeat.param} must give a whole number of repeats of at least 0`
+      );
+    if (count > MAX_FLOW_REPEAT)
+      throw new Error(
+        `Param ${def.repeat.param} repeat count ${count} exceeds maximum (${MAX_FLOW_REPEAT})`
+      );
+    if (original.length + count * def.repeat.steps.length > MAX_EXPANDED_STEPS)
+      throw new Error(
+        `Expanded flow exceeds maximum step count (${MAX_EXPANDED_STEPS})`
       );
     for (let i = 0; i < count; i++) original.push(...def.repeat.steps);
   }

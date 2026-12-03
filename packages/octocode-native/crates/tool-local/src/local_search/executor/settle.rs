@@ -108,7 +108,7 @@ pub(super) fn settle_row(
     warnings.extend(rows.notes);
     // A sparse checkout holds only some of its repository: a miss here is
     // no absence from it.
-    let sparse = octocode_tools_shared::gh_git::sparse_miss::coverage(page.root);
+    let sparse = octocode_tools_shared::clone_scope::sparse_miss::coverage(page.root);
     let in_sparse_checkout = sparse.is_some();
     warnings.extend(sparse);
     let capped = stats.capped.unwrap_or(false);

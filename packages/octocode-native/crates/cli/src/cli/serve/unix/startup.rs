@@ -129,6 +129,13 @@ pub(super) fn spawn_server(
     workspace: &Path,
 ) -> std::io::Result<tokio::process::Child> {
     use std::os::unix::process::CommandExt;
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "launches this binary's own serve daemon in a new session, inheriting caller env; bounded by startup channel close or Ctrl-C"
+        )
+    )]
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command
         .arg("serve")

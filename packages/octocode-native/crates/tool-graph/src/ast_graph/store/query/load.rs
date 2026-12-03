@@ -30,8 +30,9 @@ pub(super) fn locate(
     let ids = list_snapshots(&home);
     let chosen = match options.graph.as_deref() {
         Some(spec) => choose_snapshot(&home, &ids, spec)?,
-        None => std::fs::read_to_string(home.join(LATEST_FILE))
+        None => octocode_io::read::read_string_limited(home.join(LATEST_FILE), 1024)
             .ok()
+            .flatten()
             .map(|id| id.trim().to_owned())
             .filter(|id| ids.contains(id))
             .or_else(|| ids.last().cloned()),
@@ -160,8 +161,9 @@ pub(super) fn load_with(
         .validate_output(&dir)
         .map_err(|error| fail(error.shared_code(), error.message))?
         .canonical;
-    let manifest = std::fs::read(dir.join(MANIFEST_FILE))
+    let manifest = octocode_io::read::read_file_limited(dir.join(MANIFEST_FILE), 16 * 1024 * 1024)
         .ok()
+        .flatten()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(super::super::snapshots::evidence_manifest)
         .ok_or_else(|| {

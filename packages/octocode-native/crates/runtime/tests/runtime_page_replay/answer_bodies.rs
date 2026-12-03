@@ -42,7 +42,11 @@ fn files_holding(root: &Path, text: &str) -> BTreeSet<u64> {
             let meta = std::fs::symlink_metadata(&file).expect("meta");
             if meta.is_dir() {
                 dirs.push(file);
-            } else if String::from_utf8_lossy(&std::fs::read(&file).expect("file")).contains(text) {
+            } else if String::from_utf8_lossy(&octocode_runtime_base::test_support::stored_bytes(
+                std::fs::read(&file).expect("file"),
+            ))
+            .contains(text)
+            {
                 found.insert(meta.ino());
             }
         }

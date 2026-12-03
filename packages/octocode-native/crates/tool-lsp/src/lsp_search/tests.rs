@@ -65,16 +65,16 @@ fn public_row(data: &serde_json::Value) -> serde_json::Value {
 }
 
 /// Client options for fake servers, which answer at once: no settle wait.
-pub(super) const FAKE_SERVER_CLIENT: octocode_engine::lsp::client::LspClientOptions =
-    octocode_engine::lsp::client::LspClientOptions {
+pub(super) const FAKE_SERVER_CLIENT: octocode_lsp::client::LspClientOptions =
+    octocode_lsp::client::LspClientOptions {
         settle_cap: Some(std::time::Duration::ZERO),
     };
 
 /// A pool whose clients take [`FAKE_SERVER_CLIENT`].
-pub(super) fn fake_server_pool() -> octocode_engine::lsp::pool::LspClientPool {
-    octocode_engine::lsp::pool::LspClientPool::new(octocode_engine::lsp::pool::LspPoolOptions {
+pub(super) fn fake_server_pool() -> octocode_lsp::pool::LspClientPool {
+    octocode_lsp::pool::LspClientPool::new(octocode_lsp::pool::LspPoolOptions {
         client: FAKE_SERVER_CLIENT,
-        ..octocode_engine::lsp::pool::LspPoolOptions::default()
+        ..octocode_lsp::pool::LspPoolOptions::default()
     })
 }
 

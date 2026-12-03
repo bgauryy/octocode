@@ -7,7 +7,7 @@ mod errors;
 mod rate_limits;
 
 fn search_row(error: ProviderError) -> DomainResult {
-    tool_row(Err(octocode_tools_shared::gh_shared::search_failure(error)))
+    tool_row(Err(octocode_tool_github::gh_shared::search_failure(error)))
 }
 
 fn file_row(error: ProviderError, query: Value) -> DomainResult {

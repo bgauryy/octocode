@@ -152,7 +152,7 @@ fn builtin_sanitization_result_is_lossless_through_policy_wrapper() {
         ),
     ];
     for (content, path) in corpus {
-        let expected = octocode_engine::security::sanitizer::sanitize_content_in(
+        let expected = octocode_security::sanitizer::sanitize_content_in(
             &content,
             crate::security::content::value_form(path),
         )
@@ -414,4 +414,35 @@ fn an_unproven_row_is_judged_by_its_source_path() {
             "{row} {path:?}"
         );
     }
+}
+
+#[test]
+fn dotenv_backtick_and_unclosed_multiline_values_redact_fail_closed() {
+    use super::super::{ContentSecurity, row_shown_unchecked};
+    use std::path::Path;
+    let security = ContentSecurity::new();
+
+    let backtick = "CERT=`line-one\nsecret-line-two\nline-three`\nVISIBLE=1\n";
+    let hidden = row_shown_unchecked(&security, backtick, Some(Path::new(".env.example")));
+    assert!(!hidden.contains("line-one"), "{hidden}");
+    assert!(!hidden.contains("secret-line-two"), "{hidden}");
+    assert!(!hidden.contains("line-three"), "{hidden}");
+    assert_eq!(hidden.lines().count(), backtick.lines().count(), "{hidden}");
+
+    let unclosed = "SECRET=\"first-line\nsecond-line-without-equals\nthird-line-leaked\n";
+    let hidden_unclosed = row_shown_unchecked(&security, unclosed, Some(Path::new(".env.example")));
+    assert!(!hidden_unclosed.contains("first-line"), "{hidden_unclosed}");
+    assert!(
+        !hidden_unclosed.contains("second-line-without-equals"),
+        "{hidden_unclosed}"
+    );
+    assert!(
+        !hidden_unclosed.contains("third-line-leaked"),
+        "{hidden_unclosed}"
+    );
+    assert_eq!(
+        hidden_unclosed.lines().count(),
+        unclosed.lines().count(),
+        "{hidden_unclosed}"
+    );
 }

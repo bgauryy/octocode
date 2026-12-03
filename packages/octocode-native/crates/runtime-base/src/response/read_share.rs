@@ -38,7 +38,7 @@ pub fn rows_room(tool: ToolId, page: usize, rows: usize) -> usize {
 /// Whether the rows of one `tool` call fill the response page together
 /// ([`widened`]) and continue together: rows that read sources, read again
 /// with a wider share at no provider request (`ToolId::rereads_free`). A
-/// row a provider judges is never read again ([`reads_again`]).
+/// row a provider judges is never read again (`reads_again`).
 #[must_use]
 pub fn fill_together(tool: ToolId) -> bool {
     tool.reads_source() && tool.rereads_free()
@@ -56,7 +56,7 @@ pub fn reads_on(row: &Value) -> bool {
 pub struct Filled {
     /// Response chars of the row's `data` ([`published_chars`]).
     pub chars: usize,
-    /// The row reads on ([`reads_on`]) and may be read again ([`reads_again`]).
+    /// The row reads on ([`reads_on`]) and may be read again (`reads_again`).
     pub open: bool,
 }
 
@@ -107,6 +107,44 @@ pub struct Published {
 /// call it continues by naming the cursor publication issues for it (the
 /// same length as every issued cursor). The skeleton is `row - text`.
 pub fn published_chars(row: &Value) -> Published {
+    // Fast path for the common source-read row: measure numbered `content`
+    // arithmetically in UTF-16 code units without cloning the `content` string
+    // or allocating a formatted numbered copy.
+    if let Some(map) = row.as_object()
+        && let Some(content) = map.get("content").and_then(Value::as_str)
+    {
+        let measure = super::numbered::measure_read_row(row);
+        let text = measure
+            .numbered_text_units
+            .unwrap_or_else(|| string_body_units(content));
+        let mut skeleton = serde_json::Map::with_capacity(map.len());
+        for (key, value) in map {
+            if measure.drop_source_line_ranges && key == "sourceLineRanges" {
+                continue;
+            }
+            if measure.drop_window_fields
+                && matches!(key.as_str(), "startLine" | "endLine" | "returnedLines")
+            {
+                continue;
+            }
+            if key == "content" {
+                skeleton.insert(key.clone(), Value::String(String::new()));
+            } else {
+                skeleton.insert(key.clone(), value.clone());
+            }
+        }
+        let mut staged = json!({"results":[{"index":0,"data":Value::Object(skeleton)}]});
+        super::notices::place(&mut staged, "results");
+        super::pages::publish_rows(&mut staged);
+        let data = &mut staged["results"][0]["data"];
+        as_cursors(data);
+        let walk = extract_linear_walk_chars(data);
+        return Published {
+            row: utf16_units(data).unwrap_or(0) + text + walk,
+            text,
+        };
+    }
+
     let mut staged = json!({"results":[{"index":0,"data":row}]});
     super::notices::place(&mut staged, "results");
     let data = &mut staged["results"][0]["data"];
@@ -114,9 +152,16 @@ pub fn published_chars(row: &Value) -> Published {
     super::pages::publish_rows(&mut staged);
     let data = &mut staged["results"][0]["data"];
     as_cursors(data);
-    // The row's own page walk is served as the reply's `next`: the call
-    // leaves the row and sits on the envelope (`,"next":` and the call), and
-    // a `next` it leaves empty goes with it.
+    let walk = extract_linear_walk_chars(data);
+    Published {
+        row: utf16_units(data).unwrap_or(0) + walk,
+        text: data["content"].as_str().map_or(0, string_body_units),
+    }
+}
+
+/// Remove the row's own page walk (`next.nextPage`) and return the UTF-16
+/// chars it adds when served as the envelope's `next`.
+fn extract_linear_walk_chars(data: &mut Value) -> usize {
     let mut walk = 0;
     if let Some(next) = data.get_mut("next").and_then(Value::as_object_mut)
         && let Some(call) = next.shift_remove(super::continuations::LINEAR_WALK)
@@ -128,10 +173,7 @@ pub fn published_chars(row: &Value) -> Published {
             data.shift_remove("next");
         }
     }
-    Published {
-        row: utf16_units(data).unwrap_or(0) + walk,
-        text: data["content"].as_str().map_or(0, string_body_units),
-    }
+    walk
 }
 
 /// Response chars of `page`, an envelope of native rows, as it is served:
@@ -199,7 +241,7 @@ fn line_chars(line: &str, gutter: usize) -> usize {
 /// Response chars of numbered source `text` from a source of `total_lines`
 /// lines: each line's JSON text and its gutter.
 pub fn text_chars(text: &str, total_lines: usize) -> usize {
-    let gutter = total_lines.max(1).to_string().len() + 2;
+    let gutter = octocode_engine::json_size::decimal_digits(total_lines.max(1)) + 2;
     text.split_inclusive('\n')
         .map(|line| line_chars(line, gutter))
         .sum()

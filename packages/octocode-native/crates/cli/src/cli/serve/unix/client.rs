@@ -1,13 +1,14 @@
 //! The client side of a warm call: resolve the server for this call, start
 //! it when none answers, send the request and print the reply.
 
-use super::daemon::{remove_if_ours, socket_identity};
+use super::super::pool::ConfigStamps;
+use super::daemon::{MAX_REQUEST_BYTES, remove_if_ours, socket_identity};
 use super::frames::{ALIVE, MCP, MCP_ERROR, PREWARM, PROGRESS};
 use super::identity::{
-    call_identity, config_access, exe_identity, process_identity, served_env, server_key,
-    workspace_of,
+    call_identity, config_access, config_access_from_stamps, exe_identity, process_identity,
+    served_env, server_key, workspace_of,
 };
-use super::sockets::socket_in;
+use super::sockets::socket_for;
 use super::startup::{Unstarted, start};
 use super::surface::Surface;
 use super::{read_line_bounded, same_dir_form};
@@ -30,12 +31,23 @@ pub(super) const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 /// ran out of time has said so first.
 const REPLY_MARGIN: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// Cooldown after a warm server fails to start before retrying, so a transient
+/// startup stall does not disable warm routing for the rest of a long session.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "transient warm-server unavailability backoff window before retrying daemon connection"
+    )
+)]
+pub(super) const UNAVAILABLE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// How long a client waits for the reply: the budget of the server's
 /// runtimes, which take the default request limits. Past it the call is
 /// over; running it again in process would double the wait. Without a
 /// budget, liveness alone bounds the wait: a server sends a frame at least
 /// each [`HEARTBEAT`](super::frames::HEARTBEAT) while a call runs, and one
-/// that sends nothing for [`READ_STALL`] is gone ([`exchange`]).
+/// that sends nothing for [`READ_STALL`] is gone ([`exchange_line`]).
 pub(super) fn reply_deadline() -> Option<std::time::Duration> {
     reply_deadline_for(octocode_runtime_base::execution::RequestLimits::default().timeout)
 }
@@ -75,9 +87,9 @@ pub(in crate::cli) async fn call(
     mode: crate::cli::OutputMode,
     loaded: &mut Option<octocode_runtime_base::config::ConfigInput>,
 ) -> Option<u8> {
-    let remote = Remote::resolve(Surface::Cli, loaded)?;
+    let remote = Remote::resolve_cli(loaded, mode.json)?;
     match remote.call_cli(tool, input, mode.json, true).await? {
-        Answered::Printed(printed) => Some(printed.print(mode)),
+        Answered::Printed(printed) => Some((*printed).print(mode)),
         Answered::Exit(code) => Some(code),
     }
 }
@@ -95,80 +107,99 @@ impl Remote {
         json_out: bool,
         warn: bool,
     ) -> Option<Answered> {
+        let (socket, identity) = self.current_route()?;
         let target = &self.target;
-        let cancel = async {
-            if tokio::signal::ctrl_c().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        };
-        let mut stream = match self.connect_or_start(cancel).await {
-            Ok(stream) => stream,
-            Err(Unstarted::Cancelled) => return Some(Answered::Exit(130)),
-            Err(Unstarted::Unavailable(reason)) => {
-                eprintln!(
-                    "# octocode: warm server did not start ({reason}); running {tool} in process."
-                );
-                return None;
-            }
-        };
-        let bound = socket_identity(&target.socket);
         let request = Request {
             tool,
             input,
             json_out,
             cwd: &target.cwd,
             env: &target.env,
-            identity: &target.identity,
+            identity: &identity,
             process: &target.process,
             surface: Surface::Cli,
         };
+        let req_line = request.line();
         // An in-process call prints its configuration warnings at start.
         let warn = || {
             if warn {
                 octocode_native::runtime::ToolRuntime::print_startup_diagnostics(&target.config);
             }
         };
-        let interrupted = || {
-            warn();
-            eprintln!(
-                "{}",
-                octocode_io::notice::as_note(crate::cli::tool_call::CANCELLING)
-            );
-        };
-        let first = async {
-            if tokio::signal::ctrl_c().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        };
         let deadline = reply_deadline();
-        let exchanged = exchange(
-            &mut stream,
-            &request,
-            deadline,
-            READ_STALL,
-            first,
-            tokio::signal::ctrl_c(),
-            interrupted,
-            {
-                let print = crate::cli::tool_call::progress_printer(
-                    crate::cli::tool_call::stderr_is_terminal(),
+        let mut bound = None;
+        let mut exchanged = Err(Failed::Fallback(
+            "it closed without a reply, or the reply was over the size limit".to_owned(),
+        ));
+        for attempt in 0..2 {
+            let cancel = async {
+                if tokio::signal::ctrl_c().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let mut stream = match self.connect_or_start(&socket, cancel).await {
+                Ok(stream) => stream,
+                Err(Unstarted::Cancelled) => return Some(Answered::Exit(130)),
+                Err(Unstarted::Unavailable(reason)) => {
+                    eprintln!(
+                        "# octocode: warm server did not start ({reason}); running {tool} in process."
+                    );
+                    return None;
+                }
+            };
+            bound = socket_identity(&socket);
+            let interrupted = || {
+                warn();
+                eprintln!(
+                    "{}",
+                    octocode_io::notice::as_note(crate::cli::tool_call::CANCELLING)
                 );
+            };
+            let first = async {
+                if tokio::signal::ctrl_c().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let print = crate::cli::tool_call::progress_printer(
+                crate::cli::tool_call::stderr_is_terminal(),
+            );
+            match exchange_line(
+                &mut stream,
+                &req_line,
+                deadline,
+                READ_STALL,
+                first,
+                tokio::signal::ctrl_c(),
+                interrupted,
                 move |line: &str| {
                     if let Some(print) = &print {
                         print(line);
                     }
+                },
+            )
+            .await
+            {
+                Ok(line) => {
+                    exchanged = decode_cli_reply(&line);
+                    break;
                 }
-            },
-        )
-        .await;
+                Err(WireFailed::ClosedBeforeFrame) if attempt == 0 => continue,
+                Err(WireFailed::ClosedBeforeFrame) => break,
+                Err(WireFailed::Failed(failed)) => {
+                    exchanged = Err(failed);
+                    break;
+                }
+            }
+        }
         let (printed, notices) = match exchanged {
             Ok(reply) => (reply.printed, reply.notices),
             Err(Failed::Fallback(reason)) => {
+                self.invalidate_stamps();
                 eprintln!("# octocode: warm server failed ({reason}); running {tool} in process.");
                 return None;
             }
             Err(Failed::Stalled(silence)) => {
-                discard_stalled(&target.socket, bound);
+                discard_stalled(&socket, bound);
                 eprintln!(
                     "# octocode: warm server failed ({}); running {tool} in process.",
                     stalled_reason(silence)
@@ -200,7 +231,7 @@ impl Remote {
         for notice in notices {
             eprintln!("{}", octocode_io::notice::as_note(&notice));
         }
-        Some(Answered::Printed(printed))
+        Some(Answered::Printed(Box::new(printed)))
     }
 }
 
@@ -222,18 +253,26 @@ fn stalled_reason(silence: std::time::Duration) -> String {
     )
 }
 
+struct SessionRoute {
+    socket: PathBuf,
+    identity: String,
+    serves_warm: bool,
+    stamps: ConfigStamps,
+}
+
 /// A resolved way to reach the warm server of one process: where it is,
 /// and the identity every call and request of this process sends. The CLI
 /// makes one for its one call; an MCP server keeps one for its session, so
-/// its calls and its prewarm share one server and one configuration.
+/// its calls and its prewarm share one server and refresh configuration stamps
+/// when `.octocoderc` or `.env` files change on disk.
 pub(in crate::cli) struct Remote {
     target: Target,
+    session: std::sync::Mutex<SessionRoute>,
     /// Starts of the server are one at a time: the calls that wait find it
     /// started instead of each launching another.
     starting: tokio::sync::Mutex<()>,
-    /// A start failed: this process runs in process from now on, so no call
-    /// launches a server that cannot serve again.
-    unserved: std::sync::atomic::AtomicBool,
+    /// Cooldown deadline after a transient warm-server startup failure.
+    cooldown_until: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 /// What a server made of an MCP call.
@@ -248,33 +287,129 @@ pub(in crate::cli) enum Warm {
 }
 
 impl Remote {
-    /// The server reachable from this process for `surface`, or `None`
-    /// when it must not be used ([`target`]).
-    pub(in crate::cli) fn resolve(
-        surface: Surface,
+    /// Resolve a CLI warm route, suppressing `warm server unavailable` stderr
+    /// under `--json`.
+    pub(in crate::cli) fn resolve_cli(
         loaded: &mut Option<octocode_runtime_base::config::ConfigInput>,
+        json_out: bool,
     ) -> Option<Self> {
+        Self::from_target(target_with_mode(Surface::Cli, loaded, json_out)?)
+    }
+
+    /// Reuse the MCP server's already-loaded
+    /// [`ConfigOutput`](octocode_runtime_base::config::ConfigOutput) without
+    /// reading or parsing the 4 configuration files a second time.
+    pub(in crate::cli) fn resolve_mcp_with_config(
+        config: &octocode_runtime_base::config::ConfigOutput,
+    ) -> Option<Self> {
+        Self::from_target(target_from_mcp_config(config)?)
+    }
+
+    fn from_target(target: Target) -> Option<Self> {
+        let stamps = ConfigStamps::capture(&target.config.home, Some(&target.cwd));
+        let session = SessionRoute {
+            socket: target.socket.clone(),
+            identity: target.identity.clone(),
+            serves_warm: true,
+            stamps,
+        };
         Some(Self {
-            target: target(surface, loaded)?,
+            target,
+            session: std::sync::Mutex::new(session),
             starting: tokio::sync::Mutex::new(()),
-            unserved: std::sync::atomic::AtomicBool::new(false),
+            cooldown_until: std::sync::Mutex::new(None),
         })
     }
 
+    pub(super) fn in_cooldown_at(&self, now: std::time::Instant) -> bool {
+        let mut guard = self
+            .cooldown_until
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match *guard {
+            Some(until) if now < until => true,
+            Some(_) => {
+                *guard = None;
+                false
+            }
+            None => false,
+        }
+    }
+
+    pub(super) fn enter_cooldown_at(&self, now: std::time::Instant) {
+        let mut guard = self
+            .cooldown_until
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(now + UNAVAILABLE_COOLDOWN);
+    }
+
+    fn invalidate_stamps(&self) {
+        let mut session = self
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        session.stamps.invalidate();
+    }
+
+    /// Cheap `symlink_metadata` check across the 4 config files; recomputes
+    /// `acquire_config_input` + `resolve_config` only when a file stamp changed.
+    fn current_route(&self) -> Option<(PathBuf, String)> {
+        use octocode_runtime_base::config::{acquire_config_input, resolve_config};
+        let mut session = self
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if session.stamps.is_fresh() {
+            return session
+                .serves_warm
+                .then(|| (session.socket.clone(), session.identity.clone()));
+        }
+        let input = acquire_config_input(
+            self.target.env.clone(),
+            self.target.cwd.clone(),
+            self.target.os_home.clone(),
+            self.target.surface.runtime(),
+        );
+        let config = resolve_config(&input);
+        session.stamps = ConfigStamps::capture(&config.home, Some(&self.target.cwd));
+        session.serves_warm = serves_warm(&config.resolved);
+        if !session.serves_warm {
+            return None;
+        }
+        session.identity = call_identity(&config);
+        let key = server_key(
+            &self.target.startup_exe,
+            &self.target.workspace,
+            &format!("{}\n{}", self.target.process, config_access(&input)),
+        );
+        if let Ok(socket) = socket_for(&key) {
+            session.socket = socket;
+        }
+        Some((session.socket.clone(), session.identity.clone()))
+    }
+
     /// A connection to the server, started when none answers; `cancel`
-    /// stops the wait for a start.
+    /// stops the wait for a start. Refuses to respawn `current_exe()` if the
+    /// binary on disk changed since startup.
     async fn connect_or_start(
         &self,
+        socket: &Path,
         cancel: impl std::future::Future<Output = ()>,
     ) -> Result<tokio::net::UnixStream, Unstarted> {
-        if let Some(stream) = connect(&self.target.socket).await {
+        if let Some(stream) = connect(socket).await {
             return Ok(stream);
         }
         let _starting = self.starting.lock().await;
-        if let Some(stream) = connect(&self.target.socket).await {
+        if let Some(stream) = connect(socket).await {
             return Ok(stream);
         }
-        start(&self.target.socket, &self.target.workspace, cancel).await
+        if exe_identity().as_deref() != Some(self.target.startup_exe.as_str()) {
+            return Err(Unstarted::Unavailable(
+                "octocode-mcp binary changed on disk since startup".to_owned(),
+            ));
+        }
+        start(socket, &self.target.workspace, cancel).await
     }
 
     /// Run the MCP call `tool` on the server. `cancelled` cancels it there;
@@ -286,65 +421,91 @@ impl Remote {
         input: &Value,
         cancelled: &tokio_util::sync::CancellationToken,
     ) -> Warm {
-        use std::sync::atomic::Ordering::Relaxed;
-        if self.unserved.load(Relaxed) {
+        if self.in_cooldown_at(std::time::Instant::now()) {
             return Warm::InProcess(None);
         }
-        let mut stream = match self.connect_or_start(std::future::pending::<()>()).await {
-            Ok(stream) => stream,
-            Err(Unstarted::Unavailable(reason)) => {
-                self.unserved.store(true, Relaxed);
-                return Warm::InProcess(Some(format!(
-                    "warm server did not start ({reason}); running {tool} in process"
-                )));
-            }
-            Err(Unstarted::Cancelled) => return Warm::InProcess(None),
+        let Some((socket, identity)) = self.current_route() else {
+            return Warm::InProcess(None);
         };
         let target = &self.target;
-        let bound = socket_identity(&target.socket);
         let request = Request {
             tool,
             input,
             json_out: true,
             cwd: &target.cwd,
             env: &target.env,
-            identity: &target.identity,
+            identity: &identity,
             process: &target.process,
             surface: Surface::Mcp,
         };
-        let listener = octocode_io::notice::Scope::current().and_then(|scope| scope.progress());
-        let exchanged = exchange_value(
-            &mut stream,
-            &request.line(),
-            reply_deadline(),
-            READ_STALL,
-            cancelled.cancelled(),
-            std::future::pending::<()>(),
-            || {},
-            move |line: &str| {
-                if let Some(listener) = &listener {
-                    listener(line);
+        let req_line = request.line();
+        let mut bound = None;
+        let mut raw_outcome = Err(Failed::Fallback(
+            "it closed without a reply, or the reply was over the size limit".to_owned(),
+        ));
+        for attempt in 0..2 {
+            let mut stream = match self
+                .connect_or_start(&socket, std::future::pending::<()>())
+                .await
+            {
+                Ok(stream) => stream,
+                Err(Unstarted::Unavailable(reason)) => {
+                    self.enter_cooldown_at(std::time::Instant::now());
+                    return Warm::InProcess(Some(format!(
+                        "warm server did not start ({reason}); running {tool} in process"
+                    )));
                 }
-            },
-        )
-        .await;
-        match exchanged {
-            Ok(reply) => mcp_answer(&reply).unwrap_or_else(|| {
-                Warm::InProcess(Some(format!(
-                    "warm server sent no MCP result for {tool}; running it in process"
-                )))
-            }),
+                Err(Unstarted::Cancelled) => return Warm::InProcess(None),
+            };
+            bound = socket_identity(&socket);
+            let listener = octocode_io::notice::Scope::current().and_then(|scope| scope.progress());
+            match exchange_line(
+                &mut stream,
+                &req_line,
+                reply_deadline(),
+                READ_STALL,
+                cancelled.cancelled(),
+                std::future::pending::<()>(),
+                || {},
+                move |line: &str| {
+                    if let Some(listener) = &listener {
+                        listener(line);
+                    }
+                },
+            )
+            .await
+            {
+                Ok(line) => {
+                    raw_outcome = mcp_answer_from_line(&line);
+                    break;
+                }
+                Err(WireFailed::ClosedBeforeFrame) if attempt == 0 => continue,
+                Err(WireFailed::ClosedBeforeFrame) => break,
+                Err(WireFailed::Failed(failed)) => {
+                    raw_outcome = Err(failed);
+                    break;
+                }
+            }
+        }
+        match raw_outcome {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Warm::InProcess(Some(format!(
+                "warm server sent no MCP result for {tool}; running it in process"
+            ))),
             Err(Failed::Interrupted(_)) => Warm::Ended(RuntimeError {
                 code: ErrorCode::Cancelled,
                 message: "Request cancelled".to_owned(),
                 payload: None,
                 validation_issues: None,
             }),
-            Err(Failed::Fallback(reason)) => Warm::InProcess(Some(format!(
-                "warm server failed ({reason}); running {tool} in process"
-            ))),
+            Err(Failed::Fallback(reason)) => {
+                self.invalidate_stamps();
+                Warm::InProcess(Some(format!(
+                    "warm server failed ({reason}); running {tool} in process"
+                )))
+            }
             Err(Failed::Stalled(silence)) => {
-                discard_stalled(&target.socket, bound);
+                discard_stalled(&socket, bound);
                 Warm::InProcess(Some(format!(
                     "warm server failed ({}); running {tool} in process",
                     stalled_reason(silence)
@@ -362,58 +523,113 @@ impl Remote {
     /// start per top language, in the shared pool). `Err` (the reason): no
     /// server did it, so the caller warms its own.
     pub(in crate::cli) async fn prewarm(&self) -> Result<(), String> {
-        use std::sync::atomic::Ordering::Relaxed;
-        if self.unserved.load(Relaxed) {
+        if self.in_cooldown_at(std::time::Instant::now()) {
             return Err("no warm server".into());
         }
-        let mut stream = match self.connect_or_start(std::future::pending::<()>()).await {
-            Ok(stream) => stream,
-            Err(Unstarted::Unavailable(reason)) => {
-                self.unserved.store(true, Relaxed);
-                return Err(format!("warm server did not start ({reason})"));
-            }
-            Err(Unstarted::Cancelled) => return Err("cancelled".into()),
+        let Some((socket, identity)) = self.current_route() else {
+            return Err("no warm server".into());
         };
         let target = &self.target;
-        let bound = socket_identity(&target.socket);
         let line = request_line(&json!({
             PREWARM: true,
             "surface": Surface::Mcp.as_str(),
             "cwd": target.cwd,
             "env": target.env,
-            "identity": target.identity,
+            "identity": identity,
             "process": target.process,
         }));
-        exchange_value(
-            &mut stream,
-            &line,
-            reply_deadline(),
-            READ_STALL,
-            std::future::pending::<()>(),
-            std::future::pending::<()>(),
-            || {},
-            |_| {},
-        )
-        .await
-        .map(|_| ())
-        .map_err(|failed| {
-            if let Failed::Stalled(silence) = failed {
-                discard_stalled(&target.socket, bound);
-                return stalled_reason(silence);
+        for attempt in 0..2 {
+            let mut stream = match self
+                .connect_or_start(&socket, std::future::pending::<()>())
+                .await
+            {
+                Ok(stream) => stream,
+                Err(Unstarted::Unavailable(reason)) => {
+                    self.enter_cooldown_at(std::time::Instant::now());
+                    return Err(format!("warm server did not start ({reason})"));
+                }
+                Err(Unstarted::Cancelled) => return Err("cancelled".into()),
+            };
+            let bound = socket_identity(&socket);
+            match exchange_line(
+                &mut stream,
+                &line,
+                reply_deadline(),
+                READ_STALL,
+                std::future::pending::<()>(),
+                std::future::pending::<()>(),
+                || {},
+                |_| {},
+            )
+            .await
+            {
+                Ok(reply_line) => {
+                    let parsed = serde_json::from_str::<Value>(&reply_line)
+                        .map_err(|_| "the reply was not JSON".to_owned())?;
+                    if let Some(reason) = parsed.get("fallback").and_then(Value::as_str) {
+                        self.invalidate_stamps();
+                        return Err(reason.to_owned());
+                    }
+                    return Ok(());
+                }
+                Err(WireFailed::ClosedBeforeFrame) if attempt == 0 => continue,
+                Err(WireFailed::ClosedBeforeFrame) => {
+                    return Err("warm server closed before replying".into());
+                }
+                Err(WireFailed::Failed(failed)) => {
+                    if let Failed::Stalled(silence) = failed {
+                        discard_stalled(&socket, bound);
+                        return Err(stalled_reason(silence));
+                    }
+                    return Err(format!("{failed:?}"));
+                }
             }
-            format!("{failed:?}")
-        })
+        }
+        Err("warm server closed before replying".into())
     }
+}
+
+/// Fast-path MCP reply line decoder: extracts raw JSON payloads without
+/// `serde_json::Value` tree parsing or re-serialization, falling back to
+/// `Value` parsing for text-format replies, `mcpError`, or `fallback`.
+fn mcp_answer_from_line(line: &str) -> Result<Option<Warm>, Failed> {
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    if let Some(rest) = trimmed
+        .strip_prefix("{\"mcp\":{\"isError\":false,\"raw\":")
+        .and_then(|body| body.strip_suffix("}}"))
+    {
+        return Ok(Some(Warm::Answered(McpResult {
+            text: rest.to_owned(),
+            is_error: false,
+        })));
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("{\"mcp\":{\"isError\":true,\"raw\":")
+        .and_then(|body| body.strip_suffix("}}"))
+    {
+        return Ok(Some(Warm::Answered(McpResult {
+            text: rest.to_owned(),
+            is_error: true,
+        })));
+    }
+    let parsed = serde_json::from_str::<Value>(line)
+        .map_err(|_| Failed::Fallback("the reply was not JSON".to_owned()))?;
+    if let Some(reason) = parsed.get("fallback").and_then(Value::as_str) {
+        return Err(Failed::Fallback(reason.to_owned()));
+    }
+    Ok(mcp_answer(&parsed))
 }
 
 /// An MCP reply line as the call's answer; `None` when it is neither a
 /// result nor a protocol error.
 fn mcp_answer(reply: &Value) -> Option<Warm> {
     if let Some(result) = reply.get(MCP) {
-        return Some(Warm::Answered(McpResult {
-            text: result.get("text")?.as_str()?.to_owned(),
-            is_error: result.get("isError")?.as_bool()?,
-        }));
+        let is_error = result.get("isError")?.as_bool()?;
+        let text = match result.get("text").and_then(Value::as_str) {
+            Some(text) => text.to_owned(),
+            None => serde_json::to_string(result.get("raw")?).ok()?,
+        };
+        return Some(Warm::Answered(McpResult { text, is_error }));
     }
     let error = reply.get(MCP_ERROR)?;
     Some(Warm::Ended(RuntimeError {
@@ -483,6 +699,9 @@ pub(super) struct Target {
     pub(super) cwd: PathBuf,
     /// The directory a newly started server runs in.
     pub(super) workspace: PathBuf,
+    pub(super) os_home: PathBuf,
+    pub(super) surface: Surface,
+    pub(super) startup_exe: String,
     pub(super) env: BTreeMap<String, String>,
     pub(super) identity: String,
     pub(super) process: String,
@@ -490,42 +709,45 @@ pub(super) struct Target {
     pub(super) config: octocode_runtime_base::config::ConfigOutput,
 }
 
-/// The server for this call, or `None` when it must not be used: memory
-/// storage (by choice, silent), a sandbox whose profile the OS cannot
-/// identify ([`super::sandbox::identifiable`], silent: the call keeps its own
-/// sandbox in process), or a location that is unsafe or too long for a
-/// socket (stated on stderr, then in process). `loaded` then holds the
-/// config files read for it, unless the working directory was reached through
-/// a symbolic link: the in-process runtime keys files by the directory as given.
-pub(super) fn target(
+/// Whether a call may run on a warm server, which keeps what one call computed
+/// for the next: storage persists and caching is on (`storage.cache`). With
+/// either off the call runs in process, starting and reusing no server.
+pub(super) fn serves_warm(resolved: &octocode_runtime_base::config::ResolvedConfig) -> bool {
+    use octocode_runtime_base::config::{is_cache_enabled, is_persistent_storage_enabled};
+    is_persistent_storage_enabled(resolved) && is_cache_enabled(resolved)
+}
+
+fn target_with_mode(
     surface: Surface,
     loaded: &mut Option<octocode_runtime_base::config::ConfigInput>,
+    json_out: bool,
 ) -> Option<Target> {
-    use octocode_runtime_base::config::{
-        acquire_config_input, is_persistent_storage_enabled, resolve_config,
-    };
+    use octocode_runtime_base::config::{acquire_config_input, resolve_config};
     let given = std::env::current_dir().ok()?;
     let cwd = same_dir_form(&given);
     let os_home = std::env::home_dir()?;
     let env = served_env(octocode_io::env::vars_lossy());
-    let input = acquire_config_input(env.clone(), cwd.clone(), os_home, surface.runtime());
+    let input = acquire_config_input(env.clone(), cwd.clone(), os_home.clone(), surface.runtime());
     let config = resolve_config(&input);
-    if !is_persistent_storage_enabled(&config.resolved) || !super::sandbox::identifiable() {
+    if !serves_warm(&config.resolved) || !super::sandbox::identifiable() {
         *loaded = (given == cwd).then_some(input);
         return None;
     }
     let identity = call_identity(&config);
     let process = process_identity(&env);
     let workspace = workspace_of(&cwd);
+    let startup_exe = exe_identity()?;
     let key = server_key(
-        &exe_identity()?,
+        &startup_exe,
         &workspace,
         &format!("{process}\n{}", config_access(&input)),
     );
-    let socket = match socket_in(&std::env::temp_dir(), &key) {
+    let socket = match socket_for(&key) {
         Ok(socket) => socket,
         Err(reason) => {
-            eprintln!("octocode: warm server unavailable ({reason}); running in process.");
+            if surface == Surface::Cli && !json_out {
+                eprintln!("# octocode: warm server unavailable ({reason}); running in process.");
+            }
             *loaded = (given == cwd).then_some(input);
             return None;
         }
@@ -534,10 +756,46 @@ pub(super) fn target(
         socket,
         cwd,
         workspace,
+        os_home,
+        surface,
+        startup_exe,
         env,
         identity,
         process,
         config,
+    })
+}
+
+fn target_from_mcp_config(config: &octocode_runtime_base::config::ConfigOutput) -> Option<Target> {
+    let given = std::env::current_dir().ok()?;
+    let cwd = same_dir_form(&given);
+    if given != cwd {
+        return target_with_mode(Surface::Mcp, &mut None, true);
+    }
+    if !serves_warm(&config.resolved) || !super::sandbox::identifiable() {
+        return None;
+    }
+    let os_home = std::env::home_dir()?;
+    let env = served_env(octocode_io::env::vars_lossy());
+    let identity = call_identity(config);
+    let process = process_identity(&env);
+    let workspace = workspace_of(&cwd);
+    let startup_exe = exe_identity()?;
+    let stamps = ConfigStamps::capture(&config.home, Some(&cwd));
+    let access = config_access_from_stamps(&stamps, &cwd, &os_home);
+    let key = server_key(&startup_exe, &workspace, &format!("{process}\n{access}"));
+    let socket = socket_for(&key).ok()?;
+    Some(Target {
+        socket,
+        cwd,
+        workspace,
+        os_home,
+        surface: Surface::Mcp,
+        startup_exe,
+        env,
+        identity,
+        process,
+        config: config.clone(),
     })
 }
 
@@ -555,8 +813,38 @@ async fn within<T>(
     }
 }
 
+enum WireFailed {
+    /// Socket closed with 0 bytes before any frame arrived (for a normal-sized
+    /// request), so a caller may retry `connect_or_start` once.
+    ClosedBeforeFrame,
+    Failed(Failed),
+}
+
+fn decode_cli_reply(line: &str) -> Result<Reply, Failed> {
+    let fallback = |reason: &str| Failed::Fallback(reason.to_owned());
+    let reply =
+        serde_json::from_str::<Value>(line).map_err(|_| fallback("the reply was not JSON"))?;
+    if let Some(reason) = reply.get("fallback").and_then(Value::as_str) {
+        return Err(fallback(reason));
+    }
+    let notices = reply["notices"]
+        .as_array()
+        .map(|notices| {
+            notices
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let printed =
+        Printed::from_json(reply).ok_or_else(|| fallback("the reply was not a printed call"))?;
+    Ok(Reply { printed, notices })
+}
+
 /// Send one request and read the printed call back: [`exchange_value`]
 /// decoded as a CLI reply.
+#[cfg(test)]
 pub(super) async fn exchange(
     stream: &mut tokio::net::UnixStream,
     request: &Request<'_>,
@@ -593,6 +881,77 @@ pub(super) async fn exchange(
     Ok(Reply { printed, notices })
 }
 
+async fn exchange_line(
+    stream: &mut tokio::net::UnixStream,
+    line: &str,
+    deadline: Option<std::time::Duration>,
+    silence: std::time::Duration,
+    first: impl std::future::Future<Output = ()>,
+    second: impl std::future::Future,
+    interrupted: impl FnOnce(),
+    mut progress: impl FnMut(&str),
+) -> Result<String, WireFailed> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+    let can_retry_eof = line.len() as u64 <= MAX_REQUEST_BYTES;
+    let (read, mut write) = stream.split();
+    if let Err(error) = write.write_all(line.as_bytes()).await {
+        return Err(if can_retry_eof {
+            WireFailed::ClosedBeforeFrame
+        } else {
+            WireFailed::Failed(Failed::Fallback(format!("request not sent: {error}")))
+        });
+    }
+    let mut reader = BufReader::new(read);
+    let mut saw_frame = false;
+    // Frames come first, one per line; the line that is not one is the
+    // reply. The deadline covers the whole wait, frames included; the
+    // silence, each line.
+    let awaited = async {
+        loop {
+            let next = read_line_bounded(&mut reader, MAX_RESPONSE_BYTES);
+            let Some(frame_line) =
+                tokio::time::timeout_at(tokio::time::Instant::now() + silence, next)
+                    .await
+                    .map_err(|_| Failed::Stalled(silence))?
+            else {
+                return Err(Failed::Fallback(
+                    "it closed without a reply, or the reply was over the size limit".to_owned(),
+                ));
+            };
+            saw_frame = true;
+            let trimmed = frame_line.trim_start();
+            if trimmed.starts_with("{\"mcp\":") || trimmed.starts_with("{\"mcpError\":") {
+                break Ok::<String, Failed>(frame_line);
+            }
+            let parsed = serde_json::from_str::<Value>(&frame_line)
+                .map_err(|_| Failed::Fallback("the reply was not JSON".to_owned()))?;
+            if let Some(text) = parsed.get(PROGRESS).and_then(Value::as_str) {
+                progress(text);
+            } else if parsed.get(ALIVE).is_none() {
+                break Ok::<String, Failed>(frame_line);
+            }
+        }
+    };
+    tokio::select! {
+        awaited = within(deadline, awaited) => match awaited {
+            Ok(reply_line) => Ok(reply_line),
+            Err(Failed::Fallback(_)) if !saw_frame && can_retry_eof => Err(WireFailed::ClosedBeforeFrame),
+            Err(failed) => Err(WireFailed::Failed(failed)),
+        },
+        () = first => {
+            interrupted();
+            let _ = write.shutdown().await;
+            let finished = async {
+                let mut rest = (&mut reader).take(MAX_RESPONSE_BYTES);
+                let _ = tokio::io::copy(&mut rest, &mut tokio::io::sink()).await;
+            };
+            Err(WireFailed::Failed(Failed::Interrupted(
+                crate::cli::tool_call::drain_after_interrupt(finished, second).await,
+            )))
+        }
+    }
+}
+
 /// Send the request `line` and read the reply line back within `deadline`,
 /// or with none for as long as the server keeps the connection and says
 /// something at least each `silence`: progress and heartbeat frames count,
@@ -602,6 +961,7 @@ pub(super) async fn exchange(
 /// cancels), then waits for the server to finish unless `second` arrives
 /// first. Each progress frame the server sends while the call runs goes to
 /// `progress` as it arrives. A `fallback` reply is [`Failed::Fallback`].
+#[cfg(test)]
 pub(super) async fn exchange_value(
     stream: &mut tokio::net::UnixStream,
     line: &str,
@@ -610,51 +970,31 @@ pub(super) async fn exchange_value(
     first: impl std::future::Future<Output = ()>,
     second: impl std::future::Future,
     interrupted: impl FnOnce(),
-    mut progress: impl FnMut(&str),
+    progress: impl FnMut(&str),
 ) -> Result<Value, Failed> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
     let fallback = |reason: &str| Failed::Fallback(reason.to_owned());
-    let (read, mut write) = stream.split();
-    write
-        .write_all(line.as_bytes())
-        .await
-        .map_err(|error| Failed::Fallback(format!("request not sent: {error}")))?;
-    let mut reader = BufReader::new(read);
-    // Frames come first, one per line; the line that is not one is the
-    // reply. The deadline covers the whole wait, frames included; the
-    // silence, each line.
-    let awaited = async {
-        loop {
-            let next = read_line_bounded(&mut reader, MAX_RESPONSE_BYTES);
-            let line = tokio::time::timeout_at(tokio::time::Instant::now() + silence, next)
-                .await
-                .map_err(|_| Failed::Stalled(silence))?
-                .ok_or_else(|| {
-                    fallback("it closed without a reply, or the reply was over the size limit")
-                })?;
-            let parsed = serde_json::from_str::<Value>(&line)
-                .map_err(|_| fallback("the reply was not JSON"))?;
-            if let Some(text) = parsed.get(PROGRESS).and_then(Value::as_str) {
-                progress(text);
-            } else if parsed.get(ALIVE).is_none() {
-                break Ok::<Value, Failed>(parsed);
-            }
-        }
-    };
-    let reply = tokio::select! {
-        awaited = within(deadline, awaited) => awaited?,
-        () = first => {
-            interrupted();
-            let _ = write.shutdown().await;
-            let finished = async {
-                let mut rest = (&mut reader).take(MAX_RESPONSE_BYTES);
-                let _ = tokio::io::copy(&mut rest, &mut tokio::io::sink()).await;
-            };
-            return Err(Failed::Interrupted(
-                crate::cli::tool_call::drain_after_interrupt(finished, second).await,
+    let reply_line = match exchange_line(
+        stream,
+        line,
+        deadline,
+        silence,
+        first,
+        second,
+        interrupted,
+        progress,
+    )
+    .await
+    {
+        Ok(line) => line,
+        Err(WireFailed::ClosedBeforeFrame) => {
+            return Err(fallback(
+                "it closed without a reply, or the reply was over the size limit",
             ));
         }
+        Err(WireFailed::Failed(failed)) => return Err(failed),
     };
+    let reply = serde_json::from_str::<Value>(&reply_line)
+        .map_err(|_| fallback("the reply was not JSON"))?;
     if let Some(reason) = reply.get("fallback").and_then(Value::as_str) {
         return Err(fallback(reason));
     }

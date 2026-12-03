@@ -18,7 +18,7 @@ pub use edit::{
     backup_path, config_revision, edit_scoped_env, read_private_config, replace_private_config,
     validate_env_edit,
 };
-pub use json_edit::{edit_config_json, parse_config_json};
+pub use json_edit::{JsonEditError, edit_config_json, parse_config_json};
 pub(crate) use loader::load_config;
 pub use manage::{SettingEdit, edit_setting, inspect_management};
 pub use report::{SettingReport, known_env_report, setting_report, setting_reports};
@@ -26,7 +26,8 @@ pub(crate) use resolver::get_config_value;
 #[cfg(test)]
 pub(crate) use resolver::resolve_sections;
 pub use resolver::{
-    inspector_data, is_persistent_storage_enabled, resolve_config, saves_local_results,
+    inspector_data, is_cache_enabled, is_persistent_storage_enabled, resolve_config,
+    saves_cached_local_results, saves_local_results,
 };
 pub use types::*;
 

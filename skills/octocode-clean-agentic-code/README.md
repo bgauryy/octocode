@@ -19,7 +19,7 @@ The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, w
 - "Find unused dependencies in this package."
 - "Trim unused rules from our agent instructions without changing behavior."
 
-For a cleanup that changes how an agent behaves, use `octocode-agentic`. For an unresolved design choice, use `octocode-engineer`. For skill packaging or activation, use `octocode-skills`.
+For a cleanup that changes how an agent behaves, use `octocode-agentic`. For an unresolved design choice, use `octocode-engineer`. To audit, package or sync an Agent Skill folder, use `octocode-skills`.
 
 ## Install
 

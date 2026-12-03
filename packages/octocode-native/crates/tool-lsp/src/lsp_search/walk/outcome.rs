@@ -2,7 +2,7 @@
 //! resumable continuations, and omitted results.
 
 use super::public::{public_edge, public_via};
-use super::{Expansion, HierarchyWalk, MAX_HIERARCHY_FAN_OUT, MAX_HIERARCHY_NODES};
+use super::{Expansion, HierarchyBounds, HierarchyWalk};
 use crate::lsp_search::failure::{LspFailure, partial_with_related_rerun};
 use crate::lsp_search::test_scope;
 use crate::lsp_search::{LspSearchQuery, Op, lsp_search_query};
@@ -123,7 +123,7 @@ fn shown_word(paths: &PathPolicy, piece: &str) -> String {
 /// `next.continueWalk` that re-anchors on the first parent whose children
 /// were dropped, and `next.continueWalk2…N` for every other such parent
 /// (every page walks the same graph, so earlier pages would repeat them). A
-/// node whose results were cut to [`MAX_HIERARCHY_FAN_OUT`] resumes the same
+/// node whose results were cut to [`super::MAX_HIERARCHY_FAN_OUT`] resumes the same
 /// way: re-anchored, it lists every result. A walk whose last level the
 /// row's scope left out whole leads to the call that lists it
 /// ([`offer_excluded_frontier`]).
@@ -358,6 +358,11 @@ fn limit_warnings(
     let unexpanded_nodes = total(|walk| walk.unexpanded_nodes);
     let fan_out_capped = total(|walk| walk.fan_out_capped.len());
     let candidate_capped = total(|walk| walk.candidate_capped.len());
+    let bounds = walks
+        .first()
+        .map_or_else(HierarchyBounds::default, |(_, walk)| walk.bounds);
+    let max_nodes = bounds.max_nodes;
+    let max_fan_out = bounds.max_fan_out;
     let mut limits = Vec::new();
     let mut cut = Vec::new();
     if dropped_edges > 0 {
@@ -376,7 +381,7 @@ fn limit_warnings(
         limits.push((
             octocode_runtime_base::response::paging::PartialReason::HierarchyNodeLimit,
             format!(
-                "Stopped at {MAX_HIERARCHY_NODES} hierarchy nodes: {}; {} left unexpanded {listed}.",
+                "Stopped at {max_nodes} hierarchy nodes: {}; {} left unexpanded {listed}.",
                 cut.join(" and "),
                 octocode_engine::text::counted(parents, "parent", "parents")
             ),
@@ -388,7 +393,7 @@ fn limit_warnings(
         limits.push((
             octocode_runtime_base::response::paging::PartialReason::HierarchyFanOutLimit,
             format!(
-                "Kept the first {MAX_HIERARCHY_FAN_OUT} results of {fan_out_capped} node(s) below the anchor {listed}; each resumes as the anchor of its continuation, which lists every result."
+                "Kept the first {max_fan_out} results of {fan_out_capped} node(s) below the anchor {listed}; each resumes as the anchor of its continuation, which lists every result."
             ),
         ));
     }
@@ -396,7 +401,7 @@ fn limit_warnings(
         limits.push((
             octocode_runtime_base::response::paging::PartialReason::HierarchyCandidateLimit,
             format!(
-                "Checked the first {MAX_HIERARCHY_NODES} implementation candidates of {candidate_capped} type(s) below the anchor {listed}; each resumes as the anchor of its continuation, whose candidates page by window."
+                "Checked the first {max_nodes} implementation candidates of {candidate_capped} type(s) below the anchor {listed}; each resumes as the anchor of its continuation, whose candidates page by window."
             ),
         ));
     }

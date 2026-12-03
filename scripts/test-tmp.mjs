@@ -1,81 +1,46 @@
 #!/usr/bin/env node
-// Runs one test command with every temp file under the repo, never the OS temp dir.
+// Runs one test command with every temp file under <repo>/.octocode/tmp/t/<pkg>-<pid>,
+// never the OS temp dir. When <repo> is too deep for Unix domain sockets (sockaddr_un),
+// TMPDIR/TMP/TEMP point to a short <home>/.octocode/tmp/t/<hash>-<pid> symlink into that root.
 // Usage, from a package directory: node ../../scripts/test-tmp.mjs <command> [args...]
-//
-// The run gets a private root, <repo>/.octocode/tmp/t/<package>-<pid> (gitignored), as
-// TMPDIR, TMP and TEMP (and MAC_CHROMIUM_TMPDIR on macOS: Chrome reads that, not TMPDIR, for
-// its SingletonSocket and temp files there). Node's os.tmpdir() and Rust's temp_dir() read
-// these on every call, and children inherit them, so every mkdtemp(join(tmpdir(), ...))
-// follows without touching its call site. When the command ends (pass, fail or signal) the
-// processes still working inside the root are stopped and the root is removed; the wrapper
-// exits with the command's code, or dies of the command's signal. Only SIGKILL of the
-// wrapper itself leaves a root behind.
-//
-// Inside the repo, the root must still look like the OS temp dir to what runs in it: an empty
-// package.json keeps the repo's package scope ("type": "module") from turning a CommonJS
-// script written there into ESM, and GIT_CEILING_DIRECTORIES keeps git from finding the repo.
-// Code that walks up to `.git` itself still finds this repo, so a suite whose code does that
-// (agents-communication's coordinationScope) cannot run under this wrapper.
-//
-// A Unix socket path must fit sockaddr_un: 104 bytes with its NUL on macOS (Linux allows
-// 108). The sockets tests make under the root (socketSuffixes) are checked before anything
-// is created, and a checkout too deep for them is refused, never sent back to the OS temp dir.
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { constants } from 'node:os';
+import os, { constants } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-/** The variables that name the temp dir, for Node, Rust, POSIX tools, Windows and Chrome on macOS. */
 export const ENV_NAMES = [
   'TMPDIR',
   'TMP',
   'TEMP',
   ...(process.platform === 'darwin' ? ['MAC_CHROMIUM_TMPDIR'] : []),
 ];
-/** sockaddr_un's path size on macOS, NUL included; the smallest of the platforms tests run on. */
-export const SOCKET_PATH_MAX = 104;
-/** The package folder's name in the root is cut to this many characters: each one comes off the socket budget. */
+export const socketPathMax = (platform = process.platform) =>
+  platform === 'darwin' || platform.endsWith('bsd') ? 104 : 108;
+export const SOCKET_PATH_MAX = socketPathMax();
+
 const NAME_LENGTH = 8;
-/** How long a process left in the root gets to exit on SIGTERM before SIGKILL. */
 const GRACE_MS = 2000;
 const FORWARDED = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
-/** The sockets tests put under the temp root, each at its longest. */
-export function socketSuffixes(uid) {
-  return [
-    // packages/octocode-native/crates/cli/src/cli/serve/unix/sockets.rs: <tmp>/octocode-<uid>/serve-<16 hex>.sock
-    {
-      owner: 'octocode-mcp serve',
-      suffix: `/octocode-${uid}/serve-${'0'.repeat(16)}.sock`,
-    },
-    // Chrome's process singleton, as measured on macOS: <MAC_CHROMIUM_TMPDIR>/com.google.Chrome.XXXXXX/SingletonSocket
-    {
-      owner: 'Chrome',
-      suffix: '/com.google.Chrome.XXXXXX/SingletonSocket',
-    },
-  ];
-}
+/** Bytes needed under TMPDIR for nested per-user/browser sockets plus trailing NUL. */
+export const socketReserve = (uid = 0) =>
+  Math.max(42, 39 + Buffer.byteLength(String(uid)));
 
-/** Why `root` cannot hold the test sockets, or null when every one fits. */
-export function socketProblem(root, uid) {
-  const worst = socketSuffixes(uid)
-    .map(({ owner, suffix }) => ({ owner, path: root + suffix }))
-    .reduce((a, b) =>
-      Buffer.byteLength(b.path) > Buffer.byteLength(a.path) ? b : a
-    );
-  const bytes = Buffer.byteLength(worst.path) + 1;
-  if (bytes <= SOCKET_PATH_MAX) return null;
-  const room = SOCKET_PATH_MAX - (bytes - Buffer.byteLength(root));
+/** Null when `root` leaves enough sockaddr_un room, else a diagnostic naming the limit. */
+export function socketProblem(root, uid = 0, max = SOCKET_PATH_MAX) {
+  const reserve = socketReserve(uid);
+  const bytes = Buffer.byteLength(root) + reserve;
+  if (bytes <= max) return null;
   return (
-    `test temp root ${root} is too deep: the ${worst.owner} socket under it, ${worst.path}, ` +
-    `takes ${bytes} bytes with its NUL, over the ${SOCKET_PATH_MAX}-byte sockaddr_un limit (macOS). ` +
-    `Use a checkout whose test root is at most ${room} bytes long.`
+    `test temp root ${root} takes ${bytes} bytes with socket subpath and NUL, ` +
+    `over the ${max}-byte sockaddr_un limit (at most ${max - reserve} bytes allowed)`
   );
 }
 
-/** The run's root: <repo>/.octocode/tmp/t/<package folder without octocode-, cut short>-<pid>. */
+/** Physical directory: <repo>/.octocode/tmp/t/<short-package>-<pid>. */
 export function rootFor(repo, cwd, pid) {
   const name =
     path
@@ -86,85 +51,110 @@ export function rootFor(repo, cwd, pid) {
   return path.join(repo, '.octocode', 'tmp', 't', `${name}-${pid}`);
 }
 
-function alive(pid) {
+/** Resolves physical `root`, `exposed` TMPDIR path, and any `problem` once. */
+export function resolveTemp(
+  repo,
+  cwd,
+  pid,
+  {
+    platform = process.platform,
+    uid = platform === 'win32' ? 0 : process.getuid(),
+    home = process.env.HOME || os.homedir(),
+  } = {}
+) {
+  const root = rootFor(repo, cwd, pid);
+  if (platform === 'win32') return { root, exposed: root, problem: null };
+  const max = socketPathMax(platform);
+  const directProblem = socketProblem(root, uid, max);
+  if (!directProblem) return { root, exposed: root, problem: null };
+  if (home) {
+    const tag = createHash('sha256').update(repo).digest('hex').slice(0, 6);
+    const alias = path.join(home, '.octocode', 'tmp', 't', `${tag}-${pid}`);
+    if (!socketProblem(alias, uid, max))
+      return { root, exposed: alias, problem: null };
+  }
+  return { root, exposed: root, problem: directProblem };
+}
+
+const alive = pid => {
   try {
     process.kill(pid, 0);
     return true;
   } catch {
     return false;
   }
+};
+
+function canonicalPrefixes(dirs) {
+  const prefixes = new Set();
+  for (const dir of dirs) {
+    prefixes.add(dir);
+    for (const resolve of [
+      () => fs.realpathSync(dir),
+      () => path.join(fs.realpathSync(path.dirname(dir)), path.basename(dir)),
+    ]) {
+      try {
+        prefixes.add(resolve());
+      } catch {
+        // target or parent not created yet
+      }
+    }
+  }
+  return [...prefixes];
 }
 
-/** Pids of the other processes whose working directory, or a Unix socket, is inside `root` (from lsof). */
-function processesInside(root) {
-  const roots = [root];
-  try {
-    roots.push(fs.realpathSync(root));
-  } catch {
-    return [];
-  }
-  const inside = name =>
-    roots.some(dir => name === dir || name.startsWith(dir + path.sep));
-  // Without -a, lsof lists the union: every cwd and every Unix socket.
+function stopProcessesInside(dirs) {
+  if (process.platform === 'win32' || !fs.existsSync(dirs[0])) return 0;
+  const prefixes = canonicalPrefixes(dirs);
+  const inside = target =>
+    prefixes.some(dir => target === dir || target.startsWith(dir + path.sep));
   const listed = spawnSync('lsof', ['-U', '-d', 'cwd', '-F', 'pn'], {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
   });
-  const found = new Set();
+  const pids = new Set();
   let pid = null;
   for (const line of (listed.stdout ?? '').split('\n')) {
     if (line.startsWith('p')) pid = Number(line.slice(1));
     else if (
       line.startsWith('n') &&
-      pid !== null &&
+      pid &&
       pid !== process.pid &&
       inside(line.slice(1))
     )
-      found.add(pid);
+      pids.add(pid);
   }
-  return [...found];
-}
-
-/** SIGTERM, then SIGKILL after the grace, for each process still working inside `root`. */
-function stopProcessesInside(root) {
-  if (process.platform === 'win32') return 0;
-  const pids = processesInside(root);
-  const signal = (pid, name) => {
+  const signal = (target, sig) => {
     try {
-      process.kill(pid, name);
+      process.kill(target, sig);
     } catch {
-      // already gone
+      // already exited
     }
   };
-  pids.forEach(pid => signal(pid, 'SIGTERM'));
+  const targets = [...pids];
+  targets.forEach(target => signal(target, 'SIGTERM'));
   const pause = new Int32Array(new SharedArrayBuffer(4));
   const deadline = Date.now() + GRACE_MS;
-  while (Date.now() < deadline && pids.some(alive))
+  while (Date.now() < deadline && targets.some(alive))
     Atomics.wait(pause, 0, 0, 50);
-  pids.filter(alive).forEach(pid => signal(pid, 'SIGKILL'));
-  return pids.length;
+  targets.filter(alive).forEach(target => signal(target, 'SIGKILL'));
+  return targets.length;
 }
 
-/** Owner access to every directory under `dir`: a test can leave one at mode 000. */
 function unlock(dir) {
-  let stat;
-  try {
-    stat = fs.lstatSync(dir);
-  } catch {
-    return;
-  }
-  if (!stat.isDirectory()) return;
   fs.chmodSync(dir, 0o700);
-  for (const name of fs.readdirSync(dir)) unlock(path.join(dir, name));
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true }))
+    if (entry.isDirectory()) unlock(path.join(dir, entry.name));
 }
 
-/** Stops what the run left in `root` and removes it; false when it could not be removed. */
-function removeRoot(root) {
-  const stopped = stopProcessesInside(root);
+function removeRoot(root, exposed) {
+  const dirs = root === exposed ? [root] : [root, exposed];
+  const stopped = stopProcessesInside(dirs);
   if (stopped > 0)
     console.error(
       `test-tmp: stopped ${stopped} process(es) the run left in ${root}`
     );
+  if (exposed !== root) fs.rmSync(exposed, { recursive: true, force: true });
   try {
     try {
       fs.rmSync(root, { recursive: true, force: true });
@@ -179,7 +169,6 @@ function removeRoot(root) {
   }
 }
 
-/** Windows runs package bins (.cmd) only through its shell. */
 function spawnCommand(command, args, options) {
   if (process.platform !== 'win32') return spawn(command, args, options);
   const quote = arg =>
@@ -196,30 +185,40 @@ function main(argv) {
     console.error('Usage: node scripts/test-tmp.mjs <command> [args...]');
     process.exit(2);
   }
-  const root = rootFor(REPO, process.cwd(), process.pid);
-  const problem =
-    process.platform === 'win32' ? null : socketProblem(root, process.getuid());
+  const { root, exposed, problem } = resolveTemp(
+    REPO,
+    process.cwd(),
+    process.pid
+  );
   if (problem) {
     console.error(`test-tmp: ${problem}`);
     process.exit(2);
   }
   fs.mkdirSync(path.dirname(root), { recursive: true, mode: 0o700 });
-  // A root with this pid is a leftover of a killed run: no live wrapper owns it.
   fs.rmSync(root, { recursive: true, force: true });
   fs.mkdirSync(root, { mode: 0o700 });
   fs.writeFileSync(path.join(root, 'package.json'), '{}\n');
+  if (exposed !== root) {
+    fs.mkdirSync(path.dirname(exposed), { recursive: true, mode: 0o700 });
+    fs.rmSync(exposed, { recursive: true, force: true });
+    fs.symlinkSync(root, exposed, 'dir');
+  }
 
   const env = { ...process.env };
-  for (const name of ENV_NAMES) env[name] = root;
+  for (const name of ENV_NAMES) env[name] = exposed;
   env.GIT_CEILING_DIRECTORIES = [
-    path.dirname(root),
-    process.env.GIT_CEILING_DIRECTORIES,
+    ...new Set([
+      path.dirname(exposed),
+      path.dirname(root),
+      process.env.GIT_CEILING_DIRECTORIES,
+    ]),
   ]
     .filter(Boolean)
     .join(path.delimiter);
+
   const child = spawnCommand(command, args, { stdio: 'inherit', env });
-  const forward = signal => child.kill(signal);
-  for (const signal of FORWARDED) process.on(signal, forward);
+  const forward = sig => child.kill(sig);
+  for (const sig of FORWARDED) process.on(sig, forward);
 
   let started = true;
   child.once('error', error => {
@@ -227,12 +226,11 @@ function main(argv) {
     console.error(`test-tmp: cannot run ${command}: ${error.message}`);
   });
   child.once('close', (code, signal) => {
-    for (const name of FORWARDED) process.off(name, forward);
-    const removed = removeRoot(root);
+    for (const sig of FORWARDED) process.off(sig, forward);
+    const removed = removeRoot(root, exposed);
     if (!started) process.exit(127);
     if (signal) {
       process.kill(process.pid, signal);
-      // A signal whose default action does not end this process: exit as a shell reports it.
       process.exit(128 + (constants.signals[signal] ?? 0));
     }
     process.exit(code !== 0 ? (code ?? 1) : removed ? 0 : 1);

@@ -95,7 +95,7 @@ pub(super) async fn pull_request(
     if summary && whole_comments.is_none() {
         octocode_runtime_base::response::paging::push_warnings(
             &mut data.data,
-            [octocode_tools_shared::gh_shared::history::WHOLE_COUNT_UNREAD.to_owned()],
+            [crate::gh_shared::history::WHOLE_COUNT_UNREAD.to_owned()],
         );
     }
     if let (Some(head), Some(number)) = (head, gh_get_history_item_query::number(query)) {

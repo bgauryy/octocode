@@ -231,7 +231,7 @@ export class DeliveryClients {
       try {
         store.recordUsage(session, receipt.usage);
       } catch (error) {
-        throw new Transient(`Native delivery completed, but usage audit failed: ${(error as Error).message}`, { cause: error });
+        process.stderr.write(`Communication dispatch usage: ${(error as Error).message}\n`);
       }
     }
     return {

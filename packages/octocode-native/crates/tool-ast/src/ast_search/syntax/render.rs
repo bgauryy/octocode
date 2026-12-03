@@ -158,11 +158,11 @@ fn partial_reason(code: &str) -> Option<octocode_runtime_base::response::paging:
 
 /// One node's line alone, a plain string: what a row is unless provenance
 /// was asked for (only a provenance row has fields beside the line).
-pub(super) fn plain_node_row(n: &octocode_engine::structural::SyntaxTreeNode) -> serde_json::Value {
+pub(super) fn plain_node_row(n: &octocode_syntax::structural::SyntaxTreeNode) -> serde_json::Value {
     serde_json::Value::String(node_line(n))
 }
 
-fn node_line(n: &octocode_engine::structural::SyntaxTreeNode) -> String {
+fn node_line(n: &octocode_syntax::structural::SyntaxTreeNode) -> String {
     node_row(
         n.id,
         (n.field.as_deref(), &n.kind),
@@ -172,7 +172,7 @@ fn node_line(n: &octocode_engine::structural::SyntaxTreeNode) -> String {
     )
 }
 
-pub(super) fn node_page_row(n: &octocode_engine::structural::SyntaxTreeNode) -> serde_json::Value {
+pub(super) fn node_page_row(n: &octocode_syntax::structural::SyntaxTreeNode) -> serde_json::Value {
     let node = node_line(n);
     json!({"node": node, "sourceRange": {"startByte": n.source_span.start_byte, "endByte": n.source_span.end_byte}})
 }

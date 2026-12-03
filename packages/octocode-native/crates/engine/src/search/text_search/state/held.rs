@@ -92,9 +92,37 @@ impl Held {
     }
 
     fn release(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
         self.used.fetch_sub(bytes, Ordering::SeqCst);
         if let Some(shared) = &self.shared {
             shared.give_back(&self.used);
+        }
+    }
+
+    /// Try to draw a `slab` from bytes already reserved in [`Shared`], without
+    /// growing the reservation or raising `exhausted` on a miss.
+    fn try_charge_reserved(&self, slab: usize) -> bool {
+        let Some(shared) = &self.shared else {
+            return false;
+        };
+        if self.exhausted() {
+            return false;
+        }
+        let reserved = shared.reserved.load(Ordering::Relaxed);
+        if self.used.load(Ordering::Relaxed).saturating_add(slab) > reserved {
+            return false;
+        }
+        let after = self
+            .used
+            .fetch_add(slab, Ordering::SeqCst)
+            .saturating_add(slab);
+        if after <= shared.reserved.load(Ordering::SeqCst) && !self.exhausted() {
+            true
+        } else {
+            self.used.fetch_sub(slab, Ordering::SeqCst);
+            false
         }
     }
 
@@ -173,12 +201,17 @@ impl Shared {
     }
 }
 
+/// Per-file local slab drawn from an existing [`RESERVE_STEP`] reservation so
+/// dense files do not bounce `Held::used`'s cache line on every matched line.
+const CHARGE_SLAB: usize = 64 * 1024;
+
 /// What one file's search holds so far, released when its outcome is
 /// dropped unkept (a re-searched prefix, a filtered file) and kept with
 /// its record ([`Self::keep`]).
 pub(in super::super) struct Charge {
     held: std::sync::Arc<Held>,
     bytes: usize,
+    spare: usize,
 }
 
 impl Charge {
@@ -186,24 +219,41 @@ impl Charge {
         Self {
             held: std::sync::Arc::clone(held),
             bytes: 0,
+            spare: 0,
         }
     }
 
     /// Hold `bytes` more; whether the search still fits its bound.
     pub(in super::super) fn add(&mut self, bytes: usize) -> bool {
-        self.bytes = self.bytes.saturating_add(bytes);
-        self.held.charge(bytes)
+        if bytes <= self.spare {
+            self.spare -= bytes;
+            self.bytes = self.bytes.saturating_add(bytes);
+            return !self.held.exhausted();
+        }
+        let need = bytes - self.spare;
+        let slab = need.max(CHARGE_SLAB);
+        if self.held.try_charge_reserved(slab) {
+            self.spare = self.spare + slab - bytes;
+            self.bytes = self.bytes.saturating_add(bytes);
+            return true;
+        }
+        let used_spare = std::mem::take(&mut self.spare);
+        self.bytes = self.bytes.saturating_add(used_spare).saturating_add(need);
+        self.held.charge(need)
     }
 
-    /// The file's record is kept: its bytes stay held for the search.
+    /// The file's record is kept: its bytes stay held for the search, while
+    /// any unused per-file slab is returned.
     pub(in super::super) fn keep(mut self) {
         self.bytes = 0;
+        let unused = std::mem::take(&mut self.spare);
+        self.held.release(unused);
     }
 }
 
 impl Drop for Charge {
     fn drop(&mut self) {
-        self.held.release(self.bytes);
+        self.held.release(self.bytes.saturating_add(self.spare));
     }
 }
 

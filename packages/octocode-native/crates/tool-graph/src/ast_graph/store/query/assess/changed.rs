@@ -90,7 +90,18 @@ pub(super) fn git_changed(
             .map(|path| (path, Change::Added)),
     );
     files.sort();
-    files.dedup_by(|a, b| a.0 == b.0);
+    // A path both deleted from the index since `rev` and recreated as an
+    // untracked file on disk existed at `rev` and exists now: net Modified.
+    files.dedup_by(|a, b| {
+        if a.0 == b.0 {
+            if a.1 != b.1 {
+                b.1 = Change::Modified;
+            }
+            true
+        } else {
+            false
+        }
+    });
     Ok(files)
 }
 
@@ -126,7 +137,20 @@ fn git_output(
     args: &[&str],
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 ) -> Result<octocode_tools_shared::bounded_process::BoundedOutput, GraphOutput> {
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "local git status/diff runs with cleared CALL_ENV allowlist, fsmonitor=false, and hooks disabled via run_bounded"
+        )
+    )]
     let mut command = std::process::Command::new("git");
+    command.env_clear();
+    for key in octocode_engine::process_env::CALL_ENV {
+        if let Some(val) = std::env::var_os(key) {
+            command.env(key, val);
+        }
+    }
     command
         .arg("-C")
         .arg(root)

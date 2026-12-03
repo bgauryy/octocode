@@ -9,7 +9,7 @@ import {
   estimatedTokens,
   PageError,
 } from './paging/index.ts';
-import { sha256 } from './paging/hash.ts';
+import { memoizedGraphDigest, sha256 } from './paging/hash.ts';
 
 export interface DiffPageRequest {
   /** Resolved saved graph files, never a moving project-directory selection. */
@@ -65,6 +65,8 @@ interface KeptDiff {
 }
 const active = new WeakMap<QueryData, KeptDiff>();
 const hash = (value: unknown) => sha256(JSON.stringify(value));
+const graphDigest = (graph: object) =>
+  memoizedGraphDigest(graph, () => JSON.stringify(graph));
 
 /** A fresh diff computes once; continuation requests replay that result after checking both input snapshots. */
 export function runDiff(
@@ -72,8 +74,8 @@ export function runDiff(
   afterGraph: QueryData,
   request: DiffPageRequest
 ): PagedDiff {
-  const before = hash(beforeGraph),
-    after = hash(afterGraph);
+  const before = graphDigest(beforeGraph),
+    after = graphDigest(afterGraph);
   const key = hash(['diff-v1', before, after, request.before, request.after]);
   const store = queryReplayStore(afterGraph);
   let kept = request.cursor ? active.get(afterGraph) : undefined;
@@ -85,7 +87,7 @@ export function runDiff(
         saved.key !== key ||
         !saved.full ||
         typeof saved.digest !== 'string' ||
-        hash(saved.full) !== saved.digest
+        graphDigest(saved.full) !== saved.digest
       )
         throw new PageError('corrupt diff replay; restart the original diff');
       kept = { key, full: freezeReplay(saved.full), digest: saved.digest };
@@ -95,7 +97,7 @@ export function runDiff(
     const full = freezeReplay(
       structuredClone(diffGraphs(beforeGraph, afterGraph))
     );
-    kept = { key, full, digest: hash(full) };
+    kept = { key, full, digest: graphDigest(full) };
     store?.write(key, kept);
   }
   active.set(afterGraph, kept);
@@ -205,15 +207,13 @@ export function pageDiff<T extends GraphDiff>(
   const { units, base, prefix } = plan;
   const identity =
     request.identity ??
-    sha256(
-      JSON.stringify({
-        before: request.before,
-        after: request.after,
-        beforeGraph,
-        afterGraph,
-        diff,
-      })
-    );
+    hash([
+      request.before,
+      request.after,
+      graphDigest(beforeGraph),
+      graphDigest(afterGraph),
+      graphDigest(diff),
+    ]);
   let from = 0;
   if (request.cursor) {
     const cursor = decode(request.cursor);

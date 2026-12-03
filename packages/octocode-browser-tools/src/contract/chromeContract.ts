@@ -5,13 +5,13 @@ import {
   chromeHelperNames,
   chromePlanOperations,
   chromeSessionStore,
-} from './chromeCommands.js';
+} from './chromeCommands.ts';
 import {
   cdpEnable,
   cdpScope,
   chromePlan,
   chromePlanStep,
-} from './chromePlan.js';
+} from './chromePlan.ts';
 import {
   chromeCheckOptions,
   chromeRecipeOptionNames,
@@ -19,7 +19,7 @@ import {
   deniedChromeFlag,
   foreignRecipeOptions,
   requiredRecipeOptions,
-} from './chromeOptions.js';
+} from './chromeOptions.ts';
 
 export {
   chromePlan,
@@ -51,7 +51,7 @@ const portField = positive
 /**
  * The connection as advertised: the selectors and the port. closeTab, keepTab
  * and stealth stay accepted (the strict `connection` validates every call)
- * but are not advertised.
+ * but are not advertised so the 15-tool surface stays under its token budget.
  */
 const advertisedConnection = z
   .looseObject({
@@ -68,7 +68,7 @@ const advertisedConnection = z
     newTab: z.string().min(1).optional().describe('Open URL in new tab.'),
   })
   .describe(
-    'Open-tab selector (launch with open first; no url/headless).'
+    'Open-tab selector (open first; no url/headless).'
   ) as unknown as typeof connection;
 /** For tools that list or read the browser and ignore tab selectors. */
 const portShape = { port: portField };
@@ -466,9 +466,8 @@ export const chromeShapes = {
   },
   query: {
     file: z
-      .string()
-      .min(1)
-      .optional()
+      .string({ error: 'file is required' })
+      .min(1, 'file is required')
       .describe('Saved file path from files or evidence.'),
     format: z
       .enum(['json', 'jsonl', 'text', 'binary'])
@@ -538,13 +537,14 @@ export const chromeShapes = {
   script: {
     ...core,
     file: z
-      .string()
-      .min(1)
-      .optional()
+      .string({ error: 'file is required' })
+      .min(1, 'file is required')
       .describe('Module (.mjs or .js) exporting async run(cdp).'),
     acknowledge: z
-      .literal(true)
-      .optional()
+      .literal(true, {
+        error:
+          'acknowledge: true is required with file: the module runs custom code',
+      })
       .describe('Required user consent to run custom CDP module.'),
   },
   run: { ...core, plan: advertisedPlan },
@@ -644,7 +644,9 @@ export const chromeShapes = {
     topic: z
       .enum(guideTopics)
       .optional()
-      .describe('Guide topic (operating indexes all 19; omit command).'),
+      .describe(
+        'Guide topic or alias (e.g. sourcemap, stealth; operating indexes all 19; omit command).'
+      ),
     offset: z
       .number()
       .int()

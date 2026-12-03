@@ -23,7 +23,8 @@
 //! - A request carries the client's surface (`Surface`: the CLI, or an MCP
 //!   server), working directory, environment (`served_env`) and call
 //!   identity. `Daemon::runtime_for` keeps a runtime per directory, surface
-//!   and `env_digest` (`MAX_RUNTIMES`, least recently used out), built off the
+//!   and `env_digest` (memory-scaled capacity with idle expiry, least recently
+//!   used out), built off the
 //!   socket thread, one build per key, all on one language-server pool. A
 //!   runtime whose identity differs is rebuilt; a call that still cannot
 //!   match gets a `fallback` reply. `octocode-mcp auth login`/`logout` stop every
@@ -88,12 +89,15 @@
 //! [`NETWORK_ENV`]: octocode_io::http::NETWORK_ENV
 //! [`Printed`]: super::output::Printed
 
+mod pool;
+mod stdio;
 #[cfg(unix)]
 mod unix;
 
 use octocode_runtime_base::id::ToolId;
+pub(super) use stdio::run as run_stdio;
 #[cfg(unix)]
-pub(super) use unix::{Remote, Surface, Warm, call, run, stop_all, stop_all_and_wait};
+pub(super) use unix::{Remote, Warm, call, run, stop_all_and_wait};
 
 /// Whether `tool` runs on the warm server: every read-only tool, so a
 /// graphQuery reuses the snapshot an earlier call decoded. A tool that
@@ -113,9 +117,6 @@ pub(super) async fn call(
 ) -> Option<u8> {
     None
 }
-
-#[cfg(not(unix))]
-pub(super) fn stop_all() {}
 
 #[cfg(not(unix))]
 pub(super) async fn run(_socket: &std::path::Path) -> u8 {

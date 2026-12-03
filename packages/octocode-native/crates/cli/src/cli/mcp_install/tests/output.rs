@@ -269,7 +269,7 @@ fn run_refuses_requests_it_cannot_act_on() {
 /// one and link the guide; with one, they keep the plain restart line.
 #[test]
 fn install_without_a_github_token_says_how_to_add_one() {
-    use octocode_runtime_base::providers::github::GITHUB_TOKEN_GUIDE;
+    use octocode_providers::github::GITHUB_TOKEN_GUIDE;
     let missing = super::super::apply::next_steps("cursor", true, None, false).join("\n");
     assert!(missing.contains("No GitHub token found"), "{missing}");
     assert!(

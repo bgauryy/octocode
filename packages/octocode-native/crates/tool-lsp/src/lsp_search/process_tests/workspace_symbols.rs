@@ -94,9 +94,8 @@ fn workspace_symbol_provider_coverage_is_unknown_without_losing_semantic_rows() 
                     json_fixture(r#"["workspaceSymbolOneProject"]"#),
                     "{row}"
                 );
-                let project =
-                    octocode_engine::lsp::config::directory_representative(&anchor, &anchor)
-                        .expect("a source file loads the project");
+                let project = octocode_lsp::config::directory_representative(&anchor, &anchor)
+                    .expect("a source file loads the project");
                 let project = Path::new(&project)
                     .strip_prefix(&root)
                     .expect("inside the root")
@@ -239,7 +238,7 @@ fn directories_of_a_cargo_workspace_share_one_language_server() {
     }
     runtime.block_on(pool.clear_all());
     let roots = std::fs::read_to_string(root.join("roots.txt")).expect("started");
-    let expected = octocode_engine::lsp::uri::path_to_uri(&root.to_string_lossy()).expect("uri");
+    let expected = octocode_lsp::uri::path_to_uri(&root.to_string_lossy()).expect("uri");
     assert_eq!(roots.lines().collect::<Vec<_>>(), [expected.as_str()]);
 }
 
@@ -510,7 +509,7 @@ fn a_directory_search_states_no_off_root_note_for_a_file_nobody_gave() {
     std::fs::write(root.join("outer/package.json"), "{}").expect("outer project");
     std::fs::write(mono.join("m.ts"), "").expect("source");
     let paths = octocode_runtime_base::test_support::workspace_policy(&mono);
-    let discovery = octocode_engine::lsp::config::LspDiscoveryOptions::default();
+    let discovery = octocode_lsp::config::LspDiscoveryOptions::default();
     let query: LspSearchQuery =
         serde_json::from_value(json!({"operation":"workspaceSymbol","symbolName":"Target"}))
             .expect("query");

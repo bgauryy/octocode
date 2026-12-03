@@ -10,7 +10,7 @@ import {
 } from './webmcp-observer.mjs';
 
 /** A tool a page registered, as WebMCP.toolsAdded reports it. */
-type WebMcpTool = {
+export type WebMcpTool = {
   frameId: string;
   name: string;
   description?: string;
@@ -25,29 +25,30 @@ type ToolResponse = {
   errorText?: string;
 };
 
+export type WebMcpRunOptions = {
+  action?: string;
+  tool?: string;
+  toolName?: string;
+  input?: string | Record<string, unknown>;
+  frameId?: string;
+  waitMs?: number;
+  acknowledge?: string;
+};
+
 // webmcp intent: discover and optionally invoke tools a page declared via
 // document.modelContext.registerTool(...), using the CDP WebMCP domain
 // instead of DOM selectors/clicks. Requires Chrome 150+ launched with the WebMCP
 // feature, which every fresh open-browser.mjs launch enables — most pages will not have
 // registered any tools yet, so WEBMCP_NO_TOOLS is an expected, non-error
 // outcome, not a failure.
-//
-// Env:
-//   WEBMCP_ACTION   'list' (default) | 'invoke'
-//   WEBMCP_TOOL     tool name, required for invoke
-//   WEBMCP_INPUT    JSON string matching the tool's inputSchema, required for invoke
-//   WEBMCP_FRAME    frameId, only needed if WEBMCP_TOOL name collides across frames
-//   WEBMCP_WAIT_MS  how long after the document's load event tools may still register, in ms
-//                   (default 2500); a page that loaded earlier costs only a short settle
 
-const ACTION = process.env.WEBMCP_ACTION ?? 'list';
-const TOOL_NAME = process.env.WEBMCP_TOOL ?? '';
-const RAW_INPUT = process.env.WEBMCP_INPUT ?? '{}';
-const WANT_FRAME = process.env.WEBMCP_FRAME ?? '';
-const WAIT_MS = Number.parseInt(process.env.WEBMCP_WAIT_MS ?? '2500', 10);
-const SETTLE_MS = Math.min(400, WAIT_MS);
 const INVOKE_TIMEOUT_MS = 10000;
 const POLL_MS = 100;
+
+/** Strips CR/LF/line-separators so page-controlled tool names/descriptions cannot inject fake [ARTIFACT] or [FINDING] lines. */
+export function sanitizeLogField(value: unknown): string {
+  return String(value ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
+}
 
 // Milliseconds since the current document's load event, or null while it is still loading.
 const LOAD_AGE_JS = `(() => {
@@ -59,7 +60,9 @@ const LOAD_AGE_JS = `(() => {
 
 function assertAllowedAction(action: string) {
   if (!['list', 'invoke'].includes(action)) {
-    throw new Error(`Unsupported WEBMCP_ACTION=${action}. Use list or invoke.`);
+    throw new Error(
+      `Unsupported WEBMCP_ACTION=${sanitizeLogField(action)}. Use list or invoke.`
+    );
   }
 }
 
@@ -80,15 +83,20 @@ async function loadAgeMs(cdp: CheckSession): Promise<number | null> {
 
 /**
  * Pages register tools during load and after it, once their data fetches answer, so discovery
- * lasts until WAIT_MS after the document's load event and at least SETTLE_MS after the start.
- * Returns false when the document was still loading WAIT_MS after the start.
+ * lasts until waitMs after the document's load event and at least settleMs after the start.
+ * Returns false when the document was still loading waitMs after the start.
  */
-async function awaitDiscovery(cdp: CheckSession, startedAt: number) {
+async function awaitDiscovery(
+  cdp: CheckSession,
+  startedAt: number,
+  waitMs: number
+) {
+  const settleMs = Math.min(400, Math.max(0, waitMs));
   for (;;) {
     const age = await loadAgeMs(cdp);
     const elapsed = Date.now() - startedAt;
-    if (age !== null && age >= WAIT_MS && elapsed >= SETTLE_MS) return true;
-    if (age === null && elapsed >= WAIT_MS) return false;
+    if (age !== null && age >= waitMs && elapsed >= settleMs) return true;
+    if (age === null && elapsed >= waitMs) return false;
     await new Promise(r => setTimeout(r, POLL_MS));
   }
 }
@@ -104,8 +112,27 @@ function toolKey(frameId: string, name: string) {
   return `${frameId}::${name}`;
 }
 
-export async function run(cdp: CheckSession) {
-  assertAllowedAction(ACTION);
+export async function run(cdp: CheckSession, options: WebMcpRunOptions = {}) {
+  const action = options.action ?? process.env.WEBMCP_ACTION ?? 'list';
+  const toolName =
+    options.tool ?? options.toolName ?? process.env.WEBMCP_TOOL ?? '';
+  const rawInput =
+    options.input !== undefined
+      ? typeof options.input === 'string'
+        ? options.input
+        : JSON.stringify(options.input)
+      : (process.env.WEBMCP_INPUT ?? '{}');
+  const wantFrame = options.frameId ?? process.env.WEBMCP_FRAME ?? '';
+  const parsedWait =
+    options.waitMs ?? Number.parseInt(process.env.WEBMCP_WAIT_MS ?? '2500', 10);
+  const waitMs = Number.isFinite(parsedWait) ? Math.max(0, parsedWait) : 2500;
+  const acknowledge = (
+    options.acknowledge ??
+    process.env.WEBMCP_ACKNOWLEDGE ??
+    ''
+  ).trim();
+
+  assertAllowedAction(action);
   await cdp.send('Runtime.enable');
   await cdp.send('Page.enable').catch(() => {});
   await cdp.send('DOM.enable').catch(() => {});
@@ -121,96 +148,128 @@ export async function run(cdp: CheckSession) {
   });
 
   const startedAt = Date.now();
+  const safeTargetUrl = sanitizeLogField(cdp.targetInfo.url);
   try {
     await cdp.send('WebMCP.enable');
   } catch (error) {
     console.log(
-      `[FINDING] WEBMCP_UNAVAILABLE ${cdp.targetInfo.url} — ${errorMessage(error)}`
+      `[FINDING] WEBMCP_UNAVAILABLE ${safeTargetUrl} — ${sanitizeLogField(errorMessage(error))}`
     );
     console.log(
       '[REASON] WebMCP CDP domain not supported by this Chrome build/flags. A fresh open launch enables WebMCP on Chrome 150+; a reused browser keeps its own flags, so run cleanup or use another port, or fall back to the automate/scrape intents.'
     );
-    return;
+    return { untrustedContent: true as const, tools: [] as WebMcpTool[] };
   }
 
-  const documentLoaded = await awaitDiscovery(cdp, startedAt);
+  const documentLoaded = await awaitDiscovery(cdp, startedAt, waitMs);
 
   const artifactPath = join(cdp.outputDir, 'webmcp-tools.json');
   const toolList = [...tools.values()];
-  writeFileSync(
-    artifactPath,
-    `${JSON.stringify({ url: cdp.targetInfo.url, documentLoaded, tools: toolList }, null, 2)}\n`,
-    { mode: 0o600 }
-  );
+  const listPayload = {
+    url: cdp.targetInfo.url,
+    untrustedContent: true as const,
+    documentLoaded,
+    tools: toolList,
+  };
+  writeFileSync(artifactPath, `${JSON.stringify(listPayload, null, 2)}\n`, {
+    mode: 0o600,
+  });
   cdp.upsertResourceMap?.('webmcp-tools', {
     type: 'webmcp-tools',
     targetUrl: cdp.targetInfo.url,
+    untrustedContent: true,
     toolCount: toolList.length,
-    toolNames: toolList.map(t => t.name),
+    toolNames: toolList.map(t => sanitizeLogField(t.name)),
     artifactPath,
   });
 
   if (toolList.length === 0) {
     console.log(
-      `[FINDING] WEBMCP_NO_TOOLS no page-declared tools found on ${cdp.targetInfo.url}`
+      `[FINDING] WEBMCP_NO_TOOLS no page-declared tools found on ${safeTargetUrl}`
     );
     if (!documentLoaded)
       console.log(
-        `[REASON] The document was still loading ${WAIT_MS}ms after discovery started; it may register tools once loaded. Run again or raise WEBMCP_WAIT_MS.`
+        `[REASON] The document was still loading ${waitMs}ms after discovery started; it may register tools once loaded. Run again or raise WEBMCP_WAIT_MS.`
       );
     console.log(`[ARTIFACT] WEBMCP_TOOLS ${artifactPath}`);
-    return;
+    return listPayload;
   }
 
-  if (ACTION === 'list') {
+  if (action === 'list') {
     for (const tool of toolList) {
       const risk = toolRisk(tool);
+      const safeName = sanitizeLogField(tool.name);
+      const safeFrame = sanitizeLogField(tool.frameId);
+      const safeDesc =
+        tool.description === undefined
+          ? undefined
+          : sanitizeLogField(tool.description);
       console.log(
-        `[WEBMCP_TOOL] name=${tool.name} risk=${risk} frameId=${tool.frameId} description=${JSON.stringify(tool.description)}`
+        `[WEBMCP_TOOL] name=${safeName} risk=${risk} frameId=${safeFrame} description=${JSON.stringify(safeDesc)}`
       );
       process.stdout.write(
-        `[METRIC] WEBMCP_TOOL name=${tool.name} risk=${risk} description=${JSON.stringify(tool.description ?? '')} inputSchema=${JSON.stringify(tool.inputSchema ?? {})}\n`
+        `[METRIC] WEBMCP_TOOL name=${safeName} risk=${risk} description=${JSON.stringify(safeDesc ?? '')} inputSchema=${JSON.stringify(tool.inputSchema ?? {}).replace(/[\r\n\u2028\u2029]+/g, ' ')}\n`
       );
     }
     console.log(`[ARTIFACT] WEBMCP_TOOLS ${artifactPath}`);
-    return;
+    return listPayload;
   }
 
-  // ACTION === 'invoke'
-  const matches = toolList.filter(t => t.name === TOOL_NAME);
+  // action === 'invoke'
+  const safeRequestedName = sanitizeLogField(toolName);
+  const matches = toolList.filter(t => t.name === toolName);
   if (matches.length === 0) {
     console.log(
-      `[FINDING] WEBMCP_TOOL_NOT_FOUND name=${TOOL_NAME} available=${JSON.stringify(toolList.map(t => t.name))}`
+      `[FINDING] WEBMCP_TOOL_NOT_FOUND name=${safeRequestedName} available=${JSON.stringify(toolList.map(t => sanitizeLogField(t.name)))}`
     );
-    return;
+    return { untrustedContent: true as const, error: 'WEBMCP_TOOL_NOT_FOUND' };
   }
   let tool = matches[0];
   if (matches.length > 1) {
-    const disambiguated = WANT_FRAME
-      ? matches.find(t => t.frameId === WANT_FRAME)
+    const disambiguated = wantFrame
+      ? matches.find(t => t.frameId === wantFrame)
       : null;
     if (!disambiguated) {
       console.log(
-        `[FINDING] WEBMCP_TOOL_AMBIGUOUS name=${TOOL_NAME} frames=${JSON.stringify(matches.map(t => t.frameId))} — set WEBMCP_FRAME to one of these to disambiguate`
+        `[FINDING] WEBMCP_TOOL_AMBIGUOUS name=${safeRequestedName} frames=${JSON.stringify(matches.map(t => sanitizeLogField(t.frameId)))} — set WEBMCP_FRAME to one of these to disambiguate`
       );
-      return;
+      return {
+        untrustedContent: true as const,
+        error: 'WEBMCP_TOOL_AMBIGUOUS',
+      };
     }
     tool = disambiguated;
   }
 
-  let input;
+  // Enforce acknowledgment gate whenever the tool is not declared read-only
+  const ackAccepted =
+    (options as { acknowledge?: unknown }).acknowledge === true ||
+    acknowledge === 'true' ||
+    acknowledge === '1' ||
+    acknowledge.length >= 8;
+  if (!isReadOnlyWebMcpTool(tool)) {
+    if (!ackAccepted) {
+      const safeName = sanitizeLogField(tool.name);
+      const policyMsg = `[POLICY] WebMCP.invokeTool on non-read-only tool ${JSON.stringify(safeName)} requires acknowledge (true or non-empty string >= 8 chars) because tool is not read-only`;
+      console.log(`[FINDING] WEBMCP_POLICY_REFUSED ${policyMsg}`);
+      process.exitCode = 1;
+      throw new Error(policyMsg);
+    }
+  }
+
+  let input: unknown;
   try {
-    input = JSON.parse(RAW_INPUT);
+    input = JSON.parse(rawInput);
   } catch (error) {
     console.log(
-      `[FINDING] WEBMCP_INVALID_INPUT WEBMCP_INPUT is not valid JSON: ${errorMessage(error)}`
+      `[FINDING] WEBMCP_INVALID_INPUT WEBMCP_INPUT is not valid JSON: ${sanitizeLogField(errorMessage(error))}`
     );
-    return;
+    return { untrustedContent: true as const, error: 'WEBMCP_INVALID_INPUT' };
   }
 
   const risk = toolRisk(tool);
   console.log(
-    `[REASON] Invoking WebMCP tool "${TOOL_NAME}" (risk=${risk}) with explicit input — page code runs with page privileges, same trust boundary as a real click.`
+    `[REASON] Invoking WebMCP tool ${JSON.stringify(safeRequestedName)} (risk=${risk}) with explicit input — page code runs with page privileges, same trust boundary as a real click.`
   );
 
   // Buffer every toolResponded event from before the invoke call even goes
@@ -223,11 +282,11 @@ export async function run(cdp: CheckSession) {
 
   const { invocationId } = await cdp.send('WebMCP.invokeTool', {
     frameId: tool.frameId,
-    toolName: TOOL_NAME,
+    toolName,
     input,
   });
   console.log(
-    `[ACTION] invoked WebMCP tool ${TOOL_NAME} invocationId=${invocationId}`
+    `[ACTION] invoked WebMCP tool ${safeRequestedName} invocationId=${sanitizeLogField(invocationId)}`
   );
 
   const responded = await new Promise<ToolResponse>(resolve => {
@@ -253,24 +312,40 @@ export async function run(cdp: CheckSession) {
     cdp.on('WebMCP.toolResponded', liveHandler);
   });
 
+  const invocationArtifact = {
+    ...responded,
+    tool: toolName,
+    frameId: tool.frameId,
+    untrustedContent: true as const,
+  };
   const resultPath = join(cdp.outputDir, 'webmcp-invocation.json');
-  writeFileSync(resultPath, `${JSON.stringify(responded, null, 2)}\n`, {
-    mode: 0o600,
-  });
+  writeFileSync(
+    resultPath,
+    `${JSON.stringify(invocationArtifact, null, 2)}\n`,
+    {
+      mode: 0o600,
+    }
+  );
 
+  const safeStatus = sanitizeLogField(responded.status);
+  const safeOutputJson = JSON.stringify(responded.output ?? null).replace(
+    /[\r\n\u2028\u2029]+/g,
+    ' '
+  );
   console.log(
-    `[WEBMCP_RESULT] tool=${TOOL_NAME} status=${responded.status} output=${JSON.stringify(responded.output ?? null)}`
+    `[WEBMCP_RESULT] tool=${safeRequestedName} status=${safeStatus} output=${safeOutputJson}`
   );
   process.stdout.write(
-    `[METRIC] WEBMCP_RESULT tool=${TOOL_NAME} status=${responded.status} output=${JSON.stringify(responded.output ?? null)}\n`
+    `[METRIC] WEBMCP_RESULT tool=${safeRequestedName} status=${safeStatus} output=${safeOutputJson}\n`
   );
   if (responded.status === 'Error')
     console.log(
-      `[FINDING] WEBMCP_INVOCATION_ERROR ${responded.errorText ?? 'unknown error'}`
+      `[FINDING] WEBMCP_INVOCATION_ERROR ${sanitizeLogField(responded.errorText ?? 'unknown error')}`
     );
   if (responded.status === 'Timeout')
     console.log(
       `[FINDING] WEBMCP_INVOCATION_TIMEOUT no toolResponded within ${INVOKE_TIMEOUT_MS}ms`
     );
   console.log(`[ARTIFACT] WEBMCP_INVOCATION ${resultPath}`);
+  return invocationArtifact;
 }

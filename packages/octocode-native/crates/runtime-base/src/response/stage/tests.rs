@@ -46,7 +46,16 @@ fn invalid_rows_are_explicit_failures_and_do_not_remove_other_rows() {
                     "index": 0,
                     "data": {"path": "a.txt", "content": "exact\n", "totalLines": 1}
                 },
-                {"index": 1, "data": {"path": 7}}
+                {
+                    "index": 1,
+                    "id": "bad-row",
+                    "next": {"read": {"tool": "localFetch", "args": {"queries": [{"path": "a.txt"}]}}},
+                    "related": [{"tool": "localFetch", "args": {"queries": [{"path": "a.txt"}]}}],
+                    "pagination": {"currentPage": 1, "totalPages": 2, "hasMore": true},
+                    "rowPart": {"part": 1, "totalParts": 2},
+                    "staleExtraKey": 42,
+                    "data": {"path": 7}
+                }
             ]
         }"#,
     ))
@@ -58,8 +67,27 @@ fn invalid_rows_are_explicit_failures_and_do_not_remove_other_rows() {
             .len(),
         2
     );
-    assert_eq!(outcome.structured_content["results"][1]["status"], "error");
-    let failed = &outcome.structured_content["results"][1]["data"];
+    let bad = &outcome.structured_content["results"][1];
+    assert_eq!(bad["status"], "error");
+    assert!(bad.get("id").is_none(), "undeclared id must be stripped");
+    assert!(bad.get("next").is_none(), "stale next must be stripped");
+    assert!(
+        bad.get("related").is_none(),
+        "stale related must be stripped"
+    );
+    assert!(
+        bad.get("pagination").is_none(),
+        "stale pagination must be stripped"
+    );
+    assert!(
+        bad.get("rowPart").is_none(),
+        "stale rowPart must be stripped"
+    );
+    assert!(
+        bad.get("staleExtraKey").is_none(),
+        "extra keys must be stripped"
+    );
+    let failed = &bad["data"];
     assert_eq!(failed["errorCode"], "outputContractViolation");
     assert!(
         failed["hints"][0]

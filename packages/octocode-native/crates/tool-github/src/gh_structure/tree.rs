@@ -15,7 +15,7 @@ pub(super) async fn execute_tree(
     // A listing is read and continued under the canonical name:
     // later requests skip the redirect, and every lead names the
     // repository as it is now.
-    let (renamed_warning, canonical) = octocode_tools_shared::gh_shared::canonical_query(
+    let (renamed_warning, canonical) = crate::gh_shared::canonical_query(
         provider,
         query,
         query.owner.as_str(),
@@ -163,7 +163,7 @@ pub(super) async fn execute_tree(
                 octocode_runtime_base::response::result::add_hints(&mut value, [hint]);
             }
             Some(Broadened::Dropped(lead)) => {
-                octocode_tools_shared::leads::broaden::set_broadened(
+                octocode_runtime_base::response::broaden::set_broadened(
                     &mut value,
                     &query_row(&pinned, &[]),
                     lead,
@@ -231,12 +231,12 @@ enum Broadened {
 /// glob is written from the repository root though `path` is set, the same
 /// globs asked relative to it; else, when an entry is a bare word, the same
 /// globs with each such word as a substring; else the listing without its
-/// `include` globs ([`octocode_tools_shared::leads::broaden::broaden`]).
+/// `include` globs ([`octocode_runtime_base::response::broaden::broaden`]).
 fn broaden_listing(pinned: &GhStructureQueryTree) -> Option<Broadened> {
-    let mut lead = octocode_tools_shared::leads::broaden::broaden(
+    let mut lead = octocode_runtime_base::response::broaden::broaden(
         ToolId::GhStructure,
         &query_row(pinned, &[]),
-        &octocode_tools_shared::leads::broaden::Broaden {
+        &octocode_runtime_base::response::broaden::Broaden {
             strip: &["materialize"],
             groups: &[&["include"]],
             split_lone_keyword: false,
@@ -363,7 +363,7 @@ fn under_path(pinned: &GhStructureQueryTree) -> Option<(String, Rebased)> {
     let root = pinned
         .path
         .as_deref()
-        .and_then(|path| octocode_tools_shared::gh_shared::listing_path(path).ok())
+        .and_then(|path| crate::gh_shared::listing_path(path).ok())
         .filter(|root| !root.is_empty())?;
     let prefix = format!("{root}/");
     // `None` when the glob stands as written.

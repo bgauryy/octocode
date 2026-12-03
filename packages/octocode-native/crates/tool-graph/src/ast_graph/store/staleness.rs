@@ -20,18 +20,7 @@ pub(crate) fn source_matches(
     digest: &str,
     stamp: Option<&SourceStamp>,
 ) -> Option<bool> {
-    // A different size cannot have the recorded digest.
-    let meta = std::fs::metadata(path).ok()?;
-    if stamp.is_some_and(|recorded| recorded.size != meta.len()) {
-        return Some(false);
-    }
-    if stamp.is_some() && SourceStamp::of(&meta).as_ref() == stamp {
-        return Some(true);
-    }
-    // Hashed as it streams: proving a large source holds nothing of it.
-    let mut hash = octocode_engine::digest::HashWriter::default();
-    std::io::copy(&mut std::fs::File::open(path).ok()?, &mut hash).ok()?;
-    Some(hex::encode(hash.finalize()) == digest)
+    octocode_engine::digest::source_matches_stamp_or_sha256(path, digest, stamp)
 }
 
 /// The linking configs a build of the snapshot's files read (see

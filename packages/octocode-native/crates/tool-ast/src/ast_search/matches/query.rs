@@ -60,8 +60,8 @@ impl RulePattern {
 
     /// The pattern as the engine reads it; `None` for a value that is
     /// neither text nor a `{context, selector}` object.
-    pub(super) fn written(&self) -> Option<octocode_engine::structural::WrittenPattern<'_>> {
-        use octocode_engine::structural::WrittenPattern;
+    pub(super) fn written(&self) -> Option<octocode_syntax::structural::WrittenPattern<'_>> {
+        use octocode_syntax::structural::WrittenPattern;
         match &self.pattern {
             Value::String(text) => Some(WrittenPattern::Text(text)),
             pattern => Some(WrittenPattern::Context {

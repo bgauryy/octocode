@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use validate::validate_query;
 
-use octocode_tools_shared::gh_git::{GitContext, GitError, GitRunRequest, GitSetup, control};
+use crate::gh_git::{GitContext, GitError, GitRunRequest, GitSetup, control};
 
 /// Clone storage is an execution prerequisite, before provider or Git work.
 pub fn require_persistent_storage(enabled: bool) -> Result<(), GitError> {
@@ -128,13 +128,14 @@ pub struct CloneResult {
 pub fn repository_not_found(query: &GhCloneRepoQuery) -> GitError {
     let (owner, repo) = (query.owner.as_str(), query.repo.as_str());
     GitError {
-        hints: vec![octocode_tools_shared::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()],
-        calls: Some(Box::new(
-            octocode_tools_shared::gh_shared::repository_recovery(Some(owner), repo),
-        )),
+        hints: vec![crate::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()],
+        calls: Some(Box::new(crate::gh_shared::repository_recovery(
+            Some(owner),
+            repo,
+        ))),
         ..GitError::new(
             ErrorCode::NotFound,
-            octocode_tools_shared::gh_shared::repository_not_found_message(owner, repo),
+            crate::gh_shared::repository_not_found_message(owner, repo),
         )
     }
 }
@@ -209,13 +210,11 @@ pub async fn run(
         .map_err(CloneFailure::from)?;
     result.location.ref_ = query.ref_.is_none().then_some(pin.label);
     if pin.renamed {
-        result
-            .warnings
-            .push(octocode_tools_shared::gh_shared::renamed_warning(
-                query.owner.as_str(),
-                query.repo.as_str(),
-                &(pin.owner, pin.repo),
-            ));
+        result.warnings.push(crate::gh_shared::renamed_warning(
+            query.owner.as_str(),
+            query.repo.as_str(),
+            &(pin.owner, pin.repo),
+        ));
     }
     Ok(result)
 }
@@ -239,10 +238,23 @@ fn check_control(context: &GitContext<'_>) -> Result<(), GitError> {
         .map_err(|_| GitError::new(ErrorCode::Cancelled, "Clone execution was cancelled"))
 }
 
+/// Movable ref `query` resolves before checking out a commit.
+pub fn warm_target(query: &serde_json::Value) -> Option<crate::gh_shared::WarmTarget> {
+    let query = serde_json::from_value::<GhCloneRepoQuery>(query.clone()).ok()?;
+    let target = crate::gh_shared::WarmTarget {
+        owner: query.owner.to_string(),
+        repo: query.repo.to_string(),
+        reference: query.ref_.as_ref().map(|r| r.as_str().to_owned()),
+        path: String::new(),
+    };
+    target.resolves().then_some(target)
+}
+
 fn hash(value: &str, characters: usize) -> String {
     let mut digest = octocode_engine::digest::HashWriter::default();
     digest.update(value.as_bytes());
-    hex::encode(digest.finalize())[..characters].to_owned()
+    let encoded = hex::encode(digest.finalize());
+    encoded.get(..characters).unwrap_or(&encoded).to_owned()
 }
 
 #[cfg(test)]

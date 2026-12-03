@@ -1,8 +1,8 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
-fn config(light_load: bool) -> octocode_engine::lsp::types::LspLanguageServerConfig {
-    octocode_engine::lsp::types::LspLanguageServerConfig {
+fn config(light_load: bool) -> octocode_lsp::types::LspLanguageServerConfig {
+    octocode_lsp::types::LspLanguageServerConfig {
         command: "rust-analyzer".to_owned(),
         args: None,
         workspace_root: "/home/clones/o/r/main".to_owned(),

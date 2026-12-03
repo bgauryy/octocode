@@ -38,7 +38,7 @@ async fn incoming_walk_answers_level_one_before_importer_roots_join() {
     let (_dir, root, paths) = temp_workspace();
     let file = root.join("a.ts");
     std::fs::write(&file, "x\n").expect("file");
-    let uri = octocode_engine::lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
     let mut graph = graph(&[
         ("target", &["a", "b"]),
         ("importer", &["c", "a"]),

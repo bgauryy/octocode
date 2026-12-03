@@ -2,7 +2,7 @@
 //! field (a model filling every slot), and the fields a row's form takes no
 //! meaning from (`unique` outside `view:"matchOnly"`, `sort` on a tree, a
 //! field of another operation): each dropped and said as
-//! "<field> dropped: it needs <condition>".
+//! `"<field> dropped: it needs <condition>"`.
 
 use serde_json::{Map, Value};
 
@@ -107,7 +107,7 @@ fn without_files(row: &Map<String, Value>) -> bool {
 /// whose form has it. Another operation reads it as absent and says so. Private
 /// progress (cursors, offsets) is not listed: only an issued cursor carries it.
 type OperationOnly = (&'static str, &'static str, &'static [&'static str]);
-const OPERATION_ONLY: &[OperationOnly] = &[
+pub(super) const OPERATION_ONLY: &[OperationOnly] = &[
     (
         "graphQuery",
         "limit",
@@ -395,7 +395,7 @@ const OPERATION_ONLY: &[OperationOnly] = &[
 /// Keys of a row's `filters` object only some operations take: the tool, the
 /// key, and the operations whose form has it. Another operation reads it as
 /// absent and says so, as it does a field of its own row.
-const FILTER_ONLY: &[OperationOnly] = &[
+pub(super) const FILTER_ONLY: &[OperationOnly] = &[
     ("ghSearchHistory", "state", &["pullRequest", "issue"]),
     ("ghSearchHistory", "createdAt", &["pullRequest", "issue"]),
     ("ghSearchHistory", "updatedAt", &["pullRequest", "issue"]),
@@ -426,7 +426,7 @@ const FILTER_ONLY: &[OperationOnly] = &[
 ];
 
 /// The operations of each tool that has operation-only fields.
-const OPERATIONS: &[(&str, &[&str])] = &[
+pub(super) const OPERATIONS: &[(&str, &[&str])] = &[
     (
         "graphQuery",
         &[
@@ -640,6 +640,14 @@ pub(super) fn drop_reasoning(request: &mut Value, said: &mut Vec<Note>) {
     }
 }
 
+/// Validate a single row in a 1-row batch and return its validation error count.
+fn single_row_issues(tool_name: &str, row: &Value) -> Option<usize> {
+    let batch = serde_json::json!({ "queries": [row] });
+    validate_batch(tool_name, batch, false)
+        .ok()
+        .map(|(_, issues)| issues.rows.first().map_or(0, Vec::len))
+}
+
 /// Each row's empty text or object removed, silently: it says what an absent
 /// field says. A field the row's form requires stays, so validation still
 /// names it.
@@ -647,49 +655,43 @@ pub(super) fn drop_empty_optionals(tool_name: &str, request: &mut Value) {
     let Some(rows) = rows(request) else {
         return;
     };
-    let mut removed: Vec<(usize, String, Value)> = Vec::new();
-    for (index, row) in rows.iter_mut().enumerate() {
-        let Some(fields) = row.as_object_mut() else {
+    for row in rows.iter_mut() {
+        let empty: Vec<String> = {
+            let Some(fields) = row.as_object() else {
+                continue;
+            };
+            fields
+                .iter()
+                .filter(|(_, value)| is_empty(value))
+                .map(|(field, _)| field.clone())
+                .collect()
+        };
+        if empty.is_empty() {
+            continue;
+        }
+        let Some(mut baseline) = single_row_issues(tool_name, row) else {
             continue;
         };
-        let empty: Vec<String> = fields
-            .iter()
-            .filter(|(_, value)| is_empty(value))
-            .map(|(field, _)| field.clone())
-            .collect();
+        // Test removing each empty field individually against this single row:
+        // keep a field removed ONLY when removing that field alone strictly
+        // reduces the row's validation errors.
         for field in empty {
-            if let Some(value) = fields.shift_remove(&field) {
-                removed.push((index, field, value));
+            let removed = row
+                .as_object_mut()
+                .and_then(|fields| fields.shift_remove(&field));
+            let Some(value) = removed else {
+                continue;
+            };
+            match single_row_issues(tool_name, row) {
+                Some(after) if after < baseline => {
+                    baseline = after;
+                }
+                _ => {
+                    if let Some(fields) = row.as_object_mut() {
+                        fields.insert(field, value);
+                    }
+                }
             }
-        }
-    }
-    if removed.is_empty() {
-        return;
-    }
-    let refused = |request: &Value, index: usize| {
-        validate_batch(tool_name, request.clone(), false)
-            .ok()
-            .map(|(_, issues)| issues.rows.get(index).map_or(0, Vec::len))
-    };
-    let mut sent = request.clone();
-    restore(&mut sent, removed.clone());
-    // A row keeps its removal only when it is refused less for it: an empty
-    // value a form requires is refused either way, so it stays as sent.
-    let (kept, needed): (Vec<_>, Vec<_>) = removed.into_iter().partition(|(index, _, _)| {
-        matches!((refused(&sent, *index), refused(request, *index)), (Some(before), Some(after)) if after < before)
-    });
-    drop(kept);
-    restore(request, needed);
-}
-
-/// Put each removed field back in its row.
-fn restore(request: &mut Value, removed: Vec<(usize, String, Value)>) {
-    let Some(rows) = rows(request) else {
-        return;
-    };
-    for (index, field, value) in removed {
-        if let Some(fields) = rows.get_mut(index).and_then(Value::as_object_mut) {
-            fields.insert(field, value);
         }
     }
 }

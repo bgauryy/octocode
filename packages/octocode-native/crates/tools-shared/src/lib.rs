@@ -1,6 +1,5 @@
-//! The code every tool family shares: walks, selection and judgment, source
-//! reading and capture, GitHub query helpers and the leads rows carry. No
-//! module here names a tool.
+//! The code every tool family shares: walks, source reading and views, clone
+//! scopes and the leads rows carry. No module here names a tool.
 
 // Numeric conversions are explicit (`try_from` with a stated outcome): a
 // lossy `as` cast fails CI (`-D warnings`). Tests may cast fixture values.
@@ -18,34 +17,27 @@
 
 pub mod ast_rule;
 pub mod bounded_process;
+pub mod clone_scope;
 pub mod declarations;
-pub mod editor_lock;
 pub mod empty_walk;
-pub mod gh_git;
-pub mod gh_shared;
 pub mod import_resolution;
 pub mod judged_rows;
-pub mod judgment;
-pub mod large_source;
 pub mod leads;
 pub mod line_spans;
 pub mod match_keys;
-pub mod match_list;
 pub mod page_memo;
 #[cfg(test)]
 mod process_fixture;
 pub mod root_read;
 pub mod same_line;
-pub mod selection;
 pub mod source;
-pub mod source_capture;
-pub mod source_sections;
 pub mod source_view;
 pub mod test_code;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod variant_field;
 pub mod workers;
+pub mod workspace_walk;
 
 /// The final component of `path` (lossy UTF-8), or "" when it has none.
 pub fn display_name(path: &std::path::Path) -> String {
@@ -106,8 +98,12 @@ pub fn pruned_walk_in(
     ),
     keep: impl Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static,
 ) -> ignore::WalkBuilder {
-    let prune =
-        octocode_runtime_base::policy::prune::OwnWalk::with_defaults(root, defaults, extra, global);
+    let prune = octocode_runtime_base::policy::prune::OwnWalk::with_defaults(
+        root,
+        defaults,
+        extra,
+        global.clone(),
+    );
     let (mut walk, global) =
         octocode_engine::search::walk::walk_builder_under(root, policy, global, None);
     walk.filter_entry(move |entry| {

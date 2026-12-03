@@ -4,10 +4,10 @@
 //! lines are listed as `"<line>\t<text>"` (the numbered-line form), the way
 //! `grep -n` would: every line holding any requested keyword.
 use crate::gh_search_code::Withholds;
+use crate::gh_shared::text::file_text;
 use futures_util::{FutureExt as _, StreamExt as _, stream::FuturesUnordered};
 use octocode_github::{GitHubProvider, ProviderError, ProviderErrorKind, RequestContext};
 use octocode_runtime_base::security::scan::ContentScan;
-use octocode_tools_shared::gh_shared::text::file_text;
 use std::path::Path;
 
 mod blob;
@@ -15,9 +15,10 @@ mod budget;
 mod kept;
 mod scoring;
 
+use super::lines::scoring::LoweredLines as _;
 pub(super) use blob::Declared;
 pub(super) use blob::Window;
-use blob::{Blob, Hit, hit_declarations};
+use blob::{Blob, Hit, Lowered, hit_declarations};
 use budget::{SCANS, fan_out, scan_weight};
 use kept::{KeptKey, scan_keeping};
 
@@ -257,8 +258,31 @@ pub(super) fn scan(
     if needles.is_empty() {
         return FileHits::Unmatched;
     }
-    let lowered: Vec<String> = text.lines().map(str::to_lowercase).collect();
-    let found = Blob::find(&lowered, &needles);
+    let ascii_matcher = needles
+        .iter()
+        .all(|needle| needle.is_ascii() && !needle.contains(['\r', '\n']))
+        .then(|| {
+            let pattern = needles
+                .iter()
+                .map(|needle| regex::escape(needle))
+                .collect::<Vec<_>>()
+                .join("|");
+            regex::bytes::RegexBuilder::new(&pattern)
+                .case_insensitive(true)
+                .unicode(false)
+                .build()
+                .ok()
+        })
+        .flatten();
+    if text.is_ascii()
+        && let Some(matcher) = &ascii_matcher
+        && !matcher.is_match(text.as_bytes())
+    {
+        return FileHits::Unmatched;
+    }
+    let raw: Vec<&str> = text.lines().collect();
+    let lowered = Lowered::new(&raw);
+    let found = Blob::find(&text, &lowered, &needles, ascii_matcher.as_ref());
     if found.is_empty() {
         return FileHits::Unmatched;
     }
@@ -271,7 +295,7 @@ pub(super) fn scan(
         return FileHits::Unavailable;
     };
     let mut blob = Blob {
-        raw: text.lines().collect(),
+        raw: &raw,
         lowered,
         clean: sealed.text.lines().collect(),
         key_blocks: octocode_runtime_base::security::private_key_block_line_ranges(&text),
@@ -286,7 +310,7 @@ pub(super) fn scan(
     // outline only when that walk cannot tell.
     let found_lines = found.iter().map(|&(index, _, _)| index).collect::<Vec<_>>();
     let near =
-        octocode_engine::signatures::graph_facts::declarations_on_lines(&text, path, &found_lines);
+        octocode_syntax::signatures::graph_facts::declarations_on_lines(&text, path, &found_lines);
     let outline = near
         .is_none()
         .then(|| octocode_tools_shared::declarations::file_document(&text, path))

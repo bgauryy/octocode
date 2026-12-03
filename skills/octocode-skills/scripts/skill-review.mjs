@@ -110,6 +110,7 @@ function checkFrontmatter({ dir, name, skill, add }) {
     if (problem) add('ERROR', 'description-json', problem);
   }
   if (fm.description && [...fm.description].length > 1024) add('ERROR', 'description-length', 'Description exceeds the Agent Skills limit of 1024 characters (code points).');
+  if (fm.description && /\bnot\s+for\b/i.test(fm.description)) add('WARN', 'description-negative-clause', 'Description carries a "Not for …" clause; separate neighbors by deliverable and intent, and put handoffs in SKILL.md.');
   const lines = skill.replace(/\n$/, '').split('\n').length;
   if (lines > MAX_SKILL_LINES) add('WARN', 'skill-length', `SKILL.md has ${lines} lines; keep it at ${MAX_SKILL_LINES} or fewer and move branch detail into references.`);
 }
@@ -431,6 +432,8 @@ function selfTestBasics(dir, skill) {
     writeFileSync(join(skill, 'SKILL.md'), publicSource.replace('description: "Use when an example needs review."', bad));
     if (review(skill).findings.some((item) => item.code === 'description-json')) throw new Error('a non-public skill was held to the JSON description rule');
   }
+  writeFileSync(join(skill, 'SKILL.md'), publicSource.replace('needs review."', 'needs review. Not for other tasks."'));
+  if (!review(skill).findings.some((item) => item.code === 'description-negative-clause')) throw new Error('a "Not for …" description clause was not flagged');
   writeFileSync(join(skill, 'SKILL.md'), publicSource);
   mkdirSync(join(skill, 'scripts'));
   writeFileSync(join(skill, 'scripts/render-report.mjs'), '// viewer\n');

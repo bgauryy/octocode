@@ -39,7 +39,10 @@ pub(super) fn go_token<'a>(key: &str, cursor: &'a str) -> Option<&'a str> {
 
 fn go_cursor_binding(key: &str) -> String {
     // The first 8 bytes of the digest, as hex.
-    octocode_engine::digest::sha256(key.as_bytes())[..16].to_owned()
+    octocode_engine::digest::sha256(key.as_bytes())
+        .chars()
+        .take(16)
+        .collect()
 }
 
 /// One pkg.go.dev search page: the first, or the one `token` starts.

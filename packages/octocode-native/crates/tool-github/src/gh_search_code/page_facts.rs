@@ -2,11 +2,11 @@
 //! its continuation carries, its read leads and its completeness.
 use super::search_page::SearchPage;
 use super::{GhSearchCodeQuery, code_output};
+use crate::gh_shared::{SearchCompleteness, apply_partial, push_warning_front};
 use octocode_engine::num::{saturating_u64, saturating_usize};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::paging::mark_partial;
 use octocode_runtime_base::response::result::ToolData;
-use octocode_tools_shared::gh_shared::{SearchCompleteness, apply_partial, push_warning_front};
 use serde_json::json;
 
 /// The searched page's `coverage`: `state` reads the page's own partial

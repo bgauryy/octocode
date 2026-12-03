@@ -193,7 +193,7 @@ impl FileLink<'_, '_> {
             self.facts.declarations.push(Declaration {
                 arity: d.arity,
                 id: d.id,
-                test_identity: d.test_identity,
+                test_identity: d.test_identity.map(Box::new),
                 source_range: d.source_range,
                 selection_byte_range: d.selection_byte_range,
                 parse_assessment: d.parse_assessment,
@@ -202,13 +202,13 @@ impl FileLink<'_, '_> {
                 line: d.line,
                 end_line: d.range.end.line + 1,
                 exported: d.exported,
-                exported_as: d.exported_as,
+                exported_as: d.exported_as.into_boxed_slice(),
                 parent: d.parent,
                 owner: d.owner,
                 prototype: d.prototype,
                 return_type: d.return_type,
                 try_type: d.try_type,
-                return_elements: d.return_elements,
+                return_elements: d.return_elements.into_boxed_slice(),
                 asynchronous: d.asynchronous,
                 function_typed: d.function_typed,
                 params: d.params,
@@ -289,7 +289,7 @@ impl FileLink<'_, '_> {
         if let Some(t) = target.as_ref().filter(|t| **t != self.file) {
             self.edge(t, kind, i.line);
             if i.imported_name.as_deref() == Some("*") || self.lang == Linker::CFamily || splice {
-                self.b.namespace_targets.insert(t.clone());
+                self.b.namespace_targets.insert(t);
             }
         }
         self.facts.imports.push(Import {
@@ -376,9 +376,7 @@ impl FileLink<'_, '_> {
             linked_targets.push(target);
         }
         if linked_targets.len() > 1 {
-            self.b
-                .namespace_targets
-                .extend(linked_targets.iter().cloned());
+            self.b.namespace_targets.extend(linked_targets.iter());
         }
         if linked_targets.is_empty() {
             self.facts.imports.push(Import {

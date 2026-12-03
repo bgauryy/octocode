@@ -331,3 +331,232 @@ fn a_malformed_range_is_refused_and_an_uncompilable_regex_is_read_as_sent() {
     assert_eq!(input["queries"][0], row);
     assert!(notes.is_empty(), "{notes:?}");
 }
+
+#[test]
+fn empty_required_field_is_not_dropped_when_paired_with_empty_optional_field() {
+    let sent = json!({"queries": [{
+        "owner": "",
+        "repo": "b",
+        "operation": "commit",
+        "ref": "abc",
+        "baseRef": ""
+    }]});
+    let (input, _, refused) = run("ghGetHistoryItem", sent);
+    assert_eq!(input["queries"][0]["owner"], "");
+    assert!(input["queries"][0].get("baseRef").is_none());
+    let err = refused.expect("owner must still be refused");
+    assert!(err.contains("owner"), "{err}");
+}
+
+#[test]
+fn operation_and_filter_tables_match_embedded_contract_and_never_drop_valid_fields() {
+    use crate::contracts::normalize::ignored::{FILTER_ONLY, OPERATION_ONLY, OPERATIONS};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn collect_branch_props(
+        defs: &Value,
+        node: &Value,
+        out: &mut BTreeMap<Option<String>, BTreeSet<String>>,
+        filter_out: &mut BTreeMap<Option<String>, BTreeSet<String>>,
+    ) {
+        let node = crate::contracts::resolve_ref(node, defs);
+        for keyword in ["anyOf", "oneOf"] {
+            if let Some(branches) = node.get(keyword).and_then(Value::as_array) {
+                for branch in branches {
+                    collect_branch_props(defs, branch, out, filter_out);
+                }
+                return;
+            }
+        }
+        let mut props = BTreeSet::new();
+        let mut filter_props = BTreeSet::new();
+        let mut ops: Vec<String> = Vec::new();
+        let collect_obj = |obj: &Value,
+                           props: &mut BTreeSet<String>,
+                           filter_props: &mut BTreeSet<String>,
+                           ops: &mut Vec<String>| {
+            if let Some(p) = obj.get("properties").and_then(Value::as_object) {
+                for (k, v) in p {
+                    props.insert(k.clone());
+                    if k == "operation" {
+                        let v = crate::contracts::resolve_ref(v, defs);
+                        if let Some(c) = v.get("const").and_then(Value::as_str) {
+                            ops.push(c.to_owned());
+                        } else if let Some(arr) = v.get("enum").and_then(Value::as_array) {
+                            for item in arr {
+                                if let Some(c) = item.as_str() {
+                                    ops.push(c.to_owned());
+                                }
+                            }
+                        }
+                    } else if k == "filters" {
+                        let f = crate::contracts::resolve_ref(v, defs);
+                        if let Some(fp) = f.get("properties").and_then(Value::as_object) {
+                            filter_props.extend(fp.keys().cloned());
+                        }
+                    }
+                }
+            }
+        };
+        collect_obj(node, &mut props, &mut filter_props, &mut ops);
+        if let Some(all) = node.get("allOf").and_then(Value::as_array) {
+            for part in all {
+                let part = crate::contracts::resolve_ref(part, defs);
+                collect_obj(part, &mut props, &mut filter_props, &mut ops);
+            }
+        }
+        if !props.is_empty() {
+            if ops.is_empty() {
+                out.entry(None).or_default().extend(props);
+                filter_out.entry(None).or_default().extend(filter_props);
+            } else {
+                for op in ops {
+                    out.entry(Some(op.clone()))
+                        .or_default()
+                        .extend(props.iter().cloned());
+                    filter_out
+                        .entry(Some(op))
+                        .or_default()
+                        .extend(filter_props.iter().cloned());
+                }
+            }
+        }
+    }
+
+    fn collect_x_check_forbidden(defs: &Value, node: &Value, out: &mut BTreeSet<(String, String)>) {
+        let node = crate::contracts::resolve_ref(node, defs);
+        if let Some(checks) = node.get("x-checks").and_then(Value::as_array) {
+            for check in checks {
+                let forbids = check.get("assert") == Some(&Value::Bool(false))
+                    || check
+                        .get("assert")
+                        .and_then(|a| a.get("not"))
+                        .and_then(Value::as_object)
+                        .is_some_and(serde_json::Map::is_empty);
+                if forbids
+                    && let Some(when) = check.get("when")
+                    && let Some(op) = when
+                        .get("properties")
+                        .and_then(|p| p.get("operation"))
+                        .and_then(|o| o.get("const"))
+                        .and_then(Value::as_str)
+                    && let Some(path) = check.get("path").and_then(Value::as_array)
+                    && let Some(field) = path.first().and_then(Value::as_str)
+                {
+                    out.insert((op.to_owned(), field.to_owned()));
+                }
+            }
+        }
+        for keyword in ["anyOf", "oneOf", "allOf"] {
+            if let Some(branches) = node.get(keyword).and_then(Value::as_array) {
+                for branch in branches {
+                    collect_x_check_forbidden(defs, branch, out);
+                }
+            }
+        }
+        if let Some(items) = node
+            .get("properties")
+            .and_then(|p| p.get("queries"))
+            .and_then(|q| q.get("items"))
+        {
+            collect_x_check_forbidden(defs, items, out);
+        }
+    }
+
+    type OpProps = BTreeMap<Option<String>, BTreeSet<String>>;
+    type RowSchemaProps = (OpProps, OpProps, BTreeSet<(String, String)>);
+
+    fn row_schema_props(tool: ToolId) -> RowSchemaProps {
+        let contract = crate::contracts::tool_contract(tool).expect("tool contract");
+        let schema = &contract["querySchema"];
+        let defs = &schema["$defs"];
+        let mut out = BTreeMap::new();
+        let mut filter_out = BTreeMap::new();
+        collect_branch_props(defs, schema, &mut out, &mut filter_out);
+        let mut forbidden = BTreeSet::new();
+        collect_x_check_forbidden(defs, schema, &mut forbidden);
+        let input = &contract["inputSchema"];
+        collect_x_check_forbidden(&input["$defs"], input, &mut forbidden);
+        (out, filter_out, forbidden)
+    }
+
+    for &(tool_name, ops) in OPERATIONS {
+        let tool = ToolId::from_name(tool_name)
+            .unwrap_or_else(|| panic!("OPERATIONS tool {tool_name} missing from contract"));
+        let (by_op, _, _) = row_schema_props(tool);
+        for &op in ops {
+            assert!(
+                by_op.contains_key(&Some(op.to_owned())),
+                "OPERATIONS entry ({tool_name}, {op}) not found in schema branches: {:?}",
+                by_op.keys().collect::<Vec<_>>()
+            );
+        }
+    }
+
+    for &(tool_name, field, allowed_ops) in OPERATION_ONLY {
+        let tool = ToolId::from_name(tool_name)
+            .unwrap_or_else(|| panic!("OPERATION_ONLY tool {tool_name} missing from contract"));
+        let (by_op, _, forbidden) = row_schema_props(tool);
+        let all_props: BTreeSet<&str> = by_op
+            .values()
+            .flat_map(|s| s.iter().map(String::as_str))
+            .collect();
+        assert!(
+            all_props.contains(field),
+            "OPERATION_ONLY field {tool_name}.{field} missing from contract schema"
+        );
+        for &op in allowed_ops {
+            let props = by_op.get(&Some(op.to_owned())).unwrap_or_else(|| {
+                panic!("OPERATION_ONLY ({tool_name}, {field}) references unknown op {op}")
+            });
+            assert!(
+                props.contains(field),
+                "OPERATION_ONLY ({tool_name}, {field}) lists op {op} that does not accept {field}"
+            );
+        }
+        for (op_opt, props) in &by_op {
+            if let Some(op) = op_opt
+                && props.contains(field)
+                && !forbidden.contains(&(op.clone(), field.to_owned()))
+            {
+                assert!(
+                    allowed_ops.contains(&op.as_str()),
+                    "OPERATION_ONLY ({tool_name}, {field}) would wrongly strip {field} from op {op} which accepts it"
+                );
+            }
+        }
+    }
+
+    for &(tool_name, field, allowed_ops) in FILTER_ONLY {
+        let tool = ToolId::from_name(tool_name)
+            .unwrap_or_else(|| panic!("FILTER_ONLY tool {tool_name} missing from contract"));
+        let (_, filters_by_op, _) = row_schema_props(tool);
+        let all_filters: BTreeSet<&str> = filters_by_op
+            .values()
+            .flat_map(|s| s.iter().map(String::as_str))
+            .collect();
+        assert!(
+            all_filters.contains(field),
+            "FILTER_ONLY field {tool_name}.filters.{field} missing from contract schema"
+        );
+        for &op in allowed_ops {
+            let props = filters_by_op.get(&Some(op.to_owned())).unwrap_or_else(|| {
+                panic!("FILTER_ONLY ({tool_name}, {field}) references unknown op {op}")
+            });
+            assert!(
+                props.contains(field),
+                "FILTER_ONLY ({tool_name}, {field}) lists op {op} whose filters do not accept {field}"
+            );
+        }
+        for (op_opt, props) in &filters_by_op {
+            if let Some(op) = op_opt
+                && props.contains(field)
+            {
+                assert!(
+                    allowed_ops.contains(&op.as_str()),
+                    "FILTER_ONLY ({tool_name}, {field}) would wrongly strip filters.{field} from op {op} which accepts it"
+                );
+            }
+        }
+    }
+}

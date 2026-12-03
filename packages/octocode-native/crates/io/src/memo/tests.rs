@@ -27,7 +27,7 @@ fn removal_paths_drop_values_after_releasing_the_memo_lock() {
     impl Drop for Probe {
         fn drop(&mut self) {
             if let Some(memo) = self.memo.upgrade() {
-                let unlocked = memo.entries.inner.get().unwrap().try_lock().is_ok();
+                let unlocked = memo.entries.all_unlocked();
                 self.observations.lock().unwrap().push(unlocked);
             }
         }
@@ -79,7 +79,7 @@ fn removal_paths_drop_values_after_releasing_the_memo_lock() {
             "sweep" => {
                 budget.sweep(start + ttl);
             }
-            _ => unreachable!(),
+            _ => panic!("unexpected entry"),
         }
         assert_eq!(*observations.lock().unwrap(), [true], "{operation}");
         assert_eq!(memo.contents().1, budget.used(), "{operation}: accounting");
@@ -252,20 +252,47 @@ fn entries_expire_by_their_own_lifetime_and_hits_share_the_value() {
 }
 
 #[test]
-fn a_poisoned_lock_is_recovered_not_skipped() {
+fn a_panic_under_write_lock_leaves_shard_unpoisoned_and_usable() {
     let memo = Arc::new(Memo::<u8, u8>::new(budget!(4)));
     memo.insert(1, 1, 1, None);
-    let poisoner = Arc::clone(&memo);
+    let panicker = Arc::clone(&memo);
     let _ = std::thread::spawn(move || {
-        let _guard = poisoner.entries.inner.get().unwrap().lock().unwrap();
-        panic!("poison the memo");
+        let _guard = panicker.entries.shard_for(&1).inner.write();
+        panic!("panic under shard write lock");
     })
     .join();
-    assert!(memo.entries.inner.get().unwrap().is_poisoned());
+    assert!(memo.entries.all_unlocked());
     assert_eq!(memo.get(&1).map(|hit| *hit.value), Some(1));
     memo.insert(2, 2, 1, None);
     memo.remove(&1);
     assert_eq!(memo.contents().0, vec![2]);
+}
+
+#[test]
+fn concurrent_reads_and_inserts_across_shards_preserve_budget_and_borrowed_keys() {
+    let budget = budget!(640);
+    let memo = Arc::new(Memo::<String, usize>::new(budget));
+    std::thread::scope(|scope| {
+        for worker in 0..8usize {
+            let memo = Arc::clone(&memo);
+            scope.spawn(move || {
+                for step in 0..250usize {
+                    let id = (worker * 37 + step) % 96;
+                    let key = format!("shard-key-{id}");
+                    if step % 3 == 0 {
+                        memo.insert(key.clone(), id, 10, None);
+                    }
+                    if let Some(hit) = memo.get(key.as_str()) {
+                        assert_eq!(*hit.value, id);
+                    }
+                }
+            });
+        }
+    });
+    let (keys, weight) = memo.contents();
+    assert!(weight <= budget.limit(), "{weight} > {}", budget.limit());
+    assert_eq!(weight, budget.used());
+    assert_eq!(keys.len(), memo.len());
 }
 
 /// No call reaches either memo after its inserts: the sweep alone drops what
@@ -558,7 +585,7 @@ fn metadata_is_dropped_with_its_entry_outside_the_memo_lock() {
     impl Drop for Probe {
         fn drop(&mut self) {
             if let Some(memo) = self.memo.upgrade() {
-                let unlocked = memo.entries.inner.get().unwrap().try_lock().is_ok();
+                let unlocked = memo.entries.all_unlocked();
                 self.observations.lock().unwrap().push(unlocked);
             }
         }
@@ -580,4 +607,120 @@ fn metadata_is_dropped_with_its_entry_outside_the_memo_lock() {
         [true, true],
         "the entry's own"
     );
+}
+
+#[test]
+fn shards_are_aligned_to_128_byte_cache_line_pairs_and_oldest_takes_zero_locks() {
+    assert_eq!(std::mem::align_of::<super::Shard<usize>>(), 128);
+
+    let budget = budget!(100);
+    let memo = Memo::<usize, usize>::new(budget);
+    assert_eq!(memo.entries.oldest_candidate(), None);
+    memo.insert(1, 10, 10, None);
+    memo.insert(2, 20, 10, None);
+
+    // Hold write locks on ALL 32 shards simultaneously: `oldest()` must still
+    // complete immediately via lock-free `AtomicU64` loads.
+    let guards: Vec<_> = memo
+        .entries
+        .raw_shards()
+        .iter()
+        .map(|shard| shard.inner.write())
+        .collect();
+    assert!(memo.entries.oldest_candidate().is_some());
+    drop(guards);
+}
+
+#[test]
+fn concurrent_read_hits_acquire_zero_write_locks_across_twelve_threads() {
+    let budget = budget!(1024);
+    let memo = Arc::new(Memo::<String, usize>::new(budget));
+    memo.insert("hot".into(), 42, 16, None);
+
+    // Hold a shared read lock on `"hot"`'s shard throughout: any attempt by
+    // `get` or `get_with` to take a write lock would block forever.
+    let read_guard = memo.entries.shard_for("hot").inner.read();
+    let gate = Arc::new(std::sync::Barrier::new(12));
+    std::thread::scope(|scope| {
+        for _ in 0..12 {
+            let memo = Arc::clone(&memo);
+            let gate = Arc::clone(&gate);
+            scope.spawn(move || {
+                gate.wait();
+                for _ in 0..500 {
+                    assert_eq!(memo.get("hot").map(|hit| *hit.value), Some(42));
+                    assert_eq!(memo.get_with("hot", |val, (), _| **val), Some(42));
+                }
+            });
+        }
+    });
+    drop(read_guard);
+}
+
+#[test]
+fn s3_fifo_retains_hot_entries_through_a_ten_thousand_item_one_hit_scan_without_livelock() {
+    use super::CostTier;
+
+    // 50 hot entries (10 bytes each = 500 bytes) + room for Small queue churn
+    // inside a 1,000-byte budget (100 entries total capacity).
+    let budget = budget!(1_000);
+    let memo = Memo::<usize, usize>::with_cost_tier(budget, CostTier::Standard);
+
+    for hot in 0..50usize {
+        memo.insert(hot, hot, 10, None);
+    }
+    // Warm all 50 hot entries (>= 2 hits).
+    for _ in 0..2 {
+        for hot in 0..50usize {
+            assert_eq!(memo.get(&hot).map(|hit| *hit.value), Some(hot));
+        }
+    }
+
+    // Stream 10,000 one-off scan items through the same memo.
+    for scan in 1_000..11_000usize {
+        memo.insert(scan, scan, 10, None);
+    }
+
+    let retained_hot = (0..50usize).filter(|hot| memo.get(hot).is_some()).count();
+    assert!(
+        retained_hot >= 48,
+        "expected >= 95% (48/50) hot entries retained after 10,000-item scan, got {retained_hot}/50"
+    );
+    assert!(budget.used() <= budget.limit());
+
+    // Reclaim the entire budget down to 0 memo bytes: every hot entry (freq == 3)
+    // must step down and evict in bounded iterations with zero livelock.
+    let full = budget
+        .reserve(budget.limit())
+        .expect("reclaim drains S3-FIFO to zero without livelock");
+    assert!(memo.is_empty());
+    assert_eq!(budget.used(), full.bytes());
+    drop(full);
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn ghost_ring_promotes_reaccessed_small_evictions_directly_into_main() {
+    use super::CostTier;
+
+    let budget = budget!(100);
+    let memo = Memo::<usize, usize>::with_cost_tier(budget, CostTier::Expensive);
+
+    // Fill Small and force `0` out with freq == 0 so its hash lands in Ghost.
+    for key in 0..20usize {
+        memo.insert(key, key, 10, None);
+    }
+    assert!(
+        memo.get(&0).is_none(),
+        "0 was evicted from Small into Ghost"
+    );
+
+    // Re-inserting `0` hits Ghost -> enters Main directly, and a single
+    // Expensive hit sets freq = 2 so it survives subsequent one-hit churn.
+    memo.insert(0, 99, 10, None);
+    assert_eq!(memo.get(&0).map(|hit| *hit.value), Some(99));
+    for scan in 100..200usize {
+        memo.insert(scan, scan, 10, None);
+    }
+    assert_eq!(memo.get(&0).map(|hit| *hit.value), Some(99));
 }

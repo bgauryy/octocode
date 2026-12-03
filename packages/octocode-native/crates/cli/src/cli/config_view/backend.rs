@@ -28,6 +28,13 @@ pub(super) async fn request(
         .ok_or_else(unavailable)?;
     payload["expectedFingerprint"] = Value::String(fingerprint.to_owned());
     let executable = std::env::current_exe().map_err(|_| unavailable())?;
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "invokes this binary's own `config --manage` endpoint with kill_on_drop, MAX_RESPONSE cap, and REQUEST_TIMEOUT"
+        )
+    )]
     let mut child = Command::new(executable)
         .args(["config", "--manage"])
         .stdin(Stdio::piped())

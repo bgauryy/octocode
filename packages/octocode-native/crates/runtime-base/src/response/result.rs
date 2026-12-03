@@ -55,13 +55,9 @@ impl Continuation {
 
     #[track_caller]
     fn from_query(query: ToolQuery, related: bool) -> Self {
-        let Some(tool) = ToolId::from_name(query.tool_name()) else {
-            unreachable!("a generated ToolQuery variant names a runtime tool");
-        };
-        let row = match query.to_value() {
-            Ok(row) => row,
-            Err(error) => unreachable!("a generated query is plain data: {error}"),
-        };
+        let tool = ToolId::from_query(&query);
+        let row = query.to_value().unwrap_or(Value::Null);
+        debug_assert!(row.is_object(), "a generated query serializes as an object");
         Self::new(tool, serde_json::json!({"queries": [row]}), related)
     }
 
@@ -79,7 +75,7 @@ impl Continuation {
     /// contract default ([`without_defaults`]). A related call is a fresh
     /// public request, so its rows also drop the tool's private progress
     /// and the caller's brief ([`fresh_query_row`]), and it bills nothing
-    /// ([`unbilled`]): a judgment is the caller's to ask for, never a lead's.
+    /// (`unbilled`): a judgment is the caller's to ask for, never a lead's.
     /// Only continued work, the same call's saved page, keeps them, for its
     /// cursor.
     #[track_caller]
@@ -155,7 +151,7 @@ pub fn required_call(mut call: Value) -> Value {
     call
 }
 
-/// `input` with each query row as [`fresh_query_row`], [`unbilled`].
+/// `input` with each query row as [`fresh_query_row`], `unbilled`.
 fn without_private_progress(tool: ToolId, mut input: Value) -> Value {
     if let Some(rows) = input.get_mut("queries").and_then(Value::as_array_mut) {
         for row in rows.iter_mut() {

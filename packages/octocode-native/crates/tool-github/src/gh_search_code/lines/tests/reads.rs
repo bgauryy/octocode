@@ -1,7 +1,7 @@
 //! A hit's read is bounded by what the scan accepts, and disclosed when it is not read.
 use super::*;
+use crate::gh_shared::test_support::{fixture_context, one_shot_provider};
 use octocode_github::{ContentRequest, ProviderErrorKind};
-use octocode_tools_shared::gh_shared::test_support::{fixture_context, one_shot_provider};
 use std::time::Duration;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};

@@ -254,12 +254,7 @@ fn a_repository_that_is_not_public_names_its_visibility() {
         assert!(row(public.clone()).get("visibility").is_none(), "{public}");
     }
     let mut picked = json!({"repositories":[row(json_fixture(r#"{"visibility": "private"}"#))]});
-    octocode_tools_shared::gh_shared::pick_rows(
-        &mut picked,
-        "repositories",
-        REPO_ID,
-        &["stars".into()],
-    );
+    crate::gh_shared::pick_rows(&mut picked, "repositories", REPO_ID, &["stars".into()]);
     assert_eq!(
         picked["repositories"][0]["visibility"], "private",
         "{picked}"
@@ -303,8 +298,8 @@ fn a_default_row_leaves_secondary_facts_to_a_fields_pick() {
             .collect::<Vec<_>>();
         let mut value =
             json!({"repositories":[repository_row(item(), &[], &fields).expect("repository")]});
-        octocode_tools_shared::gh_shared::lean_rows(&mut value, "repositories", detail, &fields);
-        octocode_tools_shared::gh_shared::pick_rows(&mut value, "repositories", REPO_ID, &fields);
+        crate::gh_shared::lean_rows(&mut value, "repositories", detail, &fields);
+        crate::gh_shared::pick_rows(&mut value, "repositories", REPO_ID, &fields);
         value["repositories"][0].clone()
     };
     assert_eq!(

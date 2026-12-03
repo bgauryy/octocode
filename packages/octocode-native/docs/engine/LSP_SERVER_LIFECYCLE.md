@@ -26,7 +26,7 @@ The built-in routing table includes:
 
 | Files | Command |
 |---|---|
-| TypeScript | octocode's bundled `tsgo --lsp -stdio` (a trusted workspace's own `node_modules/.bin/tsgo` first), else `typescript-language-server --stdio` |
+| TypeScript | octocode's bundled `tsgo --lsp -stdio` (a trusted workspace's own TypeScript 7 native binary `@typescript/native-<platform>`, `tsc --lsp`, or `node_modules/.bin/tsgo` first), else `typescript-language-server --stdio` |
 | JavaScript | `typescript-language-server --stdio` |
 | Python | `basedpyright-langserver --stdio`, else `pyright-langserver --stdio`, else `pylsp` |
 | Rust | `rust-analyzer` |
@@ -57,10 +57,10 @@ clangd, jdtls, and Metals also start headless, on every launch path, with user a
 
 TypeScript and JavaScript routing is documented once, in [TypeScript backends](../../../../docs/OCTOCODE_TOOLS.md#typescript-backends). Engine specifics:
 
-- The install tree that supplies the bundled `tsgo` (`@typescript/native-preview`, a dependency of `octocode-mcp`, pinned exactly because it is a nightly prerelease) and any `typescript-language-server` installed there (it is not a runtime dependency, so installs usually take it from `PATH`) is found from the running native executable (`lsp/module_path.rs`, `current_exe()`) for both CLI and MCP.
-- A workspace's own `tsgo` is used only with `lsp.trustProjectConfig`. Its `typescript-language-server` is also used when the workspace is the directory Octocode started in, or inside it; a start directory that is `/` or the home directory trusts nothing under it. An untrusted checkout (a clone, say) never supplies either.
-- When the chosen `tsgo` fails to start, the request falls back to `typescript-language-server` and the answer says so; an `lsp-servers.json` entry gets no substitute.
-- tsgo answers independent requests in parallel, so importer verification sends up to 8 files at once to it; `typescript-language-server` gets one request at a time.
+- The install tree that supplies the bundled `tsgo` (`@typescript/native-preview` or TypeScript 7 GA `@typescript/native-<platform>` / `typescript` `tsc --lsp`) and any `typescript-language-server` installed there (it is not a runtime dependency, so installs usually take it from `PATH`) is found from the running native executable (`lsp/module_path.rs`, `current_exe()`) for both CLI and MCP.
+- A workspace's own native TypeScript LSP (`@typescript/native-<platform>`, `typescript` >= 7 `tsc --lsp` excluding the `@typescript/typescript6` shim, or `tsgo`) is used only with `lsp.trustProjectConfig`. Its `typescript-language-server` is also used when the workspace is the directory Octocode started in, or inside it; a start directory that is `/` or the home directory trusts nothing under it. An untrusted checkout (a clone, say) never supplies either.
+- When the chosen `tsgo` / native `tsc --lsp` fails to start, the request falls back to `typescript-language-server` and the answer says so; an `lsp-servers.json` entry gets no substitute.
+- Native TypeScript LSP (`tsgo` / `tsc --lsp`) answers independent requests in parallel, so importer verification sends up to 8 files at once to it; `typescript-language-server` gets one request at a time. Each LSP client synchronizes up to 256 open documents (`MAX_OPEN_DOCUMENTS`, LRU-evicted), and `SavedSymbols` reuses cached outlines and `workspaceSymbol` results across unchanged workspaces via a parallel `100,000`-file `workspace_fingerprint` memoized in `PageMemo`.
 - `typescript-language-server` runs as `node <lib/cli.mjs>`, so the file needs no execute bit (package managers often install it mode 644). When it cannot start, the error names where the engine looked.
 
 Octocode bundles no other language server. A known route does not mean the server is installed: install it in the workspace or toolchain, put it on `PATH`, add an `lsp-servers.json` entry, or use managed provisioning where supported.
@@ -103,7 +103,7 @@ A configuration maps file extensions to launch specs:
 
 ## Pool ownership
 
-`packages/octocode-native/crates/engine/src/lsp/pool/` owns the complete pool lifecycle. One key identifies the server command, arguments, workspace, initialization options, and effective environment.
+`packages/octocode-native/crates/lsp/src/pool/` owns the complete pool lifecycle. One key identifies the server command, arguments, workspace, initialization options, and effective environment.
 
 - Concurrent starts and health checks deduplicate.
 - Active requests prevent idle shutdown.
@@ -166,7 +166,7 @@ An answer with no use in it (empty, or only the declaration) stands only once th
 
 Every wait of a call (the server start, the project load, the request) ends at the caller's deadline: the MCP reply budget, none on the CLI. A call that reaches it while the server still starts or loads returns `languageServerIndexing` with a warning naming the server's open `$/progress` work (title, percentage, message; at most three, the rest counted) and the seconds so far; the start or load goes on in the pool, so the retry reuses the same server.
 
-While the target's server is not ready, a `documentSymbols` of an unchanged file or a `workspaceSymbol` of an unchanged workspace answers from `cache/lsp-symbols-v1` in the home (persistent storage only; entries unused for 7 days expire; `cache clear` removes them), with a warning that the language server is still loading, and the server warms in the background. The key names the server's resolved binary (path, size, modification time), its arguments and initialization options, the workspace root, and the file's SHA-256 or, for workspace symbols, the query and a fingerprint of (path, size, modification time) over the files with the server's extensions, walked with the default excludes and ignore rules and bounded at 20,000 files and 500 ms (past the bound nothing is read or saved, and the call runs live). Only a first page reads or saves. A complete live first page of the target's own server replaces the entry; a dependency or build-output file, or a workspace answer naming a file the fingerprint does not cover, is never saved.
+While the target's server is not ready, a `documentSymbols` of an unchanged file or a `workspaceSymbol` of an unchanged workspace answers from `cache/lsp-symbols` in the home (persistent storage only; entries unused for 7 days expire; `cache clear` removes them), with a warning that the language server is still loading, and the server warms in the background. The key names the server's resolved binary (path, size, modification time), its arguments and initialization options, the workspace root, and the file's SHA-256 or, for workspace symbols, the query and a fingerprint of (path, size, modification time) over the files with the server's extensions, walked with the default excludes and ignore rules and bounded at 20,000 files and 500 ms (past the bound nothing is read or saved, and the call runs live). Only a first page reads or saves. A complete live first page of the target's own server replaces the entry; a dependency or build-output file, or a workspace answer naming a file the fingerprint does not cover, is never saved.
 
 Push diagnostics are waited for the same way: while the server works, ending after a quiet window with no sign of work (1.5 s by default, 10 s for the clangd importer proof, which waits for every opened candidate at once and then checks each without waiting) or at the caller's deadline.
 

@@ -245,12 +245,15 @@ pub(super) enum Command {
     },
 
     // ── Hidden commands (not part of the agent surface) ──────────────────────
-    /// Serve warm read-only tool calls for one workspace over a private socket.
+    /// Serve warm read-only tool calls for one workspace over a private socket or stdio pipe.
     #[command(hide = true)]
     Serve {
         /// Socket path.
+        #[arg(long, required_unless_present = "stdio", conflicts_with = "stdio")]
+        socket: Option<std::path::PathBuf>,
+        /// Multiplexed NDJSON stdio worker for pinned callers.
         #[arg(long)]
-        socket: std::path::PathBuf,
+        stdio: bool,
     },
 }
 

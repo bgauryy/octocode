@@ -103,12 +103,12 @@ impl octocode_tool_packages::artifact::ReleaseTags for ReleaseTagCheck<'_> {
                     // The redirect names the repository's id, not its new
                     // name: the repository's metadata names it. A read that
                     // fails leaves the target unnamed, not the check failed.
-                    let to = octocode_tools_shared::gh_shared::canonical_repo(
+                    let to = octocode_tool_github::gh_shared::canonical_repo(
                         &self.services.provider,
                         owner,
                         repo,
                         &request,
-                        octocode_tools_shared::gh_shared::RenameCheck::Redirected,
+                        octocode_tool_github::gh_shared::RenameCheck::Redirected,
                     )
                     .await
                     .ok()

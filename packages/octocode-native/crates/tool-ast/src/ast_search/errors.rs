@@ -48,17 +48,17 @@ pub(super) fn native_error(error: octocode_engine::error::Error) -> ToolError {
 /// public set is the contract's.
 pub(super) fn engine_error_code(code: &str) -> ErrorCode {
     match code {
-        octocode_engine::structural::COMPILE_FAILED
-        | octocode_engine::structural::QUERY_INVALID
-        | octocode_engine::structural::RULE_INVALID => ErrorCode::InvalidPattern,
+        octocode_syntax::structural::COMPILE_FAILED
+        | octocode_syntax::structural::QUERY_INVALID
+        | octocode_syntax::structural::RULE_INVALID => ErrorCode::InvalidPattern,
         "structural.language.unsupported" | "syntaxTree.language.unsupported" => {
             ErrorCode::LanguageUnsupported
         }
         "structural.content.tooLarge" | "structural.file.tooLarge" => ErrorCode::FileTooLarge,
         "syntaxTree.options.lineOutOfRange" => ErrorCode::InvalidInput,
         "structural.file.unreadable" => ErrorCode::FileReadFailed,
-        octocode_engine::structural::PARSE_INTERRUPTED
-        | octocode_engine::structural::MATCH_DEADLINE => ErrorCode::Timeout,
+        octocode_syntax::structural::PARSE_INTERRUPTED
+        | octocode_syntax::structural::MATCH_DEADLINE => ErrorCode::Timeout,
         declared => octocode_runtime_base::id::error_codes::parse(declared)
             .unwrap_or(ErrorCode::ExecutionFailed),
     }

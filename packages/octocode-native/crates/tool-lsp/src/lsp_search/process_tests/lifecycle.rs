@@ -65,7 +65,7 @@ fn initial_indexing_returns_partial_then_retries_on_the_same_server() {
     // The startup settle is the window in which the client reads the
     // server's `begin` progress; a zero cap races the hover past it.
     let pool = LspClientPool::new(LspPoolOptions {
-        client: octocode_engine::lsp::client::LspClientOptions {
+        client: octocode_lsp::client::LspClientOptions {
             settle_cap: Some(std::time::Duration::from_secs(1)),
         },
         ..LspPoolOptions::default()
@@ -201,7 +201,7 @@ fn an_outline_lease_leaves_project_readiness_for_the_semantic_request() {
             client: FAKE_SERVER_CLIENT,
             ..Default::default()
         });
-        let octocode_engine::lsp::pool::Acquired::Leased(outline, _outline_lease) = pool
+        let octocode_lsp::pool::Acquired::Leased(outline, _outline_lease) = pool
             .acquire_initialized(config.clone(), None)
             .await
             .expect("handshake")
@@ -275,7 +275,8 @@ fn prewarm_frees_its_key_when_the_file_is_not_opened() {
     }
     let (_dir, root, script) = fixture();
     let large = root.join("large.ts");
-    std::fs::write(&large, "x".repeat(2 * 1024 * 1024 + 1)).expect("large source");
+    let over_cap = usize::try_from(octocode_lsp::MAX_LSP_SOURCE_BYTES).expect("limit") + 1;
+    std::fs::write(&large, "x".repeat(over_cap)).expect("large source");
     tokio::runtime::Runtime::new().expect("rt").block_on(async {
         let pool = fake_server_pool();
         let config = config(&root, &script, None);
@@ -332,7 +333,7 @@ fn a_tsgo_that_fails_to_start_falls_back_to_tsserver_and_says_so() {
     let (_dir, root, script) = fixture();
     let missing = root.join("no-such-tsgo");
     let path = root.join("a.ts").to_string_lossy().into_owned();
-    let uri = octocode_engine::lsp::uri::path_to_uri(&path).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&path).expect("uri");
     let query: crate::lsp_search::LspSearchQuery = serde_json::from_value(json!({
         "operation":"hover", "path":uri, "symbolName":"a", "line":1
     }))

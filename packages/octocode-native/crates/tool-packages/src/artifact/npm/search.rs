@@ -20,6 +20,10 @@ use serde_json::Value;
 /// `size` maximum: <https://github.com/npm/registry/blob/main/docs/REGISTRY-API.md#get-v1search>).
 const NPM_SEARCH_WINDOW: usize = 250;
 
+/// Consecutive `NPM_SEARCH_WINDOW` slices prefetched in parallel once an ANDed
+/// multi-keyword search encounters an empty window (3 windows = 750 rows/wave).
+const NPM_ANDED_PREFETCH_WINDOWS: usize = 3;
+
 /// npm search serves `from` up to 5,000; a deeper `from` answers with the
 /// first rows again (registry.npmjs.org, measured 2026-10-15).
 const NPM_MAX_FROM: u64 = 5_000;
@@ -49,6 +53,10 @@ pub(super) async fn search(
     let window = |from: u64, size: usize| {
         search_window(query, registry, client, dns_pin.clone(), from, size)
     };
+    type PrefetchedNpmWindow = (u64, u64, Vec<Value>, Option<Vec<Value>>);
+    let mut prefetch: std::collections::VecDeque<PrefetchedNpmWindow> =
+        std::collections::VecDeque::new();
+    let mut known_end: Option<u64> = None;
     loop {
         // npm's own rows match any one keyword, so an ANDed page reads the
         // widest window and fills from its matching rows: a walk to the end
@@ -62,7 +70,58 @@ pub(super) async fn search(
         } else {
             skip.saturating_add(size).min(NPM_SEARCH_WINDOW)
         };
-        let (total_found, objects) = window(from, width).await?;
+        if anded
+            && prefetch.is_empty()
+            && let Some(limit_end) = known_end
+            && offset < limit_end
+        {
+            let mut batch_offsets = Vec::with_capacity(NPM_ANDED_PREFETCH_WINDOWS);
+            let mut cursor = offset;
+            while batch_offsets.len() < NPM_ANDED_PREFETCH_WINDOWS && cursor < limit_end {
+                let batch_from = cursor.min(NPM_MAX_FROM);
+                let batch_skip = saturating_usize(cursor - batch_from);
+                batch_offsets.push((cursor, batch_from));
+                let step = (NPM_SEARCH_WINDOW.saturating_sub(batch_skip)) as u64;
+                if step == 0 {
+                    break;
+                }
+                cursor = cursor.saturating_add(step);
+            }
+            if batch_offsets.len() > 1 {
+                let fetched = futures_util::future::try_join_all(batch_offsets.into_iter().map(
+                    |(win_offset, win_from)| async move {
+                        if win_from > 0 {
+                            let ((win_total, win_objects), (_, win_probe)) = tokio::try_join!(
+                                window(win_from, NPM_SEARCH_WINDOW),
+                                window(win_from - 1, 2),
+                            )?;
+                            Ok::<_, ArtifactError>((
+                                win_offset,
+                                win_total,
+                                win_objects,
+                                Some(win_probe),
+                            ))
+                        } else {
+                            let (win_total, win_objects) =
+                                window(win_from, NPM_SEARCH_WINDOW).await?;
+                            Ok((win_offset, win_total, win_objects, None))
+                        }
+                    },
+                ))
+                .await?;
+                prefetch.extend(fetched);
+            }
+        }
+        let (total_found, objects, prefetched_probe) = match prefetch.pop_front() {
+            Some((win_offset, win_total, win_objects, win_probe)) if win_offset == offset => {
+                (win_total, win_objects, win_probe)
+            }
+            _ => {
+                prefetch.clear();
+                let (win_total, win_objects) = window(from, width).await?;
+                (win_total, win_objects, None)
+            }
+        };
         // npm serves a deep window from an undocumented reach on and answers a
         // `from` past it with earlier rows instead of an error. The window is
         // its own rows only when the two rows ending just before it are the
@@ -71,7 +130,10 @@ pub(super) async fn search(
         if from > 0
             && let Some(first) = objects.first()
         {
-            let (_, probe) = window(from - 1, 2).await?;
+            let probe = match prefetched_probe {
+                Some(probe) => probe,
+                None => window(from - 1, 2).await?.1,
+            };
             let name = |entry: Option<&Value>| {
                 entry
                     .and_then(|entry| entry.pointer("/package/name"))
@@ -151,6 +213,7 @@ pub(super) async fn search(
         // the page reads on, so it is empty only where npm's rows end (their
         // total, or the reach the check above finds).
         if artifacts.is_empty() && has_more && read > 0 && !past_reach {
+            known_end = Some(total_found.min(NPM_REACHABLE_END));
             offset = next;
             continue;
         }

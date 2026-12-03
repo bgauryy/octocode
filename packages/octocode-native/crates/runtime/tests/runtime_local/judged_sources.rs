@@ -1149,7 +1149,7 @@ fn over_ceiling_source(tail: &str) -> String {
             "const {name} = \"ghp_{tail}\";\nconst {name}Url = \"https://ci:ghp_{tail}@github.com/o/r\";\nconst {name}Tpl = `token ghp_{tail}`;\n"
         )
     };
-    let ceiling = octocode_engine::security::MAX_CONTENT_SIZE;
+    let ceiling = octocode_security::MAX_CONTENT_SIZE;
     let mut text = pieces("early");
     let mut line = 0;
     while text.len() < ceiling + ceiling / 64 {
@@ -1168,7 +1168,7 @@ async fn over_ceiling_source_rows_are_the_reads_lines() {
     const TAIL: &str = "H7Kq2Lm9Zp4Vw8Rt1Yb6Nc3Hd5Jf0GsAeUoI";
     let workspace = Workspace::new();
     let source = over_ceiling_source(TAIL);
-    assert!(source.len() > octocode_engine::security::MAX_CONTENT_SIZE);
+    assert!(source.len() > octocode_security::MAX_CONTENT_SIZE);
     let total = source.lines().count() as u64;
     let path = workspace.write("big/over.ts", &source);
     let runtime = workspace.runtime(&[]);

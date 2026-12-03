@@ -379,7 +379,7 @@ pub(super) fn locations(
                 hit["value"] = format!("{line}\t{text}").into();
             }
         }
-        hits(&path, &group, numbered, None, out)?;
+        hits(&path, &group, numbered, None, None, out)?;
     }
     Some(())
 }
@@ -512,6 +512,7 @@ pub(super) fn words(fields: &Map<String, Value>) -> String {
         .iter()
         .map(|(key, value)| match value {
             Value::String(text) => format!("{key} {}", one_line(text)),
+            Value::Object(inner) if inner.is_empty() => format!("{key} {{}}"),
             Value::Object(inner) => match page(inner) {
                 Some(page) => format!("{key} {page}"),
                 None => format!("{key} ({})", words(inner)),

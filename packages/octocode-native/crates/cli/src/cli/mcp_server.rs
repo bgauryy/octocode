@@ -38,16 +38,32 @@ pub(super) fn mcp_host() -> HostOptions {
 /// the reason, then exits, so the client shows why instead of a closed
 /// connection. stderr keeps the same line for logs.
 async fn fail_startup(message: &str) -> ! {
-    eprintln!("{message}");
+    use std::io::IsTerminal as _;
+    let scrubbed = octocode_runtime_base::security::scrub_error_text(message);
+    eprintln!("{scrubbed}");
+    if std::io::stdin().is_terminal() {
+        std::process::exit(1);
+    }
+    const MAX_STARTUP_LINE_BYTES: u64 = 64 * 1024;
     let reply = async {
-        let mut lines = BufReader::new(tokio::io::stdin()).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut reader = BufReader::new(tokio::io::stdin());
+        loop {
+            let mut line = String::new();
+            let read = {
+                use tokio::io::AsyncReadExt as _;
+                let mut bounded = (&mut reader).take(MAX_STARTUP_LINE_BYTES + 1);
+                bounded.read_line(&mut line).await
+            };
+            let Ok(bytes) = read else { break };
+            if bytes == 0 || bytes as u64 > MAX_STARTUP_LINE_BYTES {
+                break;
+            }
             let id = serde_json::from_str::<Value>(&line)
                 .ok()
                 .and_then(|request| request.get("id").cloned())
                 .filter(|id| id.is_string() || id.is_number());
             if let Some(id) = id {
-                let error = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": message}});
+                let error = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": scrubbed}});
                 let mut stdout = std::io::stdout().lock();
                 let _ = writeln!(stdout, "{error}").and_then(|()| stdout.flush());
                 return;
@@ -59,18 +75,23 @@ async fn fail_startup(message: &str) -> ! {
     std::process::exit(1)
 }
 
-/// Resolves on the first SIGINT or SIGTERM.
+/// Resolves on the first SIGINT, SIGTERM or SIGHUP.
 async fn termination() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        let (Ok(mut term), Ok(mut int)) = (
+        let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (
             signal(SignalKind::terminate()),
             signal(SignalKind::interrupt()),
+            signal(SignalKind::hangup()),
         ) else {
             return std::future::pending().await;
         };
-        tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
+        tokio::select! {
+            _ = term.recv() => {},
+            _ = int.recv() => {},
+            _ = hup.recv() => {},
+        }
     }
     #[cfg(not(unix))]
     {
@@ -92,7 +113,7 @@ pub(super) async fn run() -> ! {
             fail_startup(&format!("Server initialization failed: {}", error.message)).await
         }
     };
-    let warm = Arc::new(Warm::resolve());
+    let warm = Arc::new(Warm::resolve(runtime.config()));
     let handler =
         octocode_runtime_base::contracts::cli_presentation()
             .map_err(str::to_owned)

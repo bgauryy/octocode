@@ -39,7 +39,7 @@ fn kinds_in(
     query: &AstSearchQueryMatch0,
     scope: &Scope,
 ) -> Option<BTreeSet<String>> {
-    let kinds = |found: &[octocode_engine::structural::StructuralDetailedMatch]| {
+    let kinds = |found: &[octocode_syntax::structural::StructuralDetailedMatch]| {
         found
             .iter()
             .filter_map(|found| found.node_kind.clone())
@@ -52,7 +52,7 @@ fn kinds_in(
     let bytes = scope.parse_source(&path).ok()??;
     let source = super::super::source::matched_text(&path, &bytes).ok()?;
     let parser = Some(file.parser.as_str()).filter(|parser| !parser.is_empty());
-    let found = octocode_engine::structural::search_detailed(
+    let found = octocode_syntax::structural::search_detailed(
         &source,
         &path.to_string_lossy(),
         parser,

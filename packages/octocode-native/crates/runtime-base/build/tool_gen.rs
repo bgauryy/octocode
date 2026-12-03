@@ -152,6 +152,10 @@ impl ToolArms {
              \x20   pub const fn output_has_defaults(self) -> bool {{\n\
              \x20       const DECLARED: [bool; {count}] = {output_defaults:?};\n\
              \x20       DECLARED[self.index()]\n    }}\n\n\
+             \x20   /// The identity of a generated [`octocode_contract_types::ToolQuery`] variant.\n\
+             \x20   #[must_use]\n\
+             \x20   pub const fn from_query(query: &octocode_contract_types::ToolQuery) -> Self {{\n\
+             \x20       match query {{\n{query_arms}        }}\n    }}\n\n\
              \x20   /// The wire name exactly as it appears in the contract and in tool-call envelopes.\n\
              \x20   #[must_use]\n\
              \x20   pub const fn as_str(self) -> &'static str {{\n        match self {{\n{names}        }}\n    }}\n\n\
@@ -204,6 +208,12 @@ impl ToolArms {
                 .collect::<String>(),
             count = variants.len(),
             output_defaults = self.output_defaults,
+            query_arms = variants
+                .iter()
+                .map(|v| format!(
+                    "            octocode_contract_types::ToolQuery::{v}(_) => Self::{v},\n"
+                ))
+                .collect::<String>(),
             all = variants
                 .iter()
                 .map(|v| format!("Self::{v}"))

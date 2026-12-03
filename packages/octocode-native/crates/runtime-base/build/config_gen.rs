@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
-fn render(contract: &Value) -> Result<String, Box<dyn Error>> {
+fn render(contract: &Value, known_tools: &BTreeSet<String>) -> Result<String, Box<dyn Error>> {
     let root = object(contract, "contract")?;
     let config = object(
         root.get("config")
@@ -142,7 +142,7 @@ fn render(contract: &Value) -> Result<String, Box<dyn Error>> {
         writeln!(output, "    ({name:?}, {value:?}),")?;
     }
     writeln!(output, "];\n")?;
-    render_tool_presets(&mut output, root, &all_fields)?;
+    render_tool_presets(&mut output, root, &all_fields, known_tools)?;
     render_field_metadata(&mut output, &all_fields)?;
     render_enums(&mut output, &all_fields)?;
     render_structs(&mut output, contract, &all_fields)?;
@@ -156,6 +156,7 @@ fn render_tool_presets(
     output: &mut String,
     root: &serde_json::Map<String, Value>,
     all_fields: &[Field<'_>],
+    known_tools: &BTreeSet<String>,
 ) -> Result<(), Box<dyn Error>> {
     let presets = object(
         root.get("toolPresets")
@@ -186,13 +187,22 @@ fn render_tool_presets(
             .iter()
             .map(|tool| string(tool, "toolPresets tool"))
             .collect::<Result<Vec<_>, _>>()?;
+        for tool in &tools {
+            if !known_tools.contains(*tool) {
+                return Err(invalid(format!(
+                    "contract.toolPresets.{name} references unknown tool {tool:?} not in tool-contract.json"
+                )));
+            }
+        }
         writeln!(output, "    ({name:?}, &{tools:?}),")?;
     }
     writeln!(output, "];\n")?;
     Ok(())
 }
 
-pub(super) fn generate_config_contract() -> Result<(), Box<dyn Error>> {
+pub(super) fn generate_config_contract(
+    known_tools: &BTreeSet<String>,
+) -> Result<(), Box<dyn Error>> {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     let contract_path = config_path(&manifest_dir, inputs::CONFIG_CONTRACT);
     println!("cargo:rerun-if-changed={}", contract_path.display());
@@ -207,6 +217,6 @@ pub(super) fn generate_config_contract() -> Result<(), Box<dyn Error>> {
     let contract: Value = serde_json::from_str(&fs::read_to_string(&contract_path)?)?;
 
     let output_path = PathBuf::from(env::var("OUT_DIR")?).join("config_contract.rs");
-    fs::write(output_path, render(&contract)?)?;
+    fs::write(output_path, render(&contract, known_tools)?)?;
     Ok(())
 }

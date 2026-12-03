@@ -11,25 +11,19 @@ fn missing_repository_names_the_repository_with_a_recovery_hint() {
     // GitHub read.
     assert_eq!(
         error.message,
-        octocode_tools_shared::gh_shared::repository_not_found_message(
-            "fixture-owner",
-            "fixture-repo"
-        )
+        crate::gh_shared::repository_not_found_message("fixture-owner", "fixture-repo")
     );
     assert!(error.message.contains("token"), "{}", error.message);
     // The shared leads: a search for the name and the owner's listing,
     // with the shared hint that labels the name search's rows.
     assert_eq!(
         error.hints,
-        [octocode_tools_shared::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
+        [crate::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
     );
     let calls = error.calls.as_deref().expect("recovery leads");
     assert_eq!(
         calls,
-        &octocode_tools_shared::gh_shared::repository_recovery(
-            Some("fixture-owner"),
-            "fixture-repo"
-        )
+        &crate::gh_shared::repository_recovery(Some("fixture-owner"), "fixture-repo")
     );
     assert_eq!(
         calls["findRepository"]["input"]["queries"][0]["keywords"],

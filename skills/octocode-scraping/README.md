@@ -42,21 +42,15 @@ npx -y octocode-mcp skill install octocode-scraping --platform codex --project-d
 
 ## Configuration
 
-All settings are optional. `scripts/keys.mjs` lists these keys. Its scripts here read only `SCRAPING_ANT`, through `getKey` (`provider-usage.mjs`, `fetch.mjs`). The others appear in the list because the same lookup serves other skills.
+All settings are optional. This skill's scripts read only `SCRAPING_ANT` through `getKey` (`provider-usage.mjs`, `fetch.mjs`); `keys.mjs list` without arguments also shows keys declared for other Octocode skills.
 
 | Setting | What it does | Default |
 |---|---|---|
 | `SCRAPING_ANT` | ScrapingAnt API credential used by this skill. Enables `--provider scrapingant` and the non-`html` modes. | not set |
-| `TAVILY_API_KEY` | Tavily search credential, used by `octocode-brainstorming`. Not read by this skill's scripts. | not set |
-| `EXA_API_KEY` | Exa search credential, used by `octocode-brainstorming`. Not read by this skill's scripts. | not set |
-| `SERPER_API_KEY` | Serper search credential, used by `octocode-brainstorming`. Not read by this skill's scripts. | not set |
-| `DEEPSEEK_API_KEY` | DeepSeek search credential, used by `octocode-brainstorming`. Not read by this skill's scripts. | not set |
-| `GH_TOKEN` | GitHub CLI token. Not read by this skill's scripts. | not set |
-| `GITHUB_TOKEN` | GitHub Actions token. Not read by this skill's scripts. | not set |
 | `OCTOCODE_TYPESAFE_KEY` | TypeSafe classification key. A nonblank value exposes `clasify` and the read-tool classifiers in MCP and the CLI; without one, a CLI `clasify` call says where to get a key. | not set |
 | `OCTOCODE_HOME` | Folder that holds your home `.env`. | `~/.octocode` |
 | `CI`, `DISPLAY`, `WAYLAND_DISPLAY` | Read by `render-report.mjs`: the page stays closed in CI, or on Linux without a display. | not set |
-| `TMPDIR` | Where the `--provider cdp` fetch writes its temporary page body (mode `0600`). | the system temp folder |
+| `TMPDIR` | Where the `--provider cdp` runner writes its temporary page body (mode `0600`); the `octocode-browser-tools` sandbox points it under `.octocode/octocode-browser-tools/tmp/`. | the runner's `TMPDIR` |
 
 Per-run flags matter more than persistent settings. The main ones, from `fetch.mjs --help`:
 
@@ -102,12 +96,7 @@ The Octocode CLI does the same with `npx -y octocode-mcp config set SCRAPING_ANT
 | Setting | Sign up |
 |---|---|
 | `SCRAPING_ANT` | [app.scrapingant.com](https://app.scrapingant.com/) (API docs: [docs.scrapingant.com](https://docs.scrapingant.com/)) |
-| `TAVILY_API_KEY` | [app.tavily.com](https://app.tavily.com/) |
-| `EXA_API_KEY` | [dashboard.exa.ai](https://dashboard.exa.ai/) |
-| `SERPER_API_KEY` | [serper.dev](https://serper.dev/) |
-| `DEEPSEEK_API_KEY` | [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys) |
 | `OCTOCODE_TYPESAFE_KEY` | [docs.typesafe.ai](https://docs.typesafe.ai/introduction) |
-| `GH_TOKEN`, `GITHUB_TOKEN` | no URL in `keys.mjs`; see [authentication](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md) |
 
 ScrapingAnt bills by credit, so check its pricing page. How the credit cap works: [providers](references/providers.md#scrapingant).
 

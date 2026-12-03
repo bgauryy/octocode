@@ -3,8 +3,8 @@
 //! snapshot; the rest of the build publishes.
 use super::*;
 use octocode_engine::graph::GraphFactsDocument;
-use octocode_engine::signatures::languages::{FactProvider, RegistryView, all_entries};
 use octocode_engine::text::analysis::{AnalysisOperation, SourceError};
+use octocode_syntax::signatures::languages::{FactProvider, RegistryView, all_entries};
 use octocode_test_support::json_fixture;
 
 /// A facts provider that panics on one marker and fails on another.

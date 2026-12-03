@@ -40,21 +40,16 @@ const SHARED_LAYERS: &[Layer] = &[
     &[
         ("bounded_process", "bounded subprocess runner"),
         (
+            "clone_scope",
+            "what a ghCloneRepo checkout holds (its recorded sparse scope) and the misses the local tools and source views state for a path it leaves out",
+        ),
+        (
             "declarations",
             "single-file declaration facts, kept by text digest in the one process store",
         ),
         (
-            "editor_lock",
-            "the editor extension's lock files: trust, liveness, and whether an editor answers for a file",
-        ),
-        (
             "empty_walk",
             "why an empty local walk is empty: the skip causes that held matches, the rules that named them, the flags that lift them",
-        ),
-        ("gh_shared", "GitHub failure, paging and history helpers"),
-        (
-            "judgment",
-            "the one classification evaluator: provider client, request-owned single flight, accounting",
         ),
         ("line_spans", "line-span arithmetic"),
         (
@@ -62,10 +57,6 @@ const SHARED_LAYERS: &[Layer] = &[
             "which rows state their column: a line and text repeated within the whole result",
         ),
         ("match_keys", "JSON/TOML key matching"),
-        (
-            "match_list",
-            "the regex alternation a matchString list means",
-        ),
         (
             "root_read",
             "the file a directory listing leads to first, ranked once for remote and local listings",
@@ -75,15 +66,14 @@ const SHARED_LAYERS: &[Layer] = &[
             "variant_field",
             "shared-field accessors over generated query enums",
         ),
+        (
+            "workspace_walk",
+            "Watch-proven workspace directory snapshot shared across local tools",
+        ),
     ],
     &[
         // Reads empty_walk's walk and globs.
         ("ast_rule", "AST rule parsing shared by the ast tools"),
-        // Runs git through bounded_process.
-        (
-            "gh_git",
-            "system git for GitHub transfers (runner, one limiter-admitted step, endpoint git URLs, blob-only fetches): ghCloneRepo checks out through it and ghStructure materialize reads blobs through it",
-        ),
         // Reads source's bounded reads for the configuration beside the sources.
         (
             "import_resolution",
@@ -95,47 +85,54 @@ const SHARED_LAYERS: &[Layer] = &[
             "the whole-file redaction judgment a row's text is cut from, read once a request",
         ),
         ("leads", "follow-up queries one tool offers into another"),
-        (
-            "selection",
-            "bounded relevance ordering for local search files and fetch windows, judged through the judgment evaluator",
-        ),
-        // Plans over declarations's outlines.
-        (
-            "source_sections",
-            "source-coordinate section planning shared by localFetch and clasify",
-        ),
         // Reads source's bounded reads and declarations's parse.
         (
             "test_code",
             "the one test-code rule (paths, Rust mounts, cfg(test) lines) every local search scopes by",
         ),
     ],
-    &[
-        // Discloses a glob's skips through leads's skipped-path record.
-        (
-            "source_capture",
-            "one complete source selection captured through the authorized readers as a classification state",
-        ),
-        (
-            "source_view",
-            "the one view engine over fetched source text: localFetch and ghGetFileContent render through it, and local_search sizes its read leads by its limits",
-        ),
-    ],
-    &[
-        // Renders its windows through source_view and keeps a pass in page_memo.
-        (
-            "large_source",
-            "the one streamed judgment of a source past the whole-file limit: localFetch serves its windows and localSearch cuts its rows from the lines it serves",
-        ),
-    ],
+    &[(
+        "source_view",
+        "the one view engine over fetched source text: localFetch and ghGetFileContent render through it, and local_search sizes its read leads by its limits",
+    )],
 ];
 
 /// The modules of a tool family crate that are not tools, lowest layer first,
 /// with their reasons; every other top-level module of a family is a tool.
 const NON_TOOLS: &[(&str, &[Layer])] = &[
     (
+        "tool-clasify",
+        &[
+            &[
+                (
+                    "judgment",
+                    "the one classification evaluator: provider client, request-owned single flight, accounting",
+                ),
+                (
+                    "source_sections",
+                    "source-coordinate section planning for clasify's sections",
+                ),
+            ],
+            &[
+                (
+                    "selection",
+                    "bounded unit packing and row-unit helpers judged through the judgment evaluator",
+                ),
+                (
+                    "source_capture",
+                    "one complete source selection captured through the authorized readers as a classification state",
+                ),
+            ],
+        ],
+    ),
+    (
         "tool-github",
         &[&[
+            (
+                "gh_git",
+                "system git for GitHub transfers (runner, one limiter-admitted step, endpoint git URLs, blob-only fetches): ghCloneRepo checks out through it and ghStructure materialize reads blobs through it",
+            ),
+            ("gh_shared", "GitHub failure, paging and history helpers"),
             (
                 "include_globs",
                 "the one include glob rule, compiled by the local walk's own compiler: ghStructure reads it below `path`, ghGetHistoryItem from the repository root, and the leads of ghSearchHistory and ghSearchCode spell exact paths by it",
@@ -145,6 +142,26 @@ const NON_TOOLS: &[(&str, &[Layer])] = &[
                 "which field carries a search qualifier a keyword spells: ghSearchCode, ghSearchHistory and ghSearchRepo name it in an empty answer",
             ),
         ]],
+    ),
+    (
+        "tool-local",
+        &[&[
+            (
+                "large_source",
+                "the one streamed judgment of a source past the whole-file limit: localFetch serves its windows and localSearch cuts its rows from the lines it serves",
+            ),
+            (
+                "match_list",
+                "the regex alternation a matchString list means",
+            ),
+        ]],
+    ),
+    (
+        "tool-lsp",
+        &[&[(
+            "editor_lock",
+            "the editor extension's lock files: trust, liveness, and whether an editor answers for a file",
+        )]],
     ),
     (
         "tool-packages",
@@ -320,44 +337,35 @@ fn the_guard_rejects_a_shared_module_cycle() {
     };
     write(
         "lib.rs",
-        "pub mod judgment;\npub mod selection;\npub mod source_capture;\npub fn pruned_walk() {}\n",
+        "pub mod leads;\npub mod source;\npub mod source_view;\npub fn pruned_walk() {}\n",
     );
     write(
-        "judgment/batch.rs",
-        "fn f() { let r = crate::source_capture::assets::referenced; }",
+        "source/batch.rs",
+        "fn f() { let r = crate::source_view::view::render; }",
     );
+    write("source/select.rs", "use crate::leads::{Lead, unparsed};");
+    write("leads/run.rs", "use crate::source::bounded_read;");
     write(
-        "judgment/select.rs",
-        "use crate::selection::{Decision, SelectionJudge};",
-    );
-    write(
-        "selection/run.rs",
-        "use crate::judgment::stats::ClassificationUsage;",
-    );
-    write(
-        "source_capture.rs",
-        "use crate::judgment::Evaluator;\nfn w() { crate::pruned_walk(); }",
+        "source_view.rs",
+        "use crate::source::bounded_read;\nfn w() { crate::pruned_walk(); }",
     );
     let edges = module_edges(&src);
     assert_eq!(
         edges.keys().cloned().collect::<Vec<_>>(),
         [
-            ("judgment", "selection"),
-            ("judgment", "source_capture"),
-            ("selection", "judgment"),
-            ("source_capture", "judgment"),
-            ("source_capture", ROOT),
+            ("leads", "source"),
+            ("source", "leads"),
+            ("source", "source_view"),
+            ("source_view", ROOT),
+            ("source_view", "source"),
         ]
         .map(|(from, to)| (from.to_owned(), to.to_owned()))
     );
     let rejected = violations(&edges, SHARED_LAYERS);
     assert_eq!(rejected.len(), 2, "{rejected:#?}");
+    assert!(rejected[0].contains("source -> leads"), "{rejected:#?}");
     assert!(
-        rejected[0].contains("judgment -> selection"),
-        "{rejected:#?}"
-    );
-    assert!(
-        rejected[1].contains("judgment -> source_capture"),
+        rejected[1].contains("source -> source_view"),
         "{rejected:#?}"
     );
 }

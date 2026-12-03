@@ -3,17 +3,16 @@
 use super::output::through_output;
 use super::*;
 use crate::lsp_search::build_output::BuildOutput;
-use crate::lsp_search::call_sites::classify_sites;
 use crate::lsp_search::source::Source;
 use octocode_engine::graph::GraphPosition;
-use octocode_engine::lsp::types::LspRange;
+use octocode_lsp::types::LspRange;
 
 /// One occurrence of the name in a candidate: zero-based line and UTF-16
 /// character, whether it is a call, the file's own binding it names (the
 /// oxc parse's id, see `ReferenceSite::binding`), and whether it lies in
 /// code rather than a comment or a string literal (`None`: the grammar
 /// cannot tell, see [`code_spots`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Spot {
     pub(super) line: u32,
     pub(super) character: u32,
@@ -29,7 +28,7 @@ pub(super) struct Spot {
 fn code_spots(file: &str, content: &str, names: &[String]) -> Option<Vec<LspRange>> {
     let mut ranges = Vec::new();
     for name in names {
-        let found = octocode_engine::lsp::resolver::code_occurrences(file, content, name)?;
+        let found = octocode_lsp::resolver::code_occurrences(file, content, name)?;
         ranges.extend_from_slice(found.ranges());
     }
     Some(ranges)
@@ -59,6 +58,18 @@ pub(super) struct Opened {
     pub(super) too_large: Vec<String>,
 }
 
+struct LoadedCandidate {
+    file: String,
+    source: Arc<Source>,
+    names: Vec<String>,
+}
+
+struct PreparedCandidate {
+    file: String,
+    source: Arc<Source>,
+    spots: Vec<Spot>,
+}
+
 /// Open every candidate that mentions one of its names (`names_in`: the
 /// symbol, and an alias a relay exports it under); wait once, on the last one
 /// opened, for the project load the opens trigger, so identity checks do
@@ -79,8 +90,8 @@ pub(super) async fn open_candidates(
             .await
             .map_err(|error| LspFailure::from_engine(&error))?;
     }
-    let mut eligible = Vec::new();
     let mut opened = Opened::default();
+    let mut loaded = Vec::with_capacity(files.len());
     for file in files {
         cancel.check().map_err(LspFailure::cancelled)?;
         let Some(source) = sources.get(file).await else {
@@ -91,81 +102,152 @@ pub(super) async fn open_candidates(
             }
             continue;
         };
-        let names = names_in(file);
-        let mut found = names
-            .iter()
-            .flat_map(|name| occurrences(&source.content, name))
-            .collect::<Vec<_>>();
-        found.sort_unstable();
-        found.dedup();
-        let code = code_spots(file, &source.content, &names);
-        let mut spots = found
-            .into_iter()
-            .map(|(line, character, is_call)| Spot {
-                line,
-                character,
-                is_call,
-                binding: None,
-                in_code: code
-                    .as_deref()
-                    .map(|ranges| within(ranges, line, character)),
-            })
-            .collect::<Vec<_>>();
-        if spots.is_empty() {
-            continue;
-        }
-        classify_occurrences(cancel, &source, file, &mut spots).await?;
-        eligible.push((file.clone(), spots));
+        loaded.push(LoadedCandidate {
+            file: file.clone(),
+            source,
+            names: names_in(file),
+        });
     }
-    let last = eligible.len().saturating_sub(1);
-    for (index, (file, spots)) in eligible.into_iter().enumerate() {
-        cancel.check().map_err(LspFailure::cancelled)?;
-        let Some(source) = sources.get(&file).await else {
-            opened.failed.push(file);
-            continue;
-        };
-        let synced = if index == last {
-            client
-                .open_document_and_wait(
-                    file.clone(),
-                    &source.content,
-                    Some(LAST_OPEN_SETTLE_MS),
-                    Some(LAST_OPEN_READY_TIMEOUT_MS),
-                )
-                .await
-                .map(|_| ())
-        } else {
-            client.open_document(file.clone(), &source.content).await
-        };
-        if synced.is_ok() {
-            opened.files.push((file, spots));
-        } else {
-            opened.failed.push(file);
+    let mut eligible = prepare_candidates(cancel, loaded).await?;
+    let Some(last) = eligible.pop() else {
+        return Ok(opened);
+    };
+    if !eligible.is_empty() {
+        let pipelined: Vec<(String, Vec<Spot>, bool)> = stream::iter(eligible)
+            .map(|candidate| async move {
+                cancel.check().map_err(LspFailure::cancelled)?;
+                let synced = client
+                    .open_document(candidate.file.clone(), &candidate.source.content)
+                    .await
+                    .is_ok();
+                Ok::<_, LspFailure>((candidate.file, candidate.spots, synced))
+            })
+            .buffered(CONCURRENT_FILE_VERIFICATIONS)
+            .try_collect()
+            .await?;
+        for (file, spots, synced) in pipelined {
+            if synced {
+                opened.files.push((file, spots));
+            } else {
+                opened.failed.push(file);
+            }
         }
+    }
+    cancel.check().map_err(LspFailure::cancelled)?;
+    let last_synced = client
+        .open_document_and_wait(
+            last.file.clone(),
+            &last.source.content,
+            Some(LAST_OPEN_SETTLE_MS),
+            Some(LAST_OPEN_READY_TIMEOUT_MS),
+        )
+        .await
+        .is_ok();
+    if last_synced {
+        opened.files.push((last.file, last.spots));
+    } else {
+        opened.failed.push(last.file);
     }
     Ok(opened)
 }
 
-/// Settle each occurrence's is-call by TypeScript's call-site rule, from one
-/// oxc parse of the file (see [`classify_sites`]): an implementing method's
-/// own `name(` is no call, and `name<T>(…)`, `` name`…` ``, `@name`,
-/// `<Name />` and `x.name` are. An occurrence the parse leaves undecided (a
-/// comment), or a file oxc cannot parse, keeps the text rule. The same
-/// parse names the binding of each occurrence.
-async fn classify_occurrences(
+async fn prepare_candidates(
     cancel: &dyn CancellationCheck,
-    source: &Arc<Source>,
-    path: &str,
-    spots: &mut [Spot],
-) -> Result<(), LspFailure> {
-    let starts = spots
+    loaded: Vec<LoadedCandidate>,
+) -> Result<Vec<PreparedCandidate>, LspFailure> {
+    if loaded.is_empty() {
+        return Ok(Vec::new());
+    }
+    let prepared = crate::lsp_search::blocking_cancellable(cancel, move |stopped| {
+        prepare_candidates_sync(loaded, &stopped)
+    })
+    .await?
+    .unwrap_or_default();
+    cancel.check().map_err(LspFailure::cancelled)?;
+    Ok(prepared)
+}
+
+fn prepare_candidates_sync(
+    loaded: Vec<LoadedCandidate>,
+    stopped: &(impl Fn() -> bool + Sync),
+) -> Vec<PreparedCandidate> {
+    if loaded.len() <= 1 {
+        return loaded
+            .into_iter()
+            .filter_map(|candidate| {
+                if stopped() {
+                    return None;
+                }
+                let spots = compute_file_spots(
+                    &candidate.file,
+                    &candidate.source.content,
+                    &candidate.names,
+                );
+                (!spots.is_empty()).then_some(PreparedCandidate {
+                    file: candidate.file,
+                    source: candidate.source,
+                    spots,
+                })
+            })
+            .collect();
+    }
+    let worker_count = octocode_tools_shared::workers::workers(loaded.len(), None);
+    let slots = octocode_tools_shared::workers::each_parallel(
+        &loaded,
+        worker_count,
+        |candidate: &LoadedCandidate| {
+            if stopped() {
+                return None;
+            }
+            let spots =
+                compute_file_spots(&candidate.file, &candidate.source.content, &candidate.names);
+            (!spots.is_empty()).then(|| PreparedCandidate {
+                file: candidate.file.clone(),
+                source: Arc::clone(&candidate.source),
+                spots,
+            })
+        },
+    );
+    slots.into_iter().flatten().collect()
+}
+
+/// Settle each occurrence's is-call by TypeScript's call-site rule, from one
+/// oxc parse of the file: an implementing method's own `name(` is no call, and
+/// `name<T>(…)`, `` name`…` ``, `@name`, `<Name />` and `x.name` are. An
+/// occurrence the parse leaves undecided (a comment), or a file oxc cannot
+/// parse, keeps the text rule. The same parse names the binding of each
+/// occurrence.
+fn compute_file_spots(file: &str, content: &str, names: &[String]) -> Vec<Spot> {
+    let mut found = names
+        .iter()
+        .flat_map(|name| occurrences(content, name))
+        .collect::<Vec<_>>();
+    found.sort_unstable();
+    found.dedup();
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let code = code_spots(file, content, names);
+    let mut spots = found
+        .into_iter()
+        .map(|(line, character, is_call)| Spot {
+            line,
+            character,
+            is_call,
+            binding: None,
+            in_code: code
+                .as_deref()
+                .map(|ranges| within(ranges, line, character)),
+        })
+        .collect::<Vec<_>>();
+    let starts: Vec<GraphPosition> = spots
         .iter()
         .map(|spot| GraphPosition {
             line: spot.line,
             character: spot.character,
         })
         .collect();
-    if let Some(sites) = classify_sites(cancel, source, path, starts).await? {
+    if let Some(sites) = octocode_syntax::signatures::reference_sites(content, file, &starts) {
         for (spot, site) in spots.iter_mut().zip(sites) {
             if let Some(is_call) = site.is_call {
                 spot.is_call = is_call;
@@ -173,7 +255,7 @@ async fn classify_occurrences(
             spot.binding = site.binding;
         }
     }
-    Ok(())
+    spots
 }
 
 /// A zero-based site: canonical file, line, UTF-16 character.
@@ -379,7 +461,7 @@ pub(super) async fn verify_file(
                 if empty_is_unknown && resolved.is_empty() {
                     let code = in_code.unwrap_or_else(|| {
                         let line = content.lines().nth(spot_line as usize).unwrap_or_default();
-                        octocode_engine::signatures::is_comment_line(&file, line) != Some(true)
+                        octocode_syntax::signatures::is_comment_line(&file, line) != Some(true)
                     });
                     if code {
                         unresolved = true;
@@ -420,3 +502,6 @@ pub(super) async fn verify_file(
         elsewhere,
     })
 }
+
+#[cfg(test)]
+mod tests;

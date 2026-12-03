@@ -7,11 +7,11 @@ use super::cut::{Cut, Unlisted};
 use super::leads::unlisted_read;
 use super::lines::{FileHits, Window};
 use super::{CODE_ROW_ID, GhSearchCodeQuery, Withholds};
+use crate::gh_shared::{field_names, pick_rows};
 use octocode_engine::json_size::utf16_units;
 use octocode_github::{GitHubProvider, ProviderError, RequestContext};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::security::scan::ContentScan;
-use octocode_tools_shared::gh_shared::{field_names, pick_rows};
 use serde_json::{Map, Value, json};
 
 /// The chars a page's rows may fill: the row's share of the response page
@@ -271,13 +271,15 @@ impl Runs {
             + READ_KEY_CHARS
             + READ_ENTRY_CHARS
             + MATCH_COUNT_CHARS
-            + total.to_string().len();
+            + octocode_engine::json_size::decimal_digits(*total);
         // Each listed entry, and each hit's number when `matchedLines` lists them.
         let entries = prefix(lines.iter().map(|line| utf16_units(line).unwrap_or(0) + 1));
         let numbered_hits = lines.len() > matched.len();
         let hit_numbers = prefix(matched.iter().map(|hit| {
             if numbered_hits {
-                hit.to_string().len() + 1
+                octocode_engine::json_size::decimal_digits(
+                    usize::try_from(*hit).unwrap_or(usize::MAX),
+                ) + 1
             } else {
                 0
             }

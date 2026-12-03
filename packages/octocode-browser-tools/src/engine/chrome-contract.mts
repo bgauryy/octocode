@@ -3,6 +3,8 @@ export {
   chromeHelperDescriptions,
   chromeHelperNames,
   chromeGuideTopics,
+  chromeGuideAliases,
+  resolveGuideTopic,
   chromeInstructions,
   chromeOutputLimits,
   chromePlanOperations,

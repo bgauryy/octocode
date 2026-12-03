@@ -20,9 +20,10 @@ pub fn match_spans(
 
 /// The 1-based lines of `content` a match of `q`'s patterns touches, as a
 /// whole-file match read selects them, and whether a regex scan stopped at
-/// its match limit. The whole-file answer a streamed scan must equal.
-#[cfg(test)]
-pub(crate) fn match_lines(
+/// its match limit. The whole-file answer a streamed scan must equal
+/// (`octocode-tool-local`'s large-source tests).
+#[cfg(any(test, feature = "test-support"))]
+pub fn match_lines(
     q: &LocalFetchQuery,
     content: &str,
 ) -> Result<(Vec<usize>, bool), ExtractionError> {
@@ -72,7 +73,7 @@ pub struct Extraction {
 
 /// The warning that names the entries of a list `matchString` that selected
 /// nothing while the others did: each as written, in order.
-pub(crate) fn unmatched_warning(q: &LocalFetchQuery, unmatched: &[String]) -> Option<String> {
+pub fn unmatched_warning(q: &LocalFetchQuery, unmatched: &[String]) -> Option<String> {
     if unmatched.is_empty() {
         return None;
     }
@@ -99,7 +100,7 @@ pub const OMISSION_LINE: usize = 0;
 /// Separates non-adjacent requested windows (ranges or match windows), so a
 /// gap never reads as lines cut from a span the read asked for: a requested
 /// span is never elided.
-pub(crate) fn omission_marker(start: usize, end: usize) -> String {
+pub fn omission_marker(start: usize, end: usize) -> String {
     octocode_runtime_base::response::numbered::omission_marker(
         start,
         end,
@@ -180,7 +181,7 @@ impl Extraction {
 
 /// The warning of a requested range `first`-`last` cut at the last line of a
 /// file of `total` lines: the one text of every reader of a range.
-pub(crate) fn clip_warning(first: usize, last: usize, total: usize) -> String {
+pub fn clip_warning(first: usize, last: usize, total: usize) -> String {
     format!("Range {first}-{last} adjusted to end at {total} (file end).")
 }
 

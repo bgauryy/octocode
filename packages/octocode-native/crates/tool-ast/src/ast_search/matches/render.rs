@@ -337,7 +337,7 @@ fn attach_pattern_shapes(q: MatchQuery<'_>, scope: &Scope, out: &mut Value) {
                 .iter()
                 .filter_map(|found| {
                     let pattern = found.written()?;
-                    let shape = octocode_engine::structural::pattern_shape(pattern, extension)?;
+                    let shape = octocode_syntax::structural::pattern_shape(pattern, extension)?;
                     Some(json!({
                         "code": "structural.pattern.shape",
                         "severity": "info",

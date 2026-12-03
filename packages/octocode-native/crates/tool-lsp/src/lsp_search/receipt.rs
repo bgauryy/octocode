@@ -7,7 +7,7 @@ use super::anchor::is_anchored;
 use super::{Exit, Op};
 use crate::lsp_search::lsp_search_query;
 use octocode_contract_types::LspSearchQuery;
-use octocode_engine::lsp::types::LspLanguageServerConfig;
+use octocode_lsp::types::LspLanguageServerConfig;
 use serde_json::{Value, json};
 
 pub(super) fn provider_for_operation(operation: &str) -> Option<&'static str> {
@@ -101,9 +101,8 @@ impl RustAnalysis {
     /// Reads each setting as the server reads it (flat dotted key, then
     /// nested), so the checks see what rust-analyzer will run.
     fn from_options(options: Option<&Value>) -> Self {
-        let setting = |section: &str| {
-            options.and_then(|value| octocode_engine::lsp::lookup_section(value, section))
-        };
+        let setting =
+            |section: &str| options.and_then(|value| octocode_lsp::lookup_section(value, section));
         Self {
             build_scripts: setting("cargo.buildScripts.enable")
                 .and_then(Value::as_bool)

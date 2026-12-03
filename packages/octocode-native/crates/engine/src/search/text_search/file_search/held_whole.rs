@@ -69,11 +69,13 @@ impl<M: Matcher> FileSearcher<'_, M> {
         work: MatchWork,
     ) -> std::io::Result<FileOutcome> {
         let super::Searched { bytes, written } = text;
-        let mut sink = CollectSink::new(self.matcher, work, (self.stop, self.held), self.terms);
+        let mut sink = CollectSink::new(&self.matcher, work, (self.stop, self.held), &self.terms);
+        sink.term_set = self.term_set;
         sink.cancelled = self.cancelled;
         sink.written = written;
         sink.test_code = self.opts.test_code.as_ref().map(|scope| (scope, path));
         sink.line_scope = self.opts.line_scope.as_ref().map(|scope| (scope, path));
+        sink.line_scope_bytes = Some(bytes);
         sink.source = Some(path);
         sink.inspect_deferred = self
             .opts
@@ -89,7 +91,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
             sink.inverted_over = Some(bytes);
         }
         self.searcher
-            .search_slice(self.matcher, filled.as_deref().unwrap_or(bytes), &mut sink)?;
+            .search_slice(&self.matcher, filled.as_deref().unwrap_or(bytes), &mut sink)?;
         let binary_at = sink
             .binary_offset
             .filter(|offset| *offset != 0 && *offset <= MAX_BINARY_PREFIX_BYTES);
@@ -103,7 +105,8 @@ impl<M: Matcher> FileSearcher<'_, M> {
                     .prefix_searcher
                     .get_or_insert_with(|| build_searcher(opts, context, BinaryDetection::none()));
                 let mut prefix_sink =
-                    CollectSink::new(self.matcher, work, (self.stop, self.held), self.terms);
+                    CollectSink::new(&self.matcher, work, (self.stop, self.held), &self.terms);
+                prefix_sink.term_set = self.term_set;
                 prefix_sink.cancelled = self.cancelled;
                 prefix_sink.written = written;
                 prefix_sink.source = Some(path);
@@ -115,7 +118,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
                     prefix_sink.inverted_over = Some(prefix);
                 }
                 prefix_searcher.search_slice(
-                    self.matcher,
+                    &self.matcher,
                     filled_prefix.unwrap_or(prefix),
                     &mut prefix_sink,
                 )?;

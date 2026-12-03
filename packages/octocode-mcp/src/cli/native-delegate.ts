@@ -9,9 +9,18 @@
 // resolver and the launcher. The registry fallback (crypto, zlib, tar) and
 // `@octocodeai/config` (its settings table) load on first use: the fallback
 // when the platform package is missing, config when `OCTOCODE_NATIVE_BIN` is set.
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import * as resolver from '../../../octocode-native/bin/resolve-binary.cjs';
 import * as launcher from '../../../octocode-native/bin/launch-native.cjs';
+import { servesMcp } from '../startup-failure.js';
+
+/** Total fallback download timeout budget when launched as an MCP server (<60s client timeout). */
+export const MCP_FETCH_TIMEOUT_MS = 45_000;
+
+export interface ResolveNativeOptions {
+  argv?: readonly string[];
+  timeoutMs?: number;
+}
 
 declare const __OCTOCODE_BUNDLED__: boolean | undefined;
 declare const __OCTOCODE_NATIVE_VERSION__: string | undefined;
@@ -67,7 +76,8 @@ async function devOverride(
 async function downloadNativeBin(
   suffix: string,
   version: string,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  timeoutMs?: number
 ): Promise<string> {
   const [fetcher, { getOctocodeHome }] = await Promise.all([
     import('../../../octocode-native/bin/fetch-binary.cjs'),
@@ -78,6 +88,7 @@ async function downloadNativeBin(
     version,
     home: getOctocodeHome(env),
     env,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   });
 }
 
@@ -88,26 +99,57 @@ async function downloadNativeBin(
  */
 export async function resolveNativeBin(
   env: NodeJS.ProcessEnv = process.env,
-  nativeVersion: string | undefined = bundledNativeVersion
+  nativeVersion: string | undefined = bundledNativeVersion,
+  options?: ResolveNativeOptions
 ): Promise<NativeBin> {
   const explicit = await devOverride(env);
   if (explicit) {
-    return existsSync(explicit)
-      ? { bin: explicit }
-      : { error: `OCTOCODE_NATIVE_BIN points at a missing path: ${explicit}` };
+    const stat = statSync(explicit, { throwIfNoEntry: false });
+    if (!stat) {
+      return {
+        error: `OCTOCODE_NATIVE_BIN points at a missing path: ${explicit}`,
+      };
+    }
+    if (!stat.isFile()) {
+      return {
+        error: `OCTOCODE_NATIVE_BIN does not point at a regular file: ${explicit}`,
+      };
+    }
+    return { bin: explicit };
   }
   try {
     return { bin: resolver.resolveNativeBinaryPath() };
   } catch (error) {
     const suffix = missingSuffix(error);
     if (!suffix || !nativeVersion) return { error: errorMessage(error) };
+    const timeoutMs =
+      options?.timeoutMs ??
+      (options?.argv !== undefined &&
+      servesMcp(options.argv, Boolean(process.stdin.isTTY))
+        ? MCP_FETCH_TIMEOUT_MS
+        : undefined);
     try {
-      return { bin: await downloadNativeBin(suffix, nativeVersion, env) };
+      return {
+        bin: await downloadNativeBin(suffix, nativeVersion, env, timeoutMs),
+      };
     } catch (fetchError) {
       return {
         error: `${errorMessage(error)}\nDownloading it from the registry failed too: ${errorMessage(fetchError)}`,
       };
     }
+  }
+}
+
+/**
+ * Synchronously returns the co-located executable platform binary path when
+ * installed alongside `@octocodeai/octocode-native`, or `undefined` when absent
+ * (allowing MCP config writers and callers to bypass Node/npx wrapper overhead).
+ */
+export function resolveInstalledNativeBin(): string | undefined {
+  try {
+    return resolver.resolveNativeBinaryPath();
+  } catch {
+    return undefined;
   }
 }
 

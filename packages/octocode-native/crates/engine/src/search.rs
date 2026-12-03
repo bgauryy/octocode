@@ -10,4 +10,5 @@ pub mod span_sink;
 pub mod text_parser;
 pub mod text_pattern;
 pub mod text_search;
+pub mod trigram_index;
 pub mod walk;

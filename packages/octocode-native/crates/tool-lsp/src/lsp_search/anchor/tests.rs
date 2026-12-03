@@ -258,7 +258,8 @@ fn a_line_past_the_end_is_refused_naming_the_length_and_the_spellings() {
         "file:///w/a.rs",
         Some(source),
     )
-    .expect_err("a line outside the file anchors nothing");
+    .expect_err("a line outside the file anchors nothing")
+    .to_string();
     assert!(refused.contains(&asked.to_string()), "{refused}");
     assert!(refused.contains(&format!("{length} lines")), "{refused}");
     for line in 1..=length {
@@ -390,7 +391,8 @@ fn a_name_declared_several_times_is_refused_with_each_line() {
         "the fixture declares the name more than once"
     );
     let refusal = resolve_anchor(&named(""), "/w/a.rs", "file:///w/a.rs", Some(source))
-        .expect_err("several declarations never anchor");
+        .expect_err("several declarations never anchor")
+        .to_string();
     for line in &lines {
         assert!(refusal.contains(&format!("line {line} (")), "{refusal}");
         let sent = named(&format!(r#", "line": {line}"#));
@@ -417,7 +419,8 @@ fn a_name_declared_several_times_is_refused_with_each_line() {
 fn a_name_the_file_does_not_declare_is_refused() {
     let source = "fn main() {\n    run();\n}\n";
     let refusal = resolve_anchor(&named(""), "/w/a.rs", "file:///w/a.rs", Some(source))
-        .expect_err("a use is no declaration");
+        .expect_err("a use is no declaration")
+        .to_string();
     assert!(
         refusal.contains("`run` was not found in /w/a.rs"),
         "{refusal}"
@@ -460,4 +463,38 @@ fn a_request_without_a_line_is_rewritten_to_the_declaration_line() {
     assert_eq!(anchored_by_name(&rewritten, &path), Ok(None));
     std::fs::write(&file, "fn main() {\n    run();\n}\n").expect("write");
     assert!(anchored_by_name(&named(""), &path).is_err());
+}
+
+/// Drift within `DEFAULT_RADIUS` stays concise; drift past `DEFAULT_RADIUS`
+/// (where nearness search gave way to declaration fallback) states `lineDeviation`.
+#[test]
+fn moved_anchor_discloses_line_deviation_past_default_radius() {
+    let filler = "// filler\n".repeat(DEFAULT_RADIUS + 4);
+    let source = format!("fn only() {{}}\n{filler}");
+    let within = u32::try_from(1 + DEFAULT_RADIUS).expect("within");
+    let beyond = within + 1;
+    let within_warning = resolve_anchor(
+        &line_query("only", within),
+        "/w/a.rs",
+        "file:///w/a.rs",
+        Some(&source),
+    )
+    .expect("within radius")
+    .warning
+    .expect("moved warning");
+    assert!(
+        !within_warning.contains("lineDeviation:"),
+        "{within_warning}"
+    );
+    let beyond_warning = resolve_anchor(
+        &line_query("only", beyond),
+        "/w/a.rs",
+        "file:///w/a.rs",
+        Some(&source),
+    )
+    .expect("beyond radius")
+    .warning
+    .expect("moved warning");
+    let expected = format!("(lineDeviation: {})", DEFAULT_RADIUS + 1);
+    assert!(beyond_warning.contains(&expected), "{beyond_warning}");
 }

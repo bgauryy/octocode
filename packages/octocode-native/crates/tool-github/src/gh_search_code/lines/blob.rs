@@ -1,7 +1,34 @@
 //! One scanned blob: its keyword hits, their anchor, the listed lines and the declaration a hit names.
-use super::scoring::{covering_window, goal_terms, hit_score};
+use super::scoring::{LoweredLines, covering_window, goal_terms, hit_score};
 use octocode_engine::graph::GraphFactDeclaration;
 use octocode_engine::num::saturating_u32;
+use std::cell::OnceCell;
+
+/// Lazy per-line lowercase cache so non-matching lines never allocate a `String`.
+pub(super) struct Lowered<'a> {
+    raw: &'a [&'a str],
+    lines: Vec<OnceCell<String>>,
+}
+
+impl<'a> Lowered<'a> {
+    pub(super) fn new(raw: &'a [&'a str]) -> Self {
+        let mut lines = Vec::with_capacity(raw.len());
+        lines.resize_with(raw.len(), OnceCell::new);
+        Self { raw, lines }
+    }
+}
+
+impl LoweredLines for Lowered<'_> {
+    fn len(&self) -> usize {
+        self.raw.len()
+    }
+
+    fn line(&self, index: usize) -> &str {
+        self.lines[index]
+            .get_or_init(|| self.raw[index].to_lowercase())
+            .as_str()
+    }
+}
 
 /// Bound an optional matchString anchor; hit evidence itself remains complete.
 const MAX_DECLARATION_ANCHOR_CHARS: usize = 200;
@@ -37,8 +64,8 @@ impl Hit {
 /// outlines on its keyword lines ([`hit_declarations`]; none for a file
 /// type without an outline), sorted by name line.
 pub(super) struct Blob<'a> {
-    pub(super) raw: Vec<&'a str>,
-    pub(super) lowered: Vec<String>,
+    pub(super) raw: &'a [&'a str],
+    pub(super) lowered: Lowered<'a>,
     /// Its lines in the shared sealed view
     /// (`source_view::prepare::sealed_view`): judged with the whole blob, so
     /// no listed window shows a value whose secrecy lies outside it. Line N
@@ -109,7 +136,7 @@ impl Blob<'_> {
     /// binary search finds the line's declarations, so scoring every hit
     /// costs no pass over the whole outline.
     pub(super) fn declares(&self, index: usize, at: usize) -> Option<&GraphFactDeclaration> {
-        let lower = &self.lowered[index];
+        let lower = self.lowered.line(index);
         let from = self
             .declared
             .partition_point(|declared| name_line(declared) < index + 1);
@@ -182,12 +209,54 @@ impl Blob<'_> {
             .collect()
     }
 
-    /// Every keyword line of the `lowered` lines, in file order, unscored.
-    pub(super) fn find(lowered: &[String], needles: &[String]) -> Vec<Found> {
-        lowered
-            .iter()
-            .enumerate()
-            .filter_map(|(index, lower)| {
+    /// Every keyword line of `text`, in file order, unscored. Uses a single
+    /// byte-level automaton on ASCII text and ASCII lines so non-matching
+    /// lines never materialize lowercase strings.
+    pub(super) fn find(
+        text: &str,
+        lowered: &Lowered<'_>,
+        needles: &[String],
+        ascii_matcher: Option<&regex::bytes::Regex>,
+    ) -> Vec<Found> {
+        if lowered.len() == 0 {
+            return Vec::new();
+        }
+        if text.is_ascii()
+            && let Some(matcher) = ascii_matcher
+        {
+            let base = text.as_ptr() as usize;
+            let mut cursor = 0usize;
+            let mut last = None;
+            let mut found = Vec::new();
+            for matched in matcher.find_iter(text.as_bytes()) {
+                let start = matched.start();
+                cursor += lowered.raw[cursor..]
+                    .partition_point(|line| (line.as_ptr() as usize - base) <= start);
+                let index = cursor.saturating_sub(1);
+                if last == Some(index) || index >= lowered.len() {
+                    continue;
+                }
+                last = Some(index);
+                let lower = lowered.line(index);
+                if let Some((at, needle)) = needles
+                    .iter()
+                    .filter_map(|needle| lower.find(needle.as_str()).map(|at| (at, needle)))
+                    .min()
+                {
+                    found.push((index, at, needle.len()));
+                }
+            }
+            return found;
+        }
+        (0..lowered.len())
+            .filter_map(|index| {
+                if let Some(matcher) = ascii_matcher
+                    && lowered.raw[index].is_ascii()
+                    && !matcher.is_match(lowered.raw[index].as_bytes())
+                {
+                    return None;
+                }
+                let lower = lowered.line(index);
                 let (at, needle) = needles
                     .iter()
                     .filter_map(|needle| lower.find(needle.as_str()).map(|at| (at, needle)))
@@ -202,19 +271,20 @@ impl Blob<'_> {
         let terms = goal_terms(goal, needles, &self.lowered);
         found
             .into_iter()
-            .map(|(index, at, length)| Hit {
-                index,
-                at,
-                every: needles
-                    .iter()
-                    .all(|needle| self.lowered[index].contains(needle.as_str())),
-                score: hit_score(
-                    &self.lowered,
+            .map(|(index, at, length)| {
+                let line = self.lowered.line(index);
+                Hit {
                     index,
-                    at + length,
-                    self.declares(index, at).is_some(),
-                    &terms,
-                ),
+                    at,
+                    every: needles.iter().all(|needle| line.contains(needle.as_str())),
+                    score: hit_score(
+                        &self.lowered,
+                        index,
+                        at + length,
+                        self.declares(index, at).is_some(),
+                        &terms,
+                    ),
+                }
             })
             .collect()
     }
@@ -316,13 +386,21 @@ impl Blob<'_> {
             return None;
         }
         let needle = head.to_lowercase();
-        if self
-            .lowered
-            .iter()
-            .filter(|other| other.contains(&needle))
-            .count()
-            != 1
-        {
+        let needle_ascii = needle.is_ascii();
+        let matches = (0..self.lowered.len())
+            .filter(|&index| {
+                let raw = self.raw[index];
+                if needle_ascii && raw.is_ascii() {
+                    raw.as_bytes()
+                        .windows(needle.len())
+                        .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+                } else {
+                    self.lowered.line(index).contains(&needle)
+                }
+            })
+            .take(2)
+            .count();
+        if matches != 1 {
             return None;
         }
         (self.clean[hit.index] == self.raw[hit.index]).then(|| head.to_owned())

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import { connectStdio, spec } from '../../dist/runtime.js';
+import { spec } from '../../dist/runtime.js';
+import { connectStdio } from '../fixtures/mcp-client.mjs';
 import {
   chromeCommands,
   chromeGuideTopics,

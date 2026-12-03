@@ -1,7 +1,7 @@
 use super::*;
-use octocode_engine::fact_scan::{FactsSource, GraphFactsMappedScan, GraphFactsView};
 use octocode_engine::graph::GraphFactsTypedEntry;
 use octocode_engine::types::FileSystemQueryResult;
+use octocode_syntax::fact_scan::{FactsSource, GraphFactsMappedScan, GraphFactsView};
 
 pub(super) enum Kept {
     Spill(Box<checkpoint::Kept>),
@@ -78,13 +78,13 @@ pub(super) fn scan(
     stop: &(dyn Fn() -> bool + Sync),
     registry: RegistryView<'_>,
     source_map: octocode_engine::text::analysis::MapLimits,
-    memory: &octocode_engine::fact_scan::ScanMemory<'_>,
-) -> Result<GraphFactsMappedScan<Kept>, octocode_engine::fact_scan::GraphScanError> {
+    memory: &octocode_syntax::fact_scan::ScanMemory<'_>,
+) -> Result<GraphFactsMappedScan<Kept>, octocode_engine::error::GraphScanError> {
     let walked = FileSystemQueryResult {
         entries: std::mem::take(&mut walk.entries),
         ..Default::default()
     };
-    let result = octocode_engine::fact_scan::scan_walked_graph_facts_with_registry(
+    let result = octocode_syntax::fact_scan::scan_walked_graph_facts_with_registry(
         options,
         walked,
         source,
@@ -133,7 +133,7 @@ pub(super) struct Extracted<'a> {
 /// position: `[sourceStart, sourceEnd, shownStart, shownEnd]` per replaced
 /// run, the source bytes the snapshot's ranges count and the bytes of the
 /// text a read shows in their place.
-pub(super) type HiddenSpans = std::collections::BTreeMap<String, Vec<[u32; 4]>>;
+pub(super) type HiddenSpans = Vec<(String, Vec<[u32; 4]>)>;
 
 /// The scan options of a graph build of `root`: the one default prune (a
 /// git-tracked `build/` is scanned, as every local tool walks it) unless
@@ -183,7 +183,7 @@ impl Gaps {
 struct Hidden(std::sync::Mutex<HiddenSpans>);
 
 impl Hidden {
-    fn record(&self, file: &str, edits: &octocode_engine::security::Edits) {
+    fn record(&self, file: &str, edits: &octocode_security::Edits) {
         let at = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
         let runs = edits
             .redacted()
@@ -200,7 +200,7 @@ impl Hidden {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(normalize(file), runs);
+            .push((normalize(file), runs));
     }
 }
 
@@ -212,7 +212,7 @@ fn declined(
 ) -> octocode_engine::types::GraphFactsScanDiagnostic {
     octocode_engine::types::GraphFactsScanDiagnostic {
         relative_path: relative_path.to_owned(),
-        code: octocode_engine::fact_scan::SOURCE_BUDGET_EXCEEDED.to_owned(),
+        code: octocode_syntax::fact_scan::SOURCE_BUDGET_EXCEEDED.to_owned(),
         message,
     }
 }
@@ -251,7 +251,7 @@ fn name_gaps(
 /// `None` when the file is a named gap (past the per-file budget, or failing
 /// its secret scan); the whole-snapshot budget still ends the scan.
 fn keep_file(
-    view: &octocode_engine::fact_scan::GraphFactsView<'_>,
+    view: &octocode_syntax::fact_scan::GraphFactsView<'_>,
     cancel: &dyn CancellationCheck,
     (job, judging): (Option<&checkpoint::Job<'_>>, (&ContentSecurity, &Path)),
     admission: &super::scope::Admission<'_>,
@@ -269,7 +269,7 @@ fn keep_file(
     let judged = match checkpoint::judged_source(security, view.content, &path) {
         Ok(judged) => judged,
         Err(unscanned) => {
-            gaps.push(octocode_engine::fact_scan::panicked(
+            gaps.push(octocode_syntax::fact_scan::panicked(
                 view.relative_path.to_owned(),
                 &unscanned,
             ));
@@ -294,7 +294,7 @@ fn keep_file(
     let shown_view;
     let view = match &shown {
         Some(facts) => {
-            shown_view = octocode_engine::fact_scan::GraphFactsView { facts, ..*view };
+            shown_view = octocode_syntax::fact_scan::GraphFactsView { facts, ..*view };
             &shown_view
         }
         None => view,
@@ -327,7 +327,7 @@ fn keep_file(
             }
             gaps.push(declined(
                 view.relative_path,
-                octocode_engine::fact_scan::over_budget_message(&exceeded),
+                octocode_syntax::fact_scan::over_budget_message(&exceeded),
             ));
             return Ok(None);
         }
@@ -390,7 +390,7 @@ pub(super) fn extract<'a>(
     let base = |facts: &octocode_engine::graph::GraphFactsDocument| {
         super::super::limits::build_charge(0, facts.declarations.len(), 0)
     };
-    let memory = octocode_engine::fact_scan::ScanMemory::new(scan.limits.build_bytes, &base);
+    let memory = octocode_syntax::fact_scan::ScanMemory::new(scan.limits.build_bytes, &base);
     let walk_stop = || request.check().is_err();
     let walk_error = |error| ToolError::graph_scan(&error, request);
     let stop = || {
@@ -402,21 +402,28 @@ pub(super) fn extract<'a>(
                 .is_some()
     };
     let scan_error = |error| ToolError::graph_scan(&error, cancel);
-    let walk = octocode_engine::fact_scan::walk_graph_fact_files_with_registry(
-        &options, &admit, &walk_stop, registry,
-    )
-    .map_err(walk_error)?;
-    // Its own admission: what this walk withholds was counted by the one above.
-    let markup_discovery = admission_of_walk();
-    let markup = octocode_engine::fact_scan::walk_script_markup_files(
-        &options,
-        &|path: &Path, file_type| {
-            in_scope(path) && markup_discovery.admit(path, file_type, |_| true)
-        },
-        &walk_stop,
-    )
-    .map_err(walk_error)?
-    .entries;
+    let (walk, markup) = if selected.is_none() && root.is_dir() {
+        walk_graph_and_markup_from_snapshot(
+            scan, &options, root, paths, &discovery, &walk_stop, walk_error, registry,
+        )?
+    } else {
+        let walk = octocode_syntax::fact_scan::walk_graph_fact_files_with_registry(
+            &options, &admit, &walk_stop, registry,
+        )
+        .map_err(walk_error)?;
+        // Its own admission: what this walk withholds was counted by the one above.
+        let markup_discovery = admission_of_walk();
+        let markup = octocode_syntax::fact_scan::walk_script_markup_files(
+            &options,
+            &|path: &Path, file_type| {
+                in_scope(path) && markup_discovery.admit(path, file_type, |_| true)
+            },
+            &walk_stop,
+        )
+        .map_err(walk_error)?
+        .entries;
+        (walk, markup)
+    };
     let unreadable = walk.permission_denied.max(walk.skipped);
     let denied_dirs = walk
         .denied_dirs
@@ -439,7 +446,7 @@ pub(super) fn extract<'a>(
     let gaps = Gaps::default();
     let hidden = Hidden::default();
     let reused_files = std::sync::atomic::AtomicUsize::new(0);
-    let reuse = |context: &octocode_engine::fact_scan::GraphFactsReuseContext<'_>| {
+    let reuse = |context: &octocode_syntax::fact_scan::GraphFactsReuseContext<'_>| {
         job.as_ref().and_then(|job| job.load(context))
     };
     // A checkpointed build reuses its own verified artifacts; one without
@@ -452,7 +459,7 @@ pub(super) fn extract<'a>(
         options,
         walk,
         source,
-        &|view: &octocode_engine::fact_scan::GraphFactsView<'_>| {
+        &|view: &octocode_syntax::fact_scan::GraphFactsView<'_>| {
             let judging = (job.as_ref(), (security, root));
             let kept = match keep_file(
                 view,
@@ -474,7 +481,7 @@ pub(super) fn extract<'a>(
             // A file the engine runs again alone is counted on that turn.
             if !view
                 .memory
-                .is_some_and(octocode_engine::fact_scan::FileHold::contended)
+                .is_some_and(octocode_syntax::fact_scan::FileHold::contended)
             {
                 if view.reused {
                     reused_files.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -519,3 +526,252 @@ pub(super) fn extract<'a>(
         tally: admission.tally(),
     })
 }
+
+#[cfg(test)]
+thread_local! {
+    static SNAPSHOT_OBTAINS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Partition both graph-fact files and script-bearing markup files in one pass
+/// over a single shared [`octocode_tools_shared::workspace_walk`] snapshot,
+/// avoiding a second directory walk and sharing the `Watch`-proven snapshot
+/// with `localSearch`, `astSearch`, `structureSearch`, and `lspSearch`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows extract()'s validated scan context without allocating an intermediate wrapper"
+)]
+fn walk_graph_and_markup_from_snapshot(
+    scan: &GraphScan,
+    options: &GraphFactsScanOptions,
+    root: &Path,
+    paths: &PathPolicy,
+    discovery: &octocode_runtime_base::policy::discovery::WalkAdmission<'_>,
+    walk_stop: &(dyn Fn() -> bool + Sync),
+    walk_error: impl Fn(octocode_engine::error::GraphScanError) -> ToolError,
+    registry: RegistryView<'_>,
+) -> Result<
+    (
+        FileSystemQueryResult,
+        Vec<octocode_engine::types::FileSystemEntry>,
+    ),
+    ToolError,
+> {
+    let overrides = octocode_syntax::fact_scan::parser_overrides_with_registry(
+        root,
+        options.language_globs.as_deref(),
+        registry,
+    )
+    .map_err(&walk_error)?;
+    let excludes = match options.exclude.as_deref() {
+        Some(patterns) => octocode_engine::search::glob::set(
+            root,
+            patterns
+                .iter()
+                .map(|glob| glob.strip_prefix('!').unwrap_or(glob.as_str())),
+            "exclude",
+        )
+        .map_err(|error| {
+            let scan_err = match error.kind() {
+                octocode_engine::error::ErrorKind::InvalidGlob => {
+                    octocode_engine::error::GraphScanError::InvalidGlob(error.reason)
+                }
+                _ => octocode_engine::error::GraphScanError::Failed(error.reason),
+            };
+            walk_error(scan_err)
+        })?,
+        None => None,
+    };
+    if !discovery.admit(root, None, |_| true) {
+        return Err(walk_error(octocode_engine::error::GraphScanError::Failed(
+            "Filesystem query root is denied by path policy".to_owned(),
+        )));
+    }
+    #[cfg(test)]
+    SNAPSHOT_OBTAINS.with(|count| count.set(count.get() + 1));
+    let obtained = octocode_tools_shared::workspace_walk::obtain_snapshot(
+        root,
+        paths,
+        options.ignore,
+        scan.walk.default_excludes,
+        &[],
+        walk_stop,
+    )
+    .map_err(|error| walk_error(octocode_engine::error::GraphScanError::Failed(error.reason)))?;
+    let snapshot = obtained.as_arc();
+
+    let fact_extensions: std::collections::HashSet<String> = registry
+        .extensions(octocode_engine::text::analysis::AnalysisOperation::GraphFacts)
+        .into_iter()
+        .map(|ext| ext.trim().trim_start_matches('.').to_lowercase())
+        .filter(|ext| !ext.is_empty())
+        .collect();
+    let markup_extensions = octocode_syntax::signatures::languages::SCRIPT_BEARING_MARKUP;
+    let max_files = options.max_files.map_or(usize::MAX, |n| n as usize);
+
+    let mut fact_entries = Vec::new();
+    let mut markup_entries = Vec::new();
+    let mut pruned_dirs = Vec::new();
+    let mut denied_dirs = Vec::new();
+    let mut skipped =
+        octocode_engine::num::saturating_u32(snapshot.unreadable_ignore_files().len());
+    let mut permission_denied = 0_u32;
+    let mut first_unlisted: Option<String> = None;
+    let mut total_discovered = 0_u32;
+    let mut walk_position = 0_u32;
+    let mut skip_deeper_than: Option<u32> = None;
+    let mut skipped_dir_error_depth: Option<u32> = None;
+    let mut last_admitted_dir: Option<(u32, String)> = None;
+
+    for step in snapshot.steps() {
+        if walk_stop() {
+            return Err(walk_error(octocode_engine::error::GraphScanError::Failed(
+                "Scan cancelled".to_owned(),
+            )));
+        }
+        if let Some(cut) = skip_deeper_than {
+            if step.depth() > cut {
+                continue;
+            }
+            skip_deeper_than = None;
+        }
+        match step {
+            octocode_engine::types::SnapshotStep::LeftOut {
+                reason,
+                shown,
+                file_type,
+                ..
+            } => {
+                skipped_dir_error_depth = None;
+                let is_dir = file_type.is_some_and(|ft| ft.is_dir());
+                let rel = shown.trim_end_matches('/');
+                let path = snapshot.resolve(rel);
+                if excludes.as_ref().is_some_and(|matcher| {
+                    octocode_engine::search::glob::matches(matcher, &path, is_dir)
+                }) {
+                    continue;
+                }
+                match reason {
+                    octocode_engine::types::SkipReason::Hidden => {
+                        let _ = discovery.admit(&path, *file_type, |_| true);
+                    }
+                    octocode_engine::types::SkipReason::Pruned => {
+                        if discovery.admit(&path, *file_type, |_| true) && !rel.is_empty() {
+                            pruned_dirs.push(rel.to_owned());
+                        }
+                    }
+                    octocode_engine::types::SkipReason::Ignored => {}
+                }
+            }
+            octocode_engine::types::SnapshotStep::Error { depth, denied, .. } => {
+                if skipped_dir_error_depth.take() == Some(*depth) {
+                    continue;
+                }
+                skipped = skipped.saturating_add(1);
+                if *denied {
+                    permission_denied = permission_denied.saturating_add(1);
+                    if let Some((dir_depth, ref rel_dir)) = last_admitted_dir
+                        && dir_depth == *depth
+                        && !rel_dir.is_empty()
+                    {
+                        let full_dir = snapshot.resolve(rel_dir).to_string_lossy().into_owned();
+                        if denied_dirs.last() != Some(&full_dir) {
+                            denied_dirs.push(full_dir);
+                        }
+                    }
+                }
+            }
+            octocode_engine::types::SnapshotStep::Entry {
+                rel_path,
+                depth,
+                file_type,
+            } => {
+                skipped_dir_error_depth = None;
+                if *depth == 0 {
+                    last_admitted_dir = Some((0, String::new()));
+                    continue;
+                }
+                let path = snapshot.resolve(rel_path);
+                let is_dir = file_type.is_some_and(|ft| ft.is_dir());
+                let is_file = file_type.is_some_and(|ft| ft.is_file());
+                if excludes.as_ref().is_some_and(|matcher| {
+                    octocode_engine::search::glob::matches(matcher, &path, is_dir)
+                }) {
+                    if is_dir {
+                        skip_deeper_than = Some(*depth);
+                        skipped_dir_error_depth = Some(*depth);
+                    }
+                    continue;
+                }
+                if !discovery.admit(&path, *file_type, |_| true) {
+                    if is_dir {
+                        skip_deeper_than = Some(*depth);
+                        skipped_dir_error_depth = Some(*depth);
+                    }
+                    continue;
+                }
+                if is_dir {
+                    last_admitted_dir = Some((
+                        *depth,
+                        octocode_engine::text::slash_path(Path::new(rel_path.as_ref())),
+                    ));
+                    continue;
+                }
+                if !is_file {
+                    continue;
+                }
+                walk_position = walk_position.saturating_add(1);
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                let ext = octocode_engine::text::extension_of(&name, true, "");
+                let is_fact = (!ext.is_empty() && fact_extensions.contains(&ext))
+                    || overrides.iter().any(|(_, matcher)| {
+                        octocode_engine::search::glob::matches(matcher, &path, false)
+                    });
+                let is_markup = !ext.is_empty() && markup_extensions.contains(&ext.as_str());
+                if !is_fact && !is_markup {
+                    continue;
+                }
+                let make_entry = || octocode_engine::types::FileSystemEntry {
+                    path: path.to_string_lossy().into_owned(),
+                    relative_path: octocode_engine::text::slash_path(Path::new(rel_path.as_ref())),
+                    name: name.clone(),
+                    entry_type: octocode_engine::types::FileKind::File,
+                    size: None,
+                    modified_time: None,
+                    walk_position,
+                    stamp: None,
+                };
+                if is_fact {
+                    total_discovered = total_discovered.saturating_add(1);
+                    if fact_entries.len() < max_files {
+                        fact_entries.push(make_entry());
+                    } else if first_unlisted.is_none() {
+                        first_unlisted = Some(path.to_string_lossy().into_owned());
+                    }
+                }
+                if is_markup && markup_entries.len() < max_files {
+                    markup_entries.push(make_entry());
+                }
+            }
+        }
+    }
+
+    let was_capped = (total_discovered as usize) > fact_entries.len();
+    let walk = FileSystemQueryResult {
+        entries: fact_entries,
+        total_discovered,
+        was_capped,
+        first_unlisted,
+        skipped,
+        permission_denied,
+        denied_dirs,
+        pruned_dirs,
+        ..FileSystemQueryResult::default()
+    };
+    Ok((walk, markup_entries))
+}
+
+#[cfg(test)]
+mod tests;

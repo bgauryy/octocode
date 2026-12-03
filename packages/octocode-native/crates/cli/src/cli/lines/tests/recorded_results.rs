@@ -88,16 +88,8 @@ fn assert_aligned(rule: &str, (new, fixed): (Vec<String>, Vec<String>)) {
     );
 }
 
-/// Removed by Wave 1 (non-breaking, text renderer): these rows print as
-/// indented `key: value` text, which repeats each key on every item of a
-/// list. The roast also named the history commit, the pull request and
-/// issue comments: the recorded commit and pull request now fit, and no
-/// recording holds issue comments.
-///
-/// The same holds for the commit check recorded with `view: "details"`: its
-/// advisories are a list of records with nested lists (aliases, cvss,
-/// references), the shape this printer repeats keys on.
-const LARGER_THAN_JSON: &[&str] = &["securityCheck advisory hit", "securityCheck commit hit"];
+/// Every recorded result's text stdout is no larger than its JSON.
+const LARGER_THAN_JSON: &[&str] = &[];
 
 /// Text stdout is no larger than the JSON of the same result.
 #[test]

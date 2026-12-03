@@ -39,15 +39,22 @@ impl JudgeGate {
     /// The gate of a search of `opts`, whose pattern the Rust engine reads
     /// as `spelled`.
     pub(super) fn of(opts: &TextSearchOptions, spelled: &str) -> Self {
-        Self::gated(opts, spelled).unwrap_or(Self::Always)
+        Self::gated(opts, spelled, false).unwrap_or(Self::Always)
     }
 
-    fn gated(opts: &TextSearchOptions, spelled: &str) -> Option<Self> {
+    /// Whether `spelled` cannot match placeholder text written by `opts.judge`,
+    /// ignoring `opts.count_masked` (used for skipping files whose settled
+    /// version was already judged whole with `masked == 0`).
+    pub(super) fn pattern_avoids_written(opts: &TextSearchOptions, spelled: &str) -> bool {
+        opts.judge.is_none() || Self::gated(opts, spelled, true).is_some()
+    }
+
+    fn gated(opts: &TextSearchOptions, spelled: &str, allow_count_masked: bool) -> Option<Self> {
         let judge = opts.judge.as_ref()?;
         // A count of masked spans takes every file's judgment, whatever the
         // pattern: a gated count would tell where the pattern's literals
         // occur in a secret.
-        if opts.count_masked {
+        if opts.count_masked && !allow_count_masked {
             return None;
         }
         // A files-without view or an inverted search shows the files and
@@ -87,11 +94,14 @@ impl JudgeGate {
             // A literal the extractor cut inside a character is a prefix
             // through its last whole character.
             let bytes = literal.as_bytes();
-            let text = match std::str::from_utf8(bytes) {
+            let text = match simdutf8::basic::from_utf8(bytes) {
                 Ok(text) => text,
-                Err(error) => {
+                Err(_) => {
                     cut = true;
-                    std::str::from_utf8(&bytes[..error.valid_up_to()]).ok()?
+                    let valid = std::str::from_utf8(bytes)
+                        .err()
+                        .map_or(bytes.len(), |error| error.valid_up_to());
+                    simdutf8::basic::from_utf8(&bytes[..valid]).ok()?
                 }
             };
             if text.is_empty() || (judge.writes)(text, fold) {

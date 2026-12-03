@@ -6,7 +6,7 @@ Load when measuring a tool call's instructions, memory or heap.
 
 ```bash
 node scripts/build-slot.cjs -- cargo build --locked --profile profiling -p octocode-cli   # in packages/octocode-native
-$DEV profile localSearch '{"path":"crates","matchString":["fn "]}' --cwd packages/octocode-native --phase repeat
+dev profile localSearch '{"path":"crates","matchString":["fn "]}' --cwd packages/octocode-native --phase repeat
 samply load .octocode/octocode-dev/profile/<run>/profile.json.gz
 ```
 

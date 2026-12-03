@@ -15,7 +15,7 @@ use crate::types::fs_resume::Frame;
 use crate::types::{FileSystemQueryOptions, FileSystemQueryResult};
 use compiled::CompiledQuery;
 use filters::{EntryKind, file_name, visit_path};
-pub(crate) use filters::{has_extension, normalize_extensions};
+pub use filters::{has_extension, normalize_extensions};
 pub use name_filter::NameFilter;
 use walker::{QueryState, walk_children, walk_frame};
 
@@ -138,6 +138,275 @@ pub fn query_file_system(
         walked_dirs: state.walked_dirs,
         evaluated: state.evaluated,
     })
+}
+
+/// Replay a `Watch`-proven [`crate::search::walk::WalkSnapshot`] for a
+/// `names_only`, non-resumed, recursive directory query when the entire
+/// result fits within the single-window limit (`<= query.limit`), avoiding
+/// all directory `readdir` syscalls. Returns `Ok(None)` when the query needs
+/// live `lstat` metadata, emptiness probes, cursor resumption, or window cuts.
+pub fn query_file_system_from_snapshot(
+    snapshot: &crate::search::walk::WalkSnapshot,
+    options: FileSystemQueryOptions,
+    admit: &EntryFilter<'_>,
+    stop: &Stop<'_>,
+) -> Result<Option<FileSystemQueryResult>, Error> {
+    use crate::search::walk::{IGNORE_FILES, SkipReason, SnapshotStep};
+    use crate::types::WalkedDir;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    if options.resume.is_some() {
+        return Ok(None);
+    }
+    let query = CompiledQuery::new(options)?;
+    if query.stats_entries
+        || query.empty.is_some()
+        || query.skip_entries > 0
+        || !query.recursive
+        || query.include_root
+        || query.lists.is_some()
+    {
+        return Ok(None);
+    }
+    if !admit(&query.root, None, Visit::Fresh { position: 0 }) {
+        return Err(Error::new("Filesystem query root is denied by path policy"));
+    }
+
+    let mut state = QueryState::default();
+    let mut skip_deeper_than: Option<u32> = None;
+    let mut dir_order: Vec<PathBuf> = vec![query.root.clone()];
+    type SpecialDirFacts =
+        HashMap<PathBuf, (Vec<(PathBuf, bool)>, bool), foldhash::fast::FixedState>;
+    let mut dir_facts: SpecialDirFacts = HashMap::default();
+    dir_facts.insert(query.root.clone(), (Vec::new(), false));
+
+    let note_special_child =
+        |dir_facts: &mut SpecialDirFacts, path: &Path, file_type: Option<fs::FileType>| {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                return;
+            };
+            if name == ".git" {
+                if let Some(parent) = path.parent()
+                    && let Some(entry) = dir_facts.get_mut(parent)
+                {
+                    entry.1 = true;
+                }
+            } else if IGNORE_FILES.contains(&name)
+                && let Some(parent) = path.parent()
+                && let Some(entry) = dir_facts.get_mut(parent)
+            {
+                entry
+                    .0
+                    .push((path.to_path_buf(), file_type.is_some_and(|ft| ft.is_file())));
+            }
+        };
+
+    for step in snapshot.steps() {
+        if stop() {
+            return Err(Error::cancelled());
+        }
+        if let Some(cut) = skip_deeper_than {
+            if step.depth() > cut {
+                continue;
+            }
+            skip_deeper_than = None;
+        }
+        match step {
+            SnapshotStep::Error { denied, .. } => {
+                state.position += 1;
+                state.tally.unreadable(state.position, *denied);
+            }
+            SnapshotStep::LeftOut {
+                reason,
+                rel_path,
+                shown,
+                depth,
+                is_dir,
+                file_type,
+            } => {
+                let path = snapshot.resolve(rel_path);
+                note_special_child(&mut dir_facts, &path, *file_type);
+                if query.max_depth.is_some_and(|max| *depth > max) {
+                    if *is_dir {
+                        skip_deeper_than = Some(*depth);
+                    }
+                    continue;
+                }
+                if query
+                    .exclude
+                    .as_ref()
+                    .is_some_and(|ex| crate::search::glob::matches(ex, &path, *is_dir))
+                {
+                    if *is_dir {
+                        skip_deeper_than = Some(*depth);
+                    }
+                    continue;
+                }
+                state.position += 1;
+                match reason {
+                    SkipReason::Ignored => {
+                        state.tally.ignored(state.position, shown.to_string());
+                    }
+                    SkipReason::Hidden => {
+                        if admit(
+                            &path,
+                            *file_type,
+                            Visit::Fresh {
+                                position: state.position,
+                            },
+                        ) {
+                            state.tally.hidden(state.position, shown.to_string());
+                        }
+                    }
+                    SkipReason::Pruned => {
+                        if admit(
+                            &path,
+                            *file_type,
+                            Visit::Fresh {
+                                position: state.position,
+                            },
+                        ) {
+                            state
+                                .tally
+                                .pruned(state.position, shown.trim_end_matches('/').to_string());
+                        }
+                    }
+                }
+                if *is_dir {
+                    skip_deeper_than = Some(*depth);
+                }
+            }
+            SnapshotStep::Entry {
+                rel_path,
+                depth,
+                file_type,
+            } => {
+                if *depth == 0 {
+                    continue;
+                }
+                let path = snapshot.resolve(rel_path);
+                note_special_child(&mut dir_facts, &path, *file_type);
+                let is_dir = file_type.is_some_and(|ft| ft.is_dir());
+                if query.max_depth.is_some_and(|max| *depth > max) {
+                    if is_dir {
+                        skip_deeper_than = Some(*depth);
+                    }
+                    continue;
+                }
+                if query
+                    .exclude
+                    .as_ref()
+                    .is_some_and(|ex| crate::search::glob::matches(ex, &path, is_dir))
+                {
+                    if is_dir {
+                        skip_deeper_than = Some(*depth);
+                    }
+                    continue;
+                }
+                state.position += 1;
+                if !admit(
+                    &path,
+                    *file_type,
+                    Visit::Fresh {
+                        position: state.position,
+                    },
+                ) {
+                    if is_dir {
+                        skip_deeper_than = Some(*depth);
+                    }
+                    continue;
+                }
+                let dot = path
+                    .file_name()
+                    .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."));
+                if !query.show_hidden && dot {
+                    let relative = path.strip_prefix(&query.root).unwrap_or(&path);
+                    let mut relative = crate::text::slash_path(relative);
+                    if is_dir {
+                        relative.push('/');
+                    }
+                    state.tally.hidden(state.position, relative);
+                    if is_dir {
+                        skip_deeper_than = Some(*depth);
+                    }
+                    continue;
+                }
+                let Some(ft) = *file_type else {
+                    continue;
+                };
+                let kind = EntryKind::of(ft);
+                let name = file_name(&path);
+                let mut metadata = None;
+                let _ = visit_path(
+                    &path,
+                    &name,
+                    *depth,
+                    kind,
+                    &mut metadata,
+                    &query,
+                    &mut state,
+                );
+
+                // If the result overflows a single window, fall back to live
+                // `query_file_system` so exact `WalkCursor` frames are built.
+                if state.total_discovered as usize > query.limit
+                    || query
+                        .window_rows
+                        .is_some_and(|w| state.total_discovered > w)
+                {
+                    return Ok(None);
+                }
+
+                if is_dir {
+                    if query.max_depth == Some(*depth) {
+                        skip_deeper_than = Some(*depth);
+                    } else {
+                        dir_order.push(path.clone());
+                        dir_facts.entry(path).or_insert_with(|| (Vec::new(), false));
+                    }
+                }
+            }
+        }
+    }
+
+    for _ in snapshot.unreadable_ignore_files() {
+        state.tally.unreadable(state.position, false);
+    }
+
+    let walked_dirs = dir_order
+        .into_iter()
+        .map(|path| {
+            let (ignore_files, holds_git) = dir_facts.remove(&path).unwrap_or_default();
+            WalkedDir {
+                path,
+                stamp: None,
+                ignore_files,
+                holds_git,
+            }
+        })
+        .collect();
+
+    let totals = state.tally.through(u32::MAX);
+    Ok(Some(FileSystemQueryResult {
+        entries: state.entries,
+        total_discovered: state.total_discovered,
+        was_capped: false,
+        first_unlisted: None,
+        skipped: totals.skipped,
+        permission_denied: totals.permission_denied,
+        denied_dirs: totals.denied_dirs,
+        ignored: totals.ignored,
+        hidden: totals.hidden,
+        pruned_dirs: totals.pruned_dirs,
+        time_cut: None,
+        walk_position: state.position,
+        tally: state.tally,
+        cursor: None,
+        window_cursor: None,
+        walked_dirs,
+        evaluated: state.evaluated,
+    }))
 }
 
 #[cfg(test)]

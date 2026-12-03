@@ -61,7 +61,7 @@ pub(super) enum Reach {
         lines: std::ops::RangeInclusive<u32>,
     },
     /// An item, bounded by its written visibility.
-    Item(ItemReach),
+    Item(Box<ItemReach>),
 }
 
 impl Reach {
@@ -76,7 +76,7 @@ impl Reach {
         )
         .ok()?;
         let content = super::super::source::admitted_text(&bytes).ok()?;
-        if let Some((first, last)) = octocode_engine::lsp::resolver::local_binding_lines(
+        if let Some((first, last)) = octocode_lsp::resolver::local_binding_lines(
             &site.path,
             &content,
             symbol,
@@ -89,7 +89,9 @@ impl Reach {
                 lines: line(first)..=line(last),
             });
         }
-        ItemReach::of(site, symbol, &content).map(Self::Item)
+        ItemReach::of(site, symbol, &content)
+            .map(Box::new)
+            .map(Self::Item)
     }
 
     /// Whether `file` (canonical) could reference it. A walk `stopped`
@@ -195,7 +197,7 @@ pub(super) struct ItemReach {
     included: std::sync::OnceLock<Vec<PathBuf>>,
     /// Whether a package (its manifest directory) depends on the defining
     /// one, directly or through local path dependencies.
-    dependents: std::sync::Mutex<std::collections::HashMap<PathBuf, bool>>,
+    dependents: std::sync::Mutex<foldhash::HashMap<PathBuf, bool>>,
 }
 
 impl ItemReach {
@@ -219,7 +221,7 @@ impl ItemReach {
             written: declared.written,
             relocated: std::sync::OnceLock::new(),
             included: std::sync::OnceLock::new(),
-            dependents: std::sync::Mutex::new(std::collections::HashMap::new()),
+            dependents: std::sync::Mutex::new(foldhash::HashMap::default()),
         })
     }
 
@@ -278,7 +280,7 @@ impl ItemReach {
         if let Some(included) = self.included.get() {
             return Some(included);
         }
-        let includes = octocode_engine::lsp::workspace::cargo_package_includes(
+        let includes = octocode_lsp::workspace::cargo_package_includes(
             &self.package.join("Cargo.toml"),
             stopped,
         )

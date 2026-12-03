@@ -293,7 +293,9 @@ fn walkdir_text(root: &Path) -> String {
             if path.is_dir() {
                 stack.push(path);
             } else if let Ok(bytes) = std::fs::read(&path) {
-                text.push_str(&String::from_utf8_lossy(&bytes));
+                text.push_str(&String::from_utf8_lossy(
+                    &octocode_runtime_base::test_support::stored_bytes(bytes),
+                ));
             }
         }
     }
@@ -397,7 +399,7 @@ fn fetched_code_roots_stay_light_load_roots_when_trusted() {
         for root in [
             octocode_tool_github::gh_clone_repo::storage::clones_root(home.path()),
             octocode_tool_github::gh_structure::materialize::materialize_root(home.path()),
-            octocode_tools_shared::source_capture::url::capture_root(home.path()),
+            octocode_tool_clasify::source_capture::url::capture_root(home.path()),
         ] {
             assert!(roots.contains(&root), "{root:?} in {roots:?}");
         }

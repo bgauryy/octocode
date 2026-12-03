@@ -1,7 +1,7 @@
 //! One stored copy of a body, held alive by whichever store still needs it.
 use super::*;
 use octocode_github::{ProviderAnswer, ProviderEvidence, SavedAnswer, SavedAnswers as _};
-use octocode_runtime_base::providers::saved_answers::{KeptAnswers, body_digest};
+use octocode_providers::saved_answers::{KeptAnswers, body_digest};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::SystemTime;
@@ -92,7 +92,10 @@ fn holding(dir: &Path, text: &str) -> Vec<PathBuf> {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
-            std::fs::read(path).is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(text))
+            std::fs::read(path).is_ok_and(|bytes| {
+                String::from_utf8_lossy(&octocode_runtime_base::test_support::stored_bytes(bytes))
+                    .contains(text)
+            })
         })
         .collect()
 }
@@ -195,11 +198,14 @@ fn a_changed_body_file_is_never_served() {
         observed(vec![answer("the real bytes\n")]),
     );
     let file = holding(&home.answers_dir(), "the real bytes\n").remove(0);
-    let bytes = std::fs::read(&file).expect("file");
-    let changed = String::from_utf8(bytes)
-        .expect("text")
-        .replace("the real bytes", "the fake bytes");
-    std::fs::write(&file, changed).expect("in place");
+    let mut bytes = std::fs::read(&file).expect("file");
+    // A body this short is kept raw in its frame, so its text is in place.
+    let at = bytes
+        .windows("the real bytes".len())
+        .position(|window| window == b"the real bytes")
+        .expect("the body's text");
+    bytes[at..at + "the real bytes".len()].copy_from_slice(b"the fake bytes");
+    std::fs::write(&file, bytes).expect("in place");
     assert!(replay(&registry, 1, &token).is_none());
     assert!(answers.load("scope", REQUEST).is_none());
 }

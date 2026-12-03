@@ -1,5 +1,5 @@
 use super::*;
-use octocode_engine::signatures::languages::SCRIPT_BEARING_MARKUP;
+use octocode_syntax::signatures::languages::SCRIPT_BEARING_MARKUP;
 
 #[test]
 fn feedback_arcs_break_every_cycle() {
@@ -219,7 +219,7 @@ fn no_source_keeps_its_own_list_of_script_bearing_markup() {
     }
     assert!(
         copies.is_empty(),
-        "derive these from octocode_engine::signatures::languages::SCRIPT_BEARING_MARKUP: {copies:?}"
+        "derive these from octocode_syntax::signatures::languages::SCRIPT_BEARING_MARKUP: {copies:?}"
     );
 }
 

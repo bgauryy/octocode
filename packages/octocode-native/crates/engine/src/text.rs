@@ -1,11 +1,13 @@
 pub mod case_fold;
 pub(crate) mod file_extension;
 mod ident;
+mod image;
+pub mod jsonc;
 mod source;
 pub use source::analysis;
 pub mod support_paths;
 pub mod test_paths;
-pub(crate) mod utf8_offsets;
+pub mod utf8_offsets;
 mod words;
 
 /// The one extension helper, JS/TS extension set, identifier-boundary rule,
@@ -13,6 +15,7 @@ mod words;
 /// binary sniff.
 pub use file_extension::{JS_EXTENSIONS, JS_TS_EXTENSIONS, basename, extension_of};
 pub use ident::{is_ident_char, is_whole_word, whole_word_starts, word_pattern};
+pub use image::{is_judgeable_image, judgeable_image_format};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use source::{BEFORE_PROOF, ProofRace};
 pub use source::{

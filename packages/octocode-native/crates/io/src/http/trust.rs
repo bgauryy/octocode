@@ -38,7 +38,9 @@ fn roots(file: Option<&Path>, directories: &[PathBuf]) -> Result<Vec<Certificate
 }
 
 fn read_bundle(path: &Path) -> Result<Vec<Certificate>, ClientError> {
-    let pem = std::fs::read(path).map_err(ClientError::TrustStore)?;
+    let pem = crate::read::read_file_limited(path, 16 * 1024 * 1024)
+        .map_err(ClientError::TrustStore)?
+        .ok_or_else(|| invalid("Configured TLS certificate file exceeds 16 MiB"))?;
     let roots = Certificate::from_pem_bundle(&pem).map_err(ClientError::Tls)?;
     if roots.is_empty() {
         return Err(invalid(

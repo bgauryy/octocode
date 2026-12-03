@@ -1,3 +1,4 @@
+#![cfg(feature = "http")]
 use super::*;
 use reqwest::header::HeaderValue;
 

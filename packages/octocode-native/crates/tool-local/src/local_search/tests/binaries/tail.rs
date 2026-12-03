@@ -50,6 +50,7 @@ fn materialize_first_row_as<C: CancellationCheck>(
         security,
         cancel,
         judged: &verify::JudgedWindows::default(),
+        outlines: None,
     };
     verify::materialize(&scope, file, 0..1)
 }

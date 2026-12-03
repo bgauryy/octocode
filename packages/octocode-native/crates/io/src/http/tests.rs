@@ -1,3 +1,4 @@
+#![cfg(feature = "http")]
 use super::*;
 use crate::test_support::{loopback, loopback_client};
 

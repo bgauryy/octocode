@@ -1,5 +1,5 @@
 PRAGMA application_id=1329678147;
-PRAGMA user_version=9;
+PRAGMA user_version=1;
 
 CREATE TABLE workspaces (
   workspace TEXT PRIMARY KEY CHECK(length(trim(workspace))>0),

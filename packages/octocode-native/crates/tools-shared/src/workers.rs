@@ -2,12 +2,11 @@
 //! every per-row fan-out in the runtime sizes itself by, so concurrent rows
 //! and concurrent calls split the cores instead of each taking every core.
 //!
-//! The engine's file scans are the exception: `astSearch` matching
-//! (`structural/files.rs`) and the fact scan (`fact_scan/evaluate/ordered.rs`)
-//! run on rayon's one global pool, as many threads as cores. Concurrent
-//! scans queue on that one pool rather than each starting its own threads, so
-//! the cores are not oversubscribed, but a scan does not shrink to
-//! [`cpu::host`]'s share while other rows are computing.
+//! Parallel item slices run on [`cpu::run_parallel`]'s persistent worker pool,
+//! keeping per-thread scratch and parser caches warm across calls, while the
+//! fact scan (`fact_scan/evaluate/ordered.rs`) runs bounded to [`cpu::host`]'s
+//! share on the large-stack parser pool. `astSearch` chunk matching
+//! (`structural/files.rs`) queues on rayon's global pool.
 
 use octocode_engine::cpu;
 
@@ -23,8 +22,8 @@ pub fn workers(items: usize, cap: Option<usize>) -> usize {
         .max(1)
 }
 
-/// `job` of every item, by item index, on `workers` scoped threads that
-/// each take the next undone item (the work per item varies widely). A
+/// `job` of every item, by item index, on `workers` persistent CPU pool workers
+/// that each take the next undone item (the work per item varies widely). A
 /// panicking job panics the caller. Returned in item order.
 pub fn each_parallel<I, R: Send>(
     items: I,
@@ -40,39 +39,45 @@ where
     if workers < 2 {
         return items.map(job).collect();
     }
+    let aborted = std::sync::atomic::AtomicBool::new(false);
     let queue = std::sync::Mutex::new(items.enumerate());
     let next = || {
+        if aborted.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
         queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .next()
     };
-    // Each worker runs under the caller's stop flag, so a deep-stack parse
-    // a job waits on stops with the caller's work.
-    let stop = octocode_engine::deep_stack::current_stop();
-    let drain = || {
-        let run = || {
-            let mut done = Vec::new();
-            while let Some((index, item)) = next() {
-                done.push((index, job(item)));
+    struct AbortOnUnwind<'a> {
+        aborted: &'a std::sync::atomic::AtomicBool,
+        completed: bool,
+    }
+    impl Drop for AbortOnUnwind<'_> {
+        fn drop(&mut self) {
+            if !self.completed {
+                self.aborted
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            done
-        };
-        match &stop {
-            Some(stop) => octocode_engine::deep_stack::while_stoppable(stop, run),
-            None => run(),
         }
+    }
+    let batches = match cpu::run_parallel(workers, |_| {
+        let mut guard = AbortOnUnwind {
+            aborted: &aborted,
+            completed: false,
+        };
+        let mut done = Vec::new();
+        while let Some((index, item)) = next() {
+            done.push((index, job(item)));
+        }
+        guard.completed = true;
+        done
+    }) {
+        Ok(batches) => batches,
+        Err(panic) => panic.resume_unwind(),
     };
-    let mut done = std::thread::scope(|scope| {
-        let tasks = (0..workers).map(|_| scope.spawn(drain)).collect::<Vec<_>>();
-        tasks
-            .into_iter()
-            .flat_map(|task| {
-                task.join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect::<Vec<_>>()
-    });
+    let mut done = batches.into_iter().flatten().collect::<Vec<_>>();
     done.sort_unstable_by_key(|(index, _)| *index);
     done.into_iter().map(|(_, outcome)| outcome).collect()
 }

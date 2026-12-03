@@ -2,7 +2,7 @@
 //! answer depends on.
 
 use super::*;
-use octocode_engine::lsp::pool::canonical_lsp_key;
+use octocode_lsp::pool::canonical_lsp_key;
 
 /// An entry's identity in the store.
 #[derive(Clone, Debug, Eq, PartialEq)]

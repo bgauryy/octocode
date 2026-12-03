@@ -1,7 +1,8 @@
 // Shared helpers: flag parsing, async octocode-mcp calls with a tool-call hook, a small worker pool.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { execFile, execFileSync } from 'node:child_process';
-import type { ExecFileException } from 'node:child_process';
+import { constants as bufferConstants } from 'node:buffer';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import type { ChildProcess, ExecFileException } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { freezeExecutable } from './lib/pin-cli.ts';
 import { basename, isAbsolute, resolve, sep } from 'node:path';
@@ -71,9 +72,20 @@ async function selectedCli() {
   return (cli ??= await resolving);
 }
 
+export function splitCliOverride(override: string): string[] {
+  if (existsSync(override)) return [override];
+  const tokens = override.match(/(?:"[^"]*"|'[^']*'|\S+)/g) ?? [override];
+  return tokens.map(t =>
+    (t.startsWith('"') && t.endsWith('"')) ||
+    (t.startsWith("'") && t.endsWith("'"))
+      ? t.slice(1, -1)
+      : t
+  );
+}
+
 async function resolveCli() {
   const override = process.env.OCTOCODE_CLI;
-  if (override) return existsSync(override) ? [override] : override.split(' ');
+  if (override) return splitCliOverride(override);
   const { resolveNativeBin } = await import('octocode-mcp/native');
   const result = await resolveNativeBin();
   if (result.error) throw new Error(result.error);
@@ -390,28 +402,513 @@ function settle(
 export interface CallOptions {
   timeout?: number;
   partial?: boolean;
+  signal?: AbortSignal;
   onStderr?: (line: string) => void;
+}
+
+const MAX_CLI_BUFFER = bufferConstants.MAX_STRING_LENGTH;
+const MAX_STDIO_LINE_BYTES = 64 * 1024 * 1024;
+const MAX_STDIO_STDERR_BYTES = 8 * 1024;
+const MAX_STDIO_UNANSWERED_CRASHES = 2;
+const STDIO_CLOSE_TIMEOUT_MS = 2_000;
+
+const STDIO_TOOLS = new Set([
+  'graphBuild',
+  'graphQuery',
+  'lspSearch',
+  'localSearch',
+  'localFetch',
+  'structureSearch',
+  'astSearch',
+]);
+
+interface StdioReply {
+  id: number | null;
+  exit: number;
+  stdout: string;
+  stderr?: string;
+}
+
+class StdioFallback {
+  readonly stderr: string;
+  constructor(stderr: string) {
+    this.stderr = stderr;
+  }
+}
+
+interface StdioWaiter {
+  fulfill: (out: CallOutput) => void;
+  reject: (reason: unknown) => void;
+  cleanup: () => void;
+}
+
+interface StdioWorker {
+  key: string;
+  child: ChildProcess;
+  pending: Map<number, StdioWaiter>;
+  syncRefs: () => void;
+  stderrTail: () => string;
+  closing: boolean;
+}
+
+let stdioWorker: StdioWorker | undefined;
+let stdioSeq = 0;
+const stdioUnansweredCrashes = new Map<string, number>();
+
+function abortError(signal: AbortSignal): unknown {
+  return (
+    signal.reason ?? new DOMException('The operation was aborted', 'AbortError')
+  );
+}
+
+function recycleWorker(worker: StdioWorker, reason: unknown): void {
+  worker.closing = true;
+  if (stdioWorker === worker) stdioWorker = undefined;
+  const waiters = [...worker.pending.values()];
+  worker.pending.clear();
+  for (const waiter of waiters) {
+    waiter.cleanup();
+    waiter.reject(reason);
+  }
+  try {
+    worker.child.kill();
+  } catch {
+    /* process already exited */
+  }
+}
+
+/**
+ * Gracefully closes the persistent `octocode-mcp serve --stdio` worker so Rust can shut down pooled LSP clients,
+ * waiting up to 2s before force-killing.
+ */
+export async function closeStdioWorker(): Promise<void> {
+  const worker = stdioWorker;
+  if (!worker) return;
+  worker.closing = true;
+  stdioWorker = undefined;
+  const waiters = [...worker.pending.values()];
+  worker.pending.clear();
+  for (const waiter of waiters) {
+    waiter.cleanup();
+    waiter.reject(new Error('octocode-mcp stdio worker closed'));
+  }
+  const { child } = worker;
+  if (child.exitCode !== null || child.killed) return;
+  child.ref();
+  await new Promise<void>(resolveClose => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveClose();
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        /* already exited */
+      }
+      finish();
+    }, STDIO_CLOSE_TIMEOUT_MS);
+    timer.unref?.();
+    child.once('close', finish);
+    child.once('exit', finish);
+    child.once('error', finish);
+    try {
+      child.stdin?.end();
+    } catch {
+      try {
+        child.kill();
+      } catch {
+        /* already exited */
+      }
+      finish();
+    }
+  });
+}
+
+function getStdioWorker(command: string[]): StdioWorker | undefined {
+  const key = command.join('\0');
+  if ((stdioUnansweredCrashes.get(key) ?? 0) >= MAX_STDIO_UNANSWERED_CRASHES)
+    return undefined;
+  if (
+    stdioWorker?.key === key &&
+    !stdioWorker.closing &&
+    stdioWorker.child.exitCode === null &&
+    !stdioWorker.child.killed
+  )
+    return stdioWorker;
+  if (stdioWorker) {
+    stdioWorker.closing = true;
+    stdioWorker.child.kill();
+    stdioWorker = undefined;
+  }
+  let child: ChildProcess;
+  try {
+    child = spawn(command[0], [...command.slice(1), 'serve', '--stdio'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch {
+    stdioUnansweredCrashes.set(key, (stdioUnansweredCrashes.get(key) ?? 0) + 1);
+    return undefined;
+  }
+  if (!child.stdin || !child.stdout) {
+    child.kill();
+    stdioUnansweredCrashes.set(key, (stdioUnansweredCrashes.get(key) ?? 0) + 1);
+    return undefined;
+  }
+  const pending: StdioWorker['pending'] = new Map();
+  let stderrBuf: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  child.stderr?.on('data', (chunk: Buffer | string) => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+    if (buf.length >= MAX_STDIO_STDERR_BYTES) {
+      stderrBuf = buf.subarray(buf.length - MAX_STDIO_STDERR_BYTES);
+    } else if (stderrBuf.length + buf.length > MAX_STDIO_STDERR_BYTES) {
+      const keep = MAX_STDIO_STDERR_BYTES - buf.length;
+      stderrBuf = Buffer.concat([
+        stderrBuf.subarray(stderrBuf.length - keep),
+        buf,
+      ]);
+    } else {
+      stderrBuf = Buffer.concat([stderrBuf, buf]);
+    }
+  });
+  const stderrTail = () => stderrBuf.toString('utf8').trim();
+  const syncRefs = () => {
+    if (pending.size > 0) {
+      child.ref();
+      (child.stdout as unknown as { ref?: () => void }).ref?.();
+      (child.stderr as unknown as { ref?: () => void } | null)?.ref?.();
+    } else {
+      (child.stdout as unknown as { unref?: () => void }).unref?.();
+      (child.stderr as unknown as { unref?: () => void } | null)?.unref?.();
+      (child.stdin as unknown as { unref?: () => void }).unref?.();
+      child.unref();
+    }
+  };
+  let answeredAny = false;
+  let chunks: Buffer<ArrayBufferLike>[] = [];
+  let bufferedBytes = 0;
+
+  const worker: StdioWorker = {
+    key,
+    child,
+    pending,
+    syncRefs,
+    stderrTail,
+    closing: false,
+  };
+
+  const handleLine = (lineBuf: Buffer) => {
+    if (lineBuf.length === 0) return;
+    const line =
+      lineBuf[lineBuf.length - 1] === 0x0d
+        ? lineBuf.subarray(0, lineBuf.length - 1).toString('utf8')
+        : lineBuf.toString('utf8');
+    if (!line) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      const diag = stderrTail();
+      recycleWorker(
+        worker,
+        new Error(
+          `octocode-mcp serve --stdio sent invalid JSON frame${diag ? `: ${diag}` : ''}`
+        )
+      );
+      return;
+    }
+    if (!isRecord(parsed)) {
+      recycleWorker(
+        worker,
+        new Error('octocode-mcp serve --stdio sent non-object JSON frame')
+      );
+      return;
+    }
+    answeredAny = true;
+    stdioUnansweredCrashes.delete(key);
+    const reply = parsed as unknown as StdioReply;
+    if (reply.id === null || reply.id === undefined) {
+      const parsedStdout =
+        typeof reply.stdout === 'string'
+          ? parseOutput(reply.stdout)
+          : undefined;
+      const detail =
+        parsedStdout?.error ||
+        (typeof reply.stderr === 'string' && reply.stderr) ||
+        (typeof reply.stdout === 'string' && reply.stdout) ||
+        stderrTail() ||
+        `Command exited with ${String(reply.exit ?? 2)}`;
+      const frameErr = new Error(`octocode-mcp stdio error: ${detail}`);
+      if (pending.size === 1) {
+        const [onlyId, onlyWaiter] = pending.entries().next().value!;
+        pending.delete(onlyId);
+        onlyWaiter.cleanup();
+        syncRefs();
+        onlyWaiter.reject(frameErr);
+      } else if (pending.size > 1) {
+        recycleWorker(worker, frameErr);
+      }
+      return;
+    }
+    const waiter = pending.get(reply.id);
+    if (!waiter) return;
+    pending.delete(reply.id);
+    waiter.cleanup();
+    syncRefs();
+    const exitCode = typeof reply.exit === 'number' ? reply.exit : 1;
+    const err: ExecFileException | null =
+      exitCode === 0
+        ? null
+        : (Object.assign(new Error(`Command exited with ${exitCode}`), {
+            code: exitCode,
+            cmd: '',
+          }) as ExecFileException);
+    waiter.fulfill({
+      err,
+      stdout: typeof reply.stdout === 'string' ? reply.stdout : '',
+      stderr: typeof reply.stderr === 'string' ? reply.stderr : '',
+    });
+  };
+
+  child.stdout.on('data', (raw: Buffer | string) => {
+    if (worker.closing) return;
+    const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8');
+    let start = 0;
+    while (start < chunk.length) {
+      const nl = chunk.indexOf(0x0a, start);
+      if (nl === -1) {
+        const tail = start === 0 ? chunk : chunk.subarray(start);
+        bufferedBytes += tail.length;
+        if (bufferedBytes > MAX_STDIO_LINE_BYTES) {
+          chunks = [];
+          bufferedBytes = 0;
+          recycleWorker(
+            worker,
+            new Error(
+              `octocode-mcp serve --stdio reply exceeded ${MAX_STDIO_LINE_BYTES} bytes`
+            )
+          );
+          return;
+        }
+        chunks.push(tail);
+        break;
+      }
+      const head = chunk.subarray(start, nl);
+      const totalLen = bufferedBytes + head.length;
+      if (totalLen > MAX_STDIO_LINE_BYTES) {
+        chunks = [];
+        bufferedBytes = 0;
+        recycleWorker(
+          worker,
+          new Error(
+            `octocode-mcp serve --stdio reply exceeded ${MAX_STDIO_LINE_BYTES} bytes`
+          )
+        );
+        return;
+      }
+      const lineBuf =
+        chunks.length === 0 ? head : Buffer.concat([...chunks, head], totalLen);
+      chunks = [];
+      bufferedBytes = 0;
+      start = nl + 1;
+      handleLine(lineBuf);
+      if (worker.closing) return;
+    }
+  });
+
+  const failAll = () => {
+    if (worker.closing) return;
+    worker.closing = true;
+    if (stdioWorker === worker) stdioWorker = undefined;
+    if (!answeredAny) {
+      stdioUnansweredCrashes.set(
+        key,
+        (stdioUnansweredCrashes.get(key) ?? 0) + 1
+      );
+    }
+    const diag = stderrTail();
+    const waiters = [...pending.values()];
+    pending.clear();
+    for (const waiter of waiters) {
+      waiter.cleanup();
+      waiter.reject(new StdioFallback(diag));
+    }
+  };
+  child.on('error', failAll);
+  child.on('close', failAll);
+  child.stdin.on('error', failAll);
+  syncRefs();
+  stdioWorker = worker;
+  return worker;
+}
+
+function parseStdioToolCall(
+  args: string[]
+): { tool: string; input: unknown } | undefined {
+  const normalized = args[0] === '__graph' ? args.slice(1) : args;
+  if (normalized.length !== 3 || !STDIO_TOOLS.has(normalized[0]))
+    return undefined;
+  const raw =
+    normalized[1] === '--json'
+      ? normalized[2]
+      : normalized[2] === '--json'
+        ? normalized[1]
+        : undefined;
+  if (!raw || !raw.startsWith('{')) return undefined;
+  try {
+    return { tool: normalized[0], input: JSON.parse(raw) };
+  } catch {
+    return undefined;
+  }
+}
+
+function callOverStdio(
+  command: string[],
+  tool: string,
+  input: unknown,
+  rooted: string | undefined,
+  timeout: number,
+  signal: AbortSignal | undefined
+): Promise<CallOutput> | undefined {
+  if (signal?.aborted) return Promise.reject(abortError(signal));
+  const worker = getStdioWorker(command);
+  if (!worker?.child.stdin?.writable) return undefined;
+  const reqId = ++stdioSeq;
+  const payload =
+    JSON.stringify({
+      id: reqId,
+      tool,
+      input,
+      ...(rooted && { root: rooted }),
+    }) + '\n';
+  return new Promise<CallOutput>((fulfill, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => {
+      if (worker.pending.delete(reqId)) {
+        cleanup();
+        worker.syncRefs();
+        reject(abortError(signal!));
+      }
+    };
+    const cleanup = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      signal?.removeEventListener('abort', onAbort);
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    if (timeout > 0) {
+      timer = setTimeout(() => {
+        if (!worker.pending.has(reqId)) return;
+        const timeoutErr = new Error(
+          `octocode-mcp ${tool}: timed out after ${timeout}ms`
+        );
+        worker.pending.delete(reqId);
+        cleanup();
+        recycleWorker(
+          worker,
+          new Error(
+            `octocode-mcp stdio worker recycled after ${tool} timed out`
+          )
+        );
+        reject(timeoutErr);
+      }, timeout);
+    }
+    worker.pending.set(reqId, { fulfill, reject, cleanup });
+    worker.syncRefs();
+    worker.child.stdin!.write(payload, err => {
+      if (err && worker.pending.delete(reqId)) {
+        cleanup();
+        worker.syncRefs();
+        reject(new StdioFallback(worker.stderrTail()));
+      }
+    });
+  });
 }
 
 // `onStderr` receives each stderr line as the call prints it (graphBuild progress), before the call ends.
 // The answer is the printed JSON, unchecked beyond the completeness rule above: each caller reads its own fields.
 export async function octocode(
   args: string[],
-  { timeout = 0, partial = false, onStderr }: CallOptions = {}
+  { timeout = 0, partial = false, signal, onStderr }: CallOptions = {}
 ): Promise<unknown> {
   const command = await selectedCli();
   const id = ++callSeq;
   const started = Date.now();
   const toolHook = toolHooks.getStore();
   toolHook?.({ id, state: 'start', args });
+  if (signal?.aborted) {
+    const err = abortError(signal);
+    toolHook?.({
+      id,
+      state: 'done',
+      args,
+      ms: Date.now() - started,
+      bytes: 0,
+      error: errorMessage(err),
+    });
+    throw err;
+  }
+  const rooted = engineRoots.getStore();
+
+  const useStdio =
+    (!process.env.OCTOCODE_CLI || process.env.OCTOCODE_GRAPH_STDIO === '1') &&
+    process.env.OCTOCODE_GRAPH_STDIO !== '0' &&
+    !onStderr;
+  const parsedStdio = useStdio ? parseStdioToolCall(args) : undefined;
+  if (parsedStdio) {
+    const attempt = callOverStdio(
+      command,
+      parsedStdio.tool,
+      parsedStdio.input,
+      rooted,
+      timeout,
+      signal
+    );
+    if (attempt) {
+      try {
+        const out = await attempt;
+        const r = settle(args, partial, out);
+        toolHook?.({
+          id,
+          state: 'done',
+          args,
+          ms: Date.now() - started,
+          bytes: out.stdout.length,
+          exitCode: out.err?.code ?? 0,
+          ...r,
+        });
+        if (r.error) throw new Error(r.error);
+        return r.value;
+      } catch (err) {
+        if (!(err instanceof StdioFallback)) {
+          toolHook?.({
+            id,
+            state: 'done',
+            args,
+            ms: Date.now() - started,
+            bytes: 0,
+            error: errorMessage(err),
+          });
+          throw err;
+        }
+        // Worker died before replying: fall through seamlessly to one-shot execFile.
+      }
+    }
+  }
+
   return new Promise((fulfill, reject) => {
-    const rooted = engineRoots.getStore();
     const child = execFile(
       command[0],
       [...command.slice(1), ...nativeArgs(args)],
       {
-        maxBuffer: Infinity,
+        maxBuffer: MAX_CLI_BUFFER,
         timeout,
+        ...(signal && { signal }),
         ...(rooted && {
           cwd: rooted,
           env: { ...process.env, WORKSPACE_ROOT: rooted },

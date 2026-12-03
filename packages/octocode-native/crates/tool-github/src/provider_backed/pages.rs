@@ -1,10 +1,10 @@
 //! Search paging conformance: one table of the page outcomes every GitHub
 //! search tool shares.
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use crate::{gh_search_code, gh_search_history, gh_search_repo};
 use octocode_runtime_base::security::scan::Passthrough;
 use octocode_test_support::json_fixture;
 use octocode_test_support::mock_http::mount_json;
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use serde_json::{Value, json};
 use wiremock::MockServer;
 

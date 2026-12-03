@@ -1,7 +1,7 @@
 //! Public `clasify`: typed judgments and model discovery. Evaluation rows
 //! hold keyed `noul`/`choice`/`score`/`box` questions over
 //! exactly one input: the caller's literal `content`, a `source` captured
-//! completely through the authorized readers ([`source_capture`](octocode_tools_shared::source_capture)), or
+//! completely through the authorized readers ([`source_capture`](crate::source_capture)), or
 //! `resources`, each judged whole as a `source` is. The row
 //! returns the provider's validated answers, the answering model and usage,
 //! and source provenance; never a body. A source the provider window refuses
@@ -14,13 +14,11 @@
 //! alike. Every call's evaluations are fresh provider requests; nothing is
 //! saved. Identical evaluations inside one call (same provider request
 //! payload) share one request and are counted once.
+use crate::judgment::{ClassificationError, Evaluator, Judged, shared::Evaluations};
+use crate::source_capture::{Captured, SourceReader};
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError};
 use octocode_runtime_base::response::result::ErrorClass;
 use octocode_runtime_base::security::CheckedQuery;
-use octocode_tools_shared::judgment::{
-    ClassificationError, Evaluator, Judged, shared::Evaluations,
-};
-use octocode_tools_shared::source_capture::{Captured, SourceReader};
 use serde_json::{Value, json};
 
 mod across;
@@ -404,7 +402,7 @@ pub enum RowOutcome {
         captured: Option<Box<Captured>>,
         assets: Option<Value>,
         /// The evaluation's identity: rows with one share one request.
-        identity: Option<octocode_tools_shared::judgment::shared::Identity>,
+        identity: Option<crate::judgment::shared::Identity>,
         /// What its requests were planned at before any was sent.
         price: Option<reply::Price>,
     },
@@ -467,7 +465,7 @@ enum Asker<'a> {
 }
 
 impl Asker<'_> {
-    fn identity(&self) -> Option<octocode_tools_shared::judgment::shared::Identity> {
+    fn identity(&self) -> Option<crate::judgment::shared::Identity> {
         match self {
             Asker::Judgment(RowOutcome::Judgment { identity, .. }) => *identity,
             Asker::Unit(spend) => spend.identity,

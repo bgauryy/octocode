@@ -84,13 +84,12 @@ fn normalize(tool_name: &str, input: Value) -> (Value, Vec<Note>, Vec<Note>) {
     } else {
         drop_brief(&mut input, &mut said);
     }
-    let request = shaped(id, input.clone(), &mut said, &mut quiet);
     // Nothing turns an invalid request into a billed one: a request that
     // bills in the shape it means runs only as sent.
     if bills(id) {
         return (input, dropped, Vec::new());
     }
-    let mut request = request;
+    let mut request = shaped(id, input, &mut said, &mut quiet);
     ignored::drop_ignored(tool_name, &mut request, &mut said);
     ignored::read_extension_dots(tool_name, &mut request, &mut said);
     ignored::drop_empty_optionals(tool_name, &mut request);
@@ -322,10 +321,11 @@ fn read_values(tool_name: &str, id: ToolId, input: Value, notes: &mut Vec<Note>)
     let Ok(tool) = super::tool_contract(id) else {
         return input;
     };
+    const MAX_READ_VALUE_ROUNDS: usize = 16;
     let query = &tool["querySchema"];
     let mut read = input.clone();
     let mut made: Vec<Note> = Vec::new();
-    loop {
+    for _ in 0..MAX_READ_VALUE_ROUNDS {
         let before = made.len();
         for issue in issues.rows.iter().flatten().chain(&issues.envelope) {
             if let Some(note) = read_value(query, &mut read, issue) {
@@ -403,7 +403,7 @@ const PAGE_SIZE: &str = "responseChars";
 
 /// A cursor call sent as a row: the row's cursor lifted to the request. A
 /// page size beside a cursor is read once the cursor opens, against the walk
-/// it was issued for ([`beside_cursor::drop_lone_page_size`]). A query field
+/// it was issued for (`beside_cursor::drop_lone_page_size`). A query field
 /// beside a cursor is read against the query the cursor restores
 /// ([`read_beside_cursor`]); validation refuses any other.
 fn cursor_alone(input: Value) -> (Value, Option<(String, bool)>) {

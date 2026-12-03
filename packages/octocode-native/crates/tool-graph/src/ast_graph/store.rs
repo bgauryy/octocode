@@ -203,7 +203,7 @@ pub struct IngestOptions {
     pub language_globs: BTreeMap<String, Vec<String>>,
     /// The call's language-server discovery settings: the SCIP tier reads the
     /// user's consent from them. `None`: no consent, no indexer.
-    pub lsp: Option<octocode_engine::lsp::config::LspDiscoveryOptions>,
+    pub lsp: Option<octocode_lsp::config::LspDiscoveryOptions>,
 }
 
 impl IngestOptions {

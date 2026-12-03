@@ -30,7 +30,7 @@ fn occurrences_include_late_call_sites() {
 #[test]
 fn importing_is_by_name_or_namespace_member() {
     let imports = |content: &str, file: &str| {
-        octocode_engine::signatures::extract_graph_facts(content, file)
+        octocode_syntax::signatures::extract_graph_facts(content, file)
             .map(|facts| imports_name(&facts, content, "x"))
     };
     assert_eq!(

@@ -2,7 +2,7 @@
 use octocode_github::{
     Partition, ProviderError, ProviderEvidence, RequestContext, ResolvedCredential,
 };
-use octocode_runtime_base::providers::github::CallSelection;
+use octocode_providers::github::CallSelection;
 
 /// Request-owned GitHub access of one call, never shared with another call:
 /// the credential its rows send, resolved once, and the identities actually

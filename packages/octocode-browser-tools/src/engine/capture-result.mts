@@ -6,7 +6,6 @@ import {
   realpathSync,
   writeFileSync,
 } from 'node:fs';
-import { createInterface } from 'node:readline';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { helpers } from './cli-catalog.mjs';
@@ -160,6 +159,24 @@ const diagnostics = (stderr: CapturedOutput) =>
 // Plan bookkeeping (plan, step stream, result) stays behind `evidence` and `flow`.
 const isBookkeeping = (row: Artifact) =>
   /(^|[\\/])browser-(result\.json|plan\.json|steps\.jsonl)$/.test(row.path);
+const UNTRUSTED_CONTENT_OPS = new Set([
+  'snapshot',
+  'extract',
+  'evaluate',
+  'webmcp',
+]);
+const UNTRUSTED_MARKER_COMMANDS = new Set(['script']);
+
+function flowHasUntrustedSteps(flow: unknown): boolean {
+  if (!isPlainRecord(flow) || !Array.isArray(flow.steps)) return false;
+  return flow.steps.some(
+    step =>
+      isPlainRecord(step) &&
+      typeof step.op === 'string' &&
+      UNTRUSTED_CONTENT_OPS.has(step.op)
+  );
+}
+
 /**
  * The compact success reply: `ok` and the useful content flattened (`data`, `snapshot`, `flow`,
  * `stdout` when it is the answer), then `files` (artifacts to read next), `evidence` (the saved
@@ -177,6 +194,7 @@ function successReply(
     manifest?: string;
     stderr?: string;
     next?: Record<string, ContinuationCall | undefined>;
+    untrustedContent?: boolean;
   },
   workspace: string
 ): CaptureEnvelope {
@@ -189,6 +207,13 @@ function successReply(
   }
   const roots = [...new Set([real, workspace])];
   const reply: CaptureEnvelope = { ok: true };
+  if (
+    parts.untrustedContent ||
+    Boolean(parts.snapshot) ||
+    flowHasUntrustedSteps(parts.flow)
+  ) {
+    reply.untrustedContent = true;
+  }
   if (parts.data !== undefined) reply.data = relativeValues(parts.data, roots);
   if (parts.snapshot) reply.snapshot = parts.snapshot;
   if (parts.summary?.lines.length) {
@@ -286,6 +311,7 @@ export function readerReply(
       artifacts: [],
       findings: [],
       stderr,
+      untrustedContent: UNTRUSTED_CONTENT_OPS.has(command),
     },
     workspace
   );
@@ -304,6 +330,7 @@ export function replySummary(all: string[]) {
 }
 export type CaptureEnvelope = Partial<ExitStatus> & {
   ok: boolean;
+  untrustedContent?: true;
   data?: unknown;
   snapshot?: string;
   summary?: string[];
@@ -320,6 +347,22 @@ export type CaptureEnvelope = Partial<ExitStatus> & {
   capture?: { file: string; artifacts: number; findings: number };
   next?: Record<string, ContinuationCall | undefined>;
 };
+
+async function* readLfLines(filePath: string): AsyncGenerator<string> {
+  let remainder = '';
+  for await (const chunk of createReadStream(filePath, { encoding: 'utf8' })) {
+    const combined = remainder + chunk;
+    const parts = combined.split('\n');
+    remainder = parts.pop() ?? '';
+    for (const part of parts) {
+      yield part.endsWith('\r') ? part.slice(0, -1) : part;
+    }
+  }
+  if (remainder.length > 0) {
+    yield remainder.endsWith('\r') ? remainder.slice(0, -1) : remainder;
+  }
+}
+
 export async function captureResult(
   status: ExitStatus,
   outputs: Record<'stdout' | 'stderr', CapturedOutput>,
@@ -336,15 +379,16 @@ export async function captureResult(
   };
   const stdout = outputs.stdout,
     stderr = outputs.stderr;
+  const parseHostMarkers = !UNTRUSTED_MARKER_COMMANDS.has(command);
+  const untrustedCommand = UNTRUSTED_CONTENT_OPS.has(command);
   const artifacts: { label: string; path: string }[] = [],
     seen = new Set<string>(),
     findings: string[] = [],
     pageLines: string[] = [],
     metricLines: string[] = [];
-  for await (const line of createInterface({
-    input: createReadStream(stdout.file),
-    crlfDelay: Infinity,
-  })) {
+  for await (const line of readLfLines(stdout.file)) {
+    if (!parseHostMarkers) continue;
+    if (line.startsWith('[WARM_TAB] ')) continue;
     const match = line.match(/^\[ARTIFACT\] (.+?) ((?:\/|[A-Za-z]:[\\/]).+)$/);
     if (match) {
       const path = artifactPath(match[2]);
@@ -425,6 +469,13 @@ export async function captureResult(
       workspace
     );
     Object.assign(result, { flow: page.flow });
+    if (
+      flowHasUntrustedSteps(page.flow) ||
+      Boolean(inlineSnapshot) ||
+      untrustedCommand
+    ) {
+      result.untrustedContent = true;
+    }
     if (result.ok)
       return successReply(
         {
@@ -439,6 +490,7 @@ export async function captureResult(
           manifest: file,
           stderr: diagnostics(stderr),
           next: page.next,
+          untrustedContent: result.untrustedContent,
         },
         workspace
       );
@@ -456,6 +508,7 @@ export async function captureResult(
     return result;
   }
   if (inlineSnapshot) result.snapshot = inlineSnapshot;
+  if (inlineSnapshot || untrustedCommand) result.untrustedContent = true;
   if (result.ok) {
     const small = !artifacts.length && stdout.bytes <= INLINE_STDOUT_BYTES;
     const summary = command === 'check' ? replySummary(metricLines) : undefined;
@@ -472,6 +525,7 @@ export async function captureResult(
           (!artifacts.length && !small) || summary?.truncated
             ? { stdout: read(stdout.file) }
             : undefined,
+        untrustedContent: result.untrustedContent,
       },
       workspace
     );

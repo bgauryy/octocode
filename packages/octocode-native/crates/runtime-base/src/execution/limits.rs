@@ -29,7 +29,7 @@ pub struct RuntimeLimits {
     pub selection: SelectionLimits,
     /// Client-side GitHub request spacing: octokit's in production; tests
     /// that do not exercise throttling run unpaced.
-    pub github_pacing: octocode_github::GitHubPacing,
+    pub github_pacing: octocode_io::budget::GitHubPacing,
     /// OSV's API base, securityCheck's source of known vulnerabilities: the
     /// public API in production; tests point it at a mock server.
     pub osv_api: &'static str,
@@ -73,7 +73,7 @@ impl RuntimeLimits {
         capture_ttl: Duration::from_secs(24 * 60 * 60),
         classification_concurrency: 10,
         selection: SelectionLimits { max_chars: 131_072 },
-        github_pacing: octocode_github::GitHubPacing::Octokit,
+        github_pacing: octocode_io::budget::GitHubPacing::Octokit,
         osv_api: "https://api.osv.dev/v1",
         #[cfg_attr(
             octocode_clippy_ratchet,

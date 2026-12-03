@@ -249,7 +249,7 @@ pub(crate) fn case_sensitive(q: &LocalSearchQuery, term: &str) -> bool {
 /// The alternation of `entries`, each keeping the query's case rule for
 /// itself and escaped unless the query is a regex.
 fn alternation_of<'a>(q: &LocalSearchQuery, entries: impl Iterator<Item = &'a str>) -> String {
-    octocode_tools_shared::match_list::alternation(
+    crate::match_list::alternation(
         entries.map(|entry| (entry, case_sensitive(q, entry))),
         regex_mode(q) != RegexEngine::Literal,
     )

@@ -239,8 +239,8 @@ fn sanitizes_every_nested_returned_string() {
 /// lift).
 #[tokio::test]
 async fn a_secondary_rate_limit_keeps_its_unknown_remaining_count() {
+    use crate::gh_shared::test_support::{default_context, one_shot_provider};
     use octocode_runtime_base::security::scan::Passthrough;
-    use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 

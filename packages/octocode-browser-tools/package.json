@@ -1,6 +1,6 @@
 {
   "name": "@octocodeai/octocode-browser-tools",
-  "version": "0.4.2",
+  "version": "0.1.0",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
   "license": "MIT",
   "description": "Chrome DevTools & WebMCP server and CLI for AI agents: unified 15-tool surface for UI plans, browser/timer waits, reusable flows, source-mapped debugging, coverage/network/storage audits, and full live CDP.",
@@ -27,11 +27,25 @@
     "webmcp"
   ],
   "type": "module",
+  "types": "./dist/mcp.d.ts",
   "bin": "./bin/octocode-browser-tools.mjs",
   "exports": {
-    ".": "./dist/mcp.js",
-    "./cli": "./dist/cli.js",
-    "./runtime": "./dist/runtime.js",
+    ".": {
+      "types": "./dist/mcp.d.ts",
+      "default": "./dist/mcp.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "default": "./dist/cli.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp.d.ts",
+      "default": "./dist/mcp.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "default": "./dist/runtime.js"
+    },
     "./skill": "./skills/octocode-browser-tools/SKILL.md",
     "./skills/*": "./skills/*",
     "./package.json": "./package.json"

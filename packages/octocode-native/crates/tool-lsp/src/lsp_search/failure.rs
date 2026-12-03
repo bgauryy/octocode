@@ -83,7 +83,7 @@ impl LspFailure {
     /// the build import Octocode declined), which a retry does not change.
     pub(super) fn with_server_health(
         mut self,
-        health: Option<octocode_engine::lsp::client::ServerHealth>,
+        health: Option<octocode_lsp::client::ServerHealth>,
     ) -> Self {
         if self.code == ErrorCode::Timeout
             && let Some(health) = health
@@ -104,7 +104,7 @@ impl LspFailure {
     pub(super) fn with_open_work(
         mut self,
         server: &str,
-        work: &[octocode_engine::lsp::client::OpenWork],
+        work: &[octocode_lsp::client::OpenWork],
     ) -> Self {
         if self.code == ErrorCode::Timeout && !work.is_empty() {
             let named = still_working(server, work, std::time::Duration::ZERO);

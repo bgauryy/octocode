@@ -15,8 +15,8 @@
 //! ([`Store::link`]): evidence keeps its snapshot through a refresh, the idle
 //! drop or the eviction of that saved answer, and the other way around.
 use octocode_github::{AnswerBody, ProviderEvidence};
+use octocode_providers::saved_answers::{body_digest, body_key, gate_keeps, linked_body};
 use octocode_runtime_base::cache::{CacheKey, Disk, Store};
-use octocode_runtime_base::providers::saved_answers::{body_digest, body_key, gate_keeps};
 use octocode_runtime_base::security::ContentSecurity;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -182,7 +182,7 @@ pub(super) fn key(policy: &str, identity: Option<&str>, digest: &str) -> CacheKe
 /// Retain `owned`. Evidence a store refuses costs its continuation a fresh
 /// read only. A body a saved answer holds in `answers` is linked, not copied.
 pub(super) fn retain(
-    sealed: &Store<Sealed>,
+    sealed: &Store<Sealed, octocode_runtime_base::cache::CompressedCodec>,
     held: &Store<ProviderEvidence>,
     answers: Option<&Disk>,
     key: CacheKey,
@@ -214,7 +214,7 @@ pub(super) fn retain(
 }
 
 fn link_bodies(
-    sealed: &Store<Sealed>,
+    sealed: &Store<Sealed, octocode_runtime_base::cache::CompressedCodec>,
     answers: &Disk,
     evidence: &mut ProviderEvidence,
 ) -> BTreeMap<usize, String> {
@@ -233,11 +233,13 @@ fn link_bodies(
 }
 
 /// The evidence `kept` stored, with every linked body exactly as it was.
-fn whole(store: &Store<Sealed>, kept: &Sealed) -> Option<ProviderEvidence> {
+fn whole(
+    store: &Store<Sealed, octocode_runtime_base::cache::CompressedCodec>,
+    kept: &Sealed,
+) -> Option<ProviderEvidence> {
     let mut evidence = kept.evidence.clone();
     for (index, digest) in &kept.linked {
-        let bytes = store.read_link(&body_key(digest))?;
-        let body = AnswerBody::from(String::from_utf8(bytes).ok()?);
+        let body = linked_body(&store.read_link(&body_key(digest))?)?;
         if body_digest(&body) != *digest {
             return None;
         }
@@ -248,7 +250,7 @@ fn whole(store: &Store<Sealed>, kept: &Sealed) -> Option<ProviderEvidence> {
 
 /// The evidence retained under `key`, sealed and held together.
 pub(super) fn open(
-    sealed: &Store<Sealed>,
+    sealed: &Store<Sealed, octocode_runtime_base::cache::CompressedCodec>,
     held: &Store<ProviderEvidence>,
     key: &CacheKey,
 ) -> Option<Arc<ProviderEvidence>> {

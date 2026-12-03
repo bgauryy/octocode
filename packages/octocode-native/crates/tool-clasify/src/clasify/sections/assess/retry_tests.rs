@@ -1,9 +1,9 @@
 //! A sections batch whose evaluation the default window refused and the
 //! long-context window answered says so in its row warnings.
 use super::*;
+use crate::judgment::LongContext;
+use crate::selection::long_window_fake::{self, BILLED, LongWindow};
 use octocode_test_support::json_fixture;
-use octocode_tools_shared::judgment::LongContext;
-use octocode_tools_shared::selection::long_window_fake::{self, BILLED, LongWindow};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -65,7 +65,7 @@ fn classification_disclosures_keep_long_context_retry_on_the_sections_row() {
 #[test]
 fn a_transient_failure_is_asked_again_once_by_the_next_batch() {
     let failure = || {
-        let error = octocode_tools_shared::judgment::ClassificationError::new(
+        let error = crate::judgment::ClassificationError::new(
             octocode_contract_types::ErrorCode::ClassificationProviderUnavailable,
             "down",
             "Retry later.",

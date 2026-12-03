@@ -445,7 +445,7 @@ fn value_matches_source(lines: &[&str], line: u32, value: &str) -> bool {
     let window = lines[lo - 1..hi].join("\n");
     value.lines().all(|value_line| {
         // A long line's row shows a secret's place by its placeholder.
-        octocode_engine::security::placeholder_regex()
+        octocode_security::placeholder_regex()
             .split(octocode_runtime_base::security::cut::strip_clip_markers(
                 value_line,
             ))

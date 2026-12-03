@@ -5,7 +5,7 @@
 //! by the unit's identity, never the unit's text, and one usage over every
 //! request the units took. The units share requests as the in-tool
 //! `classification` filter's candidates do
-//! ([`octocode_tools_shared::selection::judge::UnitCall`]): the hits of one
+//! ([`crate::selection::judge::UnitCall`]): the hits of one
 //! file are one request, a question per hit naming its line; any other unit
 //! is its own request, as it always was.
 //!
@@ -22,17 +22,17 @@
 //! repository, a package). A search row's unit is each hit, however the tool
 //! joined their windows ([`hits`]).
 use super::{Row, RowOutcome, reply};
-use octocode_contract_types::{ClasifyChannel, ErrorCode};
-use octocode_runtime_base::execution::ExecutionContext;
-use octocode_runtime_base::id::ToolId;
-use octocode_runtime_base::providers::classification::gate::GateLease;
-use octocode_tools_shared::judgment::{
+use crate::judgment::{
     ClassificationError, Evaluator, RequestCap,
     shared::{Evaluations, Identity},
 };
-use octocode_tools_shared::selection::entry_name;
-use octocode_tools_shared::selection::judge::{UnitAnswers, UnitCall};
-use octocode_tools_shared::source_capture::{self, SourceReader};
+use crate::selection::entry_name;
+use crate::selection::judge::{UnitAnswers, UnitCall};
+use crate::source_capture::{self, SourceReader};
+use octocode_contract_types::{ClasifyChannel, ErrorCode};
+use octocode_providers::classification::gate::GateLease;
+use octocode_runtime_base::execution::ExecutionContext;
+use octocode_runtime_base::id::ToolId;
 use serde_json::{Map, Value, json};
 
 mod hits;
@@ -732,11 +732,7 @@ pub(super) fn judge_kinds(
         })
         .collect::<Vec<_>>();
     if units.is_empty() {
-        return RowOutcome::Units(Err(ClassificationError::new(
-            ErrorCode::ClassificationContextEmpty,
-            "The source holds no line to judge; nothing was sent.",
-            "Check the path and the ranges.",
-        )));
+        return RowOutcome::Units(Err(empty_kinds_error()));
     }
     let named = u64::try_from(units.len()).unwrap_or(u64::MAX);
     match judge(
@@ -850,7 +846,7 @@ fn judge(
                 .enumerate()
                 .map(|(at, unit)| {
                     let unit = unit.as_ref().filter(|_| part.contains(&at))?;
-                    Some(octocode_tools_shared::selection::judge::Unit {
+                    Some(crate::selection::judge::Unit {
                         state: unit.state,
                         alone: unit.alone.clone(),
                     })
@@ -918,7 +914,7 @@ fn judge(
 fn learn_prompt_first(
     evaluator: &Evaluator,
     row: &Row,
-    plan: &octocode_tools_shared::selection::judge::Plan,
+    plan: &crate::selection::judge::Plan,
     named: u64,
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
@@ -995,14 +991,11 @@ fn sent_state<'a>(unit: &'a Unit, context: Option<&str>) -> Option<std::borrow::
 
 /// What each unit sends of itself and alone (`None`: withheld, nothing is
 /// sent).
-fn sent_units<'a>(
-    units: &'a [Unit],
-    row: &Row,
-) -> Vec<Option<octocode_tools_shared::selection::judge::Unit<'a>>> {
+fn sent_units<'a>(units: &'a [Unit], row: &Row) -> Vec<Option<crate::selection::judge::Unit<'a>>> {
     units
         .iter()
         .map(|unit| {
-            Some(octocode_tools_shared::selection::judge::Unit {
+            Some(crate::selection::judge::Unit {
                 state: unit.state.as_ref()?,
                 alone: sent_state(unit, row.context.as_deref())?.into_owned(),
             })
@@ -1012,7 +1005,7 @@ fn sent_units<'a>(
 
 fn unit_call<'a>(
     row: &'a Row,
-    sent: &'a [Option<octocode_tools_shared::selection::judge::Unit<'a>>],
+    sent: &'a [Option<crate::selection::judge::Unit<'a>>],
 ) -> UnitCall<'a> {
     UnitCall {
         units: sent,
@@ -1031,7 +1024,7 @@ fn unit_call<'a>(
 fn admission_plan(
     evaluator: &Evaluator,
     row: &Row,
-    plan: &octocode_tools_shared::selection::judge::Plan,
+    plan: &crate::selection::judge::Plan,
     units: usize,
     extra_tokens: u64,
 ) -> super::admission::Plan {
@@ -1064,6 +1057,32 @@ pub(super) fn preview_items_price(
     items: &[Value],
 ) -> reply::Price {
     price_units(evaluator, row, item_units(items))
+}
+
+/// Error when a `collapse` source contains no lines to judge.
+pub(super) fn empty_kinds_error() -> ClassificationError {
+    ClassificationError::new(
+        ErrorCode::ClassificationContextEmpty,
+        "The source holds no line to judge; nothing was sent.",
+        "Check the path and the ranges.",
+    )
+}
+
+/// [`preview_price`] for the collapsed line kinds of a whole file or text.
+pub(super) fn preview_kinds_price(
+    evaluator: &Evaluator,
+    row: &Row,
+    kinds: Vec<super::kinds::Kind>,
+) -> reply::Price {
+    let units = kinds
+        .into_iter()
+        .map(|kind| Unit {
+            key: kind.line.to_string(),
+            state: Some(kind.state),
+            scoped: false,
+        })
+        .collect();
+    price_units(evaluator, row, units)
 }
 
 fn price_units(evaluator: &Evaluator, row: &Row, mut units: Vec<Unit>) -> reply::Price {

@@ -39,11 +39,11 @@
     "clasify": {
       "evidence": [
         "tool-clasify/src/clasify/tests.rs",
-        "tools-shared/src/judgment/batch/tests.rs",
-        "tools-shared/src/judgment/tests.rs",
-        "runtime-base/src/providers/classification/transport/tests/retries.rs",
-        "runtime-base/src/providers/classification/transport/tests/failures.rs",
-        "runtime-base/src/providers/classification/transport/endpoint_policy_tests.rs",
+        "tool-clasify/src/judgment/batch/tests.rs",
+        "tool-clasify/src/judgment/tests.rs",
+        "providers/src/classification/transport/tests/retries.rs",
+        "providers/src/classification/transport/tests/failures.rs",
+        "providers/src/classification/transport/endpoint_policy_tests.rs",
         "runtime/tests/runtime_clasify/gating.rs",
         "runtime/tests/runtime_clasify/judgments.rs",
         "runtime/tests/runtime_clasify/sources.rs",
@@ -52,13 +52,13 @@
         "runtime/tests/runtime_clasify/views.rs",
         "tool-clasify/src/clasify/view.rs",
         "tool-clasify/src/clasify/units.rs",
-        "tools-shared/src/source_capture/assets.rs",
+        "tool-clasify/src/source_capture/assets.rs",
         "runtime/tests/runtime_clasify_media/local_images.rs",
         "runtime/tests/runtime_clasify_media/github_and_models.rs",
         "runtime/tests/runtime_clasify_media/bounds.rs",
         "tool-clasify/src/clasify/sections/tests.rs",
-        "tools-shared/src/source_sections/tests.rs",
-        "tools-shared/src/source_capture/tests.rs",
+        "tool-clasify/src/source_sections/tests.rs",
+        "tool-clasify/src/source_capture/tests.rs",
         "runtime/src/tools/source_capture/page/tests.rs"
       ],
       "fields": {
@@ -152,7 +152,7 @@
       "evidence": [
         "tool-github/src/gh_search_code/query.rs",
         "runtime/tests/runtime_github/refs.rs",
-        "tools-shared/src/selection/judge/provider_tests.rs"
+        "tool-clasify/src/selection/judge/provider_tests.rs"
       ],
       "fields": {
         "extensions": [
@@ -259,7 +259,7 @@
         "tool-local/src/local_fetch/tests/wire.rs",
         "tools-shared/src/source_view/block/tests.rs",
         "runtime/tests/runtime_github/file_reads.rs",
-        "tools-shared/src/selection/judge/provider_tests.rs"
+        "tool-clasify/src/selection/judge/provider_tests.rs"
       ],
       "fields": {
         "block": [
@@ -520,7 +520,7 @@
         "tool-local/src/local_search/tests/binaries.rs",
         "tool-local/src/local_search/tests/scope.rs",
         "runtime/tests/runtime_local/local_search.rs",
-        "tools-shared/src/selection/judge/provider_tests.rs"
+        "tool-clasify/src/selection/judge/provider_tests.rs"
       ],
       "fields": {
         "caseMode": [
@@ -696,10 +696,10 @@
         "tool-ast/src/ast_search/rule_tests/patterns.rs",
         "tool-ast/src/ast_search/rule_tests/rules.rs",
         "tool-ast/src/ast_search/rule_tests/syntax_tree.rs",
-        "engine/src/structural/octo/tests/patterns.rs",
-        "engine/src/structural/octo/tests/rules.rs",
+        "syntax/src/structural/octo/tests/patterns.rs",
+        "syntax/src/structural/octo/tests/rules.rs",
         "tool-ast/src/ast_search/region_tests.rs",
-        "engine/src/structural/octo/tests/rule_features.rs",
+        "syntax/src/structural/octo/tests/rule_features.rs",
         "tool-ast/src/ast_search/snippet_tests.rs",
         "runtime/tests/runtime_ast_snippet.rs"
       ],
@@ -799,7 +799,7 @@
         "tool-local/src/local_fetch/executor/tests/open.rs",
         "runtime-base/src/response/numbered/tests.rs",
         "runtime/tests/runtime_local/local_fetch.rs",
-        "tools-shared/src/selection/judge/provider_tests.rs"
+        "tool-clasify/src/selection/judge/provider_tests.rs"
       ],
       "fields": {
         "block": [

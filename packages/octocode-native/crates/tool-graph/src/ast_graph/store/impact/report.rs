@@ -192,21 +192,27 @@ pub(super) fn impact_row(
     if r.package_depth > 0 {
         row["packageDistance"] = json!(r.package_depth);
     }
-    let via = match r.via {
-        Some(Via {
-            from: member,
-            kind: EdgeKind::Contains,
-            detail: NONE,
-            ..
-        }) if t.nodes[member as usize].kind == NodeKind::Symbol
-            && t.nodes[member as usize].file == id =>
+    let mut via = r.via;
+    let mut guard = 0usize;
+    while let Some(Via {
+        from: member,
+        kind: EdgeKind::Contains,
+        detail: NONE,
+        ..
+    }) = via
+    {
+        if guard >= reach.len()
+            || t.nodes[member as usize].kind != NodeKind::Symbol
+            || t.nodes[member as usize].file != id
         {
-            reach[member as usize]
-                .and_then(|member| member.via)
-                .or(r.via)
+            break;
         }
-        via => via,
-    };
+        let Some(next) = reach[member as usize].and_then(|member| member.via) else {
+            break;
+        };
+        via = Some(next);
+        guard += 1;
+    }
     match via {
         None => {
             if let Some((_, config)) = r.config.and_then(|index| global.get(index)) {

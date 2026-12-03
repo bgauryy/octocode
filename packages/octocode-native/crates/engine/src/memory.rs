@@ -10,6 +10,13 @@ pub static MEMORY: MemoryBudget = MemoryBudget::new(memory_budget);
 
 /// How long a kept entry stays once nothing reads it, for a memo whose value
 /// can be worked out again: a read restarts it.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Idle TTL for recomputable in-memory memo entries, not a request or scan work limit"
+    )
+)]
 pub const IDLE: Duration = Duration::from_secs(600);
 
 /// The budget when the host's memory cannot be read. A known host always
@@ -59,6 +66,8 @@ pub struct ByteAdmission {
     freed: std::sync::Condvar,
     #[cfg(test)]
     peak: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    reliefs: std::sync::atomic::AtomicUsize,
 }
 
 struct Admitted {
@@ -66,7 +75,7 @@ struct Admitted {
     /// The waiting requests, oldest first, by the number each was given.
     queue: std::collections::VecDeque<u64>,
     next: u64,
-    /// Bytes admitted since freed memory was last given back to the system.
+    /// Bytes of whole-file admissions released since freed memory was last given back to the system.
     since_relief: usize,
 }
 
@@ -74,6 +83,8 @@ struct Admitted {
 pub struct Ticket<'a> {
     gate: &'a ByteAdmission,
     bytes: usize,
+    admitted: usize,
+    counts_for_relief: bool,
 }
 
 /// How often a waiting request looks at whether its search was stopped.
@@ -99,6 +110,8 @@ impl ByteAdmission {
             freed: std::sync::Condvar::new(),
             #[cfg(test)]
             peak: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            reliefs: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -106,22 +119,24 @@ impl ByteAdmission {
     /// `halted()` turned true while waiting: the search was stopped, so
     /// nothing is read.
     pub fn acquire(&self, bytes: usize, halted: &dyn Fn() -> bool) -> Option<Ticket<'_>> {
-        let limit = self.limit();
-        let bytes = bytes.min(limit);
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.queue.is_empty() && state.used.saturating_add(bytes) <= limit {
-            return Some(self.admit(&mut state, bytes));
+        let limit = self.limit();
+        let effective = bytes.min(limit);
+        if state.queue.is_empty() && state.used.saturating_add(effective) <= limit {
+            return Some(self.admit(&mut state, effective));
         }
         let turn = state.next;
         state.next += 1;
         state.queue.push_back(turn);
         loop {
-            if state.queue.front() == Some(&turn) && state.used.saturating_add(bytes) <= limit {
+            let limit = self.limit();
+            let effective = bytes.min(limit);
+            if state.queue.front() == Some(&turn) && state.used.saturating_add(effective) <= limit {
                 state.queue.pop_front();
-                let ticket = self.admit(&mut state, bytes);
+                let ticket = self.admit(&mut state, effective);
                 // The next in line may fit beside this one.
                 self.freed.notify_all();
                 return Some(ticket);
@@ -139,6 +154,15 @@ impl ByteAdmission {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn notify_limit_changed(&self) {
+        let _state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.freed.notify_all();
+    }
+
     /// The most bytes admitted at once.
     #[must_use]
     pub fn limit(&self) -> usize {
@@ -147,11 +171,15 @@ impl ByteAdmission {
 
     fn admit(&self, state: &mut Admitted, bytes: usize) -> Ticket<'_> {
         state.used += bytes;
-        state.since_relief = state.since_relief.saturating_add(bytes);
         #[cfg(test)]
         self.peak
             .fetch_max(state.used, std::sync::atomic::Ordering::Relaxed);
-        Ticket { gate: self, bytes }
+        Ticket {
+            gate: self,
+            bytes,
+            admitted: bytes,
+            counts_for_relief: true,
+        }
     }
 
     /// The most bytes admitted at once since the last reset.
@@ -163,6 +191,11 @@ impl ByteAdmission {
     #[cfg(test)]
     pub(crate) fn reset_peak(&self) {
         self.peak.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reliefs(&self) -> usize {
+        self.reliefs.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -181,8 +214,18 @@ impl Ticket<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.used = state.used.saturating_sub(release);
+        let has_waiters = !state.queue.is_empty();
         drop(state);
-        self.gate.freed.notify_all();
+        if has_waiters {
+            self.gate.freed.notify_all();
+        }
+    }
+
+    /// Note that this admission reused persistent off-heap scratch without
+    /// allocating and freeing large heap buffers, so dropping it need not
+    /// trigger allocator pressure relief.
+    pub(crate) fn cancel_relief(&mut self) {
+        self.counts_for_relief = false;
     }
 }
 
@@ -194,29 +237,51 @@ impl Drop for Ticket<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.used = state.used.saturating_sub(self.bytes);
+        if self.counts_for_relief {
+            state.since_relief = state.since_relief.saturating_add(self.admitted);
+        }
         // The system keeps the large regions a worker freed (they stay in the
-        // process's footprint until idle exit), so once enough was held it
-        // takes them back: when the gate drains, or at a fixed share of the
+        // process's footprint until idle exit), so once enough was released it
+        // takes them back: when the gate drains, or at a bounded share of the
         // budget while workers keep it busy.
-        let relieve = (state.used == 0 && state.since_relief >= RELIEF_AT_DRAIN)
-            || state.since_relief >= self.gate.limit() / 8;
+        let busy_threshold = (self.gate.limit() / 8).max(RELIEF_THRESHOLD_BYTES);
+        let relieve = self.counts_for_relief
+            && ((state.used == 0 && state.since_relief >= RELIEF_THRESHOLD_BYTES)
+                || state.since_relief >= busy_threshold);
         if relieve {
             state.since_relief = 0;
         }
+        let has_waiters = !state.queue.is_empty();
         drop(state);
-        self.gate.freed.notify_all();
+        if has_waiters {
+            self.gate.freed.notify_all();
+        }
         if relieve {
+            #[cfg(test)]
+            self.gate
+                .reliefs
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             release_freed_memory();
         }
     }
 }
 
-/// Bytes admitted since the last relief that make the gate's drain worth one.
-const RELIEF_AT_DRAIN: usize = 16 * 1024 * 1024;
+/// Bytes released since the last relief that justify returning free pages to the OS.
+pub(crate) const RELIEF_THRESHOLD_BYTES: usize = 16 * 1024 * 1024;
+
+#[cfg(test)]
+static RELIEF_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn relief_calls() -> usize {
+    RELIEF_CALLS.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Gives the system the large regions this process freed but its allocator
 /// still holds. A no-op where the allocator returns them itself.
 pub fn release_freed_memory() {
+    #[cfg(test)]
+    RELIEF_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {
@@ -249,6 +314,68 @@ unsafe impl Send for Region {}
 // SAFETY: shared access only reads the bytes (`as_slice`); writes need `&mut self`.
 #[cfg(unix)]
 unsafe impl Sync for Region {}
+
+/// Persistent per-thread scratch size (`512 KiB`) so routine source files are
+/// read off the Rust heap without per-file `mmap` + `munmap` VM lock traffic.
+pub(crate) const THREAD_SCRATCH_BYTES: usize = 512 * 1024;
+
+#[cfg(test)]
+static NEXT_SCRATCH_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn thread_scratch_allocations() -> usize {
+    usize::try_from(NEXT_SCRATCH_ID.load(std::sync::atomic::Ordering::Relaxed))
+        .unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+pub(crate) fn current_thread_scratch_id() -> Option<u64> {
+    THREAD_SCRATCH.with(|slot| {
+        let id = slot.scratch_id.get();
+        (id != 0).then_some(id)
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn current_thread_scratch_in_use() -> bool {
+    THREAD_SCRATCH.with(|slot| slot.in_use.get())
+}
+
+struct ScratchSlot {
+    in_use: std::cell::Cell<bool>,
+    region: std::cell::Cell<Option<Region>>,
+    #[cfg(test)]
+    scratch_id: std::cell::Cell<u64>,
+}
+
+impl ScratchSlot {
+    const fn new() -> Self {
+        Self {
+            in_use: std::cell::Cell::new(false),
+            region: std::cell::Cell::new(None),
+            #[cfg(test)]
+            scratch_id: std::cell::Cell::new(0),
+        }
+    }
+}
+
+/// Restores a thread's [`THREAD_SCRATCH`] mapping and clears its borrow flag
+/// on normal return or panic unwind so persistent worker threads stay reusable.
+struct ScratchGuard<'a> {
+    slot: &'a ScratchSlot,
+    region: Option<Region>,
+}
+
+impl Drop for ScratchGuard<'_> {
+    fn drop(&mut self) {
+        self.slot.region.set(self.region.take());
+        self.slot.in_use.set(false);
+    }
+}
+
+thread_local! {
+    static THREAD_SCRATCH: ScratchSlot = const { ScratchSlot::new() };
+}
 
 impl Region {
     /// A zeroed region of `len` bytes.
@@ -284,6 +411,74 @@ impl Region {
         {
             Ok(Self { heap: vec![0; len] })
         }
+    }
+
+    /// Reads up to `len` bytes from `reader` into a reusable per-thread
+    /// [`Region`] when `len < THREAD_SCRATCH_BYTES` (probing one extra byte to
+    /// report whether `reader` reached EOF at `filled <= len`), falling back to
+    /// a dedicated [`Self::read_from`] mapping for larger files or recursive
+    /// re-entry. Zero bytes are allocated on the Rust `GlobalAlloc` heap.
+    pub fn with_thread_read<R>(
+        mut reader: impl std::io::Read,
+        len: usize,
+        stopped: &dyn Fn() -> std::io::Result<()>,
+        f: impl FnOnce(&[u8], bool) -> std::io::Result<R>,
+    ) -> std::io::Result<R> {
+        const CHUNK: usize = 8 * 1024 * 1024;
+        let mut f_opt = Some(f);
+        if len < THREAD_SCRATCH_BYTES {
+            let borrowed = THREAD_SCRATCH.with(|slot| {
+                if slot.in_use.replace(true) {
+                    return None;
+                }
+                let mut guard = ScratchGuard {
+                    slot,
+                    region: slot.region.take(),
+                };
+                if guard.region.is_none()
+                    && let Ok(allocated) = Self::new(THREAD_SCRATCH_BYTES)
+                {
+                    #[cfg(test)]
+                    {
+                        let id =
+                            NEXT_SCRATCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        slot.scratch_id.set(id);
+                    }
+                    guard.region = Some(allocated);
+                }
+                let region = guard.region.as_mut()?;
+                let cap = len + 1;
+                let room = &mut region.as_mut_slice()[..cap];
+                let mut filled = 0;
+                let eof = loop {
+                    if filled >= cap {
+                        break false;
+                    }
+                    if let Err(err) = stopped() {
+                        return Some(Err(err));
+                    }
+                    let end = cap.min(filled + CHUNK);
+                    match reader.read(&mut room[filled..end]) {
+                        Ok(0) => break true,
+                        Ok(read) => filled += read,
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(error) => return Some(Err(error)),
+                    }
+                };
+                let cb = f_opt.take()?;
+                Some(cb(&room[..filled], eof))
+            });
+            if let Some(result) = borrowed {
+                return result;
+            }
+        }
+        let Some(cb) = f_opt else {
+            return Err(std::io::Error::other("scratch callback already invoked"));
+        };
+        let probe_len = len.saturating_add(1);
+        let (region, filled) = Self::read_from(reader, probe_len, stopped)?;
+        let eof = filled <= len;
+        cb(&region.as_slice()[..filled], eof)
     }
 
     /// The first `len` bytes `reader` gives, in one region sized from them

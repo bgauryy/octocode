@@ -1,34 +1,42 @@
 # Browser capture recipes
 
-Use `check` on MCP or `/cli` (enabled on the unified tool surface). List recipes with `/cli schema --command check`. Inspect one with `/cli schema --command check --recipe page-snapshot`. You can also capture a `snapshot`, `screenshot`, or `pdf` directly as a step inside `run`.
+Run any of the 29 DevTools recipes with `check` (`{recipe, options, connection?}` on MCP and `/cli`) and inspect exact options with `/cli schema --command check --recipe <name> --json`. Artifacts land under `<workspace>/.octocode/octocode-browser-tools/tmp/`.
 
-Recipes write artifacts under the workspace’s `.octocode/octocode-browser-tools/tmp/` directory. Use the paths returned in the reply.
+## Recipes (`check`, 29)
 
-| Check | Does | Knobs |
-|---|---|---|
-| `browser-execute` | Find, act, wait, verify and extract in one invocation; optional concurrent network capture; stops at the first failing step that is not `optional` | `--plan <JSON file>` or `BROWSER_PLAN`; [plan and frame guide](browser-execution.md) |
-| `evidence-query` | Filter saved arrays/events before lossless pagination; reusable index with source positions | `--file`, `--format json\|jsonl`, `--pointer`, `--where`, `--select`, `--cursor`, `--limit`; CLI `query` (generated `dist/engine/evidence-query.mjs`) |
-| `page-snapshot` | `[PAGE]` title+URL, refs `e1…` (controls, headings; document order; same-process iframes inlined; isolated frames print `FRAME_TARGET` under `— iframe <url>`; `clickable` = div/span with cursor:pointer, onclick or tabindex), `—` row/card context lines, `~"…"` inferred names for unnamed controls. All refs saved to `page-snapshot.json`; `[NEXT]` when more | `SNAPSHOT_MAX` (60/page; use `snapshot-query` to read later saved pages), `SNAPSHOT_OUTLINE=1` (regions `rN` + headings with ref spans), `SNAPSHOT_ROOT=<css\|eN\|rN>`, `SNAPSHOT_VIEWPORT=1`, `SNAPSHOT_TEXT=<n>` (+`page-text.txt`), `SNAPSHOT_CONTEXT=0`, `SNAPSHOT_URLS=1` (link paths), `SNAPSHOT_CLICKABLE=0`, `SNAPSHOT_STDOUT=summary`, `SNAPSHOT_WAIT_SELECTOR`, `SNAPSHOT_WAIT_TEXT`, `SNAPSHOT_WAIT_MS` |
-| `page-screenshot` | JPEG of viewport, full page (≤8000px per tile; complete paginated manifest), or one element | `SHOT_FULL=1`, `SHOT_SELECTOR=<css>`, `SHOT_SCALE` (0.25–1; 0.5 ≈ ¼ bytes), `SHOT_FORMAT=png`, `SHOT_QUALITY` (70), `SHOT_ANNOTATE=1` (box + label the snapshot refs; `e20-e80` for a range) |
-| `dom-operations-check` | Actionability, real (trusted) mouse/keyboard input aimed by `DOM.getContentQuads` (correct inside iframes; re-aimed if layout shifts), then `[VERIFY]`: value/checked/selected/files read-back, navigation, DOM mutations, focus, dialogs, popups; `[DIFF]`/`[NEW] [eN]` names refs the action revealed (menus, dialogs) and saves a new `page-snapshot.json` without changing the original capture. Recovers stale refs by unique role+name in the target realm | `DOM_REF`, `DOM_SELECTOR`, or exact `DOM_ROLE` + `DOM_NAME` (ambiguous matches fail); `DOM_ACTION=inspect\|click\|dblclick\|rightclick\|fill\|type\|press\|hover\|select\|check\|uncheck\|focus\|scroll\|upload\|drag\|wait`; `DOM_VALUE` (text, option label/value, scroll px, upload `/abs/a\|/abs/b`, wait text `a\|b`); `DOM_TO_REF`/`DOM_TO_SELECTOR` (drag target; pointer and HTML5); `DOM_STEPS='[{"ref":"e2","action":"fill","value":"x"},…]'` (batch, stops at first failure); `DOM_WAIT_TEXT` + `DOM_WAIT_MS` (8000); `DOM_ACTION=wait DOM_SELECTOR=<css>` waits for visible content; `DOM_DIFF=0`; `DOM_TRACE_EVENTS=1` (types, trust, target and timing; no typed keys/data); `DOM_KEY` (`Enter`, `Tab`, `Escape`, `ArrowDown`, `F1`–`F12`, `Shift+F10`, `ContextMenu`, `Control+a`…); `DOM_INPUT=js` (synthetic fallback); `DOM_SETTLE_MS` (500); `DOM_DIALOG=accept` (default dismiss) |
-| `graph-actionability-check` | Operable rows `{url, rows[]}` on the selected tab | `/raw` trailing flags after `--`: `--url`, `--selectors`, `--limit` (25 stdout rows; full set saved), `--graph <file>` (`options: {}` on MCP `check`) |
-| `actionability-diagnostics` | Classifies empty pages on the selected tab: blocked, js-shell, consent-region… | `/raw` trailing flags after `--`: `--url`, `--wait-ms` (`options: {}` on MCP `check`) |
-| `performance-` / `network-` / `storage-measure-check` | Health 0–100 + findings JSON | `MEASURE_URL=<url>` (fresh load, bounded observation window) or `MEASURE_EXISTING=1` (current tab; network sees only new requests). Neither = built-in fixture. Perf reports LCP (+element), CLS, and `interactionLatencyMax` after an interaction (maximum observed event duration); `inputHandlerMax` records delay plus handler time. These are diagnostics, not field INP. The tab is brought to front and a tiny screencast keeps headless painting, so late LCP is timed correctly. `PERF_WAIT_MS`, `NET_WAIT_MS`, `NET_SLOW_MS`, `STORAGE_WAIT_MS` |
-| `protocol-snapshot` | Save the installed Chrome schema for every domain, command, event and type | Run through sandbox; page with `query` |
-| `artifact-query` | Lossless bounded pages of any saved capture | `--file`, `--format text\|json\|binary`, `--pointer /path`, `--offset`, `--length` (1–20000); SHA-256-pinned continuations; encoded content ≤20000 bytes |
-| `snapshot-query` | Page saved refs or outline without recapturing dynamic content | `--file`, `--page`, `--limit`, `--view refs\|outline` |
-| `measure-query` | Filter latest measure JSON, no browser | `--latest`, `--view`, `--page`, `--limit`, `--code`, `--kind`, `--domain`, `--min-ms`, `--har-file` |
-| `live-har-monitor` | HAR + timing, console errors; no bodies | `MONITOR_URL` (load after listeners attach; else passive on the current tab), `MONITOR_MS` (30000), `SLOW_MS`, `MAX_STDOUT_ITEMS` |
-| `network-body-har-fetch-check` | HAR + response bodies → `network-bodies.json` | `BODY_URL=<page>` (else fixture), `BODY_MATCH=<url substring>` (default XHR/Fetch/JSON), `BODY_WAIT_MS` (3000); all matching completed bodies are retained |
-| `har-pager` / `har-redact` | Page a `.har`; redact before sharing | `--filter all\|failures\|slow\|domain:<host>`, `--min-ms`, `--kind`, `--status`, `--url-regex`, `--page`; `--keep-bodies` (manual review), `--strip-bodies`, `--out` |
-| `api-replay` | Replay one request without Chrome | `--url`, `--method`, `--headers`, `--body`, `--response-file`, `--page`, `--max-chars` (1–20000), `--timeout-ms` |
-| `stealth-check` / `affiliates-stealth-check` | Stealth self-test plus the detector page's own verdicts (`DETECTOR_FAILED`) | `connection.stealth: true` (`/raw` `--stealth`), `STEALTH_CHECK_URL`, `AFFILIATES_CHECK_URL` |
-| `webmcp-tools` | List or invoke WebMCP tools | `WEBMCP_ACTION`, `WEBMCP_TOOL`, `WEBMCP_INPUT`, `WEBMCP_FRAME`, `WEBMCP_WAIT_MS` |
-| `dev-check` | Load a URL (auto-launching isolated Chrome when no tab is selected) and report console errors, source-mapped stacks, failed/4xx/5xx requests, screenshot, and WebMCP tools | `DEV_URL` (required), `DEV_WAIT_UNTIL` (`load` or `networkIdle`), `DEV_IDLE_MS` (500), `DEV_TIMEOUT_MS` (30000), `SHOT_FULL=1` |
+| Recipe | Purpose | Key options (`options`) |
+| --- | --- | --- |
+| `dev-check` | One-call URL load (auto-launches headless Chrome if needed) + console errors, source-mapped stacks, `4xx`/`5xx`, screenshot, WebMCP | `DEV_URL` (required), `DEV_WAIT_UNTIL` (`load`\|`networkIdle`), `DEV_IDLE_MS`, `DEV_TIMEOUT_MS`, `SHOT_FULL` |
+| `page-snapshot` | `[PAGE]` title/URL + interactive/heading `e1…` refs (inlines same-process iframes; prints `FRAME_TARGET` for OOPIFs) + `page-snapshot.json` | `SNAPSHOT_OUTLINE`, `SNAPSHOT_ROOT` (`css\|eN\|rN`), `SNAPSHOT_MAX` (`60`), `SNAPSHOT_PAGE`, `SNAPSHOT_VIEWPORT`, `SNAPSHOT_TEXT`, `SNAPSHOT_URLS`, `SNAPSHOT_STDOUT=summary`, `SNAPSHOT_WAIT_*` |
+| `page-screenshot` | Viewport, tiled full-page (`<= 8000 px`/tile), or element image + `screenshot-manifest.json` | `SHOT_FULL`, `SHOT_SELECTOR`, `SHOT_SCALE` (`0.25–1`), `SHOT_FORMAT` (`jpeg`\|`png`), `SHOT_QUALITY`, `SHOT_ANNOTATE` |
+| `page-pdf` | Streamed `Page.printToPDF` → `page.pdf` | `PDF_LANDSCAPE`, `PDF_PRINT_BACKGROUND`, `PDF_SCALE` (`0.1–2`) |
+| `page-html` | Document, frame, and pierced open/closed shadow HTML → `page.html`, `html-index.json` | `HTML_URL`, `HTML_SELECTOR`, `HTML_FRAMES`, `HTML_SHADOW` ([details](evidence-files.md#page-console-and-download-recipes)) |
+| `page-archive` | Single-file MHTML snapshot → `page.mhtml` | `ARCHIVE_URL` |
+| `page-resources` | Saved frame/network resource bodies → `resources/`, `resources-index.json` | `RESOURCES_URL`, `RESOURCES_TYPES`, `RESOURCES_MATCH`, `RESOURCES_BINARY` |
+| `console-log` | Runtime console, uncaught exceptions, and browser `Log` entries → `console.jsonl` | `CONSOLE_MS` (required), `CONSOLE_URL`, `CONSOLE_LEVELS` |
+| `downloads` | Authorized file download staging + SHA-256 verification → `downloads/`, `downloads-index.json` | `DL_URL`, `DL_MS`, `DL_ACKNOWLEDGE` (all required), `DL_CLICK_SELECTOR` |
+| `live-har-monitor` | Redacted HAR 1.2 + timing + console errors (no bodies) → `live-network.har` | `MONITOR_URL`, `MONITOR_MS` (`30000`), `SLOW_MS`, `MAX_STDOUT_ITEMS` |
+| `network-body-har-fetch-check` | HAR + matched HTTP response bodies → `network-bodies.json`, `network-body.har` | `BODY_URL`, `BODY_MATCH`, `BODY_WAIT_MS` (`3000`) |
+| `network-events` | Ordered WebSocket frames, SSE messages, and HTTP events → `network-events.jsonl`, `payloads/` | `NETEVENTS_MS` (required), `NETEVENTS_URL`, `NETEVENTS_MATCH`, `NETEVENTS_KINDS` ([details](storage-and-network.md#network-events)) |
+| `network-conditions` | Offline, latency/bandwidth throttling, URL blocking, and `Fetch` mocks → `network-conditions.json` | `NETCOND_URL` (required), `NETCOND_OFFLINE`, `NETCOND_LATENCY_MS`, `NETCOND_DOWN_KBPS`, `NETCOND_UP_KBPS`, `NETCOND_BLOCK_URLS`, `NETCOND_EXTRA_HEADERS`, `NETCOND_MOCKS` |
+| `storage-dump` | Scoped `localStorage`, `sessionStorage`, `IndexedDB`, `CacheStorage`, SW, and cookies → `storage-dump.json` | `STORAGE_DUMP_URL`, `STORAGE_DUMP_INCLUDE_VALUES`, `STORAGE_DUMP_IDB_RECORDS` ([details](storage-and-network.md#storage-dump)) |
+| `performance-measure-check` | Score `0–100` + LCP, CLS, interaction/input diagnostics (keeps headless painting) | `MEASURE_URL` or `MEASURE_EXISTING`, `PERF_WAIT_MS` |
+| `network-measure-check` | Score `0–100` + slow/failed request findings across related frames/workers | `MEASURE_URL` or `MEASURE_EXISTING`, `NET_WAIT_MS`, `NET_SLOW_MS` |
+| `storage-measure-check` | Score `0–100` + browser-wide cookie flags & page storage findings | `MEASURE_URL` or `MEASURE_EXISTING`, `STORAGE_WAIT_MS` |
+| `coverage` | Precise V8 JS + Blink CSS unused-byte breakdown → `coverage.json`, `coverage-ranges.json` | `COVERAGE_URL`, `COVERAGE_MS`, `COVERAGE_JS`, `COVERAGE_CSS` ([details](coverage-trace-flags.md)) |
+| `trace-capture` | Streamed Chromium trace for Perfetto/DevTools → `trace.json` | `TRACE_MS` (required), `TRACE_URL`, `TRACE_CATEGORIES` |
+| `heap-snapshot` | Streamed V8 heap snapshot → `heap.heapsnapshot` | `HEAP_COLLECT_GARBAGE` |
+| `script-sources` | Loaded JS and Wasm sources → `scripts.json`, `scripts/` | `SCRIPTS_URL`, `SCRIPTS_RELOAD`, `SCRIPTS_MATCH`, `SCRIPTS_INLINE` ([details](scripts-and-sourcemaps.md#script-sources)) |
+| `source-map` | ECMA-426 regular & indexed VLQ source-map resolver → `source-map-index.json`, `sources/` | `SOURCEMAP_SCRIPT` (required), `SOURCEMAP_POSITIONS`, `SOURCEMAP_LIST_SOURCES`, `SOURCEMAP_SAVE_SOURCES` |
+| `cdp-domain` | Parameterless getter dump + event stream for any installed domain | `CDPDOM_DOMAIN` (required), `CDPDOM_MODE`, `CDPDOM_MS`, `CDPDOM_METHODS`, `CDPDOM_URL` ([details](cdp-protocol.md#domain-dump-and-event-recording-check-cdp-domain)) |
+| `webmcp-tools` | List or invoke W3C WebMCP page tools | `WEBMCP_ACTION`, `WEBMCP_TOOL`, `WEBMCP_INPUT`, `WEBMCP_FRAME`, `WEBMCP_WAIT_MS` |
+| `dom-operations-check` | Single or batched trusted DOM action + `[VERIFY]`/`[DIFF]` readback | `DOM_REF`/`DOM_SELECTOR`/`DOM_ROLE`+`DOM_NAME`, `DOM_ACTION`, `DOM_VALUE`, `DOM_STEPS`, `DOM_WAIT_*` |
+| `actionability-diagnostics` / `graph-actionability-check` | Classify empty/blocked/JS-shell pages or extract operable graph rows | `options: {}` on MCP (accepts `/raw` trailing flags `--url`, `--wait-ms`, `--selectors`, `--limit`) |
+| `stealth-check` / `affiliates-stealth-check` | Detector-page verification with `connection.stealth: true` | `STEALTH_CHECK_URL`, `AFFILIATES_CHECK_URL` |
 
-The raw CLI dispatches offline helpers without the browser sandbox (MCP and typed CLI reach the saved-evidence ones through `helper` with `{name, args}`; `args: ["--help"]` shows usage): `query`, `artifact`, `snapshot-query`, `measure-query`, `har-pager`, `har-redact` and `api-replay`. Run `octocode-browser-tools /raw <command> --help` for their inputs.
+## Offline saved-evidence helpers (`helper`)
 
-## Page health → query
+Call `query` directly for JSON/JSONL/byte paging, or invoke specialized offline readers with `helper` `{name, args}` (`snapshot-query`, `measure-query`, `har-pager`, `har-redact`, `api-replay`):
 
 ```bash
 for c in performance network storage; do
@@ -38,20 +46,8 @@ done
 octocode-browser-tools /raw har-pager <run>/live-network.har --filter failures --format json
 ```
 
-`--latest` selects the newest run containing a measurement. Missing measurement types remain absent; older runs are never merged automatically. Use explicit `--perf`, `--net` and `--storage` file paths to combine captures whose target and observation boundaries you have checked.
+## Key operational rules
 
-Snapshot refs are retained separately for each target. Switching tabs no longer replaces another tab's latest snapshot. After upgrading from the shared snapshot slot, take a fresh snapshot before using refs. Navigation can still invalidate nodes: inspect the current document and follow stale-ref diagnostics.
-
-## HAR rules
-
-- Choose measures for page health, a monitor for an observation window, and bodies for response-content questions.
-- Keep full evidence in artifacts. Page HAR and measure lists with their executable `next.continue`; follow all relevant pages before making completeness claims.
-- `Network.getResponseBody` works after `loadingFinished` and only while the body is cached; an attached tab misses past bodies, so load the page inside the check (`BODY_URL`).
-- Network checks enable event domains in related isolated iframe sessions. Coverage lists attached frames, errors and any pending requests. Initial iframe requests can precede attachment; an attached target also misses past traffic. WebSockets need the websocket intent.
-- Share only `har-redact` output. In a scraping bridge for thin pages, trust API bodies over rendered text.
-
-Next: no check fits → `script-patterns.md`; error or empty output → `recovery.md`.
-
-Measurements report unavailable data explicitly; a missing evaluation or cookie inventory cannot earn a healthy score. Performance scores are heuristics, and observed interaction maxima are not field INP. API replay continuations read a saved response; they never repeat the request. HAR redaction strips request and response bodies by default; `--keep-bodies` requires manual review before sharing.
-
-A document reaching `interactive` allows inspection; it does not prove SPA content is ready. Wait for task-specific text or a selector. Mutating DOM actions poll missing, hidden, disabled, covered or moving controls until `DOM_WAIT_MS`, with `[PROGRESS]` updates. Exact role/name lookup uses the accessibility tree, including shadow controls. After navigation, refresh refs. For an isolated iframe, list targets and pass `--target <id>` (or `--target-type iframe --target-url <url>`); its snapshot and actions use the frame’s own realm. Network duration includes body completion, redirect hops stay separate, and unfinished requests stay in artifacts.
+- **Per-target snapshot refs**: Snapshot `eN` refs are stored per target ID so switching tabs preserves each tab's refs; refresh after navigation.
+- **Response bodies & HAR redaction**: `Network.getResponseBody` requires attaching before navigation (`BODY_URL`). Share only `har-redact` output (`--keep-bodies` requires manual secret review).
+- **Unavailable data**: Missing evaluations or refused areas report explicit errors rather than inflating `0–100` measurement scores. Next: custom logic → [script-patterns.md](script-patterns.md); failures → [recovery.md](recovery.md).

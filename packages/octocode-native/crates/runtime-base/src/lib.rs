@@ -1,7 +1,7 @@
 //! The runtime layers below the tools: identifiers and numbers, the embedded
 //! contracts, content, path and network policy, configuration, security,
-//! the request kernel (`execution`), response shaping, retained work
-//! (`cache`) and the providers. `octocode-native` runs every tool over them;
+//! the request kernel (`execution`), response shaping and retained work
+//! (`cache`); the providers are `octocode-providers`. `octocode-native` runs every tool over them;
 //! nothing here names a tool's internals or the runtime that drives them.
 
 // Numeric conversions are explicit (`try_from` with a stated outcome): a
@@ -32,9 +32,7 @@ pub mod policy;
 pub mod private_file;
 #[cfg(any(test, feature = "test-support"))]
 pub mod process_fixture;
-#[cfg(any(test, feature = "test-support"))]
 pub mod process_status;
-pub mod providers;
 pub mod response;
 pub mod security;
 #[cfg(any(test, feature = "test-support"))]

@@ -1,11 +1,12 @@
 //! The mention scan's tokenizer: runs of name and path characters found by a
 //! byte walk, looked up in one key set.
+use foldhash::fast::FixedState;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The key sets as one lookup: a token's parts are the inner loop, and most
 /// are no key. Length by first byte rejects those without hashing.
 pub(super) struct Keys<'k> {
-    kinds: HashMap<&'k str, u8>,
+    kinds: HashMap<&'k str, u8, FixedState>,
     /// Per first byte, a bit per key length (the last bit: 63 or longer).
     lengths: Box<[u64; 256]>,
 }
@@ -16,7 +17,10 @@ const NAME: u8 = 2;
 impl<'k> Keys<'k> {
     pub(super) fn new(stems: &'k BTreeSet<String>, names: &'k BTreeSet<String>) -> Self {
         let mut keys = Self {
-            kinds: HashMap::with_capacity(stems.len() + names.len()),
+            kinds: HashMap::with_capacity_and_hasher(
+                stems.len() + names.len(),
+                FixedState::default(),
+            ),
             lengths: Box::new([0; 256]),
         };
         for (set, kind) in [(stems, STEM), (names, NAME)] {

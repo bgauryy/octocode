@@ -10,7 +10,7 @@ type FileOrigins = (u32, Vec<(u32, u32, u32)>);
 
 pub(super) struct Sources {
     pub table: super::super::format::sources::SourceTable,
-    indexes: BTreeMap<String, FileOrigins>,
+    indexes: crate::ast_graph::types::FileMap<FileOrigins>,
 }
 
 impl Sources {
@@ -24,7 +24,9 @@ impl Sources {
     ) -> Result<Self, ToolError> {
         let mut output = Self {
             table: super::super::format::sources::SourceTable::default(),
-            indexes: BTreeMap::new(),
+            indexes: crate::ast_graph::types::FileMap::with_table(std::sync::Arc::clone(
+                &built.files,
+            )),
         };
         let mut snapshots = BTreeMap::new();
         let mut representations = BTreeMap::new();

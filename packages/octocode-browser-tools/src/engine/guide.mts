@@ -2,7 +2,8 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateFlags } from './cli-flags.mjs';
-import { chromeGuideTopics } from './chrome-contract.mjs';
+import { chromeGuideTopics, resolveGuideTopic } from './chrome-contract.mjs';
+
 const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) {
   console.log(
@@ -11,10 +12,13 @@ if (args.includes('--help') || args.includes('-h')) {
     )}\nReads package-owned guidance, with lossless artifact continuations.`
   );
 } else {
-  const topic =
+  const rawTopic =
     args[0] && !args[0].startsWith('--') ? args.shift() : 'operating';
-  if (!chromeGuideTopics.some(item => item === topic)) {
-    console.error(`Unknown guide topic ${topic}`);
+  const topic = rawTopic ? resolveGuideTopic(rawTopic) : undefined;
+  if (!topic) {
+    console.error(
+      `Unknown guide topic ${rawTopic}. Valid topics: ${chromeGuideTopics.join(', ')}`
+    );
     process.exitCode = 2;
   } else {
     validateFlags(args, ['--offset', '--length']);

@@ -76,7 +76,7 @@ pub(super) fn flatten_document_symbol(
 /// document symbols: `endLine` only when it differs, and the column only
 /// when another listed symbol starts on the same line.
 pub(super) fn document_symbol_rows(page: &[Value], all: &[Value]) -> Vec<Value> {
-    let mut lines = std::collections::HashMap::<u64, usize>::new();
+    let mut lines = rustc_hash::FxHashMap::<u64, usize>::default();
     for symbol in all {
         *lines
             .entry(symbol["line"].as_u64().unwrap_or(0))
@@ -163,7 +163,7 @@ pub(super) fn name_type_aliases_in(
     language_id: Option<&str>,
     content: Option<&str>,
 ) {
-    if octocode_engine::lsp::family::is_typescript_family(language_id)
+    if octocode_lsp::family::is_typescript_family(language_id)
         && let Some(content) = content
     {
         name_type_aliases(symbols, content);
@@ -341,7 +341,7 @@ pub(super) fn into_items(value: Value) -> Vec<Value> {
 
 pub(super) fn decode_uri_path(uri: &str) -> Result<String, String> {
     if uri.starts_with("file:") {
-        octocode_engine::lsp::uri::uri_to_path(uri).map_err(|error| error.to_string())
+        octocode_lsp::uri::uri_to_path(uri).map_err(|error| error.to_string())
     } else {
         Ok(uri.to_owned())
     }

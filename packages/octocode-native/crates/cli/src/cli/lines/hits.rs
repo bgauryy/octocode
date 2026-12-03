@@ -23,6 +23,151 @@ pub(super) fn hit_objects(structured: &mut Value) {
     }
 }
 
+/// Span-stated file `declarations` (such as `ghSearchCode`'s `"N\tkind name (end M)"`)
+/// attached to the hits they declare (`line == start`) or enclose
+/// (`start <= line <= end`). Any declaration no hit line claims is returned so
+/// no leaf is ever dropped.
+pub(super) fn attach_span_declarations(
+    matches: &mut [Value],
+    declarations: Option<&Value>,
+    file_matched: Option<&[u64]>,
+) -> Option<Value> {
+    let Some(Value::Array(items)) = declarations else {
+        return declarations.cloned();
+    };
+    if items.is_empty() {
+        return None;
+    }
+    if matches.is_empty() || file_matched.is_some_and(<[u64]>::is_empty) {
+        return Some(Value::Array(items.clone()));
+    }
+    let sorted_matched = file_matched.map(|matched| {
+        let mut sorted = matched.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        sorted
+    });
+    let mut hit_queries: Vec<(u64, usize)> = Vec::with_capacity(matches.len());
+    for (match_idx, row) in matches.iter().enumerate() {
+        let Some(line) = row.get("line").and_then(Value::as_u64) else {
+            continue;
+        };
+        if sorted_matched
+            .as_ref()
+            .is_some_and(|matched| matched.binary_search(&line).is_err())
+        {
+            continue;
+        }
+        hit_queries.push((line, match_idx));
+    }
+    if hit_queries.is_empty() {
+        return Some(Value::Array(items.clone()));
+    }
+
+    type EnclosingKey = (u64, std::cmp::Reverse<u64>, usize);
+    let mut non_section_starts: Vec<(u64, usize)> = Vec::new();
+    let mut enclosing_intervals: Vec<(u64, u64, EnclosingKey)> = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        let Some((start, end, is_section)) = declaration_span(item) else {
+            continue;
+        };
+        let key: EnclosingKey = (end - start, std::cmp::Reverse(start), idx);
+        if is_section {
+            enclosing_intervals.push((start, end, key));
+        } else {
+            non_section_starts.push((start, idx));
+            if start < end {
+                enclosing_intervals.push((start + 1, end, key));
+            }
+        }
+    }
+
+    non_section_starts.sort_unstable();
+    enclosing_intervals.sort_unstable_by_key(|&(eff_start, _, _)| eff_start);
+    hit_queries.sort_unstable_by_key(|&(line, _)| line);
+
+    let mut used = vec![false; items.len()];
+    let mut active: std::collections::BinaryHeap<std::cmp::Reverse<(EnclosingKey, u64)>> =
+        std::collections::BinaryHeap::new();
+    let mut cursor = 0usize;
+
+    for &(line, match_idx) in &hit_queries {
+        while cursor < enclosing_intervals.len() && enclosing_intervals[cursor].0 <= line {
+            let (_, end, key) = enclosing_intervals[cursor];
+            active.push(std::cmp::Reverse((key, end)));
+            cursor += 1;
+        }
+        while active.peek().is_some_and(|top| top.0.1 < line) {
+            active.pop();
+        }
+        let enclosing_idx = active.peek().map(|top| (top.0.0).2);
+        if let Some(idx) = enclosing_idx {
+            used[idx] = true;
+        }
+
+        let lo = non_section_starts.partition_point(|&(s, _)| s < line);
+        let hi = lo + non_section_starts[lo..].partition_point(|&(s, _)| s == line);
+        for &(_, idx) in &non_section_starts[lo..hi] {
+            used[idx] = true;
+        }
+
+        if let Some(obj) = matches[match_idx].as_object_mut() {
+            match hi - lo {
+                0 => {}
+                1 => {
+                    let idx = non_section_starts[lo].1;
+                    obj.insert("declaration".into(), items[idx].clone());
+                }
+                _ => {
+                    let declared_at = non_section_starts[lo..hi]
+                        .iter()
+                        .map(|&(_, idx)| items[idx].clone())
+                        .collect();
+                    obj.insert("declaration".into(), Value::Array(declared_at));
+                }
+            }
+            if let Some(idx) = enclosing_idx {
+                obj.insert("enclosing".into(), items[idx].clone());
+            }
+        }
+    }
+
+    let remaining: Vec<Value> = items
+        .iter()
+        .zip(used)
+        .filter(|(_, claimed)| !claimed)
+        .map(|(item, _)| item.clone())
+        .collect();
+    (!remaining.is_empty()).then_some(Value::Array(remaining))
+}
+
+fn declaration_span(item: &Value) -> Option<(u64, u64, bool)> {
+    match item {
+        Value::String(text) => {
+            let (start, rest) = text.split_once('\t')?;
+            let start = start.trim_start().parse::<u64>().ok()?;
+            let end = rest
+                .strip_suffix(')')
+                .and_then(|prefix| prefix.rsplit_once(" (end "))
+                .and_then(|(_, end)| end.parse::<u64>().ok())
+                .unwrap_or(start)
+                .max(start);
+            Some((start, end, rest.starts_with("section ")))
+        }
+        Value::Object(fields) => {
+            let start = fields.get("line")?.as_u64()?;
+            let end = fields
+                .get("endLine")
+                .and_then(Value::as_u64)
+                .unwrap_or(start)
+                .max(start);
+            let is_section = fields.get("kind").and_then(Value::as_str) == Some("section");
+            Some((start, end, is_section))
+        }
+        _ => None,
+    }
+}
+
 /// Put a one-to-one set of JSON/TOML key paths on the hit lines they annotate.
 /// Merged windows and split collections keep the separate line-indexed table.
 pub(super) fn attach_match_keys(file: &mut Map<String, Value>, matches: &mut [Value]) {
@@ -112,6 +257,7 @@ pub(super) fn hits(
     path: &str,
     matches: &[Value],
     numbered: bool,
+    file_matched: Option<&[u64]>,
     file_note: Option<&str>,
     out: &mut Vec<String>,
 ) -> Option<()> {
@@ -121,8 +267,15 @@ pub(super) fn hits(
     // A group without a path (inline `code`) has no name to print: its hits
     // are `N:text` lines, under its note when it has one.
     let nameless = path.is_empty();
+    let has_context = numbered
+        || file_matched.is_some_and(|fm| {
+            matches
+                .iter()
+                .filter_map(|item| item.get("line").and_then(Value::as_u64))
+                .any(|n| !fm.contains(&n))
+        });
     let heading = nameless
-        || numbered
+        || has_context
         || matches.len() != 1
         || file_note.is_some()
         || matches
@@ -176,9 +329,10 @@ pub(super) fn hits(
             let at = matched.as_ref()?.iter().position(|m| *m == n)?;
             owners.as_ref()?.get(at).cloned()
         };
-        let is_hit = |n: u64| match &matched {
-            Some(lines) => lines.contains(&n),
-            None => (line..=end).contains(&n),
+        let is_hit = |n: u64| match (&matched, file_matched) {
+            (Some(lines), _) => lines.contains(&n),
+            (None, Some(lines)) => lines.contains(&n),
+            (None, None) => (line..=end).contains(&n),
         };
         // `endLine` stays a note when the printed lines stop short of it.
         if lines.last().is_some_and(|(n, _)| *n >= end) {
@@ -186,12 +340,12 @@ pub(super) fn hits(
         }
         let first = lines.first().map_or(line, |(n, _)| *n);
         // As rg: `--` separates groups only when there are context lines.
-        if numbered && last_line.is_some_and(|last| first > last + 1) {
+        if has_context && last_line.is_some_and(|last| first > last + 1) {
             out.push("--".into());
         }
         let mut annotated = false;
         for (n, text) in &lines {
-            let hit = !numbered || is_hit(*n);
+            let hit = (!numbered && file_matched.is_none()) || is_hit(*n);
             let sep = if hit { ':' } else { '-' };
             let mut entry = if heading {
                 format!("{n}{sep}{text}")
@@ -220,7 +374,7 @@ pub(super) fn hits(
             }
             out.push(entry);
         }
-        last_line = numbered.then(|| lines.last().map_or(end, |(n, _)| *n));
+        last_line = has_context.then(|| lines.last().map_or(end, |(n, _)| *n));
     }
     Some(())
 }
@@ -298,3 +452,6 @@ pub(super) fn match_note(
     }
     (!parts.is_empty()).then(|| format!("[{}]", parts.join(" ")))
 }
+
+#[cfg(test)]
+mod tests;

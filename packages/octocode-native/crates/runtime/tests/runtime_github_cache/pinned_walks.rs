@@ -53,8 +53,11 @@ pub(super) fn any_file_holds(root: &std::path::Path, needle: &[u8]) -> bool {
         if path.is_dir() {
             return any_file_holds(&path, needle);
         }
-        std::fs::read(&path)
-            .is_ok_and(|bytes| bytes.windows(needle.len()).any(|window| window == needle))
+        std::fs::read(&path).is_ok_and(|bytes| {
+            octocode_runtime_base::test_support::stored_bytes(bytes)
+                .windows(needle.len())
+                .any(|window| window == needle)
+        })
     })
 }
 

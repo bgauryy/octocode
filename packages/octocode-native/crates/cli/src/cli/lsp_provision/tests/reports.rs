@@ -1,6 +1,6 @@
 use super::super::commands::{discovery, install_item, run_list, run_uninstall};
 use super::*;
-use octocode_engine::lsp::managed::platform_id;
+use octocode_lsp::managed::platform_id;
 use octocode_native::runtime::{HostOptions, ToolRuntime};
 
 /// A runtime whose home is a fresh directory. Its GitHub host is not

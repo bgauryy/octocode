@@ -2,8 +2,8 @@
 //! index matched, so the transport keeps its answer for good
 //! ([`octocode_github::SavedAnswers`]) and a new commit is read again.
 use super::*;
+use crate::gh_shared::test_support::mock_endpoint;
 use octocode_github::{GitHubBudget, GitHubProvider, GitHubTransport, RetryPolicy};
-use octocode_tools_shared::gh_shared::test_support::mock_endpoint;
 use std::sync::Arc;
 
 const NEXT_SHA: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -20,7 +20,7 @@ fn keeping_provider(server: &MockServer) -> GitHubProvider {
     )
     .expect("transport");
     transport.set_saved_answers(Some(Arc::new(
-        octocode_runtime_base::providers::saved_answers::KeptAnswers::new(None),
+        octocode_providers::saved_answers::KeptAnswers::new(None),
     )));
     GitHubProvider::new(transport)
 }

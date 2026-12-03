@@ -195,8 +195,44 @@ impl Upstream for GitHub {
     }
 
     async fn attest(&self, repo: &str, tag: &str, sha256: &str) -> Attestation {
+        const GH_ATTEST_ENV: &[&str] = &[
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "XDG_CONFIG_HOME",
+            "GH_CONFIG_DIR",
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_HOST",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "NO_PROXY",
+            "no_proxy",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "SYSTEMROOT",
+            "SystemRoot",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+        ];
+        #[cfg_attr(
+            octocode_clippy_ratchet,
+            expect(
+                clippy::disallowed_methods,
+                reason = "gh release verify runs with cleared GH_ATTEST_ENV allowlist, kill_on_drop, and READ_TIMEOUT bound"
+            )
+        )]
         let mut command = tokio::process::Command::new(&self.gh);
         command
+            .env_clear()
+            .envs(
+                GH_ATTEST_ENV
+                    .iter()
+                    .filter_map(|name| std::env::var_os(name).map(|val| (name, val))),
+            )
             .args(["release", "verify", tag, "-R", repo, "--format", "json"])
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);

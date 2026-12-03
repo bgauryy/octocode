@@ -177,7 +177,7 @@ pub(super) fn separate_calls(
     separate_calls_as(tool, structured, false)
 }
 
-/// [`separate_calls`], each call printed as a shell command with its reason
+/// `separate_calls`, each call printed as a shell command with its reason
 /// after it, or (`as_json`) as the call object itself (`tool`, `input` and
 /// any `reason`, compact), which a client sends unchanged.
 pub(super) fn separate_calls_as(

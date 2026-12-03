@@ -14,12 +14,13 @@ import {
   chromeCommands,
   chromeInstructions,
   chromeSchemaFor,
+  resolveGuideTopic,
 } from './contract/chrome.js';
 import manifest from '../package.json' with { type: 'json' };
 import { closeChromeSession, invoke } from './invocation.js';
 import { annotationRules } from './command-policy.js';
 export { annotationRules } from './command-policy.js';
-export { connectStdio, cliFromMcp, runCli } from '@octocodeai/mcp-to-cli';
+export { runCli } from '@octocodeai/mcp-to-cli';
 export { call, chrome, closeChrome } from './functions.js';
 export type { ChromeCommandName, CallOptions } from './functions.js';
 
@@ -31,6 +32,23 @@ const annotationsFor = (name: keyof typeof annotationRules) => {
     destructiveHint: kind === 'destructive',
     openWorldHint: openWorld,
   };
+};
+
+const normalizeCommandInput = (name: string, value: unknown): unknown => {
+  if (
+    name === 'schema' &&
+    value !== null &&
+    typeof value === 'object' &&
+    'topic' in value &&
+    typeof (value as Record<string, unknown>).topic === 'string'
+  ) {
+    const resolved = resolveGuideTopic(
+      (value as Record<string, unknown>).topic as string
+    );
+    if (resolved)
+      return { ...(value as Record<string, unknown>), topic: resolved };
+  }
+  return value;
 };
 
 export const spec = defineCli({
@@ -46,7 +64,7 @@ export const spec = defineCli({
       run: async (input, context) => {
         const result = await invoke(
           name,
-          chromeSchemaFor(name).parse(input),
+          chromeSchemaFor(name).parse(normalizeCommandInput(name, input)),
           context?.signal
         );
         // invoke() throws on failure (isError, text from failureSummary); only successes reach here.
@@ -95,7 +113,12 @@ const advertising = (server: Registrar): Registrar => ({
       {
         ...config,
         inputSchema: {
-          '~standard': { ...own, jsonSchema: { input, output: input } },
+          '~standard': {
+            ...own,
+            validate: (value: unknown) =>
+              own.validate(normalizeCommandInput(name, value)),
+            jsonSchema: { input, output: input },
+          },
         },
       },
       callback
@@ -104,7 +127,8 @@ const advertising = (server: Registrar): Registrar => ({
 });
 
 export async function main(argv = process.argv.slice(2)) {
-  if (argv[0] !== '--mcp') {
+  const isMcp = argv[0] === '--mcp' || argv[0] === 'mcp';
+  if (!isMcp) {
     // Whole-input files/stdin avoid OS argument-size limits for large typed plans.
     if (argv.includes('--input')) {
       const at = argv.indexOf('--input'),
@@ -116,7 +140,13 @@ export async function main(argv = process.argv.slice(2)) {
         );
       const command = spec.commands.find(command => command.name === name);
       if (!command) throw Error(`Unknown command ${name}`);
-      const input = JSON.parse(readFileSync(path === '-' ? 0 : path, 'utf8'));
+      const rawInput = JSON.parse(
+        readFileSync(path === '-' ? 0 : path, 'utf8')
+      );
+      const input = normalizeCommandInput(name, rawInput) as Record<
+        string,
+        unknown
+      >;
       command.schema!.parse(input);
       argv = [
         name,
@@ -130,6 +160,18 @@ export async function main(argv = process.argv.slice(2)) {
           ]),
         ...(argv.includes('--json') ? ['--json'] : []),
       ];
+    }
+    if (argv[0] === 'schema') {
+      argv = argv.map((token, idx) => {
+        if (idx > 0 && argv[idx - 1] === '--topic') {
+          return resolveGuideTopic(token) ?? token;
+        }
+        if (token.startsWith('--topic=')) {
+          const raw = token.slice('--topic='.length);
+          return `--topic=${resolveGuideTopic(raw) ?? raw}`;
+        }
+        return token;
+      });
     }
     const compact = argv.includes('--json');
     return runCli(
@@ -157,9 +199,13 @@ export async function main(argv = process.argv.slice(2)) {
   if (argv.length > 1) throw Error(usage);
   // Stdio MCP speaks JSON-RPC on process.stdout; route console.log/info/debug/warn to stderr so no stray log can corrupt framing.
   const writeStderr = (...items: unknown[]) => {
-    process.stderr.write(
-      `${items.map(v => (typeof v === 'string' ? v : JSON.stringify(v))).join(' ')}\n`
-    );
+    try {
+      process.stderr.write(
+        `${items.map(v => (typeof v === 'string' ? v : JSON.stringify(v))).join(' ')}\n`
+      );
+    } catch {
+      // ENOSPC / EPIPE on stderr must never crash the MCP server.
+    }
   };
   Object.assign(globalThis.console, {
     log: writeStderr,

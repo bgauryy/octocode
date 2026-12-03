@@ -17,7 +17,7 @@ fn deciding_read(
 
 /// A URL capture's read of its whole saved file, as the capture issues it.
 fn capture_read() -> Value {
-    octocode_tools_shared::source_capture::read_lead(
+    crate::source_capture::read_lead(
         ToolId::LocalFetch,
         &json_fixture(
             r#"{

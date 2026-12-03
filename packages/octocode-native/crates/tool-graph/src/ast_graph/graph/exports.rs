@@ -152,9 +152,9 @@ impl FileLink<'_, '_> {
             term_binding: c.term_binding,
             bound_declaration: c.bound_declaration,
             self_template: c.self_template,
-            macros: c.macros,
+            macros: c.macros.into_boxed_slice(),
             receiver_call: c.receiver_call,
-            receiver_declared: c.receiver_declared,
+            receiver_declared: c.receiver_declared.map(Box::new),
         });
     }
 
@@ -315,7 +315,7 @@ impl FileLink<'_, '_> {
         self.package_load(external, &spec, c.line, kind);
         if let Some(t) = &target {
             self.edge(t, kind, c.line);
-            self.b.namespace_targets.insert(t.clone());
+            self.b.namespace_targets.insert(t);
         }
         for binding in c.bindings {
             self.facts.commonjs.push(CommonJsBinding {

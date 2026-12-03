@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import type { Handler, Payload, Session } from '../cdp-connection.mjs';
 import type { CdpEventParams } from '../cdp-types.mjs';
 import { observeTargetEvents } from '../target-events.mjs';
+import { out } from './evidence-io.mjs';
 import {
   cookieRows,
   headerCookieRows,
@@ -24,10 +25,6 @@ type Kind = (typeof KINDS)[number];
 /** Event lines printed inline; the jsonl keeps every line and `query` pages the rest. */
 const PAGE_ROWS = 10;
 
-const out = (line: string) => {
-  // oxlint-disable-next-line eslint/no-console -- stdout is the check's output protocol
-  console.log(line);
-};
 const invalid = (error: string) => {
   out(`[FINDING] NETWORK_EVENTS_INVALID ${JSON.stringify({ error })}`);
   process.exitCode = 2;

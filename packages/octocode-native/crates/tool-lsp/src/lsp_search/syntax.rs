@@ -15,7 +15,7 @@ use super::level::{Level, install_hint};
 use super::locations::{items_payload, locations, public_hover, public_workspace_symbol};
 use super::scope::Scope;
 use super::*;
-use octocode_engine::lsp::types::LspCodeSnippet;
+use octocode_lsp::types::LspCodeSnippet;
 use std::collections::BTreeSet;
 
 mod callable;
@@ -41,7 +41,7 @@ pub(super) struct Request<'a> {
     pub(super) budget: usize,
     pub(super) security: &'a octocode_runtime_base::security::ContentSecurity,
     /// The request's language server discovery, which roots the anchor's project.
-    pub(super) discovery: &'a octocode_engine::lsp::config::LspDiscoveryOptions,
+    pub(super) discovery: &'a octocode_lsp::config::LspDiscoveryOptions,
 }
 
 /// The anchor file and the scope the syntax answer reads.
@@ -49,6 +49,9 @@ struct Site {
     file: File,
     scope: Scope,
     line: u32,
+    resolved_symbol: Option<Value>,
+    warning: Option<String>,
+    related: Vec<Value>,
 }
 
 impl Request<'_> {
@@ -71,8 +74,16 @@ impl Request<'_> {
         if !scope_responses(query, &site.scope, Some(&document), self.cancel).await? {
             return Ok(locations::snapshot_changed(query));
         }
-        let row = self.row(&site).await?;
-        let mut row = with_next(query, label(row, &failed));
+        let mut row = self.row(&site).await?;
+        if let Some(symbol) = site.resolved_symbol
+            && row.get("status").and_then(Value::as_str) != Some("empty")
+            && row.get("status").and_then(Value::as_str) != Some("error")
+        {
+            row["resolvedSymbol"] = symbol;
+        }
+        let mut row = label(row, &failed);
+        super::anchor::Anchor::disclose(&mut row, site.warning, site.related);
+        let mut row = with_next(query, row);
         if lsp_search_query::snapshot(query).is_none()
             && continuations::declares_continuation(&mut row)?
         {
@@ -82,15 +93,24 @@ impl Request<'_> {
     }
 
     async fn site(&self) -> Option<Site> {
-        if Path::new(self.path).is_dir() {
-            return None;
-        }
-        let content = read_bounded_source_async(self.path.into()).await.ok()?.text;
+        let probe_path = if Path::new(self.path).is_dir() {
+            if lsp_search_query::op(self.query) != Op::WorkspaceSymbol {
+                return None;
+            }
+            let workspace = lsp_search_query::workspace_root(self.query).unwrap_or(self.path);
+            octocode_lsp::config::directory_representative(self.path, workspace)?
+        } else {
+            self.path.to_owned()
+        };
+        let content = read_bounded_source_async(probe_path.clone().into())
+            .await
+            .ok()?
+            .text;
         let file = File {
-            path: self.path.to_owned(),
-            uri: octocode_engine::lsp::uri::path_to_uri(self.path).ok()?,
+            path: probe_path.clone(),
+            uri: octocode_lsp::uri::path_to_uri(&probe_path).ok()?,
             content,
-            language_id: octocode_engine::lsp::config::detect_language_id(self.path),
+            language_id: octocode_lsp::config::detect_language_id(&probe_path),
         };
         file.outline()?;
         let anchor =
@@ -98,17 +118,17 @@ impl Request<'_> {
         let (workspace, _) =
             resolve_workspace(self.query, self.path, self.paths, self.discovery).ok()?;
         let scope = Scope::resolve(
-            self.path,
+            &probe_path,
             &workspace,
             lsp_search_query::workspace_root(self.query),
             self.paths,
             file.language_id.as_deref(),
             self.discovery,
         );
-        scope.anchor_site(self.path, anchor.line, anchor.character);
+        scope.anchor_site(&probe_path, anchor.line, anchor.character);
         scope.asks(
             scope::Question::of(lsp_search_query::op(self.query)).at_anchor(
-                self.path,
+                &probe_path,
                 Some(&file.content),
                 (anchor.line, anchor.character),
                 lsp_search_query::symbol_name(self.query).unwrap_or_default(),
@@ -118,6 +138,9 @@ impl Request<'_> {
             file,
             scope,
             line: anchor.line,
+            resolved_symbol: anchor.resolved_symbol,
+            warning: anchor.warning,
+            related: anchor.related,
         })
     }
 

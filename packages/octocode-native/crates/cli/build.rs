@@ -1,6 +1,13 @@
 use std::{env, path::PathBuf, process::Command};
+use toml as _;
+
+#[path = "../runtime/build/identity.rs"]
+mod identity;
+#[path = "../runtime/build/inputs.rs"]
+mod inputs;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    identity::emit_build_identity()?;
     let crate_dir =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("manifest directory is missing")?);
     let repository = crate_dir.join("../../../..");

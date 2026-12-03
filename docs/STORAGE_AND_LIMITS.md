@@ -10,28 +10,46 @@ The default home is `~/.octocode` on macOS and Linux or `%USERPROFILE%\.octocode
 |---|---|
 | User settings | `.octocoderc` and `.env` in the Octocode home. Project settings come from `.octocode/` under the launch directory. [Settings precedence](CONFIGURATION.md#where-every-value-comes-from) |
 | Saved GitHub login | `credentials.json` and the `.key` file that decrypts it, in the home. Use `octocode-mcp auth logout` to clear the saved login. |
-| A cloned or downloaded file | The `location.path` that `ghCloneRepo` returns for a checkout, or the materialized paths returned by `ghStructure`. |
-| Saved language-server outlines | `cache/lsp-symbols-v2` in the home: `documentSymbols` and `workspaceSymbol` answers that `lspSearch` reuses for unchanged code while its server loads. Unused entries expire after 7 days; `octocode-mcp cache clear` removes them. |
-| Code graphs | Engine snapshots in `.octocode/graph/` in the workspace, or the directory configured with `local.graphHome`. The graph package saves its graphs in `.octocode/octocode-graph/` and shares a cache in `graph-cache` in the home. |
+| Cloned or materialized files | `clones/` (checkouts from `ghCloneRepo`, backed by shared bare stores in `clone-store/`) and `tmp/materialize/trees/` (files written by `ghStructure` with `materialize: true`), in the home; use the `location.path` each call returns. |
+| Saved pages and provider caches | `cache/provider-answers/` for cacheable GitHub and registry HTTP replies, `cache/judgment-windows/` for learned model context-window bounds, and `tmp/` for resumable cursors and captures, in the home. `octocode-mcp cache clear` removes all of them. |
+| Language servers, outlines and search indexes | Managed binaries in `lsp/`, isolated server workspaces in `lsp-workspaces/`, and cached `documentSymbols` and `workspaceSymbol` outlines in `cache/lsp-symbols/` (7-day idle expiry) in the home. `localSearch` and `astSearch` keep source-free subtree trigram and judgment packs in `cache/local-index/`, and `localSearch` keeps the declaration outlines behind `enclosing` names in `cache/structural-outlines/` (7-day idle expiry): line and byte positions and declaration kinds only, with no source text or names. |
+| Code graphs | Engine snapshots in `.octocode/graph/` in the workspace, or under `local.graphHome`. The graph package saves graphs in `.octocode/octocode-graph/` and keeps its registry and shared cache in `graph-registry/` and `graph-cache/` in the home. |
 
 <a id="materialize-git-store"></a>
 
 ## Git checkouts and history
 
-`ghCloneRepo` resolves the requested ref with your credential on every call. One bare Git store per host and repository holds the commit history. The first fetch imports branch heads and tags with `--filter=blob:none`. A checkout downloads the file content its scope needs. A pin missing from the store triggers a fetch that refreshes the remote refs. Each checkout stays detached at the commit in its receipt.
+`ghCloneRepo` resolves the requested ref with your credential on every call. One bare Git store per host and repository (`clone-store/` in the home) holds the commit history. The first fetch imports branch heads and tags with `--filter=blob:none`. A checkout downloads the file content its scope needs. A pin missing from the store triggers a fetch that refreshes the remote refs. Each checkout stays detached at the commit in its receipt.
 
 Use `git log HEAD` in the returned path to walk the pinned history. Branches from the last fetch are under `refs/remotes/origin/` and remote tags under `refs/octocode/tags/`. Local branches and tags remain user-owned. Every checkout holds the commit's full history from the shared store, so one commit and one `paths` scope share one checkout path. Checkout paths returned by earlier releases remain usable.
 
 Clean checkouts in the home are capped at 5 GiB by `storage.cloneCacheLimit`. After each checkout is added, the least recently used ones are removed until the total fits; a checkout in use or with local changes stays. The shared Git stores do not count toward the cap.
 
+`ghStructure` with `materialize: true` fetches only the requested blob IDs into a per-call bare store under `tmp/materialize-git/` in the home, writes verified files under `tmp/materialize/trees/`, and deletes that temporary Git store when the call ends (stores left by exited processes, or older than 24 hours, are swept automatically). When Git is unavailable, it falls back to per-file REST reads.
+
 ## Cache storage and lifecycle
 
-Persistent storage lets another CLI call resume a saved page and lets GitHub tools save checkouts and selected files. Memory mode keeps cached results in the running process: keep the same MCP session open for an in-memory continuation. In memory mode, `ghCloneRepo` and `ghStructure` with `materialize: true` are refused. Requested graph snapshots still write to disk.
+Persistent storage lets another CLI call resume a saved page and lets GitHub tools save checkouts and selected files. Memory mode (`OCTOCODE_STORAGE_MODE=memory`) executes CLI calls directly in-process without starting a detached warm socket server and keeps cached results in the running process's sharded memory budget: keep the same MCP session open for an in-memory continuation. In memory mode, `ghCloneRepo` and `ghStructure` with `materialize: true` are refused. Requested graph snapshots still write to disk.
 
 To use memory mode for a project, put this in `.octocode/.octocoderc` and restart MCP.
 
 ```json
 {"storage":{"mode":"memory"}}
+```
+
+### Turn off result reuse
+
+`storage.cache` (`OCTOCODE_CACHE`, default `true`) decides whether a call can reuse what an earlier call computed. With `storage.cache = false`, every call computes its answer again: it reads no saved provider answer, outline, symbol, index or graph checkpoint, from memory or disk, and saves none. Cursors still page: the pages a call issues for its own `next` calls stay where `storage.mode` keeps them. `storage.mode` alone decides whether `ghCloneRepo` and `materialize: true` run. Some session state is not a reused result, so it is kept: language servers an MCP session already started and how they were found, the GitHub credential, refused credentials, learned model context limits, and clones.
+
+| `storage.mode` | `storage.cache` | Reuse across calls | Cursors and `next` pages | `ghCloneRepo`, `materialize` | CLI warm socket server |
+|---|---|---|---|---|---|
+| `persistent` (default) | `true` (default) | Memory and `cache/` on disk | Disk (`tmp/`), across processes | Run | Started and reused |
+| `persistent` | `false` | None | Disk (`tmp/`), across processes | Run | Not used: each CLI call runs in its own process |
+| `memory` | `true` | This process's memory only | This process's memory | Refused | Not used |
+| `memory` | `false` | None | This process's memory | Refused | Not used |
+
+```json
+{"storage":{"cache":false}}
 ```
 
 ### Clear cached work
@@ -44,4 +62,4 @@ octocode-mcp cache clear --json
 
 The command removes saved pages, provider answers, captures and materialized files in the home, plus this workspace's graph checkpoints. Cursors issued before the clear can stop working. Clones, their Git stores, published graphs, credentials and installed language servers survive. The graph package's `graph-cache` also survives; prune it with `octocode-graph cache prune --max-bytes N`. [CLI cache command](OCTOCODE_CLI.md#clear-tool-caches)
 
-[Configuration](CONFIGURATION.md) · [Read paged results](TOOL_DATA_CONTRACT.md#executable-continuations)
+[All user guides](README.md) · [Configuration](CONFIGURATION.md) · [Read paged results](TOOL_DATA_CONTRACT.md#executable-continuations)

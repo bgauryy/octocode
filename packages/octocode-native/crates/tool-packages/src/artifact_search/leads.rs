@@ -5,8 +5,8 @@ use crate::artifact::{
 };
 use octocode_contract_types::{ArtifactSearchQuery, ArtifactType, ErrorCode};
 use octocode_runtime_base::id::ToolId;
+use octocode_runtime_base::response::broaden::{Broaden, broaden};
 use octocode_runtime_base::response::result::{Continuation, query_row};
-use octocode_tools_shared::leads::broaden::{Broaden, broaden};
 use serde_json::{Map, Value, json};
 
 /// Labels a row's release source, the one place the label is decided: a

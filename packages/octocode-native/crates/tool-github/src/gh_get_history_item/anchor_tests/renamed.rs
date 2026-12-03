@@ -1,6 +1,6 @@
 //! A renamed repository: the row and every lead name it as it is now.
 use super::*;
-use octocode_tools_shared::gh_shared::test_support::{assert_leads_canonical, mount_renamed};
+use crate::gh_shared::test_support::{assert_leads_canonical, mount_renamed};
 
 /// The row of a read GitHub answered through a rename redirect, as the
 /// tool returns it (its leads on their public channels).
@@ -23,7 +23,7 @@ fn assert_names_the_rename(data: &Value) {
     );
     assert_eq!(
         data["warnings"],
-        json!([octocode_tools_shared::gh_shared::renamed_warning(
+        json!([crate::gh_shared::renamed_warning(
             "a",
             "b",
             &("c".into(), "d".into())

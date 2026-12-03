@@ -26,7 +26,7 @@ impl Uncovered {
     }
 
     /// The causes a lead must lift to reach what this walk skipped:
-    /// [`Self::skipped`], plus the dot rule for an ignored dot entry, and the
+    /// `Self::skipped`, plus the dot rule for an ignored dot entry, and the
     /// default prune when ignored or dot entries were skipped, since a pruned
     /// directory behind them (a `.gitignore`d `target/`) is never seen as
     /// pruned.

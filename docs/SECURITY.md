@@ -20,7 +20,7 @@ Set `preview: true` on a query row for `artifactSearch`, `securityCheck`, or a f
 
 Relative paths resolve against `local.workspaceRoot` (default: the working directory); `local.allowedPaths` adds roots.
 
-Octocode withholds credential files such as `.env`, private keys and npm credentials by default. Set `security.credentialFiles` to `allow` for trusted local reads; credential directories such as `.ssh`, `.aws` and `.git` stay withheld either way. Graph and classification tools always withhold credential files. [Configuration](CONFIGURATION.md#all-settings-and-defaults)
+Octocode withholds credential files such as `.env` and `.env.*` (including `.env.example`), private keys and npm credentials by default in both local reads and searches and GitHub file and patch reads (`ghGetFileContent`, `ghGetHistoryItem`). Set `security.credentialFiles` (`OCTOCODE_CREDENTIAL_FILES`) to `allow` to read them in allowed local roots and GitHub repositories; recognized secret values stay redacted and opened results stay in memory only. Credential directories such as `.ssh`, `.aws` and `.git`, the Octocode home and home dot-credentials stay withheld either way. Graph snapshots and `clasify` always withhold credential files. [Configuration](CONFIGURATION.md#all-settings-and-defaults)
 
 ## Secrets in results
 
@@ -56,3 +56,5 @@ Listing catalog tools sends nothing. A `clasify` call sends questions, context (
 Tool queries take identifiers, never tokens. The configured GitHub host determines which credential Octocode selects and where it sends it. [Token resolution](AUTHENTICATION.md#github-token-resolution)
 
 Octocode stores your GitHub sign-in encrypted in its home. Protect `credentials.json` and the `.key` file beside it together: the key decrypts the file. `octocode-mcp auth logout` removes the saved sign-in. Credentials supplied with `config set` are written to the home `.env` in plain text.
+
+[All user guides](README.md) · [Configuration](CONFIGURATION.md) · [Authentication](AUTHENTICATION.md) · [Privacy](../PRIVACY.md)

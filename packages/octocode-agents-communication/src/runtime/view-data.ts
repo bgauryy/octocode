@@ -5,7 +5,7 @@ import { ValidationError } from './errors.js';
 import { RECORD_SELECT, envelope } from './records.js';
 import type { StoreHost } from './store-types.js';
 import { now } from './timing.js';
-import { isObject, isUuid, jsonEqual, type Json } from './validation.js';
+import { canonicalUuid, isObject, jsonEqual, type Json } from './validation.js';
 import { compact, parseJsonBytes } from './json-text.js';
 
 const ENTITIES = ['session', 'message', 'lease', 'records', 'delivery', 'dispatch', 'document', 'attachment', 'subscriptions'];
@@ -58,12 +58,14 @@ export function summary(store: StoreHost): ViewSummary {
   return { workspace: store.workspace, database: store.database, at, counts: counts[0], entities: ENTITIES };
 }
 
-/** A cursor is base64url, and also accepts the standard alphabet's `+` and `/`. */
-const BASE64URL = /^[A-Za-z0-9_+/-]*$/;
+/** A cursor is base64url, and also accepts the standard alphabet's `+`, `/` and `=` padding. */
+const BASE64_CURSOR = /^[A-Za-z0-9_+/-]+={0,2}$/;
 
 function decodeCursor(after: string): unknown {
-  if (!BASE64URL.test(after) || after.length % 4 === 1) throw new ValidationError('Invalid cursor');
-  return parseJsonBytes(Buffer.from(after, 'base64url'));
+  if (!BASE64_CURSOR.test(after) || (after.includes('=') && after.length % 4 !== 0)) throw new ValidationError('Invalid cursor');
+  const unpadded = after.replace(/={1,2}$/, '');
+  if (unpadded.length % 4 === 1) throw new ValidationError('Invalid cursor');
+  return parseJsonBytes(Buffer.from(unpadded, 'base64url'));
 }
 
 export function page(store: StoreHost, entity: string, after: string | null = null, agent: string | null = null, filters: ViewFilters = {}): ViewPage {
@@ -75,7 +77,9 @@ export function page(store: StoreHost, entity: string, after: string | null = nu
   const args: SqlValue[] = [store.workspace, at];
   const conditions = ['1=1'];
   if (agent !== null) {
-    if (!isUuid(agent)) throw new ValidationError('badly formed hexadecimal UUID string');
+    const normalized = canonicalUuid(agent);
+    if (normalized === null) throw new ValidationError('badly formed hexadecimal UUID string');
+    agent = normalized;
     args.push(agent);
     const n = args.length;
     conditions.push(entity === 'message' ? `(sender=?${n} OR id IN (SELECT message FROM deliveries WHERE recipient=?${n}))` : `${agentField}=?${n}`);

@@ -71,6 +71,33 @@ fn impact_is_symbol_precise_for_symbols_and_transitive_for_files() {
     );
 }
 
+#[test]
+fn depth_one_impact_unwraps_nested_containers_to_name_upstream_from() {
+    let dir = git_app(&[
+        ("package.json", "{\"name\":\"app\"}"),
+        (
+            "src/base.ts",
+            "export class Base {\n  ping(): number { return 1; }\n}\n",
+        ),
+        (
+            "src/derived.ts",
+            "import { Base } from './base';\nexport class Derived extends Base {\n  run(): number {\n    return this.ping();\n  }\n}\n",
+        ),
+    ]);
+    let root = dir.0.as_path();
+    assert_eq!(ingest_fixture(root, None).class, ExitClass::Success);
+    let out = ask(root, "impact", Some("src/base.ts#Base"), |_| {});
+    let derived = out.value["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["id"] == "app/src/derived.ts")
+        .unwrap_or_else(|| panic!("derived row: {}", out.value));
+    assert_eq!(derived["depth"], 1, "{derived}");
+    assert_eq!(derived["from"], "app/src/base.ts#Base", "{derived}");
+    assert_ne!(derived["via"], "contains", "{derived}");
+}
+
 /// Anonymous `test("…", () => …)` cases declare no function: the test file
 /// is listed, and the helper they call is no test to run.
 #[test]

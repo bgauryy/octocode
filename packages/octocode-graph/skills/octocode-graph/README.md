@@ -14,7 +14,7 @@ The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, w
 - "Compare the graph before and after this PR."
 - "Fail CI when `ui` imports from `db`."
 
-For a spelling or literal text, use plain text search, not the graph. For one symbol's users, the agent confirms with `lspSearch`. For reading how code works and why it changed, use `octocode-research`; for a PR verdict, use `octocode-pr-review`.
+For a spelling or literal text, use plain text search, not the graph. For one symbol's users, the agent confirms with `lspSearch`. When installed, use `octocode-research` for reading how code works and why it changed, and `octocode-pr-review` for a PR verdict.
 
 ## Install
 

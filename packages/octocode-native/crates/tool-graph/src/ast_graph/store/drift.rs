@@ -45,11 +45,7 @@ fn cycles(t: &GraphTables) -> BTreeSet<Vec<String>> {
     let graph = super::detect::file_graph(t, &|_| true);
     Cycles::of(&graph)
         .groups()
-        .map(|(_, files)| {
-            let mut files = files.clone();
-            files.sort();
-            files
-        })
+        .map(|(_, files)| files.iter().map(|&fid| graph.key(fid).to_owned()).collect())
         .collect()
 }
 

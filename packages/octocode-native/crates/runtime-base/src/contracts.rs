@@ -31,7 +31,7 @@ pub(crate) use schema_facts::{
 pub use schema_facts::{
     query_declares, query_schema_max, query_schema_number, query_schema_value, schema_keyword,
 };
-pub(crate) use validate::validate_output_in_place;
+pub use validate::validate_output_in_place;
 #[cfg(any(test, feature = "test-support"))]
 pub use validate::validate_saved;
 
@@ -115,15 +115,49 @@ pub fn batch_limit(tool: ToolId) -> Option<usize> {
         .and_then(|maximum| usize::try_from(maximum).ok())
 }
 
+fn row_schema_declares_id(tool_name: &str) -> bool {
+    let Ok(id) = ToolId::from_name(tool_name).ok_or(()) else {
+        return false;
+    };
+    let Ok(contract) = tool_contract(id) else {
+        return false;
+    };
+    let output = &contract["outputSchema"];
+    let branches = output
+        .get("anyOf")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(output));
+    branches.iter().any(|branch| {
+        branch
+            .get("properties")
+            .and_then(|p| p.get("results"))
+            .and_then(|r| r.get("items"))
+            .and_then(|i| i.get("properties"))
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|props| props.contains_key("id"))
+    })
+}
+
 /// Replace contract-violating result rows with row-level
 /// `outputContractViolation` errors so one drifting emitter cannot discard a
 /// batch's healthy rows. Returns the patched envelope only when every issue
 /// maps to a result row and the patched envelope itself validates; envelope-
 /// level violations return `None` and the caller keeps the whole-call failure.
+#[cfg(test)]
 pub(crate) fn isolate_row_violations(
     tool_name: &str,
     output: &serde_json::Value,
     error: &ContractValidationError,
+) -> Option<serde_json::Value> {
+    isolate_row_violations_with(tool_name, output, error, |_| {})
+}
+
+pub(crate) fn isolate_row_violations_with(
+    tool_name: &str,
+    output: &serde_json::Value,
+    error: &ContractValidationError,
+    mut prepare_error_data: impl FnMut(&mut serde_json::Value),
 ) -> Option<serde_json::Value> {
     let mut row_issues: std::collections::BTreeMap<usize, Vec<String>> =
         std::collections::BTreeMap::new();
@@ -141,20 +175,40 @@ pub(crate) fn isolate_row_violations(
     if row_issues.is_empty() {
         return None;
     }
+    let keep_id = row_schema_declares_id(tool_name);
     let mut patched = output.clone();
     let rows = patched.get_mut("results")?.as_array_mut()?;
     for (index, issues) in &row_issues {
         let row = rows.get_mut(*index)?;
-        row["status"] = serde_json::Value::String("error".into());
-        row["data"] = serde_json::json!({
+        let row_index = row
+            .get("index")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(*index as u64);
+        let row_id = keep_id
+            .then(|| {
+                row.get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .flatten();
+        let mut data = serde_json::json!({
             "error": format!(
                 "Row output violated the {tool_name} contract and was withheld: {}",
                 issues.join("; ")
             ),
             "errorCode": ErrorCode::OutputContractViolation,
         });
+        prepare_error_data(&mut data);
+        let mut rebuilt = serde_json::Map::new();
+        rebuilt.insert("index".into(), serde_json::Value::from(row_index));
+        if let Some(id) = row_id {
+            rebuilt.insert("id".into(), serde_json::Value::String(id));
+        }
+        rebuilt.insert("status".into(), serde_json::Value::String("error".into()));
+        rebuilt.insert("data".into(), data);
+        *row = serde_json::Value::Object(rebuilt);
     }
-    validate_output(tool_name, &patched).ok()?;
+    validate_output_in_place(tool_name, &mut patched).ok()?;
     Some(patched)
 }
 
