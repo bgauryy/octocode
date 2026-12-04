@@ -9,7 +9,7 @@ try {
   const report = runCampaign(
     args[0] ? JSON.parse(await readFile(args[0], 'utf8')) : {}
   );
-  process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   process.exitCode = report.summary.some(row => row.robust) ? 0 : 1;
 } catch (error) {
   process.stderr.write(`${error.message}\n`);

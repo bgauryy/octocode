@@ -256,7 +256,14 @@ impl DomainDispatcher {
         context: &ExecutionContext,
         warm: Option<&RowsShare>,
     ) -> Result<DomainResult, ExecutionError> {
-        self.execute_row_under(tool, query, context, false, warm)
+        let mut result = self.execute_row_under(tool, query, context, false, warm)?;
+        // A listing's entries are named from its path in the response, once
+        // its checkout was read from and its paths shown as row paths; a
+        // source capture reads the row paths (`execute_row_under`).
+        if tool == ToolId::StructureSearch {
+            octocode_tool_local::structure_search::publish::named_from_path(&mut result.data);
+        }
+        Ok(result)
     }
 
     /// What the rows of one batch share, made before they run, or `None` when
@@ -593,15 +600,16 @@ async fn within_request<F: Future>(
 mod within_request_tests;
 
 /// The one page budget of a local row, whichever local tool it is: the
-/// window its own pages fill (`None` when the runtime has no window).
-/// Streamed listing, walk and lspSearch pages are cut at the automatic
-/// response window, which every call of a walk shares (an explicit
-/// `responseChars` is per call, so it never moves a page cut and a
-/// continuation under another window names the same page). localFetch and
-/// graphQuery continue by offset: a read or graph page fits the row's share
-/// of the response page, the caller's or the automatic
+/// window its own pages fill (`None` when the runtime has no window). A tool
+/// whose pages continue by offset (contract `rowPageWindow`: localFetch,
+/// graphQuery, structureSearch) fits the row's share of the response page,
+/// the caller's `responseChars` or the automatic
 /// ([`ExecutionContext::row_page_chars`], see `response::read_share`), and
-/// each row continues by its own `next` offset.
+/// each row continues by its own `next` offset, whatever window reads it. The
+/// others (localSearch, astSearch, lspSearch) number pages cut over a
+/// snapshot that binds the cut, so they keep the automatic window every call
+/// of a walk shares: a share moves with the batch (its rows, the envelope
+/// beside them) and would restart their walks.
 fn local_response_window(
     tool: ToolId,
     context: &ExecutionContext,

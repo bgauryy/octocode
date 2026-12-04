@@ -198,15 +198,20 @@ pub(super) fn sort_key(
 /// repo-relative (the same base as `path`), `"."` only for
 /// the repository root, which leads. Each listed entry carries its facts in
 /// the structureSearch entry form, `"<name> (<fields>)"` (the last `" ("`
-/// opens them): a file its size in bytes; a folder is named `"<name>/"`.
+/// opens them): a file its size in bytes; a folder is named `"<name>/"`,
+/// with its count when it has one ([`folder_counts`]).
 /// Names sort within each row.
-pub(super) fn build_structure(entries: &[TreeEntry], targets: &LinkTargets) -> Vec<Value> {
+pub(super) fn build_structure(
+    entries: &[TreeEntry],
+    targets: &LinkTargets,
+    counts: &FolderCounts,
+) -> Vec<Value> {
     let mut named = entries
         .iter()
         .map(|entry| {
             let path = entry.path.as_str();
             let (parent, name) = path.rsplit_once('/').unwrap_or((".", path));
-            (parent, name, entry_line(entry, name, targets))
+            (parent, name, entry_line(entry, name, targets, counts))
         })
         .collect::<Vec<_>>();
     // The root leads; the other directories follow in path order, and names
@@ -261,17 +266,74 @@ fn lone_entry(group: &Value) -> Option<Value> {
 /// The target path of each listed symlink, by the link's repository path.
 pub(super) type LinkTargets = std::collections::BTreeMap<String, String>;
 
+/// The entries each listed folder holds, by its repository path: stated
+/// for a folder the page does not open ([`folder_counts`]).
+pub(super) type FolderCounts = std::collections::BTreeMap<String, usize>;
+
+/// What each folder of `page` the page does not open holds: the matching
+/// entries below it at every depth (what the listing's filters keep), for a
+/// folder whose whole subtree the walk read ([`Traversal::whole`]) and none
+/// of whose entries this page lists, whether the depth or the page cut
+/// them. A folder whose subtree no read covered states nothing.
+pub(super) fn folder_counts(page: &[TreeEntry], traversal: &Traversal) -> FolderCounts {
+    let covered = |dir: &str| {
+        traversal.whole.iter().any(|whole| {
+            whole.is_empty()
+                || dir == whole
+                || dir
+                    .strip_prefix(whole.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    let mut counts = page
+        .iter()
+        .filter(|entry| entry.kind == EntryKind::Dir && covered(&entry.path))
+        .map(|entry| (entry.path.clone(), 0))
+        .collect::<FolderCounts>();
+    for entry in page {
+        for folder in folders_above(&entry.path) {
+            counts.remove(folder);
+        }
+    }
+    if counts.is_empty() {
+        return counts;
+    }
+    for entry in traversal.entries.iter().chain(&traversal.deeper) {
+        for folder in folders_above(&entry.path) {
+            if let Some(count) = counts.get_mut(folder) {
+                *count += 1;
+            }
+        }
+    }
+    counts
+}
+
+/// The folders above a repository path, deepest last: `a/b/c` → `a`, `a/b`.
+fn folders_above(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(move |(at, _)| &path[..at])
+}
+
 /// One entry in the structureSearch form: a file its size, a folder a
-/// trailing `/`, a symlink `link -> <target>` (`link` alone when its target
-/// could not be read).
-fn entry_line(entry: &TreeEntry, name: &str, targets: &LinkTargets) -> String {
+/// trailing `/` and the entries it holds when it states them
+/// ([`folder_counts`]), a symlink `link -> <target>` (`link` alone when its
+/// target could not be read).
+fn entry_line(
+    entry: &TreeEntry,
+    name: &str,
+    targets: &LinkTargets,
+    counts: &FolderCounts,
+) -> String {
     let fields = match entry.kind {
         EntryKind::File => entry
             .size
             .map(|size| size.to_string())
             .into_iter()
             .collect(),
-        EntryKind::Dir => Vec::new(),
+        EntryKind::Dir => counts
+            .get(&entry.path)
+            .map(usize::to_string)
+            .into_iter()
+            .collect(),
         EntryKind::Link => vec![match targets.get(&entry.path) {
             Some(target) => format!("link -> {target}"),
             None => "link".to_owned(),
@@ -393,12 +455,16 @@ pub(super) fn rank(
 /// repo-relative path, [`lone_entry`]), and a directory the rank returns to
 /// opens a new row, as structureSearch lists a metric rank.
 /// Entries keep the [`build_structure`] text.
-pub(super) fn ranked_structure(entries: &[TreeEntry], targets: &LinkTargets) -> Vec<Value> {
+pub(super) fn ranked_structure(
+    entries: &[TreeEntry],
+    targets: &LinkTargets,
+    counts: &FolderCounts,
+) -> Vec<Value> {
     response_groups(
         entries.iter().map(|entry| {
             let path = entry.path.as_str();
             let (parent, name) = path.rsplit_once('/').unwrap_or((".", path));
-            (parent, entry_line(entry, name, targets))
+            (parent, entry_line(entry, name, targets, counts))
         }),
         octocode_runtime_base::response::groups::Order::Runs,
     )

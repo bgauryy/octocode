@@ -1,10 +1,14 @@
 //! matchString over pull request patches: matching hunks, patchless files, every file page and zero hits.
 
-use super::{SHA, mount_file_batches, mount_pr, numbered, raw_patch, rest_file, run, run_status};
+use super::{
+    SHA, mount_file_batches, mount_pr, numbered, pr, raw_patch, rest_file, run, run_status,
+};
 use crate::support::{self};
 use octocode_test_support::json_fixture;
+use serde_json::json;
 use std::time::Duration;
-use wiremock::MockServer;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
 async fn match_string_returns_matching_hunks_and_offers_the_whole_patch() {
@@ -272,7 +276,9 @@ async fn include_scopes_a_body_and_patch_read() {
 
 /// A `matchString` that hits no patch line says so: alone it is an empty
 /// row whose lead reads without it (no file scope, so no inventory read);
-/// beside a body read it is a warning on the row, never a silent summary.
+/// beside a body read that no body line holds either, the body is dropped
+/// too and the row is empty, its warnings naming both misses, never a
+/// silent summary.
 #[tokio::test]
 async fn match_string_with_zero_hits_says_so() {
     let server = MockServer::builder().start().await;
@@ -312,7 +318,7 @@ async fn match_string_with_zero_hits_says_so() {
         "{alone}"
     );
     support::checks::assert_leads_valid(&alone);
-    let with_body = run(
+    let (status, with_body) = run_status(
         &server,
         json_fixture(
             r#"{
@@ -322,16 +328,76 @@ async fn match_string_with_zero_hits_says_so() {
         ),
     )
     .await;
+    assert_eq!(status, "empty", "{with_body}");
     assert!(
-        with_body["pullRequests"][0].get("body").is_some(),
+        with_body["pullRequests"][0].get("body").is_none(),
         "{with_body}"
     );
-    // The warning states the miss over every listed file; it does not echo
-    // the caller's terms, which can be part of a value the read redacted.
+    // The warnings state the miss over every listed file and the dropped
+    // body; they do not echo the caller's terms, which can be part of a
+    // value the read redacted.
     let warnings = with_body["warnings"].to_string();
     assert!(
         warnings.contains("matchString") && warnings.contains("0 of 2"),
         "{with_body}"
     );
-    assert!(!warnings.contains("absentNeedle"), "{with_body}");
+    assert!(
+        warnings.contains("dropped 1 of 1 body: no body line holds it"),
+        "{with_body}"
+    );
+    assert!(
+        !with_body.to_string().contains("absentNeedle"),
+        "{with_body}"
+    );
+}
+
+/// A `matchString` a body line holds keeps the body as its hit lines (each
+/// `N\t`-numbered by its line in the body) and states the whole body's size,
+/// while the patches it misses are still disclosed.
+#[tokio::test]
+async fn match_string_held_by_a_body_line_keeps_the_body_hit_lines() {
+    let server = MockServer::builder().start().await;
+    let body = "Summary of the change\n\nthe presentNeedle line\n\nTesting notes";
+    let mut row = pr(2);
+    row["body"] = json!(body);
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/pulls/9"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(row))
+        .mount(&server)
+        .await;
+    mount_file_batches(
+        &server,
+        vec![vec![
+            rest_file("src/a.ts", Some("@@ -1 +1 @@\n-x\n+y"), 1, 1),
+            rest_file("src/b.ts", Some("@@ -1 +1 @@\n-x\n+z"), 1, 1),
+        ]],
+        Duration::ZERO,
+    )
+    .await;
+    let (status, data) = run_status(
+        &server,
+        json_fixture(
+            r#"{
+                "sections": ["body", "patches"],
+                "matchString": ["presentNeedle"],
+                "contextLines": {"before": 0, "after": 0}
+            }"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, "success", "{data}");
+    let shown = &data["pullRequests"][0];
+    let hit = body
+        .lines()
+        .position(|line| line.contains("presentNeedle"))
+        .expect("needle line");
+    assert_eq!(
+        shown["body"],
+        format!("{}\t{}", hit + 1, body.lines().nth(hit).expect("hit line")),
+        "{data}"
+    );
+    assert_eq!(shown["fullBodyChars"], body.chars().count(), "{data}");
+    let warnings = data["warnings"].to_string();
+    assert!(warnings.contains("0 of 2"), "{data}");
+    assert!(!warnings.contains("body line holds it"), "{data}");
 }

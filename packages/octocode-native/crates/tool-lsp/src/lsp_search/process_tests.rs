@@ -37,6 +37,7 @@ mod lifecycle;
 mod receipts;
 mod saved_symbols;
 mod server_text;
+mod through;
 mod warm_repeat;
 mod workspace_symbols;
 

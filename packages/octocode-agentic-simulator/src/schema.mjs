@@ -40,6 +40,7 @@ export const policies = {
   backoff: 300,
   memoize: true,
   scheduler: 'fifo',
+  priorityAgingMs: 0,
   dispatcher: 'firstAvailable',
   maxEvents: 5000,
   maxTime: 600000,
@@ -148,10 +149,14 @@ export function validateFlow(input) {
     ['retries', 0, 10, 1],
     ['backoff', 1, 60000, 1],
     ['maxEvents', 1, 50000, 1],
+    ['priorityAgingMs', 0, 3600000, 1],
     ['maxTime', 1, 3600000, 1],
   ])
     bounded(p[key], key, Number(min), Number(max), Boolean(int));
-  demand(['fifo', 'criticalPath'].includes(p.scheduler), 'Invalid scheduler');
+  demand(
+    ['fifo', 'criticalPath', 'cacheAffinity'].includes(p.scheduler),
+    'Invalid scheduler'
+  );
   demand(
     ['firstAvailable', 'leastContext'].includes(p.dispatcher),
     'Invalid dispatcher'
@@ -183,14 +188,17 @@ export function validateFlow(input) {
       prefix: 1000,
       tools: 500,
       prefixKey: 'common',
+      toolKey: 'common',
+      prefixLayout: 'combined',
       scope: 'workspace',
-      grants: ['localRead', 'externalRead', 'write', 'egress'],
+      grants: ['localRead'],
       modelBoundary: 'external',
       model: 'abstract',
       effort: 'medium',
       reasoningTokens: 0,
       reasoningRetention: 0,
       profile: {},
+      offline: [],
       ...a,
     };
     for (const field of ['window', 'reserve', 'prefix', 'tools'])
@@ -208,6 +216,14 @@ export function validateFlow(input) {
     demand(
       typeof value.name === 'string' && value.name.length <= 100,
       'Agent name too long'
+    );
+    demand(
+      typeof value.toolKey === 'string' && value.toolKey.length <= 100,
+      'Invalid toolKey'
+    );
+    demand(
+      ['combined', 'toolsFirst', 'systemFirst'].includes(value.prefixLayout),
+      'Invalid prefixLayout'
     );
     demand(
       typeof value.prefixKey === 'string' && value.prefixKey.length <= 100,
@@ -267,6 +283,23 @@ export function validateFlow(input) {
       ['local', 'external'].includes(value.modelBoundary),
       'Invalid model boundary'
     );
+    demand(
+      Array.isArray(value.offline) && value.offline.length <= 100,
+      `${a.id}: offline must be an array of up to 100 intervals`
+    );
+    for (const interval of value.offline) {
+      demand(
+        interval && typeof interval === 'object',
+        'Invalid offline interval'
+      );
+      demand(
+        interval.interrupt === undefined ||
+          typeof interval.interrupt === 'boolean',
+        'Offline interrupt must be a boolean'
+      );
+      bounded(interval.from, 'Offline start', 0, 3600000, true);
+      bounded(interval.until, 'Offline end', interval.from + 1, 3600000, true);
+    }
     return value;
   });
   const agentIds = new Set(agents.map(a => a.id));
@@ -279,6 +312,7 @@ export function validateFlow(input) {
     const value = {
       after: [],
       at: 0,
+      priority: 0,
       tokens: 0,
       output: 200,
       duration: 100,
@@ -290,6 +324,9 @@ export function validateFlow(input) {
       version: 1,
       approved: true,
       failureMode: 'beforeEffect',
+      requiresAck: false,
+      replyRequired: false,
+      reportTokens: 0,
       source: 'internal',
       dataClass: 'public',
       operation: 'auto',
@@ -316,6 +353,12 @@ export function validateFlow(input) {
         field === 'failures' ? 10 : 10000000,
         true
       );
+    bounded(value.priority, `${n.id}.priority`, -1000, 1000, true);
+    bounded(value.reportTokens, `${n.id}.reportTokens`, 0, 10000000, true);
+    demand(
+      n.type === 'verify' || value.reportTokens === 0,
+      `${n.id}: reportTokens only applies to verify tasks`
+    );
     for (const field of ['evidence', 'requires'])
       demand(
         Array.isArray(value[field]) &&
@@ -371,18 +414,83 @@ export function validateFlow(input) {
         value.tokens > 0 || value.evidence.length === 0,
         'Empty tool output cannot declare primary evidence'
       );
-    if (n.type === 'cache')
+    if (n.type === 'cache') {
       demand(
-        ['evict', 'prefix'].includes(n.operation),
-        'Cache operation must be evict or prefix'
+        ['evict', 'prefix', 'system', 'tools'].includes(n.operation),
+        'Cache operation must be evict, prefix, system, or tools'
       );
+      if (n.operation === 'system' || n.operation === 'tools')
+        demand(
+          agentsById.get(n.agent).prefixLayout !== 'combined',
+          'Editing a single prefix layer requires a split layout'
+        );
+    }
+    demand(
+      n.buffered === undefined ||
+        (n.type === 'message' && typeof n.buffered === 'boolean'),
+      `${n.id}: buffered must be a message boolean`
+    );
+    if (n.deliveryTtl !== undefined) {
+      demand(
+        n.type === 'message' && n.buffered === true,
+        `${n.id}: deliveryTtl requires a buffered message`
+      );
+      bounded(
+        n.deliveryTtl,
+        'Delivery TTL',
+        0,
+        Number.MAX_SAFE_INTEGER - 3600000,
+        true
+      );
+    }
     if (n.type === 'message') {
       demand(agentIds.has(n.to), `${n.id}: unknown recipient`);
       demand(
         ['brief', 'full', 'summary'].includes(value.mode),
         'Invalid handoff mode'
       );
+      demand(
+        typeof value.requiresAck === 'boolean' &&
+          typeof value.replyRequired === 'boolean',
+        `${n.id}: requiresAck and replyRequired must be boolean`
+      );
+      if (n.replyTo !== undefined) {
+        identifier(n.replyTo, `${n.id}.replyTo`);
+        demand(
+          typeof n.replyOutcome === 'string' &&
+            ['completed', 'blocked', 'declined', 'cancelled'].includes(
+              n.replyOutcome
+            ),
+          `${n.id}: replyTo requires a terminal replyOutcome`
+        );
+      } else
+        demand(
+          n.replyOutcome === undefined,
+          `${n.id}: replyOutcome requires replyTo`
+        );
     }
+    if (n.receiptRecoveryDelay !== undefined) {
+      demand(
+        n.type === 'ack' &&
+          Array.isArray(n.acknowledges) &&
+          n.acknowledges.length > 0,
+        'receiptRecoveryDelay requires a message acknowledgement'
+      );
+      bounded(
+        n.receiptRecoveryDelay,
+        'Receipt recovery delay',
+        1,
+        3600000,
+        true
+      );
+    }
+    if (n.type === 'ack')
+      demand(
+        n.acknowledges === undefined ||
+          (Array.isArray(n.acknowledges) &&
+            n.acknowledges.every(id => typeof id === 'string')),
+        `${n.id}: acknowledges must be message IDs`
+      );
     if (value.reasoningTokens !== undefined)
       bounded(value.reasoningTokens, 'Task reasoning tokens', 0, 2000000, true);
     if (n.agentPool !== undefined) {
@@ -486,6 +594,36 @@ export function validateFlow(input) {
           source.poolRelease === node.id &&
           node.after.includes(source.id),
         `${node.id}: agentFrom must name its directly preceding pool model`
+      );
+    }
+  }
+  for (const node of nodes) {
+    if (node.type === 'ack') {
+      for (const id of node.acknowledges ?? []) {
+        const message = byId.get(id);
+        demand(
+          message?.type === 'message' && message.requiresAck,
+          `${node.id}: ${id} must be a message that requires acknowledgement`
+        );
+        demand(
+          message.to === node.agent && node.after.includes(id),
+          `${node.id}: acknowledgement must come from recipient ${message.to} after ${id}`
+        );
+      }
+    }
+    if (node.type === 'message' && node.replyTo !== undefined) {
+      const request = byId.get(node.replyTo);
+      demand(
+        request?.type === 'message' && request.replyRequired,
+        `${node.id}: replyTo must name a message that requires a reply`
+      );
+      demand(
+        node.agent === request.to && node.to === request.agent,
+        `${node.id}: reply must travel from the request recipient to its sender`
+      );
+      demand(
+        node.after.includes(request.id),
+        `${node.id}: reply must depend on ${request.id}`
       );
     }
   }

@@ -2,9 +2,11 @@
 //! or metadata. Walk-only by construction — this module never loads a grammar.
 mod cut;
 mod files;
+mod fit;
 mod listing;
 mod memo;
 mod probe;
+pub mod publish;
 pub mod selected;
 use cut::Move;
 use listing::Listing;
@@ -161,8 +163,8 @@ fn narrow_scope(query: &impl Listing) -> Option<Value> {
             limit: None,
             max_depth: std::num::NonZeroU64::MIN,
             operation: StructureSearchQueryTreeOperation::Tree,
-            page: std::num::NonZeroU64::MIN,
             path,
+            row_offset: None,
             scan_offset: None,
             snapshot: None,
             view: StructureSearchView::Details,
@@ -223,15 +225,16 @@ pub(super) fn listing_prefix(
         .unwrap_or_else(|| dir.to_string_lossy().into_owned())
 }
 
-/// The walk for this page: a continuation reuses the walk its first page
-/// stored when the listed entries are unchanged; otherwise walk now.
+/// The walk for this page: a continuation (`rowOffset` > 0) reuses the walk
+/// its window's first page stored when the listed entries are unchanged;
+/// otherwise walk now.
 fn walked(
-    page: usize,
+    row_offset: usize,
     snapshot: Option<&str>,
     policy: &str,
     walk: impl FnOnce() -> Result<Walked, ToolError>,
 ) -> Result<(std::sync::Arc<Walked>, bool), ToolError> {
-    if page > 1
+    if row_offset > 0
         && let Some(snapshot) = snapshot
         && let Some(stored) = memo::get(snapshot, policy)
     {

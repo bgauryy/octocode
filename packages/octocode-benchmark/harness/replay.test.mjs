@@ -62,6 +62,16 @@ test('one build against itself is the same; smaller pages that still reach every
   assert.equal(paged.cand.pages, 2);
 });
 
+test('the -- rows between windows of one file are layout, not evidence', () => {
+  const wide = [{ index: 0, data: { path: 'a.ts', content: '1\ta\n2\tb\n--\n9\tz' } }];
+  const narrow = [
+    { index: 0, data: { path: 'a.ts', content: '1\ta\n--' } },
+    { index: 0, data: { path: 'a.ts', content: '2\tb\n--\n9\tz' } },
+  ];
+  assert.deepEqual(missingFrom(evidenceOf(wide), evidenceOf(narrow)), []);
+  assert.ok(![...evidenceOf(wide).keys()].some(item => item.includes(' --')));
+});
+
 test('a candidate that drops one line fails, and the lost line is named', () => {
   const dropped = [1, 2, 3, 5, 6].map(n => `${n}\tline ${n}`).join('\n');
   const result = compare([page(lines(1, 6), 0)], [page(dropped, 0)]);

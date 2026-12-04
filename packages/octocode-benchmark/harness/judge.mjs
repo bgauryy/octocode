@@ -161,7 +161,7 @@ async function judgeOne(manifest, job, context) {
   if (dryRun) return { job, ok: true, status: `prompt written (${facts.length} facts)` };
   const env = { ...sessionEnv(), GITHUB_TOKEN: context.token, RUN_ID: `judge-p${pass}-${path.basename(out)}`, BENCH_GH_REAL: context.ghReal, BENCH_GH_LOG: path.join(passPath(manifest, pass), 'gh-judge-log.jsonl') };
   env.PATH = `${context.ghBin}${path.delimiter}${env.PATH}`;
-  const args = ['-p', prompt, '--model', manifest.models.judge, '--setting-sources', '', '--no-session-persistence', '--strict-mcp-config', '--add-dir', manifest.clones, '--tools', 'Bash', '--allowedTools', ...READ.map(command => `Bash(${command}:*)`), '--output-format', 'json'];
+  const args = ['-p', prompt, '--model', manifest.models.judge, '--setting-sources', '', '--no-session-persistence', '--disable-slash-commands', '--strict-mcp-config', '--add-dir', manifest.clones, '--tools', 'Bash', '--allowedTools', ...READ.map(command => `Bash(${command}:*)`), '--output-format', 'json'];
   const started = Date.now();
   let text = '';
   let cost;

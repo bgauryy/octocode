@@ -395,15 +395,15 @@ pub(super) fn filled_page(
     (first, taken): (usize, usize),
     budget: LineBudget,
     long_lines: Option<LongLines<'_>>,
+    gaps: super::Gaps<'_>,
 ) -> Option<Page> {
     long_lines?;
     let room = budget.line.min(budget.fill);
-    // Each line the page shows, and the long line it ends with, renders
-    // behind its gutter.
-    let gutters = (taken + 1).saturating_mul(budget.gutter);
-    let left = room.checked_sub(
-        octocode_runtime_base::response::cut::escaped_len(content.get(lines.clone())?) + gutters,
-    )?;
+    // Each line the page shows publishes as it renders, and the long line it
+    // ends with behind its gutter.
+    let shown = budget.rendered_lines(gaps, first, content.get(lines.clone())?)
+        + budget.gutter(gaps, first + taken);
+    let left = room.checked_sub(shown)?;
     if left == 0
         || MatchFirst::of(
             content,

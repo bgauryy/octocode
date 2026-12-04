@@ -65,7 +65,9 @@ export function evidenceOf(rows, { queries = [], replace = {}, ignore = ENVELOPE
         for (const line of item.split('\n')) {
           const numbered = NUMBERED.exec(line);
           if (numbered) add(`${q} line ${here}:${numbered[1]}\t${clean(numbered[2])}`);
-          else if (line.trim()) add(nth(`${q} text ${here} ${clean(line)}`));
+          // `--` separates two windows of one file: layout, not evidence (docs/TOOL_DATA_CONTRACT.md: pages count
+          // source rows, not the -- rows between windows), and where it falls moves with the page size.
+          else if (line.trim() && line.trim() !== '--') add(nth(`${q} text ${here} ${clean(line)}`));
         }
       } else if (key === 'patch' && typeof item === 'string') {
         for (const line of item.split('\n')) add(nth(`${q} patch ${here} ${clean(line)}`));

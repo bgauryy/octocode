@@ -133,6 +133,9 @@ fn summary(row: Value, target: Target<'_>) -> Value {
     if outdated {
         fields.shift_remove("outdated");
     }
+    if let Some(card) = fields.get_mut("scorecard") {
+        super::scorecard::brief(card);
+    }
     let sources = fields.shift_remove("sources");
     let related = fields.shift_remove("related");
     // The sentence keeps what no field of the summary row says, in its

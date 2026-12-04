@@ -52,6 +52,9 @@ pub fn verify(path: &str, source: &str) -> Result<Verified, VerifyError> {
         whitespace_only: view.whitespace_only,
         view_bytes: view.lines.iter().map(|line| line.text.len()).sum(),
     };
+    // A `\r` before a newline is a line ending, which each row of the view
+    // writes as `\n` alone: the tokens compare with the source read so.
+    let source = &source.replace("\r\n", "\n");
     let extension = octocode_engine::text::extension_of(path, true, "txt");
     let (true, Ok(lexed)) = (
         view.whitespace_only.is_none(),

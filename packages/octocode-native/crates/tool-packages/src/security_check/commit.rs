@@ -381,7 +381,6 @@ pub(super) fn apply(
     data: &mut Value,
     (owner, repo, sha): (&str, &str, &str),
     github: &Github,
-    brief: &Map<String, Value>,
     view: SecurityCheckView,
 ) -> Result<(), ArtifactError> {
     let contract =
@@ -480,7 +479,7 @@ pub(super) fn apply(
         );
     }
     if !github.others.is_empty() {
-        let mut row = brief.clone();
+        let mut row = Map::new();
         row.insert("operation".into(), json!("repository"));
         super::repository::name_in(&mut row, owner, repo);
         data["calls"]["repositoryAdvisories"] = Continuation::related_input(

@@ -18,8 +18,13 @@ mod packing;
 mod pagination;
 mod summary;
 
+/// A pull-request window that holds 2 chars of a file's patch beside its
+/// row's header (a two-char name, no line counts).
 fn patch_query(offset: usize) -> HistoryItemRequest {
-    with_window(patch_request(json!({"offset":offset})), 2)
+    with_window(
+        patch_request(json!({"offset":offset})),
+        header(&file("a.rs", "")) + 2,
+    )
 }
 
 fn patch_request(fields: serde_json::Value) -> HistoryItemRequest {
@@ -91,15 +96,27 @@ fn with_budget(mut query: HistoryItemRequest, page_chars: usize) -> HistoryItemR
     query
 }
 
-/// The smallest automatic page whose patch window holds `chars`: a test
-/// states the window it means, not the page share behind it.
-fn page_for_window(chars: usize) -> usize {
-    (1..)
-        .find(|page| patch_window(Some(*page)) >= chars)
-        .expect("a page holds every window")
+/// The response chars a patch window of a row at `page_chars` fills
+/// ([`patch_room`]: the row's whole share, counted as the text publishes).
+fn window_units(page_chars: Option<usize>) -> usize {
+    let mut query = window(json!({}));
+    query.auto_page_chars = page_chars;
+    patch_room(&query)
 }
 
-/// `query` at the page whose patch window is `chars`.
-fn with_window(query: HistoryItemRequest, chars: usize) -> HistoryItemRequest {
-    with_budget(query, page_for_window(chars))
+/// Response chars `text` takes inside a published JSON string: the unit a
+/// patch window is counted in.
+fn units(text: &str) -> usize {
+    octocode_engine::json_size::string_body_units(text)
+}
+
+/// `query` at the page whose patch window holds `units` response chars: a
+/// test states the window it means, each file row's header beside its text.
+fn with_window(query: HistoryItemRequest, units: usize) -> HistoryItemRequest {
+    with_budget(query, units)
+}
+
+/// Response chars a file's patch row takes besides its text, in a window.
+fn header(file: &Value) -> usize {
+    row_header_units(file)
 }

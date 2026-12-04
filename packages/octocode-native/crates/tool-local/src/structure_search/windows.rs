@@ -184,7 +184,7 @@ pub(super) fn ranked_window<Q: Listing>(
     }
     // A first window (no pin yet) is the ranking its shape last kept: a
     // repeat on an unchanged scope reads it instead of walking again.
-    let first = q.page() == 1 && q.scan_offset() == 0 && q.walk_offset() == 0;
+    let first = q.row_offset() == 0 && q.scan_offset() == 0 && q.walk_offset() == 0;
     let pin = match pinned(q) {
         Some(pin) => pin.to_owned(),
         None if first && q.snapshot().is_none() && serves_firsts() => {

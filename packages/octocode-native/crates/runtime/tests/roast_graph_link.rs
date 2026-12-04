@@ -610,7 +610,7 @@ async fn rows_of_a_file_with_a_hidden_value_keep_their_shown_ranges() {
     let fetched = call(
         &runtime,
         "localFetch",
-        json!({"path": workspace.workspace.join("a.js")}),
+        json!({"path": workspace.workspace.join("a.js"), "view": "content"}),
     )
     .await
     .expect("localFetch");

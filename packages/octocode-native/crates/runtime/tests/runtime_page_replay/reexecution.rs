@@ -16,9 +16,29 @@ fn env() -> Vec<(&'static str, String)> {
         .collect()
 }
 
+/// Rendered characters a match of [`source`] takes at most.
+const HIT_CHARS: usize = 128;
+
+/// The lines [`source`] writes: one search result holds them whole, so a
+/// later page replays or re-executes that one result.
+fn line_count() -> usize {
+    crate::support::hits_in_one_window(HIT_CHARS)
+}
+
+/// The page sizes each walk runs at: a tiny one and one a few times larger,
+/// both well under the fixture's one result.
+fn page_sizes() -> [usize; 2] {
+    [600, crate::support::FIXTURE_LIMITS.auto_page_chars / 8]
+}
+
+/// Every line number of [`source`], in order.
+fn every_line() -> Vec<u64> {
+    (1..=u64::try_from(line_count()).expect("lines")).collect()
+}
+
 /// Lines with multi-byte text, so every page boundary is Unicode-checked.
 fn source() -> String {
-    (0..120)
+    (0..line_count())
         .map(|index| {
             format!(
                 "needle ünïcødé 😀 {index} {}\n",
@@ -117,15 +137,11 @@ async fn an_unretained_replay_reexecutes_and_every_page_is_read_exactly_once() {
     let file = workspace.write("saved.txt", source());
     let pages = workspace.home.join("tmp/response-pages");
     let start = |chars: usize| json!({"queries":[{"path":file,"matchString":["needle"]}],"responseChars":chars});
-    for chars in [600, 3000] {
+    for chars in page_sizes() {
         let (_, retained, _) = walk(&workspace, start(chars), || {}).await;
         let (_, reexecuted, _) = walk(&workspace, start(chars), || evict(&pages)).await;
         let lines: Vec<u64> = reexecuted.iter().map(|(line, _)| *line).collect();
-        assert_eq!(
-            lines,
-            (1..=120).collect::<Vec<_>>(),
-            "every hit exactly once at {chars}"
-        );
+        assert_eq!(lines, every_line(), "every hit exactly once at {chars}");
         assert_eq!(
             reexecuted, retained,
             "a re-executed page is the page the replay held"
@@ -148,7 +164,7 @@ async fn a_rejected_row_rides_page_one_without_oversizing_it() {
             {"path":file,"matchString":["needle"],"bogusField":1}
         ],"responseChars":chars})
     };
-    for chars in [600, 3000] {
+    for chars in page_sizes() {
         let (first, retained, replayed_rejections) = walk(&workspace, start(chars), || {}).await;
         assert_eq!(
             rejected(&first),
@@ -175,11 +191,7 @@ async fn a_rejected_row_rides_page_one_without_oversizing_it() {
             "once over re-executed pages at {chars}"
         );
         let lines: Vec<u64> = reexecuted.iter().map(|(line, _)| *line).collect();
-        assert_eq!(
-            lines,
-            (1..=120).collect::<Vec<_>>(),
-            "every hit exactly once at {chars}"
-        );
+        assert_eq!(lines, every_line(), "every hit exactly once at {chars}");
         assert_eq!(reexecuted, retained, "replay and re-execution agree");
     }
 }
@@ -281,6 +293,87 @@ async fn a_reexecution_with_another_reuse_moment_is_not_stale() {
         seen[1].1[0]
             .as_str()
             .is_some_and(|moment| moment.ends_with('Z'))
+    );
+}
+
+/// A batch that names no `responseChars` pages at one automatic page per
+/// query (`page_model::automatic_page`): its first page holds more than one
+/// query's page, and its cursor carries the page it was cut at, so every
+/// later page re-executed after its saved response is evicted is the page
+/// the replay held, and each repository arrives once per row.
+#[tokio::test]
+async fn an_automatic_batch_page_reexecutes_at_the_page_it_was_cut_at() {
+    use octocode_runtime_base::response::page_model::automatic_page;
+    let window = crate::support::FIXTURE_LIMITS.auto_page_chars;
+    let server = wiremock::MockServer::builder().start().await;
+    // Each row about one and a half automatic pages: two rows outgrow the
+    // batch's two pages, so its reply pages by response pages.
+    let items: Vec<Value> = (0..10)
+        .map(|index| {
+            json!({
+                "full_name": format!("o/r{index}"), "name": format!("r{index}"),
+                "html_url": "https://x", "default_branch": "main",
+                "description": format!("{index} {}", "words ".repeat(window * 3 / 2 / 10 / 6)),
+            })
+        })
+        .collect();
+    wiremock::Mock::given(wiremock::matchers::path("/api/v3/search/repositories"))
+        .respond_with(octocode_test_support::mock_http::SearchIndex(items))
+        .mount(&server)
+        .await;
+    let workspace = Workspace::new();
+    let mut settings = env();
+    settings.push(("GITHUB_API_URL", format!("{}/api/v3", server.uri())));
+    let query = |keyword: &str| json!({"operation":"search","keywords":[keyword],"limit":10});
+    let start = json!({"queries":[query("one"), query("two")]});
+    let pages_dir = workspace.home.join("tmp/response-pages");
+    let mut walks = Vec::new();
+    for evicting in [false, true] {
+        let mut runtime = workspace.runtime(&settings);
+        let first = runtime
+            .run("first".into(), "ghSearchRepo".into(), start.clone())
+            .await
+            .expect("first page")
+            .structured_content
+            .into_value();
+        let chars = serde_json::to_string(&first)
+            .expect("serializes")
+            .encode_utf16()
+            .count();
+        assert!(
+            chars > window + window / 2,
+            "the first page ({chars} chars) fills the batch's {} automatic pages",
+            automatic_page(window, 2) / window
+        );
+        let mut seen: [(Vec<String>, Vec<Value>); 2] = Default::default();
+        reuse_facts(&first, &mut seen);
+        let mut next = first.pointer("/next/input").cloned();
+        assert!(next.is_some(), "the batch pages: {first}");
+        while let Some(input) = next {
+            runtime.close().await;
+            if evicting {
+                evict(&pages_dir);
+            }
+            runtime = workspace.runtime(&settings);
+            let output = runtime
+                .run("page".into(), "ghSearchRepo".into(), input)
+                .await
+                .unwrap_or_else(|error| panic!("a later page answers: {error:?}"))
+                .structured_content;
+            reuse_facts(&output, &mut seen);
+            next = output.pointer("/next/input").cloned();
+        }
+        runtime.close().await;
+        let repositories = (0..10)
+            .map(|index| format!("\"r{index}\""))
+            .collect::<Vec<_>>();
+        assert_eq!(seen[0].0, repositories, "row 0 once (evicting {evicting})");
+        assert_eq!(seen[1].0, repositories, "row 1 once (evicting {evicting})");
+        walks.push(seen.map(|(repositories, _)| repositories));
+    }
+    assert_eq!(
+        walks[0], walks[1],
+        "a re-executed page is the page the replay held"
     );
 }
 

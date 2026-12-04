@@ -40,7 +40,7 @@ async fn a_paged_outside_read_keeps_one_relative_identity_from_cli_to_mcp() {
     for repeats in [100, 500] {
         let long_line = "words 漢🙂 ".repeat(repeats);
         let file = outside.write(relative, format!("first\n{long_line}\nlast\n"));
-        let mut input = json!({"queries":[{"path":file}],"responseChars":budget});
+        let mut input = json!({"queries":[{"path":file,"view":"content"}],"responseChars":budget});
         let mut content = String::new();
         let mut pages = 0;
         loop {
@@ -179,16 +179,10 @@ async fn saved_local_pages_keep_relative_evidence_and_complete_the_same_scope_on
             let page = invoke(&runtime, channel, "structureSearch", input).await;
             for row in page["results"].as_array().expect("rows") {
                 let data = &row["data"];
-                for group in data["files"].as_array().expect("file groups") {
-                    assert_eq!(group["dir"], "nested/source");
-                    for entry in group["files"].as_array().expect("entries") {
-                        let entry = entry.as_str().expect("entry text");
-                        let name = entry.rsplit_once(" (").map_or(entry, |(name, _)| name);
-                        assert!(
-                            entries.insert(format!("nested/source/{name}")),
-                            "duplicate: {entry}"
-                        );
-                    }
+                // Entries are named from the listed path, stated once.
+                assert_eq!(data["path"], "nested/source", "{data}");
+                for path in crate::support::listed_paths(data, "nested/source") {
+                    assert!(entries.insert(path.clone()), "duplicate: {path}");
                 }
                 if let Some(next) = data.get("next").and_then(Value::as_object) {
                     for call in next.values() {

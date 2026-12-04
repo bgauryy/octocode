@@ -3,7 +3,7 @@
 use super::super::HistoryItemRequest;
 use super::super::inventory::*;
 use super::super::util::str_at;
-use super::super::window::patch_window;
+use super::super::window::patch_room;
 use super::hunks::history_patch_view;
 use crate::gh_get_history_item::gh_get_history_item_query;
 use octocode_runtime_base::response::pages::SpanFacts;
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 mod stream;
 
-use stream::{PatchStream, mark_patchless, window_end};
+use stream::{PatchStream, Stream, mark_patchless, window_end};
 
 /// A page of changed files sharing one patch char window.
 pub(in crate::gh_get_history_item) struct PatchPage {
@@ -32,10 +32,12 @@ pub(in crate::gh_get_history_item) struct PatchPage {
 }
 
 /// Shape a page of changed files. Patches are packed whole, in file order,
-/// into one char window over the page's concatenated patch stream: a window
+/// into one window over the page's concatenated patch stream: a window
 /// ends at the last file it holds whole, so small patches arrive complete;
 /// a file no window holds whole is cut, at the last line end the window
-/// holds. `offset` is the stream position, so the next window repeats the
+/// holds. The window's room ([`patch_room`]) counts the text as it
+/// publishes (escaped, in UTF-16 units); its positions count the stream's
+/// chars. `offset` is the stream position, so the next window repeats the
 /// same file page and completed files are not re-emitted. The first window
 /// also lists binary and empty files (metadata only).
 pub(in crate::gh_get_history_item) fn shape_patch_page(
@@ -45,10 +47,10 @@ pub(in crate::gh_get_history_item) fn shape_patch_page(
     shape_patch_page_reserving(files, query, 0)
 }
 
-/// [`shape_patch_page`] with `reserve` chars of the window left to other
-/// evidence the same row carries (a pull request's `fileSummary`), so the
-/// row still fits one response page. The window keeps at least a quarter
-/// of itself, so a walk always moves.
+/// [`shape_patch_page`] with `reserve` response chars of the window left to
+/// other evidence the same row carries (a pull request's `fileSummary`), so
+/// the row still fits one response page. The window keeps at least a
+/// quarter of itself, so a walk always moves.
 pub(in crate::gh_get_history_item) fn shape_patch_page_reserving(
     files: Vec<Value>,
     query: &HistoryItemRequest,
@@ -75,7 +77,7 @@ pub(in crate::gh_get_history_item) fn shape_patch_page_reserving(
     let offset = gh_get_history_item_query::char_offset(query)
         .unwrap_or(0)
         .min(total);
-    let share = patch_window(query.auto_page_chars);
+    let share = patch_room(query);
     let window = share.saturating_sub(reserve).max(share / 4).max(1);
     // The first window also lists every patch-less file of the page as a
     // metadata row on the same response page: a window that would push the
@@ -96,7 +98,17 @@ pub(in crate::gh_get_history_item) fn shape_patch_page_reserving(
             Some(start)
         })
         .collect::<Vec<_>>();
-    let end = window_end(&views, &starts, &lengths, offset, window);
+    let headers = files.iter().map(row_header_units).collect::<Vec<_>>();
+    let end = window_end(
+        &Stream {
+            views: &views,
+            starts: &starts,
+            lengths: &lengths,
+            headers: &headers,
+        },
+        offset,
+        window,
+    );
     // A file whose patch runs past the window's end leaves the stream to
     // continue there.
     let stream_window = SpanFacts::window("chars", offset, end.saturating_sub(offset), total);
@@ -121,6 +133,16 @@ pub(in crate::gh_get_history_item) fn shape_patch_page_reserving(
         stream: stream_window,
         clipped,
     }
+}
+
+/// Response chars a changed file's patch row takes besides its patch text:
+/// its compact header and the comma before it, as the row publishes.
+pub(in crate::gh_get_history_item) fn row_header_units(file: &Value) -> usize {
+    let mut row = file_metadata(file);
+    row["patch"] = json!("");
+    remove_nulls(&mut row);
+    compact_file_header(&mut row);
+    octocode_engine::json_size::utf16_units(&row).unwrap_or(0) + 1
 }
 
 /// The patch view of every file of a page (`None`: GitHub sent no patch),

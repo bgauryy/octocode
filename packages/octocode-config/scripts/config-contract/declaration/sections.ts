@@ -74,8 +74,7 @@ export const sections: ContractInput['sections'] = {
         values: ['default', 'full', 'local', 'github'],
         description:
           'Which tools the octocode-mcp MCP server lists. default: the other tool settings decide, as without a preset. full: every released tool that can run here (clasify needs its key, ghCloneRepo persistent storage). local: the local filesystem tools only (localSearch, structureSearch, astSearch, localFetch, lspSearch), so nothing leaves the machine. github: the GitHub readers only (ghSearchRepo, ghSearchCode, ghStructure, ghGetFileContent, ghSearchHistory, ghGetHistoryItem). Any preset but default ignores tools.enabled, tools.disabled, local.enabled, tools.enableClone and tools.enableSecurity, with a warning for each one set. The CLI ignores this setting. Restart MCP after changing it.',
-        notes:
-          'Home-only, so a repository cannot choose a preset.',
+        notes: 'Home-only, so a repository cannot choose a preset.',
         env: {
           name: 'OCTOCODE_TOOLS_PRESET',
           dotenv: 'home',
@@ -113,7 +112,7 @@ export const sections: ContractInput['sections'] = {
         type: 'boolean',
         default: false,
         description:
-          'Expose securityCheck through MCP: it asks OSV (api.osv.dev, operated by Google) about packages, sending each public package name and version it checks. Off, MCP leaves it out and sends nothing. The CLI always offers it, and a CLI call sends the package name to OSV only when you run it. Restart MCP after changing this setting.',
+          'Expose securityCheck through MCP: it asks OSV (api.osv.dev, operated by Google) about packages, sending each public package name and version it checks, and deps.dev (api.deps.dev, operated by Google) for the OpenSSF Scorecard of a repository GitHub reports as public, sending its github.com/<owner>/<repo> name. Off, MCP leaves it out and sends nothing. The CLI always offers it, and a CLI call sends the package name to OSV only when you run it. Restart MCP after changing this setting.',
         notes:
           'Home-only, so a repository can turn it off for MCP but cannot turn it on.',
         env: {
@@ -197,7 +196,7 @@ export const sections: ContractInput['sections'] = {
         type: 'boolean',
         default: false,
         description:
-          "Mask email addresses in GitHub tool results, such as commit authors, and in sources clasify captures. Local tool results keep them.",
+          'Mask email addresses in GitHub tool results, such as commit authors, and in sources clasify captures. Local tool results keep them.',
         env: {
           name: 'OCTOCODE_REDACT_EMAILS',
           dotenv: 'home',
@@ -215,11 +214,20 @@ export const sections: ContractInput['sections'] = {
           workspaceNarrowsTo: 'true',
         },
       },
+      minifyDefault: {
+        type: 'boolean',
+        default: false,
+        description:
+          'false: a localFetch or ghGetFileContent read that omits view is served exact, to quote. true: it is minified instead: comments and spare whitespace stripped, source line numbers kept, and each such row says minified: true; a matchString read still searches the exact source and is served exact when minifying would change a match. view: content or compact always wins.',
+        env: {
+          name: 'OCTOCODE_MINIFY_DEFAULT',
+        },
+      },
       mcpResult: {
         type: 'enum',
-        values: ['json', 'text'],
+        values: ['json', 'text', 'yaml'],
         description:
-          'Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{"tool","input"}` call), which a client must not parse as JSON.',
+          'Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{"tool","input"}` call), which a client must not parse as JSON; yaml sends the JSON result\'s same tree as YAML, multi-line text as literal blocks without escapes.',
         env: {
           name: 'OCTOCODE_MCP_RESULT',
           normalize: 'lower',

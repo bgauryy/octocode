@@ -266,8 +266,16 @@ impl Blob<'_> {
             .collect()
     }
 
-    /// The `found` keyword lines, scored against the goal.
-    pub(super) fn hits(&self, found: Vec<Found>, needles: &[String], goal: &str) -> Vec<Hit> {
+    /// The `found` keyword lines, scored against the goal; a line holds
+    /// every term when it holds each of `all` and, when `any` is set, one
+    /// of `any`.
+    pub(super) fn hits(
+        &self,
+        found: Vec<Found>,
+        needles: &[String],
+        (all, any): (&[String], &[String]),
+        goal: &str,
+    ) -> Vec<Hit> {
         let terms = goal_terms(goal, needles, &self.lowered);
         found
             .into_iter()
@@ -276,7 +284,8 @@ impl Blob<'_> {
                 Hit {
                     index,
                     at,
-                    every: needles.iter().all(|needle| line.contains(needle.as_str())),
+                    every: all.iter().all(|term| line.contains(term.as_str()))
+                        && (any.is_empty() || any.iter().any(|term| line.contains(term.as_str()))),
                     score: hit_score(
                         &self.lowered,
                         index,

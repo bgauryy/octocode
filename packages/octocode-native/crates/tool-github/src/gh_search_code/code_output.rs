@@ -1,5 +1,6 @@
 use super::leads::{hits_read, unlisted_read};
 use super::{GhSearchCodeQuery, GhSearchCodeQueryMatchInItem, Withholds};
+use octocode_contract_types::GhGetFileContentQuery;
 use octocode_github::{CodeSearchItem, ProviderError};
 use octocode_runtime_base::security::scan::ContentScan;
 use serde_json::{Value, json};
@@ -22,7 +23,10 @@ pub(super) use line_plan::{LinePlan, Resolution};
 
 /// The page's required reads of unresolved source, and what its lines show.
 pub(super) struct PageReads {
-    pub(super) hits: Vec<Value>,
+    /// The reads of the hit lines rows leave unlisted or unresolved, in row
+    /// order: the page offers them in `readHits` calls
+    /// ([`super::page_facts::add_reads`]).
+    pub(super) hits: Vec<GhGetFileContentQuery>,
     /// Secret-shaped values the page's lines show as placeholders.
     pub(super) redacted: usize,
     /// Rows the path policy withholds ([`withheld_row`]): path only.
@@ -76,32 +80,55 @@ fn numbered_matches(lines: &[String]) -> Vec<Value> {
 /// output gate judges field by field, which the response stage then states
 /// as line-first outline strings
 /// (`"<line>\t<kind> <symbolName> (end N)"`), the form localSearch lists
-/// its declarations in.
-pub(super) fn declared_rows(declared: &[super::lines::Declared]) -> Vec<Value> {
-    let mut listed = declared
-        .iter()
-        .map(|declared| {
-            (
-                declared.line,
-                declared.end_line,
-                &declared.kind,
-                &declared.name,
-            )
-        })
-        .collect::<Vec<_>>();
-    listed.sort_unstable();
-    listed.dedup();
-    listed
+/// its declarations in. One that starts on a line the row lists (`lines`,
+/// numbered and ascending) states only what that line does not: its kind,
+/// start and end (`"<line>\t<kind>  (end N)"`), since its name is on that
+/// line. Declarations that share a start line keep their names: which of the
+/// line's names each declares is not on the line.
+pub(super) fn declared_rows(declared: &[super::lines::Declared], lines: &[String]) -> Vec<Value> {
+    distinct_declarations(declared)
         .into_iter()
-        .map(|(line, end_line, kind, name)| {
-            json!({
-                "symbolName": name,
-                "kind": kind,
-                "line": line,
-                "endLine": end_line,
-            })
+        .map(|(own, shared)| declaration_row(own, shared || !lists_line(lines, own.line)))
+        .collect()
+}
+
+/// A row's declarations ([`declared_rows`]) once each, by line, and whether
+/// another starts on the same line.
+pub(super) fn distinct_declarations(
+    declared: &[super::lines::Declared],
+) -> Vec<(&super::lines::Declared, bool)> {
+    let key =
+        |own: &super::lines::Declared| (own.line, own.end_line, own.kind.clone(), own.name.clone());
+    let mut distinct = declared.iter().collect::<Vec<_>>();
+    distinct.sort_unstable_by_key(|own| key(own));
+    distinct.dedup_by_key(|own| key(own));
+    (0..distinct.len())
+        .map(|at| {
+            let line = distinct[at].line;
+            let shared = (at > 0 && distinct[at - 1].line == line)
+                || distinct.get(at + 1).is_some_and(|next| next.line == line);
+            (distinct[at], shared)
         })
         .collect()
+}
+
+/// One declaration as its row states it: with its name, or (`named` false)
+/// by its kind, start and end alone.
+pub(super) fn declaration_row(declared: &super::lines::Declared, named: bool) -> Value {
+    json!({
+        "symbolName": if named { declared.name.as_str() } else { "" },
+        "kind": declared.kind,
+        "line": declared.line,
+        "endLine": declared.end_line,
+    })
+}
+
+/// Whether `lines` (numbered `"<line>\t<text>"`, ascending) list source
+/// line `line`.
+pub(super) fn lists_line(lines: &[String], line: u32) -> bool {
+    lines
+        .binary_search_by_key(&line, |entry| super::cut::number(entry))
+        .is_ok()
 }
 
 pub(super) fn shape_files(
@@ -169,18 +196,30 @@ pub(super) fn shape_files(
                     // `matches` lists none.
                     if !declared.is_empty() && (query.fields.is_empty() || picks(query, "matches"))
                     {
-                        row.insert("declarations".into(), Value::Array(declared_rows(declared)));
+                        row.insert(
+                            "declarations".into(),
+                            Value::Array(declared_rows(declared, lines)),
+                        );
                     }
                     row.insert("matches".into(), Value::Array(numbered_matches(lines)));
-                    // Only a listing with context needs to say which lines are
-                    // hits; a `matchedLines` pick states them anyway.
-                    if lines.len() > matched.len() || picks(query, "matchedLines") {
-                        row.insert("matchedLines".into(), json!(matched));
+                    let unlisted = resolution.unlisted.get(at).cloned().flatten();
+                    // A cut row states every hit's line number, listed or
+                    // left to its read: the numbers need no call (stored
+                    // sessions followed 0 of 314 reads). Else only a listing
+                    // with context needs to say which lines are hits; a
+                    // `matchedLines` pick states them anyway.
+                    match &unlisted {
+                        Some(unlisted) => {
+                            row.insert("matchedLines".into(), json!(unlisted.hits()));
+                        }
+                        None if lines.len() > matched.len() || picks(query, "matchedLines") => {
+                            row.insert("matchedLines".into(), json!(matched));
+                        }
+                        None => {}
                     }
                     // A cut row states how many hits its file holds, and its
                     // read lists the rest; complete lines already carry the
                     // count.
-                    let unlisted = resolution.unlisted.get(at).copied().flatten();
                     if unlisted.is_some() {
                         row.insert("matchCount".into(), json!(total));
                     }
@@ -331,8 +370,17 @@ pub(super) fn files(
         match_in, keywords, ..
     } = query;
     let path_only = !match_in.contains(&GhSearchCodeQueryMatchInItem::Content);
-    let terms =
-        super::ranking::terms(&keywords.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+    let terms = super::ranking::terms(
+        &keywords
+            .iter()
+            .map(ToString::to_string)
+            .chain(
+                super::query::alternatives(query)
+                    .into_iter()
+                    .map(str::to_owned),
+            )
+            .collect::<Vec<_>>(),
+    )?;
     let mut groups: Vec<super::ranking::Group> = Vec::new();
     let mut group_indices = HashMap::new();
     for item in items {

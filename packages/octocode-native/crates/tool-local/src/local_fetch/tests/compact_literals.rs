@@ -38,15 +38,10 @@ fn compact_yaml_preserves_values_and_exact_source_numbers() {
         ] {
             let result = fetch(&qj(&path, fields), &Paths(t.0.clone()));
             assert!(result.error.is_none(), "{result:?}");
+            // A format kept as it is is served exact, and the row says
+            // nothing of minifying: no `minified`, no `viewFallback`.
             assert_eq!(result.view, None, "{extension}");
-            assert_eq!(
-                result
-                    .view_fallback
-                    .as_ref()
-                    .map(|fallback| fallback.reason.as_str()),
-                Some(octocode_syntax::minify::apply::AS_IS_REASON),
-                "{extension}"
-            );
+            assert_eq!(result.view_fallback, None, "{extension}");
             assert_eq!(
                 result.content.as_deref(),
                 Some(expected.as_str()),

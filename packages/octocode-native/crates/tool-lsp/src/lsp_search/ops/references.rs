@@ -23,6 +23,7 @@ impl Operation<'_, '_> {
             (self.path, self.line, self.character),
         )
         .await?;
+        self.scope.cite_withheld(withheld.uris());
         let recovered = recover_aliases(
             self.client,
             self.sources,
@@ -161,6 +162,12 @@ impl Operation<'_, '_> {
             .collect::<Vec<_>>();
         super::super::roles::assign_roles(&mut found, self.sources, self.cancel, Some(self.client))
             .await?;
+        // A files view lists no site to mark.
+        let dispatch = if lsp_search_query::view(query) == "files" {
+            None
+        } else {
+            self.dispatch().await?
+        };
         let mut row = salted_locations(
             self.query,
             self.sources,
@@ -170,6 +177,7 @@ impl Operation<'_, '_> {
             importers.as_ref().and_then(Importers::digest),
             self.budget,
             self.security,
+            dispatch.as_ref(),
         )
         .await;
         if !later_window {
@@ -374,4 +382,36 @@ fn disclose_withheld(
             withheld.listed(paths)
         )],
     );
+}
+
+impl<'a> Operation<'a, '_> {
+    /// What tells a reference that reaches the anchor through an interface
+    /// or abstract method it implements ([`super::super::through`]): the
+    /// anchor's declaration, read from its file when the anchor is one, else
+    /// the server's definition at the anchor. `None` when the anchor is no
+    /// such method (an import binding never is), or its definition fails.
+    async fn dispatch(
+        &mut self,
+    ) -> Result<Option<super::super::through::Dispatch<'a>>, LspFailure> {
+        use super::super::through::{AnchorBinding, Place, anchor_binding};
+        let anchor = (self.path, self.line, self.character);
+        let anchors = match anchor_binding(self.sources, self.cancel, anchor).await? {
+            AnchorBinding::Declared(place) => vec![place],
+            AnchorBinding::Import => return Ok(None),
+            AnchorBinding::Use => match self.location_request(LocationRequest::Definition).await {
+                Ok(found) => found
+                    .iter()
+                    .map(|target| Place::of_uri(&target.uri, target.range.start.line))
+                    .collect::<Vec<_>>(),
+                Err(failure) if failure.is_cancelled() => return Err(failure),
+                Err(_) => return Ok(None),
+            },
+        };
+        let parts: (
+            &'a NativeLspClient,
+            &'a octocode_lsp::client::SnippetReadPolicy,
+            &'a dyn CancellationCheck,
+        ) = (self.client, self.snippet_policy, self.cancel);
+        super::super::through::Dispatch::for_anchor(parts, self.sources, anchors).await
+    }
 }

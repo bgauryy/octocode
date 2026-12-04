@@ -2,8 +2,8 @@
 use crate::local_search::local_search_query;
 
 use super::super::enclosing::{
-    DECLARATION_FIELD_CHARS, ENCLOSING_FIELD_CHARS, ENCLOSING_RESERVE_CHARS, Outline, listed_chars,
-    outlined_language,
+    DECLARATION_FIELD_CHARS, DECLARATIONS_FIELD_CHARS, ENCLOSING_FIELD_CHARS,
+    ENCLOSING_RESERVE_CHARS, Outline, listed_chars, outlined_language,
 };
 use super::super::local_search_query::shows_span_columns;
 use super::entries::{FILE_ENTRY_CHARS, row_chars};
@@ -39,10 +39,10 @@ pub(super) struct PageCosts {
 /// them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FilePrice {
-    /// The owner of each hit line inside a declaration, with the
-    /// declaration the hit declares, by line (a line outside every
-    /// declaration that declares none has none, as has every line of a file
-    /// without an outline).
+    /// What each hit names, by line and byte: the declarations it lists in
+    /// its file entry's `declarations` and which of them it names (a line
+    /// outside every declaration that declares none names nothing, as does
+    /// every line of a file without an outline).
     Owners(Arc<HashMap<(u32, u32), Owner>>),
     /// The file could not be read for its outline: its rows reserve
     /// [`ENCLOSING_RESERVE_CHARS`] each.
@@ -51,36 +51,68 @@ pub(crate) enum FilePrice {
 
 impl FilePrice {
     /// The names of `file`'s hit rows by its `outline` (`None`: it has
-    /// none), each with the declarations holding it. A row's owner is the one [`annotate_enclosing`](crate::local_search::enclosing::annotate_enclosing) names it by,
-    /// except that a declaration search names only its declaring rows (and
-    /// a merged context block lists each owner once, with one index per
-    /// hit): charging every hit row its owner whole bounds those pages from
-    /// above.
+    /// none), as [`annotate_enclosing`](crate::local_search::enclosing::annotate_enclosing)
+    /// lists them: a row names its owner, after the declarations holding it
+    /// (outermost first), then the declaration its hit declares. A
+    /// declaration search (`declaring`) names the owners of its declaring
+    /// rows only. A merged context block lists each owner once, with one
+    /// index per hit: charging each of its hits as a row of its own bounds
+    /// those pages from above.
     pub(crate) fn of(
         file: &octocode_engine::types::TextSearchFile,
         outline: Option<&Outline>,
+        declaring: Option<&str>,
     ) -> Self {
         Self::Owners(Arc::new(
             outline
                 .map(|outline| {
+                    let mut labels = HashMap::<usize, u32>::new();
+                    let mut listed_at = |index: usize| {
+                        let chars = *labels.entry(index).or_insert_with(|| {
+                            outline.label(index).map_or(0, |declaration| {
+                                saturating_u32(listed_chars(&declaration))
+                            })
+                        });
+                        (saturating_u32(index), chars)
+                    };
                     file.matches
                         .iter()
                         .filter_map(|matched| {
                             let at = (matched.line, matched.byte_offset);
-                            // The owner and the declarations holding it.
-                            let enclosing = outline.owner(at.0, at.1).map_or(0, |owner| {
-                                ENCLOSING_FIELD_CHARS
-                                    + outline.chain(owner).iter().map(listed_chars).sum::<usize>()
-                            });
-                            // The declaration the hit declares.
+                            let named = declaring
+                                .is_none_or(|symbol| outline.declares(symbol, matched.line));
+                            let chain = outline
+                                .owner(at.0, at.1)
+                                .filter(|_| named)
+                                .map(|owner| outline.chain_indexes(owner))
+                                .unwrap_or_default();
                             let declared = outline
                                 .declared(at.0, at.1, matched.match_len)
-                                .and_then(|index| outline.label(index))
-                                .map_or(0, |declaration| {
-                                    DECLARATION_FIELD_CHARS + listed_chars(&declaration)
-                                });
-                            let full = enclosing + declared;
-                            (full > 0).then_some((at, Owner { full }))
+                                .filter(|index| outline.label(*index).is_some());
+                            let mut listed = chain
+                                .iter()
+                                .map(|index| listed_at(*index))
+                                .collect::<Vec<_>>();
+                            let enclosing = listed.len().checked_sub(1);
+                            let declared = declared.map(|index| {
+                                let key = saturating_u32(index);
+                                listed.iter().position(|(known, _)| *known == key).unwrap_or_else(
+                                    || {
+                                        listed.push(listed_at(index));
+                                        listed.len() - 1
+                                    },
+                                )
+                            });
+                            (!listed.is_empty()).then(|| {
+                                (
+                                    at,
+                                    Owner {
+                                        listed: listed.into_boxed_slice(),
+                                        enclosing,
+                                        declared,
+                                    },
+                                )
+                            })
                         })
                         .collect()
                 })
@@ -91,10 +123,20 @@ impl FilePrice {
     /// Bytes this price keeps, as a stored scan weighs it.
     pub(crate) fn weight(&self) -> usize {
         match self {
-            Self::Owners(owners) => owners.len() * std::mem::size_of::<((u32, u32), Owner)>(),
+            Self::Owners(owners) => owners
+                .values()
+                .map(|owner| {
+                    std::mem::size_of::<((u32, u32), Owner)>()
+                        + owner.listed.len() * std::mem::size_of::<(u32, u32)>()
+                })
+                .sum(),
             Self::Unread => 0,
         }
     }
+}
+
+fn saturating_u32(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
 }
 
 /// Outlines `files` (by index) for a page cut and prices their rows'
@@ -150,33 +192,91 @@ impl<'p> NamePricing<'p> {
     }
 }
 
-/// A hit row's enclosing declaration, and the one it declares, as the page
-/// cut prices them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What one hit row names, as the page cut prices it: the declarations it
+/// lists in its file entry's `declarations`, in the order it lists them,
+/// and which of them its `enclosing` and `declaration` name.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Owner {
-    /// Serialized complete declarations, carried by every matching row.
-    pub(super) full: usize,
+    /// Each declaration the row lists, by its index in the file's outline,
+    /// with the chars it takes there ([`listed_chars`]): the owner's chain,
+    /// outermost first, then the declaration the hit declares.
+    pub(super) listed: Box<[(u32, u32)]>,
+    /// Where in `listed` the row's owner sits, when it names one.
+    pub(super) enclosing: Option<usize>,
+    /// Where in `listed` the declaration its hit declares sits.
+    pub(super) declared: Option<usize>,
 }
 
 /// What a hit row's enclosing name adds to a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RowName {
+pub(super) enum RowName<'a> {
     /// The row carries no name.
     None,
     /// A row of a file the cut has not outlined (or could not read):
     /// [`ENCLOSING_RESERVE_CHARS`].
     Reserved,
-    /// The complete declaration.
-    Owned(Owner),
+    /// The declarations the row names, as its file entry lists them.
+    Owned(&'a Owner),
 }
 
-impl RowName {
-    pub(super) fn chars(self) -> usize {
-        match self {
-            Self::None => 0,
-            Self::Reserved => *ENCLOSING_RESERVE_CHARS,
-            Self::Owned(owner) => owner.full,
+/// The declarations one file entry of a page lists so far, in the order it
+/// lists them (by outline index), as
+/// [`annotate_enclosing`](crate::local_search::enclosing::annotate_enclosing)
+/// lists them: a row names a declaration the entry lists already by its
+/// index, and lists every other one after the entry's last. So a page is
+/// charged each declaration once per file entry, and each row the index
+/// that names it, as the page publishes them.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Listed(Vec<u32>);
+
+impl Listed {
+    /// Chars `name` adds to the file entry that lists `self` so far.
+    pub(super) fn chars(&self, name: RowName<'_>) -> usize {
+        match name {
+            RowName::None => 0,
+            RowName::Reserved => *ENCLOSING_RESERVE_CHARS,
+            RowName::Owned(owner) => self.priced(owner).0,
         }
+    }
+
+    /// [`Self::chars`], listing what `name` lists after the entry's last.
+    pub(super) fn charge(&mut self, name: RowName<'_>) -> usize {
+        match name {
+            RowName::Owned(owner) => {
+                let (chars, mut added) = self.priced(owner);
+                self.0.append(&mut added);
+                chars
+            }
+            name => self.chars(name),
+        }
+    }
+
+    /// Chars `owner` adds, and the declarations it lists after the last.
+    fn priced(&self, owner: &Owner) -> (usize, Vec<u32>) {
+        let mut added = Vec::new();
+        let mut chars = 0usize;
+        let mut positions = Vec::with_capacity(owner.listed.len());
+        for (index, listed) in &owner.listed {
+            let position = match self.0.iter().chain(&added).position(|known| known == index) {
+                Some(position) => position,
+                None => {
+                    added.push(*index);
+                    chars += *listed as usize;
+                    self.0.len() + added.len() - 1
+                }
+            };
+            positions.push(position);
+        }
+        if self.0.is_empty() && !added.is_empty() {
+            chars += DECLARATIONS_FIELD_CHARS;
+        }
+        let index_chars = |at: Option<usize>, field: usize| {
+            at.and_then(|at| positions.get(at))
+                .map_or(0, |position| field + super::entries::digits(*position as u64))
+        };
+        chars += index_chars(owner.enclosing, ENCLOSING_FIELD_CHARS)
+            + index_chars(owner.declared, DECLARATION_FIELD_CHARS);
+        (chars, added)
     }
 }
 
@@ -250,14 +350,14 @@ impl PageCosts {
         index: usize,
         file: &octocode_engine::types::TextSearchFile,
         matched: &octocode_engine::types::TextSearchMatch,
-    ) -> RowName {
+    ) -> RowName<'_> {
         if !self.shows_names {
             return RowName::None;
         }
         match self.owners.get(&index) {
             Some(FilePrice::Owners(owners)) => owners
                 .get(&(matched.line, matched.byte_offset))
-                .map_or(RowName::None, |owner| RowName::Owned(*owner)),
+                .map_or(RowName::None, RowName::Owned),
             Some(FilePrice::Unread) => RowName::Reserved,
             None if outlined_language(std::path::Path::new(&file.path)) => RowName::Reserved,
             None => RowName::None,

@@ -1,14 +1,12 @@
 //! One listing walk's rows and what the walk saw beside them.
-use super::cut::{Cut, TimeWindow, page_ranges};
+use super::cut::{Cut, TimeWindow};
 use super::memo;
 use super::probe::Uncovered;
-use super::rows::{self, Row, Tally};
+use super::rows::{Row, Tally};
 use super::walk_policy::WalkLeft;
 use octocode_contract_types::StructureSearchView;
 use serde_json::{Value, json};
-use std::borrow::Cow;
 use std::mem::size_of;
-use std::ops::Range;
 
 /// One listing walk: its rows in listing order (cut to `limit`) and
 /// what the walk saw beside them.
@@ -19,28 +17,21 @@ pub(super) struct Walked {
     /// stored walk's continuation pages reuse it instead of hashing every
     /// row again.
     pub(super) rows_digest: std::sync::OnceLock<String>,
-    /// The page cut its first page made, with what it was cut for.
-    page_cut: std::sync::OnceLock<(PageCut, Vec<Range<usize>>)>,
     /// The proof of the directories and rule files of a listing kept whole
     /// ([`super::windows`]), which its pages share instead of `walked_dirs`.
     pub(super) dirs: Option<octocode_engine::stamp::Proof>,
 }
 
-/// Everything beside its rows that a walk's page cut depends on.
+/// How a walk's pages name their rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PageCut {
+pub(super) struct PageForm {
     /// The listed path as group headers spell it.
     pub(super) prefix: String,
+    /// The page lists its entries flat ([`super::rows::lists_flat`]): the listed
+    /// path as their row paths spell it, and the root they are named from
+    /// outside the workspace ([`super::flat_prefix`]).
+    pub(super) flat: Option<(String, Option<std::path::PathBuf>)>,
     pub(super) view: StructureSearchView,
-    /// Each file's entry reserves the detail fields a page adds.
-    pub(super) deferred_detail: bool,
-    /// The page lists its entries flat ([`rows::lists_flat`]): the listed
-    /// path as their row paths spell it ([`super::flat_prefix`]).
-    pub(super) flat: Option<String>,
-    /// Serialized chars a page holds.
-    pub(super) budget: usize,
-    /// Rows a page holds, when capped.
-    pub(super) limit: Option<usize>,
 }
 
 /// What proves a listing beyond its rows and directories: what a `testCode` scope,
@@ -168,35 +159,6 @@ impl Walked {
         self.dirs.is_some() && self.rows.iter().all(|row| row.stamp.is_none())
     }
 
-    /// The row ranges of each page under `cut`. The cut of a walk's first
-    /// page is kept for its later pages; any other is computed and not kept.
-    pub(super) fn pages(&self, cut: PageCut) -> Cow<'_, [Range<usize>]> {
-        let compute = |cut: &PageCut| {
-            #[cfg(test)]
-            COST_PASSES.with(|passes| passes.set(passes.get() + 1));
-            page_ranges(
-                &rows::costs(
-                    &self.rows,
-                    &cut.prefix,
-                    cut.view,
-                    cut.deferred_detail,
-                    cut.flat.as_deref(),
-                ),
-                cut.budget,
-                cut.limit,
-            )
-        };
-        let (kept, pages) = self.page_cut.get_or_init(|| {
-            let pages = compute(&cut);
-            (cut.clone(), pages)
-        });
-        if *kept == cut {
-            Cow::Borrowed(pages)
-        } else {
-            Cow::Owned(compute(&cut))
-        }
-    }
-
     /// The heap this walk holds: the capacity of its row table and of every
     /// string in it, and what it keeps beside the rows.
     pub(super) fn weight(&self) -> usize {
@@ -208,15 +170,11 @@ impl Walked {
                 + row.name.capacity()
                 + row.source.capacity()
         };
-        let cut = self.page_cut.get().map_or(0, |(cut, pages)| {
-            cut.prefix.capacity() + pages.capacity() * size_of::<Range<usize>>()
-        });
         size_of::<Self>()
             + self.rows.capacity() * size_of::<Row>()
             + self.rows.iter().map(row).sum::<usize>()
             + self.meta.weight()
             + self.rows_digest.get().map_or(0, String::capacity)
-            + cut
     }
 }
 
@@ -311,7 +269,6 @@ impl Walked {
             rows,
             meta,
             rows_digest: std::sync::OnceLock::new(),
-            page_cut: std::sync::OnceLock::new(),
             dirs,
         }
     }
@@ -326,13 +283,13 @@ impl Walked {
         })
     }
 
-    /// Where this page cuts the listing. An early-exit walk that found one
-    /// more match than the limit has more; only a full walk knows the total.
-    /// `prefix` is the listed path as the response spells it.
+    /// Where this page cuts the listing: it lists the window's rows from
+    /// `offset` (the query's `rowOffset`) to `end`. An early-exit walk that
+    /// found one more match than the limit has more; only a full walk knows
+    /// the total. `prefix` is the listed path as the response spells it.
     pub(super) fn cut(
         &self,
-        page: usize,
-        pages: usize,
+        (offset, end): (usize, usize),
         requested: usize,
         early_exit: bool,
         (scan_offset, walk_offset): (usize, u32),
@@ -346,8 +303,8 @@ impl Walked {
             meta.available > scan_offset.saturating_add(requested)
         };
         Cut {
-            page,
-            total_pages: pages.max(1),
+            offset,
+            end,
             total: self.rows.len(),
             requested,
             available: meta.available,
@@ -369,17 +326,6 @@ impl Walked {
             pins_through: meta.pins_through.clone(),
         }
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    static COST_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Times this thread priced a walk's rows.
-#[cfg(test)]
-pub(super) fn cost_passes() -> usize {
-    COST_PASSES.with(std::cell::Cell::get)
 }
 
 /// Set a page's warnings: `cut`'s own (`warnings`). The query's notes

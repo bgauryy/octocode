@@ -59,9 +59,10 @@ async fn capped_compare_with_a_path_leads_to_the_path_history() {
         data["warnings"].to_string().contains("lib/late.rs"),
         "{data}"
     );
-    // The range's commit list is not path-scoped: a file read pages it
-    // apart (none shown; `aheadBy` counts it once, no empty page block
-    // repeats it), and its page names each commit by its headline.
+    // A file read pages the range's commits apart (none shown; `aheadBy`
+    // counts them once, no empty page block repeats it), scoped by the same
+    // `include`: the page lists the commits that change the path, each by
+    // its headline (the first commit alone changes it here).
     assert!(data.get("commits").is_none(), "{data}");
     assert_eq!(data["aheadBy"], 150, "{data}");
     assert!(
@@ -69,9 +70,28 @@ async fn capped_compare_with_a_path_leads_to_the_path_history() {
         "{data}"
     );
     let page = data["next"]["commits"]["input"].clone();
+    let touching = format!("{:040x}", 1000);
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path_regex(
+            r"^/api/v3/repos/a/b/commits/[0-9a-f]{40}$",
+        ))
+        .respond_with(move |request: &wiremock::Request| {
+            let sha = request.url.path().rsplit('/').next().unwrap_or_default();
+            let changed = if sha == touching { "lib/late.rs" } else { "src/f000.rs" };
+            ResponseTemplate::new(200).set_body_json(json!({"sha": sha,
+                "files": [{"filename": changed, "status": "modified", "additions": 1, "deletions": 1}]}))
+        })
+        .mount(&server)
+        .await;
     let listed = call(&runtime, "ghGetHistoryItem", page)
         .await
         .expect("commit page");
+    assert_eq!(
+        row_data(&listed)["commits"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        listed.structured_content
+    );
     let commit = &row_data(&listed)["commits"][0];
     assert_eq!(
         octocode_test_support::commit_field(commit, "messageHeadline"),

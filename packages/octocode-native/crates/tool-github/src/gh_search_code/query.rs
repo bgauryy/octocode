@@ -30,18 +30,73 @@ impl PathAs {
 /// The search query; `extension` narrows a multi-extension query to one of
 /// them (GitHub ANDs repeated `extension:` qualifiers); `path_as` says what
 /// `path` names.
+#[cfg(test)]
 pub(super) fn code(query: &GhSearchCodeQuery, extension: Option<&str>, path_as: PathAs) -> String {
+    scoped(query, extension, None, path_as)
+}
+
+/// `matchString`'s alternatives, in order: GitHub code search has no OR
+/// (live 2026-12-04: `a OR b` answered as `a AND b`), so each is its own
+/// search beside every keyword ([`scopes`]).
+pub(super) fn alternatives(query: &GhSearchCodeQuery) -> Vec<&str> {
+    query
+        .match_string
+        .iter()
+        .flat_map(|terms| terms.iter())
+        .map(|term| term.as_str())
+        .filter(|term| !term.trim().is_empty())
+        .collect()
+}
+
+/// The searches one merged page runs, each `(extension, alternative)`: one
+/// per searched extension when there are several
+/// ([`super::filters::search_extensions`]; one is a qualifier of every
+/// search), times one per `matchString` alternative.
+pub(super) fn scopes(query: &GhSearchCodeQuery) -> Vec<(Option<&str>, Option<&str>)> {
+    let extensions = super::filters::search_extensions(query);
+    let by_extension: Vec<Option<&str>> = match extensions.as_slice() {
+        [_, _, ..] => extensions.into_iter().map(Some).collect(),
+        _ => vec![None],
+    };
+    let alternatives = alternatives(query);
+    let by_alternative: Vec<Option<&str>> = if alternatives.is_empty() {
+        vec![None]
+    } else {
+        alternatives.into_iter().map(Some).collect()
+    };
+    by_alternative
+        .into_iter()
+        .flat_map(|alternative| {
+            by_extension
+                .iter()
+                .map(move |&extension| (extension, alternative))
+        })
+        .collect()
+}
+
+/// [`code`] with `alternative`, one `matchString` entry, searched beside
+/// every keyword.
+pub(super) fn scoped(
+    query: &GhSearchCodeQuery,
+    extension: Option<&str>,
+    alternative: Option<&str>,
+    path_as: PathAs,
+) -> String {
     let GhSearchCodeQuery {
         keywords,
         owner,
         repo,
         path,
-        extensions,
         name_contains,
         match_in,
         ..
     } = query;
-    let mut terms = SearchTerms::new(keywords.iter().map(|keyword| keyword.as_str()));
+    let mut terms = SearchTerms::new(
+        keywords
+            .iter()
+            .map(|keyword| keyword.as_str())
+            .chain(alternative),
+    );
     // A folder `path` is a directory prefix; a dotted segment such as
     // `types/lodash.merge` stays one, never split into a `filename:`.
     terms.text(
@@ -51,8 +106,8 @@ pub(super) fn code(query: &GhSearchCodeQuery, extension: Option<&str>, path_as: 
     match extension {
         Some(extension) => terms.text("extension", Some(extension)),
         None => {
-            for extension in extensions {
-                terms.text("extension", Some(extension.as_str()));
+            for extension in super::filters::search_extensions(query) {
+                terms.text("extension", Some(extension));
             }
         }
     }
@@ -67,6 +122,17 @@ pub(super) fn code(query: &GhSearchCodeQuery, extension: Option<&str>, path_as: 
                     None => terms.push("path:/".to_owned()),
                 }
             }
+        }
+    }
+    // testCode "exclude": the root test folders, left out by the search
+    // itself ([`super::filters::excluded_test_folders`]).
+    let base = match path_as {
+        PathAs::Folder => Some(path.as_deref().map_or("", String::as_str)),
+        PathAs::File => None,
+    };
+    if let Some(base) = base {
+        for folder in super::filters::excluded_test_folders(query, Some(base)) {
+            push_path(&mut terms, "-path", &folder);
         }
     }
     terms.scope(Some(owner.as_str()), repo.as_deref().map(String::as_str));

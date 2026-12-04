@@ -298,7 +298,7 @@ function requestViaProxy(targetUrlStr, init, settings) {
       });
     };
 
-    const reqHeaders = { ...(init.headers ?? {}) };
+    const reqHeaders = { ...init.headers };
     if (target.protocol === 'http:') {
       if (proxyAuth) reqHeaders['proxy-authorization'] = proxyAuth;
       reqHeaders.host = target.host;
@@ -670,7 +670,8 @@ async function acquireDownloadLock(
       const left = deadline !== null ? deadline - Date.now() : Infinity;
       if (left <= 0) {
         throw new Error(
-          `timed out waiting for concurrent download of ${name}@${version}`
+          `timed out waiting for concurrent download of ${name}@${version}`,
+          { cause: error }
         );
       }
       await sleep(Math.min(delayMs, left));

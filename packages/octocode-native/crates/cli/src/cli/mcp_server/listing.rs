@@ -56,7 +56,17 @@ fn entry(
     entry.insert("title".into(), mcp["title"].clone());
     entry.insert("description".into(), description);
     entry.insert("inputSchema".into(), input_schema);
-    if let Some(annotations) = mcp.get("annotations") {
+    if name == "ghStructure" && materialize_listed {
+        entry.insert(
+            "annotations".into(),
+            serde_json::json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true,
+            }),
+        );
+    } else if let Some(annotations) = mcp.get("annotations") {
         entry.insert("annotations".into(), annotations.clone());
     }
     Value::Object(entry)
@@ -68,12 +78,11 @@ pub(super) fn build(presentation: &Value, catalog: &Value) -> Result<Listing, St
     if names.is_empty() {
         return Err("No tools are available: this server's settings turn every tool off; check TOOLS_TO_RUN and DISABLE_TOOLS, or choose a tool set with OCTOCODE_TOOLS_PRESET (full, local, github).".into());
     }
-    let has_local = names
-        .iter()
-        .any(|name| matches!(*name, "localSearch" | "localFetch"));
-    // Materialize needs local tools to read what it downloads and persistent
+    // Materialize needs its reader to read what it downloads and persistent
     // storage to write it; a catalog that states no storage keeps it.
-    let materialize_listed = has_local && super::super::schema::storage_is_persistent(catalog);
+    let materialize_listed = names
+        .contains(&octocode_runtime_base::execution::availability::MATERIALIZE_READER.as_str())
+        && super::super::schema::storage_is_persistent(catalog);
     let lsp_servers = catalog["lspServers"]
         .as_array()
         .map(|servers| servers.iter().filter_map(Value::as_str).collect::<Vec<_>>());

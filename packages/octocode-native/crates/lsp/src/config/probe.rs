@@ -163,10 +163,10 @@ pub fn is_command_available(command: &str, env: &impl EnvMap) -> Result<bool, Co
             )
         )]
         let mut probe = Command::new(&command);
-        probe
-            .env_clear()
-            .arg("--version")
-            .env("RUSTUP_AUTO_INSTALL", "0");
+        probe.env_clear().arg("--version").env(
+            crate::client::NO_TOOLCHAIN_INSTALL.0,
+            crate::client::NO_TOOLCHAIN_INSTALL.1,
+        );
         for passthrough in [
             "HOME",
             "USERPROFILE",

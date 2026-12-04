@@ -108,7 +108,6 @@ pub(super) fn attach_continuations(output: &mut Value, session: &Session) -> Hel
             subtype_2: None,
             subtype_3: Some(ClasifyQuerySectionsAssessment {
                 assessment,
-                main_goal: None,
                 operation: ClasifyQuerySectionsAssessmentOperation::Sections,
                 view: None,
             }),

@@ -16,6 +16,9 @@ pub(crate) enum View {
     CountLines,
     CountMatches,
     MatchOnly,
+    /// Whole files ranked for the words of `matchString` (the executor's
+    /// `relevance` module).
+    Relevance,
 }
 pub(crate) use octocode_contract_types::LocalSearchQueryMatchOnlyUnique as Unique;
 pub(crate) use octocode_contract_types::LocalSearchQueryMultiline as Multiline;
@@ -152,6 +155,7 @@ pub(crate) fn view(q: &LocalSearchQuery) -> View {
             LocalSearchQueryFilesView::FilesWithout => View::FilesWithout,
             LocalSearchQueryFilesView::CountLines => View::CountLines,
             LocalSearchQueryFilesView::CountMatches => View::CountMatches,
+            LocalSearchQueryFilesView::Relevance => View::Relevance,
         },
     }
 }

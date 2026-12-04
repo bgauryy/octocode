@@ -1,6 +1,6 @@
 {
   "commit": "2e32ac5a8b436274a2b70de6c239714cc57a391b",
-  "scope": "Isolated unmodified OMP modules; settings and ASCII presentation dependencies mocked; no provider calls",
+  "scope": "Isolated unmodified source modules; settings and ASCII presentation dependencies mocked; no provider calls",
   "mapping": "500 ASCII bytes mapped to 500 abstract simulator units for retention only; not a tokenizer equivalence",
   "hashes": {
     "session/cost-gate.ts": "f4621ae1a95cbcf3171ff1b909397805c5b3ae42bafa2b02eeee0394fb5e2208",
@@ -36,7 +36,7 @@
       "id": "artifact-0",
       "hypothesis": "A zero artifact cap means capture failed",
       "observed": "500 source bytes; 0 omitted; sentinel retained",
-      "verdict": "Refuted: OMP uses zero for unlimited capture",
+      "verdict": "Refuted: the source uses zero for unlimited capture",
       "sourceBytes": 500,
       "capBytes": 0,
       "omittedBytes": 0,

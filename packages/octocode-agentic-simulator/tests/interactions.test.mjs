@@ -13,7 +13,17 @@ test('144 combinations preserve trust boundaries through memory and handoffs wit
               const sim = new Simulator({
                 version: 1,
                 name: 'Interacting boundaries',
-                agents: [{ id: 'a' }, { id: 'b', modelBoundary }],
+                agents: [
+                  {
+                    id: 'a',
+                    grants: ['localRead', 'externalRead', 'write', 'egress'],
+                  },
+                  {
+                    id: 'b',
+                    modelBoundary,
+                    grants: ['localRead', 'externalRead', 'write', 'egress'],
+                  },
+                ],
                 policies: {
                   cache,
                   compact,

@@ -39,17 +39,101 @@ pub(super) async fn traverse(
     pace: Pace,
     context: &RequestContext,
 ) -> Result<Walked, ProviderError> {
-    let mut split = false;
-    if listing.max_depth > 1 {
-        match recursive_tree(provider, listing, context).await? {
-            DeepTree::Read(traversal) => return Ok(Walked::Done(traversal)),
-            DeepTree::Truncated => split = true,
-            DeepTree::Unavailable => {}
-        }
+    if let Some(traversal) = held_tree(provider, listing, context).await {
+        return Ok(Walked::Done(traversal));
     }
-    // A one-level listing is the walk's first folder, read from its own git
-    // tree like any folder.
+    // Every listing, one level deep too, reads its directory's recursive
+    // tree: one request either way, and every folder it lists then states
+    // what it holds ([`folder_counts`]). A tree too large for one read is
+    // walked folder by folder.
+    let split = match recursive_tree(provider, listing, context).await? {
+        DeepTree::Read(traversal) => return Ok(Walked::Done(traversal)),
+        DeepTree::Truncated => true,
+        DeepTree::Unavailable => false,
+    };
     walk_contents(provider, listing, split, pace, context).await
+}
+
+/// The listing from a whole recursive tree of the commit already held for
+/// the listed directory or a directory above it (the deepest), with nothing
+/// sent: the same entries a fresh read of the listed directory's own tree
+/// answers, so the same listing. A tree above that does not hold the listed
+/// path as a folder answers nothing here: the reads that follow name what
+/// the path is.
+async fn held_tree(
+    provider: &GitHubProvider,
+    listing: &Listing<'_>,
+    context: &RequestContext,
+) -> Option<Traversal> {
+    let root = listing.root;
+    let mut dir = root;
+    loop {
+        if let Some(mut tree) = held_recursive_tree(provider, listing, dir, context).await {
+            let rest = if dir.is_empty() {
+                root
+            } else {
+                root.strip_prefix(dir)
+                    .map_or(root, |rest| rest.trim_start_matches('/'))
+            };
+            let holds_root = rest.is_empty()
+                || tree
+                    .tree
+                    .iter()
+                    .any(|entry| entry.path == rest && entry.kind == "tree");
+            if !holds_root {
+                return None;
+            }
+            if !dir.is_empty() {
+                for entry in &mut tree.tree {
+                    entry.path = format!("{dir}/{}", entry.path);
+                }
+            }
+            let mut traversal = traversal_from_git_tree(tree, listing);
+            traversal.whole.insert(root.to_owned());
+            return Some(traversal);
+        }
+        if dir.is_empty() {
+            return None;
+        }
+        dir = dir.rsplit_once('/').map_or("", |(parent, _)| parent);
+    }
+}
+
+/// The whole recursive tree of `dir` at the listed commit when an answer
+/// to that read is held and needs no asking; `None` otherwise, with nothing
+/// sent.
+async fn held_recursive_tree(
+    provider: &GitHubProvider,
+    listing: &Listing<'_>,
+    dir: &str,
+    context: &RequestContext,
+) -> Option<octocode_github::TreeResponse> {
+    let reference = if dir.is_empty() {
+        listing.branch.to_owned()
+    } else {
+        format!("{}:{dir}", listing.branch)
+    };
+    let mut url = provider
+        .transport
+        .endpoint()
+        .rest(&[
+            "repos",
+            listing.owner,
+            listing.repo,
+            "git",
+            "trees",
+            &reference,
+        ])
+        .ok()?;
+    url.query_pairs_mut().append_pair("recursive", "1");
+    let spec = octocode_github::RequestSpec::get(url);
+    if !provider.transport.answers_unasked(&spec, context) {
+        return None;
+    }
+    let page = provider.transport.execute(spec, context).await.ok()?;
+    serde_json::from_slice::<octocode_github::TreeResponse>(&page.body)
+        .ok()
+        .filter(|tree| !tree.truncated)
 }
 
 /// What one recursive git tree read answered.
@@ -86,7 +170,9 @@ pub(super) async fn recursive_tree(
                         entry.path = format!("{root}/{}", entry.path);
                     }
                 }
-                DeepTree::Read(traversal_from_git_tree(tree, listing))
+                let mut traversal = traversal_from_git_tree(tree, listing);
+                traversal.whole.insert(root.to_owned());
+                DeepTree::Read(traversal)
             }
             TreeRead::Truncated => DeepTree::Truncated,
             TreeRead::Unavailable => DeepTree::Unavailable,

@@ -40,7 +40,7 @@ impl SavedAnswers for Memory {
 
 impl Memory {
     /// Every saved answer's age moves back by `by`, as a later session sees it.
-    fn age_all(&self, by: Duration) {
+    pub(super) fn age_all(&self, by: Duration) {
         let by = u64::try_from(by.as_millis()).unwrap();
         for saved in self.0.lock().unwrap().values_mut() {
             saved.observed_ms = saved.observed_ms.saturating_sub(by);

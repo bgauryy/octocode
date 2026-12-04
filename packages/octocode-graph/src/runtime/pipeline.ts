@@ -38,13 +38,7 @@ import { chunkDeclarations, chunkOf, packageKey, stitch } from './stitch.ts';
 import { graphBuild } from './graph-pages.ts';
 import { RunCache, type CacheSettings } from './graph-cache.ts';
 import { computeMetrics } from './metrics.ts';
-import {
-  describeCall,
-  pagedTool,
-  responseShape,
-  rowsOf,
-  type ToolReply,
-} from './tools.ts';
+import { describeCall, pagedTool, responseShape, rowsOf } from './tools.ts';
 import { writeBrief } from './render.ts';
 import {
   lspPhase,
@@ -234,7 +228,7 @@ export async function listFiles(
             octocode([tool, '--json', JSON.stringify(input)], {
               partial: true,
               signal,
-            }) as Promise<ToolReply>,
+            }),
         }),
         onPage: (page, n) => {
           signal?.throwIfAborted();
@@ -284,7 +278,7 @@ export async function listFiles(
       signal?.throwIfAborted();
       throw new Error(
         `structureSearch failed (${errorMessage(error)}) and git ls-files fallback failed (${errorMessage(gitError)})`,
-        { cause: error }
+        { cause: gitError }
       );
     }
     const rows = raw.split('\n').filter(p => p && existsSync(join(root, p)));

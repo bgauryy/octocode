@@ -14,6 +14,7 @@
 // owner, never stray stdout/stderr prints; deliberate sites carry `#[expect]`.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod actions;
 mod budget;
 mod content;
 mod endpoint;
@@ -33,6 +34,8 @@ mod tree;
 /// (branches, tags, comments, reviews, commits, changed files).
 pub const MAX_PER_PAGE: usize = 100;
 
+pub use actions::{ActionsPage, AlertKind, AlertRequest, NextPage, WorkflowRunRequest};
+
 pub use budget::{AuthAdmission, GitHubBudget, GitHubPacing, GitLimiter, LimiterKey};
 pub use content::{
     ContentRequest, ContentResponse, FilesAtCommit, GitHubProvider, Submodule, decode_content,
@@ -47,7 +50,8 @@ pub use history::{CommitListRequest, HistoryPage, HistoryRequest, PullListReques
 pub use octocode_io::credentials::{CredentialSource, ResolvedCredential};
 pub use partition::Partition;
 pub use query_syntax::{
-    qualifier_value, quote_search_keyword, search_phrase, validate_person_name,
+    canonical_terms, qualifier_value, quote_search_keyword, search_phrase, unquoted_search_keyword,
+    validate_person_name,
 };
 pub use ref_memo::{RefMemo, SettleOnDrop};
 pub use refs::{NamedRef, RefKind, RefMatch, RefPage, TagObject, TagRef};

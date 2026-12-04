@@ -53,6 +53,59 @@ fn cpp_raw_strings_end_where_the_language_ends_them() {
     assert!(!cpp.contains("keep n"), "{cpp}");
 }
 
+/// A `.h` holding C++ reads with the grammar that reads most of it, not the
+/// first that reads more than half: C reads the template class with errors,
+/// C++ only the macro it does not expand, so it compacts as its `.hpp` twin.
+#[cfg(feature = "tree-sitter-cpp")]
+#[test]
+fn a_header_of_cpp_compacts_as_its_cpp_twin() {
+    let source = "\
+// header comment
+#include <vector>
+int plain_c_function(int a,   int b);  // trailing c comment
+int another(void);   /* c2 */
+int third(int   x);
+namespace ns {
+template <typename T>   // why
+class   Box   {  // box comment
+  public:   T   value;  /// doc
+};
+}  // namespace ns
+CUTLASS_MACRO(foo bar baz)
+";
+    let rows = |path: &str| {
+        let view = apply_content_view_minification(source, path);
+        assert_eq!(view.whitespace_only, None, "{path}");
+        view.lines
+            .into_iter()
+            .map(|kept| (kept.line, kept.text))
+            .collect::<Vec<_>>()
+    };
+    let header = rows("mixed.h");
+    assert_eq!(header, rows("mixed.hpp"));
+    let text: String = header.into_iter().map(|(_, text)| text).collect();
+    for removed in ["why", "box comment", "doc"] {
+        assert!(!text.contains(removed), "kept {removed}: {text}");
+    }
+}
+
+/// C++'s included implementation files and module units are C++: each
+/// compacts as the same text in a `.cpp` does.
+#[cfg(feature = "tree-sitter-cpp")]
+#[test]
+fn cpp_implementation_includes_and_module_units_compact_as_cpp() {
+    let source = "template <typename T>\nT twice(T x) {  // doubles\n  return x  +  x;\n}\n";
+    let cpp = compact(source, "m.cpp");
+    assert!(!cpp.contains("doubles"), "{cpp}");
+    for extension in ["inl", "ipp", "tpp", "cppm", "ixx"] {
+        assert_eq!(
+            compact(source, &format!("m.{extension}")),
+            cpp,
+            ".{extension}"
+        );
+    }
+}
+
 #[test]
 fn a_space_that_changes_a_selector_stays() {
     assert!(compact(&fixture("j.css"), "j.css").contains(".a :hover"));
@@ -309,7 +362,7 @@ fn a_token_with_whitespace_inside_stays_whole() {
         "{view:?}"
     );
     let crlf = compact("#!/usr/bin/env node\r\nf();\r\n", "m.mjs");
-    assert!(crlf.starts_with("#!/usr/bin/env node\r\n"), "{crlf:?}");
+    assert!(crlf.starts_with("#!/usr/bin/env node\n"), "{crlf:?}");
 }
 
 #[test]
@@ -355,4 +408,35 @@ fn a_css_double_slash_line_stays_and_a_scss_one_goes() {
     assert!(css.contains("// not a comment"), "{css:?}");
     let scss = compact(source, "m.scss");
     assert!(!scss.contains("not a comment"), "{scss:?}");
+}
+
+/// Assembly's comments are the assembler's: `;` starts one in NASM and
+/// separates statements in GAS and Go, `#` starts one in GAS and is the C
+/// preprocessor in a `.S` file. No grammar places them, so the compact view
+/// keeps every token (whitespace only) and no statement is lost.
+#[test]
+fn assembly_keeps_every_statement_whatever_its_dialect() {
+    for (path, source, kept) in [
+        // GAS and Go assembler: `;` separates two statements.
+        ("salsa20_amd64.s", "\tREP; MOVSB\n\tRET\n", "MOVSB"),
+        // A macro continued past a `;`.
+        (
+            "m.s",
+            "#define X \\\n\tMOVQ AX, BX; \\\n\tADDQ $1, BX\n",
+            "ADDQ",
+        ),
+        // NASM: a quoted `;` is a character, not a comment.
+        ("n.asm", "cmp al, ';' ; is it a semicolon\nje done\n", "';'"),
+        // `.S`: a preprocessor line spelled with a space after `#`.
+        ("d.S", "# define X 1\n\tmov $X, %eax\n", "define X 1"),
+    ] {
+        let view = apply_content_view_minification(source, path);
+        assert_eq!(
+            view.whitespace_only,
+            Some(WhitespaceOnly::NoGrammar),
+            "{path}"
+        );
+        let text = joined(view);
+        assert!(text.contains(kept), "{path}: lost {kept}: {text:?}");
+    }
 }

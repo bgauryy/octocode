@@ -94,6 +94,7 @@ pub async fn execute_artifact(
         answers: context.answers,
         reused: context.reused,
         share: context.share,
+        lifetime: Default::default(),
     };
     let state = page_state(query);
     validate_cursor_state(

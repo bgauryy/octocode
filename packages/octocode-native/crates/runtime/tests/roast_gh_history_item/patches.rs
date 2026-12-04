@@ -62,6 +62,22 @@ async fn walk(server: &MockServer) -> Vec<Value> {
     panic!("the patch walk did not end");
 }
 
+/// The pages of each response: a row split into parts (`rowPart`) joins its
+/// later parts to its first, as a reader appends a row's pieces.
+fn responses(pages: &[Value]) -> Vec<Vec<&Value>> {
+    let mut joined: Vec<Vec<&Value>> = Vec::new();
+    for page in pages {
+        match page
+            .pointer("/results/0/rowPart/part")
+            .and_then(Value::as_u64)
+        {
+            Some(part) if part > 1 => joined.last_mut().expect("its first part").push(page),
+            _ => joined.push(vec![page]),
+        }
+    }
+    joined
+}
+
 /// Each file's patch text across `pages`, joined in page order, with the
 /// view's new-side line gutter (`<n>\t`) taken off each line.
 fn rebuilt(pages: &[Value]) -> BTreeMap<String, String> {
@@ -115,7 +131,8 @@ async fn a_single_file_walk_states_its_window_once_and_rebuilds_the_patch() {
 
 /// A small file whole, then a large one cut: the large file's own window
 /// counts its own characters (it differs from the page's), so it stays on
-/// every page of it, and the walk rebuilds both patches exactly.
+/// every response of it (a response whose row spans pages joined from its
+/// parts), and the walk rebuilds both patches exactly.
 #[tokio::test]
 async fn a_file_cut_after_another_keeps_its_own_window() {
     let server = MockServer::builder().start().await;
@@ -123,17 +140,17 @@ async fn a_file_cut_after_another_keeps_its_own_window() {
     let (large, large_patch) = added_file("src/b.rs", "b", 6000);
     mount_commit(&server, json!([small, large])).await;
     let pages = walk(&server).await;
-    assert!(pages.len() > 1, "the large patch spans pages");
+    let responses = responses(&pages);
+    assert!(responses.len() > 1, "the large patch spans responses");
     let mut file_offset = 0;
-    for page in &pages {
-        let data = data(page);
-        let stream = &data["sectionPagination"]["patches"];
-        let large_row = data["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
+    for response in &responses {
+        let page = response[0];
+        let stream = &data(page)["sectionPagination"]["patches"];
+        let large_row = response
+            .iter()
+            .flat_map(|part| data(part)["files"].as_array().into_iter().flatten())
             .find(|file| file["path"] == "src/b.rs")
-            .expect("each page continues src/b.rs");
+            .expect("each response continues src/b.rs");
         let own = &large_row["patchPagination"];
         assert_eq!(own["offset"], file_offset, "file-local offset: {page}");
         assert_ne!(own["total"], stream["total"], "{page}");

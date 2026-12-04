@@ -254,6 +254,49 @@ async fn clone_is_unavailable_under_memory_storage_on_every_surface() {
     );
 }
 
+/// Materialize writes a tree for the local tools to read: an MCP server
+/// with them off lists ghStructure without it, and a client that sends it
+/// anyway is refused by name before any GitHub work, with nothing written.
+#[tokio::test]
+async fn materialize_without_local_tools_is_refused_before_any_github_work() {
+    let server = MockServer::start().await;
+    let workspace = Workspace::new();
+    let mut input = workspace.config(&[
+        ("OCTOCODE_ENABLE_LOCAL", "false".into()),
+        ("OCTOCODE_STORAGE_MODE", "persistent".into()),
+        ("GITHUB_API_URL", format!("{}/api/v3", server.uri())),
+    ]);
+    input.runtime_surface = octocode_runtime_base::config::RuntimeSurface::Mcp;
+    let runtime =
+        octocode_native::runtime::ToolRuntime::with_limits(input, crate::support::FIXTURE_LIMITS)
+            .expect("runtime");
+    assert!(!runtime.is_available("localFetch"));
+    assert!(runtime.is_available("ghStructure"));
+    let result = runtime
+        .run_mcp(
+            "mcp-materialize".into(),
+            "ghStructure".into(),
+            json!({"queries": [{"operation": "tree", "owner": "a", "repo": "b", "materialize": true}]}),
+        )
+        .await
+        .expect("MCP response");
+    let text = result.to_string();
+    assert!(text.contains("materialize requires local tools"), "{text}");
+    assert!(text.contains("OCTOCODE_ENABLE_LOCAL"), "{text}");
+    // A setting is the whole repair: an example of the same call would only
+    // be refused again.
+    assert!(!text.contains("Example:"), "{text}");
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "the local prerequisite precedes GitHub work"
+    );
+    assert!(
+        !workspace.home.join("tmp/materialize").exists(),
+        "a server without local tools wrote a checkout"
+    );
+    runtime.close().await;
+}
+
 /// Memory mode disables materialization (docs/STORAGE_AND_LIMITS.md), as it does
 /// clone: a materialize row is refused by name before any GitHub work, writes
 /// nothing, and a plain listing and any other row of the batch still answer.

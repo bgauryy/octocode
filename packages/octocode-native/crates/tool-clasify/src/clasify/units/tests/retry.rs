@@ -123,7 +123,7 @@ impl SourceReader for Judging {
 
 /// The row's data, as the call states it.
 fn judged(reader: &Judging, query: &Value, can_resume: bool) -> Value {
-    let row = super::super::super::rows::parse_rows(std::slice::from_ref(query))
+    let row = super::super::super::rows::parse_rows(std::slice::from_ref(query), None)
         .pop()
         .expect("one row");
     let super::super::super::Input::Judge(super::super::super::Target::Content(content)) =
@@ -315,7 +315,7 @@ fn unanswered_units_past_the_array_bound_take_more_retries() {
         "content": ["a", "b", "c"],
         "questions": {"keep": {"type": "noul", "instructions": "Is the entry fine?"}}
     });
-    let row = super::super::super::rows::parse_rows(std::slice::from_ref(&query))
+    let row = super::super::super::rows::parse_rows(std::slice::from_ref(&query), None)
         .pop()
         .expect("one row");
     let mut outcome = UnitsOutcome {

@@ -49,12 +49,14 @@ pub fn format_input_error(tool_name: &str, error: &ContractValidationError, sent
     if let Some(at) = sent_value_lead(&issues) {
         issues[..=at].rotate_right(1);
     }
-    // A value the input guard refused (a credential, an oversized fragment)
-    // sits in a well-formed call: its cause names the whole repair.
+    // A value the input guard refused (a credential, an oversized fragment),
+    // or a capability this surface's settings leave off (`availability.*`),
+    // sits in a well-formed call: its cause names the whole repair, and an
+    // example of the same call would only be refused again.
     let value_refused = !issues.is_empty()
-        && issues
-            .iter()
-            .all(|issue| issue.rule_id.starts_with("security."));
+        && issues.iter().all(|issue| {
+            issue.rule_id.starts_with("security.") || issue.rule_id.starts_with("availability.")
+        });
     // A source anchor or a time bound needs a caller-supplied value. The
     // diagnostic already names how to obtain or format it.
     let needs_input = issues.iter().any(|issue| {
@@ -1439,7 +1441,7 @@ fn unknown_field_message(
         let owners = partner_tools_declaring(tool_name, field);
         if !owners.is_empty() {
             return format!(
-                "Unknown field '{field}' in {query}: it is a {} field, not a {tool_name} one. Allowed fields: {}.",
+                "Unknown field '{field}' in {query}: it belongs to {}, not {tool_name}. Allowed fields: {}.",
                 owners.join(" or "),
                 known.join(", ")
             );
@@ -1625,7 +1627,8 @@ fn owning_row_fields<'a>(tool_name: &str, row_fields: &'a [String], field: &str)
         .map(String::as_str)
         .filter(|name| {
             facts(query, defs, name).into_iter().any(|schema| {
-                crate::contracts::schema_facts::property_names(schema, defs).contains(field)
+                crate::contracts::schema_facts::property_names(element(schema, defs).0, defs)
+                    .contains(field)
             })
         })
         .collect()
@@ -1647,15 +1650,25 @@ fn other_form_hint(field: &str) -> &'static str {
 
 /// `field` with every member the object requires whatever its form, in
 /// declared order (`{"by":…,"order":…}` for a sort that requires `by`), so
-/// the form the hint names is one the tool accepts.
+/// the form the hint names is one the tool accepts; an array field's
+/// element in a list (`[{"startLine":…}]`).
 fn owner_form(tool_name: &str, owner: &str, field: &str) -> String {
     use crate::contracts::schema_facts::{always_required, property_order, property_schemas};
     let mut members: Vec<String> = Vec::new();
+    let mut listed = false;
     if let Some(contract) = crate::id::ToolId::from_name(tool_name)
         .and_then(|tool| crate::contracts::tool_contract(tool).ok())
     {
         let (query, defs) = (&contract["querySchema"], &contract["querySchema"]["$defs"]);
-        let schemas = property_schemas(query, defs, owner);
+        let schemas = property_schemas(query, defs, owner)
+            .into_iter()
+            .map(|schema| element(schema, defs))
+            .collect::<Vec<_>>();
+        listed = schemas.first().is_some_and(|(_, listed)| *listed);
+        let schemas = schemas
+            .into_iter()
+            .map(|(schema, _)| schema)
+            .collect::<Vec<_>>();
         if let Some((first, rest)) = schemas.split_first() {
             let others: Vec<Vec<&str>> = rest
                 .iter()
@@ -1679,7 +1692,25 @@ fn owner_form(tool_name: &str, owner: &str, field: &str) -> String {
         .into_iter()
         .map(|name| format!("{}:…", Value::String(name)))
         .collect();
-    format!("{{{}}}", shown.join(","))
+    let object = format!("{{{}}}", shown.join(","));
+    if listed {
+        format!("[{object}]")
+    } else {
+        object
+    }
+}
+
+/// The object schema a field's values take: an array's element
+/// (`ranges[]`), with `true`, else the schema itself.
+fn element<'a>(schema: &'a Value, defs: &'a Value) -> (&'a Value, bool) {
+    let schema = crate::contracts::schema_facts::resolve_ref(schema, defs);
+    match schema.get("items").filter(|items| items.is_object()) {
+        Some(items) => (
+            crate::contracts::schema_facts::resolve_ref(items, defs),
+            true,
+        ),
+        None => (schema, false),
+    }
 }
 
 /// For an unknown `field` beside the tool of a `{tool, query}` value (a
@@ -1757,15 +1788,24 @@ fn alone_rule(alone: &str, others: &[&str]) -> String {
     )
 }
 
+/// The fields of a request form that select it: every property but the
+/// call's brief ([`crate::contracts::BRIEF_FIELDS`]), which rides every form.
+fn form_fields(properties: &serde_json::Map<String, Value>) -> impl Iterator<Item = &String> {
+    properties
+        .keys()
+        .filter(|name| !crate::contracts::BRIEF_FIELDS.contains(&name.as_str()))
+}
+
 /// The field `tool_name`'s request envelope holds alone in one of its forms
-/// (`cursor`), when exactly one form is a single field.
+/// (`cursor`, beside nothing but the call's brief), when exactly one form is
+/// a single field.
 fn whole_request_field(tool_name: &str) -> Option<String> {
     let tool = crate::id::ToolId::from_name(tool_name)?;
     let input = &crate::contracts::tool_contract(tool).ok()?["inputSchema"];
     let mut alone = input["anyOf"].as_array()?.iter().filter_map(|form| {
         let form = crate::contracts::resolve_ref(form, &input["$defs"]);
         let properties = form["properties"].as_object()?;
-        let mut names = properties.keys();
+        let mut names = form_fields(properties);
         match (names.next(), names.next()) {
             (Some(name), None) => Some(name.clone()),
             _ => None,
@@ -1790,9 +1830,10 @@ fn misplaced_request_field(tool_name: &str, issue: &ValidationIssue) -> Option<b
     input["anyOf"].as_array()?.iter().find_map(|form| {
         let form = crate::contracts::resolve_ref(form, &input["$defs"]);
         let properties = form["properties"].as_object()?;
-        properties
-            .contains_key(field.as_str())
-            .then(|| properties.len() == 1)
+        properties.contains_key(field.as_str()).then(|| {
+            !crate::contracts::BRIEF_FIELDS.contains(&field.as_str())
+                && form_fields(properties).count() == 1
+        })
     })
 }
 

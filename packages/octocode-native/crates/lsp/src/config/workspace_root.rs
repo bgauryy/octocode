@@ -339,8 +339,9 @@ fn expand_member_pattern(root: &Path, pattern: &str) -> Vec<std::path::PathBuf> 
 }
 
 /// C-family header extensions: included by a translation unit, not compiled
-/// on their own.
-const HEADER_EXTENSIONS: &[&str] = &["h", "hpp", "hh", "hxx", "cuh"];
+/// on their own. C++'s included implementation files (`.inl`, `.ipp`,
+/// `.tpp`) are headers too.
+const HEADER_EXTENSIONS: &[&str] = &["h", "hpp", "hh", "hxx", "cuh", "inl", "ipp", "tpp"];
 
 /// The file patterns of a root tsconfig/jsconfig: the literal leading
 /// directories of its `files`/`include` entries (`"src/**/*.ts"` -> `src`),

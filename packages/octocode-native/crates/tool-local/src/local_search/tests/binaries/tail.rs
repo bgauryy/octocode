@@ -101,10 +101,9 @@ fn deferred_hit_before_a_large_binary_tail_remains_readable_and_binds_the_tail()
     let result = executor::page_of(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &request,
-        &policy,
-        &security,
+        (&policy, &security),
         &NeverCancel,
-        scan,
+        (scan, None),
         &alternates,
     )
     .expect("unchanged binary tail is hashed without buffering it as a line");
@@ -125,10 +124,9 @@ fn deferred_hit_before_a_large_binary_tail_remains_readable_and_binds_the_tail()
     let owned = executor::page_of(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &request,
-        &policy,
-        &security,
+        (&policy, &security),
         &NeverCancel,
-        owned_scan,
+        (owned_scan, None),
         &alternates,
     )
     .expect("owned page preserves the existing conservative secret guard");

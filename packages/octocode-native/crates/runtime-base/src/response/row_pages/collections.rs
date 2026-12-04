@@ -296,6 +296,18 @@ fn siblings_listed_after(row: &Value, pointer: &str, routes: &CollectionRoutes) 
         .collect()
 }
 
+/// A row split in two by [`trailing_siblings_split`].
+pub(super) struct TrailingSplit {
+    /// The row without its large trailing siblings: planned first.
+    pub(super) head: Value,
+    /// The large siblings whole, in the elements that hold them.
+    pub(super) tail: Value,
+    /// The innermost array element every large sibling lies in, as (array
+    /// pointer, index): the head delivered it, so each part of the tail
+    /// continues it (`rowPart.continues`).
+    pub(super) continues: Option<(String, usize)>,
+}
+
 /// A row whose declared sibling the row lists after its split collection,
 /// and which outgrows the budget alone, splits in two: the row without that
 /// sibling (the split collection's parts, first) and the sibling with the
@@ -307,7 +319,7 @@ pub(super) fn trailing_siblings_split(
     pointer: &str,
     routes: &CollectionRoutes,
     price: &dyn Fn(&Value) -> Result<usize, DependencyError>,
-) -> Result<Option<(Value, Value)>, DependencyError> {
+) -> Result<Option<TrailingSplit>, DependencyError> {
     let mut large = Vec::new();
     for path in siblings_listed_after(row, pointer, routes) {
         if let Some(value) = row.pointer(&path)
@@ -328,13 +340,61 @@ pub(super) fn trailing_siblings_split(
     for path in &large {
         clear(&mut head, path);
     }
+    // The tail holds the large siblings whole and, of each collection they
+    // lie in, only the members on their way (another record of a records
+    // collection went with the head); every other collection is emptied.
     let mut tail = row.clone();
     for (path, _) in collections(row, routes, false) {
-        if !large.contains(&path) {
+        let within = |outer: &str, inner: &str| {
+            inner == outer
+                || inner
+                    .strip_prefix(outer)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
+        if large.iter().any(|large| within(large, &path)) {
+            continue;
+        }
+        let ways = large
+            .iter()
+            .filter_map(|large| large.strip_prefix(path.as_str())?.strip_prefix('/'))
+            .map(|rest| crate::json_pointer::unescape(rest.split('/').next().unwrap_or(rest)))
+            .collect::<BTreeSet<_>>();
+        if ways.is_empty() {
             clear(&mut tail, &path);
+        } else if let Some(Value::Object(members)) = tail.pointer_mut(&path) {
+            members.retain(|name, _| ways.contains(name));
         }
     }
-    Ok(Some((head, tail)))
+    Ok(Some(TrailingSplit {
+        continues: shared_element(row, &large),
+        head,
+        tail,
+    }))
+}
+
+/// The innermost array element of `row` that every pointer of `paths` lies
+/// in, as (array pointer, index).
+fn shared_element(row: &Value, paths: &[String]) -> Option<(String, usize)> {
+    let mut shared: Option<Vec<&str>> = None;
+    for path in paths {
+        let holder = path.rsplit_once('/').map_or("", |(holder, _)| holder);
+        let segments = holder.split('/').skip(1).collect::<Vec<_>>();
+        shared = Some(match shared {
+            None => segments,
+            Some(shared) => shared
+                .into_iter()
+                .zip(segments)
+                .take_while(|(left, right)| left == right)
+                .map(|(segment, _)| segment)
+                .collect(),
+        });
+    }
+    let holder = shared?.iter().fold(String::new(), |mut pointer, segment| {
+        pointer.push('/');
+        pointer.push_str(segment);
+        pointer
+    });
+    super::skeleton::enclosing_element(row, &format!("{holder}/-"))
 }
 
 /// Put back into `lean`, a row's context thinned for a later part, each

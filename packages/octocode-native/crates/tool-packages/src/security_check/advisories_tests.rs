@@ -36,7 +36,6 @@ async fn repository_row(
     crate::security_check::repository::run(
         ("lodash", "lodash"),
         None,
-        serde_json::Map::new(),
         view,
         &net(http, &budget, &reused, &config, github),
     )
@@ -228,7 +227,6 @@ async fn a_refused_page_leaves_the_row_partial_with_the_reset_time_and_no_adviso
     let data = crate::security_check::repository::run(
         ("lodash", "lodash"),
         None,
-        serde_json::Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &net(&http, &budget, &reused, &config, &github),
     )
@@ -273,7 +271,6 @@ async fn a_later_page_that_fails_keeps_the_advisories_read_and_marks_github_part
     let data = crate::security_check::repository::run(
         ("lodash", "lodash"),
         None,
-        serde_json::Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &net(&http, &budget, &reused, &config, &github),
     )
@@ -314,7 +311,6 @@ async fn a_private_repositorys_advisory_ids_are_never_sent_to_osv_and_the_row_sa
     let data = crate::security_check::repository::run(
         ("lodash", "lodash"),
         None,
-        serde_json::Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &net(&http, &budget, &reused, &config, &github),
     )
@@ -383,7 +379,6 @@ async fn a_repository_whose_visibility_github_did_not_state_never_has_advisory_i
     let data = crate::security_check::repository::run(
         ("lodash", "lodash"),
         None,
-        serde_json::Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &net(&http, &budget, &reused, &config, &github),
     )
@@ -416,7 +411,6 @@ async fn a_public_repositorys_advisories_are_still_merged_with_osv() {
     let data = crate::security_check::repository::run(
         ("lodash", "lodash"),
         None,
-        serde_json::Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &net(&http, &budget, &reused, &config, &github),
     )
@@ -453,7 +447,6 @@ async fn osv_asked_for_a_repositorys_advisories_is_a_source_even_when_it_knows_n
     let data = crate::security_check::repository::run(
         ("lodash", "lodash"),
         None,
-        serde_json::Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &net(&http, &budget, &reused, &config, &github),
     )
@@ -514,12 +507,12 @@ async fn the_advisories_are_asked_of_osv_together_not_one_after_another() {
         config: &config,
         github: Some(&github),
         osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+        deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
         share: &crate::artifact::CallShare::new(),
     };
     let data = crate::security_check::repository::run(
         ("lodash", "lodash"),
         None,
-        serde_json::Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &net,
     )
@@ -763,7 +756,6 @@ async fn a_repository_row_never_counts_a_withdrawn_advisory_as_published() {
     let data = crate::security_check::repository::run(
         ("lodash", "lodash"),
         None,
-        serde_json::Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &net(&http, &budget, &reused, &config, &github),
     )

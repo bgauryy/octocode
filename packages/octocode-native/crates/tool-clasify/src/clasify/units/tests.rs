@@ -647,11 +647,14 @@ fn outline_strings_are_declarations_and_symbols_too() {
 /// `units`; an answered cell is its answer, an error keeps its status.
 #[test]
 fn hits_sit_under_their_file_and_answered_cells_are_their_answers() {
-    let rows = super::super::rows::parse_rows(&[json!({
-        "operation": "evaluate",
-        "source": {"tool": "localSearch", "query": {"matchString": ["x"]}},
-        "questions": {"q": {"type": "noul", "instructions": "Is it?"}}
-    })]);
+    let rows = super::super::rows::parse_rows(
+        &[json!({
+            "operation": "evaluate",
+            "source": {"tool": "localSearch", "query": {"matchString": ["x"]}},
+            "questions": {"q": {"type": "noul", "instructions": "Is it?"}}
+        })],
+        None,
+    );
     let data = json!({"files": [
         {"path": "a.rs", "matches": [{"line": 3, "value": "x"}, {"line": 9, "value": "x"}]},
         {"path": "b.rs", "matches": [{"line": 1, "value": "x"}]}

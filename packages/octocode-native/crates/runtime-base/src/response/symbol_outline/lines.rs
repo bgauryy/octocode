@@ -11,6 +11,8 @@
 //! and as they apply, joined by `, `:
 //! - `end N`, `doc N`, `start N`, `col N`: `endLine`, `docStartLine`,
 //!   `startLine`, `column`;
+//! - `members N`: `membersUnlisted`, the declarations below a row at an
+//!   outline's `maxDepth` that its page does not list;
 //! - `exported`; `as A|B`: each `exportedAs` name;
 //! - `parent NAME at N` (`parent NAME` without a `parentLine`): a member
 //!   listed outside its parent;
@@ -20,12 +22,12 @@
 use serde_json::{Map, Value};
 
 /// The tag words, in the order a string states them.
-const TAGS: [&str; 10] = [
-    "end", "doc", "start", "col", "exported", "as", "parent", "path", "test", "more",
+const TAGS: [&str; 11] = [
+    "end", "doc", "start", "col", "members", "exported", "as", "parent", "path", "test", "more",
 ];
 
 /// The fields a string states outside `more`.
-const STATED: [&str; 14] = [
+const STATED: [&str; 15] = [
     "line",
     "kind",
     "symbolName",
@@ -34,6 +36,7 @@ const STATED: [&str; 14] = [
     "docStartLine",
     "startLine",
     "column",
+    "membersUnlisted",
     "exported",
     "exportedAs",
     "parent",
@@ -71,6 +74,7 @@ fn outline_line(fields: &Map<String, Value>, depth: usize) -> String {
         ("doc", "docStartLine"),
         ("start", "startLine"),
         ("col", "column"),
+        ("members", "membersUnlisted"),
     ] {
         match number(key) {
             Some(value) => tags.push(format!("{tag} {value}")),
@@ -181,6 +185,9 @@ pub fn outline_row(text: &str) -> Option<(usize, Value)> {
             }
             "col" => {
                 row.insert("column".into(), number()?);
+            }
+            "members" => {
+                row.insert("membersUnlisted".into(), number()?);
             }
             "exported" => {
                 row.insert("exported".into(), Value::Bool(true));

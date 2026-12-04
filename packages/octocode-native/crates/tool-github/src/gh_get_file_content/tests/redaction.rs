@@ -256,7 +256,7 @@ async fn a_repeated_range_reuses_its_scan_under_its_own_path() {
     let read = async |file: &str| {
         let query: GhGetFileContentQuery = serde_json::from_value(serde_json::json!({
             "owner": "a", "repo": "b", "path": file, "ref": "main",
-            "ranges":[{"startLine":1,"endLine":3}]}))
+            "view": "content", "ranges":[{"startLine":1,"endLine":3}]}))
         .expect("query");
         let result = execute(
             &provider,

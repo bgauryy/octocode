@@ -389,13 +389,13 @@ export function parseRules(value: unknown): RuleSet {
       return undefined;
     }
     try {
-      const compiled = new RegExp(source);
+      const re = new RegExp(source);
       const hazard = findRedosHazard(source);
       if (hazard) {
         problems.push(`${where}: unsafe regular expression: ${hazard}`);
         return undefined;
       }
-      return compiled;
+      return re;
     } catch (error) {
       problems.push(
         `${where}: invalid regular expression (${error instanceof Error ? error.message : String(error)})`

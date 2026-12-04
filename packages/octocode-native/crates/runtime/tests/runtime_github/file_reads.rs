@@ -225,8 +225,9 @@ async fn gh_full_content_pages_stay_under_the_configured_window_and_cover_the_fi
     let total = text.lines().count();
     for window in [support::FIXTURE_LIMITS.auto_page_chars, 40_000] {
         let (_server, _workspace, runtime) = big_file_runtime(&text, sha, window).await;
-        let start =
-            support::envelope(json!({"owner":"a","repo":"b","path":"src/big.rs","ref":sha,}));
+        let start = support::envelope(
+            json!({"owner":"a","repo":"b","path":"src/big.rs","ref":sha,"view":"content"}),
+        );
         let walk = support::walk(&runtime, "ghGetFileContent", start, |output| {
             // Per-call provider metadata rides outside the page measure.
             let chars =

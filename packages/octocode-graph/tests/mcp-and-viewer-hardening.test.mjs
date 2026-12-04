@@ -9,13 +9,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { connect as tcpConnect } from 'node:net';
 import { homedir } from 'node:os';
@@ -29,7 +23,6 @@ import { computeMetrics } from '../src/runtime/metrics.ts';
 import { startServer } from '../src/runtime/serve.ts';
 import { decoder } from '../src/runtime/ws.ts';
 import { serve } from '../src/runtime/mcp-server.ts';
-import { runGraphCli } from '../src/cli.ts';
 import { tempDir } from './test-tmp.mjs';
 
 const runtimeDir = fileURLToPath(new URL('../src/runtime/', import.meta.url));
@@ -710,7 +703,7 @@ test(
 
     // 5. Oversized POST body (> 4 MiB) returns HTTP 413 Payload Too Large cleanly (both chunked and Content-Length).
     const oversizedChunkedStatus = await new Promise((resolve, reject) => {
-      let stop = false;
+      const streamState = { stop: false };
       let settled = false;
       const req = request(
         {
@@ -724,14 +717,14 @@ test(
           },
         },
         res => {
-          stop = true;
+          streamState.stop = true;
           settled = true;
           res.resume();
           resolve(res.statusCode);
         }
       );
       req.on('error', err => {
-        stop = true;
+        streamState.stop = true;
         // When the server sends 413 + Connection: close mid-stream, EPIPE on write is expected; wait for 'response'.
         if (err.code === 'EPIPE' || err.code === 'ECONNRESET') return;
         if (!settled) {
@@ -742,14 +735,14 @@ test(
       const chunk = Buffer.alloc(64 * 1024, 0x61);
       let sent = 0;
       const writeMore = () => {
-        while (!stop && sent < 5 * 1024 * 1024) {
+        while (!streamState.stop && sent < 5 * 1024 * 1024) {
           sent += chunk.length;
           if (!req.write(chunk)) {
             req.once('drain', writeMore);
             return;
           }
         }
-        if (!stop) req.end();
+        if (!streamState.stop) req.end();
       };
       writeMore();
     });
@@ -791,12 +784,12 @@ test(
   async t => {
     const f = makeFixture();
     let runs = 0;
-    let releaseFirst;
+    const gate = { releaseFirst: null };
     const refreshRun = async () => {
       runs++;
       if (runs === 1) {
         await new Promise(ok => {
-          releaseFirst = ok;
+          gate.releaseFirst = ok;
         });
       }
     };
@@ -810,9 +803,9 @@ test(
 
     const first = s.refresh();
     const second = s.refresh();
-    while (!releaseFirst) await new Promise(ok => setImmediate(ok));
+    while (!gate.releaseFirst) await new Promise(ok => setImmediate(ok));
     const closing = s.close();
-    releaseFirst();
+    gate.releaseFirst();
     await first.catch(() => {});
     await assert.rejects(second, /closed/i);
     await closing;

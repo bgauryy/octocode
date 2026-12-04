@@ -60,7 +60,7 @@ impl<'a> SyntaxQuery<'a> {
     fn provenance(self) -> bool {
         match self {
             Self::File(query) => query.include_provenance == Some(true),
-            Self::Snippet(query) => query.include_provenance == Some(true),
+            Self::Snippet(_) => false,
         }
     }
 

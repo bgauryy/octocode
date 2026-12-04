@@ -66,6 +66,7 @@ export function orchestrationFlow(strategy, options = {}) {
   const makeAgent = (id, name, worker = false) => ({
     window: 16000,
     reserve: 1000,
+    grants: ['localRead'],
     ...overrides,
     ...(worker ? workerProfile : {}),
     id,
@@ -137,6 +138,7 @@ export function orchestrationFlow(strategy, options = {}) {
   const workerPool = Array.from({ length: count }, (_, i) => `worker${i}`);
   const loads = Array(count).fill(0);
   const itemEnds = [];
+  /** @type {string | null} */
   let previousOwner = null;
   const workerRates = {
     ...defaultPolicies,

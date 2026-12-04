@@ -50,28 +50,54 @@ fn batch() -> Vec<Value> {
 }
 
 /// The results as an agent rebuilds them in batch order: a fact a result
-/// omits is the one last stated for the snapshot its `by` names.
+/// omits is the one last stated for the reading its `by` names (each item
+/// of a `*` list its own reading) in the same repository (the item's
+/// `owner` and `repo`, else the row's).
 fn rebuilt(results: &[Value], groups: &[Keyed]) -> Vec<Value> {
     let mut whole = results.to_vec();
     for group in groups {
         let mut stated: Vec<(Value, String, Value)> = Vec::new();
+        let list = group.by.split_once("/*/").map(|(list, _)| list.to_owned());
         for result in &mut whole {
-            let Some(by) = result.pointer(&group.by).cloned() else {
-                continue;
+            let items = match &list {
+                Some(list) => (0..result
+                    .pointer(list)
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len))
+                    .map(|at| format!("{list}/{at}"))
+                    .collect(),
+                None => vec![String::new()],
             };
-            for field in &group.fields {
-                match result.pointer(field).cloned() {
-                    Some(value) => {
-                        stated.retain(|(read, name, _)| !(*read == by && name == field));
-                        stated.push((by.clone(), field.clone(), value));
-                    }
-                    None => {
-                        let (parent, key) = field.rsplit_once('/').expect("pointer");
-                        if let Some((_, _, value)) = stated
-                            .iter()
-                            .find(|(read, name, _)| *read == by && name == field)
-                        {
-                            result.pointer_mut(parent).expect("parent")[key] = value.clone();
+            for item in items {
+                let at = |pointer: &str| match &list {
+                    Some(list) => pointer.replacen(&format!("{list}/*"), &item, 1),
+                    None => pointer.to_owned(),
+                };
+                let Some(read) = result.pointer(&at(&group.by)).cloned() else {
+                    continue;
+                };
+                let held = |key: &str| {
+                    result
+                        .pointer(&format!("{item}/{key}"))
+                        .or_else(|| result.pointer(&format!("/data/{key}")))
+                        .cloned()
+                };
+                let by = json!([held("owner"), held("repo"), read]);
+                for pattern in &group.fields {
+                    let field = at(pattern);
+                    match result.pointer(&field).cloned() {
+                        Some(value) => {
+                            stated.retain(|(read, name, _)| !(*read == by && name == pattern));
+                            stated.push((by.clone(), pattern.clone(), value));
+                        }
+                        None => {
+                            let (parent, key) = field.rsplit_once('/').expect("pointer");
+                            if let Some((_, _, value)) = stated
+                                .iter()
+                                .find(|(read, name, _)| *read == by && name == pattern)
+                            {
+                                result.pointer_mut(parent).expect("parent")[key] = value.clone();
+                            }
                         }
                     }
                 }
@@ -129,6 +155,56 @@ fn results_that_share_no_snapshot_stay_whole() {
     let mut one = vec![original[0].clone()];
     keyed(&mut one, &groups);
     assert_eq!(one, vec![original[0].clone()]);
+}
+
+/// An item read (one pull request in `pullRequests`): a `*` names each
+/// item, which is its own reading, keyed within its repository. A summary
+/// and a section result of one pull request state its header once; the same
+/// number in another repository, or a value that differs, is stated again;
+/// every result keeps the number and `headCommitSha`.
+#[test]
+fn an_item_header_is_stated_once_per_item_and_repository() {
+    let groups = vec![super::keyed_group(
+        "/data/pullRequests/*/number",
+        &[
+            "/data/pullRequests/*/state",
+            "/data/pullRequests/*/baseCommitSha",
+            "/data/pullRequests/*/mergedAt",
+        ],
+    )];
+    let pr = |repo: &str, number: u64, merged: bool, files: bool| {
+        let mut item = json!({"number": number, "state": if merged {"merged"} else {"open"},
+            "headCommitSha": format!("{repo}-head"), "baseCommitSha": format!("{repo}-base")});
+        if merged {
+            item["mergedAt"] = json!("2024-01-01T00:00:00Z");
+        }
+        if files {
+            item["files"] = json!(["M +1 -1 a.rs"]);
+        }
+        json!({"status": "success", "data": {"owner": "o", "repo": repo, "pullRequests": [item]}})
+    };
+    let original = vec![
+        pr("r", 5, true, false),
+        pr("r", 5, true, true),
+        // The same number in another repository: another item; this one
+        // has no `mergedAt` of its own, and no reader may borrow r#5's.
+        pr("s", 5, false, true),
+        pr("s", 5, false, false),
+    ];
+    let mut results = original.clone();
+    keyed(&mut results, &groups);
+    assert_eq!(rebuilt(&results, &groups), original, "lossless");
+    let item = |at: usize| &results[at]["data"]["pullRequests"][0];
+    for at in 0..results.len() {
+        assert_eq!(item(at)["number"], 5, "{results:?}");
+        assert!(item(at)["headCommitSha"].is_string(), "{results:?}");
+    }
+    for key in ["state", "baseCommitSha", "mergedAt"] {
+        assert!(item(1).get(key).is_none(), "r#5 restates {key}");
+    }
+    assert_eq!(item(2)["state"], "open", "s#5 states its own state");
+    assert_eq!(item(2)["baseCommitSha"], "s-base");
+    assert!(item(3).get("state").is_none(), "{results:?}");
 }
 
 /// Every tool's declared groups read from the embedded contract, and a

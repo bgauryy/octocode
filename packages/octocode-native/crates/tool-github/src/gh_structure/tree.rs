@@ -63,13 +63,14 @@ pub(super) async fn execute_tree(
     } else {
         link_targets(provider, &listing, page.entries, context).await?
     };
+    let counts = folder_counts(page.entries, &traversal);
     let mut value = json!({
         "owner": query.owner,
         "repo": query.repo,
         "files": if ranked {
-            ranked_structure(page.entries, &targets)
+            ranked_structure(page.entries, &targets, &counts)
         } else {
-            build_structure(page.entries, &targets)
+            build_structure(page.entries, &targets, &counts)
         },
     });
     // The whole listing's counts are one fact of the pinned commit: its
@@ -77,6 +78,12 @@ pub(super) async fn execute_tree(
     // walk missed entries (its counts are then what this call saw).
     if page.current == 1 || traversal.contents_limit || traversal.missed() {
         value["summary"] = summary(&traversal.entries);
+        if traversal.excluded > 0 {
+            value["excludedCount"] = json!(traversal.excluded);
+        }
+        if traversal.test_code_excluded > 0 {
+            value["testCodeExcluded"] = json!({"files": traversal.test_code_excluded});
+        }
     }
     // `commitSha` is the listed commit on every page; `ref` names the branch
     // or tag that resolved to it, never the commit itself, so a later page

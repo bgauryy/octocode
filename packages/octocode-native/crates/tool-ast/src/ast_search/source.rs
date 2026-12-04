@@ -209,9 +209,9 @@ pub(super) fn no_source() -> ToolError {
 
 /// The bytes inline source parses from, checked as a file's are: `parser`
 /// names its grammar (no file name does), and its parse fits the memory
-/// budget ([`read_parse_source`]). The contract refuses `includeProvenance`
-/// on a snippet row (`ast-search.content-provenance`): provenance states the
-/// bytes of a file on disk, which a snippet is not.
+/// budget ([`read_parse_source`]). Provenance states the bytes of a file on
+/// disk, which a snippet is not: normalization drops `includeProvenance` from
+/// a snippet row, with a warning, before the row runs.
 pub(super) fn inline_source<'a>(
     content: &'a str,
     parser: Option<&str>,

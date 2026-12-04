@@ -43,8 +43,27 @@ type ToolRespondedPayload = {
   errorText?: string;
 };
 
-const singleLine = (text: unknown) =>
-  String(text ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
+const singleLine = (text: unknown): string => {
+  if (text === undefined || text === null) return '';
+  let raw: string;
+  if (typeof text === 'string') raw = text;
+  else if (
+    typeof text === 'number' ||
+    typeof text === 'boolean' ||
+    typeof text === 'bigint'
+  ) {
+    raw = String(text);
+  } else if (typeof text === 'symbol') {
+    raw = text.toString();
+  } else {
+    try {
+      raw = JSON.stringify(text) ?? '';
+    } catch {
+      raw = Object.prototype.toString.call(text);
+    }
+  }
+  return raw.replace(/[\r\n\u2028\u2029]+/g, ' ');
+};
 
 const clip = (text: string, max = 140) => {
   const clean = singleLine(text).replace(/\s+/g, ' ').trim();

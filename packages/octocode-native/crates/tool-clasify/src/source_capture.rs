@@ -426,9 +426,10 @@ pub fn narrowed_read(read: &Value, lines: &[(u64, u64)]) -> Option<Value> {
     Some(narrowed)
 }
 
-/// The reader row of the captured selection: its path and ranges, and the
-/// commit a GitHub capture resolved. A local `snapshot` pin is added only
-/// when `snapshot` holds (the runtime keeps it).
+/// The reader row of the captured selection: its path and ranges, the
+/// commit a GitHub capture resolved, and `view: content`. A local
+/// `snapshot` pin is added only when `snapshot` holds (the runtime keeps
+/// it).
 fn read_row(id: ToolId, query: &Value, pin: Option<&str>, snapshot: bool) -> Value {
     let mut row = serde_json::Map::new();
     for field in ["owner", "repo", "path", "ranges"] {
@@ -450,6 +451,10 @@ fn read_row(id: ToolId, query: &Value, pin: Option<&str>, snapshot: bool) -> Val
         }
         (_, _) => {}
     }
+    // The capture judged the exact text, and a lead is read to quote the
+    // lines an answer names: it reads them exact, whatever the minify
+    // setting gives a read that leaves `view` out.
+    row.insert("view".into(), json!("content"));
     Value::Object(row)
 }
 

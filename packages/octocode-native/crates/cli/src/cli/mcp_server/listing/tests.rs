@@ -191,11 +191,20 @@ fn tools_list_serves_the_core_published_definitions_byte_for_byte() {
             if let Some(entry) = expected.as_object_mut() {
                 entry.remove("gatedClauses");
             }
-            // The one runtime addition: the language servers this host has.
+            // The one runtime addition: the language servers this host has,
+            // and ghStructure's readOnlyHint when materialize is exposed.
             if name == "lspSearch" {
                 let text = mcp["description"].as_str().expect("description");
                 expected["description"] =
                     json!(super::super::super::schema::with_lsp_servers(text, &[]));
+            }
+            if name == "ghStructure" {
+                expected["annotations"] = json!({
+                    "readOnlyHint": false,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": true,
+                });
             }
             assert_eq!(wire, expected, "{name} selection={selection}");
             assert_eq!(
@@ -265,6 +274,32 @@ fn gh_structure_omits_materialize_when_local_tools_are_disabled() {
         !serialized.contains("local tools"),
         "local tools leaked: {serialized}"
     );
+    assert_eq!(
+        gh_structure["annotations"]["readOnlyHint"], true,
+        "{gh_structure}"
+    );
+}
+
+/// The listing offers materialize exactly when admission takes it: the
+/// tree it writes is read with localFetch, so a server with localSearch but
+/// not localFetch lists ghStructure without it.
+#[test]
+fn materialize_is_listed_only_beside_its_reader() {
+    let materialize_listed = |available: &[&str]| {
+        let catalog = catalog(available, json!({"selection": false}), json!([]));
+        let listing = build(presentation(), &catalog).expect("listing");
+        let tool = listing
+            .tools
+            .iter()
+            .find(|tool| tool["name"] == "ghStructure")
+            .expect("ghStructure");
+        tool["inputSchema"]["properties"]["queries"]["items"]["properties"]
+            .get("materialize")
+            .is_some()
+    };
+    let reader = octocode_runtime_base::execution::availability::MATERIALIZE_READER.as_str();
+    assert!(!materialize_listed(&["ghStructure", "localSearch"]));
+    assert!(materialize_listed(&["ghStructure", reader]));
 }
 
 /// Materialize writes under the home, so a catalog that reports memory
@@ -280,16 +315,18 @@ fn memory_storage_strips_materialize_from_ghstructure() {
             .into_iter()
             .find(|tool| tool["name"] == "ghStructure")
             .unwrap();
-        tool["inputSchema"]["properties"]["queries"]["items"]["properties"]
+        let has_materialize = tool["inputSchema"]["properties"]["queries"]["items"]["properties"]
             .get("materialize")
-            .is_some()
+            .is_some();
+        let read_only = tool["annotations"]["readOnlyHint"].as_bool().unwrap();
+        (has_materialize, read_only)
     };
     let mut catalog = catalog(&names, json_fixture(r#"{"selection": false}"#), json!([]));
-    assert!(property(&catalog));
+    assert_eq!(property(&catalog), (true, false));
     catalog["persistentStorage"] = json!(true);
-    assert!(property(&catalog));
+    assert_eq!(property(&catalog), (true, false));
     catalog["persistentStorage"] = json!(false);
-    assert!(!property(&catalog));
+    assert_eq!(property(&catalog), (false, true));
 }
 
 /// Every tool an entry of `presentation` gates a clause on, with the tool

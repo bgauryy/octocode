@@ -788,7 +788,7 @@ fn a_withheld_row_that_shows_a_replaced_span_is_reported() {
     std::fs::write(&path, format!("needle 1\nneedle 2 {token}\nneedle 3\n")).expect("fixture");
     let mut matched = hit(2, "");
     matched.deferred = Some(1);
-    let mut file = octocode_engine::types::TextSearchFile {
+    let file = octocode_engine::types::TextSearchFile {
         sort_time: None,
         term_counts: Vec::new(),
         path: path.to_string_lossy().into_owned(),
@@ -818,10 +818,34 @@ fn a_withheld_row_that_shows_a_replaced_span_is_reported() {
         judged: &super::JudgedWindows::default(),
         outlines: None,
     };
+    let layout = crate::local_search::layout::Layout {
+        list: false,
+        shown: vec![(0, 0..1)],
+        total_pages: 1,
+        total_items: 1,
+        offset: 0,
+        length: 1,
+        row_unit: "lines",
+        out_of_range: false,
+        merge_context: None,
+        pages: None,
+        walk: None,
+    };
+    let mut parsed = octocode_engine::types::TextSearchResult {
+        files: vec![file],
+        stats: octocode_engine::types::TextSearchStats::default(),
+    };
     let mut redacted = Redacted::new();
-    let verified = verify_candidate(&scope, &mut file, (&mut redacted, &Withheld::new()))
-        .expect("a fresh page withholds rather than fails");
-    assert!(!verified, "a withheld row is unverified");
+    let unverified = verify_shown(
+        &scope,
+        &mut parsed,
+        &layout,
+        (&mut redacted, &Withheld::new()),
+        (&mut CutOutlines::default(), &mut Outlines::new()),
+    )
+    .expect("a fresh page withholds rather than fails");
+    assert!(unverified, "a withheld row is unverified");
+    let file = &parsed.files[0];
     let shown = &file.matches[0].value;
     assert!(!shown.contains(token), "{shown:?}");
     assert!(shown.contains("[REDACTED-"), "{shown:?}");

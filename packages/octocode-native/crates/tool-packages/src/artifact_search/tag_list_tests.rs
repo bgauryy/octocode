@@ -108,7 +108,7 @@ async fn another_packages_tag_of_the_version_is_named_never_pinned() {
 async fn a_word_before_v_that_names_no_package_is_the_release_tag() {
     let server = registry().await;
     for tag in ["release-v1.2.1", "release_v1.2.1", "version-v1.2.1"] {
-        let listed: &'static str = Box::leak(format!("o/r@{tag}=abc").into_boxed_str());
+        let listed: &'static str = octocode_test_support::kept::<str>(format!("o/r@{tag}=abc"));
         let tags = KnownTags::new(vec!["o/r@HEAD", listed]);
         let data = lookup(&server, &tags).await;
         let row = &data["artifacts"][0];

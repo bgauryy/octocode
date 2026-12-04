@@ -16,12 +16,40 @@ import {
 } from './context.mjs';
 
 const copy = value => structuredClone(value);
+function initialPrefix(agent) {
+  const block = (kind, key, tokens) => ({
+    kind,
+    key,
+    tokens,
+    pinned: true,
+    evidence: [],
+    refs: [],
+  });
+  if (agent.prefixLayout === 'combined')
+    return [
+      block(
+        'prefix',
+        `prefix:${agent.prefixKey}:${agent.toolKey}:${agent.prefix}:${agent.tools}`,
+        agent.prefix + agent.tools
+      ),
+    ];
+  const system = block('system', `system:${agent.prefixKey}`, agent.prefix);
+  const tools = block('tools', `tools:${agent.toolKey}`, agent.tools);
+  return (
+    agent.prefixLayout === 'toolsFirst' ? [tools, system] : [system, tools]
+  ).filter(layer => layer.tokens > 0);
+}
 export class Simulator {
-  /** @param {any} flow */
-  constructor(flow) {
+  /**
+   * @param {any} flow
+   * @param {Map<string, {input: number, cached?: number}>} [recordedInputs]
+   */
+  constructor(flow, recordedInputs = new Map()) {
+    this.recordedInputs = new Map(recordedInputs);
     this.flow = validateFlow(flow);
     this.p = this.flow.policies;
     this.time = 0;
+    this.nextReconnect = Infinity;
     this.sequence = 0;
     this.status = 'ready';
     this.tasks = new Map(
@@ -44,16 +72,7 @@ export class Simulator {
         {
           ...a,
           contextRevision: 0,
-          blocks: [
-            {
-              key: `prefix:${a.prefixKey}:${a.prefix}:${a.tools}`,
-              kind: 'prefix',
-              tokens: a.prefix + a.tools,
-              pinned: true,
-              evidence: [],
-              refs: [],
-            },
-          ],
+          blocks: initialPrefix(a),
         },
       ])
     );
@@ -70,11 +89,14 @@ export class Simulator {
     this.contextSamples = [];
     this.contextSampling = this.agents.size > 32 ? 'changes' : 'full';
     this.lastContext = new Map();
+    /** @type {Map<string, string[]>} */
     this.dependents = new Map([...this.tasks.keys()].map(id => [id, []]));
     for (const task of this.tasks.values())
-      for (const dep of task.after) this.dependents.get(dep).push(task.id);
+      for (const dep of task.after) this.dependents.get(dep)?.push(task.id);
     this.taskOrder = this.orderTasks();
+    this.taskRanks = new Map(this.taskOrder.map((id, rank) => [id, rank]));
     this.journal = new Map();
+    this.deliveries = new Map();
     this.worldVersion = 0;
     this.verified = new Set();
     this.snapshot = null;
@@ -164,7 +186,7 @@ export class Simulator {
     const scores = new Map();
     if (this.p.scheduler === 'criticalPath') {
       const remaining = new Map(
-        order.map(t => [t.id, this.dependents.get(t.id).length])
+        order.map(t => [t.id, (this.dependents.get(t.id) ?? []).length])
       );
       const leaves = order.filter(t => !remaining.get(t.id));
       for (let i = 0; i < leaves.length; i++) {
@@ -179,11 +201,11 @@ export class Simulator {
                 (agent.profile.outputPerSecond ?? this.p.outputPerSecond)
             : task.duration;
         let tail = 0;
-        for (const id of this.dependents.get(task.id))
+        for (const id of this.dependents.get(task.id) ?? [])
           tail = Math.max(tail, scores.get(id));
         scores.set(task.id, duration + tail);
         for (const dep of task.after) {
-          remaining.set(dep, remaining.get(dep) - 1);
+          remaining.set(dep, (remaining.get(dep) ?? 0) - 1);
           if (!remaining.get(dep)) leaves.push(this.tasks.get(dep));
         }
       }
@@ -192,6 +214,7 @@ export class Simulator {
       .sort(
         (a, b) =>
           Number(b.type === 'user') - Number(a.type === 'user') ||
+          b.priority - a.priority ||
           (scores.get(b.id) ?? 0) - (scores.get(a.id) ?? 0)
       )
       .map(t => t.id);
@@ -345,11 +368,17 @@ export class Simulator {
       );
     return true;
   }
+  /** @param {{ input?: number, output?: number } | null} [plan] */
   quote(task, kind, plan = null) {
     const agent = this.agents.get(task.agent);
     const blocks = copy(agent.blocks);
-    const input = kind === 'summary' ? plan.input : total(blocks);
-    const output = kind === 'summary' ? plan.output : task.output;
+    const recorded =
+      kind === 'llm' ? this.recordedInputs.get(task.id) : undefined;
+    const input =
+      kind === 'summary'
+        ? (plan?.input ?? 0)
+        : (recorded?.input ?? total(blocks));
+    const output = kind === 'summary' ? (plan?.output ?? 0) : task.output;
     const reasoning =
       kind === 'summary'
         ? agent.reasoningTokens
@@ -359,15 +388,20 @@ export class Simulator {
     const hit =
       kind === 'summary'
         ? 0
-        : cacheRead(
-            this.caches,
-            this.cacheKey(agent),
-            blocks,
-            this.time,
-            this.p
-          );
+        : recorded
+          ? (recorded.cached ?? 0)
+          : cacheRead(
+              this.caches,
+              this.cacheKey(agent),
+              blocks,
+              this.time,
+              this.p
+            );
     const writes =
-      kind === 'llm' && this.p.cache !== 'off' && input >= this.p.cacheFloor
+      kind === 'llm' &&
+      !recorded &&
+      this.p.cache !== 'off' &&
+      input >= this.p.cacheFloor
         ? input - hit
         : 0;
     return {
@@ -396,6 +430,7 @@ export class Simulator {
     }
     if (
       kind === 'llm' &&
+      !this.recordedInputs.has(task.id) &&
       this.p.warmBarrier &&
       this.p.cache === 'shared' &&
       quote.hit === 0
@@ -403,6 +438,7 @@ export class Simulator {
       const warmers = provider.filter(entry => {
         if (
           entry.kind !== 'llm' ||
+          this.recordedInputs.has(entry.task) ||
           this.cacheKey(this.agents.get(entry.agent)) !==
             this.cacheKey(this.agents.get(task.agent))
         )
@@ -469,11 +505,12 @@ export class Simulator {
   }
   schedule(task, kind, duration, extra = {}) {
     task.status = 'running';
+    delete task.eligibleSince;
     task.reason = '';
     this.active.push({
       task: task.id,
       agent: task.agent,
-      to: task.type === 'message' ? task.to : null,
+      to: task.type === 'message' && !task.buffered ? task.to : null,
       kind,
       start: this.time,
       end: this.time + Math.max(1, duration),
@@ -481,6 +518,7 @@ export class Simulator {
     });
     if (
       kind === 'llm' &&
+      !this.recordedInputs.has(task.id) &&
       this.p.cache !== 'off' &&
       this.p.cacheAvailable === 'firstToken'
     )
@@ -502,6 +540,8 @@ export class Simulator {
       key: this.cacheKey(this.agents.get(entry.agent)),
       ...this.cacheTiming(entry),
       blocks: entry.blocks,
+      task: entry.task,
+      start: entry.start,
     });
   }
   applyCompaction(agent, plan) {
@@ -543,6 +583,13 @@ export class Simulator {
   }
   prepare(task) {
     const agent = this.agents.get(task.agent);
+    if (
+      this.active.filter(e => e.kind === 'llm' || e.kind === 'summary')
+        .length >= this.p.concurrency
+    ) {
+      task.reason = 'Waiting for a provider slot';
+      return false;
+    }
     if (!task.inputAdded && task.tokens > 0) {
       this.append(
         agent.id,
@@ -552,6 +599,7 @@ export class Simulator {
     }
     if (!this.modelGate(task)) return false;
     if (
+      !this.recordedInputs.has(task.id) &&
       (!task.maintained || task.maintainedRevision !== agent.contextRevision) &&
       this.occupancy(agent.id) + agent.reserve > agent.window * this.p.threshold
     ) {
@@ -578,11 +626,13 @@ export class Simulator {
         task.maintainedRevision = agent.contextRevision;
       }
     }
-    if (this.occupancy(agent.id) + agent.reserve > agent.window)
+    const requestInput =
+      this.recordedInputs.get(task.id)?.input ?? this.occupancy(agent.id);
+    if (requestInput + agent.reserve > agent.window)
       return this.refuse(
         task,
         'context-overflow',
-        `${agent.id}: input ${this.occupancy(agent.id)} + reserve ${agent.reserve} exceeds window ${agent.window}`
+        `${agent.id}: input ${requestInput} + reserve ${agent.reserve} exceeds window ${agent.window}`
       );
     const quote = this.quote(task, 'llm');
     if (!this.admit(task, quote, 'llm')) return false;
@@ -616,11 +666,21 @@ export class Simulator {
     }
     return false;
   }
+  online(id) {
+    let reconnect = this.time;
+    const intervals = this.agents.get(id).offline;
+    for (const interval of intervals)
+      if (interval.from <= this.time && interval.until > reconnect)
+        reconnect = interval.until;
+    if (reconnect === this.time) return true;
+    this.nextReconnect = Math.min(this.nextReconnect, reconnect);
+    return false;
+  }
   assignPool(task) {
     if (task.agentFrom) task.agent = this.tasks.get(task.agentFrom).agent;
     if (!task.agentPool || task.poolAssigned) return true;
     const available = task.agentPool.filter(
-      id => !this.busy(id) && this.poolAvailable(id)
+      id => !this.busy(id) && this.poolAvailable(id) && this.online(id)
     );
     if (this.p.dispatcher === 'leastContext')
       available.sort((a, b) => this.occupancy(a) - this.occupancy(b));
@@ -640,10 +700,32 @@ export class Simulator {
     return true;
   }
   start(task) {
+    if (this.active.some(entry => entry.kind === 'checkpoint')) return false;
+    if (task.messageBlock) {
+      if (this.busy(task.to) || !this.online(task.to)) return false;
+      if (
+        this.agents.get(task.agent).scope !== this.agents.get(task.to).scope &&
+        !this.authority.get(task.agent).includes('egress')
+      )
+        return this.refuse(
+          task,
+          'permission-denied',
+          'Cross-scope buffered handoff requires current egress authority'
+        );
+      this.deliverMessage(task, task.messageBlock);
+      delete task.messageBlock;
+      task.status = 'done';
+      this.log('finish', task.agent, `message: ${task.id}`, { task: task.id });
+      return true;
+    }
     if (!this.assignPool(task)) return false;
     if (
       !['cache', 'world'].includes(task.type) &&
-      (this.busy(task.agent) || (task.type === 'message' && this.busy(task.to)))
+      (this.busy(task.agent) ||
+        !this.online(task.agent) ||
+        (task.type === 'message' &&
+          !task.buffered &&
+          (this.busy(task.to) || !this.online(task.to))))
     )
       return false;
     if (task.type === 'llm') return this.prepare(task);
@@ -799,7 +881,13 @@ export class Simulator {
     for (const artifact of this.artifacts.values()) artifact.evidence = [];
   }
   toolResult(task, memo, revision) {
-    if (!task.readOnly) this.invalidateWorld();
+    // The tool has already completed. A post-tool hook can suppress or redact
+    // its output, but cannot roll back a mutation that has taken effect.
+    const sourceChanged = revision !== this.worldVersion;
+    if (!task.readOnly) {
+      this.journal.set(task.id, { status: 'committed', executions: 1 });
+      this.invalidateWorld();
+    }
     const transformed = this.runHooks(task, 'afterTool', [
       this.block(
         'tool-result',
@@ -825,7 +913,7 @@ export class Simulator {
       if (task.readOnly && this.p.memoize)
         this.memo.set(this.memoKey(task), artifact);
     }
-    if (revision !== this.worldVersion) {
+    if (sourceChanged) {
       artifact.evidence = [];
       this.memo.clear();
       this.finding(
@@ -865,6 +953,71 @@ export class Simulator {
       { task: task.id, artifact: artifact.id }
     );
   }
+  interruptionAt(entry) {
+    let first = Infinity;
+    for (const id of new Set([entry.agent, entry.to])) {
+      if (id === null) continue;
+      for (const interval of this.agents.get(id).offline)
+        if (
+          interval.interrupt &&
+          interval.from > entry.start &&
+          interval.from >= this.time &&
+          interval.from < entry.end
+        )
+          first = Math.min(first, interval.from);
+    }
+    return first;
+  }
+  interrupt(entry) {
+    this.caches = this.caches.filter(
+      c =>
+        c.task !== entry.task ||
+        c.start !== entry.start ||
+        c.availableAt <= this.time
+    );
+    const task = this.tasks.get(entry.task);
+    if (entry.kind === 'llm' || entry.kind === 'summary') this.charge(entry);
+    else this.chargeService(entry);
+    this.spans.push({
+      ...entry,
+      end: this.time,
+      status: 'interrupted',
+      blocks: undefined,
+      plan: undefined,
+    });
+    this.log(
+      'agent-interrupted',
+      task.agent,
+      `${task.id}: an agent disconnected before completion`,
+      { task: task.id }
+    );
+    if (task.type === 'action' || (task.type === 'tool' && !task.readOnly)) {
+      this.recordUnknownMutation(task);
+      return;
+    }
+    task.interruptions = (task.interruptions ?? 0) + 1;
+    if (task.interruptions > this.p.retries) {
+      this.refuse(
+        task,
+        'retry-exhausted',
+        `${task.id}: interruption retry allowance exhausted`
+      );
+      return;
+    }
+    if (entry.kind === 'summary') task.maintained = false;
+    task.status = 'pending';
+    task.readyAt = this.time + this.p.backoff;
+    this.metrics.retries++;
+  }
+  recordUnknownMutation(task) {
+    this.journal.set(task.id, { status: 'unknown', executions: 1 });
+    this.invalidateWorld();
+    this.refuse(
+      task,
+      'unknown-outcome',
+      `${task.id}: mutation may have executed; reconcile before retry`
+    );
+  }
   finish(entry) {
     const task = this.tasks.get(entry.task);
     const agent = this.agents.get(task.agent);
@@ -883,11 +1036,7 @@ export class Simulator {
         task.failureMode === 'unknownOutcome' &&
         (task.type === 'action' || (task.type === 'tool' && !task.readOnly))
       ) {
-        this.refuse(
-          task,
-          'unknown-outcome',
-          `${task.id}: mutation may have executed; reconcile before retry`
-        );
+        this.recordUnknownMutation(task);
         return;
       }
       this.append(task.agent, this.block('error', 100, [], [], true));
@@ -953,7 +1102,11 @@ export class Simulator {
               mergeLabels(entry.blocks)
             )
           );
-        if (this.p.cache !== 'off' && this.p.cacheAvailable === 'completion')
+        if (
+          !this.recordedInputs.has(task.id) &&
+          this.p.cache !== 'off' &&
+          this.p.cacheAvailable === 'completion'
+        )
           this.warmCache(entry);
         break;
       case 'tool':
@@ -968,30 +1121,35 @@ export class Simulator {
           task.mode === 'full'
             ? total(from.filter(b => !b.pinned))
             : task.tokens;
-        this.metrics.handoffTokens += tokens;
         const retained =
           task.mode === 'summary'
             ? facts.slice(0, Math.floor(facts.length * this.p.retention))
             : task.mode === 'full'
               ? facts
               : [];
-        this.append(
-          task.to,
-          this.block(
-            'message',
-            tokens,
-            retained,
-            refs,
-            false,
-            mergeLabels(from)
-          )
+        const block = this.block(
+          'message',
+          tokens,
+          retained,
+          refs,
+          false,
+          mergeLabels(from)
         );
-        this.log(
-          'handoff',
-          task.agent,
-          `${task.agent} → ${task.to}: ${tokens} tokens, ${refs.length} locators, ${task.mode}`,
-          { to: task.to, task: task.id }
-        );
+        if (task.buffered) {
+          task.messageBlock = block;
+          task.messageOrder = this.events.length;
+          if (task.deliveryTtl !== undefined)
+            task.messageExpiresAt = this.time + task.deliveryTtl;
+          task.status = 'pending';
+          this.log(
+            'message-persisted',
+            task.agent,
+            `Queued ${task.id} for ${task.to}`,
+            { task: task.id }
+          );
+          return;
+        }
+        this.deliverMessage(task, block);
         break;
       }
       case 'verify': {
@@ -1006,7 +1164,7 @@ export class Simulator {
           task.agent,
           this.block(
             'verification',
-            Math.max(80, found.length * 180),
+            task.reportTokens,
             found,
             refs,
             false,
@@ -1052,9 +1210,38 @@ export class Simulator {
         ]);
         break;
       case 'ack':
+        if (task.receiptRecoveryDelay && !task.receiptCommitted) {
+          task.receiptCommitted = true;
+          task.status = 'pending';
+          task.readyAt = this.time + task.receiptRecoveryDelay;
+          this.log(
+            'ack-receipt-lost',
+            task.agent,
+            `${task.id}: handling committed but receipt was lost`,
+            { task: task.id }
+          );
+          return;
+        }
+        if (task.receiptCommitted)
+          this.log(
+            'ack-reconciled',
+            task.agent,
+            `${task.id}: recovered committed receipt`,
+            { task: task.id }
+          );
         for (const dep of task.after) {
           const record = this.journal.get(dep);
-          if (record) record.status = 'acknowledged';
+          if (record && record.status !== 'unknown')
+            record.status = 'acknowledged';
+        }
+        for (const id of task.acknowledges ?? []) {
+          const delivery = this.deliveries.get(id);
+          if (delivery && !delivery.acknowledged) {
+            delivery.acknowledged = true;
+            delivery.status = delivery.replied
+              ? 'acknowledged-and-replied'
+              : 'acknowledged';
+          }
         }
         break;
       case 'memoryWrite': {
@@ -1129,7 +1316,7 @@ export class Simulator {
         this.log(
           valid ? 'memory-hit' : 'memory-miss',
           task.agent,
-          `${task.memoryKey}: ${valid ? entry.memoryTokens + ' tokens recalled' : 'missing, expired, or stale'}; lookup billed`
+          `${task.memoryKey}: ${valid ? `${entry.memoryTokens} tokens recalled` : 'missing, expired, or stale'}; lookup billed`
         );
         break;
       }
@@ -1152,15 +1339,21 @@ export class Simulator {
         this.log(
           task.type,
           task.agent,
-          `${task.id}: ${result ? 'appended ' + result[0].tokens + ' tokens' : 'result denied'}${task.type === 'memory' ? '; recalled claims remain unverified' : ''}`
+          `${task.id}: ${result ? `appended ${result[0].tokens} tokens` : 'result denied'}${task.type === 'memory' ? '; recalled claims remain unverified' : ''}`
         );
         break;
       }
       case 'cache':
         if (task.operation === 'evict') this.expireCache();
         else {
-          const prefix = agent.blocks.find(b => b.kind === 'prefix');
-          if (prefix) prefix.key = `prefix-edit-${++this.sequence}`;
+          const layers = agent.blocks.filter(b =>
+            task.operation === 'prefix'
+              ? ['prefix', 'system', 'tools'].includes(b.kind)
+              : b.kind === task.operation
+          );
+          for (const layer of layers)
+            layer.key = `${layer.kind}-edit-${++this.sequence}`;
+          if (layers.length) agent.contextRevision++;
           this.log(
             'prefix-edit',
             task.agent,
@@ -1183,12 +1376,45 @@ export class Simulator {
       task: task.id,
     });
   }
+  deliverMessage(task, block) {
+    this.metrics.handoffTokens += block.tokens;
+    this.append(task.to, block);
+    if (task.requiresAck || task.replyRequired)
+      this.deliveries.set(task.id, {
+        message: task.id,
+        from: task.agent,
+        to: task.to,
+        requiresAck: task.requiresAck,
+        replyRequired: task.replyRequired,
+        status: 'pending',
+        acknowledged: false,
+        replied: false,
+        replyOutcome: null,
+      });
+    if (task.replyTo) {
+      const delivery = this.deliveries.get(task.replyTo);
+      if (delivery) {
+        delivery.replied = true;
+        delivery.status = delivery.acknowledged
+          ? 'acknowledged-and-replied'
+          : 'replied';
+        delivery.replyOutcome = task.replyOutcome;
+        delivery.replyMessage = task.id;
+      }
+    }
+    this.log(
+      'handoff',
+      task.agent,
+      `${task.agent} → ${task.to}: ${block.tokens} tokens, ${block.refs.length} locators, ${task.mode}`,
+      { to: task.to, task: task.id }
+    );
+  }
   propagate() {
     const failed = [...this.tasks.values()].filter(t =>
       ['blocked', 'skipped', 'cancelled'].includes(t.status)
     );
     for (let index = 0; index < failed.length; index++)
-      for (const id of this.dependents.get(failed[index].id)) {
+      for (const id of this.dependents.get(failed[index].id) ?? []) {
         const task = this.tasks.get(id);
         if (task.status !== 'pending') continue;
         task.status = 'skipped';
@@ -1197,6 +1423,56 @@ export class Simulator {
       }
     for (const id of this.poolLeases.keys()) this.poolAvailable(id);
   }
+  orderedReadyTasks() {
+    const ready = [];
+    for (const id of this.taskOrder) {
+      const task = this.tasks.get(id);
+      if (
+        task.status === 'pending' &&
+        task.readyAt <= this.time &&
+        task.after.every(dep => this.tasks.get(dep).status === 'done')
+      ) {
+        task.eligibleSince ??= this.time;
+        ready.push(task);
+      }
+    }
+    const aged = task =>
+      this.p.priorityAgingMs > 0 &&
+      this.time - task.eligibleSince >= this.p.priorityAgingMs;
+    const affinity = new Map();
+    if (this.p.scheduler === 'cacheAffinity') {
+      for (const task of ready) {
+        if (
+          task.type !== 'llm' ||
+          task.agentPool ||
+          this.recordedInputs.has(task.id)
+        )
+          continue;
+        const agent = this.agents.get(task.agent);
+        affinity.set(
+          task.id,
+          cacheRead(
+            this.caches,
+            this.cacheKey(agent),
+            agent.blocks,
+            this.time,
+            this.p
+          )
+        );
+      }
+    }
+    ready.sort(
+      (a, b) =>
+        Number(b.type === 'user') - Number(a.type === 'user') ||
+        Number(aged(b)) - Number(aged(a)) ||
+        (aged(a) && aged(b) ? a.eligibleSince - b.eligibleSince : 0) ||
+        b.priority - a.priority ||
+        (affinity.get(b.id) ?? 0) - (affinity.get(a.id) ?? 0) ||
+        (this.taskRanks.get(a.id) ?? this.taskOrder.length) -
+          (this.taskRanks.get(b.id) ?? this.taskOrder.length)
+    );
+    return ready;
+  }
   step() {
     if (this.status !== 'ready') return false;
     if (this.events.length >= this.p.maxEvents) {
@@ -1204,15 +1480,42 @@ export class Simulator {
       return false;
     }
     this.propagate();
+    this.nextReconnect = Infinity;
     let started = false;
-    for (const id of this.taskOrder) {
-      const task = this.tasks.get(id);
+    const queuedMessages = [...this.tasks.values()]
+      .filter(task => task.status === 'pending' && task.messageBlock)
+      .sort((a, b) => a.messageOrder - b.messageOrder);
+    let nextExpiry = Infinity;
+    for (const task of queuedMessages) {
       if (
-        task.status === 'pending' &&
-        task.readyAt <= this.time &&
-        task.after.every(id => this.tasks.get(id).status === 'done')
-      )
+        task.messageExpiresAt !== undefined &&
+        task.messageExpiresAt <= this.time
+      ) {
+        delete task.messageBlock;
+        this.refuse(
+          task,
+          'message-expired',
+          `${task.id}: recipient did not admit the message before expiry`
+        );
+      } else {
         started = this.start(task) || started;
+        if (task.status === 'pending')
+          nextExpiry = Math.min(nextExpiry, task.messageExpiresAt ?? Infinity);
+      }
+    }
+    if (this.p.priorityAgingMs > 0 || this.p.scheduler === 'cacheAffinity') {
+      for (const task of this.orderedReadyTasks())
+        started = this.start(task) || started;
+    } else {
+      for (const id of this.taskOrder) {
+        const task = this.tasks.get(id);
+        if (
+          task.status === 'pending' &&
+          task.readyAt <= this.time &&
+          task.after.every(dep => this.tasks.get(dep).status === 'done')
+        )
+          started = this.start(task) || started;
+      }
     }
     if (this.active.length) {
       const future = [...this.tasks.values()]
@@ -1223,15 +1526,29 @@ export class Simulator {
             t.after.every(id => this.tasks.get(id).status === 'done')
         )
         .map(t => t.readyAt);
-      const next = Math.min(...this.active.map(e => e.end), ...future);
+      const boundaries = this.active.map(entry =>
+        Math.min(entry.end, this.interruptionAt(entry))
+      );
+      const next = Math.min(
+        nextExpiry,
+        this.nextReconnect,
+        ...boundaries,
+        ...future
+      );
       if (next > this.p.maxTime) {
         this.stop('time-limit');
         return false;
       }
       this.time = next;
-      const completed = this.active.filter(e => e.end === next);
-      this.active = this.active.filter(e => e.end !== next);
-      for (const entry of completed) this.finish(entry);
+      const atBoundary = this.active.filter(
+        (_, index) => boundaries[index] === next
+      );
+      this.active = this.active.filter(
+        (_, index) => boundaries[index] !== next
+      );
+      for (const entry of atBoundary)
+        if (entry.end === next) this.finish(entry);
+        else this.interrupt(entry);
       return true;
     }
     this.propagate();
@@ -1239,6 +1556,8 @@ export class Simulator {
       t => t.status === 'pending'
     );
     const nextReady = Math.min(
+      nextExpiry,
+      this.nextReconnect,
       ...pending
         .filter(
           t =>
@@ -1249,7 +1568,7 @@ export class Simulator {
     );
     if (Number.isFinite(nextReady) && nextReady <= this.p.maxTime) {
       this.time = nextReady;
-      this.log('wait', null, 'Advanced to next retry/rate-admission boundary');
+      this.log('wait', null, 'Advanced to next scheduled admission boundary');
       return true;
     }
     if (nextReady > this.p.maxTime && Number.isFinite(nextReady)) {
@@ -1257,6 +1576,9 @@ export class Simulator {
       return false;
     }
     const tasksDone = [...this.tasks.values()].every(t => t.status === 'done');
+    const unfinished = [...this.tasks.values()].some(t =>
+      ['pending', 'running'].includes(t.status)
+    );
     const missing = this.flow.nodes
       .flatMap(n => n.requires)
       .filter(id => !this.verified.has(id));
@@ -1265,24 +1587,68 @@ export class Simulator {
         'stale-verification',
         `Completed task checks no longer establish: ${union(missing).join(', ')}`
       );
-    const allDone = tasksDone && !missing.length;
+    const deliveriesPending = [...this.deliveries.values()].some(
+      delivery =>
+        (delivery.requiresAck && !delivery.acknowledged) ||
+        (delivery.replyRequired && !delivery.replied)
+    );
+    const allDone = tasksDone && !missing.length && !deliveriesPending;
+    if (!unfinished && tasksDone && !missing.length && deliveriesPending) {
+      this.settleFlow();
+      return started;
+    }
     this.status = allDone
       ? 'complete'
       : pending.some(t => t.type === 'action' && !t.approved)
         ? 'approval'
         : 'blocked';
-    this.log(
-      'settle',
-      null,
-      allDone
-        ? `Flow complete; ${this.verified.size} synthetic facts verified`
-        : `Flow ${this.status}; inspect blocked tasks and findings`
-    );
+    if (allDone)
+      this.log(
+        'settle',
+        null,
+        `Flow complete; ${this.verified.size} synthetic facts verified`
+      );
+    else
+      this.log(
+        'settle',
+        null,
+        `Flow ${this.status}; inspect blocked tasks and findings`
+      );
     return started;
   }
   run() {
     while (this.status === 'ready') this.step();
     return this;
+  }
+  settleFlow() {
+    const incomplete = [...this.deliveries.values()].filter(
+      delivery =>
+        (delivery.requiresAck && !delivery.acknowledged) ||
+        (delivery.replyRequired && !delivery.replied)
+    );
+    if (incomplete.length) {
+      for (const delivery of incomplete)
+        this.finding(
+          delivery.replyRequired && !delivery.replied
+            ? 'unanswered-request'
+            : 'unacknowledged-delivery',
+          `${delivery.message}: required ${delivery.replyRequired && !delivery.replied ? 'reply' : 'acknowledgement'} from ${delivery.to} is missing`,
+          delivery.message
+        );
+      this.status = 'blocked';
+      this.log(
+        'delivery-incomplete',
+        null,
+        `${incomplete.length} required message outcome(s) remain pending`
+      );
+      return;
+    }
+    this.status = 'complete';
+    this.log(
+      'complete',
+      null,
+      `Flow complete; ${this.verified.size} synthetic facts verified`
+    );
   }
   checkpoint() {
     if (this.active.length) {
@@ -1298,6 +1664,7 @@ export class Simulator {
       tasks: [...this.tasks],
       agents: [...this.agents],
       verified: [...this.verified],
+      deliveries: [...this.deliveries],
       poolLeases: [...this.poolLeases],
     });
     this.log(
@@ -1346,6 +1713,7 @@ export class Simulator {
     }
     const snap = copy(this.snapshot);
     this.tasks = new Map(snap.tasks);
+    this.deliveries = new Map(snap.deliveries);
     this.poolLeases = new Map(snap.poolLeases);
     this.agents = new Map(snap.agents);
     for (const agent of this.agents.values())
@@ -1359,9 +1727,25 @@ export class Simulator {
         null,
         'Source revision changed since checkpoint; old verification is invalid'
       );
-    for (const task of this.tasks.values())
-      if (task.type === 'action' && this.journal.has(task.id))
+    for (const task of this.tasks.values()) {
+      const record = this.journal.get(task.id);
+      if (!record) continue;
+      if (record.status === 'unknown') {
+        this.refuse(
+          task,
+          'unknown-outcome',
+          `${task.id}: prior mutation outcome is unknown; reconcile before retry`
+        );
+      } else if (task.type === 'action') {
         task.status = 'done';
+      } else if (task.type === 'tool' && task.status === 'pending') {
+        this.refuse(
+          task,
+          'mutation-replay-refused',
+          `${task.id}: mutation committed after checkpoint; reconcile its output before retry`
+        );
+      }
+    }
     this.status = 'ready';
     this.log(
       'resume',
@@ -1437,6 +1821,7 @@ export class Simulator {
       spans: this.spans,
       artifacts: [...this.artifacts.values()],
       journal: [...this.journal],
+      deliveries: [...this.deliveries.values()],
       memory: [...this.memory.values()],
       poolLeases: [...this.poolLeases],
       contextSampling: this.contextSampling,

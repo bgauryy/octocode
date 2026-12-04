@@ -15,14 +15,17 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod batches;
 mod bots;
+mod branch_walk;
 mod commit;
 mod commit_match;
 mod compare;
 mod discussion_match;
+mod fit;
 mod issue;
 mod pull_request;
 mod redaction;
 mod renamed;
+mod shown;
 
 const BASE: &str = "1111111111111111111111111111111111111111";
 const HEAD: &str = "2222222222222222222222222222222222222222";

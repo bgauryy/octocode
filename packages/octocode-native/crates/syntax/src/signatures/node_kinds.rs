@@ -45,12 +45,9 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-#[cfg_attr(
-    not(octocode_clippy_ratchet),
-    expect(
-        clippy::disallowed_methods,
-        reason = "Interns the fixed compiled-in C tree-sitter grammar symbol names once per grammar so kind_of<'t> returns &'t str"
-    )
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Interns the fixed compiled-in C tree-sitter grammar symbol names once per grammar so kind_of<'t> returns &'t str"
 )]
 fn ensure_language_entry(language: &tree_sitter::Language) -> (usize, &'static [&'static str]) {
     let mut tables = KIND_TABLES.lock().unwrap_or_else(PoisonError::into_inner);

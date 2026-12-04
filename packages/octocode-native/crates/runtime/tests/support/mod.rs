@@ -37,6 +37,7 @@ pub const FIXTURE_LIMITS: RuntimeLimits = RuntimeLimits {
     network_timeout: std::time::Duration::from_secs(5),
     classification_timeout: Some(std::time::Duration::from_secs(5)),
     github_pacing: octocode_github::GitHubPacing::Unpaced,
+    deps_dev_api: UNMOCKED_DEPS_DEV_API,
     ..RuntimeLimits::DEFAULT
 };
 
@@ -50,6 +51,12 @@ pub const PACED_LIMITS: RuntimeLimits = RuntimeLimits {
 /// a test that reaches GitHub without mounting a mock fails fast with a
 /// connection error and never calls api.github.com. Mocked tests override it.
 pub const UNMOCKED_GITHUB_API_URL: &str = "http://127.0.0.1:1/api/v3";
+
+/// deps.dev's API base every fixture starts from, closed as
+/// [`UNMOCKED_GITHUB_API_URL`] is: a securityCheck row that reads a public
+/// repository's Scorecard without a mock fails fast and never calls
+/// api.deps.dev. Mocked tests override it.
+pub const UNMOCKED_DEPS_DEV_API: &str = "http://127.0.0.1:1/v3";
 
 // Mock servers are bare (`MockServer::builder().start()`), never wiremock's
 // pooled `MockServer::start()`: process-wide state keyed by the endpoint
@@ -74,6 +81,17 @@ pub fn next_input(output: &Value) -> Option<Value> {
         );
     }
     output.pointer("/next/input").cloned()
+}
+
+/// How many matches of at most `hit_chars` rendered characters each one
+/// automatic localSearch page of the fixture runtime holds whole. A
+/// streamed search is cut at the automatic window whatever `responseChars`
+/// asks (`local_response_window`), so a fixture of this many hits is one
+/// search result: every later page of a smaller `responseChars` is a saved
+/// display page of it, and no page is a fresh run of the search's own walk.
+pub fn hits_in_one_window(hit_chars: usize) -> usize {
+    octocode_runtime_base::response::page_windows::page_budget(Some(FIXTURE_LIMITS.auto_page_chars))
+        / hit_chars
 }
 
 /// A clasify call as this suite reads it: each fresh row that states no
@@ -321,6 +339,39 @@ pub fn row_data(outcome: &ToolOutcome) -> &Value {
         .structured_content
         .pointer("/results/0/data")
         .unwrap_or(&Value::Null)
+}
+
+/// Each entry a structureSearch row (`data`) lists, as its row path: every
+/// entry is named from the row's `path` (absent, it repeated the request's:
+/// `asked`), a group's entries from its `dir` below that; the fields after a
+/// name are dropped and a directory keeps its `/`. A ranked listing's flat
+/// entries read the same way.
+pub fn listed_paths(data: &Value, asked: &str) -> Vec<String> {
+    let base = data["path"].as_str().unwrap_or(asked);
+    let join = |dir: &str, entry: &str| {
+        let name = octocode_runtime_base::response::groups::entry_name(entry);
+        match dir {
+            "" | "." => name.to_owned(),
+            dir => format!("{dir}/{name}"),
+        }
+    };
+    data["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|item| match item {
+            Value::String(entry) => vec![join(base, entry)],
+            group => {
+                let dir = join(base, group["dir"].as_str().expect("group dir"));
+                group["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|entry| join(&dir, entry.as_str().expect("entry text")))
+                    .collect()
+            }
+        })
+        .collect()
 }
 
 pub fn row_status(outcome: &ToolOutcome) -> &str {

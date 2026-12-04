@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 pub(super) struct PageShape {
     pub beside_rows: usize,
     pub repairs: Vec<String>,
+    /// The response answers a fresh request, whose first page drops the
+    /// fields that repeat its queries: its rows share that room too.
+    pub echoes_dropped: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -39,7 +42,8 @@ pub(super) enum SavedWork {
     /// ([`Cursor::key`] checks both).
     ResponsePage {
         cursor: Cursor,
-        shape: PageShape,
+        /// Boxed: the other kinds of saved work are a few words.
+        shape: Box<PageShape>,
         index: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<Vec<usize>>,
@@ -567,9 +571,10 @@ impl Serialize for CanonicalWork<'_> {
                 &self,
                 serializer: S2,
             ) -> Result<S2::Ok, S2::Error> {
-                // Alphabetical order: "beside_rows", "repairs".
-                let mut map = serializer.serialize_map(Some(2))?;
+                // Alphabetical order: "beside_rows", "echoes_dropped", "repairs".
+                let mut map = serializer.serialize_map(Some(3))?;
                 map.serialize_entry("beside_rows", &self.0.beside_rows)?;
+                map.serialize_entry("echoes_dropped", &self.0.echoes_dropped)?;
                 map.serialize_entry("repairs", &self.0.repairs)?;
                 map.end()
             }

@@ -25,9 +25,16 @@ const NAMESPACE: &str = "structural-outlines";
 /// its text saves it again.
 const UNUSED_RETENTION: CacheClass = octocode_runtime_base::cache::UNUSED_ANSWER_RETENTION;
 
-/// The store of source-free outlines.
+/// Namespace of the source-free word counts a relevance ranking keeps
+/// ([`crate::local_search::executor::WordCounts`]).
+const COUNTS_NAMESPACE: &str = "relevance-counts";
+
+/// The store of source-free outlines, and of the word counts a relevance
+/// ranking keeps of the unredacted texts it counted (counts and line
+/// numbers only).
 pub struct SavedOutlines {
     store: Store<Compact, CompressedCodec>,
+    counts: Store<crate::local_search::executor::WordCounts, CompressedCodec>,
     /// The build whose grammars and extractors made the outlines.
     build: &'static str,
 }
@@ -66,8 +73,40 @@ impl SavedOutlines {
     #[must_use]
     pub fn new(dir: PathBuf, build: &'static str) -> Self {
         Self {
-            store: Store::new(CacheConfig::derived(), Some(dir)),
+            store: Store::new(CacheConfig::derived(), Some(dir.clone())),
+            counts: Store::new(CacheConfig::derived(), Some(dir)),
             build,
+        }
+    }
+
+    /// The word counts kept under `key` (a digest, never a word or a path
+    /// in the clear on disk: see [`Self::counts_key`]).
+    pub(crate) fn load_counts(
+        &self,
+        key: &str,
+    ) -> Option<std::sync::Arc<crate::local_search::executor::WordCounts>> {
+        Some(self.counts.get(&self.counts_key(key))?.value)
+    }
+
+    /// Keep `counts` under `key`.
+    pub(crate) fn save_counts(&self, key: &str, counts: &crate::local_search::executor::WordCounts) {
+        self.counts.put_confirmed(
+            self.counts_key(key),
+            counts.clone(),
+            std::mem::size_of_val(counts)
+                + counts.counts.len() * std::mem::size_of::<u32>()
+                + counts.lines.len() * std::mem::size_of::<(u32, u64, u64)>(),
+            UNUSED_RETENTION,
+        );
+    }
+
+    /// The store key of a count's `key`: its digest, so the path and the
+    /// question's words it names never reach the disk.
+    fn counts_key(&self, key: &str) -> CacheKey {
+        CacheKey {
+            namespace: COUNTS_NAMESPACE.to_owned(),
+            scope: self.build.to_owned(),
+            resource: hex::encode(octocode_engine::digest::sha256_digest(key.as_bytes())),
         }
     }
 

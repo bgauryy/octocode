@@ -98,7 +98,10 @@ const COMPACT_ONLY: &[CompactOnly] = &[
 
 /// The grammars that may read a file with `extension`, in order: the
 /// registry's owner, then any registry grammar that also parses it (a `.h` of
-/// C++ is not C), else a compact-only row.
+/// C++ is not C), else a compact-only row. None for assembly: its comments
+/// are the assembler's (`;` starts one in NASM and separates statements in
+/// GAS and Go, `#` starts one in GAS and is the preprocessor in a `.S`
+/// file), so no grammar may strip them and the view is whitespace only.
 pub(super) fn for_extension(extension: &str) -> Vec<Grammar> {
     let registry = |entry: &'static languages::LanguageEntry| Grammar {
         language: &entry.language,
@@ -106,6 +109,9 @@ pub(super) fn for_extension(extension: &str) -> Vec<Grammar> {
         lexis: None,
     };
     if let Some(owner) = languages::find_entry(extension) {
+        if owner.comment_style == languages::CommentStyle::Asm {
+            return Vec::new();
+        }
         return std::iter::once(owner)
             .chain(languages::also_parsing(extension))
             .map(registry)

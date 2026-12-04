@@ -654,7 +654,7 @@ test('default-browser-bridge enforces WS secret token, blocks web Origins, isola
 
     // Raw TCP upgrade helper to assert rejection on missing token, wrong token, or Origin header
     async function attemptRawUpgrade(path, extraHeaders = {}) {
-      return new Promise((resolve, reject) => {
+      return new Promise((done, reject) => {
         const sock = net.connect(Number(listenPort), '127.0.0.1', () => {
           const lines = [
             `GET ${path} HTTP/1.1`,
@@ -674,11 +674,11 @@ test('default-browser-bridge enforces WS secret token, blocks web Origins, isola
           resp += chunk.toString('utf8');
           if (resp.includes('\r\n\r\n')) {
             sock.destroy();
-            resolve(resp.split('\r\n')[0]);
+            done(resp.split('\r\n')[0]);
           }
         });
         sock.on('close', () => {
-          resolve(resp ? resp.split('\r\n')[0] : 'CLOSED');
+          done(resp ? resp.split('\r\n')[0] : 'CLOSED');
         });
         sock.on('error', reject);
       });
@@ -704,8 +704,8 @@ test('default-browser-bridge enforces WS secret token, blocks web Origins, isola
 
     // Connect valid headerless CDP client to /devtools/browser/<bridgeToken>
     const ws = new WebSocket(started.wsUrl);
-    await new Promise((resolve, reject) => {
-      ws.addEventListener('open', resolve, { once: true });
+    await new Promise((done, reject) => {
+      ws.addEventListener('open', done, { once: true });
       ws.addEventListener('error', reject, { once: true });
     });
 
@@ -724,8 +724,8 @@ test('default-browser-bridge enforces WS secret token, blocks web Origins, isola
     });
     const sendCdp = (method, params = {}, sessionId) => {
       const id = cid++;
-      return new Promise(resolve => {
-        pendingClient.set(id, resolve);
+      return new Promise(done => {
+        pendingClient.set(id, done);
         ws.send(
           JSON.stringify({
             id,
@@ -745,22 +745,28 @@ test('default-browser-bridge enforces WS secret token, blocks web Origins, isola
     );
 
     // Personal-tab & browser-wide cookie commands are refused at the bridge without hitting upstream
-    for (const [method, params] of [
-      [
-        'Target.attachToTarget',
-        { targetId: 'personal-gmail-tab', flatten: true },
-      ],
-      ['Target.activateTarget', { targetId: 'personal-gmail-tab' }],
-      ['Target.getTargetInfo', { targetId: 'personal-gmail-tab' }],
-      [
-        'Target.sendMessageToTarget',
-        {
+    for (const { method, params } of [
+      {
+        method: 'Target.attachToTarget',
+        params: { targetId: 'personal-gmail-tab', flatten: true },
+      },
+      {
+        method: 'Target.activateTarget',
+        params: { targetId: 'personal-gmail-tab' },
+      },
+      {
+        method: 'Target.getTargetInfo',
+        params: { targetId: 'personal-gmail-tab' },
+      },
+      {
+        method: 'Target.sendMessageToTarget',
+        params: {
           targetId: 'personal-gmail-tab',
           message: '{"id":1,"method":"Page.enable"}',
         },
-      ],
-      ['Storage.getCookies', {}],
-      ['Network.getAllCookies', {}],
+      },
+      { method: 'Storage.getCookies', params: {} },
+      { method: 'Network.getAllCookies', params: {} },
     ]) {
       const countBefore = upstreamCommands.length;
       const res = await sendCdp(method, params);
@@ -808,7 +814,7 @@ test('default-browser-bridge enforces WS secret token, blocks web Origins, isola
     // Extension peer overwrite protection: second /octocode-extension connection gets 409
     const validExtOrigin = `chrome-extension://${'a'.repeat(32)}`;
     const connectExtRaw = () =>
-      new Promise((resolve, reject) => {
+      new Promise((done, reject) => {
         const sock = net.connect(extPort, '127.0.0.1', () => {
           sock.write(
             [
@@ -828,7 +834,7 @@ test('default-browser-bridge enforces WS secret token, blocks web Origins, isola
         sock.on('data', chunk => {
           headText += chunk.toString('utf8');
           if (headText.includes('\r\n\r\n')) {
-            resolve({ statusLine: headText.split('\r\n')[0], sock });
+            done({ statusLine: headText.split('\r\n')[0], sock });
           }
         });
         sock.on('error', reject);
@@ -914,7 +920,7 @@ test('extension/service-worker.js refuses debugger attach/send/close on non-Octo
     },
   });
   vm.runInContext(swCode, context);
-  const sw = context.__octocodeServiceWorker;
+  const { __octocodeServiceWorker: sw } = context;
   assert.ok(sw, 'service-worker test hook exposed');
 
   // Personal tab 999 is refused across cdpAttach, cdpSend, cdpDetach, activateTarget, closeTarget

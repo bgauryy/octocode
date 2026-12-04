@@ -7,7 +7,12 @@ fn comments_a_tool_reads_are_directives() {
         "// +build linux",
         "//go:embed data.txt",
         "//nolint:errcheck",
+        "//nolint",
+        "//nolint\r",
         "//export Add",
+        "//extern puts",
+        "//line a.go:1",
+        "/*line a.go:1*/",
         "// @ts-ignore",
         "/// <reference path=\"./types.d.ts\" />",
         "// eslint-disable-next-line no-console",
@@ -37,6 +42,12 @@ fn prose_is_not_a_directive() {
         "# comment between statements",
         "// TODO: later",
         "/*! license keep? */",
+        "/*cast const away*/",
+        "/*unused*/",
+        "//if (len != NULL)",
+        "//foo:Bar",
+        "//Nolint",
+        "//lineno 3",
     ] {
         assert!(!is_directive(comment), "{comment}");
     }

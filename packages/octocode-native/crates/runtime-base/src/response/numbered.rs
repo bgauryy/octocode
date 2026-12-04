@@ -3,7 +3,12 @@
 //! Agents read a read's `content` as the response gives it, so it carries
 //! its own source line numbers, `cat -n`-like:
 //! `<line>\t<text>` per line, no padding. Line-omission markers between
-//! non-adjacent windows are separated by one `--` line.
+//! non-adjacent windows are separated by one `--` line. Inside one window
+//! of a line page, an empty line (`\n` alone) is left out unless it is the
+//! window's first or last line or a matched line: a number the gutter skips
+//! inside a window is exactly such a line, so every window rebuilds from its
+//! rows byte for byte, and counts (`totalLines`, line pagination) still name
+//! source lines.
 //! Only views whose lines map one-to-one onto original source lines are
 //! numbered; transformed views (`contentView`) and content whose lines do
 //! not align with `sourceLineRanges` stay verbatim. A byte page (a window
@@ -35,23 +40,75 @@ pub fn push_numbered(output: &mut String, line: impl std::fmt::Display, record: 
 /// separator): the numbers on either side state the lines it skips.
 pub const GAP: &str = "--\n";
 
+/// Response chars (UTF-16 units inside the published JSON string) of source
+/// line `line` numbered as [`push_numbered`] writes it: its gutter
+/// (`<line>\t`, the tab escaped) and `record` escaped. The one measure of a
+/// numbered row: a reader that sizes its line pages counts each line with
+/// it, so a page is cut in the unit the response page is counted in.
+#[must_use]
+pub fn row_units(line: u64, record: &str) -> usize {
+    use octocode_engine::json_size::string_body_units;
+    u64_decimal_digits(line)
+        .saturating_add(SEPARATOR_JSON_UNITS)
+        .saturating_add(string_body_units(record))
+}
+
+/// Response chars of the [`GAP`] line a numbered page shows where a
+/// line-omission marker stood between two windows.
+#[must_use]
+pub fn gap_units() -> usize {
+    octocode_engine::json_size::string_body_units(GAP)
+}
+
+/// `SEPARATOR` (`\t`) serializes in a JSON string as `\t`: 2 UTF-16 units.
+const SEPARATOR_JSON_UNITS: usize = 2;
+
 /// Number `content` whose lines are exactly the 1-based inclusive source
 /// `ranges`, in order, with one line-omission marker between non-adjacent
 /// windows. `None` when the content does not map onto the ranges.
 #[must_use]
 #[cfg(test)]
 fn number_lines(content: &str, ranges: &[(u64, u64)]) -> Option<String> {
-    number_lines_with_order(content, ranges, false, false)
+    number_lines_with_order(content, ranges, Layout::default())
 }
 
-/// `continues`: the content opens inside its first line, whose first row is
-/// a later piece of it and takes no gutter.
-fn number_lines_with_order(
-    content: &str,
-    ranges: &[(u64, u64)],
+/// How a line read's rows publish.
+#[derive(Clone, Copy, Default)]
+struct Layout<'a> {
+    /// A ranked read: its windows may run backwards, each behind a gap.
     reordered: bool,
+    /// The content opens inside its first line, whose first row is a later
+    /// piece of it and takes no gutter.
     continues: bool,
-) -> Option<String> {
+    /// Empty lines inside a window are left out ([`EMPTY_LINE`]), except the
+    /// matched ones listed here (sorted); `None`: every line is shown.
+    blanks: Option<&'a [u64]>,
+}
+
+/// One published piece of a numbered read.
+enum Row<'a> {
+    /// The `--` line between two windows.
+    Gap,
+    /// A source line behind its gutter.
+    Numbered(u64, &'a str),
+    /// The continued piece of a line that opened on an earlier page.
+    Bare(&'a str),
+}
+
+/// The record of an empty source line: what a skipped number inside one
+/// window of a numbered read stands for. A line of whitespace, or one
+/// ending in `\r\n`, is not empty and is always shown.
+pub const EMPTY_LINE: &str = "\n";
+
+/// Walk `content` as the numbered rows of `ranges`,
+/// handing each published row to `emit`. `None` when the content does not
+/// map onto the ranges.
+fn walk_rows<'a>(
+    content: &'a str,
+    ranges: &[(u64, u64)],
+    layout: Layout<'_>,
+    mut emit: impl FnMut(Row<'a>),
+) -> Option<()> {
     if ranges.is_empty() {
         return None;
     }
@@ -70,37 +127,57 @@ fn number_lines_with_order(
     {
         records.pop();
     }
-    let mut output = String::with_capacity(content.len() + records.len() * 6);
     let mut index = 0;
     let mut prev_end: Option<u64> = None;
     for &(start, end) in ranges {
-        if start < 1 || end < start || (!reordered && prev_end.is_some_and(|prev| start <= prev)) {
+        if start < 1
+            || end < start
+            || (!layout.reordered && prev_end.is_some_and(|prev| start <= prev))
+        {
             return None;
         }
-        if (reordered || prev_end.is_some_and(|prev| start > prev + 1))
+        if (layout.reordered || prev_end.is_some_and(|prev| start > prev + 1))
             && records
                 .get(index)
                 .is_some_and(|record| omission_span(record).is_some())
         {
-            output.push_str(GAP);
+            emit(Row::Gap);
             index += 1;
         }
         prev_end = Some(end);
         for line in start..=end {
-            let record = records.get(index)?;
+            let record = *records.get(index)?;
             // A byte-window marker is not a source line.
             if record.starts_with("... [") && record.contains(" omitted] ...") {
                 return None;
             }
-            if continues && index == 0 {
-                output.push_str(record);
-            } else {
-                push_numbered(&mut output, line, record);
+            let interior = line != start && line != end;
+            let blank = layout.blanks.is_some_and(|matched| {
+                interior && record == EMPTY_LINE && matched.binary_search(&line).is_err()
+            });
+            if layout.continues && index == 0 {
+                emit(Row::Bare(record));
+            } else if !blank {
+                emit(Row::Numbered(line, record));
             }
             index += 1;
         }
     }
-    (index == records.len()).then_some(output)
+    (index == records.len()).then_some(())
+}
+
+fn number_lines_with_order(
+    content: &str,
+    ranges: &[(u64, u64)],
+    layout: Layout<'_>,
+) -> Option<String> {
+    let mut output = String::with_capacity(content.len() + content.len() / 8 + 8);
+    walk_rows(content, ranges, layout, |row| match row {
+        Row::Gap => output.push_str(GAP),
+        Row::Numbered(line, record) => push_numbered(&mut output, line, record),
+        Row::Bare(record) => output.push_str(record),
+    })?;
+    Some(output)
 }
 
 /// Why a span of source lines between two shown windows is not shown.
@@ -185,38 +262,82 @@ fn continued_line(data: &Value) -> Option<u64> {
 /// Number one file-read row in place. The numbers replace `sourceLineRanges`;
 /// `matchedLines` still distinguishes hits from returned context.
 fn number_file_row(data: &mut Value) -> bool {
-    if is_transformed(data) {
-        return false;
-    }
-    let continues = continued_line(data);
-    let Some(map) = data.as_object_mut() else {
+    let Some(row) = FileRow::of(data) else {
         return false;
     };
-    let reordered = matches!(
-        map.get("selection")
-            .and_then(|rank| rank.get("status"))
-            .and_then(Value::as_str),
-        Some("complete" | "partial")
-    );
-    let Some(ranges) = map.get("sourceLineRanges").and_then(ranges_of) else {
-        return false;
-    };
-    // The line a page continues is the first it shows.
-    if continues.is_some_and(|line| ranges.first().map(|range| range.0) != Some(line)) {
-        return false;
-    }
-    let Some(numbered) = map
+    let Some(numbered) = data
         .get("content")
         .and_then(Value::as_str)
-        .and_then(|content| {
-            number_lines_with_order(content, &ranges, reordered, continues.is_some())
-        })
+        .and_then(|content| number_lines_with_order(content, &row.ranges, row.layout()))
     else {
+        return false;
+    };
+    let Some(map) = data.as_object_mut() else {
         return false;
     };
     map.insert("content".into(), Value::String(numbered));
     map.remove("sourceLineRanges");
     true
+}
+
+/// A raw line read's row as numbering reads it.
+struct FileRow {
+    /// Its windows' source lines.
+    ranges: Vec<(u64, u64)>,
+    /// The matched lines an empty one stays for (sorted); `None`: its empty
+    /// lines all stay (a byte page, whose offsets count the bytes it shows).
+    matched: Option<Vec<u64>>,
+    reordered: bool,
+    continues: bool,
+}
+
+impl FileRow {
+    /// `None` when the row is no raw line read: [`number_file_row`] leaves
+    /// it verbatim.
+    fn of(data: &Value) -> Option<Self> {
+        if is_transformed(data) {
+            return None;
+        }
+        let continues = continued_line(data);
+        let map = data.as_object()?;
+        let reordered = matches!(
+            map.get("selection")
+                .and_then(|rank| rank.get("status"))
+                .and_then(Value::as_str),
+            Some("complete" | "partial")
+        );
+        let ranges = map.get("sourceLineRanges").and_then(ranges_of)?;
+        // The line a page continues is the first it shows.
+        if continues.is_some_and(|line| ranges.first().map(|range| range.0) != Some(line)) {
+            return None;
+        }
+        let bytes = data.pointer("/pagination/unit").and_then(Value::as_str) == Some("bytes");
+        let matched = (!bytes && continues.is_none()).then(|| {
+            let mut lines: Vec<u64> = map
+                .get("matchedLines")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .collect();
+            lines.sort_unstable();
+            lines
+        });
+        Some(Self {
+            ranges,
+            matched,
+            reordered,
+            continues: continues.is_some(),
+        })
+    }
+
+    fn layout(&self) -> Layout<'_> {
+        Layout {
+            reordered: self.reordered,
+            continues: self.continues,
+            blanks: self.matched.as_deref(),
+        }
+    }
 }
 
 /// A view that already carries its source gutter (the compact view, which
@@ -306,93 +427,35 @@ fn u64_decimal_digits(mut n: u64) -> usize {
 fn measure_numbered_lines(
     content: &str,
     ranges: &[(u64, u64)],
-    reordered: bool,
-    continues: bool,
+    layout: Layout<'_>,
 ) -> Option<usize> {
     use octocode_engine::json_size::string_body_units;
-    if ranges.is_empty() {
-        return None;
-    }
-    let mut records: Vec<&str> = content.split_inclusive('\n').collect();
-    while records
-        .first()
-        .is_some_and(|record| omission_span(record).is_some())
-    {
-        records.remove(0);
-    }
-    while records
-        .last()
-        .is_some_and(|record| omission_span(record).is_some())
-    {
-        records.pop();
-    }
-    let gap_units = string_body_units(GAP);
-    // `SEPARATOR` (`\t`) serializes in JSON as `\t` (2 UTF-16 code units).
-    const SEPARATOR_JSON_UNITS: usize = 2;
+    let gap_units = gap_units();
     let mut units = 0usize;
-    let mut index = 0;
-    let mut prev_end: Option<u64> = None;
-    for &(start, end) in ranges {
-        if start < 1 || end < start || (!reordered && prev_end.is_some_and(|prev| start <= prev)) {
-            return None;
-        }
-        if (reordered || prev_end.is_some_and(|prev| start > prev + 1))
-            && records
-                .get(index)
-                .is_some_and(|record| omission_span(record).is_some())
-        {
-            units = units.saturating_add(gap_units);
-            index += 1;
-        }
-        prev_end = Some(end);
-        for line in start..=end {
-            let record = records.get(index)?;
-            if record.starts_with("... [") && record.contains(" omitted] ...") {
-                return None;
-            }
-            if continues && index == 0 {
-                units = units.saturating_add(string_body_units(record));
-            } else {
-                units = units
-                    .saturating_add(u64_decimal_digits(line))
-                    .saturating_add(SEPARATOR_JSON_UNITS)
-                    .saturating_add(string_body_units(record));
-            }
-            index += 1;
-        }
-    }
-    (index == records.len()).then_some(units)
+    walk_rows(content, ranges, layout, |row| {
+        units = units.saturating_add(match row {
+            Row::Gap => gap_units,
+            Row::Numbered(line, record) => row_units(line, record),
+            Row::Bare(record) => string_body_units(record),
+        });
+    })?;
+    Some(units)
 }
 
 /// Measure the exact effect of [`number_read_row`] on `data` without cloning
 /// or formatting the numbered `content` string.
 pub(crate) fn measure_read_row(data: &Value) -> ReadRowMeasure {
-    if !is_transformed(data)
-        && let Some(map) = data.as_object()
-        && let Some(ranges) = map.get("sourceLineRanges").and_then(ranges_of)
+    if let Some(row) = FileRow::of(data)
+        && let Some(units) = data
+            .get("content")
+            .and_then(Value::as_str)
+            .and_then(|content| measure_numbered_lines(content, &row.ranges, row.layout()))
     {
-        let continues = continued_line(data);
-        if !continues.is_some_and(|line| ranges.first().map(|range| range.0) != Some(line)) {
-            let reordered = matches!(
-                map.get("selection")
-                    .and_then(|rank| rank.get("status"))
-                    .and_then(Value::as_str),
-                Some("complete" | "partial")
-            );
-            if let Some(units) = map
-                .get("content")
-                .and_then(Value::as_str)
-                .and_then(|content| {
-                    measure_numbered_lines(content, &ranges, reordered, continues.is_some())
-                })
-            {
-                return ReadRowMeasure {
-                    numbered_text_units: Some(units),
-                    drop_source_line_ranges: true,
-                    drop_window_fields: true,
-                };
-            }
-        }
+        return ReadRowMeasure {
+            numbered_text_units: Some(units),
+            drop_source_line_ranges: true,
+            drop_window_fields: true,
+        };
     }
     ReadRowMeasure {
         numbered_text_units: None,
@@ -401,9 +464,21 @@ pub(crate) fn measure_read_row(data: &Value) -> ReadRowMeasure {
     }
 }
 
+/// The key under which a reader hands publication what its row leads with:
+/// the first page of a read that does not fit its page carries, beside its
+/// lines, the file's outline (a whole read, as `view:"symbols"` gives it) or
+/// every hit (a `matchString` read). Publication places it ahead of them,
+/// behind one [`GAP`] line, so the published `content` reads: the lead's
+/// rows, `--`, then the page's numbered lines. The key is never published.
+pub const OUTLINE: &str = "outline";
+
 /// Number one source-line read's row `data` in place, as
-/// [`number_read_rows`] numbers each row of a source reader.
+/// [`number_read_rows`] numbers each row of a source reader, and place the
+/// outline it leads with ([`OUTLINE`]) ahead of its lines.
 pub(crate) fn number_read_row(data: &mut Value) {
+    let outline = data
+        .as_object_mut()
+        .and_then(|map| map.shift_remove(OUTLINE));
     if (number_file_row(data) || gutter_numbered(data))
         && let Some(map) = data.as_object_mut()
     {
@@ -412,6 +487,16 @@ pub(crate) fn number_read_row(data: &mut Value) {
         for key in ["startLine", "endLine", "returnedLines"] {
             map.remove(key);
         }
+    }
+    if let Some(Value::String(mut outline)) = outline
+        && let Some(Value::String(content)) = data.get_mut("content")
+    {
+        if !outline.is_empty() && !outline.ends_with('\n') {
+            outline.push('\n');
+        }
+        outline.push_str(GAP);
+        outline.push_str(content);
+        *content = outline;
     }
 }
 

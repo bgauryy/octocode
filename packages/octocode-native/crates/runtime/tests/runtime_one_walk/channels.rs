@@ -41,12 +41,20 @@ async fn page(runtime: &ToolRuntime, on: Transport, tool: &str, input: Value) ->
     output
 }
 
-/// Every page of the one loop from `start` on `on`.
-async fn walk_on(runtime: &ToolRuntime, on: Transport, tool: &str, start: Value) -> Vec<Value> {
+/// Every page of the one loop from `start` on `on`, a walk that reads
+/// `units` pieces of evidence (lines or hits): it ends within two pages a
+/// piece, whatever the page size.
+async fn walk_on(
+    runtime: &ToolRuntime,
+    on: Transport,
+    tool: &str,
+    start: Value,
+    units: usize,
+) -> Vec<Value> {
     let mut pages = Vec::new();
     let mut queue = std::collections::VecDeque::from([start]);
     while let Some(input) = queue.pop_front() {
-        assert!(pages.len() < 400, "the walk terminates");
+        assert!(pages.len() < 2 * units, "the walk terminates");
         let output = page(runtime, on, tool, input).await;
         queue.extend(the_next_calls(&output));
         pages.push(output);
@@ -161,6 +169,7 @@ async fn assert_read_walks(runtime: &ToolRuntime, tool: &str, row: Value, body: 
                 on,
                 tool,
                 json!({"queries":[row.clone()],"responseChars":budget}),
+                body.lines().count(),
             )
             .await;
             assert!(pages.len() > 1, "{tool} {on:?} {budget}: pages");
@@ -174,7 +183,13 @@ async fn local_reads_walk_exactly_once_on_both_transports() {
     let workspace = Workspace::new();
     let file = workspace.write("src/evidence.txt", body());
     let runtime = workspace.runtime(&[]);
-    assert_read_walks(&runtime, "localFetch", json!({"path":file}), &body()).await;
+    assert_read_walks(
+        &runtime,
+        "localFetch",
+        json!({"path":file,"view":"content"}),
+        &body(),
+    )
+    .await;
     runtime.close().await;
 }
 
@@ -197,7 +212,7 @@ async fn github_reads_walk_exactly_once_on_both_transports() {
     assert_read_walks(
         &runtime,
         "ghGetFileContent",
-        json!({"owner":"a","repo":"b","ref":SHA,"path":"src/evidence.txt"}),
+        json!({"owner":"a","repo":"b","ref":SHA,"path":"src/evidence.txt","view":"content"}),
         &body,
     )
     .await;
@@ -219,20 +234,18 @@ async fn local_searches_walk_exactly_once_on_both_transports() {
             "limit": 60
         }"#,
     );
+    let lines = 5 * usize::try_from(body_lines()).expect("lines");
     let baseline = hits(
         &walk_on(
             &runtime,
             Transport::Cli,
             "localSearch",
             json!({"queries":[row.clone()]}),
+            lines,
         )
         .await,
     );
-    assert_eq!(
-        baseline.len(),
-        5 * body_lines() as usize,
-        "every line of every file"
-    );
+    assert_eq!(baseline.len(), lines, "every line of every file");
     for on in [Transport::Cli, Transport::Mcp] {
         for budget in TINY {
             let pages = walk_on(
@@ -240,6 +253,7 @@ async fn local_searches_walk_exactly_once_on_both_transports() {
                 on,
                 "localSearch",
                 json!({"queries":[row.clone()],"responseChars":budget}),
+                lines,
             )
             .await;
             assert_once(
@@ -277,7 +291,7 @@ async fn a_mixed_batch_walks_exactly_once_on_both_transports() {
             if let Some(budget) = budget {
                 start["responseChars"] = json!(budget);
             }
-            let pages = walk_on(&runtime, on, "localSearch", start).await;
+            let pages = walk_on(&runtime, on, "localSearch", start, expected.len()).await;
             let walked = hits(&pages)
                 .into_iter()
                 .map(|(index, path, line)| {
@@ -300,7 +314,10 @@ async fn a_mixed_batch_walks_exactly_once_on_both_transports() {
     runtime.close().await;
 }
 
-/// A stub language server: `references` answers `count` locations.
+/// A stub language server: `references` answers `count` locations. The
+/// anchor is dated ahead, so every page finds it just written, as a warm
+/// process does when a page starts inside the settle window of the write:
+/// a walk does not depend on how soon its first page starts.
 fn lsp_workspace(count: usize) -> (Workspace, std::path::PathBuf) {
     let workspace = Workspace::new();
     let source = format!(
@@ -308,6 +325,15 @@ fn lsp_workspace(count: usize) -> (Workspace, std::path::PathBuf) {
         "needle(\"界😀\\\\\");\n".repeat(count)
     );
     let path = workspace.write("src/lib.ts", &source);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| {
+            file.set_times(std::fs::FileTimes::new().set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000),
+            ))
+        })
+        .expect("date the anchor ahead");
     let script = workspace.write("server.cjs", format!(r#"
 let buffer = Buffer.alloc(0);
 function send(id, result) {{
@@ -355,19 +381,22 @@ async fn lsp_references_walk_exactly_once_on_both_transports() {
             .is_ok_and(|run| run.status.success()),
         "Node is required for the LSP process fixture"
     );
-    let (workspace, path) = lsp_workspace(60);
+    let calls = 60;
+    let (workspace, path) = lsp_workspace(calls);
     let runtime = workspace.runtime(&[]);
     let row = json!({"path":path,"symbolName":"needle","line":1,"operation":"references"});
+    let references = calls + 1;
     let baseline = hits(
         &walk_on(
             &runtime,
             Transport::Cli,
             "lspSearch",
             json!({"queries":[row.clone()]}),
+            references,
         )
         .await,
     );
-    assert!(baseline.len() >= 60, "every reference: {}", baseline.len());
+    assert_eq!(baseline.len(), references, "the declaration and every call");
     for on in [Transport::Cli, Transport::Mcp] {
         for budget in [700, 1500, 4000] {
             let pages = walk_on(
@@ -375,6 +404,7 @@ async fn lsp_references_walk_exactly_once_on_both_transports() {
                 on,
                 "lspSearch",
                 json!({"queries":[row.clone()],"responseChars":budget}),
+                references,
             )
             .await;
             assert_once(
@@ -421,14 +451,15 @@ async fn a_complete_answer_wider_than_a_tiny_budget_states_no_page_block() {
     runtime.close().await;
 }
 
-/// Whole reads over the automatic page (20,000 chars), escape-heavy so raw
-/// and JSON-escaped sizes differ: every page reads on or ends a walk it
-/// began; none is a fresh `hasMore:false` page.
+/// Whole reads just under, just over and well over the automatic page,
+/// escape-heavy so raw and JSON-escaped sizes differ: every page reads on
+/// or ends a walk it began; none is a fresh `hasMore:false` page.
 #[tokio::test]
 async fn whole_reads_over_the_automatic_page_never_state_a_fresh_end() {
     let workspace = Workspace::new();
     let runtime = workspace.runtime(&[]);
-    for size in [19_000, 21_000, 26_000, 40_000] {
+    let page = crate::support::FIXTURE_LIMITS.auto_page_chars;
+    for size in [page * 19 / 20, page * 21 / 20, page * 13 / 10, page * 2] {
         let line = "say \"hi\" \\ path\\to\t\"x\" 界😀\n";
         let mut body = line.repeat(size / line.len() + 1);
         body.truncate(
@@ -447,6 +478,7 @@ async fn whole_reads_over_the_automatic_page_never_state_a_fresh_end() {
                 on,
                 "localFetch",
                 json!({"queries":[{"path":file}]}),
+                body.lines().count(),
             )
             .await;
             // Every reply but the last carries the one continuation; the

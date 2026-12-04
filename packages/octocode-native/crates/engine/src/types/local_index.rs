@@ -1,4 +1,6 @@
-//! Persistence types and trait for source-free per-directory trigram shards.
+//! Persistence types and trait for per-directory trigram shards: no source
+//! text, and only filters of text a read shows unredacted
+//! ([`IndexPersistence::serves_unchanged`]).
 
 use std::path::Path;
 
@@ -13,7 +15,8 @@ pub enum PersistedFilter {
     Bloom16K(Box<[u64; 2048]>),
 }
 
-/// Source-free persisted index record for one file inside a directory shard.
+/// Persisted index record for one file inside a directory shard: no source
+/// text, though a small file's exact trigrams spell much of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersistedFileIndex {
     pub file_name: String,
@@ -36,4 +39,10 @@ pub trait IndexPersistence: Send + Sync + std::fmt::Debug {
 
     /// Persist any queued directory shards to disk.
     fn flush(&self);
+
+    /// Whether a read of `path` shows `bytes`, its whole source, as they
+    /// are, redacting nothing. A record of bytes no judge has read is kept
+    /// on disk only then: a small file's exact trigrams spell most of its
+    /// text, so a filter on disk is of text a reply would show.
+    fn serves_unchanged(&self, path: &Path, bytes: &[u8]) -> bool;
 }

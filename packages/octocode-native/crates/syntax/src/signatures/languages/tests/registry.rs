@@ -97,7 +97,9 @@ fn optional_grammar_features_control_admission_and_absence_explicitly() {
         ),
         (
             cfg!(feature = "tree-sitter-cpp"),
-            &["cc", "cpp", "cxx", "hh", "hpp", "hxx"][..],
+            &[
+                "cc", "cpp", "cppm", "cxx", "hh", "hpp", "hxx", "inl", "ipp", "ixx", "tpp",
+            ][..],
         ),
         (cfg!(feature = "tree-sitter-c-sharp"), &["cs"][..]),
         (cfg!(feature = "tree-sitter-cuda"), &["cu", "cuh"][..]),

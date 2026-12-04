@@ -54,8 +54,9 @@ struct Row {
     /// What the judge reads beside every unit, unjudged: the row's goal and
     /// its `background` ([`rows::judge_context`]).
     context: Option<String>,
-    /// The row's own `mainGoal` and `background`, which a call emitted for
-    /// it carries again ([`rows::carry_brief`]).
+    /// The call's `mainGoal`, which every row's judge reads, and the row's
+    /// own `background`, which a call emitted for it carries again
+    /// ([`rows::carry_background`]).
     goal: Option<String>,
     background: Option<String>,
     model: Option<String>,
@@ -112,9 +113,12 @@ enum Target {
 /// Evaluate every row; a failed row keeps its own error and never hides a
 /// sibling's answers. The shared runtime merges admission failures back
 /// into their original positions and sanitizes the complete envelope.
+/// `goal` is the call's `mainGoal`, stated once beside `queries`: the goal
+/// every row's judge reads ([`rows::judge_context`]).
 pub fn call(
     evaluator: &Evaluator,
     rows: &[CheckedQuery],
+    goal: Option<&str>,
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
     section_runtime: sections::Runtime<'_>,
@@ -122,7 +126,7 @@ pub fn call(
     if !evaluator.is_configured() {
         return Err(ExecutionError::WorkerFailed);
     }
-    let parsed = parse_rows(rows);
+    let parsed = parse_rows(rows, goal);
     let gate = evaluator.gate();
     let evaluations = Evaluations::default();
     let section_budget = sections::Budget::new(dispatcher.limits().selection);

@@ -70,11 +70,11 @@ struct Measured {
     re_executed: Vec<Duration>,
 }
 
-fn row(fields: Value) -> Value {
-    let mut row = fields;
-    row["mainGoal"] = json!("Benchmark page replay.");
-    row["reasoning"] = json!("Measure replayed against re-executed pages.");
-    row
+/// `call` with the call's brief beside its queries, as an agent states it.
+fn briefed(mut call: Value) -> Value {
+    call["mainGoal"] = json!("Benchmark page replay.");
+    call["reasoning"] = json!("Measure replayed against re-executed pages.");
+    call
 }
 
 fn workloads(root: &str, wide: &str) -> Vec<Workload> {
@@ -85,7 +85,7 @@ fn workloads(root: &str, wide: &str) -> Vec<Workload> {
             name: "localFetch 5 rows",
             tool: "localFetch",
             queries: (0..5)
-                .map(|i| row(json!({"path": wide, "offset": i * 3_000, "length": 50_000})))
+                .map(|i| json!({"path": wide, "offset": i * 3_000, "length": 50_000}))
                 .collect(),
         },
         Workload {
@@ -93,8 +93,8 @@ fn workloads(root: &str, wide: &str) -> Vec<Workload> {
             tool: "localSearch",
             queries: (0..5)
                 .map(|i| {
-                    row(json!({"path": root, "matchString": format!("needle {i}"),
-                        "pageSize": 1000}))
+                    json!({"path": root, "matchString": format!("needle {i}"),
+                        "pageSize": 1000})
                 })
                 .collect(),
         },
@@ -118,10 +118,10 @@ async fn evict(runtime: &ToolRuntime, filler: &str) {
         let (structured, _) = call(
             runtime,
             "localFetch",
-            json!({"queries": [
-                    row(json!({"path": filler, "matchString": format!("line {i}")})),
-                    row(json!({"path": filler, "matchString": format!("filler {i}")})),
-                ], "responseLength": 50}),
+            briefed(json!({"queries": [
+                    json!({"path": filler, "matchString": format!("line {i}")}),
+                    json!({"path": filler, "matchString": format!("filler {i}")}),
+                ], "responseLength": 50})),
         )
         .await;
         assert!(
@@ -132,7 +132,7 @@ async fn evict(runtime: &ToolRuntime, filler: &str) {
 }
 
 async fn measure(runtime: &ToolRuntime, workload: &Workload, filler: &str) -> Measured {
-    let first = json!({"queries": workload.queries, "responseLength": RESPONSE_LENGTH});
+    let first = briefed(json!({"queries": workload.queries, "responseLength": RESPONSE_LENGTH}));
     let mut measured = Measured {
         name: workload.name,
         total_chars: 0,
@@ -175,7 +175,7 @@ async fn measure(runtime: &ToolRuntime, workload: &Workload, filler: &str) -> Me
 /// Replay-only loop for a sampling profiler: one page 1, then `repeats`
 /// continuations served from the memo.
 async fn replay_only(runtime: &ToolRuntime, workload: &Workload, repeats: usize) {
-    let first = json!({"queries": workload.queries, "responseLength": RESPONSE_LENGTH});
+    let first = briefed(json!({"queries": workload.queries, "responseLength": RESPONSE_LENGTH}));
     let (page_one, _) = call(runtime, workload.tool, first).await;
     let next = page_one["next"]["query"].clone();
     for _ in 0..repeats {

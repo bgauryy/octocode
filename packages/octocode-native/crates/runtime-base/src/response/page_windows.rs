@@ -201,6 +201,16 @@ const FALLBACK_PAGE_CHARS: usize = 24_000;
 /// continuations and handoffs.
 pub const ROW_SKELETON_CHARS: usize = 2_000;
 
+/// Response chars one row's own page fills as the response publishes it
+/// (`response::read_share::published_row_chars`): the row's share of the
+/// response page the dispatcher passes (`response_window`, the caller's
+/// `responseChars` or the automatic page), else [`FALLBACK_PAGE_CHARS`]. A
+/// page that continues by its row offset fits the window of the call that
+/// reads it, so its continuation needs no window of its own.
+pub fn row_window(response_window: Option<usize>) -> usize {
+    response_window.unwrap_or(FALLBACK_PAGE_CHARS).max(1)
+}
+
 /// Chars a streamed page's entries may take. With a response window, the
 /// page leaves room for the row around it (`reserve`); a tiny window
 /// still gets half of itself, so a walk keeps moving (its pages then split

@@ -337,8 +337,10 @@ pub struct TextSearchOptions {
     /// Optional pre-walked directory snapshot shared across local tools,
     /// avoiding redundant directory `readdir` walks when proven current.
     pub walk_snapshot: Option<std::sync::Arc<super::WalkSnapshot>>,
-    /// Optional per-runtime persistent source-free trigram and judgment metadata
-    /// index (`cache/local-index`). `None` keeps entries in process memory only.
+    /// Optional per-runtime persistent trigram and judgment metadata index
+    /// (`cache/local-index`), of text a read shows unredacted
+    /// ([`super::IndexPersistence::serves_unchanged`]). `None` keeps entries
+    /// in process memory only.
     pub index_store: Option<std::sync::Arc<dyn super::IndexPersistence>>,
 }
 
@@ -495,6 +497,21 @@ pub enum PatternSyntax {
     /// A PCRE2 regex (`-P`): lookaround and backreferences, bounded by a
     /// wall-clock deadline.
     Pcre2,
+}
+
+impl PatternSyntax {
+    /// The query field and value that select this syntax, as a hint tells
+    /// the caller to send them (`regexEngine:"rust"`): `localSearch` and
+    /// `localFetch` name it alike, and every message that suggests another
+    /// engine spells it here.
+    #[must_use]
+    pub const fn as_query(self) -> &'static str {
+        match self {
+            Self::Literal => "regexEngine:\"literal\"",
+            Self::Regex => "regexEngine:\"rust\"",
+            Self::Pcre2 => "regexEngine:\"pcre2\"",
+        }
+    }
 }
 
 /// How a text search compares letter case.

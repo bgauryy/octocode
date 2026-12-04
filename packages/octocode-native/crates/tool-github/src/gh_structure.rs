@@ -251,6 +251,20 @@ struct Traversal {
     /// it answers the target's bytes under the link's name.
     #[serde(default)]
     unchecked: usize,
+    /// Entries below `maxDepth` of the subtrees read whole: never listed,
+    /// only counted under the listed folder above them ([`folder_counts`]).
+    #[serde(default)]
+    deeper: Vec<TreeEntry>,
+    /// The folders (repo-relative, `""` the repository root) whose whole
+    /// subtree the walk read: a folder in one has a known count.
+    #[serde(default)]
+    whole: std::collections::BTreeSet<String>,
+    /// Listed entries the `exclude` globs left out.
+    #[serde(default)]
+    excluded: usize,
+    /// Listed entries `testCode` left out.
+    #[serde(default)]
+    test_code_excluded: usize,
 }
 
 impl Traversal {
@@ -263,11 +277,40 @@ impl Traversal {
 
 /// What one listing covers: the requested directory, the depth, and the
 /// `include` globs (ORed: a path matching any is kept), which read paths
-/// relative to that directory, as the local walks read theirs.
+/// relative to that directory, as the local walks read theirs; the
+/// `exclude` globs, which leave a path out with all below it, as the local
+/// walks prune; and the side of the test-code line `testCode` keeps, judged
+/// by the repository path alone ([`octocode_engine::text::test_paths::is_test_path`]),
+/// as structureSearch judges a path it reads no mount or item of.
 struct Scope {
     path: String,
     depth: usize,
     filter: Option<crate::include_globs::IncludeGlobs>,
+    exclude: Option<ExcludeGlobs>,
+    test_code: Option<octocode_contract_types::TestCode>,
+}
+
+/// `exclude` globs over paths below the listed directory, compiled by the
+/// local walks' own code ([`octocode_engine::search::glob::compile`], where
+/// `!x` means the same as `x`) against a base no repository path names, so
+/// no file system is read.
+struct ExcludeGlobs(octocode_engine::search::glob::Globs);
+
+impl ExcludeGlobs {
+    const BASE: &str = "/octocode-exclude-base";
+
+    fn new<'a>(globs: impl IntoIterator<Item = &'a str>) -> Result<Self, ProviderError> {
+        let globs = globs.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        octocode_engine::search::glob::compile(Path::new(Self::BASE), &[], &globs)
+            .map(Self)
+            .map_err(|error| ProviderError::new(ProviderErrorKind::Validation, error.to_string()))
+    }
+
+    /// Whether a glob matches `relative` (a `/`-separated path below the base).
+    fn matches(&self, relative: &str, is_dir: bool) -> bool {
+        self.0
+            .excludes(&Path::new(Self::BASE).join(relative), is_dir)
+    }
 }
 
 impl Scope {
@@ -283,11 +326,29 @@ impl Scope {
             traversal
                 .entries
                 .retain(|entry| kept(&entry.path, entry.kind == EntryKind::Dir));
+            traversal
+                .deeper
+                .retain(|entry| kept(&entry.path, entry.kind == EntryKind::Dir));
             for paths in traversal.omitted.values_mut() {
                 paths.retain(|path| kept(path, false));
             }
             traversal.omitted.retain(|_, paths| !paths.is_empty());
         }
+        let listed = traversal.entries.len();
+        let unpruned = |entry: &TreeEntry| !self.pruned(&entry.path, entry.kind == EntryKind::Dir);
+        traversal.entries.retain(unpruned);
+        traversal.deeper.retain(unpruned);
+        for paths in traversal.omitted.values_mut() {
+            paths.retain(|path| !self.pruned(path, false));
+        }
+        traversal.omitted.retain(|_, paths| !paths.is_empty());
+        traversal.excluded = listed - traversal.entries.len();
+        let listed = traversal.entries.len();
+        let on_side =
+            |entry: &TreeEntry| self.on_kept_side(&entry.path, entry.kind == EntryKind::Dir);
+        traversal.entries.retain(on_side);
+        traversal.deeper.retain(on_side);
+        traversal.test_code_excluded = listed - traversal.entries.len();
         let entries = &mut traversal.entries;
         let parent = |path: &str| path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
         entries.sort_by(|left, right| {
@@ -295,6 +356,39 @@ impl Scope {
                 .cmp(&parent(&right.path))
                 .then_with(|| left.path.cmp(&right.path))
         });
+    }
+
+    /// Whether an `exclude` glob matches `path` (repo-relative) or a folder
+    /// above it below the listed directory: a matched folder is left out
+    /// with everything it holds, as a local walk prunes it.
+    fn pruned(&self, path: &str, is_dir: bool) -> bool {
+        let Some(exclude) = &self.exclude else {
+            return false;
+        };
+        let below = self.below(path);
+        exclude.matches(below, is_dir)
+            || below
+                .match_indices('/')
+                .any(|(at, _)| exclude.matches(&below[..at], true))
+    }
+
+    /// Whether `testCode` keeps the entry at `path` (repo-relative): a
+    /// folder by its path as a folder, a file (or link) by its path.
+    /// Nothing prunes: a production folder may hold a test file.
+    fn on_kept_side(&self, path: &str, is_dir: bool) -> bool {
+        use octocode_contract_types::TestCode;
+        let test = || {
+            if is_dir {
+                octocode_engine::text::test_paths::is_test_path(&format!("{path}/"))
+            } else {
+                octocode_engine::text::test_paths::is_test_path(path)
+            }
+        };
+        match self.test_code {
+            None | Some(TestCode::Include) => true,
+            Some(TestCode::Exclude) => !test(),
+            Some(TestCode::Only) => test(),
+        }
     }
 
     /// `path` (repo-relative) as the globs read it: below the listed
@@ -319,6 +413,13 @@ impl Scope {
                 .map_err(|error| ProviderError::new(ProviderErrorKind::Validation, error))?,
             )
         };
+        let exclude = if query.exclude.is_empty() {
+            None
+        } else {
+            Some(ExcludeGlobs::new(
+                query.exclude.iter().map(|glob| glob.as_str()),
+            )?)
+        };
         let path =
             crate::gh_shared::listing_path(query.path.as_deref().map_or("", String::as_str))?;
         // A name search, a materialize and a size rank take every level unless
@@ -334,6 +435,8 @@ impl Scope {
             path,
             depth,
             filter,
+            exclude,
+            test_code: query.test_code,
         })
     }
 }

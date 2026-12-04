@@ -15,7 +15,6 @@ mod pattern;
 pub mod probes;
 mod rows;
 mod sources;
-mod tally;
 pub use output::Output;
 pub mod types;
 pub mod verify;

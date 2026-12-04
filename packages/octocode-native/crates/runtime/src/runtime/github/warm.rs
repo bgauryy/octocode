@@ -150,6 +150,12 @@ impl BatchWarm {
                     }
                     (row.owner.as_str().to_owned(), row.repo.as_str().to_owned())
                 }
+                // Runs, alerts and diff searches read no search index and
+                // follow no rename a batch would share.
+                GhSearchHistoryQuery::WorkflowRun(_)
+                | GhSearchHistoryQuery::CodeScanningAlert(_)
+                | GhSearchHistoryQuery::DependabotAlert(_)
+                | GhSearchHistoryQuery::Diff(_) => return None,
             };
             (!owner.is_empty() && !repo.is_empty()).then_some((owner, repo))
         });

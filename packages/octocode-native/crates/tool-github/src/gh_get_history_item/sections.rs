@@ -124,21 +124,29 @@ impl Sections {
 }
 
 /// The file filters (`include`, `fileStatus`) narrow changed
-/// files only: a continuation whose named sections hold none (comments,
-/// reviews, a commit list) drops them, as the contract rejects them there.
+/// files: a continuation whose named sections hold none (comments,
+/// reviews, a commit list) drops them, as the contract rejects them there,
+/// except a comparison's `include`, which also scopes its commits.
 pub(crate) fn drop_idle_file_filters(query: &mut Value) {
     let Some(fields) = query.as_object_mut() else {
         return;
     };
-    let lists_files = match fields.get("sections").and_then(Value::as_array) {
-        Some(sections) => sections
-            .iter()
-            .any(|section| matches!(section.as_str(), Some("files" | "patches" | "commitFiles"))),
-        None => true,
+    let sections = fields.get("sections").and_then(Value::as_array);
+    let names = |wanted: &[&str]| {
+        sections.is_some_and(|sections| {
+            sections
+                .iter()
+                .any(|section| section.as_str().is_some_and(|name| wanted.contains(&name)))
+        })
     };
-    if !lists_files {
-        for key in ["include", "fileStatus"] {
-            fields.remove(key);
-        }
+    let lists_files = sections.is_none() || names(&["files", "patches", "commitFiles"]);
+    if lists_files {
+        return;
+    }
+    let scopes_commits =
+        fields.get("operation").and_then(Value::as_str) == Some("compare") && names(&["commits"]);
+    fields.remove("fileStatus");
+    if !scopes_commits {
+        fields.remove("include");
     }
 }

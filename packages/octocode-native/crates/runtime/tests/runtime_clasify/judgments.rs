@@ -1,7 +1,7 @@
 //! State-row judgments: the provider exchange, models, and fresh evaluation on every request in every storage mode.
 
 use super::{clasify, content_row, noul, provider, sent};
-use crate::support::{Workspace, clasify_runtime};
+use crate::support::{Run as _, Workspace, clasify_runtime};
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 
@@ -142,6 +142,78 @@ async fn research_context_wraps_the_state_once_and_changes_the_cache_identity() 
         }
     }
     assert_eq!(sent(&server).await.len(), 2);
+    runtime.close().await;
+}
+
+/// The goal is the call's, stated once beside `queries`: every row's judge
+/// reads it before the row's own background, and the call's reasoning, a
+/// belief about the answer, never leaves the machine.
+#[tokio::test]
+async fn the_calls_goal_reaches_every_rows_judge_and_its_reasoning_never_does() {
+    let server = provider(2).await;
+    let workspace = Workspace::new();
+    let runtime = clasify_runtime(&workspace, &server, &[]);
+    let mut background = content_row();
+    background["background"] = json!("Historical behavior");
+    let out = runtime
+        .run(
+            "clasify-goal".into(),
+            "clasify".into(),
+            json!({
+                "mainGoal": "Which steps restart the service",
+                "reasoning": "belief-the-config-restarts",
+                "queries": [content_row(), background],
+            }),
+        )
+        .await
+        .expect("clasify result")
+        .structured_content
+        .into_value();
+    assert!(out.get("warnings").is_none(), "{out}");
+    let requests = sent(&server).await;
+    let contexts = requests
+        .iter()
+        .map(|request| request["state"]["context"].as_str().expect("a context"))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        contexts,
+        std::collections::BTreeSet::from([
+            "Goal: Which steps restart the service",
+            "Goal: Which steps restart the service\nHistorical behavior",
+        ]),
+        "{requests:#?}"
+    );
+    for request in &requests {
+        assert!(
+            !request.to_string().contains("belief-the-config-restarts"),
+            "{request}"
+        );
+    }
+    runtime.close().await;
+}
+
+/// A credential in the call's brief is the caller's prose holding a secret:
+/// the call is refused before any provider request, with the prose repair.
+#[tokio::test]
+async fn a_credential_in_the_calls_goal_is_refused_before_any_provider_request() {
+    let server = provider(0).await;
+    let workspace = Workspace::new();
+    let runtime = clasify_runtime(&workspace, &server, &[]);
+    for field in ["mainGoal", "reasoning"] {
+        let mut call = json!({"queries": [content_row()]});
+        call[field] = json!("use ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8 to check");
+        let refused = runtime
+            .run("clasify-secret-goal".into(), "clasify".into(), call)
+            .await
+            .expect_err("a credential in the brief is refused");
+        let shown = format!("{refused:?}");
+        assert!(
+            shown.contains("remove the credential from the text"),
+            "{field}: {shown}"
+        );
+        assert!(!shown.contains("ghp_a1B2"), "{field}: {shown}");
+    }
+    assert!(sent(&server).await.is_empty());
     runtime.close().await;
 }
 

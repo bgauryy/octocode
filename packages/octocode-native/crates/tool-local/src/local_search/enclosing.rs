@@ -221,11 +221,20 @@ impl Outline {
     /// alone: its range reads it, and the sections around it are a read of
     /// the file's outline away.
     pub(super) fn chain(&self, owner: usize) -> Vec<super::types::Enclosing> {
+        self.chain_indexes(owner)
+            .into_iter()
+            .filter_map(|index| self.label(index))
+            .collect()
+    }
+
+    /// [`Self::chain`] by outline index: what a page cut charges a row's
+    /// names by ([`super::layout::FilePrice`]).
+    pub(super) fn chain_indexes(&self, owner: usize) -> Vec<usize> {
         let Some(inner) = self.declarations.get(owner) else {
             return Vec::new();
         };
         if self.sections {
-            return self.label(owner).into_iter().collect();
+            return vec![owner];
         }
         let mut holders = self
             .declarations
@@ -243,7 +252,6 @@ impl Outline {
             .into_iter()
             .map(|(index, _)| index)
             .chain([owner])
-            .filter_map(|index| self.label(index))
             .collect()
     }
 
@@ -340,6 +348,11 @@ pub(super) const ENCLOSING_FIELD_CHARS: usize = ",\"enclosing\":".len();
 
 /// Serialized chars a `declaration` field adds besides its value.
 pub(super) const DECLARATION_FIELD_CHARS: usize = ",\"declaration\":".len();
+
+/// Serialized chars a file entry's `declarations` list adds besides its
+/// entries, each of which [`listed_chars`] prices with a comma: one comma
+/// fewer than its entries hold.
+pub(super) const DECLARATIONS_FIELD_CHARS: usize = ",\"declarations\":[]".len() - 1;
 
 /// Serialized chars one declaration takes in its file's `declarations`,
 /// with its comma: the line-first outline string the response stage lists

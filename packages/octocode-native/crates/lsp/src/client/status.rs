@@ -178,8 +178,10 @@ impl NativeLspClient {
             .get()
             .is_some_and(|listed| listed.contains_key(file));
         let header = path.extension().is_some_and(|extension| {
-            ["h", "hh", "hpp", "hxx", "cuh", "inc", "def"]
-                .contains(&&*extension.to_string_lossy().to_lowercase())
+            [
+                "h", "hh", "hpp", "hxx", "cuh", "inl", "ipp", "tpp", "inc", "def",
+            ]
+            .contains(&&*extension.to_string_lossy().to_lowercase())
         });
         named && (listed || header) && !self.changed_since_start(file)
     }

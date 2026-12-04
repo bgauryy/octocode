@@ -205,7 +205,8 @@ async fn gh_pull_request_read_of_an_issue_number_offers_read_issue() {
 
 /// A PR summary previews the opening of its body as GitHub shows it (a
 /// template's HTML comment, hidden when rendered, spends none of it) and
-/// leads to the whole body, which keeps the comment verbatim.
+/// leads to the whole body as GitHub shows it: the comment left out there
+/// too, every rendered character kept.
 #[tokio::test]
 async fn pr_summary_previews_the_body() {
     let server = MockServer::builder().start().await;
@@ -257,6 +258,15 @@ async fn pr_summary_previews_the_body() {
     let full = call(&runtime, "ghGetHistoryItem", read)
         .await
         .expect("whole body");
-    assert_eq!(row_data(&full)["pullRequests"][0]["body"], body);
+    let shown = row_data(&full)["pullRequests"][0]["body"]
+        .as_str()
+        .expect("body")
+        .to_owned();
+    assert!(!shown.contains("<!--"), "{shown}");
+    let rendered = body
+        .split_once("-->")
+        .map(|(_, rest)| rest.trim_start())
+        .expect("comment");
+    assert_eq!(shown.trim_start(), rendered);
     runtime.close().await;
 }

@@ -1,0 +1,48 @@
+use super::*;
+
+/// Identifiers split where their case turns and at `_` and `-`; a capital
+/// run ends before the capital a lowercase letter follows; digits stay with
+/// the letters before them; every word is lowercase.
+#[test]
+fn identifiers_split_into_the_words_a_reader_sees() {
+    assert_eq!(
+        words("parseHTTPResponse max_retries kebab-case utf8Decode ÉtéCafé x"),
+        [
+            "parse", "http", "response", "max", "retries", "kebab", "case", "utf8", "decode",
+            "été", "café", "x"
+        ]
+    );
+    // Each span is the word's own bytes in the text.
+    let text = "getUser(id)";
+    let spelled = spans(text)
+        .into_iter()
+        .map(|span| &text[span])
+        .collect::<Vec<_>>();
+    assert_eq!(spelled, ["get", "User", "id"]);
+}
+
+/// A question keeps its content words, each once, in order; function words
+/// and one-character words go unless nothing else is left.
+#[test]
+fn a_question_keeps_its_content_words() {
+    assert_eq!(
+        query_words(["How does the cache evict expiredEntries?", "cache_hits"]),
+        ["cache", "evict", "expired", "entries", "hits"]
+    );
+    assert_eq!(query_words(["what is it"]), ["what", "is", "it"]);
+}
+
+/// A word's share grows with how often a file holds it and how rare it is,
+/// and falls with the file's length; a word the file lacks adds nothing.
+#[test]
+fn a_share_rewards_frequency_and_rarity_and_discounts_length() {
+    let share = |count, length, held_by| contribution((count, length, 100.0), (held_by, 50));
+    assert!(share(2, 100, 5) > share(1, 100, 5));
+    assert!(share(1, 100, 2) > share(1, 100, 20));
+    assert!(share(1, 50, 5) > share(1, 400, 5));
+    assert!(
+        share(1, 100, 50) > 0.0,
+        "a word every file holds still counts"
+    );
+    assert_eq!(share(0, 100, 5), 0.0);
+}

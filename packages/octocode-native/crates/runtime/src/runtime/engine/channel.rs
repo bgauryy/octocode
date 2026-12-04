@@ -36,6 +36,9 @@ type RunResult = Result<Result<ToolOutcome, RuntimeError>, ExecutionError>;
 pub(super) struct OutputSettings {
     pub(super) redact_emails: bool,
     pub(super) redact_uuid: bool,
+    /// The automatic page of one query; once the call runs, the call's own
+    /// automatic page: one per query it answers
+    /// ([`octocode_runtime_base::response::page_model::automatic_page`]).
     pub(super) auto_page_chars: usize,
 }
 
@@ -112,6 +115,12 @@ impl ChannelRun {
 
     pub(super) fn run(mut self, context: &ExecutionContext) -> RunResult {
         let id = self.id;
+        // Each query the call answers, admitted or rejected, brings its own
+        // automatic page; a saved page reads at the length its cursor names.
+        self.output.auto_page_chars = octocode_runtime_base::response::page_model::automatic_page(
+            self.output.auto_page_chars,
+            self.queries.len() + self.rejected_rows.len(),
+        );
         // Both branches answer through here, once the response is final:
         // its calls were routed, published and validated with their `kind`,
         // which a served call no longer states.
@@ -231,6 +240,7 @@ impl ChannelRun {
             rejected_at,
             mut failure,
             continues_page,
+            fills,
         } = self.shape_rows(rejected, context)?;
         // Original repair notes belong to the response being reproduced;
         // notes about this cursor call are added outside its page plan.
@@ -260,7 +270,18 @@ impl ChannelRun {
         }
         let call_notes = said.take();
         structured.edit(|output| crate::runtime::row_indices::inherit(output, &self.origin));
-        let fits_page = match self.hoist_walks(&mut structured, &mut pending, continues_page) {
+        let queries = response_query["queries"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        // The page the reply fills: the call's automatic page, or the
+        // bounded page a reply bounded by its own requests fills whole.
+        let page = self.reply_page(&structured, queries, fills);
+        let fits_page = match self.hoist_walks(
+            &mut structured,
+            &mut pending,
+            (continues_page, page),
+            queries,
+        ) {
             Ok(fits_page) => fits_page,
             Err(error) => return Ok(Rows::Answered(Box::new(Err(error)))),
         };
@@ -278,10 +299,7 @@ impl ChannelRun {
             failure,
         };
         let mut rejected_rows = Vec::new();
-        if !rejected_at.is_empty()
-            && !fits_page
-            && self.options.pages(&structured, self.output.auto_page_chars)
-        {
+        if !rejected_at.is_empty() && !fits_page && self.options.pages(&structured, page) {
             rejected_rows = structured.edit(|structured| {
                 crate::runtime::row_indices::split_rejected(structured, &rejected_at)
             });
@@ -293,7 +311,7 @@ impl ChannelRun {
                 paging,
             },
             seed,
-        ) = self.respond_settled(&settled, structured, fits_page, context)?;
+        ) = self.respond_settled(&settled, structured, (fits_page, page), context)?;
         if let Ok(outcome) = &mut finished {
             if let Some(seed) = seed {
                 self.remember_page(outcome, &mut next, seed, !pending.is_empty(), context)?;
@@ -318,9 +336,7 @@ impl ChannelRun {
                     octocode_runtime_base::response::pager::unflag_fitting(
                         output,
                         self.id,
-                        self.options
-                            .response_chars
-                            .unwrap_or(self.output.auto_page_chars),
+                        self.options.response_chars.unwrap_or(page),
                         paging,
                     );
                 });
@@ -361,18 +377,20 @@ impl ChannelRun {
 
     /// Respond over a settled envelope; the stage keeps a copy of it (the
     /// replay seed) only when the response windows. `fits_page`: the
-    /// envelope was measured as it is and fits one page.
+    /// envelope was measured as it is and fits one `page`, the page the
+    /// reply fills when the caller sized none ([`Self::reply_page`]).
     fn respond_settled(
         &self,
         settled: &Settled<'_>,
         structured: Sanitized,
-        fits_page: bool,
+        (fits_page, page): (bool, usize),
         context: &ExecutionContext,
     ) -> Result<(stage::Staged, Option<PageReplay>), ExecutionError> {
         let pages = octocode_runtime_base::response::pager::SavedPages::default();
         let mut kept = None;
         let mut stage = stage::StageInput {
             failure: settled.failure,
+            auto_page_chars: page,
             ..self.stage(structured, true)
         };
         stage.options.fits_page = fits_page;

@@ -2,7 +2,7 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
-mod first_page;
+mod fixed_page;
 mod past_the_cap;
 mod short_pages;
 mod sso;

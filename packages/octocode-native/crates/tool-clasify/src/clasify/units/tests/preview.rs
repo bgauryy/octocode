@@ -6,7 +6,7 @@ use crate::selection::transient_fake::Transient;
 use std::time::{Duration, Instant};
 
 fn row(query: &Value) -> super::super::super::Row {
-    super::super::super::rows::parse_rows(std::slice::from_ref(query))
+    super::super::super::rows::parse_rows(std::slice::from_ref(query), None)
         .pop()
         .expect("one row")
 }

@@ -69,7 +69,8 @@ pub(crate) fn search_options(
         multiline: Some(multiline != Multiline::Off),
         multiline_dotall: Some(multiline == Multiline::Dotall),
         output: match view {
-            View::Files => SearchOutput::FilesWithMatch,
+            // A ranking's candidates are the files with a hit.
+            View::Files | View::Relevance => SearchOutput::FilesWithMatch,
             View::FilesWithout => SearchOutput::FilesWithoutMatch,
             View::CountLines => SearchOutput::CountLines,
             View::CountMatches => SearchOutput::CountMatches,

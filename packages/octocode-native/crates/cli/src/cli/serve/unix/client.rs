@@ -140,6 +140,7 @@ impl Remote {
             let mut stream = match self.connect_or_start(&socket, cancel).await {
                 Ok(stream) => stream,
                 Err(Unstarted::Cancelled) => return Some(Answered::Exit(130)),
+                Err(Unstarted::SandboxBlocked) => return None,
                 Err(Unstarted::Unavailable(reason)) => {
                     eprintln!(
                         "# octocode: warm server did not start ({reason}); running {tool} in process."
@@ -262,9 +263,11 @@ struct SessionRoute {
 
 /// A resolved way to reach the warm server of one process: where it is,
 /// and the identity every call and request of this process sends. The CLI
-/// makes one for its one call; an MCP server keeps one for its session, so
-/// its calls and its prewarm share one server and refresh configuration stamps
-/// when `.octocoderc` or `.env` files change on disk.
+/// makes one for its call (and the pages it walks), resolved again when a
+/// `.octocoderc` or `.env` file changes on disk; an MCP server keeps one
+/// for its session, so its calls and its prewarm share one server, under
+/// the configuration its runtime read at start
+/// ([`Surface::rereads_config`]).
 pub(in crate::cli) struct Remote {
     target: Target,
     session: std::sync::Mutex<SessionRoute>,
@@ -305,7 +308,7 @@ impl Remote {
         Self::from_target(target_from_mcp_config(config)?)
     }
 
-    fn from_target(target: Target) -> Option<Self> {
+    pub(super) fn from_target(target: Target) -> Option<Self> {
         let stamps = ConfigStamps::capture(&target.config.home, Some(&target.cwd));
         let session = SessionRoute {
             socket: target.socket.clone(),
@@ -319,6 +322,11 @@ impl Remote {
             starting: tokio::sync::Mutex::new(()),
             cooldown_until: std::sync::Mutex::new(None),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn starting_mutex(&self) -> &tokio::sync::Mutex<()> {
+        &self.starting
     }
 
     pub(super) fn in_cooldown_at(&self, now: std::time::Instant) -> bool {
@@ -352,15 +360,17 @@ impl Remote {
         session.stamps.invalidate();
     }
 
-    /// Cheap `symlink_metadata` check across the 4 config files; recomputes
-    /// `acquire_config_input` + `resolve_config` only when a file stamp changed.
-    fn current_route(&self) -> Option<(PathBuf, String)> {
+    /// The route a call takes now. An MCP session's is the one it started
+    /// with; a CLI route checks the 4 config files' stamps
+    /// (`symlink_metadata`, cheap) and recomputes `acquire_config_input` +
+    /// `resolve_config` only when one changed.
+    pub(super) fn current_route(&self) -> Option<(PathBuf, String)> {
         use octocode_runtime_base::config::{acquire_config_input, resolve_config};
         let mut session = self
             .session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if session.stamps.is_fresh() {
+        if !self.target.surface.rereads_config() || session.stamps.is_fresh() {
             return session
                 .serves_warm
                 .then(|| (session.socket.clone(), session.identity.clone()));
@@ -400,7 +410,11 @@ impl Remote {
         if let Some(stream) = connect(socket).await {
             return Ok(stream);
         }
-        let _starting = self.starting.lock().await;
+        tokio::pin!(cancel);
+        let _starting = tokio::select! {
+            guard = self.starting.lock() => guard,
+            () = &mut cancel => return Err(Unstarted::Cancelled),
+        };
         if let Some(stream) = connect(socket).await {
             return Ok(stream);
         }
@@ -421,6 +435,9 @@ impl Remote {
         input: &Value,
         cancelled: &tokio_util::sync::CancellationToken,
     ) -> Warm {
+        if cancelled.is_cancelled() {
+            return Warm::Ended(RuntimeError::cancelled());
+        }
         if self.in_cooldown_at(std::time::Instant::now()) {
             return Warm::InProcess(None);
         }
@@ -444,18 +461,19 @@ impl Remote {
             "it closed without a reply, or the reply was over the size limit".to_owned(),
         ));
         for attempt in 0..2 {
-            let mut stream = match self
-                .connect_or_start(&socket, std::future::pending::<()>())
-                .await
-            {
+            let mut stream = match self.connect_or_start(&socket, cancelled.cancelled()).await {
                 Ok(stream) => stream,
+                Err(Unstarted::SandboxBlocked) => {
+                    self.enter_cooldown_at(std::time::Instant::now());
+                    return Warm::InProcess(None);
+                }
                 Err(Unstarted::Unavailable(reason)) => {
                     self.enter_cooldown_at(std::time::Instant::now());
                     return Warm::InProcess(Some(format!(
                         "warm server did not start ({reason}); running {tool} in process"
                     )));
                 }
-                Err(Unstarted::Cancelled) => return Warm::InProcess(None),
+                Err(Unstarted::Cancelled) => return Warm::Ended(RuntimeError::cancelled()),
             };
             bound = socket_identity(&socket);
             let listener = octocode_io::notice::Scope::current().and_then(|scope| scope.progress());
@@ -492,18 +510,10 @@ impl Remote {
             Ok(None) => Warm::InProcess(Some(format!(
                 "warm server sent no MCP result for {tool}; running it in process"
             ))),
-            Err(Failed::Interrupted(_)) => Warm::Ended(RuntimeError {
-                code: ErrorCode::Cancelled,
-                message: "Request cancelled".to_owned(),
-                payload: None,
-                validation_issues: None,
-            }),
-            Err(Failed::Fallback(reason)) => {
-                self.invalidate_stamps();
-                Warm::InProcess(Some(format!(
-                    "warm server failed ({reason}); running {tool} in process"
-                )))
-            }
+            Err(Failed::Interrupted(_)) => Warm::Ended(RuntimeError::cancelled()),
+            Err(Failed::Fallback(reason)) => Warm::InProcess(Some(format!(
+                "warm server failed ({reason}); running {tool} in process"
+            ))),
             Err(Failed::Stalled(silence)) => {
                 discard_stalled(&socket, bound);
                 Warm::InProcess(Some(format!(
@@ -544,6 +554,10 @@ impl Remote {
                 .await
             {
                 Ok(stream) => stream,
+                Err(Unstarted::SandboxBlocked) => {
+                    self.enter_cooldown_at(std::time::Instant::now());
+                    return Err("unix socket bind blocked by sandbox".into());
+                }
                 Err(Unstarted::Unavailable(reason)) => {
                     self.enter_cooldown_at(std::time::Instant::now());
                     return Err(format!("warm server did not start ({reason})"));
@@ -567,7 +581,6 @@ impl Remote {
                     let parsed = serde_json::from_str::<Value>(&reply_line)
                         .map_err(|_| "the reply was not JSON".to_owned())?;
                     if let Some(reason) = parsed.get("fallback").and_then(Value::as_str) {
-                        self.invalidate_stamps();
                         return Err(reason.to_owned());
                     }
                     return Ok(());

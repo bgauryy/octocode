@@ -3,9 +3,10 @@
 //! a few files. The rest of the page is the next part: the same page's
 //! continuation lists it from the same code-search answer ([`super::listed`]).
 use super::code_output::{LinePlan, Resolution, shape_files};
-use super::cut::{Cut, Unlisted};
+use super::cut::{Cut, MAX_RANGES, Ranked, Unlisted, holds_every};
 use super::leads::unlisted_read;
 use super::lines::{FileHits, Window};
+use super::page_facts::reads_per_call;
 use super::{CODE_ROW_ID, GhSearchCodeQuery, Withholds};
 use crate::gh_shared::{field_names, pick_rows};
 use octocode_engine::json_size::utf16_units;
@@ -39,6 +40,13 @@ pub(super) fn budget(window: Option<usize>, skeleton: impl Fn(bool) -> usize) ->
 /// (each costs one core-quota request, and the next part shows it unread).
 const READ_AHEAD: usize = 2;
 
+/// The rows the first batch reads: as many files as one GraphQL request
+/// reads (`FILES_PER_REQUEST` in `octocode_github`'s batched contents
+/// read), which take one round trip whether three or ten are read. The
+/// first rows of a window are read in one round, not in batches of three
+/// and six (2026-12-04: 4.7–5.8 s cold pages).
+const FIRST_READS: usize = 10;
+
 /// Read the files of the leading rows of `items` that `room` holds, in rank
 /// order, and return how many rows the page shows (at least one) and the
 /// run of hits each lists ([`Shown`]): every row when all of them fit
@@ -49,11 +57,10 @@ const READ_AHEAD: usize = 2;
 ///
 /// Each batch holds as many rows as the room left holds at the largest row
 /// measured so far, and no more than [`READ_AHEAD`] times the rows already
-/// shown (the first, one more than that: a page shows at least one row). So
-/// batches grow 3, 6, 18, …, the reads of a batch go out together, and a
-/// batch read past the window costs at most [`READ_AHEAD`] times the rows
-/// shown: a part reads at most `READ_AHEAD + 1` times the rows it shows, in
-/// about `log3` round trips of the rows it reads.
+/// shown (the first, [`FIRST_READS`]: one request's worth). So batches grow
+/// 10, 20, 60, …, the reads of a batch go out together, and a batch read
+/// past the window costs at most [`READ_AHEAD`] times the rows shown (the
+/// first, one request), in about `log3` round trips of the rows it reads.
 /// A row read past the window is not shown: the next part shows it. A row's
 /// size is what it adds to the published page; the first row's counts only
 /// until a second is measured, since it alone adds the page's identity. Past the part's cut, reading goes on only while the rest of
@@ -92,7 +99,7 @@ pub(super) async fn read(
         let left = |limit: usize| limit.saturating_sub(used.fitted());
         let ahead = shown.saturating_mul(READ_AHEAD);
         let take = match cut {
-            _ if shown == 0 => READ_AHEAD + 1,
+            _ if shown == 0 => FIRST_READS,
             None => read_sizes.fitting(shown, ahead.min(total - shown), largest, left(room.part)),
             Some(_) if !read_sizes.fits(shown, total - shown, smallest, left(room.whole)) => 0,
             Some(_) => {
@@ -225,11 +232,13 @@ fn cut_page_chars() -> usize {
 }
 
 /// What listing a measured row cut to `count` of its hits saves, for each
-/// count it can be cut to: the chars its unlisted lines take, less what the
-/// cut adds (its `matchCount` and its `readHits` read, measured at the
-/// widest line ranges a read of its file can name). Only a cut that saves
-/// chars is kept: a row whose read costs more than its unlisted lines is
-/// listed whole.
+/// count it can be cut to ([`Ranked::cut`]: with several keywords, the lines
+/// holding every keyword first): the chars its unlisted lines take, less
+/// what the cut adds (its `matchCount` and its `readHits` read, measured at
+/// the widest line ranges a read of its file can name). Only a cut that
+/// saves chars is kept: a row whose read costs more than its unlisted lines
+/// is listed whole. A cut whose read would name more line ranges than one
+/// read takes ([`MAX_RANGES`]) is never offered.
 struct Runs {
     /// `(chars saved, cut)`, by the hits listed, ascending.
     cuts: Vec<(usize, Cut)>,
@@ -246,6 +255,7 @@ impl Runs {
         let FileHits::Lines {
             lines,
             matched,
+            partial,
             best,
             total,
             line_count,
@@ -267,62 +277,109 @@ impl Runs {
         if unlisted_read(query, row, sha, &Unlisted::widest(count)).is_none() {
             return none;
         }
+        // Each listed entry; and every hit's number, which a whole row
+        // states in `matchedLines` only beside context, and a cut row always
+        // ([`shape_files`]).
+        let entries = prefix(lines.iter().map(|line| utf16_units(line).unwrap_or(0) + 1));
+        let numbered_hits = lines.len() > matched.len();
+        let numbers = matched
+            .iter()
+            .map(|hit| {
+                octocode_engine::json_size::decimal_digits(
+                    usize::try_from(*hit).unwrap_or(usize::MAX),
+                ) + 1
+            })
+            .sum::<usize>();
+        let (whole_numbers, cut_numbers) = if numbered_hits {
+            (numbers, numbers)
+        } else {
+            (0, numbers + MATCHED_LINES_CHARS)
+        };
         let added = *READ_CURSOR_CHARS
             + READ_KEY_CHARS
             + READ_ENTRY_CHARS
             + MATCH_COUNT_CHARS
-            + octocode_engine::json_size::decimal_digits(*total);
-        // Each listed entry, and each hit's number when `matchedLines` lists them.
-        let entries = prefix(lines.iter().map(|line| utf16_units(line).unwrap_or(0) + 1));
-        let numbered_hits = lines.len() > matched.len();
-        let hit_numbers = prefix(matched.iter().map(|hit| {
-            if numbered_hits {
-                octocode_engine::json_size::decimal_digits(
-                    usize::try_from(*hit).unwrap_or(usize::MAX),
-                ) + 1
-            } else {
-                0
-            }
-        }));
-        // What a run keeps of the row's `declarations` ([`Cut::apply`]):
+            + octocode_engine::json_size::decimal_digits(*total)
+            + cut_numbers;
+        // What a cut keeps of the row's `declarations` ([`Cut::apply`]):
         // each entry one of its hits states, once. One several hits state (a
-        // section) leaves with the last of them, so every run is priced by
-        // the distinct entries its own hits state.
-        let mut entry_ids = std::collections::HashMap::<(u32, u32), usize>::new();
-        let mut entry_chars = Vec::new();
+        // section) leaves with the last of them, so every cut is priced by
+        // the distinct entries its own hits state. An entry is priced named
+        // unless the row states it by kind and lines alone
+        // ([`declared_rows`](super::code_output::declared_rows)): its start
+        // line listed, and no other entry starting there.
+        let distinct = super::code_output::distinct_declarations(declared);
+        let key = |own: &super::lines::Declared| {
+            (own.line, own.end_line, own.kind.clone(), own.name.clone())
+        };
+        let ids = distinct
+            .iter()
+            .enumerate()
+            .map(|(id, (own, _))| (key(own), id))
+            .collect::<std::collections::HashMap<_, _>>();
         let stated = matched
             .iter()
             .map(|hit| {
                 let at = declared.binary_search_by_key(hit, |entry| entry.hit).ok()?;
-                let own = &declared[at];
-                Some(
-                    *entry_ids
-                        .entry((own.line, own.end_line))
-                        .or_insert_with(|| {
-                            entry_chars.push(declaration_chars(own));
-                            entry_chars.len() - 1
-                        }),
+                ids.get(&key(&declared[at])).copied()
+            })
+            .collect::<Vec<_>>();
+        let priced = distinct
+            .iter()
+            .map(|&(own, shared)| {
+                (
+                    declaration_chars(own, true),
+                    declaration_chars(own, false),
+                    own.line,
+                    !shared && super::code_output::lists_line(lines, own.line),
                 )
             })
             .collect::<Vec<_>>();
-        let all_declarations = entry_chars.iter().sum::<usize>();
-        // The run that last counted each entry: a run counts an entry once.
-        let mut counted = vec![0_usize; entry_chars.len()];
-        let (all_entries, all_hits) = (entries[lines.len()], hit_numbers[matched.len()]);
+        let all_declarations = priced
+            .iter()
+            .map(|&(named, unnamed, _, short)| if short { unnamed } else { named })
+            .sum::<usize>();
+        // The cut that last counted each entry: a cut counts an entry once.
+        let mut counted = vec![0_usize; distinct.len()];
+        let all_entries = entries[lines.len()];
+        let ranked = Ranked::new(matched, partial, *best);
+        let every = holds_every(matched, partial);
         let cuts = (1..matched.len())
             .filter_map(|listed| {
-                let cut = Cut::around(matched, *best, listed);
-                let range = cut.listed(lines, matched, window, count);
-                let kept_declarations = stated[cut.start..cut.end]
+                let cut = ranked.cut(listed);
+                let segments = cut.segments(&every);
+                let spans = segments
                     .iter()
-                    .flatten()
-                    .filter(|&&entry| std::mem::replace(&mut counted[entry], listed) != listed)
-                    .map(|&entry| entry_chars[entry])
+                    .map(|run| Cut::span(run, matched, window, count))
+                    .collect::<Vec<_>>();
+                if Cut::gaps(&segments, &spans, matched.len(), count).len() > MAX_RANGES {
+                    return None;
+                }
+                // Spans ascend and do not overlap.
+                let in_spans = |line: u32| {
+                    let after = spans.partition_point(|&(first, _)| first <= line);
+                    after > 0 && line < spans[after - 1].1
+                };
+                let kept_lines = Cut::listed(lines, &spans)
+                    .into_iter()
+                    .map(|range| entries[range.end] - entries[range.start])
                     .sum::<usize>();
-                let kept = (entries[range.end] - entries[range.start])
-                    + (hit_numbers[cut.end] - hit_numbers[cut.start])
-                    + kept_declarations;
-                let saved = (all_entries + all_hits + all_declarations)
+                let kept_declarations = segments
+                    .iter()
+                    .flat_map(|run| stated[run.clone()].iter().flatten())
+                    .filter(|&&entry| std::mem::replace(&mut counted[entry], listed) != listed)
+                    .map(|&entry| {
+                        let (named, unnamed, line, short) = priced[entry];
+                        // Priced named unless the cut surely lists its line.
+                        if short && in_spans(line) {
+                            unnamed
+                        } else {
+                            named
+                        }
+                    })
+                    .sum::<usize>();
+                let kept = kept_lines + kept_declarations;
+                let saved = (all_entries + whole_numbers + all_declarations)
                     .saturating_sub(kept)
                     .checked_sub(added)?;
                 (saved > 0).then_some((saved, cut))
@@ -337,7 +394,7 @@ impl Runs {
     }
 
     /// The chars saved and the cut of a row of `full` chars listed up to
-    /// `level`: whole when it fits, else its largest run that fits, else its
+    /// `level`: whole when it fits, else its largest cut that fits, else its
     /// smallest.
     fn pick(&self, full: usize, level: usize) -> (usize, Option<Cut>) {
         if full <= level || self.cuts.is_empty() {
@@ -353,13 +410,14 @@ impl Runs {
 }
 
 /// The chars one declaration takes in its row's `declarations`, with its
-/// comma: the line-first outline string the response stage states it as
+/// comma, `named` or by kind and lines alone: the line-first outline string
+/// the response stage states it as
 /// ([`octocode_runtime_base::response::symbol_outline::outline_lines`], the
 /// function this prices through). Never more than the row measured for it
 /// ([`row_chars`] counts the object or the string), so a cut never saves
 /// less than this states.
-fn declaration_chars(declared: &super::lines::Declared) -> usize {
-    let rows = super::code_output::declared_rows(std::slice::from_ref(declared));
+fn declaration_chars(declared: &super::lines::Declared, named: bool) -> usize {
+    let rows = [super::code_output::declaration_row(declared, named)];
     octocode_runtime_base::response::symbol_outline::outline_lines(&rows)
         .first()
         .map_or(0, |line| utf16_units(line).unwrap_or(0) + 1)
@@ -368,6 +426,10 @@ fn declaration_chars(declared: &super::lines::Declared) -> usize {
 /// `"matchCount":` and the comma before it: what a cut row adds besides its
 /// count's digits.
 const MATCH_COUNT_CHARS: usize = r#","matchCount":"#.len();
+
+/// `"matchedLines":[]` and the comma before it: what a cut row without
+/// context adds besides its hits' numbers.
+const MATCHED_LINES_CHARS: usize = r#","matchedLines":[]"#.len();
 
 /// What a `readHits` read adds besides its call and key: the colon after
 /// the key, the comma before it, and the page's `next` object it may open.
@@ -384,24 +446,31 @@ static READ_CURSOR_CHARS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(
     utf16_units(&call).unwrap_or(0)
 });
 
+/// The `readHits` calls a page's reads take: as few as hold them,
+/// [`reads_per_call`] reads each ([`super::page_facts::add_reads`]).
 #[derive(Clone, Copy, Default)]
 struct ReadSizes {
-    hits: usize,
+    reads: usize,
 }
 
 impl ReadSizes {
-    /// The numbered `readHits` cursor entries of one row, including the
-    /// enclosing `next` object only when the page adds its first read.
-    fn add(&mut self, hits: usize) -> usize {
-        let mut first = self.hits == 0;
-        let mut chars = 0;
-        for index in self.hits..self.hits + hits {
-            let key = octocode_runtime_base::id::numbered("readHits", index);
-            chars +=
-                key.len() + 3 + *READ_CURSOR_CHARS + if first { r#","next":{}"#.len() } else { 1 };
-            first = false;
-        }
-        self.hits += hits;
+    /// The `readHits` call entries `reads` more reads open (a read opens one
+    /// only when the calls before it are full), including the enclosing
+    /// `next` object only when the page adds its first call.
+    fn add(&mut self, reads: usize) -> usize {
+        let per_call = reads_per_call();
+        let opened = self.reads.div_ceil(per_call);
+        let after = (self.reads + reads).div_ceil(per_call);
+        let chars = (opened..after)
+            .map(|index| {
+                let key = octocode_runtime_base::id::numbered("readHits", index);
+                key.len()
+                    + 3
+                    + *READ_CURSOR_CHARS
+                    + if index == 0 { r#","next":{}"#.len() } else { 1 }
+            })
+            .sum();
+        self.reads += reads;
         chars
     }
 
@@ -409,7 +478,7 @@ impl ReadSizes {
     /// offered one: the estimate the page's room is planned with.
     fn fits(self, shown: usize, count: usize, row_chars: usize, room: usize) -> bool {
         let mut next = self;
-        let guidance = if shown > 0 && self.hits == shown {
+        let guidance = if shown > 0 && self.reads == shown {
             next.add(count)
         } else {
             0
@@ -426,8 +495,9 @@ impl ReadSizes {
     }
 }
 
-/// The longest key a page's reads take: `readHits`, `readHits2`, … one per
-/// row, and a page holds at most the contract's `limit` maximum of rows.
+/// The longest key a page's reads take: `readHits`, `readHits2`, … at most
+/// one per row, and a page holds at most the contract's `limit` maximum of
+/// rows.
 const READ_KEY_CHARS: usize = r#""readHits"#.len()
     + octocode_runtime_base::contracts::query_limits::gh_search_code::LIMIT_MAXIMUM.ilog10()
         as usize

@@ -35,7 +35,9 @@ fn localfetch_cursor_walk_reconstructs_source_across_processes() {
         .enumerate()
         .map(|(n, line)| format!("{}\t{line}\n", n + 1))
         .collect();
-    let mut input = serde_json::json!({"queries":[{"path":path}],"responseChars":2000});
+    // Reconstructs the source byte for byte: exact text.
+    let mut input =
+        serde_json::json!({"queries":[{"path":path,"view":"content"}],"responseChars":2000});
     let mut shown = String::new();
     let mut pages = 0;
     // Persistent storage starts a warm server: the fixture owns its socket

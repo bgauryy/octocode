@@ -253,12 +253,14 @@ async function handleExtensionRequest(msg) {
   );
 }
 
-globalThis.__octocodeServiceWorker = {
-  handleExtensionRequest,
-  octoOwnedTabs,
-  attachedTabs,
-  octoGroupedTabs,
-};
+Object.assign(globalThis, {
+  __octocodeServiceWorker: {
+    handleExtensionRequest,
+    octoOwnedTabs,
+    attachedTabs,
+    octoGroupedTabs,
+  },
+});
 
 function connectPort(port) {
   const existing = sockets.get(port);

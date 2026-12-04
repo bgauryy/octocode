@@ -21,7 +21,7 @@ Octocode collects no remote telemetry or usage events from the CLI, MCP server, 
 
 ## 3. Legal basis (GDPR and CCPA)
 
-For users in the EEA, UK, and California, all runtime state remains on your machine unless you run a tool or skill that contacts an external service—such as GitHub, a package registry, OSV (`securityCheck`), your configured classification provider (`clasify`), or a search or scraping API key you configured for a skill. Those services process requests under their own terms and privacy policies. [Outbound requests](docs/SECURITY.md#what-leaves-your-machine)
+For users in the EEA, UK, and California, all runtime state remains on your machine unless you run a tool or skill that contacts an external service—such as GitHub, a package registry, OSV and deps.dev (`securityCheck`), your configured classification provider (`clasify`), or a search or scraping API key you configured for a skill. Those services process requests under their own terms and privacy policies. [Outbound requests](docs/SECURITY.md#what-leaves-your-machine)
 
 ## 4. Data retention
 

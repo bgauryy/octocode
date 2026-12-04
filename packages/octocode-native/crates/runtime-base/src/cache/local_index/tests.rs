@@ -1,14 +1,18 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::cache::{bump_cache_epoch, read_cache_epoch};
 use octocode_engine::search::trigram_index::{
     IndexPersistence, PersistedFileIndex, PersistedFilter, evict_path, known_line_count,
+    record_bytes_with,
 };
 use octocode_engine::stamp::SourceStamp;
 
 use super::{LocalIndexStore, ROOT_MARKER, WORKSPACE_PACK_BUCKETS, is_write_circuit_error};
+
+/// A fake GitHub token: `ghp_` and 36 alphanumerics.
+const TOKEN: &str = "ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
 
 fn stamp(seed: u64) -> SourceStamp {
     SourceStamp {
@@ -561,5 +565,197 @@ fn read_existing_pack_into_propagates_io_errors_and_prune_respects_pack_locks_an
     assert!(
         err_store.hydrated_packs.get(&coord).is_none(),
         "transient I/O error must not permanently mark pack hydrated"
+    );
+}
+
+/// Every file under `root` whose bytes hold `needle`.
+fn files_holding(root: &Path, needle: &[u8]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for item in std::fs::read_dir(&dir).expect("read dir").flatten() {
+            let path = item.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if std::fs::read(&path)
+                .expect("read file")
+                .windows(needle.len())
+                .any(|window| window == needle)
+            {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// A path a reply shows redacted (a file, a directory or a workspace root
+/// named after a credential) is indexed and resolves by its true path in
+/// this process, yet no file the index persists under the home holds it. A
+/// clean file beside it still persists and resolves from disk in a later
+/// process, where the held one is indexed again on its next read.
+#[test]
+fn a_path_a_reply_redacts_is_held_in_memory_and_no_persisted_file_names_it() {
+    let temp = tempfile::tempdir().expect("temp");
+    let home = temp.path().join("home");
+    let loose = temp.path().join("loose");
+    let ws = temp.path().join("ws");
+    let named_root = temp.path().join(format!("repo-{TOKEN}"));
+    for (dir, marker) in [(&loose, false), (&ws, true), (&named_root, true)] {
+        std::fs::create_dir_all(dir).expect("dir");
+        if marker {
+            std::fs::create_dir_all(dir.join(".git")).expect(".git");
+        }
+    }
+    let held = [
+        loose.join(format!("deploy-{TOKEN}.txt")),
+        ws.join(TOKEN).join("notes.txt"),
+        named_root.join("src").join("lib.txt"),
+    ];
+    let clean = ws.join("src").join("clean.txt");
+    let security = crate::security::ContentSecurity::new();
+    for path in &held {
+        let shown = path.to_str().expect("utf-8 path");
+        assert!(
+            security.sanitize_leaf(shown).is_some(),
+            "a reply shows {shown} redacted"
+        );
+    }
+    assert!(
+        security
+            .sanitize_leaf(clean.to_str().expect("utf-8 path"))
+            .is_none()
+    );
+
+    let text = "needle\n".repeat(3);
+    let index_root = home.join("cache/local-index");
+    let store = LocalIndexStore::new(index_root.clone());
+    let mut stamps = Vec::new();
+    for path in held.iter().chain([&clean]) {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("parent dir");
+        std::fs::write(path, &text).expect("write");
+        let meta = std::fs::symlink_metadata(path).expect("meta");
+        let stamp = SourceStamp::of(&meta).expect("stamp");
+        record_bytes_with(path, stamp, text.as_bytes(), None, Some(&store));
+        stamps.push((path.clone(), stamp));
+    }
+    store.flush();
+
+    for (path, stamp) in &stamps {
+        assert_eq!(
+            known_line_count(path, *stamp, Some(&store)),
+            Some(3),
+            "this process resolves {} by its true path",
+            path.display()
+        );
+    }
+    assert!(
+        !files_holding(&home, b"clean.txt").is_empty(),
+        "the clean file persists"
+    );
+    assert_eq!(
+        files_holding(&home, TOKEN.as_bytes()),
+        Vec::<PathBuf>::new(),
+        "no persisted file holds the name a reply redacts"
+    );
+
+    for (path, _) in &stamps {
+        evict_path(path);
+    }
+    let fresh = LocalIndexStore::new(index_root);
+    for (path, stamp) in &stamps {
+        let expected = (path == &clean).then_some(3);
+        assert_eq!(
+            known_line_count(path, *stamp, Some(&fresh)),
+            expected,
+            "{}",
+            path.display()
+        );
+    }
+}
+
+/// A pack written before the store held such paths and texts in memory
+/// (formats `v2`, `v3`) may name one or hold a filter of text a read
+/// redacts: a flush into its bucket discards it rather than merging its
+/// entries forward, and the files flushed with it persist.
+#[test]
+fn a_pack_from_before_the_rule_is_discarded_not_merged() {
+    for version in [0x02, 0x03] {
+        let temp = tempfile::tempdir().expect("temp");
+        let dir = temp.path().join("loose");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let named = format!("deploy-{TOKEN}.txt");
+        std::fs::write(dir.join(&named), "needle\n").expect("write named");
+        let index_root = temp.path().join("home/cache/local-index");
+        let store = LocalIndexStore::new(index_root.clone());
+        let pack = store.pack_path(&store.coord_for_dir(&dir));
+        let mut legacy = octocode_engine::search::trigram_index::encode_subtree_pack(&[
+            octocode_engine::search::trigram_index::SubtreeDirEntries {
+                dir: dir.clone(),
+                entries: vec![entry(&named, 1, 1)],
+            },
+        ])
+        .expect("encode");
+        // The older magic over the same records; the checksum covers the payload.
+        legacy[4] = version;
+        std::fs::create_dir_all(pack.parent().expect("workspace dir")).expect("workspace dir");
+        std::fs::write(&pack, &legacy).expect("legacy pack");
+
+        let clean = dir.join("clean.txt");
+        store.record_file(&clean, entry("clean.txt", 2, 2));
+        store.flush();
+
+        assert_eq!(
+            files_holding(temp.path().join("home").as_path(), TOKEN.as_bytes()),
+            Vec::<PathBuf>::new(),
+            "v{version}"
+        );
+        evict_path(&clean);
+        let fresh = LocalIndexStore::new(index_root);
+        assert_eq!(known_line_count(&clean, stamp(2), Some(&fresh)), Some(2));
+    }
+}
+
+/// A file whose read redacts a secret in it is indexed in this process's
+/// memo alone: a filter on disk is of text a read shows as it is, since the
+/// exact trigrams of a small file spell most of it. A clean file beside it
+/// persists.
+#[test]
+fn a_file_whose_read_redacts_a_secret_is_indexed_in_memory_only() {
+    let temp = tempfile::tempdir().expect("temp");
+    let ws = temp.path().join("ws");
+    std::fs::create_dir_all(ws.join(".git")).expect(".git");
+    let secret = ws.join("settings.txt");
+    let clean = ws.join("clean.txt");
+    let index_root = temp.path().join("home/cache/local-index");
+    let store = LocalIndexStore::new(index_root.clone());
+    let mut stamps = Vec::new();
+    for (path, text) in [
+        (&secret, format!("token = \"{TOKEN}\"\n")),
+        (&clean, "needle\n".to_owned()),
+    ] {
+        std::fs::write(path, &text).expect("write");
+        let meta = std::fs::symlink_metadata(path).expect("meta");
+        let stamp = SourceStamp::of(&meta).expect("stamp");
+        record_bytes_with(path, stamp, text.as_bytes(), None, Some(&store));
+        stamps.push((path.clone(), stamp));
+    }
+    store.flush();
+    for (path, stamp) in &stamps {
+        assert_eq!(
+            known_line_count(path, *stamp, Some(&store)),
+            Some(1),
+            "this process indexes {}",
+            path.display()
+        );
+        evict_path(path);
+    }
+
+    let fresh = LocalIndexStore::new(index_root);
+    assert_eq!(known_line_count(&clean, stamps[1].1, Some(&fresh)), Some(1));
+    assert_eq!(
+        known_line_count(&secret, stamps[0].1, Some(&fresh)),
+        None,
+        "no filter of the secret's text is kept on disk"
     );
 }

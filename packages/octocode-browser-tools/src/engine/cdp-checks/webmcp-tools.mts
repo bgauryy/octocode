@@ -47,7 +47,25 @@ const POLL_MS = 100;
 
 /** Strips CR/LF/line-separators so page-controlled tool names/descriptions cannot inject fake [ARTIFACT] or [FINDING] lines. */
 export function sanitizeLogField(value: unknown): string {
-  return String(value ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
+  if (value === undefined || value === null) return '';
+  let raw: string;
+  if (typeof value === 'string') raw = value;
+  else if (
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
+  ) {
+    raw = String(value);
+  } else if (typeof value === 'symbol') {
+    raw = value.toString();
+  } else {
+    try {
+      raw = JSON.stringify(value) ?? '';
+    } catch {
+      raw = Object.prototype.toString.call(value);
+    }
+  }
+  return raw.replace(/[\r\n\u2028\u2029]+/g, ' ');
 }
 
 // Milliseconds since the current document's load event, or null while it is still loading.

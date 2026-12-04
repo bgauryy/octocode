@@ -283,7 +283,7 @@ async function cmdSurface(args) {
 
 function isolateOctocodeArgs(toolName, rawArgs, cdpPort) {
   if (!cdpPort) return rawArgs;
-  const args = { ...(rawArgs ?? {}) };
+  const args = { ...rawArgs };
   if (
     (toolName === 'open' ||
       toolName === 'tabs' ||
@@ -310,7 +310,7 @@ function isolateOctocodeArgs(toolName, rawArgs, cdpPort) {
   ) {
     return {
       ...args,
-      connection: { ...(args.connection ?? {}), port: cdpPort },
+      connection: { ...args.connection, port: cdpPort },
     };
   }
   return args;

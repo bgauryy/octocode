@@ -28,6 +28,18 @@ test('every contract tool resolves to a native module in the repo, whatever the 
     assert.ok(moduleDir.startsWith('packages/octocode-native/crates/'), `${tool}: ${moduleDir} is a crate path, not the working directory`);
     assert.ok(fs.existsSync(path.join(ROOT, moduleDir)), `${tool}: ${moduleDir} exists`);
   }
+  const localSearch = tools.find(entry => entry.tool === 'localSearch');
+  assert.ok(localSearch.fields.some(field => field.path === 'matchString' && field.descriptionChars > 0), 'reads field descriptions from cli-presentation.json');
+  const localFetch = tools.find(entry => entry.tool === 'localFetch');
+  assert.ok(!localFetch.fields.some(field => field.path.startsWith('readProgress')), 'excludes $ref-wrapped x-cursor fields');
+  // A member its described parent covers (`ranges[].startLine`) is described; a field with no text
+  // on it or any ancestor stays listed.
+  const ranges = localFetch.fields.find(field => field.path === 'ranges');
+  assert.ok(ranges?.descriptionChars > 0, 'ranges carries its description');
+  assert.ok(!localFetch.undescribedFields.includes('ranges[].startLine'), localFetch.undescribedFields.join(', '));
+  for (const { path: field, descriptionChars, describedBy } of localFetch.fields) {
+    assert.equal(localFetch.undescribedFields.includes(field), descriptionChars === 0 && !describedBy, field);
+  }
 });
 
 test('a module is its folder and .rs root, else the one crate whose description names the tool', t => {

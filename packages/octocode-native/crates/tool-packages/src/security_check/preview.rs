@@ -7,11 +7,13 @@ pub fn preview(
     query: &SecurityCheckQuery,
     github: &str,
     osv: &str,
+    deps_dev: &str,
 ) -> Result<Value, ArtifactError> {
     let mut destinations = Vec::new();
     let mut plan = Plan {
         github,
         osv,
+        deps_dev,
         destinations: &mut destinations,
     };
     match query {
@@ -53,6 +55,7 @@ pub fn preview(
 struct Plan<'a> {
     github: &'a str,
     osv: &'a str,
+    deps_dev: &'a str,
     destinations: &'a mut Vec<Value>,
 }
 
@@ -87,6 +90,15 @@ impl Plan<'_> {
                 Some(self.github),
                 &["repository, directory and release identifiers supplied by the registry".into()],
                 Some("registry metadata identifies a GitHub source"),
+            ));
+            self.destinations.push(destination(
+                "depsDev",
+                Some(self.deps_dev),
+                &[
+                    "project=github.com/<owner>/<repo> of the source repository the registry names"
+                        .into(),
+                ],
+                Some("GitHub confirms that source repository is public"),
             ));
         }
         let mut osv_sends = vec![
@@ -141,6 +153,12 @@ impl Plan<'_> {
             Some(self.osv),
             &["public advisory IDs reported by GitHub".into()],
             Some("GitHub confirms the repository is public and lists advisories"),
+        ));
+        self.destinations.push(destination(
+            "depsDev",
+            Some(self.deps_dev),
+            &[format!("project=github.com/{owner}/{repo}")],
+            Some("GitHub confirms the repository is public"),
         ));
     }
     fn commit(&mut self, sha: &str, repo: Option<(&str, &str)>) {

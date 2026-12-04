@@ -559,7 +559,8 @@ pub(crate) fn unreadable_scope(stats: &octocode_engine::types::TextSearchStats) 
         return ToolError::new(
             ErrorCode::ExecutionFailed,
             format!(
-                "The regex hit the engine's matching limit in every file ({count}; first: {first}). Simplify nested repetition, or use regex:\"rust\" (no backtracking)."
+                "The regex hit the engine's matching limit in every file ({count}; first: {first}). Simplify nested repetition, or use {} (no backtracking).",
+                octocode_engine::types::PatternSyntax::Regex.as_query()
             ),
         );
     }

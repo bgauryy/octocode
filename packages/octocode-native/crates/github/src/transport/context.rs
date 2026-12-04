@@ -332,12 +332,22 @@ impl RequestContext {
     /// The held not-found answers whose commit has since been proven: GitHub
     /// returned it, or answered a contents read at it with a plain
     /// `Not Found` (no "No commit found") while its repository answered.
+    /// Either proves the commit for every miss held at it, the tree a file
+    /// read asked beside its contents among them.
     pub(super) fn take_proved_missing(&self) -> Vec<super::route::Missing> {
         let held = std::mem::take(&mut *lock(&self.missing));
-        let (proved, waiting): (Vec<_>, Vec<_>) = held.into_iter().partition(|missing| {
-            self.commit_proven(&missing.commit)
-                || (missing.commit.contents && self.answered_for(&missing.url))
-        });
+        for missing in &held {
+            if missing.commit.contents && self.answered_for(&missing.url) {
+                let commit = (
+                    missing.commit.repository.clone(),
+                    missing.commit.sha.clone(),
+                );
+                lock(&self.proven).insert(commit);
+            }
+        }
+        let (proved, waiting): (Vec<_>, Vec<_>) = held
+            .into_iter()
+            .partition(|missing| self.commit_proven(&missing.commit));
         lock(&self.missing).extend(waiting);
         proved
     }

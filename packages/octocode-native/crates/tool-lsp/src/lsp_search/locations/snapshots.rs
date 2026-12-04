@@ -1,5 +1,6 @@
 //! Semantic snapshots that pin pages, and the item and document-symbol
 //! payloads they cover.
+use super::super::render::{NextPage, OUTLINE_DEPTH};
 use super::*;
 
 pub(in super::super) fn semantic_snapshot(
@@ -115,6 +116,11 @@ pub(in super::super) fn salted_items_payload(
     row
 }
 
+/// The `documentSymbols` page of `raw_items`. With `maxDepth`, the walk
+/// serves the declarations at most that deep first (each holding its
+/// members down to the bound), then the members below it, each listed once
+/// with its `parent`; a page never mixes the two, and each declaration at
+/// the bound counts the members it leaves for those pages in a warning.
 pub(super) fn document_symbols_payload(
     query: &LspSearchQuery,
     raw_items: &[Value],
@@ -135,6 +141,10 @@ pub(super) fn document_symbols_payload(
     for item in &outline {
         flatten_document_symbol(item, &mut symbols, None);
     }
+    let bound = lsp_search_query::max_depth(query);
+    if let Some(bound) = bound {
+        count_members_below(&mut symbols, bound);
+    }
     symbols.sort_by_key(|symbol| {
         (
             symbol.get("line").and_then(Value::as_u64).unwrap_or(0),
@@ -145,55 +155,83 @@ pub(super) fn document_symbols_payload(
     if snapshot_mismatch(query, &snapshot) {
         return snapshot_changed(query);
     }
-    // Pages count top-level rows, each with its members; a row costs what
-    // it prints as, not its raw provider objects.
-    let spans = octocode_runtime_base::response::symbol_outline::top_level_spans(&symbols);
-    let sizes = spans
-        .iter()
-        .map(|span| {
-            octocode_engine::json_size::utf16_units(&document_symbol_rows(
-                &symbols[span.clone()],
-                &[],
-            ))
-            .unwrap_or(0)
-                + 1
+    let (within, below): (Vec<Value>, Vec<Value>) = symbols.iter().cloned().partition(|symbol| {
+        bound.is_none_or(|bound| {
+            symbol
+                .get(OUTLINE_DEPTH)
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                <= bound
         })
-        .collect::<Vec<_>>();
-    let (window, mut pagination, next_page) = page_window(
-        lsp_search_query::page(query).unwrap_or(1),
-        &Pages::of(query, budget, &sizes, &snapshot),
-    );
-    let page = if window.is_empty() {
+    });
+    let (within, below) = (Segment::of(within), Segment::of(below));
+    let within_pages = Pages::of(query, budget, &within.sizes, &snapshot);
+    // The pages the declarations within the bound take; the members below
+    // it start on the page after the last of them.
+    let shallow = (!below.rows.is_empty()).then(|| page_count(&within_pages));
+    let page = lsp_search_query::page(query).unwrap_or(1);
+    let below_pages = Pages::of(query, budget, &below.sizes, &snapshot);
+    let (segment, pages, local, before) = match shallow {
+        Some(shallow) if page > shallow => {
+            (&below, &below_pages, page - shallow, within.rows.len())
+        }
+        _ => (&within, &within_pages, page, 0),
+    };
+    let (window, mut pagination, mut next_page) = page_window(local, pages);
+    let members_follow = shallow.is_some_and(|shallow| page == shallow);
+    if members_follow {
+        next_page = Some(NextPage {
+            page: 0,
+            snapshot: snapshot.clone(),
+        });
+    }
+    // The walk's page numbers run on across both parts.
+    if let Some(next) = &mut next_page {
+        next.page = usize::try_from(page)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1);
+    }
+    let page_rows = if window.is_empty() {
         Vec::new()
     } else {
-        symbols[spans[window.start].start..spans[window.end - 1].end].to_vec()
+        segment.rows[segment.spans[window.start].start..segment.spans[window.end - 1].end].to_vec()
     };
     // A page is cut at top-level rows, but the outline serves each with its
     // members: the block counts the rows served, members included (as an
     // astSearch outline does), so a stated total is what the walk delivers.
     if let Some(block) = pagination.as_object_mut() {
-        let before = spans
+        let at = segment
+            .spans
             .get(window.start)
-            .map_or(symbols.len(), |span| span.start);
+            .map_or(segment.rows.len(), |span| span.start);
         for (key, rows) in [
-            ("offset", before),
-            ("length", page.len()),
+            ("offset", before + at),
+            ("length", page_rows.len()),
             ("total", symbols.len()),
         ] {
             if let Some(stated) = block.get_mut(key) {
                 *stated = json!(rows);
             }
         }
+        if members_follow {
+            block.insert("hasMore".into(), json!(true));
+        }
     }
     let mut row = json!({
         "operation": lsp_search_query::operation(query),
-        "symbols": document_symbol_rows(&page, &symbols),
+        "symbols": document_symbol_rows(&page_rows, &symbols),
         "lsp": {
             "serverAvailable": true,
             "provider": "documentSymbolProvider"
         },
         "pagination": pagination
     });
+    if let Some(bound) = bound {
+        octocode_runtime_base::response::paging::push_warnings(
+            &mut row,
+            members_below_warning(bound, &page_rows),
+        );
+    }
     // What the outline left out is coverage: evidence rows keep warnings.
     if left_out > 0 {
         octocode_runtime_base::response::paging::push_warnings(
@@ -211,6 +249,95 @@ pub(super) fn document_symbols_payload(
     }
     offer_next_page(query, &mut row, next_page);
     row
+}
+
+/// Internal to a flattened symbol at an outline's `maxDepth`: how many
+/// members below the bound it holds.
+const MEMBERS_BELOW: &str = "_membersBelow";
+
+/// Count on each symbol at depth `bound` the symbols below it: in preorder
+/// (as [`flatten_document_symbol`] lists them), every deeper symbol after
+/// one at the bound, until the next symbol at most that deep, is its member.
+fn count_members_below(symbols: &mut [Value], bound: u64) {
+    let mut holder = None;
+    for index in 0..symbols.len() {
+        let depth = symbols[index]
+            .get(OUTLINE_DEPTH)
+            .and_then(Value::as_u64)
+            .unwrap_or(1);
+        if depth <= bound {
+            holder = (depth == bound).then_some(index);
+            continue;
+        }
+        if let Some(holder) = holder {
+            let count = symbols[holder]
+                .get(MEMBERS_BELOW)
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            symbols[holder][MEMBERS_BELOW] = json!(count + 1);
+        }
+    }
+}
+
+/// The warning of an outline page whose declarations at `bound` hold
+/// members below it: each by name and line, with how many, listed on the
+/// pages after the outline.
+fn members_below_warning(bound: u64, page: &[Value]) -> Option<String> {
+    let counted = page
+        .iter()
+        .filter_map(|symbol| {
+            let count = symbol.get(MEMBERS_BELOW).and_then(Value::as_u64)?;
+            Some(format!(
+                "{} (line {}): {count}",
+                symbol["name"].as_str().unwrap_or_default(),
+                symbol["line"].as_u64().unwrap_or(0)
+            ))
+        })
+        .collect::<Vec<_>>();
+    (!counted.is_empty()).then(|| {
+        format!(
+            "Members below maxDepth {bound} are listed on the pages after the outline (next), each naming its parent: {}.",
+            counted.join(", ")
+        )
+    })
+}
+
+/// One part of a bounded outline: its rows in source order, one span per
+/// top-level row (a member whose holder is in another part is one), and
+/// what each span prints as.
+struct Segment {
+    rows: Vec<Value>,
+    spans: Vec<std::ops::Range<usize>>,
+    sizes: Vec<usize>,
+}
+
+impl Segment {
+    fn of(rows: Vec<Value>) -> Self {
+        // Pages count top-level rows, each with its members; a row costs
+        // what it prints as, not its raw provider objects.
+        let spans = octocode_runtime_base::response::symbol_outline::top_level_spans(&rows);
+        let sizes = spans
+            .iter()
+            .map(|span| {
+                octocode_engine::json_size::utf16_units(&document_symbol_rows(
+                    &rows[span.clone()],
+                    &[],
+                ))
+                .unwrap_or(0)
+                    + 1
+            })
+            .collect();
+        Self { rows, spans, sizes }
+    }
+}
+
+/// How many pages `pages` cut: the first page that offers no next one.
+fn page_count(pages: &Pages<'_>) -> u32 {
+    let mut page = 1;
+    while page_window(page, pages).2.is_some() {
+        page += 1;
+    }
+    page
 }
 
 /// The kinds whose children are a body's own symbols (its locals, the keys of

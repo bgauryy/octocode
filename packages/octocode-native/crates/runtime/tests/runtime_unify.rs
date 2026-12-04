@@ -56,13 +56,40 @@ async fn a_line_past_the_streamed_bound_flags_its_replacement() {
     .await
     .expect("localSearch");
     let text = rendered(&found);
-    assert!(text.contains("markerone"), "the hit is found");
-    assert!(!text.contains(TOKEN), "{}", &text[..text.len().min(400)]);
-    assert!(text.contains("[REDACTED-"), "the secret's span is replaced");
     assert!(
         flagged(&found),
         "a replaced span is flagged: {}",
         &text[..text.len().min(400)]
+    );
+    // The one hit's value, its parts joined over every page.
+    let mut value = String::new();
+    let mut page = found.structured_content.into_value();
+    for read in 1.. {
+        assert!(read <= 100, "the pages end");
+        let shown = page.to_string();
+        assert!(!shown.contains(TOKEN), "{}", &shown[..shown.len().min(400)]);
+        for file in page["results"][0]["data"]["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            for hit in file["matches"].as_array().into_iter().flatten() {
+                value.push_str(hit["value"].as_str().unwrap_or_default());
+            }
+        }
+        let Some(next) = crate::support::next_input(&page) else {
+            break;
+        };
+        page = call(&runtime, "localSearch", next)
+            .await
+            .expect("next page")
+            .structured_content
+            .into_value();
+    }
+    assert!(value.contains("markerone"), "the hit is found");
+    assert!(
+        value.contains("[REDACTED-"),
+        "the secret's span is replaced"
     );
     runtime.close().await;
 }

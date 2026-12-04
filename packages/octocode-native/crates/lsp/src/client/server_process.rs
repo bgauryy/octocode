@@ -16,6 +16,13 @@ use tokio::time::{Duration, timeout};
 /// unconditional-kill behavior, never worse.
 pub(super) const GRACEFUL_EXIT_TIMEOUT_MS: u64 = 2_000;
 
+/// The variable every language-server process and probe runs with: a rustup
+/// proxy (rust-analyzer, or the `cargo` it runs in the workspace) answers
+/// with an error instead of installing the toolchain a workspace pins, which
+/// a read-only lookup must never download. A server entry that sets it in
+/// its own environment keeps its value.
+pub const NO_TOOLCHAIN_INSTALL: (&str, &str) = ("RUSTUP_AUTO_INSTALL", "0");
+
 /// Minimal, secret-free environment variables forwarded to spawned language
 /// servers after `env_clear()`. Deliberately excludes everything octocode-
 /// specific or credential-bearing (OCTOCODE_*, GITHUB_TOKEN, AWS_*, …). PATH is
@@ -23,6 +30,7 @@ pub(super) const GRACEFUL_EXIT_TIMEOUT_MS: u64 = 2_000;
 /// servers find their per-user caches/toolchains. Rust's explicit toolchain
 /// homes and selection must match discovery even when HOME is isolated.
 /// Any additional environment must be requested explicitly via the server config.
+/// Every process a server or probe starts also runs with [`NO_TOOLCHAIN_INSTALL`].
 pub const LSP_SERVER_ENV_ALLOWLIST: &[&str] = &[
     "PATH",
     "RUSTUP_HOME",

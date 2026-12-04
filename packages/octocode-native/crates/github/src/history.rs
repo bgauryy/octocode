@@ -257,11 +257,12 @@ impl GitHubTransport {
         request: &HistoryRequest,
         context: &RequestContext,
     ) -> Result<HistoryPage, ProviderError> {
+        let query = crate::query_syntax::canonical_terms(&request.query);
         let spec = |page: usize, per_page: usize| -> Result<RequestSpec, ProviderError> {
             let mut url = self.endpoint().rest(&["search", kind])?;
             {
                 let mut q = url.query_pairs_mut();
-                q.append_pair("q", &request.query)
+                q.append_pair("q", &query)
                     .append_pair("page", &page.to_string())
                     .append_pair("per_page", &per_page.to_string());
                 if let Some(v) = &request.sort {

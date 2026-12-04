@@ -549,10 +549,12 @@ function redirectConsoleToStderr() {
   const toStderr = (...args: unknown[]) => {
     process.stderr.write(`${formatUtil(...args)}\n`);
   };
-  console.log = toStderr;
-  console.info = toStderr;
-  console.debug = toStderr;
-  console.warn = toStderr;
+  Object.assign(console, {
+    log: toStderr,
+    info: toStderr,
+    debug: toStderr,
+    warn: toStderr,
+  });
 }
 
 const write = (message: JsonRpcMessage) => {
@@ -1642,7 +1644,7 @@ export function serve(m: Mode, options: ServeOptions = {}): Promise<void> {
           controller.abort(new Error('server shutting down'));
         }
       }
-      await Promise.allSettled([...inFlight]);
+      await Promise.allSettled(inFlight);
       if (!stdoutBroken && outputStream.writable) {
         await new Promise<void>(ok => {
           try {

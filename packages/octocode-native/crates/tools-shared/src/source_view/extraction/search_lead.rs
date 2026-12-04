@@ -66,11 +66,11 @@ pub fn search_lead(
     if patterns.is_empty() {
         return None;
     }
-    let matched = local_fetch_query::matched(q)?;
+    let (regex_engine, case_mode) = local_fetch_query::matcher(q)?;
     let query = LocalSearchQueryContent {
-        case_mode: matched.case_mode,
-        context_lines: matched.context_lines.clone(),
-        regex_engine: matched.regex_engine,
+        case_mode,
+        context_lines: local_fetch_query::sent_context_lines(q),
+        regex_engine,
         ..text_search_query(path, patterns)?
     };
     Some(octocode_runtime_base::response::result::Continuation::related_query(query).build())

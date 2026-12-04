@@ -11,10 +11,11 @@ mod pages;
 #[cfg(test)]
 mod tests;
 
-pub(super) use budget::{auto_page, patch_window};
+pub(super) use budget::{auto_page, fit_patches, log_window, patch_room, refit};
 use pages::mark_capped;
 pub(super) use pages::{
     lift_page_limits, paginate_window, reconcile_collection_total, reconcile_file_totals,
+    restate_limit,
 };
 
 // GitHub's collection caps, in one table: provider facts, not tuning.
@@ -97,6 +98,7 @@ impl WindowState {
 /// Provider items loaded for one result page. The private saved `page` and
 /// `pageSize` define its item window; provider batch numbers are derived
 /// here and never exposed as authored input.
+#[derive(Clone)]
 pub(super) struct Loaded {
     pub(super) items: Vec<Value>,
     pub(super) state: WindowState,

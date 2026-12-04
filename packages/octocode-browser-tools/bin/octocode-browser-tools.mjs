@@ -13,7 +13,7 @@ try {
     // `mcp` / `--mcp` always starts the MCP server; bare invocation on an interactive TTY prints CLI help
     // instead of hanging silently on JSON-RPC stdin; piped bare invocation starts MCP as before.
     const isMcp = args[0] === '--mcp' || args[0] === 'mcp';
-    const isBareTty = args.length === 0 && process.stdin.isTTY === true;
+    const isBareTty = args.length === 0 && process.stdin.isTTY;
     const cli =
       isBareTty ||
       args[0] === '/cli' ||

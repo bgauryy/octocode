@@ -250,7 +250,10 @@ client asks.
   config contract declares, the environment GitHub credential's source and
   digest) is the identity a runtime is kept under; a call under another
   configuration, or one whose files changed, gets its own runtime on the same server. A
-  variable no setting declares keys nothing.
+  variable no setting declares keys nothing. An MCP session sends the identity it
+  resolved at start for its whole life, as its own runtime keeps the configuration it
+  read then: a changed file reaches it after an MCP restart, and a server that no
+  longer keeps a runtime under that identity answers `fallback`, so the call runs in process.
 - **Per directory, surface and environment.** A call runs as a CLI (or MCP
   server) started in its own directory with its own environment would: the
   request carries the environment, so credential discovery (`gh` and

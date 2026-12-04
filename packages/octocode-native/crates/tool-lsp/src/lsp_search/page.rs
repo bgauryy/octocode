@@ -100,11 +100,16 @@ pub(super) async fn execute_page(
         Err(failure) => return failure::path_failure(&query, paths, failure),
     };
     // A request without `line` becomes the one that sends the line of the
-    // name's one declaration, before any rung reads it.
-    if let Some(anchored) =
-        anchor::anchored_by_name(&query, &path).map_err(LspFailure::invalid_query)?
-    {
-        query = anchored;
+    // name's one declaration, and a name path the one naming its member at
+    // that member's line, before any rung reads it. A name declared several
+    // times is refused with a related call per candidate.
+    match anchor::anchored_by_name(&query, &path) {
+        Ok(Some(anchored)) => query = anchored,
+        Ok(None) => {}
+        Err(error) => {
+            return anchor::ambiguous_row(&query, &error)
+                .ok_or_else(|| LspFailure::invalid_query(error));
+        }
     }
     // Boxed: the ladder's future is large, and this one holds it.
     let (answered, about) = server_text::naming_files(Box::pin(run_page(
@@ -446,11 +451,20 @@ pub(super) async fn run_target(
     )
     .await?;
     let mut row = with_next(query, result);
-    // A continuation page re-proved the revision its first page pinned.
+    // A continuation page re-proved the revision its first page pinned. The
+    // server answered from the anchor text its session sent.
     if lsp_search_query::snapshot(query).is_none()
         && continuations::declares_continuation(&mut row)?
     {
-        seal_scope_revision(query, &scope, document.as_deref(), started, cancel).await?;
+        seal_scope_revision(
+            query,
+            &scope,
+            document.as_deref(),
+            Some(&target.path),
+            started,
+            cancel,
+        )
+        .await?;
     }
     if let Some(key) = memo {
         key.keep(&row, &session.client, cancel);

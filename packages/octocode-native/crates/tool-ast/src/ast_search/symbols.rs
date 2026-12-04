@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 mod continuation;
+mod depth;
 mod directory;
 mod empty_outline;
 mod left_out;
@@ -63,6 +64,13 @@ pub(crate) mod ast_search_query_symbols {
         query
             .scan_offset
             .map_or(0, |offset| saturating_u32(offset.get()))
+    }
+    /// The declaration levels the outline lists before the rest
+    /// ([`super::depth`]); `None`: every level.
+    pub(crate) fn max_depth(query: &AstSearchQuerySymbols) -> Option<usize> {
+        query
+            .max_depth
+            .map(|depth| octocode_engine::num::saturating_usize(depth.get()))
     }
     pub(crate) fn page(query: &AstSearchQuerySymbols) -> u32 {
         saturating_u32(query.page.get())

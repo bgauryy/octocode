@@ -27,6 +27,9 @@ pub(super) struct Page<'a> {
     pub(super) alternates: &'a super::super::probes::Alternates<'a>,
     /// Files the scan collected, on every page.
     pub(super) total_files: u32,
+    /// Page 1 of a walk that goes on: the whole scope's totals, from one
+    /// count of it that read every file ([`super::scope_totals`]).
+    pub(super) scope_totals: Option<&'a octocode_engine::types::TextSearchStats>,
 }
 
 /// The row of one page: its status, coverage warnings, leads and limits.
@@ -62,7 +65,16 @@ pub(super) fn settle_row(
         total_files,
     );
     if let Some(walk) = layout.walk {
-        if walk.more {
+        if let Some(totals) = page.scope_totals.filter(|_| walk.more) {
+            // The scope's totals, counted whole: the walk's own counts
+            // cover only the files it read so far.
+            let scope = search_stats(local_search_query::view(query), totals, total_files);
+            stats.total_occurrences = scope.total_occurrences;
+            stats.matched_lines = scope.matched_lines;
+            stats.matched_files = scope.matched_files;
+            stats.masked_spans = scope.masked_spans;
+            stats.files_searched = scope.files_searched;
+        } else if walk.more {
             stats.total_occurrences = None;
             stats.matched_lines = None;
             stats.matched_files = None;
@@ -225,7 +237,6 @@ pub(super) fn settle_row(
     Ok(LocalSearchResult {
         status,
         stats,
-        unique_values: None,
         files: rows.files,
         pagination: file_paging(query, layout, total_files),
         hints,
@@ -336,7 +347,12 @@ pub(crate) fn search_stats(
     // since its rows group by directory and a claim cites the count.
     let shows_hits = matches!(
         view,
-        View::Content | View::Files | View::MatchOnly | View::CountLines | View::CountMatches
+        View::Content
+            | View::Files
+            | View::MatchOnly
+            | View::CountLines
+            | View::CountMatches
+            | View::Relevance
     );
     SearchStats {
         total_occurrences: counted(scanned.match_count),

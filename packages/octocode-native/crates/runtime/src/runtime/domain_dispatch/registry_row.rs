@@ -80,6 +80,7 @@ impl DomainDispatcher {
                 &query,
                 &self.config.resolved.github.api_url,
                 self.limits.osv_api,
+                self.limits.deps_dev_api,
             );
             return Ok(registry_row(ToolId::SecurityCheck, row_query, answer));
         }
@@ -107,6 +108,7 @@ impl DomainDispatcher {
             config: &self.config.resolved,
             github: Some(&*reader),
             osv_api: self.limits.osv_api,
+            deps_dev_api: self.limits.deps_dev_api,
             share,
         };
         self.handle.block_on(async {

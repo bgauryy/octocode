@@ -37,30 +37,11 @@ fn a_private_page_past_end_is_explicitly_out_of_range() {
     root.write("a.rs", "a\n");
     let out = run(
         &root.0,
-        json!({"operation":"tree","path":root.0,"page":999}),
+        json!({"operation":"tree","path":root.0,"rowOffset":999}),
     )
     .expect("private page");
     assert_eq!(out["pagination"]["outOfRange"], true, "{out}");
     assert!(listed(&out).is_empty(), "{out}");
-}
-
-#[test]
-fn automatic_page_costs_count_each_opened_directory_header() {
-    use super::super::cut::{RowCost, page_ranges};
-    let row = |continues| RowCost {
-        entry: 10,
-        header: 25,
-        continues,
-    };
-    assert_eq!(
-        page_ranges(&[false, true, true, true, true, true].map(row), 60, None),
-        [0..3, 3..6]
-    );
-    assert_eq!(
-        page_ranges(&[false, false, true].map(row), 60, None),
-        [0..1, 1..3]
-    );
-    assert_eq!(page_ranges(&[false, true].map(row), 1, None), [0..1, 1..2]);
 }
 
 /// A window cut by the walk's time budget says where the walk stopped once,
@@ -69,11 +50,10 @@ fn automatic_page_costs_count_each_opened_directory_header() {
 #[test]
 fn a_time_cut_window_states_the_cut_once_on_the_page_that_resumes_the_walk() {
     use super::super::cut::{Cut, TimeWindow};
-    let total_pages = 3;
-    for page in 1..=total_pages {
+    for (offset, end) in [(0, 10), (10, 20), (20, 30)] {
         let cut = Cut {
-            page,
-            total_pages,
+            offset,
+            end,
             total: 30,
             requested: 1000,
             available: 30,
@@ -93,12 +73,16 @@ fn a_time_cut_window_states_the_cut_once_on_the_page_that_resumes_the_walk() {
         let mut warnings = Vec::new();
         cut.finish(&mut out, &files_query(), &mut warnings);
         let out = octocode_runtime_base::response::result::finished(out);
-        let last = page == total_pages;
+        let last = end == 30;
         let stated = warnings
             .iter()
             .filter(|w| w.contains("time budget"))
             .count();
-        assert_eq!(stated, usize::from(last), "page {page}: {warnings:?}");
+        assert_eq!(
+            stated,
+            usize::from(last),
+            "rows {offset}..{end}: {warnings:?}"
+        );
         let next = &out["next"]["nextPage"]["input"]["queries"][0];
         assert_eq!(next.get("walkOffset").is_some(), last, "{out}");
         assert_eq!(next.get("snapshot").is_some(), !last, "{out}");
@@ -106,7 +90,7 @@ fn a_time_cut_window_states_the_cut_once_on_the_page_that_resumes_the_walk() {
             out["partialReasons"]
                 .as_array()
                 .is_some_and(|reasons| reasons.contains(&json!("walkDeadline"))),
-            "page {page}: {out}"
+            "rows {offset}..{end}: {out}"
         );
         assert!(out.get("terminalLimit").is_none(), "{out}");
     }

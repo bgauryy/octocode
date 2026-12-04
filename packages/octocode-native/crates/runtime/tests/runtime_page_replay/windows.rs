@@ -174,7 +174,7 @@ async fn content_parts(
     for channel in [Channel::Cli, Channel::Mcp] {
         let mut walker = support::checks::Walker::new(
             "localFetch",
-            json!({"queries":[{"path":path}],"responseChars":budget}),
+            json!({"queries":[{"path":path,"view":"content"}],"responseChars":budget}),
         );
         let (mut paths, mut parts) = (Vec::new(), Vec::new());
         while let Some(input) = walker.next_query() {
@@ -295,6 +295,16 @@ async fn a_long_line_at_a_narrow_budget_takes_a_call_per_window_of_its_room() {
     );
     let room = line_page_bytes(Some(share));
     assert!((1..FLOOR).contains(&room), "a narrow room: {room}");
+    // The fresh request's first page drops the row's `path`, which repeats
+    // its query: that page's window takes that room too.
+    let first_room = line_page_bytes(Some(
+        share
+            + octocode_runtime_base::response::read_share::echo_chars(
+                octocode_runtime_base::id::ToolId::LocalFetch,
+                &serde_json::json!({"path": "long.txt", "content": ""}),
+                &serde_json::json!({"path": "long.txt"}),
+            ),
+    ));
     for (mut parts, _) in content_parts(&runtime, "long.txt", budget).await {
         // The file's one line starts on the first window, behind its gutter;
         // every later window continues it bare. The windows count the source.
@@ -311,8 +321,11 @@ async fn a_long_line_at_a_narrow_budget_takes_a_call_per_window_of_its_room() {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>();
         assert!(
-            windows.iter().all(|part| part.len() <= room),
-            "each window fits its {room}-char room: {:?}",
+            windows
+                .iter()
+                .enumerate()
+                .all(|(at, part)| part.len() <= if at == 0 { first_room } else { room }),
+            "each window fits its {room}-char room ({first_room} on the first page): {:?}",
             windows.iter().map(|part| part.len()).collect::<Vec<_>>()
         );
         assert!(

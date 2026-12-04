@@ -377,6 +377,7 @@ impl Operation<'_, '_> {
             anchor: self.position(),
             recovery,
             budget: self.budget,
+            snippet_policy: self.snippet_policy,
         };
         let (mut row, importers) =
             hierarchy(self.client, self.sources, self.cancel, request).await?;

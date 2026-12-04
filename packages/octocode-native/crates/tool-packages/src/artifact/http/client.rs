@@ -22,6 +22,50 @@ pub(crate) struct RegistryClient<'a> {
     pub reused: &'a ReusedSince,
     /// The reads this call's rows share ([`CallShare`]); `None` shares none.
     pub share: Option<&'a CallShare>,
+    /// How long the registry answers this call read stand.
+    pub lifetime: RegistryLifetime,
+}
+
+/// How long the registry answers a call read still stand on the lifetime
+/// their registry stated (`max-age`): until the earliest of them expires,
+/// none once one stands on no stated lifetime. What is derived from those
+/// answers, a release tag found missing, stands no longer
+/// ([`RegistryClient::absent_lifetime`]).
+#[derive(Default)]
+pub(crate) struct RegistryLifetime(std::sync::Mutex<Option<u64>>);
+
+impl RegistryLifetime {
+    /// A registry answer this call read stands `left` longer from now
+    /// (`None`: on no stated lifetime).
+    pub(crate) fn stands(&self, left: Option<std::time::Duration>) {
+        let now = now_millis();
+        let until = left.map_or(now, |left| {
+            now.saturating_add(u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
+        });
+        let mut earliest = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *earliest = Some(earliest.map_or(until, |earliest| earliest.min(until)));
+    }
+
+    /// How long from now every registry answer this call read still stands;
+    /// `None` when one no longer does, or none was read.
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Converts the registry's stated lifetime in Unix milliseconds, not a work limit"
+        )
+    )]
+    fn left(&self) -> Option<std::time::Duration> {
+        let earliest = (*self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        let left = earliest.checked_sub(now_millis())?;
+        (left > 0).then(|| std::time::Duration::from_millis(left))
+    }
 }
 
 #[cfg(test)]
@@ -37,11 +81,20 @@ impl<'a> RegistryClient<'a> {
             answers: None,
             reused: &NOT_REUSED,
             share: None,
+            lifetime: RegistryLifetime::default(),
         }
     }
 }
 
 impl RegistryClient<'_> {
+    /// How long a release tag GitHub found missing may be kept missing: as
+    /// long as the registry answers that named the release stand
+    /// ([`RegistryLifetime`]), so a tag pushed since is found once they are
+    /// asked again.
+    pub(crate) fn absent_lifetime(&self) -> Option<std::time::Duration> {
+        self.lifetime.left()
+    }
+
     /// Decode a current JSON answer. DNS pins and credentials belong to this
     /// request, and no answer survives its execution scope.
     pub(crate) async fn json(
@@ -120,6 +173,7 @@ impl RegistryClient<'_> {
         if let Some(kept) = &kept {
             match kept.reuse(false, None, now_millis()) {
                 Reuse::Pinned | Reuse::Fresh | Reuse::Window => {
+                    self.lifetime.stands(kept.fresh_for(now_millis()));
                     return decode(kept.answer.body.as_bytes())
                         .map(Some)
                         .ok_or_else(|| invalid(artifact_type));
@@ -150,6 +204,7 @@ impl RegistryClient<'_> {
             && let Some(mut kept) = kept
         {
             kept.confirm(&response.headers, now_millis());
+            self.lifetime.stands(kept.fresh_for(now_millis()));
             let decoded = decode(kept.answer.body.as_bytes());
             if let Some(store) = self.answers {
                 if worth_keeping(&kept.answer.headers, false, None) {
@@ -166,6 +221,7 @@ impl RegistryClient<'_> {
             && kept.allows_stale()
         {
             self.reused.record(kept.observed_ms);
+            self.lifetime.stands(None);
             return decode(kept.answer.body.as_bytes())
                 .map(Some)
                 .ok_or_else(|| invalid(artifact_type));
@@ -176,6 +232,9 @@ impl RegistryClient<'_> {
             store.forget(&scope, &identity);
         }
         let headers = response.headers.clone();
+        if (200..300).contains(&status) {
+            self.lifetime.stands(stated_lifetime(&headers));
+        }
         let Some(bytes) = response_body(artifact_type, response, not_found_is_empty)? else {
             return Ok(None);
         };
@@ -328,6 +387,25 @@ fn request_scope(request: &ArtifactHttpRequest) -> String {
 /// The identity of a registry read: the URL and the media type asked for.
 fn request_identity(request: &ArtifactHttpRequest) -> String {
     format!("GET {}\n{}", request.url, request.accept)
+}
+
+/// How long an answer GitHub's freshness rule lets stand on the lifetime
+/// these `headers` state, from now ([`SavedAnswer::fresh_for`]).
+fn stated_lifetime(headers: &[(String, String)]) -> Option<std::time::Duration> {
+    let now = now_millis();
+    SavedAnswer {
+        answer: ProviderAnswer {
+            request: String::new(),
+            status: 200,
+            headers: headers.to_vec(),
+            body: String::new().into(),
+            next: None,
+            not_found: None,
+        },
+        observed_ms: now,
+        redirected: false,
+    }
+    .fresh_for(now)
 }
 
 fn now_millis() -> u64 {

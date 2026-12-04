@@ -1,6 +1,8 @@
+use super::batch::{Fills, ReadRows, RowsPage};
 use super::{ChannelRun, execute_ordinary_queries};
 use crate::runtime::tool_output::ToolOutputOf;
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError};
+use octocode_runtime_base::response::page_model;
 use octocode_runtime_base::response::result::ErrorClass;
 use octocode_runtime_base::response::rows;
 use octocode_runtime_base::security::{JudgedLeaves, Sanitized};
@@ -19,6 +21,7 @@ impl ChannelRun {
                 } else {
                     Vec::new()
                 },
+                echoes_dropped: self.fresh,
             };
         }
     }
@@ -36,6 +39,7 @@ impl ChannelRun {
             judged,
             failure,
             continues_page,
+            fills,
         } = self.evaluate_rows(self.page_shape.beside_rows, context)?;
         let mut judged: std::collections::HashMap<usize, JudgedLeaves> =
             self.row_indices.iter().copied().zip(judged).collect();
@@ -72,6 +76,7 @@ impl ChannelRun {
             rejected_at,
             failure,
             continues_page,
+            fills,
         })
     }
 
@@ -136,9 +141,16 @@ impl ChannelRun {
     ) -> Result<EvaluatedRows, ExecutionError> {
         let (id, queries, dispatcher) = (self.id, &self.queries, &self.dispatcher);
         if self.clasify {
+            // The call's goal, stated once beside `queries`, which a saved
+            // call keeps for its cursor (`publish`).
+            let goal = self
+                .response_query
+                .get("mainGoal")
+                .and_then(serde_json::Value::as_str);
             let receipts = octocode_tool_clasify::clasify::call(
                 &dispatcher.evaluator,
                 queries,
+                goal,
                 dispatcher,
                 context,
                 octocode_tool_clasify::clasify::sections::Runtime {
@@ -152,6 +164,7 @@ impl ChannelRun {
                 rows: receipts.rows,
                 failure: receipts.failure,
                 continues_page: false,
+                fills: Fills::OnePage,
             });
         }
         let response_page = self
@@ -160,14 +173,32 @@ impl ChannelRun {
             .unwrap_or(self.output.auto_page_chars);
         // Rows sized to their share of the response page (source reads, list
         // pages) fit beside what the envelope publishes besides them.
-        let response_page = match response_page {
+        let beside_rows = |page: usize| match page {
             0 => 0,
             page => page.saturating_sub(beside).max(1),
         };
+        // A fresh request that sizes no page may fill the bounded page whole
+        // when every row is bounded by its own request.
+        let bounded = (self.fresh
+            && self.options.response_chars.is_none()
+            && self.output.auto_page_chars > 0)
+            .then(|| beside_rows(page_model::bounded_page(self.output.auto_page_chars)));
         // Source reads fit their share of the response page, the caller's or
         // the automatic.
-        let evaluated =
-            execute_ordinary_queries(id, queries, Some(response_page), dispatcher, context)?;
+        let ReadRows {
+            rows: evaluated,
+            fills,
+        } = execute_ordinary_queries(
+            id,
+            queries,
+            RowsPage {
+                page: Some(beside_rows(response_page)),
+                echoes_dropped: self.page_shape.echoes_dropped,
+                bounded,
+            },
+            dispatcher,
+            context,
+        )?;
         let mut rows = Vec::with_capacity(queries.len());
         let mut judged = Vec::with_capacity(queries.len());
         let mut failure = None;
@@ -195,6 +226,7 @@ impl ChannelRun {
             judged,
             failure,
             continues_page,
+            fills,
         })
     }
 }
@@ -209,6 +241,8 @@ pub(super) struct ShapedRows {
     /// A row's walk continues the page it answered
     /// ([`octocode_runtime_base::response::result::ToolDiagnostics::continues_page`]).
     pub(super) continues_page: bool,
+    /// The page the rows were read for.
+    pub(super) fills: Fills,
 }
 
 /// Shaped result rows of one call, with the batch's failure kind.
@@ -218,4 +252,5 @@ struct EvaluatedRows {
     judged: Vec<JudgedLeaves>,
     failure: Option<ErrorClass>,
     continues_page: bool,
+    fills: Fills,
 }

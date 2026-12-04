@@ -1,4 +1,4 @@
-//! A `regex:"pcre2"` search ranks its whole scope whatever its time budget
+//! A `regexEngine:"pcre2"` search ranks its whole scope whatever its time budget
 //! does: a window the budget pauses lists no file and resumes where it
 //! paused, so the pages a paused search lists are the pages an unpaused one
 //! lists, in its order.
@@ -177,4 +177,37 @@ fn the_window_that_ends_a_paused_search_has_the_unpaused_snapshot() {
     assert_eq!(values(&last), values(&whole));
     let next = last.to_row().expect("row")["next"]["nextPage"]["input"]["queries"][0].clone();
     assert!(next.get("scanOffset").is_none(), "{next}");
+}
+
+/// A paused window names its engine as the field and value a localSearch
+/// query declares.
+#[test]
+fn a_paused_window_names_its_engine_as_the_query_sends_it() {
+    let root = spread();
+    let (policy, security) = policy_for(root.path());
+    let query = ls_query(
+        json!({"path": root.path().to_string_lossy(), "matchString": ["fo(?=o)"],
+               "regexEngine": "pcre2"}),
+        None,
+    );
+    let body = {
+        let _window = test_budget(Some(1));
+        search_in(&query, &policy, &security, None)
+            .expect("window")
+            .to_row()
+            .expect("row")
+    };
+    assert_eq!(
+        body["partialReasons"],
+        json_fixture(r#"["scanBudget"]"#),
+        "{body}"
+    );
+    let paused = body["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find(|warning| warning.contains("paused"))
+        .unwrap_or_else(|| panic!("a paused-window warning: {body}"));
+    assert_names_declared_query_fields(octocode_runtime_base::id::ToolId::LocalSearch, paused);
 }

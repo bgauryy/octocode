@@ -11,10 +11,10 @@ fn keys(value: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// A pass over one synthetic `data` schema, leaked for the test's life.
+/// A pass over one synthetic `data` schema, kept for the test process.
 fn pass_over(data: Value) -> Pass {
     static NO_DEFS: Value = Value::Null;
-    let data: Schema = Box::leak(Box::new(data));
+    let data: Schema = octocode_test_support::kept(data);
     Pass {
         output: Places::new(&NO_DEFS, vec![data]),
         queries: HashMap::new(),

@@ -70,6 +70,46 @@ pub(super) async fn refs(
                 .reference_kind(owner, repo, reference, &sha, context)
                 .await?
         };
+        let asked = query_row(query, &["page"]);
+        let wanted = RefLists::of(&asked);
+        let allowed = match kind {
+            RefMatch::Branch => wanted.branches,
+            RefMatch::Tag => wanted.tags,
+            RefMatch::Commit => asked
+                .get("refKinds")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty),
+        };
+        if !allowed {
+            let mut empty = json!({ "owner": owner, "repo": repo });
+            if wanted.tags {
+                empty["tags"] = json!([]);
+            }
+            if wanted.branches {
+                empty["branches"] = json!([]);
+            }
+            octocode_runtime_base::response::paging::push_warnings(
+                &mut empty,
+                [format!(
+                    "ref {reference:?} resolved to a {}, which refKinds excludes.",
+                    kind.as_str()
+                )],
+            );
+            let mut unfiltered = asked;
+            if let Some(row) = unfiltered.as_object_mut() {
+                row.remove("ref");
+            }
+            empty["calls"]["listRefs"] =
+                octocode_runtime_base::response::result::Continuation::related(
+                    ToolId::GhStructure,
+                    unfiltered,
+                )
+                .build();
+            octocode_runtime_base::response::result::finish_calls(&mut empty);
+            let mut output = ToolData::from(empty);
+            output.status = Some("empty");
+            return Ok(output);
+        }
         let mut value =
             json!({ "owner": owner, "repo": repo, "commitSha": sha, "refKind": kind.as_str() });
         if let Some((warning, _)) = crate::gh_shared::canonical_query(

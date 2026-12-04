@@ -106,6 +106,14 @@ pub(crate) fn include_declaration(q: &Q) -> Option<bool> {
 pub(crate) fn locals(q: &Q) -> bool {
     matches!(q, Q::LspDocument(query) if query.locals)
 }
+/// How deep a `documentSymbols` outline lists before the members below it
+/// (`maxDepth`); `None` lists every level together.
+pub(crate) fn max_depth(q: &Q) -> Option<u64> {
+    match q {
+        Q::LspDocument(query) => query.max_depth.map(std::num::NonZeroU64::get),
+        _ => None,
+    }
+}
 /// The `testCode` scope of `references` and `callers`; `None` elsewhere.
 pub(crate) fn test_code(q: &Q) -> Option<octocode_contract_types::TestCode> {
     variant_field!(q, each [Q::AnchoredReferences, Q::AnchoredReferencesFiles, Q::AnchoredCallers]
@@ -170,6 +178,7 @@ pub(crate) fn document_lead(
     Some(Q::LspDocument(LspDocument {
         limit: None,
         locals: false,
+        max_depth: None,
         operation,
         page: std::num::NonZeroU64::MIN,
         path: path.try_into().ok()?,

@@ -1,15 +1,17 @@
 //! The text of an MCP `tools/call` reply in the session's
 //! `output.mcpResult` format. `json` (the default) is the runtime's one
-//! compact JSON projection, unchanged. `text` is the text view the CLI
-//! prints, from the same renderer in its MCP form ([`Form::MCP`]): a result
-//! without a text view stays JSON, a rejected call prints as a failed row
-//! does, and the error flag is the same in both formats.
+//! compact JSON projection, unchanged. `yaml` is that same tree as YAML
+//! ([`wire_yaml`]). `text` is the text view the CLI prints, from the same
+//! renderer in its MCP form ([`Form::MCP`]): a result without a text view
+//! stays JSON, a rejected call prints as a failed row does. The error flag is
+//! the same in every format.
 use crate::cli::lines::{self, Form};
 use octocode_native::runtime::RuntimeError;
 use octocode_native::runtime::error::{McpResult, mcp_result, tool_error_result};
 use octocode_runtime_base::config::OutputMcpResult;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::outcome::ToolOutcome;
+use octocode_runtime_base::response::yaml::wire_yaml;
 use serde_json::Value;
 
 /// The MCP result of a finished call to `tool` in `format`. `query` is the
@@ -24,6 +26,15 @@ pub(in crate::cli) fn reply(
 ) -> Result<McpResult, RuntimeError> {
     match (format, result) {
         (OutputMcpResult::Json, result) => mcp_result(tool, result),
+        (OutputMcpResult::Yaml, Ok(outcome)) => Ok(McpResult {
+            text: wire_yaml(&outcome.structured_content),
+            is_error: outcome.is_error(),
+        }),
+        (OutputMcpResult::Yaml, Err(error)) => {
+            let text = wire_yaml(&tool_error_result(tool, &error).envelope);
+            let McpResult { is_error, .. } = mcp_result(tool, Err(error))?;
+            Ok(McpResult { text, is_error })
+        }
         (OutputMcpResult::Text, Ok(outcome)) => {
             let query = outcome.continued.as_ref().unwrap_or(query);
             let view = ToolId::from_name(tool).and_then(|id| {

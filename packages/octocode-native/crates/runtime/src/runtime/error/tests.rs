@@ -89,7 +89,7 @@ fn invalid_inputs_keep_structured_field_errors_without_repairing_the_request() {
         ),
         (
             "localFetch",
-            json_fixture(r#"{"mainGoal": "g", "queries": [{"path": "a.rs"}]}"#),
+            json_fixture(r#"{"mainGoal": 7, "queries": [{"path": "a.rs"}]}"#),
         ),
         ("localFetch", json_fixture(r#"{"queries": "x"}"#)),
         ("localFetch", json_fixture(r#"{"path": "a.rs"}"#)),

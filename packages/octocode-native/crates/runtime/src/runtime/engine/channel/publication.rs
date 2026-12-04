@@ -1,11 +1,12 @@
 //! Cursor publication binds saved work to the access identity used by the call.
 use super::ChannelRun;
+use super::batch::Fills;
 use crate::runtime::engine::cursors::{Pending, SavedWork};
 use crate::runtime::row_indices::RowOrigin;
 use octocode_runtime_base::contracts;
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError};
 use octocode_runtime_base::response::{
-    continuations, cursor::Cursor, outcome::ToolOutcome, read_share,
+    continuations, cursor::Cursor, outcome::ToolOutcome, page_model, pages, read_share,
 };
 use octocode_runtime_base::security::Sanitized;
 use serde_json::{Value, json};
@@ -67,6 +68,16 @@ impl ChannelRun {
                 {
                     input["responseChars"] = chars.clone();
                 }
+                // A continuation is the same call's work: its saved call
+                // keeps the call's brief, which its cursor restores (clasify's
+                // judge reads the goal on every page).
+                if target == self.id {
+                    for field in contracts::BRIEF_FIELDS {
+                        if let Some(brief) = self.response_query.get(field) {
+                            input[field] = brief.clone();
+                        }
+                    }
+                }
                 // The call's own tool continuations own what its rows
                 // observed, taken once when the first is issued.
                 if target == self.id && self.id.is_github() && !pending.owns_evidence() {
@@ -123,13 +134,19 @@ impl ChannelRun {
     /// the row's last part (`row_pages`, `take_enclosing_walks`).
     ///
     /// `true` when it measured the envelope and left it as it is because it
-    /// fits one page, so the stage need not measure it again
+    /// fits one `page` (the call's automatic page, [`Self::reply_page`],
+    /// unless the caller sized it), so the stage need not measure it again
     /// ([`octocode_runtime_base::response::page_model::ResponsePageOptions::fits_page`]).
+    /// A fresh request's reply fits as its first page publishes it, without
+    /// the fields that repeat `queries`
+    /// ([`octocode_runtime_base::response::pages::drop_echoes`]): the echoes
+    /// that page drops never split it.
     pub(super) fn hoist_walks(
         &self,
         structured: &mut Sanitized,
         pending: &mut Pending,
-        continues_page: bool,
+        (continues_page, page): (bool, usize),
+        queries: &[Value],
     ) -> Result<bool, contracts::ContractValidationError> {
         let mut walks = continuations::linear_walks(self.id, structured)?;
         walks.retain(|walk| {
@@ -145,17 +162,54 @@ impl ChannelRun {
                 continuations::hoist(output, &walks, self.id, &token);
             });
         }
-        if continues_page || together {
-            return Ok(false);
-        }
-        let budget = self
-            .options
-            .response_chars
-            .unwrap_or(self.output.auto_page_chars);
+        let budget = self.options.response_chars.unwrap_or(page);
         if budget == 0 {
             return Ok(false);
         }
-        Ok(!self.options.pages(structured, self.output.auto_page_chars))
+        if !self.options.pages(structured, page) {
+            // Rows that continue leave the measure to the stage.
+            return Ok(!(continues_page || together));
+        }
+        if !self.fresh || self.options.paging {
+            return Ok(false);
+        }
+        // The rows filled the page with the room their echoes leave
+        // (`execute_ordinary_queries`): the page holds them as published.
+        Ok(!self
+            .options
+            .pages(&self.published(structured, queries), page))
+    }
+
+    /// The page this call's reply fills when the caller sized none: the
+    /// call's automatic page, or the bounded page
+    /// ([`page_model::bounded_page`]) when every row is bounded by its own
+    /// request ([`Fills::Bounded`]) and the reply fits it as its first page
+    /// publishes it, or when the rows were read to fill it
+    /// ([`Fills::BoundedPage`]).
+    pub(super) fn reply_page(&self, structured: &Value, queries: &[Value], fills: Fills) -> usize {
+        let automatic = self.output.auto_page_chars;
+        let bounded = page_model::bounded_page(automatic);
+        match fills {
+            Fills::OnePage => automatic,
+            Fills::BoundedPage => bounded,
+            Fills::Bounded
+                if self.options.pages(structured, automatic)
+                    && !self
+                        .options
+                        .pages(&self.published(structured, queries), bounded) =>
+            {
+                bounded
+            }
+            Fills::Bounded => automatic,
+        }
+    }
+
+    /// `structured` as a fresh request's first page publishes it: without
+    /// the fields that repeat its `queries` ([`pages::drop_echoes`]).
+    fn published(&self, structured: &Value, queries: &[Value]) -> Value {
+        let mut published = structured.clone();
+        pages::drop_echoes(self.id, &mut published, queries, &self.row_indices);
+        published
     }
 
     /// Every read of a section plan restarts its idle lifetime: a page read
@@ -194,7 +248,7 @@ impl ChannelRun {
                 self.response_query.clone(),
                 SavedWork::ResponsePage {
                     cursor,
-                    shape: self.page_shape.clone(),
+                    shape: Box::new(self.page_shape.clone()),
                     index,
                     rows,
                 },

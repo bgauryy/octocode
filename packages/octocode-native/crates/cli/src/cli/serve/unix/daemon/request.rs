@@ -262,7 +262,7 @@ async fn answer(
 /// An MCP call's result as its reply line: raw JSON framing
 /// `{"mcp":{"isError":<bool>,"raw":<json>}}` under `OutputMcpResult::Json` (no
 /// string double-escaping across the socket), `{"mcp":{"text","isError"}}`
-/// under `OutputMcpResult::Text`, or `{"mcpError":{"code","message"}}` for
+/// under `OutputMcpResult::Text` and `OutputMcpResult::Yaml`, or `{"mcpError":{"code","message"}}` for
 /// protocol errors (cancelled, closing).
 fn mcp_reply(result: Result<McpResult, RuntimeError>, format: OutputMcpResult) -> ReplyFrame {
     match result {

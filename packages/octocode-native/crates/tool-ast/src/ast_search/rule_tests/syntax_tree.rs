@@ -30,8 +30,15 @@ fn unsupported_syntax_trees_offer_document_outlines_or_text_reads() {
     for (name, view) in [
         ("instructions.md", ReadView::Symbols),
         ("data.json", ReadView::Symbols),
-        ("notes.txt", ReadView::Content),
-        ("README", ReadView::Content),
+        // A text read leaves `view` out: the default minify setting's.
+        (
+            "notes.txt",
+            octocode_tools_shared::test_support::default_read_view(),
+        ),
+        (
+            "README",
+            octocode_tools_shared::test_support::default_read_view(),
+        ),
     ] {
         let file = root.write(name, "# Instructions\nRead this text.\n");
         let out = run(&root.0, json!({"operation":"syntaxTree","path":file})).expect("row");

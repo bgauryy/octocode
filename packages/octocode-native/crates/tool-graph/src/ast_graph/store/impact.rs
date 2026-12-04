@@ -102,7 +102,8 @@ pub(crate) struct Unlisted {
 /// `seeds` are resolved nodes; `global` are `(directory, changed file)`
 /// pairs for config changes (`""` is the scan root). `max_depth` bounds the
 /// listed rows; the tests to run are every test the change reaches at any
-/// depth, so a bound never drops one.
+/// depth, so a bound never drops one. A name-bound edge
+/// ([`EdgeKind::is_binding`]) weaker than `floor` carries no change.
 ///
 /// The rows are the whole walk's, cut at `max_depth`: a file's depth, risk
 /// and reaching edge are the same under every bound that lists it (a
@@ -114,8 +115,9 @@ pub(crate) fn run(
     global: &[(String, String)],
     unextracted: &Unextracted,
     max_depth: u32,
+    floor: Confidence,
 ) -> Impact {
-    let mut walk = Propagation::new(t, unextracted);
+    let mut walk = Propagation::new(t, unextracted, floor);
     let symbol_mode = walk.seed_changes(seeds, global);
     walk.symbol_precision = symbol_mode && global.is_empty();
     walk.propagate();
@@ -176,10 +178,12 @@ struct Propagation<'t> {
     unextracted: &'t Unextracted,
     /// The symbol nodes of each file, built on first use.
     file_symbols: std::cell::OnceCell<BTreeMap<u32, Vec<u32>>>,
+    /// The weakest name binding a change flows back along.
+    floor: Confidence,
 }
 
 impl<'t> Propagation<'t> {
-    fn new(t: &'t GraphTables, unextracted: &'t Unextracted) -> Self {
+    fn new(t: &'t GraphTables, unextracted: &'t Unextracted, floor: Confidence) -> Self {
         let n = t.nodes.len();
         Self {
             t,
@@ -195,6 +199,7 @@ impl<'t> Propagation<'t> {
             referrers: std::cell::OnceCell::new(),
             unextracted,
             file_symbols: std::cell::OnceCell::new(),
+            floor,
         }
     }
 
@@ -432,6 +437,9 @@ impl<'t> Propagation<'t> {
         let node = &t.nodes[id as usize];
         let mut next = Vec::new();
         for edge in t.incoming(id) {
+            if edge.kind.is_binding() && edge.confidence > self.floor {
+                continue;
+            }
             let src_file = t.nodes[edge.src as usize].file;
             // Intra-file callers still matter (they change behavior).
             if src_file == node.file

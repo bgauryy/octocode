@@ -171,7 +171,9 @@ impl Request<'_> {
         if lsp_search_query::snapshot(query).is_none()
             && super::continuations::declares_continuation(&mut row)?
         {
-            super::seal_scope_revision(query, &scope, document.as_deref(), started, cancel).await?;
+            // The editor answered from its own buffer, not this read.
+            super::seal_scope_revision(query, &scope, document.as_deref(), None, started, cancel)
+                .await?;
         }
         Ok(Some(row))
     }

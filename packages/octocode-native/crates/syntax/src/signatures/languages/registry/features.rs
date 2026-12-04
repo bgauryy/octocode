@@ -65,9 +65,12 @@ pub(super) fn feature_languages() -> Vec<LanguageEntry> {
             fact_capabilities: HERITAGE_FACTS,
             pattern_syntax: PatternSyntax::C_FAMILY,
             selector_aliases: &[],
-            // Include the `.hh`/`.hxx` header variants the structural expando table
-            // already anticipates.
-            extensions: &["cpp", "hpp", "cc", "cxx", "hh", "hxx"],
+            // Headers (`.hh`, `.hxx`), included implementation files
+            // (`.inl`, `.ipp`, `.tpp`) and module units (`.cppm`, `.ixx`).
+            // `.mm` stays out: this grammar does not parse Objective-C.
+            extensions: &[
+                "cpp", "hpp", "cc", "cxx", "hh", "hxx", "inl", "ipp", "tpp", "cppm", "ixx",
+            ],
             also_parses: &["h"],
             language_id: Some("cpp"),
             language: tree_sitter_cpp::LANGUAGE.into(),

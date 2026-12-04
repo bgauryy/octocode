@@ -1,10 +1,8 @@
-use super::{lpt_chunk_order, search_files};
+use super::{claim_in_order, lpt_chunk_order, search_files};
 use crate::structural::types::{StructuralDemand, StructuralSearchFilesOptions};
 use octocode_engine::types::IgnorePolicy;
 use octocode_test_support::TmpDir;
-use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::OnceLock;
 
 #[test]
 fn lpt_chunk_order_schedules_tail_large_ast_file_in_first_wave_with_exact_walk_order() {
@@ -30,17 +28,31 @@ fn lpt_chunk_order_schedules_tail_large_ast_file_in_first_wave_with_exact_walk_o
     root.write(tail_name, &huge);
     let tail_full = root.join(tail_name);
     expected_paths.push(tail_full.to_string_lossy().into_owned());
-    candidates.push(tail_full.clone());
+    candidates.push(tail_full);
 
     let order = lpt_chunk_order(&candidates);
     assert_eq!(order[0], 500);
     assert_eq!(&order[1..], &(0..500).collect::<Vec<_>>()[..]);
 
-    let seen_in_compile = Mutex::new(HashSet::<PathBuf>::new());
-    let started = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
-    let recorded = Arc::clone(&started);
+    // The claim loop the parallel scan runs, at a worker count of the test's
+    // own (not the process-wide cpu share): every candidate is claimed once,
+    // in LPT order, so the tail large file is claim 0, the first wave's
+    // first. Claim numbers, not thread arrival times, decide it.
+    let workers = 4;
+    let claims: Vec<OnceLock<usize>> = order.iter().map(|_| OnceLock::new()).collect();
+    claim_in_order(workers, &order, |claim, walk_idx| {
+        assert!(
+            claims[claim].set(walk_idx).is_ok(),
+            "claim {claim} handed out twice"
+        );
+    });
+    let claimed: Vec<usize> = claims
+        .into_iter()
+        .map(|claim| claim.into_inner().expect("every claim made"))
+        .collect();
+    assert_eq!(claimed, order);
+    assert_eq!(claimed[0], candidates.len() - 1, "tail file is claim 0");
 
-    let workers = octocode_engine::cpu::host().share().max(1);
     let result = search_files(
         StructuralSearchFilesOptions {
             path: root.path(),
@@ -60,32 +72,11 @@ fn lpt_chunk_order_schedules_tail_large_ast_file_in_first_wave_with_exact_walk_o
         },
         StructuralDemand::Matches,
         &|_, _| true,
-        &|path| {
-            if !seen_in_compile
-                .lock()
-                .expect("seen")
-                .insert(path.to_path_buf())
-            {
-                recorded.lock().expect("started").push(path.to_path_buf());
-            }
-            "rs".to_owned()
-        },
+        &|_| "rs".to_owned(),
         &|| false,
         None,
     )
     .expect("structural search");
-
-    if workers > 1 {
-        let launch_order = started.lock().expect("started");
-        let tail_rank = launch_order
-            .iter()
-            .position(|path| path == &tail_full)
-            .expect("tail file evaluated");
-        assert!(
-            tail_rank < workers,
-            "4 MiB tail AST file must launch in wave 1 (< {workers}), launched at rank {tail_rank}"
-        );
-    }
 
     let got_paths: Vec<String> = result.files.iter().map(|f| f.path.clone()).collect();
     assert_eq!(got_paths, expected_paths);

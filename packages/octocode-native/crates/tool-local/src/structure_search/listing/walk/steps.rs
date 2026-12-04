@@ -87,7 +87,7 @@ impl Start {
         q: &Q,
         budget: std::time::Duration,
     ) -> Option<std::time::Duration> {
-        (!(self.sorted && q.page() > 1)).then_some(budget)
+        (!(self.sorted && q.row_offset() > 0)).then_some(budget)
     }
 
     /// Add what the windows before this walk counted to what it counted; a

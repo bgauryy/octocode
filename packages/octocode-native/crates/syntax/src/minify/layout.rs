@@ -223,7 +223,12 @@ impl Writer {
     }
 
     fn flush_line(&mut self) {
-        self.continued = self.text.ends_with("\\\n") || self.text.ends_with("\\\r\n");
+        // A `\r` before the row's newline is a CRLF line ending, not text: in
+        // a kept comment or literal too, every row ends in `\n` alone.
+        if self.text.ends_with("\r\n") {
+            self.text.remove(self.text.len() - "\r\n".len());
+        }
+        self.continued = self.text.ends_with("\\\n");
         if !self.text.is_empty() {
             self.kept.push(KeptLine {
                 line: self.line,

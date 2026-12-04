@@ -257,20 +257,9 @@ async fn walks_keep_source_folders_and_disclose_only_credential_files() {
     .await
     .expect("structureSearch");
     let text = listed.structured_content.to_string();
+    let named = crate::support::listed_paths(row_data(&listed), ".");
     for (relative, _, expect) in TABLE {
-        let (dir, name) = relative.rsplit_once('/').expect("fixture parent");
-        let seen = row_data(&listed)["files"]
-            .as_array()
-            .expect("file groups")
-            .iter()
-            .any(|group| {
-                group["dir"] == dir
-                    && group["files"]
-                        .as_array()
-                        .expect("group files")
-                        .iter()
-                        .any(|file| file == name)
-            });
+        let seen = named.iter().any(|path| path == relative);
         assert_eq!(
             seen,
             matches!(expect, Expect::Visible),

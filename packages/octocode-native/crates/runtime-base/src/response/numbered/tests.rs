@@ -1,8 +1,8 @@
 use super::*;
 
 /// Whether `content` is in numbered form: `N\t` lines in ascending
-/// order, consecutive except across a [`GAP`] line, which stands for the
-/// lines between its neighbours' numbers.
+/// order; a [`GAP`] line stands for the lines between its neighbours'
+/// numbers, and a number skipped without one for an empty line.
 fn is_numbered(content: &str) -> bool {
     let mut expected: Option<u64> = None;
     let mut gap = false;
@@ -26,7 +26,7 @@ fn is_numbered(content: &str) -> bool {
         }
         match expected {
             Some(next) if gap && line <= next => return false,
-            Some(next) if !gap && line != next => return false,
+            Some(next) if !gap && line < next => return false,
             _ => {}
         }
         gap = false;
@@ -86,7 +86,9 @@ fn recognizes_numbered_content_only() {
     assert!(is_numbered("4\ta\n5\tb\n"));
     assert!(is_numbered("2\ta\n--\n9\tb\n"));
     assert!(is_numbered("7\t"));
-    assert!(!is_numbered("4\ta\n6\tb\n"));
+    // A number skipped inside a window is an empty line left out.
+    assert!(is_numbered("4\ta\n6\tb\n"));
+    assert!(!is_numbered("6\ta\n4\tb\n"));
     assert!(!is_numbered("a\tb\n"));
     assert!(!is_numbered("0\ta\n"));
     assert!(!is_numbered(""));
@@ -549,4 +551,158 @@ fn a_byte_page_that_does_not_map_onto_lines_stays_verbatim() {
         number_read_row(&mut data);
         assert_eq!(data, before);
     }
+}
+
+/// The source text of one numbered window as a reader rebuilds it: each kept
+/// row's text at its number, and a skipped number inside the window an empty
+/// line (`\n`): the rule that drops them states nothing else.
+fn rebuild_windows(content: &str) -> Vec<(u64, String)> {
+    let mut windows: Vec<(u64, String)> = Vec::new();
+    let mut last: Option<u64> = None;
+    for record in content.split_inclusive('\n') {
+        if record == GAP {
+            last = None;
+            continue;
+        }
+        let (number, text) = record.split_once(SEPARATOR).expect("a gutter");
+        let line: u64 = number.parse().expect("a number");
+        match last {
+            Some(previous) => {
+                assert!(line > previous, "rows in order: {content:?}");
+                let window = &mut windows.last_mut().expect("open window").1;
+                for _ in previous + 1..line {
+                    window.push('\n');
+                }
+                window.push_str(text);
+            }
+            None => windows.push((line, text.to_owned())),
+        }
+        last = Some(line);
+    }
+    windows
+}
+
+/// A row as a line read states it, before numbering.
+fn read_row(content: &str, ranges: &[(u64, u64)], matched: &[u64]) -> Value {
+    json!({
+        "content": content,
+        "sourceLineRanges": ranges
+            .iter()
+            .map(|(line, end)| json!({"line": line, "endLine": end}))
+            .collect::<Vec<_>>(),
+        "matchedLines": matched,
+    })
+}
+
+/// Empty lines inside a window are left out: the gutter's skipped numbers
+/// state them. The window's first and last line, a matched line and a line of
+/// whitespace stay, every kept row is byte-exact, and the window rebuilds.
+#[test]
+fn empty_lines_inside_a_window_are_left_out_and_rebuilt_from_the_numbers() {
+    let mut data = read_row("a\n\nb\n\n\nc\n", &[(1, 6)], &[]);
+    number_read_row(&mut data);
+    assert_eq!(data["content"], "1\ta\n3\tb\n6\tc\n");
+    // The window's edges stay, even empty: a range of one blank line too.
+    for (content, range, kept) in [
+        ("\na\n\n", (4, 6), "4\t\n5\ta\n6\t\n"),
+        ("\n", (9, 9), "9\t\n"),
+        ("\n\n", (9, 10), "9\t\n10\t\n"),
+    ] {
+        let mut data = read_row(content, &[range], &[]);
+        number_read_row(&mut data);
+        assert_eq!(data["content"], kept, "{content:?}");
+    }
+    // Whitespace is not empty; a CRLF blank line keeps its own ending.
+    let mut data = read_row("a\n \n\t\n\r\nb\n", &[(1, 5)], &[]);
+    number_read_row(&mut data);
+    assert_eq!(data["content"], "1\ta\n2\t \n3\t\t\n4\t\r\n5\tb\n");
+    // A matched line stays.
+    let mut data = read_row("a\n\n\nb\n", &[(1, 4)], &[3]);
+    number_read_row(&mut data);
+    assert_eq!(data["content"], "1\ta\n3\t\n4\tb\n");
+    assert_eq!(data["matchedLines"], json!([3]));
+    // Each window keeps its own edges; `--` still separates windows.
+    let mut data = read_row(
+        "a\n\nb\n... [lines 4-9 not requested] ...\n\n\nc\n\n",
+        &[(1, 3), (10, 13)],
+        &[],
+    );
+    number_read_row(&mut data);
+    assert_eq!(data["content"], "1\ta\n3\tb\n--\n10\t\n12\tc\n13\t\n");
+}
+
+/// The rule never touches what is not a raw line window: a byte page and
+/// views that carry their own gutter (where a skipped number is omitted
+/// code) stay as their reader cut them.
+#[test]
+fn empty_lines_stay_in_byte_pages_and_gutter_views() {
+    let mut bytes = read_row("a\n\nb\n", &[(1, 3)], &[]);
+    bytes["pagination"] = json!({"unit": "bytes", "offset": 0, "length": 5, "hasMore": true});
+    number_read_row(&mut bytes);
+    assert_eq!(bytes["content"], "1\ta\n2\t\n3\tb\n");
+    for view in ["symbols", "compact"] {
+        let content = "4\tfn a() {\n\n6\t}\n";
+        let mut data = json!({"view": view, "content": content});
+        number_read_row(&mut data);
+        assert_eq!(data["content"], content, "{view}");
+    }
+}
+
+/// Every window of every arrangement of empty and non-empty lines rebuilds
+/// exactly from its kept rows and numbers, and the measure the pager sizes
+/// rows with is the published text's.
+#[test]
+fn every_window_rebuilds_exactly_and_measures_as_published() {
+    use octocode_engine::json_size::string_body_units;
+    let kinds = ["\n", "x\n", " \n", "\r\n"];
+    for len in 1..=6u32 {
+        for code in 0..4usize.pow(len) {
+            let lines: Vec<&str> = (0..len)
+                .map(|at| kinds[code / 4usize.pow(at) % 4])
+                .collect();
+            let source: String = lines.concat();
+            for matched in [vec![], vec![2u64]] {
+                let mut data = read_row(&source, &[(1, u64::from(len))], &matched);
+                let measured = measure_read_row(&data);
+                number_read_row(&mut data);
+                let content = data["content"].as_str().expect("numbered");
+                assert_eq!(
+                    measured.numbered_text_units,
+                    Some(string_body_units(content)),
+                    "{source:?}"
+                );
+                assert_eq!(
+                    rebuild_windows(content),
+                    [(1, source.clone())],
+                    "{source:?}"
+                );
+                // Only empty interior lines that no match names are left out.
+                let kept = content.split_inclusive('\n').count();
+                let dropped = (1..lines.len().saturating_sub(1))
+                    .filter(|&at| lines[at] == "\n" && !matched.contains(&(at as u64 + 1)))
+                    .count();
+                assert_eq!(kept + dropped, lines.len(), "{source:?} -> {content:?}");
+            }
+        }
+    }
+}
+
+/// The outline a whole read over its page leads with rides beside its lines
+/// ([`OUTLINE`]); publication places it ahead of them behind one `--` line,
+/// and never publishes the key. The pager's measure of the row holds the
+/// published row.
+#[test]
+fn an_outline_leads_the_numbered_lines_behind_one_gap() {
+    let mut data = read_row("// a\n\nfn a() {\n}\n", &[(1, 4)], &[]);
+    data[OUTLINE] = json!("3-4\tfn a() {");
+    data["pagination"] = json!({"unit": "lines", "offset": 0, "length": 4});
+    let measured = super::super::read_share::published_chars(&data).row;
+    number_read_row(&mut data);
+    assert_eq!(
+        data["content"],
+        "3-4\tfn a() {\n--\n1\t// a\n3\tfn a() {\n4\t}\n"
+    );
+    assert!(data.get(OUTLINE).is_none(), "{data}");
+    let published = octocode_engine::json_size::utf16_units(&data).expect("measured");
+    assert!(measured >= published, "{measured} < {published}");
 }

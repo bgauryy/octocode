@@ -174,6 +174,16 @@ pub(crate) fn jdtls_data_dir(octocode_home: &Path, workspace_root: &str) -> Path
         .join(digest.get(..16).unwrap_or(&digest))
 }
 
+/// The per-workspace rust-analyzer target directory, outside the repository:
+/// `<octocode home>/lsp-workspaces/rust-analyzer/<sha256(workspace root)[..16]>`.
+pub(crate) fn rust_analyzer_target_dir(octocode_home: &Path, workspace_root: &str) -> PathBuf {
+    let digest = octocode_engine::digest::sha256(workspace_root.as_bytes());
+    octocode_home
+        .join("lsp-workspaces")
+        .join("rust-analyzer")
+        .join(digest.get(..16).unwrap_or(&digest))
+}
+
 /// Whether `config` launches the native Go TypeScript server (`tsgo`, or
 /// TypeScript 7.0+'s `tsc --lsp`).
 fn is_native_typescript_server(config: &LspLanguageServerConfig) -> bool {
@@ -282,7 +292,7 @@ pub(crate) fn apply_server_default_options(
     index_home: Option<&Path>,
 ) {
     match server_stem(&config.command).as_deref() {
-        Some("rust-analyzer") => apply_rust_analyzer_defaults(config),
+        Some("rust-analyzer") => apply_rust_analyzer_defaults(config, octocode_home),
         Some("clangd") => {
             if let Some(home) = index_home {
                 crate::clangd_database::mirror_database(config, home);
@@ -398,8 +408,16 @@ pub(super) fn merge_over_options(config: &mut LspLanguageServerConfig, overlay: 
     });
 }
 
-pub(super) fn apply_rust_analyzer_defaults(config: &mut LspLanguageServerConfig) {
-    merge_default_options(config, rust_analyzer_headless_options());
+pub(super) fn apply_rust_analyzer_defaults(
+    config: &mut LspLanguageServerConfig,
+    octocode_home: Option<&Path>,
+) {
+    let mut defaults = rust_analyzer_headless_options();
+    if let Some(home) = octocode_home {
+        defaults["cargo"]["targetDir"] =
+            json!(rust_analyzer_target_dir(home, &config.workspace_root));
+    }
+    merge_default_options(config, defaults);
     if let Some(options) = config.initialization_options.as_mut() {
         allow_build_wrappers(options);
     }

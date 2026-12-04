@@ -30,6 +30,7 @@ mod health;
 mod lean;
 mod load;
 mod lookup;
+mod map;
 mod options;
 pub(super) mod package_above;
 mod paging;
@@ -117,6 +118,7 @@ operations! {
     Walk => "walk",
     Cycles => "cycles",
     Hubs => "hubs",
+    Map => "map",
     Cochange => "cochange",
     Diagnostics => "diagnostics",
     Witnesses => "witnesses",
@@ -275,6 +277,7 @@ fn run_with(
             Ok(run_page(options, g, extra, page))
         }
         Op::Hubs => query.hubs(),
+        Op::Map => query.map(),
         Op::Cochange => query.cochange(),
         Op::Diagnostics => Ok(run_page(
             options,
@@ -386,7 +389,7 @@ fn edges_extra(filter: &EdgeFilter, requested: bool) -> Map<String, Value> {
             json!(filter.kinds.iter().map(|k| k.as_str()).collect::<Vec<_>>()),
         );
     }
-    if filter.kinds.contains(&EdgeKind::Calls) {
+    if filter.binds() {
         extra.insert("confidence".into(), json!(filter.weakest.as_str()));
     }
     if !filter.tests {

@@ -52,6 +52,7 @@ fn key_of(
         ast_search_query_symbols::exclude(q),
         ast_search_query_symbols::include(q),
         ast_search_query_symbols::scan_offset(q),
+        ast_search_query_symbols::max_depth(q),
         q.test_code,
         q.default_excludes.defaults(),
         q.include_ignored,

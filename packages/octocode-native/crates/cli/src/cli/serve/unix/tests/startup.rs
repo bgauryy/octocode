@@ -311,3 +311,42 @@ async fn a_server_announces_its_outcome_before_it_serves() {
     );
     assert_eq!(heard[1..], ["Existing", "Ready"], "{heard:?}");
 }
+
+#[tokio::test]
+async fn call_mcp_aborts_immediately_when_cancelled_during_startup_lock_wait() {
+    let dir = private_socket_dir();
+    let cwd = dir.path().join("ws");
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    std::fs::create_dir_all(&home).expect("home");
+    let (config, _) = identity(&home, &cwd, &[]);
+    let Some(remote) = Remote::resolve_mcp_with_config(&config) else {
+        return;
+    };
+    let held = remote.starting_mutex().lock().await;
+    let token = tokio_util::sync::CancellationToken::new();
+    let token_trigger = token.clone();
+    let args = json!({"queries": [{"path": "a.rs"}]});
+    let started = std::time::Instant::now();
+    let (outcome, ()) = tokio::join!(remote.call_mcp("localFetch", &args, &token), async move {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        token_trigger.cancel();
+    });
+    let elapsed = started.elapsed();
+    drop(held);
+    match outcome {
+        Warm::Ended(err) => {
+            assert_eq!(
+                err.code,
+                octocode_contract_types::ErrorCode::Cancelled,
+                "{err:?}"
+            );
+        }
+        Warm::Answered(_) => panic!("unexpected Answered on cancelled startup"),
+        Warm::InProcess(reason) => panic!("unexpected InProcess({reason:?}) on cancelled startup"),
+    }
+    assert!(
+        elapsed < Duration::from_millis(50),
+        "startup cancellation took too long: {elapsed:?}"
+    );
+}

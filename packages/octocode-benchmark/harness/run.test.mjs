@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { runPath } from './lib.mjs';
+import { passPath, runPath } from './lib.mjs';
 import { plan, preflight, runAll, session } from './run.mjs';
 import { roundIn, scratch } from './testing.mjs';
 
@@ -45,7 +45,37 @@ test('two Octocode arms each start the server with their own pinned binary and h
     assert.equal(gh.env.PATH.split(path.delimiter)[0], path.join(dir, 'bin'));
     assert.ok(gh.args.includes('Bash(gh:*)') && gh.args.includes('Bash(jq:*)'));
     assert.match(base.prompt, /What is Q\d\?\n\n\nUse the tools\.$/);
-    for (const made of [base, cand, gh]) assert.ok(!Object.keys(made.env).some(key => key.startsWith('OCTOCODE')));
+    for (const made of [base, cand, gh]) {
+      assert.ok(!Object.keys(made.env).some(key => key.startsWith('OCTOCODE')));
+      assert.ok(made.args.includes('--disable-slash-commands'), 'no skill or slash command reaches the session');
+    }
+    // Each session has its own TMPDIR inside its own scratch.
+    assert.equal(base.env.TMPDIR, path.join(dir, 'scratch', 'v20-base', 'tmp'));
+    assert.notEqual(base.env.TMPDIR, cand.env.TMPDIR);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a CLI arm runs its pinned binary under the command name, only the listed subcommands, with its own home', () => {
+  const { dir, cleanup } = scratch('cli-arm');
+  try {
+    const cli = { kind: 'shell', command: 'octocode-mcp', pin: 'cand', subcommands: ['--help', 'ghGetFileContent'], instruction: 'Use the CLI.', filters: ['jq'], env: { OCTOCODE_HOME: '{home}', DISABLE_TOOLS: 'artifactSearch' } };
+    const manifest = roundIn(dir, { arms: { cli, gh: { kind: 'shell', instruction: 'Use gh.' } }, extra: twoBuilds(dir) });
+    const own = path.join(dir, 'scratch', 'cli');
+    const made = session(manifest, plan(manifest).find(task => task.arm === 'cli'), { scratch: own, token: 't', ghReal: '/real/gh', ghBin: path.join(dir, 'bin') });
+    const bin = made.env.PATH.split(path.delimiter)[0];
+    assert.ok(bin.startsWith(`${own}${path.sep}`), "the binary's folder is the session's own");
+    assert.deepEqual(made.links, { [path.join(bin, 'octocode-mcp')]: manifest.pins.cand.path });
+    for (const allowed of ['Bash(octocode-mcp --help:*)', 'Bash(octocode-mcp ghGetFileContent:*)', 'Bash(jq:*)']) assert.ok(made.args.includes(allowed), allowed);
+    assert.ok(!made.args.some(arg => /^Bash\((gh|octocode-mcp):\*\)$/.test(arg)), 'no command runs unlisted subcommands');
+    // The host keeps its own HOME (its sign-in lives there); the tool's home is the session's.
+    assert.equal(made.env.HOME, process.env.HOME);
+    assert.ok(made.home.startsWith(`${own}${path.sep}`));
+    assert.equal(made.env.OCTOCODE_HOME, made.home);
+    assert.equal(made.env.DISABLE_TOOLS, 'artifactSearch');
+    assert.equal(made.env.BENCH_GH_REAL, undefined);
+    assert.throws(() => roundIn(dir, { arms: { cli: { ...cli, pin: undefined } } }), /needs "pin"/);
   } finally {
     cleanup();
   }
@@ -56,6 +86,38 @@ test('preflight refuses a neutral directory that sits under project instructions
   try {
     const manifest = roundIn(dir, { arms: { gh: { kind: 'shell', instruction: 'Use gh.' } } });
     assert.throws(() => preflight(manifest, plan(manifest), process.execPath), /project instructions/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a warm-up session per arm runs before the round, is stored apart and is not a run', async () => {
+  const { dir, cleanup } = scratch('warmup');
+  try {
+    const host = path.join(dir, 'host.mjs');
+    fs.writeFileSync(host, `#!/usr/bin/env node
+const prompt = process.argv[process.argv.indexOf('-p') + 1];
+console.log(JSON.stringify({ type: 'result', result: 'ok ' + Date.now() + ' ' + prompt.length, num_turns: 1, total_cost_usd: 0.01, usage: {} }));
+`);
+    fs.chmodSync(host, 0o755);
+    const manifest = roundIn(dir, { ids: ['Q1', 'Q2'], extra: { warmup: true } });
+    fs.mkdirSync(manifest.neutralCwd, { recursive: true });
+    const tasks = plan(manifest);
+    const lines = [];
+    assert.equal(await runAll(manifest, tasks, { host, token: 't', ghReal: '/real/gh', jobs: 2, log: line => lines.push(line) }), 0);
+    const started = file => JSON.parse(fs.readFileSync(file, 'utf8')).started;
+    const firstRun = Math.min(...tasks.map(task => started(path.join(runPath(manifest, 1, task.set, task.id, task.arm), 'result.json'))));
+    for (const arm of Object.keys(manifest.arms)) {
+      const warm = path.join(passPath(manifest, 1), 'warmup', arm, 'result.json');
+      assert.ok(fs.existsSync(warm), `${arm} warmed up`);
+      assert.ok(started(warm) <= firstRun, `${arm} warmed up before the first run`);
+      assert.ok(!fs.existsSync(runPath(manifest, 1, 'warmup', arm, arm)), 'a warm-up is not stored as a run');
+    }
+    assert.equal(lines.filter(line => line.includes(' warmup ')).length, Object.keys(manifest.arms).length);
+    // Nothing left to run: no session, warm-up included.
+    lines.length = 0;
+    assert.equal(await runAll(manifest, tasks, { host, token: 't', ghReal: '/real/gh', jobs: 2, log: line => lines.push(line) }), 0);
+    assert.ok(lines.every(line => line.endsWith(' skip')));
   } finally {
     cleanup();
   }
@@ -80,6 +142,8 @@ if (home) {
 }
 console.log(JSON.stringify({ type: 'system', subtype: 'init', tools: [] }));
 console.log(JSON.stringify({ type: 'result', result: 'answer from ' + process.env.RUN_ID + ' in ' + (home ?? 'no home'), num_turns: 1, total_cost_usd: 0.01, usage: {} }));
+// A follow-up turn the host starts on its own after the answer: it must not replace the answer.
+console.log(JSON.stringify({ type: 'result', result: 'follow-up', num_turns: 2, total_cost_usd: 0.02, usage: {} }));
 `);
     fs.chmodSync(host, 0o755);
     const manifest = roundIn(dir, { passes: 2, ids: ['Q1', 'Q2'] });
@@ -98,6 +162,8 @@ console.log(JSON.stringify({ type: 'result', result: 'answer from ' + process.en
       assert.equal(stored.rc, 0);
       assert.equal(stored.pass, task.pass);
       assert.match(fs.readFileSync(path.join(out, 'answer.md'), 'utf8'), new RegExp(`answer from p${task.pass}-${task.name} `));
+      assert.equal(stored.result.total_cost_usd, 0.01);
+      assert.deepEqual(stored.laterResults.map(later => later.result), ['follow-up']);
       if (manifest.arms[task.arm].kind === 'mcp') assert.ok(stored.home.startsWith(manifest.scratch) && !fs.existsSync(stored.home));
     }
     const kept = runPath(manifest, 1, 's', 'Q1', 'tool');

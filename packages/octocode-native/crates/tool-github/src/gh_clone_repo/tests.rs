@@ -24,6 +24,7 @@ mod bench;
 mod concurrency;
 mod deployment;
 mod git_process;
+mod history;
 mod home;
 mod latency;
 mod lifecycle;

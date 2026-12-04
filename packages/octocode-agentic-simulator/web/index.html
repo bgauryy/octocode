@@ -260,6 +260,7 @@
                 >Ready task ordering<select data-policy="scheduler">
                   <option value="fifo">Declared order</option>
                   <option value="criticalPath">Critical path first</option>
+                  <option value="cacheAffinity">Warm prefix first</option>
                 </select></label
               ><label
                 >Pool dispatch<select data-policy="dispatcher">
@@ -1194,8 +1195,9 @@
             <div id="workflow-catalog" class="research-grid"></div>
           </section>
           <section id="evidence-panel" role="tabpanel" hidden>
-            <h2>Findings & primary artifacts</h2>
+            <h2>Findings, deliveries & primary artifacts</h2>
             <div id="findings"></div>
+            <div id="deliveries"></div>
             <div id="artifacts"></div>
           </section>
           <section id="trace-panel" role="tabpanel" hidden>
@@ -1276,7 +1278,7 @@
               </section>
             </div>
             <section class="panel">
-              <h3>Recorded OMP module probes</h3>
+              <h3>Recorded source module probes</h3>
               <p class="muted">
                 Pinned source; isolated imports; mocked settings/display
                 helpers. These observations do not validate the whole simulator.

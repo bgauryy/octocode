@@ -156,3 +156,91 @@ test('module composition rejects missing local task IDs rather than inventing un
     /Task id/
   );
 });
+
+test('module composition namespaces local reply and acknowledgement references', () => {
+  const reply = composeFlow({
+    name: 'Namespaced request and reply',
+    agents: [{ id: 'lead' }, { id: 'worker' }],
+    modules: [
+      {
+        id: 'work',
+        nodes: [
+          {
+            id: 'request',
+            type: 'message',
+            agent: 'lead',
+            to: 'worker',
+            replyRequired: true,
+          },
+          {
+            id: 'reply',
+            type: 'message',
+            agent: 'worker',
+            to: 'lead',
+            after: ['request'],
+            replyTo: 'request',
+            replyOutcome: 'completed',
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(reply.nodes[1].replyTo, 'work__request');
+  assert.equal(new Simulator(reply).run().status, 'complete');
+
+  const ack = composeFlow({
+    name: 'Namespaced acknowledgement',
+    agents: [{ id: 'lead' }, { id: 'worker' }],
+    modules: [
+      {
+        id: 'work',
+        nodes: [
+          {
+            id: 'notice',
+            type: 'message',
+            agent: 'lead',
+            to: 'worker',
+            requiresAck: true,
+          },
+          {
+            id: 'receipt',
+            type: 'ack',
+            agent: 'worker',
+            after: ['notice'],
+            acknowledges: ['notice'],
+          },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(ack.nodes[1].acknowledges, ['work__notice']);
+  assert.equal(new Simulator(ack).run().status, 'complete');
+
+  const pool = composeFlow({
+    name: 'Namespaced pool assignment',
+    agents: [{ id: 'a' }, { id: 'b' }],
+    modules: [
+      {
+        id: 'work',
+        nodes: [
+          {
+            id: 'dispatch',
+            type: 'llm',
+            agent: 'a',
+            agentPool: ['a', 'b'],
+            poolRelease: 'read',
+          },
+          {
+            id: 'read',
+            type: 'tool',
+            agent: 'a',
+            agentFrom: 'dispatch',
+            after: ['dispatch'],
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(pool.nodes[0].poolRelease, 'work__read');
+  assert.equal(pool.nodes[1].agentFrom, 'work__dispatch');
+});

@@ -38,7 +38,8 @@ export interface RequiredLspConfig {
 export interface RequiredOutputConfig {
   redactEmails: boolean;
   redactUuid: boolean;
-  mcpResult: "json" | "text";
+  minifyDefault: boolean;
+  mcpResult: "json" | "text" | "yaml";
 }
 
 export interface RequiredSecurityConfig {
@@ -240,7 +241,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "type": "boolean",
     "resolved": true,
     "credential": false,
-    "description": "Expose securityCheck through MCP: it asks OSV (api.osv.dev, operated by Google) about packages, sending each public package name and version it checks. Off, MCP leaves it out and sends nothing. The CLI always offers it, and a CLI call sends the package name to OSV only when you run it. Restart MCP after changing this setting.",
+    "description": "Expose securityCheck through MCP: it asks OSV (api.osv.dev, operated by Google) about packages, sending each public package name and version it checks, and deps.dev (api.deps.dev, operated by Google) for the OpenSSF Scorecard of a repository GitHub reports as public, sending its github.com/<owner>/<repo> name. Off, MCP leaves it out and sends nothing. The CLI always offers it, and a CLI call sends the package name to OSV only when you run it. Restart MCP after changing this setting.",
     "notes": "Home-only, so a repository can turn it off for MCP but cannot turn it on.",
     "env": {
       "name": "OCTOCODE_ENABLE_SECURITY",
@@ -364,13 +365,26 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "defaultValue": false
   },
   {
+    "path": "output.minifyDefault",
+    "section": "output",
+    "key": "minifyDefault",
+    "type": "boolean",
+    "resolved": true,
+    "credential": false,
+    "description": "false: a localFetch or ghGetFileContent read that omits view is served exact, to quote. true: it is minified instead: comments and spare whitespace stripped, source line numbers kept, and each such row says minified: true; a matchString read still searches the exact source and is served exact when minifying would change a match. view: content or compact always wins.",
+    "env": {
+      "name": "OCTOCODE_MINIFY_DEFAULT"
+    },
+    "defaultValue": false
+  },
+  {
     "path": "output.mcpResult",
     "section": "output",
     "key": "mcpResult",
     "type": "enum",
     "resolved": true,
     "credential": false,
-    "description": "Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{\"tool\",\"input\"}` call), which a client must not parse as JSON.",
+    "description": "Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{\"tool\",\"input\"}` call), which a client must not parse as JSON; yaml sends the JSON result's same tree as YAML, multi-line text as literal blocks without escapes.",
     "env": {
       "name": "OCTOCODE_MCP_RESULT",
       "normalize": "lower",
@@ -379,7 +393,8 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "defaultValue": "json",
     "values": [
       "json",
-      "text"
+      "text",
+      "yaml"
     ]
   },
   {
@@ -578,4 +593,4 @@ export const PROTECTED_KEY_NAMES = ["PATH","HOME","SHELL","USER","LOGNAME","PWD"
 export const HOME_TRUSTED_ENV_KEYS = ["TAVILY_BASE_URL","EXA_BASE_URL","SERPER_BASE_URL","DEEPSEEK_BASE_URL","OCTOCODE_GITHUB_CLIENT_ID","OCTOCODE_CARGO","GITHUB_API_URL","OCTOCODE_ENABLE_LOCAL","ALLOWED_PATHS","WORKSPACE_ROOT","OCTOCODE_GRAPH_HOME","OCTOCODE_TOOLS_PRESET","OCTOCODE_ENABLE_CLONE","OCTOCODE_ENABLE_SECURITY","OCTOCODE_ALLOW_PRIVATE_REGISTRY","OCTOCODE_LSP_AUTO_INSTALL","OCTOCODE_TRUST_PROJECT_LSP_CONFIG","OCTOCODE_LSP_TRUST_FETCHED_CODE","OCTOCODE_REDACT_EMAILS","OCTOCODE_REDACT_UUID","OCTOCODE_MCP_RESULT","OCTOCODE_CREDENTIAL_FILES","OCTOCODE_CACHE","OCTOCODE_STORAGE_MODE","OCTOCODE_CLONE_CACHE_LIMIT","OCTOCODE_TYPESAFE_KEY","OCTOCODE_TYPESAFE_HOST"] as const;
 /** Home-trusted switches a workspace may set only to this narrowing value. */
 export const WORKSPACE_NARROW_ONLY_ENV: Readonly<Record<string, string>> = {"OCTOCODE_ENABLE_LOCAL":"false","OCTOCODE_ENABLE_CLONE":"false","OCTOCODE_ENABLE_SECURITY":"false","OCTOCODE_LSP_TRUST_FETCHED_CODE":"false","OCTOCODE_REDACT_EMAILS":"true","OCTOCODE_REDACT_UUID":"true","OCTOCODE_CREDENTIAL_FILES":"withhold","OCTOCODE_CACHE":"false","OCTOCODE_STORAGE_MODE":"memory"};
-export const DEFAULT_CONFIG_VALUE: ResolvedConfigData = { "github": { "apiUrl": "https://api.github.com" }, "local": { "enabled": false, "allowedPaths": [], "workspaceRoot": undefined, "graphHome": undefined }, "tools": { "preset": "default", "enabled": null, "disabled": null, "enableClone": false, "enableSecurity": false }, "network": { "allowPrivateRegistry": false }, "lsp": { "autoInstall": "prompt", "trustProjectConfig": false, "trustFetchedCode": false, "prewarm": "targeted" }, "output": { "redactEmails": false, "redactUuid": false, "mcpResult": "json" }, "security": { "credentialFiles": "withhold" }, "storage": { "cache": true, "mode": "persistent", "cloneCacheLimit": "5GiB" }, "classification": { "apiHost": undefined, "model": undefined } };
+export const DEFAULT_CONFIG_VALUE: ResolvedConfigData = { "github": { "apiUrl": "https://api.github.com" }, "local": { "enabled": false, "allowedPaths": [], "workspaceRoot": undefined, "graphHome": undefined }, "tools": { "preset": "default", "enabled": null, "disabled": null, "enableClone": false, "enableSecurity": false }, "network": { "allowPrivateRegistry": false }, "lsp": { "autoInstall": "prompt", "trustProjectConfig": false, "trustFetchedCode": false, "prewarm": "targeted" }, "output": { "redactEmails": false, "redactUuid": false, "minifyDefault": false, "mcpResult": "json" }, "security": { "credentialFiles": "withhold" }, "storage": { "cache": true, "mode": "persistent", "cloneCacheLimit": "5GiB" }, "classification": { "apiHost": undefined, "model": undefined } };

@@ -41,6 +41,7 @@ async fn load_collection(
 }
 
 /// The provider data one pull-request read loaded.
+#[derive(Clone)]
 pub(super) struct PrLoads {
     pub(super) raw: Value,
     pub(super) files: Option<Loaded>,
@@ -290,14 +291,24 @@ pub(super) async fn load_pr(
         load_collection(
             source,
             wants.lists_commits(),
-            complete(|g| g.commits, map_graphql_commits),
+            if plan.needle.is_some() && !wants.has(Section::CommitFiles) && !wants.lists_files() {
+                None
+            } else {
+                complete(|g| g.commits, map_graphql_commits)
+            },
             &commits_path,
             spec(
                 MAX_PR_COMMIT_BATCHES,
                 gh_get_history_item_query::page(query),
-                false
+                plan.needle.is_some() && !wants.has(Section::CommitFiles) && !wants.lists_files(),
             ),
-            |_| true,
+            |entry| {
+                !(plan.needle.is_some() && !wants.has(Section::CommitFiles) && !wants.lists_files())
+                    || plan.needle.as_deref().is_none_or(|needle| {
+                        crate::gh_get_history_item::util::str_at(entry, "/commit/message")
+                            .is_some_and(|message| needle.matches(message))
+                    })
+            },
             context,
         ),
     )?;

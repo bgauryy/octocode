@@ -204,6 +204,16 @@ impl EdgeKind {
             _ => return None,
         })
     }
+    /// An edge a name binding resolves (a call, a use of a declaration, an
+    /// inheritance, a value passed): its confidence states how surely the
+    /// binding names the target. Imports resolve a module path and contains
+    /// a declaration, so theirs is structural.
+    pub(crate) fn is_binding(self) -> bool {
+        matches!(
+            self,
+            Self::Calls | Self::Uses | Self::Inherits | Self::Passes
+        )
+    }
     pub(crate) fn parse(value: &str) -> Option<Self> {
         Some(match value {
             "contains" => Self::Contains,

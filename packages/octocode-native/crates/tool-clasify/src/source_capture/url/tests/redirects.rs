@@ -56,7 +56,7 @@ fn at_most_five_redirects_are_followed() {
         .map(|n| format!("https://r.example.org/{n}"))
         .collect();
     let locations: Vec<&'static str> = (1..=6)
-        .map(|n| &*Box::leak(format!("/{n}").into_boxed_str()))
+        .map(|n| octocode_test_support::kept::<str>(format!("/{n}")))
         .collect();
     for n in 0..6 {
         fake = fake.status(&hops[n], 302, Some(locations[n]));

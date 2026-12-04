@@ -63,7 +63,7 @@ pub(in crate::gh_structure) fn traversal_from_git_tree(
             continue;
         };
         let depth = relative.split('/').filter(|part| !part.is_empty()).count();
-        if depth == 0 || depth > max_depth {
+        if depth == 0 {
             continue;
         }
         let path = if root.is_empty() {
@@ -75,17 +75,25 @@ pub(in crate::gh_structure) fn traversal_from_git_tree(
             "blob" => EntryKind::File,
             "tree" => EntryKind::Dir,
             "symlink" => EntryKind::Link,
+            // Past the depth, nothing is listed or named.
+            _ if depth > max_depth => continue,
             other => {
                 note_unlisted(&mut traversal, &path, other);
                 continue;
             }
         };
-        traversal.entries.push(TreeEntry {
+        let entry = TreeEntry {
             oid: file_oid(kind, entry.sha.as_deref()),
             path,
             kind,
             size: entry.size,
-        });
+        };
+        // Past the depth, an entry only counts under the folder above it.
+        if depth > max_depth {
+            traversal.deeper.push(entry);
+        } else {
+            traversal.entries.push(entry);
+        }
     }
     traversal
 }

@@ -5,7 +5,10 @@ import { permissionScenario } from '../src/permissions.mjs';
 const flow = (nodes, extra = {}) => ({
   version: 1,
   name: 'Boundary test',
-  agents: [{ id: 'a' }, { id: 'b' }],
+  agents: [
+    { id: 'a', grants: ['localRead', 'externalRead', 'write', 'egress'] },
+    { id: 'b', grants: ['localRead', 'externalRead', 'write', 'egress'] },
+  ],
   nodes,
   ...extra,
 });
@@ -35,6 +38,36 @@ test('hook allow and user approval cannot override a missing operation grant', (
   assert.equal(s.metrics.hookCalls, 0);
   assert.equal(s.findings[0].code, 'permission-denied');
 });
+
+test('omitted grants default to local-read only', () => {
+  const noGrants = flow(
+    [
+      {
+        id: 'read',
+        type: 'tool',
+        agent: 'a',
+        source: 'external',
+        tokens: 10,
+      },
+      { id: 'handoff', type: 'message', agent: 'a', to: 'b', tokens: 10 },
+      { id: 'write', type: 'action', agent: 'a', approved: true },
+    ],
+    {
+      agents: [
+        { id: 'a', scope: 'private-a' },
+        { id: 'b', scope: 'private-b' },
+      ],
+    }
+  );
+  const sim = new Simulator(noGrants).run();
+  assert.deepEqual(sim.flow.agents[0].grants, ['localRead']);
+  assert.equal(sim.metrics.tools, 0);
+  assert.equal(sim.metrics.actions, 0);
+  assert.ok(
+    sim.findings.filter(f => f.code === 'permission-denied').length >= 1
+  );
+});
+
 test('private model admission blocks before billing and local model boundary remains distinct', () => {
   const nodes = [
     {
@@ -113,6 +146,53 @@ test('post-tool denial cannot undo committed action, observer cannot block', () 
   ).run();
   assert.equal(observed.status, 'complete');
   assert.equal(observed.metrics.actions, 1);
+});
+
+test('post-tool denial preserves mutation invalidation after the effect commits', () => {
+  const s = new Simulator(
+    flow(
+      [
+        {
+          id: 'read',
+          type: 'tool',
+          agent: 'a',
+          tokens: 100,
+          evidence: ['old'],
+        },
+        {
+          id: 'check',
+          type: 'verify',
+          agent: 'a',
+          after: ['read'],
+          requires: ['old'],
+        },
+        {
+          id: 'write',
+          type: 'tool',
+          agent: 'a',
+          after: ['check'],
+          readOnly: false,
+          source: 'external',
+          tokens: 10,
+          evidence: ['new'],
+        },
+      ],
+      {
+        hooks: [
+          {
+            id: 'late',
+            phase: 'afterTool',
+            source: 'external',
+            decision: 'deny',
+          },
+        ],
+      }
+    )
+  ).run();
+  assert.equal(s.status, 'blocked');
+  assert.equal(s.worldVersion, 1);
+  assert.equal(s.verified.has('old'), false);
+  assert.deepEqual(s.artifacts.get('read').evidence, []);
 });
 test('hook error uses explicit failure policy and hook fees reconcile without double charging', () => {
   const nodes = [{ id: 'read', type: 'tool', agent: 'a', tokens: 100 }];

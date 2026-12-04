@@ -4,7 +4,7 @@
 use super::Expansion;
 use super::bfs::Walk;
 use super::caller_names::{ClassFacts, name_module_callers};
-use super::compact::{CALLER_PATH, call_items_payload};
+use super::compact::{CALLER_PATH, call_items_page, compact_calls};
 use super::importer_recovery::{ImporterRecovery, IncomingRecovery};
 use super::nodes::NodeKeys;
 use super::outcome::{
@@ -21,7 +21,7 @@ use crate::lsp_search::source::{SourceCache, item_uri_is_authorized};
 use crate::lsp_search::test_scope::{self, ScopeLeft};
 use crate::lsp_search::{LspSearchQuery, Op, cancellable, lsp_search_query};
 use octocode_engine::symbol_kind;
-use octocode_lsp::client::NativeLspClient;
+use octocode_lsp::client::{NativeLspClient, SnippetReadPolicy};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use serde_json::{Value, json};
@@ -108,13 +108,16 @@ async fn hierarchy_roots(
 
 /// One hierarchy request: the query, the scope its lexical scans search
 /// (and where the answer's files are recorded), the anchor, importer
-/// recovery for an incoming walk, and the characters a page may spend.
+/// recovery for an incoming walk, the characters a page may spend, and the
+/// read policy of the locations a `callers` page asks about its call sites
+/// ([`crate::lsp_search::through`]).
 pub(in crate::lsp_search) struct HierarchyRequest<'a> {
     pub(in crate::lsp_search) query: &'a LspSearchQuery,
     pub(in crate::lsp_search) scope: &'a Scope,
     pub(in crate::lsp_search) anchor: Position<'a>,
     pub(in crate::lsp_search) recovery: Option<ImporterRecovery<'a>>,
     pub(in crate::lsp_search) budget: usize,
+    pub(in crate::lsp_search) snippet_policy: &'a SnippetReadPolicy,
 }
 
 /// A call or type hierarchy walk from the anchor. With `recovery`, an
@@ -141,6 +144,7 @@ pub(in crate::lsp_search) async fn hierarchy(
         anchor,
         recovery,
         budget,
+        snippet_policy,
     } = request;
     let paths = sources.policy();
     let (roots, expansions) = hierarchy_roots(client, query, paths, anchor, cancel).await?;
@@ -201,6 +205,7 @@ pub(in crate::lsp_search) async fn hierarchy(
             .into_iter()
             .chain(anchor_answered),
     );
+    scope.cite_withheld(walks.iter().flat_map(|(_, walk)| &walk.withheld_files));
     if lsp_search_query::op(query) == Op::Callers {
         scope.answer_lines(
             true,
@@ -229,13 +234,45 @@ pub(in crate::lsp_search) async fn hierarchy(
             "pagination": octocode_runtime_base::response::pages::PageFacts::counted(0, 0, 0).to_value()
         })
     } else {
-        call_items_payload(
+        let mut row = call_items_page(
             query,
             &items,
             verified.as_ref().and_then(Importers::digest),
             budget,
             paths,
-        )
+        );
+        // A caller's call sites that reach a method through the interface or
+        // abstract method it implements say so, resolved for this page alone.
+        let dispatch = if lsp_search_query::op(query) == Op::Callers {
+            let anchors = roots
+                .iter()
+                .filter_map(|root| {
+                    let line = root.pointer("/selectionRange/start/line")?.as_u64()?;
+                    Some(crate::lsp_search::through::Place::of_uri(
+                        root.get("uri")?.as_str()?,
+                        u32::try_from(line).ok()?,
+                    ))
+                })
+                .collect();
+            crate::lsp_search::through::Dispatch::for_anchor(
+                (client, snippet_policy, cancel),
+                sources,
+                anchors,
+            )
+            .await?
+        } else {
+            None
+        };
+        if let Some(dispatch) = &dispatch {
+            let unresolved =
+                crate::lsp_search::through::mark_call_sites(&mut row, dispatch, sources).await;
+            octocode_runtime_base::response::paging::push_warnings(
+                &mut row,
+                crate::lsp_search::through::unresolved_warning(unresolved),
+            );
+        }
+        compact_calls(&mut row, &items, paths);
+        row
     };
     if let Some(note) = class_uses_warning(lsp_search_query::operation(query), &roots) {
         octocode_runtime_base::response::paging::push_warnings(&mut row, [note]);

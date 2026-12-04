@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 
+mod automatic;
 mod channels;
 mod fill;
 mod row_parts;

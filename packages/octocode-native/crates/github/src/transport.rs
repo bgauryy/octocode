@@ -78,6 +78,10 @@ pub struct RequestSpec {
     /// a second time ([`GitHubTransport::keep`]), and no continuation's
     /// evidence does either (`Journal::record_page`).
     kept_by_caller: bool,
+    /// A route GitHub answers with a redirect to a signed download on
+    /// another host (a job's log): that one redirect is followed, without
+    /// the token ([`Self::download`]).
+    download: bool,
 }
 impl RequestSpec {
     pub fn get(url: Url) -> Self {
@@ -90,6 +94,7 @@ impl RequestSpec {
             reads_pull_request: false,
             reads_objects: false,
             kept_by_caller: false,
+            download: false,
         }
     }
     pub(crate) fn graphql(url: Url, body: Value) -> Self {
@@ -102,6 +107,18 @@ impl RequestSpec {
             reads_pull_request: false,
             reads_objects: false,
             kept_by_caller: false,
+            download: false,
+        }
+    }
+
+    /// A read of a route GitHub redirects to a signed download URL on
+    /// another host: the redirect is followed once, and that request carries
+    /// no token (the URL's own signature grants it), so the credential never
+    /// leaves the API origin.
+    pub fn download(url: Url) -> Self {
+        Self {
+            download: true,
+            ..Self::get(url)
         }
     }
 

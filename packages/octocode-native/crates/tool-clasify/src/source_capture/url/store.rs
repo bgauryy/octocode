@@ -3,7 +3,8 @@
 use super::{Captured, Selection, SourceReader, capture_root};
 use crate::judgment::ClassificationError;
 use octocode_contract_types::{
-    ContentView, ErrorCode, LocalFetchQuery, LocalFetchQueryContentRanges, SourceLineRange,
+    ErrorCode, LocalFetchQuery, LocalFetchQueryContent0View, LocalFetchQueryContentRanges,
+    SourceLineRange,
 };
 use octocode_engine::num::saturating_u64;
 use octocode_runtime_base::id::ToolId;
@@ -115,7 +116,7 @@ impl<'a> Store<'a> {
                     .parse()
                     .map_err(|error| unreadable(format!("{error}")))?,
             ),
-            view: ContentView::Content,
+            view: Some(LocalFetchQueryContent0View::Content),
         };
         let read = octocode_runtime_base::response::result::Continuation::continued_query(
             LocalFetchQuery::from(read),

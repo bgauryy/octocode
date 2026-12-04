@@ -1,4 +1,4 @@
-// Run with: OMP_ROOT=/path/to/pinned/oh-my-pi bun test real-flow.test.ts
+// Run with: SOURCE_ROOT=/path/to/pinned/checkout bun test tests/source-probe.test.ts
 // Real source is imported unchanged. Only settings access and ASCII display helpers are mocked.
 import { test, expect, mock, afterAll } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -15,14 +15,14 @@ import { execFileSync } from 'node:child_process';
 import { Simulator } from '../src/engine.mjs';
 import { artifactFor } from '../src/context.mjs';
 import { policies } from '../src/schema.mjs';
-const root = process.env.OMP_ROOT;
-if (!root) throw new Error('OMP_ROOT must point to the pinned OMP checkout');
+const root = process.env.SOURCE_ROOT;
+if (!root) throw new Error('SOURCE_ROOT must point to the pinned checkout');
 const sha = execFileSync('git', ['rev-parse', 'HEAD'], {
   cwd: root,
   encoding: 'utf8',
 }).trim();
 if (sha !== '2e32ac5a8b436274a2b70de6c239714cc57a391b')
-  throw new Error(`Unexpected OMP revision: ${sha}`);
+  throw new Error(`Unexpected source revision: ${sha}`);
 const source = (file: string) =>
   path.join(root, 'packages/coding-agent/src', file);
 mock.module(source('session/settings.ts'), () => ({
@@ -32,7 +32,10 @@ mock.module(source('session/settings.ts'), () => ({
   },
   cfgSessionWarnCost: { get: () => undefined },
 }));
-mock.module('@oh-my-pi/pi-utils', () => ({
+const utilsPackage: string = JSON.parse(
+  await readFile(path.join(root, 'packages/utils/package.json'), 'utf8')
+).name;
+mock.module(utilsPackage, () => ({
   formatBytes: (n: number) => `${n}B`,
   materializeString: (s: string) => s,
   sanitizeText: (s: string) => s,
@@ -48,19 +51,19 @@ const { CostGate, guardStreamFn } = await import(
   source('session/cost-gate.ts')
 );
 const { OutputSink } = await import(source('tools/streaming-output.ts'));
-const results: any[] = [];
+const results: Record<string, unknown>[] = [];
 test('real CostGate admits two outstanding streams beyond the nominal cap; next call is refused', async () => {
-  const gate = new CostGate({ maxCost: 1 } as any, 0, () => {});
-  const completions: Array<(value: any) => void> = [];
+  const gate = new CostGate({ maxCost: 1 }, 0, () => {});
+  const completions: Array<(value: unknown) => void> = [];
   let calls = 0;
   const provider = () => {
     calls++;
     const response = new Promise(resolve => completions.push(resolve));
     return { result: () => response };
   };
-  const guarded = guardStreamFn(provider as any, () => gate);
-  const a = await guarded({} as any, {} as any),
-    b = await guarded({} as any, {} as any);
+  const guarded = guardStreamFn(provider, () => gate);
+  const a = await guarded({}, {}),
+    b = await guarded({}, {});
   expect(calls).toBe(2);
   expect(gate.spent).toBe(0);
   completions[0]({ usage: { cost: { total: 0.75 } } });
@@ -69,9 +72,7 @@ test('real CostGate admits two outstanding streams beyond the nominal cap; next 
   await Promise.resolve();
   expect(gate.spent).toBe(1.5);
   expect(gate.check()).toBeDefined();
-  await expect(guarded({} as any, {} as any)).rejects.toThrow(
-    'Cost cap reached'
-  );
+  await expect(guarded({}, {})).rejects.toThrow('Cost cap reached');
   expect(calls).toBe(2);
   const model = new Simulator({
     version: 1,
@@ -105,7 +106,7 @@ test('real CostGate admits two outstanding streams beyond the nominal cap; next 
   });
 });
 test('real OutputSink loses a middle sentinel under a finite cap and retains it when cap is zero', async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'omp-source-probe-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'source-probe-'));
   const sentinel = 'DECISIVE_EVIDENCE';
   const payload =
     'H'.repeat(250) + sentinel + 'T'.repeat(250 - sentinel.length);
@@ -140,7 +141,7 @@ test('real OutputSink loses a middle sentinel under a finite cap and retains it 
         observed: `${payload.length} source bytes; ${summary.artifactElidedBytes ?? 0} omitted; sentinel ${survived ? 'retained' : 'absent'}`,
         verdict: cap
           ? 'Refuted: valid handle points to a lossy sample'
-          : 'Refuted: OMP uses zero for unlimited capture',
+          : 'Refuted: the source uses zero for unlimited capture',
         sourceBytes: payload.length,
         capBytes: cap,
         omittedBytes: summary.artifactElidedBytes ?? 0,
@@ -155,7 +156,7 @@ test('real OutputSink loses a middle sentinel under a finite cap and retains it 
   }
 });
 test('real OutputSink file-open failure suppresses its artifact handle', async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'omp-capture-failure-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'capture-failure-'));
   try {
     const sink = new OutputSink({
       spillThreshold: 32,
@@ -196,12 +197,12 @@ afterAll(async () => {
     )
   );
   await writeFile(
-    new URL('omp-source-results.json', scratch),
-    JSON.stringify(
+    new URL('source-probe-results.json', scratch),
+    `${JSON.stringify(
       {
         commit: sha,
         scope:
-          'Isolated unmodified OMP modules; settings and ASCII presentation dependencies mocked; no provider calls',
+          'Isolated unmodified source modules; settings and ASCII presentation dependencies mocked; no provider calls',
         mapping:
           '500 ASCII bytes mapped to 500 abstract simulator units for retention only; not a tokenizer equivalence',
         hashes,
@@ -209,6 +210,6 @@ afterAll(async () => {
       },
       null,
       2
-    ) + '\n'
+    )}\n`
   );
 });

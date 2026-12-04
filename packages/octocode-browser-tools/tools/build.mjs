@@ -84,12 +84,12 @@ const runtime = await build({
     js: "import { createRequire as bundleRequire } from 'node:module'; const require = bundleRequire(import.meta.url);",
   },
 });
-const files = new Map([
-  ...[...compiled.outputFiles, ...runtime.outputFiles].map(file => [
+const files = new Map(
+  [...compiled.outputFiles, ...runtime.outputFiles].map(file => [
     file.path,
     file.contents,
-  ]),
-]);
+  ])
+);
 // Engines need the authored discovery/limit data, not the complete schema runtime.
 files.set(
   join(dist, 'engine/chrome-contract.mjs'),

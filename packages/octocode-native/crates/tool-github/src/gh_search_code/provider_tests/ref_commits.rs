@@ -262,7 +262,7 @@ async fn path_only_rows_name_their_indexed_commit() {
     };
     Mock::given(method("GET"))
         .and(path("/api/v3/search/code"))
-        .and(wiremock::matchers::query_param("q", "app repo:a/b in:path"))
+        .and(super::Terms("app repo:a/b in:path"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "total_count":2,"incomplete_results":false,
             "items":[item("app.rs", SHA), item("app_test.rs", SHA)]
@@ -271,7 +271,7 @@ async fn path_only_rows_name_their_indexed_commit() {
         .await;
     Mock::given(method("GET"))
         .and(path("/api/v3/search/code"))
-        .and(wiremock::matchers::query_param("q", "lib repo:a/b in:path"))
+        .and(super::Terms("lib repo:a/b in:path"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "total_count":2,"incomplete_results":false,
             "items":[item("lib.rs", SHA), item("lib_test.rs", other)]

@@ -2,7 +2,7 @@
 
 The agent brainstorms options for a decision or tries to refute a plan. It searches for and against each claim, checks every quote on its source page, and recommends one option. Each answer shows a confidence level, the strongest objection and the cheapest next test. The agent's instructions are in [SKILL.md](SKILL.md).
 
-Use it for: "brainstorm ways to cut CI time", "challenge our move to Kafka", "which of these libraries is best supported?". For one fact, just ask. For a choice inside your own code, use `octocode-engineer`.
+Use it for: "brainstorm ways to cut CI time", "challenge our move to Kafka", "form hypotheses for this regression", "prove this claim", "which of these libraries is best supported?". For one fact, just ask. For a choice inside your own code, use `octocode-engineer`.
 
 ## Install
 
@@ -52,8 +52,10 @@ To send a vendor's requests through your own gateway, set `TAVILY_BASE_URL`, `EX
 
 ## What you get
 
-- **The answer:** a recommendation, a table of the deciding claims (`proven`, `contradicted` or `unresolved`, with sources on each side), the strongest objection, the next test and the gaps left open.
-- **Working files:** `<project>/.octocode/tmp/octocode-brainstorming/<run>/` holds the plan, the evidence ledgers and downloads. Safe to delete.
+- **The answer:** a recommendation, a table of the deciding claims (`supported`, `contradicted` or `unresolved`, with sources on each side), the strongest objection, the next test and the gaps left open.
+- **Hypothesis testing:** competing explanations, discriminating predictions, controls, falsifiers and explicit inconclusive outcomes; surviving alternatives remain visible.
+- **Proof protocols:** the [menu](references/proof-protocols.md#protocol-menu) selects formal proof, reproducible demonstration, causal/statistical testing or independent corroboration according to the claim. Each argument states its evidence, assumptions and limits.
+- **Working files:** `<project>/.octocode/tmp/octocode-brainstorming/<run>/` holds the plan, preserved protocol snapshots, source ledgers, raw POC results and downloads. Safe to delete after the result no longer needs them.
 - **Saved report:** `<project>/.octocode/octocode-brainstorming/<date>-<slug>.md`, when you ask for one. View your saved reports as HTML with `node <skill-folder>/scripts/render-report.mjs <project>/.octocode --open`.
 
 ## Troubleshooting
@@ -80,7 +82,7 @@ Each script takes `--help`.
 | `read-page.mjs` | Finds phrases on a page, so quotes are copied exactly. |
 | `verify-claims.mjs` | Checks that each quote is on its page. |
 | `fetch-asset.mjs` | Shows a download plan, then saves PDF or data evidence once approved. |
-| `pool-options.mjs`, `research-tree.mjs` | Merge options; check the research plan and its coverage. |
+| `pool-options.mjs`, `research-tree.mjs` | Count option novelty; validate hypothesis protocols/revisions/POC records and list unresolved claims with their next checks. |
 | `render-report.mjs`, `residue-scan.mjs` | Render reports as HTML; find tool leftovers in a draft. |
 
 Maintainers: this folder's `package.json` builds `scripts/keys.mjs` from `@octocodeai/config` (`yarn build`). Edit `src/keys.mjs`, not the built file. Run `yarn test` to test.

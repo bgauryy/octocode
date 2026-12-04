@@ -163,6 +163,11 @@ pub struct Scope {
     /// Canonical files the language server's answer covers (listed, or
     /// verified as importers), recorded by the operation.
     answered: Mutex<BTreeSet<String>>,
+    /// Canonical files the answer cites whose text the read policy withheld
+    /// (outside its roots, withheld by name, or gone when the answer was
+    /// read): they cover nothing, but one removed while the page ran
+    /// unsettles its revision ([`Self::cited_removed`]).
+    withheld_citations: Mutex<BTreeSet<String>>,
     /// How a text-scan file uses a symbol (in code, only in comments or
     /// strings, or out of the declaration's reach), by symbol and canonical
     /// path; see [`Self::text_only_files`].
@@ -228,6 +233,7 @@ impl Scope {
             question: std::sync::OnceLock::new(),
             walked: Mutex::new(None),
             answered: Mutex::new(BTreeSet::new()),
+            withheld_citations: Mutex::new(BTreeSet::new()),
             code_uses: Arc::new(Mutex::new(HashMap::new())),
             site: Mutex::new(None),
             reach: Arc::new(Mutex::new(None)),
@@ -335,6 +341,12 @@ impl Scope {
                 .fetch_add(found.1.len(), std::sync::atomic::Ordering::Relaxed);
         }
         Ok(found)
+    }
+
+    /// The key of the canonical file `path` in this scope's fingerprint
+    /// entries.
+    pub(super) fn entry_key(&self, path: &str) -> String {
+        fingerprint::entry_key(Path::new(&self.root), Path::new(path))
     }
 
     /// The directories the fingerprint walk covers whole.

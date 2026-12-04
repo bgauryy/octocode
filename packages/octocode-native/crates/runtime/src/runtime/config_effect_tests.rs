@@ -479,3 +479,76 @@ async fn credential_files_setting_opens_local_reads_only() {
 }
 
 mod graph_home;
+
+/// A Rust file with a comment line and spare spaces: minified, the comment
+/// and the spaces after commas go, and a match in the comment is served
+/// exact.
+const MINIFY_SOURCE: &str = "// TODO: tidy\nfn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
+
+/// `output.minifyDefault` states the view of a localFetch read that leaves
+/// it out: on, the row is minified and says so; off, it is exact. A stated
+/// view wins either way, and a matchString read whose match minifying would
+/// drop is exact.
+#[tokio::test]
+async fn minify_default_states_the_view_of_local_reads_that_leave_it_out() {
+    let home = tempfile::tempdir().expect("home");
+    let cwd = tempfile::tempdir().expect("cwd");
+    std::fs::write(cwd.path().join("lib.rs"), MINIFY_SOURCE).expect("file");
+    let read = |minify: bool, row: Value| {
+        let rc = json!({"output":{"minifyDefault":minify}});
+        let runtime = runtime(home.path(), cwd.path(), &rc);
+        async move { data(&call(&runtime, "localFetch", row).await).clone() }
+    };
+    let on = read(true, json!({"path": "lib.rs"})).await;
+    assert_eq!(on["minified"], json!(true), "{on}");
+    assert!(!on.to_string().contains("TODO"), "{on}");
+    let off = read(false, json!({"path": "lib.rs"})).await;
+    assert!(off.get("minified").is_none(), "{off}");
+    assert_eq!(
+        off["content"],
+        json!("1\t// TODO: tidy\n2\tfn add(a: i32, b: i32) -> i32 {\n3\t    a + b\n4\t}\n"),
+        "{off}"
+    );
+    let stated = read(true, json!({"path": "lib.rs", "view": "content"})).await;
+    assert!(stated.get("minified").is_none(), "{stated}");
+    let stated = read(false, json!({"path": "lib.rs", "view": "compact"})).await;
+    assert_eq!(stated["minified"], json!(true), "{stated}");
+    let code = read(true, json!({"path": "lib.rs", "matchString": ["a + b"]})).await;
+    assert_eq!(code["minified"], json!(true), "{code}");
+    let comment = read(true, json!({"path": "lib.rs", "matchString": ["TODO"]})).await;
+    assert!(comment.get("minified").is_none(), "{comment}");
+    assert!(comment.to_string().contains("// TODO: tidy"), "{comment}");
+}
+
+/// The same setting states the view of a ghGetFileContent read.
+#[tokio::test]
+async fn minify_default_states_the_view_of_github_reads_that_leave_it_out() {
+    use base64::Engine as _;
+    let server = MockServer::builder().start().await;
+    let sha = "2222222222222222222222222222222222222222";
+    octocode_test_support::mock_http::list_in_trees(&server, "o", "r", "lib.rs").await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/contents/lib.rs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "type":"file","encoding":"base64","sha":"3333333333333333333333333333333333333333",
+            "content":base64::engine::general_purpose::STANDARD.encode(MINIFY_SOURCE)})))
+        .mount(&server)
+        .await;
+    let home = tempfile::tempdir().expect("home");
+    let cwd = tempfile::tempdir().expect("cwd");
+    let api = format!("{}/api/v3", server.uri());
+    let read = |minify: bool| {
+        let rc = json!({"github":{"apiUrl":api},"output":{"minifyDefault":minify}});
+        let runtime = runtime(home.path(), cwd.path(), &rc);
+        async move {
+            let row = json!({"owner":"o","repo":"r","path":"lib.rs","ref":sha});
+            data(&call(&runtime, "ghGetFileContent", row).await).clone()
+        }
+    };
+    let on = read(true).await;
+    assert_eq!(on["minified"], json!(true), "{on}");
+    assert!(!on.to_string().contains("TODO"), "{on}");
+    let off = read(false).await;
+    assert!(off.get("minified").is_none(), "{off}");
+    assert!(off.to_string().contains("// TODO: tidy"), "{off}");
+}

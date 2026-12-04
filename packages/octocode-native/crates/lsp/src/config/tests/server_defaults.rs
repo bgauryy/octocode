@@ -61,6 +61,13 @@ fn user_rust_analyzer_options_win_over_headless_defaults() {
         Some(&json!(false))
     );
     assert_eq!(options.pointer("/checkOnSave"), Some(&json!(false)));
+    assert_eq!(
+        options.pointer("/cargo/targetDir"),
+        Some(&json!(super::super::defaults::rust_analyzer_target_dir(
+            &root,
+            &root.to_string_lossy()
+        )))
+    );
 }
 
 /// tsgo runs `npm install` for an inferred project unless a

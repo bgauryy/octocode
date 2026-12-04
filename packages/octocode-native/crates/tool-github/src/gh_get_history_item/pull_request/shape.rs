@@ -65,6 +65,34 @@ pub(in crate::gh_get_history_item) struct ShapedPr {
     pub(in crate::gh_get_history_item) notes: Vec<String>,
 }
 
+/// `query` with the head files its `matchString` hunks widen from, read
+/// once ([`head_sources`]) for every shaping of the loaded page, or `query`
+/// itself when no patch is widened.
+pub(super) async fn widened(
+    source: &Source<'_>,
+    query: &HistoryItemRequest,
+    context: &RequestContext,
+    wants: &Sections,
+    plan: &PrPlan,
+    loads: &PrLoads,
+) -> HistoryItemRequest {
+    let sources = match &loads.files {
+        Some(loaded) if wants.has(Section::Patches) => {
+            head_sources(source, query, context, &loads.raw, loaded, plan).await
+        }
+        _ => None,
+    };
+    match sources {
+        Some(sources) => HistoryItemRequest {
+            head_sources: Some(std::sync::Arc::new(sources)),
+            ..query.clone()
+        },
+        None => query.clone(),
+    }
+}
+
+/// The pull request's row from its loads, under `query` as [`widened`]
+/// widened it.
 pub(super) async fn shape_pr(
     source: &Source<'_>,
     query: &HistoryItemRequest,
@@ -81,7 +109,6 @@ pub(super) async fn shape_pr(
         reviews,
         commits,
     } = loads;
-    let patches = wants.has(Section::Patches);
     let needle = plan.needle.as_deref();
     let mut body_drops = Vec::new();
     let humans = plan.humans;
@@ -91,24 +118,15 @@ pub(super) async fn shape_pr(
     let mut row = pr_metadata(&raw, query);
     let mut pagination = Map::new();
     if wants.has(Section::Body) {
-        shape_body(&mut row, &mut pagination, &raw, query);
+        shape_body(
+            &mut row,
+            &mut pagination,
+            &raw,
+            query,
+            needle,
+            &mut body_drops,
+        );
     }
-    let widened;
-    let query = match &files {
-        Some(loaded) if patches => {
-            match head_sources(source, query, context, &raw, loaded, plan).await {
-                Some(sources) => {
-                    widened = HistoryItemRequest {
-                        head_sources: Some(std::sync::Arc::new(sources)),
-                        ..query.clone()
-                    };
-                    &widened
-                }
-                None => query,
-            }
-        }
-        _ => query,
-    };
     let file_outcome = files.map_or_else(FileOutcome::default, |loaded| {
         shape_files_section(&mut row, &mut pagination, loaded, &raw, query, wants, plan)
     });
@@ -129,7 +147,30 @@ pub(super) async fn shape_pr(
     }
     review_bodies.attach(Axis::ReviewBody, &mut pagination);
     let mut commit_file_pages = Vec::new();
-    if let Some(loaded) = commits {
+    if let Some(mut loaded) = commits {
+        if let Some(needle) =
+            needle.filter(|_| !wants.has(Section::CommitFiles) && !wants.lists_files())
+        {
+            let before = loaded.items.len();
+            loaded.items.retain(|item| {
+                crate::gh_get_history_item::util::str_at(item, "/commit/message")
+                    .is_some_and(|message| needle.matches(message))
+            });
+            let dropped = before.saturating_sub(loaded.items.len());
+            if dropped > 0 {
+                let noun = if loaded.state.exhausted {
+                    "commits"
+                } else {
+                    "commits scanned so far"
+                };
+                body_drops.push(super::super::filter::match_dropped_warning(
+                    dropped,
+                    before,
+                    noun,
+                    "commit message",
+                ));
+            }
+        }
         let listed = loaded.state.skipped.saturating_add(loaded.items.len());
         let state = loaded.state;
         commit_file_pages = shape_pr_commits(
@@ -140,6 +181,7 @@ pub(super) async fn shape_pr(
             loaded.state,
             query,
             context,
+            &mut body_drops,
         )
         .await?;
         let total = raw
@@ -183,10 +225,27 @@ fn shape_body(
     pagination: &mut Map<String, Value>,
     raw: &Value,
     query: &HistoryItemRequest,
+    needle: Option<&crate::gh_get_history_item::matcher::Matcher>,
+    body_drops: &mut Vec<String>,
 ) {
     let body = raw.get("body").and_then(Value::as_str).unwrap_or("");
-    let (text, page) = paginate_text(body, gh_get_history_item_query::char_offset(query), None);
+    if let Some(needle) = needle
+        && !needle.matches(body)
+    {
+        body_drops.push(super::super::filter::match_dropped_warning(
+            1,
+            1,
+            "body",
+            "body line",
+        ));
+        return;
+    }
+    let (view, full_chars) = super::super::body_match::matched_view(body, query);
+    let (text, page) = paginate_text(&view, gh_get_history_item_query::char_offset(query), None);
     row["body"] = json!(text);
+    if let Some(full) = full_chars {
+        row["fullBodyChars"] = json!(full);
+    }
     pagination.insert(Axis::Body.key().into(), page);
 }
 

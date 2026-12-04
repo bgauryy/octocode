@@ -125,6 +125,10 @@ pub(super) fn shape(
         HistoryOperation::PullRequest => pull_requests(query, &items, paging, terms),
         HistoryOperation::Issue => issues(query, &items, paging, terms),
         HistoryOperation::Commit => commits(query, items, paging),
+        // Shaped by their own modules; never a provider search page.
+        HistoryOperation::WorkflowRun | HistoryOperation::Alert | HistoryOperation::Diff => {
+            json!({})
+        }
     };
     if !warnings.is_empty() {
         value["warnings"] = json!(warnings);
@@ -463,7 +467,9 @@ fn disclose_provider_limits(
     let subject = match gh_search_history_query::operation(query) {
         HistoryOperation::PullRequest => "pull request",
         HistoryOperation::Issue => "issue",
-        HistoryOperation::Commit => "commit",
+        HistoryOperation::Commit | HistoryOperation::Diff => "commit",
+        HistoryOperation::WorkflowRun => "workflow run",
+        HistoryOperation::Alert => "alert",
     };
     apply_partial(
         value,

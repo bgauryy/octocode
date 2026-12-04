@@ -11,6 +11,8 @@ import {
   clippyArgs,
   collect,
   compare,
+  others,
+  plainBans,
   ratchetConfig,
   ratchetKey,
   rekey,
@@ -18,6 +20,7 @@ import {
   serialize,
   shrink,
 } from './rust-lint.mjs';
+import { NATIVE } from './rust-quality.mjs';
 
 const record = (code, message, file, line = 1, kind = ['lib']) => ({
   reason: 'compiler-message',
@@ -132,11 +135,46 @@ test('the file is stable: sorted keys and a note', () => {
   assert.match(serialize({}), /only shrink/);
 });
 
-test('the ratchet config keeps clippy.toml settings and replaces only its bans', () => {
+test("the ratchet config keeps clippy.toml's settings and bans and adds its own", () => {
   const base = 'a = 1\ndisallowed-methods = [\n    { path = "x" },\n]\nb = 2\n';
   assert.equal(
-    ratchetConfig(base, 'disallowed-methods = ["y"]\n'),
-    'a = 1\nb = 2\ndisallowed-methods = ["y"]\n'
+    ratchetConfig(base, 'disallowed-methods = [\n    { path = "y" },\n]\n'),
+    'a = 1\nb = 2\ndisallowed-methods = [\n    { path = "x" },\n    { path = "y" },\n]\n'
+  );
+  assert.deepEqual(plainBans(base), ['x']);
+  assert.deepEqual(plainBans('a = 1\n'), []);
+});
+
+test('a call clippy.toml bans fails in any target; a ratchet-only ban does not', () => {
+  const diagnostic = (code, message) => {
+    const made = record(code, message, 'crates/io/src/tests.rs', 1, ['test']);
+    return {
+      ...made,
+      message: { ...made.message, level: 'warning', rendered: message },
+    };
+  };
+  const leak = 'use of a disallowed method `alloc::boxed::Box::leak`';
+  const records = [
+    diagnostic('clippy::disallowed_methods', leak),
+    diagnostic('clippy::disallowed_methods', SLEEP),
+    diagnostic('clippy::string_slice', 'slice'),
+    diagnostic('clippy::needless_return', 'return'),
+  ];
+  assert.deepEqual(others(records, ['alloc::boxed::Box::leak']), [
+    leak,
+    'return',
+  ]);
+  assert.deepEqual(others(records, []), ['return']);
+});
+
+test('no path is banned in both clippy.toml and clippy-ratchet.toml', () => {
+  const [plain, ratchet] = ['clippy.toml', 'clippy-ratchet.toml'].map(file =>
+    plainBans(fs.readFileSync(path.join(NATIVE, file), 'utf8'))
+  );
+  assert.ok(plain.length > 0 && ratchet.length > 0);
+  assert.deepEqual(
+    plain.filter(item => ratchet.includes(item)),
+    []
   );
 });
 

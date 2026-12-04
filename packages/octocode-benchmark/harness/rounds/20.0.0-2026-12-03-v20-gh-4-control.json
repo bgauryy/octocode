@@ -1,0 +1,100 @@
+{
+  "round": "20.0.0-2026-12-03-v20-gh-4-control",
+  "passes": 1,
+  "jobs": 6,
+  "campaign": "~/octocode-bench-20261202/campaign-v20-gh-4-control",
+  "scratch": "~/octocode-bench-20261202/scratch",
+  "neutralCwd": "~/octocode-bench-20261202/neutral-v20-gh-4-control",
+  "clones": "~/octocode-bench-20261202/clones",
+  "models": {
+    "runner": "claude-sonnet-5-5",
+    "judge": "claude-opus-5-5"
+  },
+  "timeouts": {
+    "runSeconds": 900,
+    "judgeSeconds": 1500
+  },
+  "pins": {
+    "v20": {
+      "path": "~/octocode-bench-20261202/v20-7/node_modules/octocode-mcp/out/octocode-mcp",
+      "sha256": "b0c122b90c90b2866e25424fcd136001254850e6cca29fec7fccfc97017e5de1"
+    },
+    "v20prev": {
+      "path": "~/octocode-bench-20261202/v20-3/node_modules/octocode-mcp/out/octocode-mcp",
+      "sha256": "beb91289117b3ff114e31ac0022e86a1d20f0da42eb4a86192960634e72ec998"
+    }
+  },
+  "arms": {
+    "v20prev": {
+      "kind": "mcp",
+      "pin": "v20prev",
+      "instruction": "Answer using only your Octocode tools. Cite the repository, file, line and commit SHA behind each claim.",
+      "server": {
+        "command": "/Users/bgaryy/octocode-bench-20261202/v20-3/node_modules/.bin/octocode-mcp",
+        "args": [
+          "mcp"
+        ],
+        "env": {
+          "HOME": "{home}",
+          "DISABLE_TOOLS": "artifactSearch"
+        }
+      }
+    },
+    "v20exact": {
+      "kind": "mcp",
+      "pin": "v20",
+      "instruction": "Answer using only your Octocode tools. Cite the repository, file, line and commit SHA behind each claim.",
+      "server": {
+        "command": "/Users/bgaryy/octocode-bench-20261202/v20-7/node_modules/.bin/octocode-mcp",
+        "args": [
+          "mcp"
+        ],
+        "env": {
+          "HOME": "{home}",
+          "DISABLE_TOOLS": "artifactSearch",
+          "OCTOCODE_MINIFY_DEFAULT": "false"
+        }
+      }
+    }
+  },
+  "sets": {
+    "gh": {
+      "questions": "packages/octocode-benchmark/questions/github",
+      "ids": "Q1-Q30",
+      "arms": {
+        "v20prev": "all",
+        "v20exact": "all"
+      }
+    },
+    "wf": {
+      "questions": "packages/octocode-benchmark/questions/workflows",
+      "ids": "W2-W5",
+      "arms": {
+        "v20prev": "all",
+        "v20exact": "all"
+      }
+    }
+  },
+  "groups": {
+    "github": {
+      "set": "gh"
+    },
+    "workflows-github": {
+      "set": "wf",
+      "ids": "W2-W5"
+    }
+  },
+  "compare": [
+    [
+      "v20exact",
+      "v20prev"
+    ]
+  ],
+  "judge": {
+    "arms": [
+      "v20prev",
+      "v20exact"
+    ]
+  },
+  "warmup": true
+}

@@ -89,30 +89,35 @@ async fn shared_walk_filters_select_the_same_files_in_text_structure_and_ast() {
         query["exclude"] = json_fixture(r#"["**/drop.rs", "src/nested/**"]"#);
         let result = call(&runtime, tool, query).await.expect("filtered walk");
         let data = row_data(&result);
-        let paths = data["files"]
-            .as_array()
-            .expect("files")
-            .iter()
-            .flat_map(|row| {
-                if let Some(path) = row["path"].as_str() {
-                    vec![path.to_owned()]
-                } else {
-                    row["files"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|entry| {
-                            let entry = entry.as_str().expect("entry");
-                            let name = entry
-                                .strip_suffix(')')
-                                .and_then(|value| value.rsplit_once(" ("))
-                                .map_or(entry, |(name, _)| name);
-                            format!("{}/{name}", row["dir"].as_str().expect("dir"))
-                        })
-                        .collect()
-                }
-            })
-            .collect::<Vec<_>>();
+        let paths = if tool == "structureSearch" {
+            // A listing names its entries from its path.
+            crate::support::listed_paths(data, ".")
+        } else {
+            data["files"]
+                .as_array()
+                .expect("files")
+                .iter()
+                .flat_map(|row| {
+                    if let Some(path) = row["path"].as_str() {
+                        vec![path.to_owned()]
+                    } else {
+                        row["files"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|entry| {
+                                let entry = entry.as_str().expect("entry");
+                                let name = entry
+                                    .strip_suffix(')')
+                                    .and_then(|value| value.rsplit_once(" ("))
+                                    .map_or(entry, |(name, _)| name);
+                                format!("{}/{name}", row["dir"].as_str().expect("dir"))
+                            })
+                            .collect()
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
         assert_eq!(paths, ["src/keep.rs"], "{tool}: {data}");
     }
     runtime.close().await;

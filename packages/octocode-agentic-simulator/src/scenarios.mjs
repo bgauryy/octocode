@@ -67,10 +67,10 @@ export function scenario(kind = 'research', options = {}) {
     return validateFlow({
       version: 1,
       name: 'Memory lifecycle',
-      description: scenarios.find(s => s[0] === 'memory')[2],
+      description: scenarios.find(s => s[0] === 'memory')?.[2],
       agents: [
-        { id: 'lead', name: 'Researcher' },
-        { id: 'worker', name: 'Follow-up worker' },
+        { id: 'lead', name: 'Researcher', grants: ['localRead', 'write'] },
+        { id: 'worker', name: 'Follow-up worker', grants: ['localRead'] },
       ],
       nodes: [
         { id: 'ask', type: 'user', agent: 'lead', tokens: 200 },
@@ -143,8 +143,11 @@ export function scenario(kind = 'research', options = {}) {
     return validateFlow({
       version: 1,
       name: 'User & system events',
-      description: scenarios.find(s => s[0] === 'events')[2],
-      agents: [{ id: 'lead' }, { id: 'worker' }],
+      description: scenarios.find(s => s[0] === 'events')?.[2],
+      agents: [
+        { id: 'lead', grants: ['localRead'] },
+        { id: 'worker', grants: ['localRead'] },
+      ],
       nodes: [
         { id: 'ask', type: 'user', agent: 'lead', tokens: 300 },
         { id: 'plan', type: 'llm', agent: 'lead', after: ['ask'] },
@@ -225,6 +228,7 @@ export function scenario(kind = 'research', options = {}) {
       reserve: 1000,
       prefix: 1200,
       tools: 500,
+      grants: ['localRead'],
     },
   ];
   for (let i = 0; i < o.workers; i++)
@@ -235,6 +239,7 @@ export function scenario(kind = 'research', options = {}) {
       reserve: 1000,
       prefix: 1200,
       tools: 500,
+      grants: ['localRead'],
     });
   if (kind === 'review')
     agents.push({
@@ -244,6 +249,7 @@ export function scenario(kind = 'research', options = {}) {
       reserve: 1000,
       prefix: 1200,
       tools: 500,
+      grants: ['localRead'],
     });
   const nodes = [];
   const p = { ...policies };
@@ -368,6 +374,7 @@ export function scenario(kind = 'research', options = {}) {
     after: [kind === 'review' ? 'verifiedBrief' : 'verify'],
   });
   if (kind === 'recovery') {
+    agents[0].grants = ['localRead', 'write'];
     add({
       id: 'checkpoint',
       type: 'checkpoint',

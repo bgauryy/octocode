@@ -641,8 +641,42 @@ fn scan_chunk_lpt(scan: &FileScan<'_>, chunk: &[PathBuf]) -> Result<Vec<ScannedE
     let order = lpt_chunk_order(chunk);
     let slots: Vec<OnceLock<Result<ScannedEntry>>> =
         (0..chunk.len()).map(|_| OnceLock::new()).collect();
-    let next = AtomicUsize::new(0);
     let first_err = AtomicUsize::new(usize::MAX);
+    claim_in_order(workers, &order, |_, walk_idx| {
+        if walk_idx > first_err.load(Ordering::Relaxed) {
+            return;
+        }
+        let outcome = scan.file(&chunk[walk_idx]);
+        if outcome.is_err() {
+            first_err.fetch_min(walk_idx, Ordering::Relaxed);
+        }
+        let _ = slots[walk_idx].set(outcome);
+    });
+
+    let mut reassembled = Vec::with_capacity(chunk.len());
+    for slot in slots {
+        match slot.into_inner() {
+            Some(Ok(entry)) => reassembled.push(entry),
+            Some(Err(err)) => return Err(err),
+            None => {}
+        }
+    }
+    if reassembled.len() != chunk.len() {
+        return Err(Error::new(
+            "structural chunk worker left a candidate unevaluated",
+        ));
+    }
+    Ok(reassembled)
+}
+
+/// Hand every walk index of `order` to `each(claim, walk_idx)` once, claimed
+/// one at a time in `order` (claim `n` takes `order[n]`) by `workers` threads
+/// of the large-stack pool. In tests each worker carries the caller's
+/// `UNFILTERED` flag.
+fn claim_in_order(workers: usize, order: &[usize], each: impl Fn(usize, usize) + Sync) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let next = AtomicUsize::new(0);
     #[cfg(test)]
     let carry_unfiltered = unfiltered();
 
@@ -665,32 +699,12 @@ fn scan_chunk_lpt(scan: &FileScan<'_>, chunk: &[PathBuf]) -> Result<Vec<ScannedE
             UnfilteredGuard(false)
         };
 
-        while let Some(&walk_idx) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-            if walk_idx > first_err.load(Ordering::Relaxed) {
-                continue;
-            }
-            let outcome = scan.file(&chunk[walk_idx]);
-            if outcome.is_err() {
-                first_err.fetch_min(walk_idx, Ordering::Relaxed);
-            }
-            let _ = slots[walk_idx].set(outcome);
+        let mut claim = next.fetch_add(1, Ordering::Relaxed);
+        while let Some(&walk_idx) = order.get(claim) {
+            each(claim, walk_idx);
+            claim = next.fetch_add(1, Ordering::Relaxed);
         }
     });
-
-    let mut reassembled = Vec::with_capacity(chunk.len());
-    for slot in slots {
-        match slot.into_inner() {
-            Some(Ok(entry)) => reassembled.push(entry),
-            Some(Err(err)) => return Err(err),
-            None => {}
-        }
-    }
-    if reassembled.len() != chunk.len() {
-        return Err(Error::new(
-            "structural chunk worker left a candidate unevaluated",
-        ));
-    }
-    Ok(reassembled)
 }
 
 fn lpt_chunk_order(chunk: &[PathBuf]) -> Vec<usize> {

@@ -169,6 +169,21 @@ fn window_page(
     security: &impl ContentScan,
     cancel: &impl CancellationCheck,
 ) -> LocalFetchResult {
+    // Minifying needs the whole file: a compact read of a source this large
+    // is its exact window, as any source too large to lex is.
+    let exact;
+    let q = match local_fetch_query::view(q) {
+        ReadView::Compact => {
+            match local_fetch_query::updated(q, serde_json::json!({"view": "content"})) {
+                Ok(content) => {
+                    exact = content;
+                    &exact
+                }
+                Err(_) => q,
+            }
+        }
+        ReadView::Content | ReadView::Symbols => q,
+    };
     let len = meta.len();
     let kept = kept::current(q, path, meta, security);
     let source = Opened {

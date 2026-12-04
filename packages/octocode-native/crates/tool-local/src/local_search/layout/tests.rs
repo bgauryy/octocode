@@ -149,16 +149,29 @@ fn names_are_charged_as_the_declarations_the_reply_delivers() {
         source: None,
     };
     let outline = Outline::of(&source, "price-test/names.rs").expect("rust outline");
-    let FilePrice::Owners(owners) = FilePrice::of(&file, Some(&outline)) else {
+    let FilePrice::Owners(owners) = FilePrice::of(&file, Some(&outline), None) else {
         panic!("an outlined file is priced by its owners");
     };
-    let charged = owners.values().map(|owner| owner.full).sum::<usize>();
+    // Charged row by row, as one file entry lists them.
+    let mut listed = super::costs::Listed::default();
+    let charged = file
+        .matches
+        .iter()
+        .map(|m| {
+            listed.charge(
+                owners
+                    .get(&(m.line, m.byte_offset))
+                    .map_or(RowName::None, RowName::Owned),
+            )
+        })
+        .sum::<usize>();
 
     // The same rows as a page shows them, through the response stage.
     let root = std::path::Path::new("/price-test");
     let mut shown = vec![super::super::types::SearchFile {
         path: file.path.clone(),
         sorted_at: None,
+        ranked: None,
         match_keys: Vec::new(),
         declarations: Vec::new(),
         matches: Some(
@@ -209,14 +222,19 @@ fn names_are_charged_as_the_declarations_the_reply_delivers() {
         })
         .collect::<Vec<_>>();
     assert_eq!(keys.len(), names.len(), "{delivered}");
-    let sent = listed
-        .iter()
-        .map(|entry| octocode_engine::json_size::utf16_units(entry).expect("size") + 1)
-        .sum::<usize>()
-        + keys
-            .iter()
-            .map(|key| format!(",\"{key}\":").len())
-            .sum::<usize>();
+    // What the names add: the entry as delivered, less the entry without
+    // its declarations and its rows' indexes.
+    let mut bare = delivered.clone();
+    bare.as_object_mut()
+        .expect("entry")
+        .shift_remove("declarations");
+    for row in bare["matches"].as_array_mut().expect("rows") {
+        for key in ["enclosing", "declaration"] {
+            row.as_object_mut().expect("row").shift_remove(key);
+        }
+    }
+    let size = |value: &serde_json::Value| octocode_engine::json_size::utf16_units(value).expect("size");
+    let sent = size(delivered) - size(&bare);
     assert_eq!(charged, sent, "{delivered}");
 }
 
@@ -246,7 +264,16 @@ fn cut_page(
                     .matches
                     .iter()
                     .filter(|_| !nameless)
-                    .map(|m| ((m.line, m.byte_offset), Owner { full: 60 }))
+                    .map(|m| {
+                        (
+                            (m.line, m.byte_offset),
+                            Owner {
+                                listed: Box::new([(m.line, 56)]),
+                                enclosing: Some(0),
+                                declared: None,
+                            },
+                        )
+                    })
                     .collect();
                 (index, FilePrice::Owners(Arc::new(owners)))
             })
@@ -375,6 +402,7 @@ fn listed_file_chars_match_the_rendered_entry() {
                 let counted = matches!(view, View::CountMatches | View::CountLines);
                 let rendered = SearchFile {
                     sorted_at: None,
+                    ranked: None,
                     path: file.path.clone(),
                     declarations: Vec::new(),
                     matches: None,

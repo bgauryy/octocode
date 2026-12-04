@@ -163,19 +163,31 @@ pub(in crate::lsp_search) fn call_items_payload(
     budget: usize,
     paths: &PathPolicy,
 ) -> Value {
+    let mut row = call_items_page(query, items, salt, budget, paths);
+    compact_calls(&mut row, items, paths);
+    row
+}
+
+/// The page [`call_items_payload`] compacts: its edges under `matches`, cut
+/// on what their compact rows print as.
+pub(in crate::lsp_search) fn call_items_page(
+    query: &LspSearchQuery,
+    items: &[Value],
+    salt: Option<&str>,
+    budget: usize,
+    paths: &PathPolicy,
+) -> Value {
     let (sizes, reserve) = compact_call_sizes(items, paths);
     // A page that opens inside a file's run of calls repeats its file entry,
     // which the sizes charge only to the run's first call.
-    let mut row = salted_items_payload(
+    salted_items_payload(
         query,
         lsp_search_query::operation(query),
         json!(items),
         salt,
         budget.saturating_sub(reserve).max(1),
         |_| sizes,
-    );
-    compact_calls(&mut row, items, paths);
-    row
+    )
 }
 
 /// Characters each call edge costs a page as the compact row it prints as:
@@ -240,8 +252,12 @@ fn declaring_files<'a>(
     declared
 }
 
-/// One-based `(line, column)` call sites of an item.
-fn call_sites(item: &Value) -> Vec<(u64, Option<u64>)> {
+/// One call site of an item: its one-based `line` and `column`, and the
+/// declaration it reaches the anchor through ([`crate::lsp_search::through`]).
+type CallSite<'a> = (u64, Option<u64>, Option<&'a Value>);
+
+/// The call sites of an item.
+fn call_sites(item: &Value) -> Vec<CallSite<'_>> {
     item.get("fromRanges")
         .and_then(Value::as_array)
         .map(Vec::as_slice)
@@ -250,7 +266,7 @@ fn call_sites(item: &Value) -> Vec<(u64, Option<u64>)> {
         .filter_map(|range| {
             let line = range.get("line")?.as_u64()?;
             let column = range.get("column").and_then(Value::as_u64);
-            Some((line, column))
+            Some((line, column, range.get("through")))
         })
         .collect()
 }
@@ -259,7 +275,7 @@ fn call_sites(item: &Value) -> Vec<(u64, Option<u64>)> {
 fn call_row(
     node: &Value,
     item: &Value,
-    sites: &[(u64, Option<u64>)],
+    sites: &[CallSite<'_>],
     (path, declared_in): (&str, &str),
     declared: &HashMap<(String, u64), HashSet<String>>,
     paths: &PathPolicy,
@@ -296,9 +312,15 @@ fn call_row(
         Value::Array(
             sites
                 .iter()
-                .map(|(line, column)| match column {
-                    Some(column) => json!({"line": line, "column": column}),
-                    None => json!({"line": line}),
+                .map(|(line, column, through)| {
+                    let mut site = json!({"line": line});
+                    if let Some(column) = column {
+                        site["column"] = json!(column);
+                    }
+                    if let Some(through) = through {
+                        site["through"] = (*through).clone();
+                    }
+                    site
                 })
                 .collect(),
         ),

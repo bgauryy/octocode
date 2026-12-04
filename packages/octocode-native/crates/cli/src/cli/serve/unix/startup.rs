@@ -93,8 +93,82 @@ fn release_startup_stdio() -> std::io::Result<()> {
 pub(super) enum Unstarted {
     /// No server can serve it, and why: the call runs in process.
     Unavailable(String),
-    /// Ctrl-C while the server started.
+    /// OS sandbox policy blocks creating or binding a Unix domain socket:
+    /// run in process silently without spawning a child daemon.
+    SandboxBlocked,
+    /// Ctrl-C or MCP cancellation while the server started.
     Cancelled,
+}
+
+static UNIX_BIND_CAPABILITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static PROBE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Probe once per process whether OS sandbox policy denies binding a Unix
+/// socket inside an already owner-writable (`0o700`) directory. Never calls
+/// `listen()`, so concurrent child spawns cannot inherit an answering socket.
+pub(super) fn sandbox_blocks_unix_bind(socket: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::Ordering;
+
+    match UNIX_BIND_CAPABILITY.load(Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    let Some(dir) = socket.parent() else {
+        return false;
+    };
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if !meta.is_dir() || meta.permissions().mode() & 0o700 != 0o700 {
+        return false;
+    }
+    let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(".probe-{}-{seq}.sock", std::process::id()));
+    let name = probe.as_os_str().as_bytes();
+    // SAFETY: `sockaddr_un` is plain old data, valid when zeroed.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if name.len() >= address.sun_path.len() {
+        return false;
+    }
+    address.sun_family = libc::sa_family_t::try_from(libc::AF_UNIX).unwrap_or_default();
+    for (slot, byte) in address.sun_path.iter_mut().zip(name) {
+        *slot = libc::c_char::from_ne_bytes([*byte]);
+    }
+    let Ok(length) = libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr_un>()) else {
+        return false;
+    };
+    // SAFETY: `fd` is owned solely within this scope and never listens.
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            let blocked = matches!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::EPERM | libc::EACCES)
+            );
+            if blocked {
+                UNIX_BIND_CAPABILITY.store(2, Ordering::Relaxed);
+            }
+            return blocked;
+        }
+        let bound = libc::bind(fd, (&raw const address).cast(), length);
+        let error = std::io::Error::last_os_error();
+        if bound == 0 {
+            let _ = std::fs::remove_file(&probe);
+            libc::close(fd);
+            UNIX_BIND_CAPABILITY.store(1, Ordering::Relaxed);
+            false
+        } else {
+            libc::close(fd);
+            let blocked = matches!(error.raw_os_error(), Some(libc::EPERM | libc::EACCES));
+            if blocked {
+                UNIX_BIND_CAPABILITY.store(2, Ordering::Relaxed);
+            }
+            blocked
+        }
+    }
 }
 
 /// Start the server for `socket` in `workspace` and connect to it, or to
@@ -104,6 +178,9 @@ pub(super) async fn start(
     workspace: &Path,
     cancel: impl std::future::Future<Output = ()>,
 ) -> Result<tokio::net::UnixStream, Unstarted> {
+    if sandbox_blocks_unix_bind(socket) {
+        return Err(Unstarted::SandboxBlocked);
+    }
     let mut child = spawn_server(socket, workspace)
         .map_err(|error| Unstarted::Unavailable(format!("it did not launch: {error}")))?;
     // The child is not waited for once it answered: a ready server lives on

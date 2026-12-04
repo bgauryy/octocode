@@ -147,6 +147,57 @@ async fn a_tree_path_miss_is_kept_only_inside_a_proven_commit() {
     );
 }
 
+/// A plain contents `Not Found` at a SHA, while the repository answered, is
+/// GitHub's word that the commit exists (it says "No commit found" for an
+/// unknown SHA): it proves the commit for every miss of that request, so the
+/// tree a file read asked beside it (its folder, for a link on its path) is
+/// kept too. A missing file at a commit is asked once, however often its
+/// folder's tree is asked after it, in this call or the next.
+#[tokio::test]
+async fn a_proven_contents_miss_keeps_the_tree_miss_beside_it() {
+    let server = MockServer::start().await;
+    answering_repository(&server).await;
+    let sha = "e".repeat(40);
+    let tree_path = format!("{sha}:nope");
+    Mock::given(path(format!("/api/v3/repos/a/b/git/trees/{tree_path}")))
+        .respond_with(not_found())
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v3/repos/a/b/contents/nope/gone.md"))
+        .respond_with(not_found())
+        .mount(&server)
+        .await;
+    let (transport, endpoint, _) = keeping(&server);
+    let tree = || read(&endpoint, &["git", "trees", &tree_path]);
+    let file = || {
+        let mut spec = read(&endpoint, &["contents", "nope", "gone.md"]);
+        spec.url.query_pairs_mut().append_pair("ref", &sha);
+        spec
+    };
+    for _ in 0..2 {
+        let context = request("t");
+        transport
+            .execute(read(&endpoint, &[]), &context)
+            .await
+            .unwrap();
+        let missed = transport.execute(tree(), &context).await.unwrap_err();
+        assert_eq!(missed.kind, ProviderErrorKind::NotFound);
+        transport.execute(file(), &context).await.unwrap_err();
+        let again = transport.execute(tree(), &context).await.unwrap_err();
+        assert_eq!(again, missed);
+    }
+    let seen = requests(&server).await;
+    assert_eq!(
+        sends_to(&seen, &format!("/api/v3/repos/a/b/git/trees/{tree_path}")),
+        1,
+        "the tree miss is asked once"
+    );
+    assert_eq!(
+        sends_to(&seen, "/api/v3/repos/a/b/contents/nope/gone.md"),
+        1
+    );
+}
+
 /// A replayed answer is what GitHub said before, not now: it proves neither
 /// that the repository answers nor that the commit exists.
 #[tokio::test]

@@ -55,7 +55,9 @@ For F8, `src/permissions.mjs` defines symbolic provenance and semantic grant req
 
 **D3: Abstract tokens and evidence instead of inferred intelligence.** Numerical input and declared retention expose the assumptions. Character-based token estimates and fabricated quality scores imply unjustified precision. Reconsider with provider-tokenized traces and independent task graders.
 
-**D4: Separate source observations from simulation.** The [OMP fixture](fixtures/omp-source-probes.json) supports narrow cost/artifact conclusions. It does not validate swarms, cache timing or summarization. Extend source equivalence only with a reproducible probe for each new claim.
+**D4: Separate source observations from simulation.** The [source probe fixture](fixtures/source-probes.json) supports narrow cost/artifact conclusions. It does not validate swarms, cache timing or summarization. Extend source equivalence only with a reproducible probe for each new claim.
+
+**D5: Inspect real traces without silently turning them into synthetic runs.** `src/trace-import.mjs` validates Octocode agentic-testkit request arrays and reports observed, estimated and unknown usage separately, with `(span, agent)` context grouping and explicit/inferred event counts. It does not yet replay those requests through the policy simulator: actual ordered provider messages and actual token provenance remain separate evidence until an event-timed trace replay can preserve both.
 
 ## Tasks and rollout
 
@@ -79,12 +81,12 @@ The POC is opt-in and local. No production service consumes it. Roll back by cea
 | V2  | Given lost or stale primary evidence, when verification runs, then completion blocks; given paid compaction, its input/output/cost is accounted and locators survive                                                                  | F2      |
 | V3  | Given identical workloads, when cache expires, then billing changes but occupancy does not; given simultaneous requests, reserved admission respects its ceiling while postpaid admission can overshoot                               | F3      |
 | V4  | Given commit before acknowledgement, when crash/resume runs, then the action executes once; cancellation leaves no active reservations                                                                                                | F4      |
-| V5  | Given a built page and pinned OMP modules, when browser and source tests run, then UI controls operate and isolated cost/artifact observations match the modeled cases                                                                | F5      |
+| V5  | Given a built page and pinned source modules, when browser and source tests run, then UI controls operate and isolated cost/artifact observations match the modeled cases                                                             | F5      |
 | V6  | Given a write, read, source drift and another read, when the flow runs, then every configured operation is billed, only the fresh read returns context and memory does not prove primary facts                                        | F6      |
 | V7  | Given a modular graph, when modules are linked and swept, then IDs are unambiguous, dependencies remain valid and incomplete runs are excluded from the frontier                                                                      | F7      |
 | V8  | Given external/private data, queued hooks, resume, shared-memory races and alternate topologies, when evaluated, then provenance and current grants survive, charges reconcile, stale writes refuse and compared work stays identical | F8      |
 
-Run `node --test tests/*.test.mjs`, build with `node tools/build.mjs`, then run `node tests/browser.mjs` with Playwright and Chrome available. Run `OMP_ROOT=/path/to/oh-my-pi bun test tests/omp-source.test.ts` for the independent source cases. Test coverage is evidence about these scenarios, not proof that every graph or provider is represented.
+Run `node --test tests/*.test.mjs`, build with `node tools/build.mjs`, then run `node tests/browser.mjs` with Playwright and Chrome available. Run `SOURCE_ROOT=/path/to/checkout bun test tests/source-probe.test.ts` for the independent source cases. Test coverage is evidence about these scenarios, not proof that every graph or provider is represented.
 
 ## Open questions
 
@@ -99,10 +101,8 @@ Non-blocking (Q3): Which workload needs dynamic swarms, real artifact ACL enforc
 - [Research question coverage](QUESTIONS.md), [campaign implementation](src/research.mjs), [scale and pool checks](tests/scale.test.mjs).
 
 - [Schema and limits](src/schema.mjs), [scheduler](src/engine.mjs), [context operations](src/context.mjs), [preset graphs](src/scenarios.mjs).
-- [Behavior checks](tests/engine.test.mjs), [browser checks](tests/browser.mjs), [source probe](tests/omp-source.test.ts), [recorded OMP observations](fixtures/omp-source-probes.json).
-- [OMP cost admission at the pinned revision](https://github.com/can1357/oh-my-pi/blob/2e32ac5a8b436274a2b70de6c239714cc57a391b/packages/coding-agent/src/session/cost-gate.ts#L112).
-- [OMP output capture at the pinned revision](https://github.com/can1357/oh-my-pi/blob/2e32ac5a8b436274a2b70de6c239714cc57a391b/packages/coding-agent/src/tools/streaming-output.ts#L1323).
-- [OMP documented in-flight overshoot](https://github.com/can1357/oh-my-pi/blob/2e32ac5a8b436274a2b70de6c239714cc57a391b/docs/settings.md#L1232).
+- [Behavior checks](tests/engine.test.mjs), [browser checks](tests/browser.mjs), [source probe](tests/source-probe.test.ts), [recorded source observations](fixtures/source-probes.json).
+- Pinned source at commit `2e32ac5a8b436274a2b70de6c239714cc57a391b`: cost admission `packages/coding-agent/src/session/cost-gate.ts:112`, output capture `packages/coding-agent/src/tools/streaming-output.ts:1323`, documented in-flight overshoot `docs/settings.md:1232`.
 
 - [Workbench checks](tests/workbench.test.mjs), [flow composition](src/flows.mjs), [assessments](src/workbench.mjs), [research and experiment design](RESEARCH.md).
 

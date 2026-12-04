@@ -31,4 +31,4 @@ The web and GitHub answer different halves of a claim: the web holds studies, be
 | A claim cited secondhand | The study or source it cites ([primary](verification.md#validated-sources)) |
 | Support only | The rival's best case and the failure query, on both surfaces |
 
-All rounds write to the same ledgers with the plan's claim ids, so `research-tree.mjs --verified` shows what each round changed. Stop a claim when a round changes neither its state nor its status, or it meets the [proof bar](proof-bar.md#contradict-and-prove); otherwise name the gap.
+All rounds use the plan's claim ids, so `research-tree.mjs --plan <run>/plan.jsonl --verified <run>/ledgers/<worker>.verified.jsonl` shows unresolved verdicts and next actions. A round changing neither state nor verdict calls for a different query, method or POC when useful, not automatic closure. Stop at the [evidence bar](proof-bar.md#challenge-and-corroborate) or a named boundary; blocked claims remain unresolved ([validation loop](poc-loop.md)).

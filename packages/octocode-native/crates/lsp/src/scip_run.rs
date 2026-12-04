@@ -144,8 +144,8 @@ fn server_command(server: &LspLanguageServerConfig) -> Command {
     if let Some(env) = &server.env {
         command.envs(env);
     }
-    // A rustup proxy answers instead of installing a toolchain.
-    command.env("RUSTUP_AUTO_INSTALL", "0");
+    let (guard, off) = crate::client::NO_TOOLCHAIN_INSTALL;
+    command.env(guard, off);
     command
 }
 

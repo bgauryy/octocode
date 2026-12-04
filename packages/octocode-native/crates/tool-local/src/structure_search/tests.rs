@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 mod budget;
 mod costs;
 mod files;
+mod fill;
 mod filter_freshness;
 mod guidance_by_row_type;
 mod ignore;

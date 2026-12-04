@@ -31,7 +31,8 @@ async fn paged_lines(
     runtime: &octocode_native::runtime::ToolRuntime,
     file: &std::path::Path,
 ) -> (Vec<String>, usize) {
-    let mut pending = vec![json!({"queries":[{"path":file}],"responseChars":1200})];
+    let mut pending =
+        vec![json!({"queries":[{"path":file,"view":"content"}],"responseChars":1200})];
     let (mut lines, mut calls) = (Vec::new(), 0);
     while let Some(input) = pending.pop() {
         calls += 1;

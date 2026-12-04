@@ -16,7 +16,7 @@ async fn content(
         .run(
             "judged".into(),
             "localFetch".into(),
-            json!({"queries":[{"path": path, "ranges":[{"startLine": lines.0, "endLine": lines.1}]}]}),
+            json!({"queries":[{"path": path, "view": "content", "ranges":[{"startLine": lines.0, "endLine": lines.1}]}]}),
         )
         .await
         .expect("read")
@@ -964,7 +964,12 @@ async fn real_sources_the_retest_failed_on_walk_to_their_end() {
         let text = std::fs::read_to_string(root.join(source)).expect("repository source");
         let path = workspace.write(name, &text);
         let total = text.lines().count();
-        let rows = walk_read(&runtime, name, json!({"path": path, "limit": 40})).await;
+        let rows = walk_read(
+            &runtime,
+            name,
+            json!({"path": path, "view": "content", "limit": 40}),
+        )
+        .await;
         assert_eq!(
             walked_lines(&rows),
             (1..=total).collect::<Vec<_>>(),
@@ -974,7 +979,7 @@ async fn real_sources_the_retest_failed_on_walk_to_their_end() {
         let ranged = walk_read(
             &runtime,
             name,
-            json!({"path": path, "ranges": [{"startLine": 1, "endLine": end}], "limit": 25}),
+            json!({"path": path, "view": "content", "ranges": [{"startLine": 1, "endLine": end}], "limit": 25}),
         )
         .await;
         assert_eq!(
@@ -985,7 +990,7 @@ async fn real_sources_the_retest_failed_on_walk_to_their_end() {
         let matched = walk_read(
             &runtime,
             name,
-            json!({"path": path, "matchString": term, "limit": 10}),
+            json!({"path": path, "view": "content", "matchString": term, "limit": 10}),
         )
         .await;
         let lines = walked_lines(&matched);

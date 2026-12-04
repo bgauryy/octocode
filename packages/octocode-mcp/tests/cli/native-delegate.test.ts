@@ -142,3 +142,13 @@ describe('delegateToNative', () => {
     ).resolves.toBe(0);
   });
 });
+
+describe('octocode-mcp/native re-exports', () => {
+  it('re-exports resolveNativeBin, resolveInstalledNativeBin, and delegateToNative', async () => {
+    const nativeEntry = await import('../../src/native.js');
+    expect(nativeEntry.resolveNativeBin).toBe(resolveNativeBin);
+    expect(nativeEntry.delegateToNative).toBe(delegateToNative);
+    const installed = nativeEntry.resolveInstalledNativeBin();
+    expect(installed === undefined || typeof installed === 'string').toBe(true);
+  });
+});

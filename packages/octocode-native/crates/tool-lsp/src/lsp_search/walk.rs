@@ -175,6 +175,10 @@ pub(super) struct HierarchyWalk {
     /// Of those, the items and bases named, whose declaration lies outside
     /// the read policy, by name once each (`Send`, `Sync`).
     pub(super) withheld_names: Vec<String>,
+    /// Of those, the file URIs the items name, once each: a citation whose
+    /// removal while the page ran is a change
+    /// ([`super::scope::Scope::cite_withheld`]).
+    pub(super) withheld_files: std::collections::BTreeSet<String>,
     /// Results declared in a TypeScript built-in lib file (`lib.*.d.ts`,
     /// e.g. `String.toUpperCase`), kept out of the call graph and listed by
     /// name once each.

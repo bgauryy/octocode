@@ -11,7 +11,7 @@ export const MAX_STARTUP_BUFFER_BYTES = 64 * 1024;
  */
 export function servesMcp(
   argv: readonly string[],
-  stdinIsTerminal: boolean
+  stdinIsTerminal: boolean | undefined
 ): boolean {
   return argv.length === 0
     ? !stdinIsTerminal
@@ -81,7 +81,8 @@ export function failStartup(message: string): void {
   };
 
   const drain = (isEnd: boolean): void => {
-    while (buffer.length > 0 && !replied && !done) {
+    if (replied || done) return;
+    while (buffer.length > 0) {
       if (/^(?:\r?\n)*(?:content-length|content-type)\s*:/i.test(buffer)) {
         const sepMatch = /\r?\n\r?\n/.exec(buffer);
         if (!sepMatch) break;

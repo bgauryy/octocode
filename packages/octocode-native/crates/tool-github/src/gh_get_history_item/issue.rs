@@ -141,7 +141,7 @@ pub(super) async fn issue(
     let mut row = header_for();
     let mut pagination = Map::new();
     let mut remainder = Remainder::default();
-    let mut dropped = None;
+    let mut dropped = Vec::new();
     // A summary previews the body, as a pull request's does; the body read
     // (`sections:["body"]`) holds it whole.
     let summary = sections.is_empty();
@@ -150,14 +150,29 @@ pub(super) async fn issue(
         let preview = body_view.and_then(super::pr_finish::body_preview);
         row["bodyPreview"] = json!(preview);
     } else if let Some(body_view) = body_view.filter(|_| show_body) {
-        let (body, page) = paginate_text(
-            body_view,
-            gh_get_history_item_query::char_offset(query),
-            None,
-        );
-        row["body"] = json!(body);
-        if gh_get_history_item_query::char_offset(query).is_some() || page["hasMore"] == true {
-            pagination.insert(Axis::Body.key().into(), page);
+        if let Some(needle) = query.matcher.as_deref()
+            && !needle.matches(body_view)
+        {
+            dropped.push(super::filter::match_dropped_warning(
+                1,
+                1,
+                "body",
+                "body line",
+            ));
+        } else {
+            let (matched, full_chars) = super::body_match::matched_view(body_view, query);
+            let (body, page) = paginate_text(
+                &matched,
+                gh_get_history_item_query::char_offset(query),
+                None,
+            );
+            row["body"] = json!(body);
+            if let Some(full) = full_chars {
+                row["fullBodyChars"] = json!(full);
+            }
+            if gh_get_history_item_query::char_offset(query).is_some() || page["hasMore"] == true {
+                pagination.insert(Axis::Body.key().into(), page);
+            }
         }
     }
     if want_comments {
@@ -177,7 +192,7 @@ pub(super) async fn issue(
             total: raw.get("comments").and_then(Value::as_u64),
         };
         let mut page = issue_comments(source, query, context, &at, prefetched).await?;
-        dropped = page.dropped.take();
+        dropped.extend(page.dropped.take());
         page.attach(&mut row, &mut pagination, &mut remainder);
         // The discussion the caller asked for is always stated: an empty
         // list says zero. A body hop lists only the bodies it continues.

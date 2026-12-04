@@ -184,7 +184,9 @@ async fn qualifiers_reach_the_search_query() {
         .and(path("/api/v3/search/repositories"))
         .and(query_param(
             "q",
-            "user:o fork:true forks:>=51 good-first-issues:>=3 archived:false",
+            octocode_github::canonical_terms(
+                "user:o fork:true forks:>=51 good-first-issues:>=3 archived:false",
+            ),
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "total_count":1,"incomplete_results":false,"items":[repo_item("r", false)]

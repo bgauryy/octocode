@@ -7,7 +7,8 @@ macro_rules! each {
         variant_field!($query, each [
             GhGetFileContentQuery::Content0, GhGetFileContentQuery::ContentRanges,
             GhGetFileContentQuery::ContentMatchString, GhGetFileContentQuery::Compact3,
-            GhGetFileContentQuery::CompactRanges, GhGetFileContentQuery::Symbols,
+            GhGetFileContentQuery::CompactRanges, GhGetFileContentQuery::CompactMatchString,
+            GhGetFileContentQuery::Symbols,
         ] $q => $body)
     };
 }

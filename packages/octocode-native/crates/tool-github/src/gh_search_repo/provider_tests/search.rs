@@ -1,6 +1,7 @@
 //! Repository search: typed filters, archived exclusion, refused operators, capped counts,
 //! ignored languages and failure repairs.
 use super::*;
+use octocode_github::canonical_terms;
 use octocode_test_support::json_fixture;
 
 /// Typed date filters reach GitHub as `pushed:`/`created:` qualifiers; a
@@ -12,7 +13,7 @@ async fn typed_date_filters_reach_the_search_query() {
         .and(path("/api/v3/search/repositories"))
         .and(query_param(
             "q",
-            "x stars:>=101 created:2020-01-01T00:00:00Z..2021-01-01T00:00:00Z pushed:>=2025-01-01T00:00:00Z archived:false",
+            canonical_terms("x stars:>=101 created:2020-01-01T00:00:00Z..2021-01-01T00:00:00Z pushed:>=2025-01-01T00:00:00Z archived:false"),
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(page(vec![repo_item("r", false)])))
         .mount(&server)
@@ -53,7 +54,7 @@ async fn default_archived_search_exclusion_offers_no_lead() {
         .await;
     Mock::given(method("GET"))
         .and(path("/api/v3/search/repositories"))
-        .and(query_param("q", "x archived:false"))
+        .and(query_param("q", canonical_terms("x archived:false")))
         .respond_with(octocode_test_support::mock_http::SearchIndex(
             (0..=50)
                 .map(|n| repo_item(&format!("live{n}"), false))
@@ -591,7 +592,7 @@ async fn archive_only_rows_leave_the_filter_to_the_request() {
     let server = MockServer::builder().start().await;
     Mock::given(method("GET"))
         .and(path("/api/v3/search/repositories"))
-        .and(query_param("q", "vite archived:true"))
+        .and(query_param("q", canonical_terms("vite archived:true")))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(page(vec![repo_item("old", true), repo_item("older", true)])),

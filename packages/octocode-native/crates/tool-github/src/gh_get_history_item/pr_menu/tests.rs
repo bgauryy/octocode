@@ -62,7 +62,7 @@ fn change_reads_prefer_unpatched_text_files() {
                 octocode_runtime_base::id::ToolId::GhGetFileContent,
                 row
             ),
-            octocode_contract_types::ReadView::Content
+            octocode_tools_shared::test_support::default_read_view()
         );
     }
     // Without an unpatched text file nothing is read: a delivered patch is

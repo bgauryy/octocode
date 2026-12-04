@@ -129,7 +129,18 @@ impl ResolveContext {
                 let ext = file.rsplit_once('.').map_or("", |x| x.1);
                 if matches!(
                     ext,
-                    "h" | "hh" | "hpp" | "hxx" | "cuh" | "inc" | "c" | "cc" | "cpp" | "cxx"
+                    "h" | "hh"
+                        | "hpp"
+                        | "hxx"
+                        | "cuh"
+                        | "inc"
+                        | "inl"
+                        | "ipp"
+                        | "tpp"
+                        | "c"
+                        | "cc"
+                        | "cpp"
+                        | "cxx"
                 ) {
                     let name = file.rsplit('/').next().unwrap_or(file);
                     context

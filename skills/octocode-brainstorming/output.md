@@ -7,9 +7,11 @@
 Lead with the recommendation and confidence, then the deciding claims, strongest objection and useful next check. No effort announcement.
 
 - Cite deciding claims at the supporting sentence with exact URLs of [validated sources](references/verification.md#validated-sources) only. An unvalidated lead appears only as a named gap. Label inference, secondary evidence and unchecked scope.
-- Give each deciding claim its [status](references/proof-bar.md#contradict-and-prove) (`proven`, `contradicted`, `unresolved`) and say which disconfirming searches it survived. Several claims or options sharing criteria read best as a table: option or claim, origin, status, supporting sources and, in the same row, the sources against it or its limits.
+- Give each deciding claim its [status](references/proof-bar.md#challenge-and-corroborate) (`supported`, `contradicted`, `unresolved`) and say which disconfirming searches it survived. Several claims or options sharing criteria read best as a table: option or claim, origin, status, supporting sources and, in the same row, the sources against it or its limits.
 - Include dates, source context and applicability limits when they affect the conclusion. Check numbers, dates and claimed benefits against the evidence.
 - Explain [confidence](references/proof-bar.md#calibrated-confidence); never invent probabilities. Report changed or unresolved hypotheses when consequential.
+- When asked to prove a claim, deliver the [proof or evidence case](references/proof-protocols.md#deliver-the-proof-or-evidence-case): exact claim and standard, premises/rivals, performed check, deciding artifacts, verdict and limit. Separate formal proof from empirical corroboration.
+- For a tested hypothesis, show prediction → observed result → status, with controls, uncertainty, surviving rivals and the next discriminating test. Label proposed, unrun and invalid tests explicitly; preserve material deviations from the prospective protocol. Cite local measurements by their reproducible artifact, not a fabricated source quote.
 - State the recommendation as plain claims, checked against [writing tells](references/writing-tells.md).
 - For a costly or irreversible choice, end with the decision the user must make and the deciding source to check themselves.
 - When judging an existing plan or artifact, separate what the evidence says to keep, change and drop.
@@ -17,7 +19,7 @@ Lead with the recommendation and confidence, then the deciding claims, strongest
 - Include verification counts only when they explain a material evidence gap. No routine roster, state dump or repeated source metadata.
 - End with named gaps: claims, methods or sources not researched or not read, so missing evidence is not mistaken for evidence of absence.
 
-A `Sources` list can collect validated references when useful; adjacent citations suffice for a short answer. With no validated evidence, say so and give the gaps instead of a recommendation that looks supported.
+A `Sources` list can collect validated references when useful; adjacent citations suffice for a short answer. Formal arguments and reproducible measurements can establish claims without web sources: give their premises or execution artifacts. With no applicable evidence or completed argument, say so and give the gaps instead of a recommendation that looks supported.
 
 ## Checkpoints
 

@@ -104,7 +104,9 @@ async fn explicit_response_page_sizes_patch_walk_windows() {
 /// contract-valid success and the walk delivers every patch exactly once.
 /// The first window of a file page that does not fit one response also
 /// lists the page's `fileSummary`: that list must ride inside the page
-/// budget, or the row splits into a part with an empty `files` array.
+/// budget, or the row splits into a part with an empty `files` array. A
+/// window whose row still outgrows the page splits into parts that each
+/// carry patch rows.
 #[tokio::test]
 async fn default_large_pr_patch_walk_reaches_every_patch_once() {
     let server = MockServer::builder().start().await;
@@ -159,11 +161,15 @@ async fn default_large_pr_patch_walk_reaches_every_patch_once() {
             ]
         }"#,
     );
+    // The walk ends within twice the calls its patch text takes at one
+    // page's worth a call (windows end at whole files and lines).
+    let total: usize = expected.values().map(String::len).sum();
+    let max_calls = 2 * total.div_ceil(octocode_runtime_base::id::DEFAULT_RESPONSE_CHARS / 2);
     let mut read = std::collections::BTreeMap::<String, String>::new();
     let mut calls = 0;
     loop {
         calls += 1;
-        assert!(calls <= 80, "walk did not finish");
+        assert!(calls <= max_calls, "walk did not finish");
         let outcome = runtime
             .run(
                 format!("walk-{calls}"),
@@ -180,14 +186,14 @@ async fn default_large_pr_patch_walk_reaches_every_patch_once() {
             "success",
             "{content}"
         );
-        // A default patch window fits its response page: the row never
-        // splits into response parts.
-        assert!(
-            content.get("next").is_none(),
-            "call {calls}: {}",
-            content["responsePagination"]
-        );
         let data = &content["results"][0]["data"];
+        // Every call, a part of a split row included, carries patch rows.
+        assert!(
+            data["pullRequests"][0]["files"]
+                .as_array()
+                .is_some_and(|files| !files.is_empty()),
+            "call {calls}: a part without patch rows: {content}"
+        );
         for file in data["pullRequests"][0]["files"]
             .as_array()
             .into_iter()

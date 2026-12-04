@@ -17,7 +17,7 @@ use octocode_security::{CONTENT_REDACTION_PREFIX, REDACTION_PREFIX};
 use std::ops::Range;
 
 /// UTF-16 units `ch` takes inside a serialized JSON string.
-pub(crate) fn escaped_units(ch: char) -> usize {
+pub fn escaped_units(ch: char) -> usize {
     match ch {
         '"' | '\\' | '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => 2,
         ch if (ch as u32) < 0x20 => 6,

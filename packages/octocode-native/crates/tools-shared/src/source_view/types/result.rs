@@ -32,6 +32,10 @@ pub struct LocalFetchResult {
     pub resource_missing: bool,
     pub source_sha256: Option<String>,
     pub content: Option<String>,
+    /// The file's outline, as `view:"symbols"` gives it, on the first page of
+    /// a whole read that does not fit its page: publication places it ahead
+    /// of the page's lines ([`octocode_runtime_base::response::numbered`]).
+    pub outline: Option<String>,
     pub view: Option<ReadView>,
     pub view_fallback: Option<ViewFallback>,
     pub error_code: Option<ErrorCode>,
@@ -96,6 +100,7 @@ impl LocalFetchResult {
             resource_missing: false,
             source_sha256: None,
             content: None,
+            outline: None,
             view: None,
             view_fallback: None,
             error_code: None,
@@ -180,6 +185,30 @@ impl LocalFetchResult {
                     .iter()
                     .any(|range| (range.start..=range.end).contains(line))
             })
+            && !self.shows_inner_empty_line()
+    }
+
+    /// Whether a window of the page holds an empty line (`\n` alone) past
+    /// its first and before its last: publication leaves such a line out
+    /// unless `matchedLines` names it
+    /// ([`octocode_runtime_base::response::numbered::EMPTY_LINE`]), so a page
+    /// whose every line is a hit still names them.
+    fn shows_inner_empty_line(&self) -> bool {
+        let Some(content) = self.content.as_deref() else {
+            return false;
+        };
+        let mut rows = content
+            .split_inclusive('\n')
+            .filter(|record| !octocode_runtime_base::response::numbered::is_separator(record));
+        self.source_line_ranges.iter().any(|range| {
+            (range.start..=range.end).any(|line| {
+                rows.next().is_some_and(|record| {
+                    line != range.start
+                        && line != range.end
+                        && record == octocode_runtime_base::response::numbered::EMPTY_LINE
+                })
+            })
+        })
     }
     /// The matched line ranges this page shows: each clipped to the page's
     /// source lines, so a later page never restates hits an earlier one sent.
@@ -352,8 +381,18 @@ impl Serialize for LocalFetchResult {
             map.serialize_entry("path", &self.path)?;
         }
         opt(&mut map, "content", &self.content)?;
-        // The file as is is the default view; only a transformed view is news.
-        opt(&mut map, "view", &self.view)?;
+        opt(
+            &mut map,
+            octocode_runtime_base::response::numbered::OUTLINE,
+            &self.outline,
+        )?;
+        // Exact text states nothing: a minified page says so, an outline
+        // names its view.
+        match self.view {
+            Some(ReadView::Compact) => map.serialize_entry("minified", &true)?,
+            Some(ReadView::Symbols) => map.serialize_entry("view", &ReadView::Symbols)?,
+            Some(ReadView::Content) | None => {}
+        }
         opt(&mut map, "viewFallback", &self.view_fallback)?;
         opt(&mut map, "errorCode", &self.error_code)?;
         opt(&mut map, "error", &self.error)?;

@@ -200,7 +200,9 @@ fn only_rust_and_go_servers_take_options_as_a_configuration_section() {
 
 #[test]
 fn all_cpp_extensions_resolve_to_clangd() {
-    for extension in ["cpp", "cc", "cxx", "hpp", "hh", "hxx"] {
+    for extension in [
+        "cpp", "cc", "cxx", "hpp", "hh", "hxx", "inl", "ipp", "tpp", "cppm", "ixx",
+    ] {
         let config = default_server_for_file(
             &format!("fixture.{extension}"),
             "/workspace",

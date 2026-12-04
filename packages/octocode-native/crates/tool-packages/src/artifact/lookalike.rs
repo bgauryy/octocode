@@ -60,6 +60,7 @@ pub async fn near_names(
         answers: context.answers,
         reused: context.reused,
         share: context.share,
+        lifetime: Default::default(),
     };
     match kind {
         ArtifactType::Npm => {

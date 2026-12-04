@@ -151,7 +151,11 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment() {
     let mut read = BTreeMap::new();
     let mut responses = Vec::new();
     for name in ["s.ts", "s.py", "g.rs", "code.ts"] {
-        let (call, output) = run("localFetch", query_path(&file(name), json!({}))).await;
+        let (call, output) = run(
+            "localFetch",
+            query_path(&file(name), json!({"view": "content"})),
+        )
+        .await;
         let content = output["results"][0]["data"]["content"]
             .as_str()
             .unwrap_or_else(|| panic!("{call}: {output}"));
@@ -577,7 +581,8 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
             layouts += 1;
 
             // The reference: the whole read.
-            let (call, output) = run("localFetch", query_path(&file, json!({}))).await;
+            let (call, output) =
+                run("localFetch", query_path(&file, json!({"view": "content"}))).await;
             let read = numbered(
                 output["results"][0]["data"]["content"]
                     .as_str()
@@ -618,8 +623,11 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
                 if ranges.is_empty() {
                     continue;
                 }
-                let (call, output) =
-                    run("localFetch", query_path(&file, json!({"ranges": ranges}))).await;
+                let (call, output) = run(
+                    "localFetch",
+                    query_path(&file, json!({"view": "content", "ranges": ranges})),
+                )
+                .await;
                 let content = output["results"][0]["data"]["content"]
                     .as_str()
                     .unwrap_or_else(|| panic!("{call}: {output}"));
@@ -644,7 +652,10 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
             if !hidden.is_empty() {
                 let (call, output) = run(
                     "localSearch",
-                    query_path(&file, json_fixture(r#"{"matchString": "REDACTED-"}"#)),
+                    query_path(
+                        &file,
+                        json_fixture(r#"{"view": "content", "matchString": "REDACTED-"}"#),
+                    ),
                 )
                 .await;
                 let mut hits = Vec::new();
@@ -655,7 +666,10 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
                 responses.push((call, output));
                 let (call, output) = run(
                     "localSearch",
-                    query_path(&file, json!({"matchString": ".+", "regexEngine": "rust"})),
+                    query_path(
+                        &file,
+                        json!({"view": "content", "matchString": ".+", "regexEngine": "rust"}),
+                    ),
                 )
                 .await;
                 let mut hits = Vec::new();
@@ -677,7 +691,7 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
                 let needle = &value[4..12];
                 let (call, output) = run(
                     "localSearch",
-                    query_path(&file, json!({"matchString": needle})),
+                    query_path(&file, json!({"view": "content", "matchString": needle})),
                 )
                 .await;
                 let mut hits = Vec::new();

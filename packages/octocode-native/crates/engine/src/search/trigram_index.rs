@@ -343,7 +343,7 @@ pub(crate) fn has_entry(path: &Path, settled: SourceStamp, need_judged: bool) ->
     .unwrap_or(false)
 }
 
-/// Hydrate a validated `v2` subtree `.pack` image into [`TRIGRAMS`]. Returns
+/// Hydrate a validated `v4` subtree `.pack` image into [`TRIGRAMS`]. Returns
 /// `false` if `bytes` fails `PackView::parse` (magic, version, `crc32fast`, or
 /// section bounds), allowing the caller to unlink a corrupt packfile cleanly.
 #[must_use]
@@ -572,7 +572,7 @@ fn record_bytes_inner(
     {
         return;
     }
-    let Some((existing_keep, merged_masked, merged_lines, mut merged_sha)) =
+    let Some((existing_keep, existing_judged, merged_lines, mut merged_sha)) =
         with_path_key(path, |key| {
             if let Some(hit) = TRIGRAMS.get(key)
                 && hit.value.stamp == settled
@@ -583,12 +583,12 @@ fn record_bytes_inner(
                 let has_lines = line_count.is_none() || hit.value.line_count.is_some();
                 return (
                     has_sha && has_judged && has_lines,
-                    judged_masked.or(hit.value.judged_masked),
+                    hit.value.judged_masked,
                     line_count.or(hit.value.line_count),
                     sha256.or(hit.value.sha256),
                 );
             }
-            (false, judged_masked, line_count, sha256)
+            (false, None, line_count, sha256)
         })
     else {
         return;
@@ -596,12 +596,27 @@ fn record_bytes_inner(
     if existing_keep {
         return;
     }
+    // The bytes this record holds are judged when its caller judged them or
+    // the store finds a read shows them as they are. Bytes no judge has read
+    // never replace a judged entry of the same version (its filter is of the
+    // text the judge served), and only judged bytes are kept on disk.
+    let judged_masked = match (judged_masked, existing_judged) {
+        (Some(masked), _) => Some(masked),
+        // A judge cleared these very bytes (this version, as they are).
+        (None, Some(0)) => Some(0),
+        (None, Some(_)) => return,
+        (None, None) => store
+            .filter(|store| store.serves_unchanged(path, bytes))
+            .map(|_| 0),
+    };
+    let merged_masked = judged_masked;
     if merged_sha.is_none() && compute_sha_when_absent {
         merged_sha = Some(crate::digest::sha256_digest(bytes));
     }
     let filter = build_filter(bytes);
     let ascii_only = bytes.is_ascii();
     if let Some(store) = store
+        && merged_masked.is_some()
         && let Some(file_name) = path.file_name().and_then(|n| n.to_str())
     {
         store.record_file(
@@ -813,11 +828,15 @@ impl TrigramQuery {
         if !HAS_ENTRIES.load(Ordering::Relaxed) {
             return None;
         }
+        // Only a filter of the raw bytes speaks for them: one of the text a
+        // judge served (masked spans) lacks what it replaced.
         let bytes = with_path_key(path, |key| {
             let hit = TRIGRAMS.get(key)?;
-            (hit.value.stamp == stamp && !hit.value.admits(self))
-                .then_some(hit.value.sha256)
-                .flatten()
+            (hit.value.stamp == stamp
+                && hit.value.judged_masked.is_none_or(|masked| masked == 0)
+                && !hit.value.admits(self))
+            .then_some(hit.value.sha256)
+            .flatten()
         })??;
         Some(hex_lower(&bytes))
     }

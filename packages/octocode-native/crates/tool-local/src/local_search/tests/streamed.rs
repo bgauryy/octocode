@@ -99,12 +99,34 @@ fn first_page(
 fn page_one_reads_only_what_its_page_needs() {
     let root = fixture(400);
     for view in ["content", "matchOnly", "files"] {
+        let before = crate::local_search::executor::streamed::searched_on_this_thread();
         let page = first_page(root.path(), serde_json::json!({"view": view}), Some(2500));
-        let searched = page["filesScanned"].as_u64().expect("filesScanned");
+        let searched = crate::local_search::executor::streamed::searched_on_this_thread() - before;
         assert!(searched >= 1, "{view}: {page}");
         // 401 files hold hits; a page of this budget needs a small part.
         assert!(searched < 100, "{view}: page one read {searched} files");
         assert_eq!(page["pagination"]["hasMore"], true, "{view}: {page}");
+    }
+}
+
+/// Page 1 of a walk that goes on states the scope's totals, as a count of
+/// the whole scope states them: the walk reads only what its page needs,
+/// and one count reads the rest.
+#[test]
+fn page_one_of_a_walk_states_the_scopes_totals() {
+    let root = fixture(400);
+    let count = first_page(
+        root.path(),
+        serde_json::json!({"view": "countMatches"}),
+        Some(2500),
+    );
+    for view in ["content", "matchOnly", "files"] {
+        let page = first_page(root.path(), serde_json::json!({"view": view}), Some(2500));
+        assert_eq!(page["pagination"]["hasMore"], true, "{view}: {page}");
+        for total in ["matchCount", "matchedLineCount", "matchedFiles", "filesScanned"] {
+            assert_eq!(page[total], count[total], "{view} {total}: {page}");
+        }
+        assert!(page["matchCount"].as_u64().is_some(), "{view}: {page}");
     }
 }
 
@@ -133,6 +155,9 @@ fn walking_every_traversal_page_equals_the_whole_scan_exactly_once() {
     }
 }
 
+/// A walk's pages count rows as floors until the last; page 1 and the last
+/// page state the scope's totals (page 1 from one count of the scope), and
+/// the pages between state none.
 #[test]
 fn totals_are_floors_until_the_last_page() {
     let root = fixture(120);
@@ -157,13 +182,13 @@ fn totals_are_floors_until_the_last_page() {
             // 121 files, two hit lines each.
             assert_eq!(paging["total"], 242, "{page}");
         }
-        if index < last {
+        if 0 < index && index < last {
             for name in unseen {
                 assert!(page.get(name).is_none(), "{name} on page {index}: {page}");
             }
         } else {
-            // The last page states the walk's totals: 121 files, each with
-            // two hit lines and three occurrences.
+            // Page 1 and the last page state the scope's totals: 121
+            // files, each with two hit lines and three occurrences.
             assert_eq!(page["matchCount"], 363, "{page}");
             assert_eq!(page["matchedLineCount"], 242, "{page}");
             assert_eq!(page["matchedFiles"], 121, "{page}");

@@ -319,6 +319,9 @@ impl<'a> Walker<'a> {
         }
         if !self.keys.authorized(result) {
             self.walk.out_of_policy += 1;
+            if let Some(uri) = node.get("uri").and_then(Value::as_str) {
+                self.walk.withheld_files.insert(uri.to_owned());
+            }
             // The item's name is the server's own answer, not source read
             // from outside the policy: naming it tells which item is
             // missing, and where it lies stays unsaid.

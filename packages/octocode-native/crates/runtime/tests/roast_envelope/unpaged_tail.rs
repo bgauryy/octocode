@@ -2,9 +2,12 @@
 //! the rest of the response from that page on: the pages before it are not
 //! sent twice.
 
-use crate::support::{Run as _, Workspace};
+use crate::support::{self, Run as _, Workspace};
 use serde_json::{Value, json};
 use std::path::Path;
+
+/// Rendered characters a match of [`source`] takes at most.
+const HIT_CHARS: usize = 128;
 
 fn lines(output: &Value) -> Vec<u64> {
     output["results"]
@@ -17,8 +20,9 @@ fn lines(output: &Value) -> Vec<u64> {
         .collect()
 }
 
-fn source() -> String {
-    (0..120)
+/// `lines` matching lines of uneven length.
+fn source(lines: usize) -> String {
+    (0..lines)
         .map(|index| format!("needle {index} {}\n", "long value ".repeat(index % 7)))
         .collect()
 }
@@ -34,7 +38,9 @@ fn evict(dir: &Path) {
 async fn a_page_that_cannot_be_retained_again_serves_from_its_own_page_to_the_end() {
     use std::os::unix::fs::PermissionsExt;
     let workspace = Workspace::new();
-    let file = workspace.write("saved.txt", source());
+    // One search result, so the tail is the rest of that one response.
+    let total = support::hits_in_one_window(HIT_CHARS);
+    let file = workspace.write("saved.txt", source(total));
     let store = workspace.home.join("tmp/response-pages");
     let env = [("OCTOCODE_STORAGE_MODE", "persistent".to_owned())];
     let runtime = workspace.runtime(&env);
@@ -67,9 +73,10 @@ async fn a_page_that_cannot_be_retained_again_serves_from_its_own_page_to_the_en
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700)).expect("restore");
     let tail_lines = lines(&tail);
     let start = seen.last().copied().expect("a first page") + 1;
+    assert!(start > 1, "the first page leaves a tail: {first}");
     assert_eq!(
         tail_lines,
-        (start..=120).collect::<Vec<_>>(),
+        (start..=u64::try_from(total).expect("lines")).collect::<Vec<_>>(),
         "no earlier hit again, none lost: {tail}"
     );
     assert!(tail.pointer("/next").is_none(), "{tail}");

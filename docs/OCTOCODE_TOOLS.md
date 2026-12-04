@@ -29,12 +29,20 @@ List a directory with `operation: "tree"`. Use `"files"` to filter by name, size
 {"queries":[{"operation":"files","path":".","entryType":"file","sort":{"by":"bytes","order":"desc"},"limit":1}]}
 ```
 
+The row states the listed `path` once and names every entry from it: a string entry is `path + "/" + entry`, and a directory with several entries on the page is a `{dir, files}` group whose `dir` lies below `path`. A page holds as many entries as `responseChars` allows.
+
 ### `localSearch`
 
 Search for literal text or a regular expression. Pass the returned path and line to `localFetch` to read the surrounding code.
 
 ```json
 {"queries":[{"path":"README.md","matchString":["Octocode"]}]}
+```
+
+To find the files a question is about, `view: "relevance"` (experimental) ranks whole files by BM25 over the words of `matchString`, with identifiers split at case changes, `_` and `-`, and comments counted. Each file states its score, each word's share of it and its best lines. The ranking is lexical, not embeddings, and the same files always come back in the same order, with ties sorted by path.
+
+```json
+{"queries":[{"path":"src","matchString":["where are expired cache entries evicted"],"view":"relevance"}]}
 ```
 
 ### `localFetch`
@@ -55,11 +63,11 @@ Find calls or declarations by syntax. A rule can use `$X` to match a single node
 
 ### Graph package · `graphBuild` and `graphQuery`
 
-Build a snapshot of a directory, then query the same path for importers, cycles or the reach of a change. To reuse a specific snapshot, pass the build's `graph` value. Both are commands of the graph package's CLI (`npx -y @octocodeai/octocode-graph graphBuild '<json>'`), not MCP tools, and `octocode-mcp` does not run them. For agents, the graph package's MCP server (`octocode-graph mcp`) serves six saved-graph tools: `build_graph`, `query_graph`, `refresh_graph`, `diff_graph`, `check_graph` and `link_graph`. [Code graph examples](OCTOCODE_GRAPH.md)
+Build a snapshot of a directory, then query the same path for importers, cycles or the reach of a change. In an unfamiliar scope, `map` lists every file most central first, with its rank, fan-in, fan-out and the declarations other files use, as signatures. Each call, use, inheritance and passed-value row states its `confidence` and how it was bound (`via`), and `confidence: "high"` keeps only bound edges, `impact` included. To reuse a specific snapshot, pass the build's `graph` value. Both are commands of the graph package's CLI (`npx -y @octocodeai/octocode-graph graphBuild '<json>'`), not MCP tools, and `octocode-mcp` does not run them. For agents, the graph package's MCP server (`octocode-graph mcp`) serves six saved-graph tools: `build_graph`, `query_graph`, `refresh_graph`, `diff_graph`, `check_graph` and `link_graph`. [Code graph examples](OCTOCODE_GRAPH.md)
 
 ### `lspSearch`
 
-Find a symbol's definition, references or callers. Start with its file and name. Without a `line`, the name anchors at its one declaration in that file. Add the line from a source read to anchor a use, or when the file declares the name more than once (the refusal lists each line). A `documentSymbols` outline lists declarations and their members and counts the symbols inside function and method bodies; `locals: true` lists those too. `octocode-mcp lsp-server status <file>` shows which language server handles the file.
+Find a symbol's definition, references or callers. Start with its file and name. Without a `line`, the name anchors at its one declaration in that file. A member anchors by its path in the file's outline, `Class/method` or `Outer/Inner/method`, and a `definition` of it shows the whole member. Add the line from a source read to anchor a use, or when the file declares the name more than once (the refusal lists each line). A `documentSymbols` outline lists declarations and their members and counts the symbols inside function and method bodies; `locals: true` lists those too. With `maxDepth: 1` its first pages list only the top-level declarations, a warning counts the members each holds, and the pages after them list those members, each naming its parent. A `references` row or `callers` call site of a method that reaches it through an interface or abstract method it implements names that declaration as `through`; a direct call has none. `octocode-mcp lsp-server status <file>` shows which language server handles the file.
 
 <a id="typescript-backends"></a>
 
@@ -89,11 +97,11 @@ Find a repository by keyword or list an owner's repositories. Use the returned `
 
 ### `ghSearchCode`
 
-Search GitHub's default-branch index. A requested `ref` checks indexed candidates at that revision. For files unique to another branch, browse that branch with `ghStructure`. Paths in `alsoAt` share the displayed matches. GitHub allows 10 code searches a minute; a file `path` in one repository is read directly and spends none.
+Search GitHub's default-branch index. A requested `ref` checks indexed candidates at that revision. For files unique to another branch, browse that branch with `ghStructure`. Paths in `alsoAt` share the displayed matches. GitHub allows 10 code searches a minute; a file `path` in one repository is read directly and spends none. GitHub code search has no OR, so `matchString` (literal alternatives, any one of them beside every keyword) runs one search per alternative and extension, merged and deduplicated. `include`, `exclude` and `testCode` filter hits by path with the local tools' glob rule and test-path convention; a page they thin is refilled from the next page while search quota remains, and the reply counts what each filter left out. Page 1 of a walk over several pages states GitHub's own count in `reportedFiles`; a row cut to fit the window states every hit's line number in `matchedLines`.
 
 ### `ghStructure`
 
-Browse a repository tree, list refs, or see its languages. Use `ref` to select a tag, branch or commit. Set `materialize: true` to download selected files for repeated local searches.
+Browse a repository tree, list refs, or see its languages. Use `ref` to select a tag, branch or commit. Set `materialize: true` to download selected files for repeated local searches. `exclude` and `testCode` filter a tree the way `structureSearch` does (the local glob rule, the test-path convention), and the first page counts what each left out (`excludedCount`, `testCodeExcluded`). A folder whose entries the page does not show states how many it holds: `src/ (120)`. A tree reads its directory's recursive git tree once; a later listing of that commit at or below a held tree sends no request.
 
 ### `ghGetFileContent`
 
@@ -107,9 +115,19 @@ Find commits, pull requests and issues. This request finds commits that changed 
 {"queries":[{"operation":"commit","owner":"octocat","repo":"Hello-World","path":"README"}]}
 ```
 
+`workflowRun` lists a repository's GitHub Actions runs, newest first, filtered by `workflow` (a file name such as `ci.yml`, or an id), branch (`filters.headRef`), event, status or conclusion, head commit and creation date. `codeScanningAlert` and `dependabotAlert` list security alerts; GitHub serves them only to a token with the `security_events` (or `repo`) scope whose account can see the repository's alerts, and a refusal names what is missing rather than reading as no alerts.
+
+`diff` finds the commits that added or removed `matchString` in a file, like `git log -S`: the history is read from a [clone store](#ghclonerepo), so it needs what `ghCloneRepo` needs. The reply states the commit, path and number of commits searched; a `next` call continues the same walk.
+
+```json
+{"queries":[{"operation":"diff","owner":"BurntSushi","repo":"ripgrep","matchString":["max_columns_preview"]}]}
+```
+
 ### `ghGetHistoryItem`
 
 Read a commit, pull request or issue, or compare two refs. Start with a summary and follow the returned call for the patch, files or discussion you need. Use `octocode-mcp schema ghGetHistoryItem --select operation=commit` for the sections available on a commit.
+
+`workflowRun` reads one Actions run by its `runId`: its jobs with their steps, and each failed job's log from its end. A job's `next.log` call reads the text before the window shown; `jobId` reads one job's log.
 
 ### `ghCloneRepo`
 
@@ -129,7 +147,7 @@ Read a returned `ref` with its `verification` field: `provenance` and `tag` tie 
 
 ### `securityCheck`
 
-Check a specific package version, repository, commit, advisory ID or package URL for known advisories. Over MCP it needs `tools.enableSecurity`. The summary reports affected versions and available upgrades when established. Use `view: "details"` for advisory sources and version ranges, then use `artifactSearch` to inspect a proposed upgrade. An empty result means no known advisory matched the query, not that the package is safe. [What gets sent](SECURITY.md#advisory-egress)
+Check a specific package version, repository, commit, advisory ID or package URL for known advisories. Over MCP it needs `tools.enableSecurity`. The summary reports affected versions and available upgrades when established. Use `view: "details"` for advisory sources and version ranges, then use `artifactSearch` to inspect a proposed upgrade. An empty result means no known advisory matched the query, not that the package is safe. Repository and package rows also carry the public source repository's OpenSSF Scorecard from deps.dev: its score, scan date, the commit and Scorecard version that produced it, and the checks scoring under 10 (every check with `view: "details"`). A repository with no published Scorecard is unscored, not clean. [What gets sent](SECURITY.md#advisory-egress)
 
 ## Semantic assessment reference
 

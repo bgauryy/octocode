@@ -56,7 +56,9 @@ pub(crate) fn queries(received: &Value) -> String {
     )
 }
 
-/// For a string field: one value per query row, or the scalar quoted.
+/// For a string field: one value per query row, or a number quoted (`5` is
+/// the text `"5"`: a path, ref or version). A boolean is a switch the field
+/// is not: its quoted form is no value the field means, so none is offered.
 /// `row_field` says the field sits directly in a query row, where the other
 /// values of an array belong in rows of their own.
 pub(super) fn string(received: &Value, row_field: bool) -> String {
@@ -66,10 +68,11 @@ pub(super) fn string(received: &Value, row_field: bool) -> String {
                 .to_owned()
         }
         Value::Array(_) => "Expected string, not an array".to_owned(),
-        Value::Number(_) | Value::Bool(_) => {
+        Value::Number(_) => {
             let text = received.to_string();
             format!("Expected string; send \"{text}\", not {text}")
         }
+        Value::Bool(_) => "Expected string, not a boolean".to_owned(),
         _ => "Expected string".to_owned(),
     }
 }

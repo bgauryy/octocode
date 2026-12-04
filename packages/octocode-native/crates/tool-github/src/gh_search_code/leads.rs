@@ -13,13 +13,14 @@ use serde_json::{Value, json};
 use std::num::NonZeroU64;
 
 /// Read source keyword lines when the provider result could not be resolved
-/// to a locally scanned blob. A resolved blob lists every hit, or a run of
-/// them with the rest in its [`unlisted_read`].
+/// to a locally scanned blob. A resolved blob lists every hit, or some of
+/// them with the rest in its [`unlisted_read`]. The page offers the read in
+/// a `readHits` call ([`super::page_facts::add_reads`]).
 pub(super) fn hits_read(
     query: &GhSearchCodeQuery,
     row: &serde_json::Map<String, Value>,
     sha: &str,
-) -> Option<Value> {
+) -> Option<GhGetFileContentQuery> {
     let path = row.get("path")?.as_str()?;
     let (owner, repo) = row_repo(query, row)?;
     let target = Target {
@@ -30,13 +31,12 @@ pub(super) fn hits_read(
             .then_some(sha)
             .or_else(|| requested_ref(query)),
     };
-    let read = match_read(&target, keyword_terms(query)?, Some((0, 0)), false)?;
-    Some(Continuation::continued_query(read).build())
+    match_read(&target, keyword_terms(query)?, Some((0, 0)), false)
 }
 
 /// The read of the hit lines a cut row left unlisted ([`Unlisted`]): its
 /// keywords as the listing matched them, with the query's context, inside
-/// the line ranges the row's run left, at the commit the lines were read
+/// the line ranges the row's cut left, at the commit the lines were read
 /// at. Only hits inside a range count there and their context stays inside
 /// it, so it lists each line the row left exactly once.
 pub(super) fn unlisted_read(
@@ -44,7 +44,7 @@ pub(super) fn unlisted_read(
     row: &serde_json::Map<String, Value>,
     sha: &str,
     unlisted: &Unlisted,
-) -> Option<Value> {
+) -> Option<GhGetFileContentQuery> {
     let path = row.get("path")?.as_str()?;
     let (owner, repo) = row_repo(query, row)?;
     let target = Target {
@@ -72,18 +72,24 @@ pub(super) fn unlisted_read(
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(Continuation::continued_query(read).build())
+    Some(read)
 }
 
-/// The query's keywords as the terms of a ghGetFileContent read, matching
-/// the way the listing does. `None` when the query has no keyword.
+/// The query's keywords and `matchString` alternatives as the terms of a
+/// ghGetFileContent read, matching the way the listing does: a line holding
+/// any of them. `None` when the query has neither.
 fn keyword_terms(query: &GhSearchCodeQuery) -> Option<Terms> {
-    let keywords: Vec<&str> = query
+    let mut keywords: Vec<&str> = Vec::new();
+    for term in query
         .keywords
         .iter()
         .map(|keyword| keyword.trim())
-        .filter(|keyword| !keyword.is_empty())
-        .collect();
+        .chain(super::query::alternatives(query).into_iter().map(str::trim))
+    {
+        if !term.is_empty() && !keywords.contains(&term) {
+            keywords.push(term);
+        }
+    }
     let max =
         octocode_runtime_base::contracts::query_limits::gh_get_file_content::MATCH_STRING_MAX_ITEMS;
     // The listing matched case-insensitively; smart case would turn an

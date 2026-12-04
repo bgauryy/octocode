@@ -9,14 +9,13 @@ The routes the server instructions serve, generated from core (`node skills/comm
 | Route (server instructions §1) | Served when listed |
 |---|---|
 | layout, names → structureSearch → localSearch text, counts → localFetch read | `structureSearch`, `localSearch`, `localFetch` |
+| .git is never readable: local rows state commitSha, ref and remote | `localSearch` |
 | code shape: declarations, calls, nesting → astSearch | `astSearch` |
 | definitions, callers, uses → lspSearch at a hit's line; "every caller" needs it | `lspSearch` |
-| a bare name: astSearch symbols with symbolFilter, or lspSearch workspaceSymbol | `astSearch`, `lspSearch` |
 | e.g. localSearch → hit path, line → lspSearch callers → localFetch matchString, block:true | `localSearch`, `lspSearch`, `localFetch` |
 | GitHub: ghSearchRepo find · ghStructure tree, refs · ghSearchCode text · ghGetFileContent read | `ghSearchRepo`, `ghStructure`, `ghSearchCode`, `ghGetFileContent` |
 | why, when, who → ghSearchHistory (path for one file) → ghGetHistoryItem | `ghSearchHistory`, `ghGetHistoryItem` |
 | first release with a change → ghSearchHistory commit → ghStructure refs → ghGetHistoryItem compare | `ghSearchHistory`, `ghStructure`, `ghGetHistoryItem` |
-| e.g. ghSearchCode → path, commitSha → ghGetFileContent ref:commitSha | `ghSearchCode`, `ghGetFileContent`, `ghSearchHistory` |
 | package: artifactSearch → ghStructure at its release ref → ghGetFileContent | `artifactSearch`, `ghStructure`, `ghGetFileContent` |
 | securityCheck before using or recommending a package, GitHub Action, commit or repo | `securityCheck` |
 | project-wide structure → graphBuild (writes .octocode/graph) → graphQuery dependents, cycles, impact, issues | `graphBuild`, `graphQuery` |

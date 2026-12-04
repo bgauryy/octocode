@@ -13,9 +13,9 @@ async fn tool_continuations_preserve_nonzero_indices_and_every_source_line() {
     let other = workspace.write("other.txt", "other source\n");
     let runtime = workspace.runtime(&[]);
     let mut pending = std::collections::VecDeque::from([json!({"queries":[
-        {"path":other},
+        {"path":other,"view":"content"},
         {"path":file,"bogus":true},
-        {"path":file}
+        {"path":file,"view":"content"}
     ],"responseChars":1200})]);
     let mut seen = std::collections::HashSet::new();
     let mut lines = Vec::new();

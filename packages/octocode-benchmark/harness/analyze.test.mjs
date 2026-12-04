@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { RATIO_METRICS, analyze, failureCause, fieldChars, fitPrices, pairedRatio, pipeline, readMode, replyFailed, shellCall, tables } from './analyze.mjs';
+import { RATIO_METRICS, analyze, callExtension, coveredSeconds, failureCause, fieldChars, fitPrices, pairedRatio, pipeline, readMode, replyFailed, runMetrics, shellCall, tables } from './analyze.mjs';
 import { HARNESS, codePoints, loadManifest, passPath, runPath, seeded } from './lib.mjs';
 import { roundIn, scratch, storeRun } from './testing.mjs';
 
@@ -63,6 +63,17 @@ test('a failed reply is recognized per arm kind, and refusals are told from erro
   assert.match(failureCause('mcp', refused), /^refused: pathPolicyDenied$/);
   assert.match(failureCause('mcp', wrong), /^error: notFound$/);
   assert.equal(replyFailed('shell', tool('{"errorCode":"x"}')), false, 'a shell arm fails by exit, status or refusal');
+  // output.mcpResult yaml and text: the same rows, not JSON.
+  const yamlRefused = tool('results:\n- index: 0\n  data:\n    errorCode: pathPolicyDenied\n    errorClass: refused\n');
+  const yamlWrong = tool("error: 'queries.0: Missing'\nerrorCode: invalidInput\nerrorClass: correctInput\n");
+  const yamlFine = tool('results:\n- index: 0\n  data:\n    content: |\n      1\terrorCode: x\n');
+  assert.equal(replyFailed('mcp', yamlRefused), true);
+  assert.equal(replyFailed('mcp', yamlWrong), true);
+  assert.equal(replyFailed('mcp', yamlFine), false, 'a file line naming errorCode is content');
+  assert.match(failureCause('mcp', yamlRefused), /^refused: pathPolicyDenied$/);
+  assert.match(failureCause('mcp', yamlWrong), /^error: invalidInput$/);
+  assert.equal(replyFailed('mcp', tool('src/a.ts\n# status: error\n# errorCode: notFound\n')), true);
+  assert.match(failureCause('mcp', tool('src/a.ts\n# status: error\n# errorCode: notFound\n')), /^error: notFound$/);
   const cases = [
     [{ text: 'gh (read-only benchmark): refused: only read-only commands are allowed: pr create', isError: true }, /^refused: wrapper/],
     [{ text: "A variable in this command can't be checked before it runs", isError: true }, /^refused: host/],
@@ -84,6 +95,10 @@ test('a shell call is named by its gh command and its filters; a file read by ho
   assert.deepEqual(shellCall('gh api -X GET search/code -f q=x'), { tool: 'gh api search/code', filters: '(none)', fileMode: undefined });
   assert.equal(shellCall('gh pr view 1 -R o/r --json files').tool, 'gh pr view');
   assert.equal(shellCall('for f in a b; do gh api x; done').tool, '(not a gh command)');
+  // A shell arm that runs another command: its calls are named by that command and its first word.
+  assert.deepEqual(shellCall(`octocode-mcp ghGetFileContent '{"queries":[{"path":"a.ts"}]}' | grep -n foo`, 'octocode-mcp'), { tool: 'octocode-mcp ghGetFileContent', filters: 'grep', fileMode: undefined });
+  assert.equal(shellCall('octocode-mcp --help', 'octocode-mcp').tool, 'octocode-mcp --help');
+  assert.equal(shellCall('gh api x', 'octocode-mcp').tool, '(not a octocode-mcp command)');
   assert.equal(readMode({ path: 'a' }), 'whole');
   assert.equal(readMode({ path: 'a', ranges: [{ startLine: 1, endLine: 5 }] }), 'ranges');
   assert.equal(readMode({ path: 'a', ranges: [{ startLine: 1, endLine: 5 }], block: true }), 'ranges + block');
@@ -123,6 +138,33 @@ function storedRound(dir) {
   }
   return manifest;
 }
+
+test('tool latency is each call from its tool_use to its tool_result; parallel calls count once in tool time', () => {
+  assert.equal(coveredSeconds([[0, 1000], [500, 1500], [3000, 3500]]), 2);
+  assert.equal(callExtension({ queries: [{ path: '/c/rust/src/lib.RS' }] }), '.rs');
+  assert.equal(callExtension({ queries: [{ uri: '/c/go/head.go' }] }), '.go');
+  assert.equal(callExtension({ queries: [{ path: '/c/rust/src' }] }), undefined);
+  const { dir, cleanup } = scratch('latency');
+  try {
+    const t = ms => new Date(Date.UTC(2026, 11, 2) + ms).toISOString();
+    const use = (id, name, input, at) => JSON.stringify({ type: 'assistant', timestamp: t(at), message: { id: 'm1', usage: {}, content: [{ type: 'tool_use', id, name, input }] } });
+    const result = (id, at) => JSON.stringify({ type: 'user', timestamp: t(at), message: { content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text: 'ok' }] }] } });
+    fs.writeFileSync(path.join(dir, 'transcript.jsonl'), [
+      JSON.stringify({ type: 'system', subtype: 'init', tools: [] }),
+      use('a', 'mcp__octocode__lspSearch', { queries: [{ path: '/c/rust/src/lib.rs' }] }, 0),
+      use('b', 'mcp__octocode__localSearch', { queries: [{ path: '/c/rust' }] }, 100),
+      result('b', 600),
+      result('a', 1500),
+    ].join('\n'));
+    fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ rc: 0, wall_s: 3, result: { usage: {} } }));
+    fs.writeFileSync(path.join(dir, 'answer.md'), 'answer');
+    const run = runMetrics(dir, 'mcp');
+    assert.deepEqual(run.ledger.latency, { lspSearch: [1500], 'lspSearch .rs': [1500], localSearch: [500] });
+    assert.equal(run.toolTime, 1.5);
+  } finally {
+    cleanup();
+  }
+});
 
 test('analyze: totals are sums of runs, the ledger accounts for every character and token, ratios cover every pair', () => {
   const { dir, cleanup } = scratch('analyze');

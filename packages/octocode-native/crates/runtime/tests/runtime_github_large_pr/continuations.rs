@@ -96,10 +96,10 @@ async fn patch_window_does_not_repeat_the_file_cursor_in_content_pagination() {
     );
 }
 
-/// The default PR view is GitHub's verbatim text: a body's HTML comment
-/// is evidence and stays, with no raw re-read to chase; code hunks are
-/// never minified either: every context line arrives, numbered on the new
-/// side.
+/// The default PR view is the text as GitHub shows it: a body's HTML
+/// comment, which GitHub does not render, is left out and every rendered
+/// line stays; code hunks are never minified: every context line arrives,
+/// numbered on the new side.
 #[tokio::test]
 async fn pr_views_are_verbatim_by_default() {
     let server = MockServer::builder().start().await;
@@ -129,7 +129,7 @@ async fn pr_views_are_verbatim_by_default() {
     )
     .await;
     let row = &data["pullRequests"][0];
-    assert_eq!(row["body"], raw_body, "{row}");
+    assert_eq!(row["body"], "Fixes the cache.\n\nDetails here.", "{row}");
     assert!(row.get("bodyView").is_none(), "{row}");
     let files = row["files"].as_array().expect("files");
     let whole = files

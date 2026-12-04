@@ -216,7 +216,6 @@ export function decoder(
     return out;
   };
   const takeBytes = (n: number): Buffer => {
-    buffered -= n;
     const first = queue[queueHead];
     if (first && first.length - headOffset >= n) {
       const slice = first.subarray(headOffset, headOffset + n);
@@ -287,6 +286,7 @@ export function decoder(
       }
       if (needed === null || buffered < needed) break;
       const frameBuf = takeBytes(needed);
+      buffered -= needed;
       let f: Frame | null;
       try {
         f = parseFrame(frameBuf);

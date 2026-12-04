@@ -26,7 +26,8 @@ export interface InstructionFixtures {
  * One fixture per enabled-tool set: all on, none optional, local only, GitHub only, and each
  * optional tool alone added to the local set. The local set, not the plain one, keeps each such set
  * distinct from all on even when one tool is the only optional one. Then all on with every settings
- * block served: the longest text a session can get.
+ * block served, one set per value a setting serves a block for: the first is the longest text a
+ * session can get.
  */
 export function instructionFixtures(): InstructionFixtures {
   const tools = DIRECT_TOOL_DEFINITIONS.map(definition => definition.name);
@@ -35,8 +36,27 @@ export function instructionFixtures(): InstructionFixtures {
   );
   const plain = tools.filter(tool => !optional.has(tool));
   const local = plain.filter(tool => /^(local|lsp|ast|structure)/.test(tool));
-  const everySetting = Object.fromEntries(
-    MCP_INSTRUCTION_PARTS.settings.map(({ setting, value }) => [setting, value])
+  // A setting can serve a block for several values: the first set takes
+  // each setting's longest block, the next its next longest, so every
+  // block is served by one set and the first is the longest text.
+  const values = new Map<string, Array<{ value: string; chars: number }>>();
+  for (const { setting, value, text } of MCP_INSTRUCTION_PARTS.settings) {
+    values.set(setting, [
+      ...(values.get(setting) ?? []),
+      { value, chars: text.length },
+    ]);
+  }
+  for (const list of values.values()) list.sort((a, b) => b.chars - a.chars);
+  const rounds = Math.max(0, ...[...values.values()].map(list => list.length));
+  const everySetting = Array.from(
+    { length: rounds },
+    (_, round): Record<string, string> =>
+      Object.fromEntries(
+        [...values].flatMap(([setting, list]) => {
+          const pick = list[Math.min(round, list.length - 1)];
+          return pick ? [[setting, pick.value]] : [];
+        })
+      )
   );
   const sets: Array<[string, string[], Record<string, string>]> = [
     ['all on', tools, {}],
@@ -48,7 +68,15 @@ export function instructionFixtures(): InstructionFixtures {
       [...local, tool],
       {},
     ]),
-    ['all on, every settings block', tools, everySetting],
+    ...everySetting.map(
+      (settings, round): [string, string[], Record<string, string>] => [
+        round === 0
+          ? 'all on, every settings block'
+          : `all on, every settings block, round ${round + 1}`,
+        tools,
+        settings,
+      ]
+    ),
   ];
   return {
     coreChars: MCP_INSTRUCTION_CORE_CHARS,

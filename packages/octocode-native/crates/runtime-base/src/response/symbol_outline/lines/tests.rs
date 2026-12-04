@@ -86,3 +86,21 @@ fn a_string_that_is_not_an_outline_line_is_refused() {
         ))
     );
 }
+
+/// A row an outline lists at its `maxDepth` counts the members it does not
+/// list (`membersUnlisted`) as `members N`, and the count reads back.
+#[test]
+fn a_row_at_the_depth_bound_counts_its_unlisted_members() {
+    let rows = vec![
+        json!({"symbolName": "Server", "kind": "class", "line": 15, "endLine": 67,
+            "exported": true, "membersUnlisted": 14}),
+        json!({"symbolName": "main", "kind": "function", "line": 70}),
+    ];
+    let lines = outline_lines(&rows);
+    let row = outline_row(&lines[0]).expect("an outline line").1;
+    assert_eq!(row["membersUnlisted"], rows[0]["membersUnlisted"]);
+    assert!(!lines[0].contains("more {"), "{}", lines[0]);
+    assert!(!lines[1].contains("members"), "{}", lines[1]);
+    let strings = lines.into_iter().map(Value::from).collect::<Vec<_>>();
+    assert_eq!(rows_of_lines(&strings), Some(rows));
+}

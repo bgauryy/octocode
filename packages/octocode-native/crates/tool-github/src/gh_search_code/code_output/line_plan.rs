@@ -66,6 +66,7 @@ pub(in crate::gh_search_code) struct LinePlan {
     /// (it keeps its fragments).
     rows: Vec<Option<(usize, usize)>>,
     keywords: Vec<String>,
+    alternatives: Vec<String>,
     window: Window,
 }
 
@@ -117,6 +118,10 @@ impl LinePlan {
             groups,
             rows: at,
             keywords: query.keywords.iter().map(ToString::to_string).collect(),
+            alternatives: crate::gh_search_code::query::alternatives(query)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
             window,
         }
     }
@@ -138,6 +143,7 @@ impl LinePlan {
         }
         let listing = Listing {
             keywords: &self.keywords,
+            alternatives: &self.alternatives,
             goal: "",
             window: self.window,
         };

@@ -1,4 +1,7 @@
-//! One merged page across the `extensions` searches, with repeats from earlier pages dropped.
+//! One merged page across the `extensions` × `matchString` searches, with
+//! repeats from earlier pages dropped and the files the path filters leave
+//! out counted.
+use super::filters::{LeftOut, PathFilters};
 use super::listed::{Listed, Seen};
 use super::query::{self, PathAs};
 use super::{GhSearchCodeQuery, GhSearchCodeQueryMatchInItem, Withholds, per_search};
@@ -9,9 +12,10 @@ use octocode_github::{
     ProviderError, ProviderErrorKind, ProviderErrorReason, RequestContext, SearchRepository,
 };
 
-/// One merged page across `extensions`: GitHub ANDs repeated `extension:`
-/// qualifiers, so each extension is its own indexed search of
-/// `floor(limit / k)` files a GitHub page ([`per_search`]). Page 1 lists
+/// One merged page across `extensions` and `matchString`: GitHub ANDs
+/// repeated `extension:` qualifiers and has no OR, so each extension ×
+/// alternative is its own indexed search of `floor(limit / k)` files a
+/// GitHub page ([`per_search`]). Page 1 lists
 /// page 1 of every search; their totals lay out the later pages, which take
 /// the searches' remaining GitHub pages `k` at a time, page by page in
 /// extension order ([`later_pages`]). A search that has run out is never
@@ -44,6 +48,15 @@ pub(super) struct SearchPage {
     /// The file a repo-scoped `path` names when the page was answered from
     /// its read, with no code search ([`file_page`]).
     pub(super) read: Option<FileRead>,
+    /// The last merged page this response read: `current`, or a later one
+    /// when the path filters thinned the page and it was refilled
+    /// ([`search_as`]). The walk resumes after it.
+    pub(super) last: usize,
+    /// The files GitHub returned that each path filter left out.
+    pub(super) left_out: LeftOut,
+    /// The merged searches overlap (several `matchString` alternatives): a
+    /// file one already listed is no shift of the results.
+    pub(super) overlapping: bool,
 }
 
 /// A repo-scoped `path` read in place of a code search ([`probe_path`]).
@@ -104,11 +117,14 @@ pub(super) async fn search_page(
     context: &RequestContext,
     withholds: Withholds<'_>,
 ) -> Result<SearchPage, ProviderError> {
-    let kind = probe_path(provider, query, current, context, withholds).await?;
+    // A glob that does not compile is refused before anything is read.
+    let filters = PathFilters::of(query)?;
+    let kind = probe_path(provider, query, current, context, withholds, &filters).await?;
     if let PathKind::File(page) = kind {
         return Ok(*page);
     }
-    let folder = search_as(provider, query, PathAs::Folder, current, per, context).await?;
+    let at = Paging { current, per };
+    let folder = search_as(provider, query, PathAs::Folder, at, context, &filters).await?;
     if query.path.is_none()
         || folder.total > 0
         || folder.fetched > 0
@@ -116,7 +132,14 @@ pub(super) async fn search_page(
     {
         return Ok(folder);
     }
-    search_as(provider, query, PathAs::File, current, per, context).await
+    search_as(provider, query, PathAs::File, at, context, &filters).await
+}
+
+/// The merged page a response starts at and the files a page holds.
+#[derive(Clone, Copy)]
+struct Paging {
+    current: usize,
+    per: usize,
 }
 
 /// What a row's `path` names, as one read of it says.
@@ -159,6 +182,7 @@ async fn probe_path(
     current: usize,
     context: &RequestContext,
     withholds: Withholds<'_>,
+    filters: &PathFilters,
 ) -> Result<PathKind, ProviderError> {
     let (Some(repo), Some(path)) = (
         query.repo.as_deref(),
@@ -197,7 +221,7 @@ async fn probe_path(
                         directory,
                     };
                     return Ok(PathKind::File(Box::new(file_page(
-                        query, current, None, read,
+                        query, current, None, read, filters,
                     ))));
                 }
                 Case::Unknown => return Ok(PathKind::Undecided),
@@ -240,7 +264,7 @@ async fn probe_path(
         directory: String::new(),
     };
     Ok(PathKind::File(Box::new(file_page(
-        query, current, hit, read,
+        query, current, hit, read, filters,
     ))))
 }
 
@@ -344,6 +368,7 @@ fn file_page(
     current: usize,
     hit: Option<CodeSearchItem>,
     read: FileRead,
+    filters: &PathFilters,
 ) -> SearchPage {
     let found = usize::from(hit.is_some());
     let mut page = SearchPage {
@@ -357,22 +382,29 @@ fn file_page(
         incomplete: false,
         sso_partial: Vec::new(),
         read: Some(read),
+        last: current,
+        left_out: LeftOut::default(),
+        overlapping: false,
     };
     if current == 1 {
-        page.add(CodeSearchPage {
-            total_count: found,
-            incomplete_results: false,
-            items: hit.into_iter().collect(),
-            sso_partial_organizations: Vec::new(),
-        });
+        page.add(
+            CodeSearchPage {
+                total_count: found,
+                incomplete_results: false,
+                items: hit.into_iter().collect(),
+                sso_partial_organizations: Vec::new(),
+            },
+            filters,
+        );
     }
     page
 }
 
 /// Whether the file at `path` holds the row's terms as the code index
 /// matches them: its name passes `extensions` and `nameContains`, and every
-/// keyword (case-insensitive; a phrase whole) is in its text or its path,
-/// as `matchIn` says.
+/// keyword and, with `matchString`, one of its alternatives
+/// (case-insensitive; a phrase whole) is in its text or its path, as
+/// `matchIn` says.
 fn file_matches(query: &GhSearchCodeQuery, path: &str, text: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     let extension = name.rsplit_once('.').map(|(_, extension)| extension);
@@ -402,35 +434,32 @@ fn file_matches(query: &GhSearchCodeQuery, path: &str, text: &str) -> bool {
         .match_in
         .contains(&GhSearchCodeQueryMatchInItem::Path)
         .then(|| path.to_lowercase());
-    query.keywords.iter().all(|keyword| {
-        let keyword = keyword.as_str().to_lowercase();
-        content
-            .as_deref()
-            .is_some_and(|text| text.contains(&keyword))
-            || in_path
-                .as_deref()
-                .is_some_and(|path| path.contains(&keyword))
-    })
+    let holds = |term: &str| {
+        let term = octocode_github::unquoted_search_keyword(term).to_lowercase();
+        !term.is_empty()
+            && (content.as_deref().is_some_and(|text| text.contains(&term))
+                || in_path.as_deref().is_some_and(|path| path.contains(&term)))
+    };
+    let alternatives = query::alternatives(query);
+    query.keywords.iter().all(|keyword| holds(keyword.as_str()))
+        && (alternatives.is_empty() || alternatives.iter().any(|term| holds(term)))
 }
 
-/// [`search_page`] with `path` read as `path_as`.
+/// [`search_page`] with `path` read as `path_as`, from merged page
+/// `at.current`. A page the path filters thinned below `at.per` files is
+/// refilled from the next merged page while the search has one and its
+/// searches can still start ([`refuse`]); else it is returned short, and the
+/// walk resumes after the last page read ([`SearchPage::last`]).
 async fn search_as(
     provider: &GitHubProvider,
     query: &GhSearchCodeQuery,
     path_as: PathAs,
-    current: usize,
-    per: usize,
+    at: Paging,
     context: &RequestContext,
+    filters: &PathFilters,
 ) -> Result<SearchPage, ProviderError> {
-    let extensions = query
-        .extensions
-        .iter()
-        .map(|extension| extension.as_str())
-        .collect::<Vec<_>>();
-    let scopes = match extensions.as_slice() {
-        [_, _, ..] => extensions.iter().copied().map(Some).collect(),
-        _ => vec![None],
-    };
+    let Paging { current, per } = at;
+    let scopes = query::scopes(query);
     let per_search = per_search(query, per);
     let mut page = SearchPage {
         items: Vec::new(),
@@ -443,11 +472,14 @@ async fn search_as(
         incomplete: false,
         sso_partial: Vec::new(),
         read: None,
+        last: current,
+        left_out: LeftOut::default(),
+        overlapping: query::alternatives(query).len() > 1,
     };
     let searches = scopes
         .into_iter()
-        .map(|extension| CodeSearchRequest {
-            query: query::code(query, extension, path_as),
+        .map(|(extension, alternative)| CodeSearchRequest {
+            query: query::scoped(query, extension, alternative, path_as),
             page: 1,
             per_page: per_search,
             include_fragments: query
@@ -455,7 +487,6 @@ async fn search_as(
                 .contains(&GhSearchCodeQueryMatchInItem::Content),
         })
         .collect::<Vec<_>>();
-    let at = |search: usize, number: usize| page_of(&searches[search], number);
     let merged = searches.len() > 1;
     // A later merged page is laid out by every search's match count: the
     // walk's carried counts, else page 1 of every search, read now.
@@ -470,25 +501,42 @@ async fn search_as(
             .map(|&count| SearchWindow::PageEnd.reach(count, per_search).pages)
             .collect::<Vec<_>>()
     };
-    let units = if merged && current > 1 {
-        later_pages(&reach_pages(&totals), current)
-    } else {
-        (0..searches.len())
-            .map(|search| (search, current))
-            .collect()
-    };
-    let requests = units
-        .iter()
-        .map(|&(search, number)| at(search, number))
-        .collect::<Vec<_>>();
-    if !reserved {
-        refuse(provider, &requests, 0, context)?;
-    }
-    for (&(search, _), request) in units.iter().zip(&requests) {
-        let mut data = provider.transport.search_code(request, context).await?;
-        totals[search] = data.total_count;
-        data.items.retain(|item| path_as.keeps(query, &item.path));
-        page.add(data);
+    let mut number = current;
+    loop {
+        let units = if merged && number > 1 {
+            later_pages(&reach_pages(&totals), number)
+        } else {
+            (0..searches.len()).map(|search| (search, number)).collect()
+        };
+        let requests = units
+            .iter()
+            .map(|&(search, at)| page_of(&searches[search], at))
+            .collect::<Vec<_>>();
+        if number == current {
+            if !reserved {
+                refuse(provider, &requests, 0, context)?;
+            }
+        } else if refuse(provider, &requests, 0, context).is_err() {
+            // No room for another search: the page is returned short.
+            break;
+        }
+        // One at a time: the transport runs code searches in one lane (one
+        // in flight, as GitHub asks), so a search after a failed one would
+        // only spend quota.
+        for (&(search, _), request) in units.iter().zip(&requests) {
+            let mut data = provider.transport.search_code(request, context).await?;
+            totals[search] = data.total_count;
+            data.items.retain(|item| path_as.keeps(query, &item.path));
+            page.add(data, filters);
+        }
+        page.last = number;
+        if filters.is_empty()
+            || page.items.len() >= per
+            || number >= merged_pages(&reach_pages(&totals))
+        {
+            break;
+        }
+        number += 1;
     }
     for &count in &totals {
         page.total += SearchWindow::PageEnd.reach(count, per_search).total;
@@ -552,8 +600,9 @@ async fn first_pages(
 }
 
 impl SearchPage {
-    /// Take one GitHub page's files, less those the walk already listed.
-    fn add(&mut self, data: octocode_github::CodeSearchPage) {
+    /// Take one GitHub page's files, less those the walk already listed and
+    /// those a path filter leaves out (counted).
+    fn add(&mut self, data: octocode_github::CodeSearchPage, filters: &PathFilters) {
         self.incomplete |= data.incomplete_results;
         for organization in data.sso_partial_organizations {
             if !self.sso_partial.contains(&organization) {
@@ -562,6 +611,10 @@ impl SearchPage {
         }
         self.fetched += data.items.len();
         for item in data.items {
+            if let Some(filter) = filters.leaves_out(&item.path) {
+                self.left_out.count(filter);
+                continue;
+            }
             match self.listed.insert(&item) {
                 Seen::New | Seen::Shown => self.items.push(item),
                 Seen::Repeat => self.dropped += 1,
@@ -590,7 +643,9 @@ impl SearchPage {
     /// moved past it.
     pub(super) fn shift_warnings(&self, before: Option<usize>) -> Option<Vec<String>> {
         let changed = before.filter(|&before| before != self.matched);
-        if self.dropped == 0 && changed.is_none() {
+        // Overlapping searches list a file more than once by design.
+        let repeats = if self.overlapping { 0 } else { self.dropped };
+        if repeats == 0 && changed.is_none() {
             return None;
         }
         Some(

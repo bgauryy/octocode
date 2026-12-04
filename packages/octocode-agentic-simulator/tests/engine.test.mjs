@@ -5,7 +5,14 @@ import { scenario, scenarios } from '../src/scenarios.mjs';
 import { validateFlow } from '../src/schema.mjs';
 import { artifactFor } from '../src/context.mjs';
 
-const custom = (nodes, policies = {}, agents = [{ id: 'a' }, { id: 'b' }]) => ({
+const custom = (
+  nodes,
+  policies = {},
+  agents = [
+    { id: 'a', grants: ['localRead', 'externalRead', 'write', 'egress'] },
+    { id: 'b', grants: ['localRead', 'externalRead', 'write', 'egress'] },
+  ]
+) => ({
   version: 1,
   name: 'Contract fixture',
   agents,
@@ -90,6 +97,86 @@ test('parallel provider spans never exceed configured concurrency', () => {
     assert.ok(count <= 2);
   }
 });
+test('required acknowledgements and replies gate flow completion', () => {
+  const ackFlow = custom([
+    {
+      id: 'notice',
+      type: 'message',
+      agent: 'a',
+      to: 'b',
+      requiresAck: true,
+    },
+    {
+      id: 'receipt',
+      type: 'ack',
+      agent: 'b',
+      after: ['notice'],
+      acknowledges: ['notice'],
+    },
+  ]);
+  assert.equal(new Simulator(ackFlow).run().status, 'complete');
+  const missing = new Simulator({
+    ...ackFlow,
+    nodes: ackFlow.nodes.slice(0, 1),
+  }).run();
+  assert.equal(missing.status, 'blocked');
+  assert.equal(missing.findings[0].code, 'unacknowledged-delivery');
+
+  const replyFlow = custom([
+    {
+      id: 'request',
+      type: 'message',
+      agent: 'a',
+      to: 'b',
+      replyRequired: true,
+    },
+    {
+      id: 'reply',
+      type: 'message',
+      agent: 'b',
+      to: 'a',
+      after: ['request'],
+      replyTo: 'request',
+      replyOutcome: 'completed',
+    },
+  ]);
+  const replied = new Simulator(replyFlow).run();
+  assert.equal(replied.status, 'complete');
+  assert.equal(replied.deliveries.get('request').replyOutcome, 'completed');
+  const bothRequired = {
+    ...replyFlow,
+    nodes: [
+      { ...replyFlow.nodes[0], requiresAck: true },
+      replyFlow.nodes[1],
+      {
+        id: 'receipt',
+        type: 'ack',
+        agent: 'b',
+        after: ['request'],
+        acknowledges: ['request'],
+      },
+    ],
+  };
+  const replyWithoutAck = new Simulator({
+    ...bothRequired,
+    nodes: bothRequired.nodes.slice(0, 2),
+  }).run();
+  assert.equal(replyWithoutAck.status, 'blocked');
+  const bothDone = new Simulator(bothRequired).run();
+  assert.equal(bothDone.status, 'complete');
+  assert.equal(
+    bothDone.deliveries.get('request').status,
+    'acknowledged-and-replied'
+  );
+  assert.throws(
+    () =>
+      new Simulator({
+        ...replyFlow,
+        nodes: replyFlow.nodes.map(n => ({ ...n, after: [] })),
+      }),
+    /reply must depend/
+  );
+});
 test('RPM admission waits in virtual time rather than violating quota', () => {
   const f = custom(
     [
@@ -129,7 +216,9 @@ test('reserved budgets cannot overshoot, postpaid budgets can', () => {
   const postpaid = new Simulator(f).run(),
     reserve = new Simulator(change(f, { budgetMode: 'reserve' })).run();
   assert.equal(postpaid.metrics.cost, 1.5);
-  assert.ok(postpaid.findings.some(f => f.code === 'budget-overshoot'));
+  assert.ok(
+    postpaid.findings.some(finding => finding.code === 'budget-overshoot')
+  );
   assert.equal(reserve.metrics.cost, 0.75);
   assert.equal(reserve.status, 'blocked');
 });
@@ -236,6 +325,39 @@ test('checkpoint and journal prevent duplicate action after committed-before-ack
   assert.equal(s.metrics.cost, cost);
   assert.equal(s.journal.get('publish').status, 'acknowledged');
 });
+test('resume restores the checkpoint receipt state, not post-checkpoint deliveries', () => {
+  const s = new Simulator(
+    custom([
+      {
+        id: 'request',
+        type: 'message',
+        agent: 'a',
+        to: 'b',
+        replyRequired: true,
+      },
+      { id: 'checkpoint', type: 'checkpoint', agent: 'a', after: ['request'] },
+      {
+        id: 'reply',
+        type: 'message',
+        agent: 'b',
+        to: 'a',
+        after: ['request', 'checkpoint'],
+        replyTo: 'request',
+        replyOutcome: 'completed',
+      },
+      { id: 'tail', type: 'wait', agent: 'a', duration: 10, after: ['reply'] },
+    ])
+  );
+  reach(s, () => s.tasks.get('checkpoint').status === 'done');
+  reach(s, () => s.tasks.get('reply').status === 'done');
+  assert.equal(s.deliveries.get('request').replied, true);
+  s.crash();
+  assert.equal(s.resume(), true);
+  assert.equal(s.deliveries.get('request').replied, false);
+  s.run();
+  assert.equal(s.status, 'complete');
+  assert.equal(s.deliveries.get('request').replied, true);
+});
 test('crash without checkpoint cannot resume', () => {
   const s = new Simulator(scenario());
   s.crash();
@@ -266,6 +388,25 @@ test('cancellation settles outstanding reservations and prevents orphan requests
       t => t.status !== 'running' && t.status !== 'pending'
     )
   );
+});
+test('queued provider requests do not append future task input before admission', () => {
+  const s = new Simulator(
+    custom(
+      [
+        { id: 'occupy', type: 'llm', agent: 'b', output: 100, duration: 1000 },
+        { id: 'first', type: 'llm', agent: 'a', tokens: 100, output: 100 },
+        { id: 'second', type: 'llm', agent: 'a', tokens: 200, output: 100 },
+      ],
+      { concurrency: 1, requestLatency: 0, outputPerSecond: 100000 }
+    )
+  );
+  s.step();
+  assert.equal(s.tasks.get('first').inputAdded, false);
+  assert.equal(s.tasks.get('second').inputAdded, false);
+  assert.equal(s.occupancy('a'), 1500);
+  s.run();
+  assert.equal(s.spans.find(span => span.task === 'first').input, 1600);
+  assert.equal(s.spans.find(span => span.task === 'second').input, 1900);
 });
 test('cache eviction leaves context unchanged', () => {
   const s = new Simulator(scenario());
@@ -413,6 +554,34 @@ test('tool result from an in-flight old revision cannot verify the new world', (
   assert.ok(s.findings.some(f => f.code === 'stale-tool-result'));
 });
 
+test('a successful mutation invalidates old evidence without invalidating its own result', () => {
+  const s = new Simulator(
+    custom([
+      {
+        id: 'write',
+        type: 'tool',
+        agent: 'a',
+        readOnly: false,
+        tokens: 500,
+        evidence: ['after-write'],
+      },
+      {
+        id: 'check',
+        type: 'verify',
+        agent: 'a',
+        requires: ['after-write'],
+        after: ['write'],
+      },
+    ])
+  ).run();
+  assert.equal(s.status, 'complete');
+  assert.equal(s.verified.has('after-write'), true);
+  assert.equal(
+    s.findings.some(f => f.code === 'stale-tool-result'),
+    false
+  );
+});
+
 test('memory backend fees and later model input are separate charges', () => {
   const s = new Simulator(
     custom(
@@ -471,12 +640,18 @@ test('missing, expired, cross-scope and stale memory reads pay lookup without in
     },
   ];
   for (const [policy, agents] of [
-    [{ memoryTtl: 0 }, [{ id: 'a' }, { id: 'b' }]],
+    [
+      { memoryTtl: 0 },
+      [
+        { id: 'a', grants: ['localRead', 'write'] },
+        { id: 'b', grants: ['localRead'] },
+      ],
+    ],
     [
       {},
       [
-        { id: 'a', scope: 'private-a' },
-        { id: 'b', scope: 'private-b' },
+        { id: 'a', scope: 'private-a', grants: ['localRead', 'write'] },
+        { id: 'b', scope: 'private-b', grants: ['localRead'] },
       ],
     ],
   ]) {
@@ -825,4 +1000,348 @@ test('a paid summary never acts as a shared-cache warming dependency', () => {
   ).run();
   assert.equal(s.spans.find(e => e.task === 'independent').start, 101);
   assert.ok(s.spans.some(e => e.kind === 'summary'));
+});
+
+test('checkpoint recovery never resends a potentially executed mutation', () => {
+  for (const type of ['tool', 'action']) {
+    const s = new Simulator(
+      custom([
+        { id: 'save', type: 'checkpoint', agent: 'a' },
+        {
+          id: 'write',
+          type,
+          agent: 'a',
+          after: ['save'],
+          readOnly: false,
+          failureMode: 'unknownOutcome',
+          failures: 1,
+        },
+      ])
+    ).run();
+    assert.equal(s.journal.get('write').status, 'unknown');
+    const executions = s.spans.filter(span => span.task === 'write').length;
+    assert.equal(executions, 1);
+    s.crash();
+    assert.equal(s.resume(), true);
+    s.run();
+    assert.equal(s.status, 'blocked');
+    assert.equal(
+      s.spans.filter(span => span.task === 'write').length,
+      executions
+    );
+  }
+});
+
+test('a committed mutating tool cannot run again from an earlier checkpoint', () => {
+  const s = new Simulator(
+    custom([
+      { id: 'save', type: 'checkpoint', agent: 'a' },
+      {
+        id: 'write',
+        type: 'tool',
+        agent: 'a',
+        after: ['save'],
+        readOnly: false,
+      },
+      { id: 'tail', type: 'wait', agent: 'a', after: ['write'] },
+    ])
+  );
+  reach(s, () => s.tasks.get('write').status === 'done');
+  s.crash();
+  assert.equal(s.resume(), true);
+  s.run();
+  assert.equal(s.status, 'blocked');
+  assert.equal(s.metrics.tools, 1);
+  assert.ok(s.findings.some(f => f.code === 'mutation-replay-refused'));
+});
+
+test('a scheduled checkpoint excludes other operations from its snapshot boundary', () => {
+  for (const duration of [1, 10]) {
+    const s = new Simulator(
+      custom([
+        { id: 'save', type: 'checkpoint', agent: 'a', duration: 1 },
+        { id: 'peer', type: 'wait', agent: 'b', duration },
+        { id: 'tail', type: 'wait', agent: 'a', after: ['save', 'peer'] },
+      ])
+    );
+    reach(s, () => s.tasks.get('save').status === 'done');
+    assert.equal(s.tasks.get('peer').status, 'pending');
+    assert.equal(s.active.length, 0);
+    s.crash();
+    assert.equal(s.resume(), true);
+    s.run();
+    assert.equal(s.status, 'complete');
+  }
+});
+
+test('buffered messages persist during recipient work and enter the next request', () => {
+  const s = new Simulator(
+    custom([
+      { id: 'busy', type: 'tool', agent: 'b', duration: 5000 },
+      { id: 'next', type: 'llm', agent: 'b', after: ['busy'] },
+      {
+        id: 'notice',
+        type: 'message',
+        agent: 'a',
+        to: 'b',
+        buffered: true,
+        at: 100,
+        duration: 1,
+        tokens: 500,
+      },
+    ])
+  ).run();
+  assert.equal(s.status, 'complete');
+  assert.equal(
+    s.events.find(event => event.type === 'message-persisted')?.time,
+    101
+  );
+  assert.equal(s.events.find(event => event.type === 'handoff')?.time, 5000);
+  assert.equal(s.spans.find(span => span.task === 'next').input, 2040);
+});
+
+test('queued handoffs enter context in persistence order', () => {
+  const sim = new Simulator(
+    custom([
+      { id: 'busy', type: 'wait', agent: 'b', duration: 100 },
+      {
+        id: 'later',
+        type: 'message',
+        agent: 'a',
+        to: 'b',
+        buffered: true,
+        at: 20,
+        duration: 1,
+      },
+      {
+        id: 'earlier',
+        type: 'message',
+        agent: 'a',
+        to: 'b',
+        buffered: true,
+        at: 10,
+        duration: 1,
+      },
+    ])
+  ).run();
+  assert.deepEqual(
+    sim.events.filter(e => e.type === 'handoff').map(e => e.task),
+    ['earlier', 'later']
+  );
+});
+
+test('buffered delivery expires independently of a busy recipient', () => {
+  const sim = new Simulator(
+    custom([
+      { id: 'busy', type: 'wait', agent: 'b', duration: 100 },
+      {
+        id: 'expiring',
+        type: 'message',
+        agent: 'a',
+        to: 'b',
+        buffered: true,
+        at: 5,
+        duration: 1,
+        deliveryTtl: 10,
+        tokens: 100,
+      },
+      { id: 'dependent', type: 'llm', agent: 'b', after: ['expiring'] },
+    ])
+  ).run();
+  assert.equal(
+    sim.findings.find(event => event.code === 'message-expired')?.time,
+    16
+  );
+  assert.equal(sim.tasks.get('dependent').status, 'skipped');
+  assert.equal(sim.metrics.handoffTokens, 0);
+});
+
+test('offline recipient drains queued context on reconnect before its next turn', () => {
+  const flow = custom([
+    {
+      id: 'send',
+      type: 'message',
+      agent: 'a',
+      to: 'b',
+      buffered: true,
+      duration: 1,
+      tokens: 400,
+    },
+    {
+      id: 'expire',
+      type: 'message',
+      agent: 'a',
+      to: 'b',
+      buffered: true,
+      duration: 1,
+      deliveryTtl: 5,
+      tokens: 900,
+    },
+    { id: 'turn', type: 'llm', agent: 'b' },
+  ]);
+  flow.agents = flow.agents.map(agent =>
+    agent.id === 'b' ? { ...agent, offline: [{ from: 0, until: 30 }] } : agent
+  );
+  const sim = new Simulator(flow).run();
+  assert.equal(
+    sim.events.find(e => e.type === 'handoff' && e.task === 'send')?.time,
+    30
+  );
+  assert.equal(sim.findings.find(f => f.code === 'message-expired')?.time, 7);
+  assert.equal(sim.spans.find(span => span.task === 'turn')?.input, 1900);
+  assert.equal(sim.metrics.handoffTokens, 400);
+});
+
+test('checkpoint recovery preserves an offline mailbox without republishing', () => {
+  const flow = custom([
+    {
+      id: 'send',
+      type: 'message',
+      agent: 'a',
+      to: 'b',
+      buffered: true,
+      duration: 1,
+      tokens: 400,
+    },
+    { id: 'save', type: 'checkpoint', agent: 'a', at: 5, duration: 1 },
+    { id: 'turn', type: 'llm', agent: 'b', after: ['send'] },
+  ]);
+  flow.agents = flow.agents.map(agent =>
+    agent.id === 'b' ? { ...agent, offline: [{ from: 0, until: 30 }] } : agent
+  );
+  const sim = new Simulator(flow);
+  reach(sim, () => sim.tasks.get('save').status === 'done');
+  sim.crash();
+  assert.equal(sim.resume(), true);
+  sim.run();
+  assert.equal(sim.status, 'complete');
+  assert.equal(
+    sim.events.filter(event => event.type === 'message-persisted').length,
+    1
+  );
+  assert.equal(sim.events.find(event => event.type === 'handoff')?.time, 30);
+  assert.equal(sim.spans.find(span => span.task === 'turn')?.input, 1900);
+});
+
+test('a lost acknowledgement receipt reconciles without another context insertion', () => {
+  const sim = new Simulator(
+    custom([
+      {
+        id: 'notice',
+        type: 'message',
+        agent: 'a',
+        to: 'b',
+        buffered: true,
+        duration: 1,
+        requiresAck: true,
+        tokens: 400,
+      },
+      {
+        id: 'ack',
+        type: 'ack',
+        agent: 'b',
+        after: ['notice'],
+        acknowledges: ['notice'],
+        receiptRecoveryDelay: 20,
+        duration: 1,
+      },
+      { id: 'checkpoint', type: 'checkpoint', agent: 'a', at: 5, duration: 1 },
+    ])
+  );
+  reach(sim, () => sim.tasks.get('checkpoint').status === 'done');
+  assert.equal(sim.deliveries.get('notice').acknowledged, false);
+  sim.crash();
+  assert.equal(sim.resume(), true);
+  sim.run();
+  assert.equal(sim.status, 'complete');
+  assert.equal(sim.deliveries.get('notice').acknowledged, true);
+  assert.equal(
+    sim.events.filter(event => event.type === 'ack-receipt-lost').length,
+    1
+  );
+  assert.equal(
+    sim.events.find(event => event.type === 'ack-reconciled')?.time,
+    23
+  );
+  assert.equal(sim.metrics.handoffTokens, 400);
+});
+
+test('a disconnect interrupts a read, frees its slot, and retries after reconnect', () => {
+  const sim = new Simulator(
+    custom(
+      [
+        { id: 'read', type: 'tool', agent: 'a', duration: 10, tokens: 100 },
+        { id: 'peer', type: 'tool', agent: 'b', at: 1, duration: 1 },
+      ],
+      { toolConcurrency: 1, backoff: 1 },
+      [
+        { id: 'a', offline: [{ from: 4, until: 12, interrupt: true }] },
+        { id: 'b' },
+      ]
+    )
+  ).run();
+  assert.deepEqual(
+    sim.spans.map(s => [s.task, s.start, s.end, s.status]),
+    [
+      ['read', 0, 4, 'interrupted'],
+      ['peer', 4, 5, 'done'],
+      ['read', 12, 22, 'done'],
+    ]
+  );
+  assert.equal(sim.metrics.retries, 1);
+  assert.equal(sim.status, 'complete');
+});
+
+test('a disconnect during a write keeps its outcome unknown across recovery', () => {
+  const sim = new Simulator(
+    custom(
+      [
+        { id: 'save', type: 'checkpoint', agent: 'b', duration: 1 },
+        {
+          id: 'write',
+          type: 'tool',
+          readOnly: false,
+          agent: 'a',
+          duration: 20,
+          after: ['save'],
+        },
+      ],
+      {},
+      [
+        {
+          id: 'a',
+          grants: ['localRead', 'write'],
+          offline: [{ from: 4, until: 12, interrupt: true }],
+        },
+        { id: 'b' },
+      ]
+    )
+  ).run();
+  assert.equal(sim.journal.get('write').status, 'unknown');
+  sim.crash();
+  assert.equal(sim.resume(), true);
+  sim.run();
+  assert.equal(sim.status, 'blocked');
+  assert.equal(sim.spans.filter(s => s.task === 'write').length, 1);
+});
+
+test('disconnect before first token does not warm a shared prefix', () => {
+  const sim = new Simulator(
+    custom(
+      [
+        { id: 'interrupted', type: 'llm', agent: 'a' },
+        { id: 'sibling', type: 'llm', agent: 'b', at: 20 },
+      ],
+      { cache: 'shared', cacheAvailable: 'firstToken', requestLatency: 10 },
+      [
+        { id: 'a', offline: [{ from: 4, until: 1000, interrupt: true }] },
+        { id: 'b' },
+      ]
+    )
+  ).run();
+  assert.equal(sim.spans.find(s => s.task === 'sibling')?.hit, 0);
+  assert.equal(
+    sim.spans.find(s => s.task === 'interrupted')?.status,
+    'interrupted'
+  );
 });

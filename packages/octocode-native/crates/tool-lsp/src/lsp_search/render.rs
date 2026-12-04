@@ -14,15 +14,20 @@ use octocode_runtime_base::response::page_windows::{Paging, select};
 /// object spread): no name and no true kind, so no outline row.
 const NAMELESS: &str = "<unknown>";
 
+/// Internal to a flattened document symbol: how deep it lies, 1 for a
+/// top-level declaration (named holders counted; never a public field).
+pub(super) const OUTLINE_DEPTH: &str = "_depth";
+
 /// One flattened document symbol: `name`, `kind`, one-based `line` (the
 /// name line, a usable `line`) and `endLine` (the full extent), the
-/// one-based name `character`, and `parent`/`parentLine` for a nested
-/// symbol (a member, or a function's local). Every named symbol is listed;
-/// a nameless node's children are listed under the enclosing symbol.
+/// one-based name `character`, `parent`/`parentLine` for a nested
+/// symbol (a member, or a function's local), and its [`OUTLINE_DEPTH`].
+/// Every named symbol is listed, in preorder; a nameless node's children
+/// are listed under the enclosing symbol.
 pub(super) fn flatten_document_symbol(
     value: &Value,
     output: &mut Vec<Value>,
-    parent: Option<(&str, u64)>,
+    parent: Option<(&str, u64, u64)>,
 ) {
     let Some(symbol) = value.as_object() else {
         return;
@@ -56,15 +61,16 @@ pub(super) fn flatten_document_symbol(
             "character": anchor.pointer("/start/character").and_then(Value::as_u64).unwrap_or(0) + 1,
             "endLine": super::locations::last_line(range).unwrap_or(start),
         });
-        if let Some((parent, parent_line)) = parent {
+        if let Some((parent, parent_line, _)) = parent {
             compact["parent"] = json!(parent);
             compact["parentLine"] = json!(parent_line);
         }
+        compact[OUTLINE_DEPTH] = json!(parent.map_or(1, |(_, _, depth)| depth + 1));
         output.push(compact);
         line = Some(start);
     }
     let parent = match (name, line) {
-        (Some(name), Some(line)) => Some((name, line)),
+        (Some(name), Some(line)) => Some((name, line, parent.map_or(1, |(_, _, depth)| depth + 1))),
         _ => parent,
     };
     for child in children {

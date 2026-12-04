@@ -45,7 +45,7 @@ export type SecurityCheckViewContinuationInput = ("summary" | "details")
 export type PartialReason = ("filesSkipped" | "filesUnevaluated" | "parseRecovered" | "fileTooLarge" | "deadline" | "scanBudget" | "walkWindow" | "walkDeadline" | "cancelled" | "binaryQuit" | "securitySelectedViewSizeLimit" | "regexMatchLimit" | "languageServerIndexing" | "diagnosticsNotPublished" | "serverUnanswered" | "serverUnhealthy" | "hierarchyCandidateLimit" | "hierarchyNodeLimit" | "hierarchyFanOutLimit" | "hierarchyParentUnanchored" | "callHierarchyExpansionFailed" | "typeHierarchyExpansionFailed" | "heritageUnread" | "scanOnlyImplementations" | "workspaceSymbolCoverageUnknown" | "workspaceSymbolOneProject" | "locationsWithheld" | "definitionHopFailed" | "documentAnalysisErrors" | "includeOutsidePackage" | "buildScriptsOff" | "cfgGatedFiles" | "cfgNegatedFeatures" | "sharedModuleFile" | "dynamicDispatch" | "importUnresolved" | "inferredProject" | "noCompileDatabase" | "noProject" | "importerScanCapped" | "importerScanFailed" | "importerRequestFailed" | "aliasRecoveryFailed" | "anchorLineError" | "declarationClipped" | "sourceFailed" | "providerResultCap" | "providerIncompleteResults" | "providerResultsShifted" | "providerContentsLimit" | "providerFileLimit" | "providerCommitListLimit" | "providerBatchLimit" | "partialTreeFailures" | "materializeDepth" | "materializeIncomplete" | "patchUnavailable" | "contextClipped" | "closingReferenceLimit" | "callSitesUnresolved" | "hitLinesNotListed")
 export type RowStatus = ("empty" | "error" | "outOfRange")
 export type GraphQueryInput = (GraphQueryInputQueries | GraphQueryInputCursor)
-export type GraphQueryQuery = (GraphQueryStats | GraphQueryFind | GraphQueryCandidates | GraphQueryNode | GraphQuerySymbols | GraphQueryTraversal | GraphQueryGroupedTraversal | GraphQueryPath | GraphQueryCycles | GraphQueryHubs | GraphQueryCochange | GraphQueryDiagnostics | GraphQueryWitnesses | GraphQueryUnresolved | GraphQueryStale | GraphQueryIssues | GraphQueryImpact | GraphQueryDrift)
+export type GraphQueryQuery = (GraphQueryStats | GraphQueryFind | GraphQueryCandidates | GraphQueryNode | GraphQuerySymbols | GraphQueryTraversal | GraphQueryGroupedTraversal | GraphQueryPath | GraphQueryCycles | GraphQueryHubs | GraphQueryMap | GraphQueryCochange | GraphQueryDiagnostics | GraphQueryWitnesses | GraphQueryUnresolved | GraphQueryStale | GraphQueryIssues | GraphQueryImpact | GraphQueryDrift)
 export type GraphScopepath = string
 export type GraphScopegraph = string
 export type GraphScopeincludeProvenance = boolean
@@ -290,7 +290,7 @@ partialReasons?: PartialReason[]
 error: string
 [k: string]: unknown
 }) & ({
-operation?: ("stats" | "find" | "candidates" | "node" | "symbols" | "deps" | "dependents" | "callers" | "callees" | "walk" | "path" | "cycles" | "hubs" | "diagnostics" | "stale" | "issues" | "impact" | "drift" | "cochange")
+operation?: ("stats" | "find" | "candidates" | "node" | "symbols" | "deps" | "dependents" | "callers" | "callees" | "walk" | "path" | "cycles" | "hubs" | "map" | "diagnostics" | "stale" | "issues" | "impact" | "drift" | "cochange")
 [k: string]: unknown
 } | {
 operation: "witnesses"
@@ -972,6 +972,8 @@ export interface GraphBuildInputQueries {
  */
 queries: GraphBuildQuery[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 export interface GraphBuildQuery {
 path?: string
@@ -995,6 +997,8 @@ export interface AstParserGlobs {
 }
 export interface GraphBuildInputCursor {
 cursor: string
+mainGoal?: string
+reasoning?: string
 }
 export interface GraphBuildOutputResults {
 warnings?: string[]
@@ -1069,6 +1073,8 @@ kind?: "continue"
 tool: "graphBuild"
 input: {
 cursor: string
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GraphBuildDataGraph {
@@ -1159,6 +1165,8 @@ refresh?: boolean
 parserGlobs?: AstParserGlobsContinuationInput
 }[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface AstParserGlobsContinuationInput {
@@ -1269,6 +1277,13 @@ kind?: ("file" | "symbol" | "package")
 direction?: ("in" | "out")
 rankBy?: ("degree" | "pageRank")
 } | {
+operation: "map"
+path?: GraphScopepathContinuationInput
+graph?: GraphScopegraphContinuationInput
+includeProvenance?: GraphScopeincludeProvenanceContinuationInput
+limit?: GraphPagelimitContinuationInput
+target?: (string | string[])
+} | {
 operation: "cochange"
 path?: GraphScopepathContinuationInput
 graph?: GraphScopegraphContinuationInput
@@ -1347,6 +1362,7 @@ target: string
 changed?: string[]
 since?: string
 depth?: number
+confidence?: ("high" | "medium" | "low")
 } | {
 operation: "impact"
 path?: GraphScopepathContinuationInput
@@ -1361,6 +1377,7 @@ kind?: ("file" | "symbol" | "package")
 changed: string[]
 since?: string
 depth?: number
+confidence?: ("high" | "medium" | "low")
 } | {
 operation: "impact"
 path?: GraphScopepathContinuationInput
@@ -1370,6 +1387,7 @@ limit?: GraphPagelimitContinuationInput
 kind?: ("file" | "symbol" | "package")
 since: string
 depth?: number
+confidence?: ("high" | "medium" | "low")
 }) | {
 operation: "drift"
 path?: GraphScopepathContinuationInput
@@ -1379,6 +1397,8 @@ limit?: GraphPagelimitContinuationInput
 baseline: string
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface ClasifyRelatedCall {
@@ -1427,7 +1447,6 @@ content: (string | {
 [k: string]: unknown
 } | unknown[])
 each?: boolean
-mainGoal?: string
 } | {
 background?: ClassificationContext
 model?: string
@@ -1495,7 +1514,6 @@ query: {
 }
 })
 collapse?: boolean
-mainGoal?: string
 } | {
 background?: ClassificationContext
 model?: string
@@ -1558,11 +1576,9 @@ ranges?: SourceLineRange[]
 url: string
 }
 }
-mainGoal?: string
 }) | {
 operation: "models"
 preview?: boolean
-mainGoal?: string
 } | {
 operation: "sections"
 preview?: boolean
@@ -1600,9 +1616,10 @@ questions: ClasifyQuestions
 model?: string
 longContext?: boolean
 view?: ClasifyViewContinuationInput
-mainGoal?: string
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface ClasifyQuestions {
@@ -1737,6 +1754,8 @@ repo: string
 fields?: ("owner" | "repo" | "stars" | "forks" | "pushedAt" | "createdAt" | "updatedAt" | "homepage" | "openIssuesCount" | "sizeKiB" | "archived" | "fork" | "visibility" | "description" | "language" | "defaultBranch" | "license" | "topics")[]
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface NumericRangeContinuationInput {
@@ -1768,9 +1787,23 @@ keywords?: string[]
  * @minItems 1
  * @maxItems 100
  */
+matchString?: string[]
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
 extensions?: string[]
 nameContains?: string
 path?: string
+/**
+ * @maxItems 100
+ */
+include?: string[]
+/**
+ * @maxItems 100
+ */
+exclude?: string[]
+testCode?: ("include" | "exclude" | "only")
 /**
  * @minItems 1
  * @maxItems 2
@@ -1788,6 +1821,8 @@ fields?: ("path" | "matches" | "matchedLines")[]
 limit?: number
 }[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GhStructureRelatedCall {
@@ -1810,6 +1845,12 @@ maxDepth?: number
  * @maxItems 100
  */
 include?: string[]
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+exclude?: string[]
+testCode?: ("include" | "exclude" | "only")
 materialize?: boolean
 sort?: ({
 by?: "path"
@@ -1836,6 +1877,8 @@ owner: string
 repo: string
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GhGetFileContentRelatedCall {
@@ -1906,9 +1949,30 @@ owner: string
 repo: string
 ref?: string
 path: string
+view: "compact"
+matchString: TextMatchTerms
+regexEngine?: RegexEngine
+caseMode?: CaseMode
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges?: SourceLineRangeContinuationInput[]
+block?: boolean
+contextLines?: {
+before?: number
+after?: number
+}
+} | {
+owner: string
+repo: string
+ref?: string
+path: string
 view: "symbols"
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GhSearchHistoryRelatedCall {
@@ -2051,8 +2115,54 @@ author?: string
 committer?: string
 committedAt?: DateRangeContinuationInput
 }
+} | {
+operation: "workflowRun"
+owner: string
+repo: string
+workflow?: string
+filters?: {
+headRef?: string
+event?: string
+status?: ("completed" | "action_required" | "cancelled" | "failure" | "neutral" | "skipped" | "stale" | "success" | "timed_out" | "in_progress" | "queued" | "requested" | "waiting" | "pending")
+headCommitSha?: string
+createdAt?: DateRangeContinuationInput
+}
+limit?: number
+} | {
+operation: "codeScanningAlert"
+owner: string
+repo: string
+filters?: {
+state?: ("open" | "closed" | "dismissed" | "fixed")
+severity?: ("critical" | "high" | "medium" | "low")
+}
+limit?: number
+} | {
+operation: "dependabotAlert"
+owner: string
+repo: string
+filters?: {
+state?: ("open" | "dismissed" | "fixed" | "auto_dismissed")
+severity?: ("critical" | "high" | "medium" | "low")
+}
+limit?: number
+} | {
+operation: "diff"
+owner: string
+repo: string
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+matchString: string[]
+regexEngine?: RegexEngine
+path?: string
+ref?: string
+limit?: number
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GhGetHistoryItemRelatedCall {
@@ -2237,8 +2347,16 @@ after?: number
 }
 regexEngine?: RegexEngine
 caseMode?: CaseMode
+} | {
+owner: string
+repo: string
+operation: "workflowRun"
+runId: number
+jobId?: number
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface ArtifactSearchRelatedCall {
@@ -2303,6 +2421,8 @@ view?: ArtifactSearchViewContinuationInput
 ecosystem: ("crates" | "maven" | "nuget" | "go" | "packagist" | "rubygems")
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GhCloneRepoRelatedCall {
@@ -2324,6 +2444,8 @@ ref?: string
 paths?: string[]
 }[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface LocalSearchRelatedCall {
@@ -2435,7 +2557,7 @@ fileHas?: string[]
 fileLacks?: string[]
 keyPath?: string
 limit?: number
-view: ("files" | "filesWithout" | "countLines" | "countMatches")
+view: ("files" | "filesWithout" | "countLines" | "countMatches" | "relevance")
 } | {
 path?: string
 invertMatch?: boolean
@@ -2488,6 +2610,8 @@ view: "matchOnly"
 unique?: ("off" | "list" | "count")
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface StructureSearchRelatedCall {
@@ -2565,6 +2689,8 @@ order?: SortOrder
 })
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface LocalTimeRangeContinuationInput {
@@ -2695,9 +2821,12 @@ symbolFilter?: AstSymbolFilterContinuationInput
  * @maxItems 100
  */
 symbolKinds?: string[]
+maxDepth?: number
 includeProvenance?: boolean
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface AstMatchScopeContinuationInput {
@@ -3003,9 +3132,28 @@ block?: boolean
 } | {
 path: string
 limit?: number
+view: "compact"
+matchString: TextMatchTerms
+regexEngine?: RegexEngine
+caseMode?: CaseMode
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges?: SourceLineRangeContinuationInput[]
+block?: boolean
+contextLines?: {
+before?: number
+after?: number
+}
+} | {
+path: string
+limit?: number
 view: "symbols"
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface LspSearchRelatedCall {
@@ -3106,6 +3254,7 @@ limit?: number
 path: string
 operation: ("documentSymbols" | "diagnostic")
 locals?: boolean
+maxDepth?: number
 } | {
 workspaceRoot?: string
 limit?: number
@@ -3114,6 +3263,8 @@ symbolName: string
 path?: string
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface SecurityCheckRelatedCall {
@@ -3159,6 +3310,8 @@ repo: string
 view?: SecurityCheckViewContinuationInput
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GraphBuildNext {
@@ -3331,6 +3484,8 @@ export interface GraphQueryInputQueries {
  */
 queries: GraphQueryQuery[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 export interface GraphQueryStats {
 operation: "stats"
@@ -3452,6 +3607,16 @@ kind?: ("file" | "symbol" | "package")
 direction?: ("in" | "out")
 rankBy?: ("degree" | "pageRank")
 }
+export interface GraphQueryMap {
+operation: "map"
+path?: GraphScopepath
+graph?: GraphScopegraph
+includeProvenance?: GraphScopeincludeProvenance
+limit?: GraphPagelimit
+offset?: GraphPageoffset
+page?: GraphPagepage
+target?: (string | string[])
+}
 export interface GraphQueryCochange {
 operation: "cochange"
 path?: GraphScopepath
@@ -3553,6 +3718,7 @@ target: string
 changed?: string[]
 since?: string
 depth?: number
+confidence?: ("high" | "medium" | "low")
 }
 export interface GraphQueryImpactChanged {
 operation: "impact"
@@ -3574,6 +3740,7 @@ target?: {
 changed: string[]
 since?: string
 depth?: number
+confidence?: ("high" | "medium" | "low")
 }
 export interface GraphQueryImpactSince {
 operation: "impact"
@@ -3593,6 +3760,7 @@ changed?: {
 }
 since: string
 depth?: number
+confidence?: ("high" | "medium" | "low")
 }
 export interface GraphQueryDrift {
 operation: "drift"
@@ -3607,6 +3775,8 @@ baseline: string
 }
 export interface GraphQueryInputCursor {
 cursor: string
+mainGoal?: string
+reasoning?: string
 }
 export interface GraphQueryOutputResults {
 warnings?: string[]
@@ -3692,6 +3862,8 @@ kind?: "continue"
 tool: "graphQuery"
 input: {
 cursor: string
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GraphQueryNext {

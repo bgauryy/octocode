@@ -57,3 +57,24 @@ fn scaling_all_weights_keeps_the_ranks() {
         assert_eq!(rank_tie_class(a[at], 4), rank_tie_class(b[at], 4));
     }
 }
+
+/// A personalized teleport starts all rank at its members: what they reach
+/// ranks, what they never reach ranks 0, and the ranks still sum to 1.
+#[test]
+fn personalized_rank_flows_only_from_the_teleport() {
+    let members = [0, 1, 2, 3];
+    let out = unit(&[(0, 1), (1, 2), (3, 2)], 4);
+    let teleport = [1.0, 0.0, 0.0, 0.0];
+    let rank = super::personalized_page_rank(4, &members, &out, Some(&teleport));
+    let sum = rank.iter().sum::<f64>();
+    assert!((sum - 1.0).abs() < 1e-9, "{rank:?}");
+    assert_eq!(rank[3], 0.0, "{rank:?}");
+    assert!(rank[0] > 0.0 && rank[1] > 0.0 && rank[2] > 0.0, "{rank:?}");
+    // The even teleport is plain PageRank.
+    let even = [0.25; 4];
+    let plain = super::page_rank(4, &members, &out);
+    let evened = super::personalized_page_rank(4, &members, &out, Some(&even));
+    for (a, b) in plain.iter().zip(&evened) {
+        assert!((a - b).abs() < 1e-12, "{plain:?} {evened:?}");
+    }
+}

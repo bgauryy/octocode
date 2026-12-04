@@ -98,7 +98,7 @@ test('generation and comparison preserve caller inputs and apply profile overrid
   assert.deepEqual(options, before);
   for (const row of rows) {
     assert.ok(row.flow.agents.every(agent => agent.window === 20000));
-    for (const node of row.flow.nodes.filter(node => node.type === 'llm'))
+    for (const node of row.flow.nodes.filter(item => item.type === 'llm'))
       assert.ok(
         node.output <=
           row.flow.agents.find(agent => agent.id === node.agent).reserve
@@ -157,7 +157,7 @@ test('hierarchy has explicit leader planning, aggregation and evidence-preservin
     flow.nodes.filter(n => n.id.startsWith('team-merge-')).length,
     3
   );
-  for (const n of flow.nodes.filter(n => n.id.startsWith('return-')))
+  for (const n of flow.nodes.filter(item => item.id.startsWith('return-')))
     assert.match(n.to, /^team/);
   const sim = new Simulator(flow).run();
   assert.equal(sim.status, 'complete');
@@ -251,8 +251,10 @@ test('workload vectors, scheduling options and strategy selections validate befo
     { batchSize: 0 },
   ])
     assert.throws(() => orchestrationFlow('hub', options));
-  for (const strategies of [[], ['hub', 'hub'], ['magic']])
-    assert.throws(() => compareOrchestrations({ strategies }));
+  for (const candidateStrategies of [[], ['hub', 'hub'], ['magic']])
+    assert.throws(() =>
+      compareOrchestrations({ strategies: candidateStrategies })
+    );
 });
 
 test('separate verifier pays for a model review before symbolic evidence checking', () => {

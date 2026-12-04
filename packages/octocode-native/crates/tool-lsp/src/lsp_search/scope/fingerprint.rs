@@ -413,15 +413,15 @@ pub(in super::super) fn same_file(
     }
 }
 
-/// Whether any file of a walk was last written after `started`: a page
-/// that began then may have read it before the write, so a revision built
-/// from this walk cannot prove the page's rows. A file's last write is the
-/// later of its mtime and ctime. A timestamp of whole seconds comes from a
-/// coarse clock, where a write after `started` can carry a time before it:
+/// Whether any of a walk's file `stamps` was last written after `started`:
+/// a page that began then may have read it before the write, so a revision
+/// built from this walk cannot prove the page's rows. A file's last write is
+/// the later of its mtime and ctime. A timestamp of whole seconds comes from
+/// a coarse clock, where a write after `started` can carry a time before it:
 /// the write must then be its [`SourceStamp::settle_for`](octocode_engine::stamp::SourceStamp::settle_for) window older than
 /// `started`, as for any settled stamp. A stamp that does not parse proves nothing.
-pub(in super::super) fn written_since(
-    entries: &BTreeMap<String, String>,
+pub(in super::super) fn written_since<'a>(
+    stamps: impl IntoIterator<Item = &'a str>,
     started: SystemTime,
 ) -> bool {
     let Some(started_ns) = started
@@ -431,7 +431,7 @@ pub(in super::super) fn written_since(
     else {
         return true;
     };
-    entries.values().any(|stamp| {
+    stamps.into_iter().any(|stamp| {
         let mut fields = stamp.split('\u{0}').skip(1).map(str::parse::<u64>);
         let (Some(Ok(modified_ns)), Some(Ok(changed_ns))) = (fields.next(), fields.next()) else {
             return true;
@@ -443,6 +443,16 @@ pub(in super::super) fn written_since(
         };
         !stamp.settled_by(started_ns)
     })
+}
+
+/// The key of `path`'s entry in a fingerprint of the scope `root`: its path
+/// relative to the root, or the whole path for a file outside it (one the
+/// server root's walk reached).
+pub(in super::super) fn entry_key(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// A stamp's metadata and its content hash (empty for a settled file).
@@ -609,10 +619,9 @@ impl Stamp<'_> {
             String::new()
         };
         read.stamped.push((path.to_path_buf(), stamp));
-        let relative = path.strip_prefix(self.scope.root).unwrap_or(path);
         Ok(Some(format!(
             "{}\u{0}{}\u{0}{}\u{0}{}\u{0}{}\u{0}{content}",
-            relative.to_string_lossy(),
+            entry_key(self.scope.root, path),
             stamp.size,
             stamp.modified_ns,
             stamp.changed_ns,

@@ -321,7 +321,7 @@ impl GitHubTransport {
         let mut peeled = self.peel_tags(owner, repo, &annotated, context).await?;
         let unlisted = futures_util::future::join_all(tags.iter().map(|tag| async {
             match tag.object {
-                None => self.tag_commit(owner, repo, &tag.name, context).await,
+                None => self.tag_commit(owner, repo, &tag.name, None, context).await,
                 Some(_) => Ok(None),
             }
         }))
@@ -538,10 +538,10 @@ impl GitHubTransport {
         context: &RequestContext,
     ) -> Result<RefMatch, ProviderError> {
         let (branch, tag) = tokio::try_join!(
-            self.named_ref_sha(owner, repo, "heads", reference, context),
-            self.named_ref_sha(owner, repo, "tags", reference, context),
+            self.named_ref_object(owner, repo, "heads", reference, None, context),
+            self.named_ref_object(owner, repo, "tags", reference, None, context),
         )?;
-        Ok(match (branch, tag) {
+        Ok(match (branch.map(|(sha, _)| sha), tag) {
             (Some(sha), Some(_)) if sha != commit => RefMatch::Tag,
             (Some(_), _) => RefMatch::Branch,
             (None, Some(_)) => RefMatch::Tag,
@@ -550,16 +550,20 @@ impl GitHubTransport {
     }
 
     /// Whether `tag` names a tag of `owner/repo`: its tag ref exists (a
-    /// branch of the same name does not count).
+    /// branch of the same name does not count). `keep_absent`: how long a
+    /// caller whose own answer stands that long (the registry answer that
+    /// named the release) keeps the tag missing once GitHub said so
+    /// ([`GitHubTransport::keep_absent`]); `None` asks every time.
     pub async fn tag_commit(
         &self,
         owner: &str,
         repo: &str,
         tag: &str,
+        keep_absent: Option<std::time::Duration>,
         context: &RequestContext,
     ) -> Result<Option<String>, ProviderError> {
         let Some((object, kind)) = self
-            .named_ref_object(owner, repo, "tags", tag, context)
+            .named_ref_object(owner, repo, "tags", tag, keep_absent, context)
             .await?
         else {
             return Ok(None);
@@ -574,37 +578,24 @@ impl GitHubTransport {
             .remove(&object))
     }
 
-    /// The object SHA of `refs/{namespace}/{name}`; `None` when it does not
-    /// exist (a ref name keeps its `/`, one path segment each).
-    async fn named_ref_sha(
-        &self,
-        owner: &str,
-        repo: &str,
-        namespace: &str,
-        name: &str,
-        context: &RequestContext,
-    ) -> Result<Option<String>, ProviderError> {
-        Ok(self
-            .named_ref_object(owner, repo, namespace, name, context)
-            .await?
-            .map(|(sha, _)| sha))
-    }
-
     /// The object `refs/{namespace}/{name}` points at, as its SHA and type;
     /// `None` when it does not exist (a ref name keeps its `/`, one path
-    /// segment each).
+    /// segment each). GitHub's not-found is kept for `keep_absent`, when
+    /// given, unless a kept one answered it.
     async fn named_ref_object(
         &self,
         owner: &str,
         repo: &str,
         namespace: &str,
         name: &str,
+        keep_absent: Option<std::time::Duration>,
         context: &RequestContext,
     ) -> Result<Option<(String, String)>, ProviderError> {
         let mut segments = vec!["repos", owner, repo, "git", "ref", namespace];
         segments.extend(name.split('/'));
-        let url = self.endpoint().rest(&segments)?;
-        match self.execute(RequestSpec::get(url), context).await {
+        let spec = RequestSpec::get(self.endpoint().rest(&segments)?);
+        let kept = keep_absent.is_some() && self.answers_unasked(&spec, context);
+        match self.execute(spec.clone(), context).await {
             Ok(response) => {
                 let value: serde_json::Value =
                     serde_json::from_slice(&response.body).map_err(|_| {
@@ -618,7 +609,12 @@ impl GitHubTransport {
                 };
                 Ok(field("sha").map(|sha| (sha, field("type").unwrap_or_default())))
             }
-            Err(error) if error.status == Some(404) => Ok(None),
+            Err(error) if error.status == Some(404) => {
+                if let Some(lifetime) = keep_absent.filter(|_| !kept) {
+                    self.keep_absent(&spec, &error, lifetime, context);
+                }
+                Ok(None)
+            }
             Err(error) => Err(error),
         }
     }

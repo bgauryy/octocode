@@ -149,16 +149,28 @@ impl ToolRuntime {
             valid: prepared,
             mut invalid,
         } = prepare_queries(tool, input, saved)?;
-        let mcp_availability = (mcp && id.is_clasify()).then(|| {
-            octocode_runtime_base::execution::availability::ToolAvailability::resolve(
-                &self.config,
-                octocode_runtime_base::config::RuntimeSurface::Mcp,
-            )
-        });
+        let mcp_availability = (mcp
+            && (id.is_clasify() || id == ToolId::GhStructure || id == ToolId::GhSearchHistory))
+            .then(|| {
+                octocode_runtime_base::execution::availability::ToolAvailability::resolve(
+                    &self.config,
+                    octocode_runtime_base::config::RuntimeSurface::Mcp,
+                )
+            });
         let reader_availability = mcp_availability.as_ref().unwrap_or(&self.availability);
         let mut queries = Vec::with_capacity(prepared.len());
-        for (index, query) in prepared {
+        for (index, mut query) in prepared {
             let prefix = vec!["queries".to_owned(), index.to_string()];
+            // A reader row that leaves its view out is served in the one the
+            // minify setting names, stated before it runs; a restored row
+            // already states it.
+            if !saved {
+                octocode_tools_shared::source_view::default_view::state_default_view(
+                    id,
+                    &mut query,
+                    self.config.resolved.output.minify_default,
+                );
+            }
             // What the row asks of the runtime, read before the gate rewrites
             // it in place.
             let mut later = Vec::new();
@@ -168,6 +180,44 @@ impl ToolRuntime {
                     &prefix,
                     reader_availability,
                 ));
+            }
+            if mcp
+                && id == ToolId::GhStructure
+                && query.get("materialize") == Some(&Value::Bool(true))
+                && !reader_availability.is_available(
+                    octocode_runtime_base::execution::availability::MATERIALIZE_READER.as_str(),
+                )
+            {
+                let mut path = prefix.clone();
+                path.push("materialize".to_owned());
+                later.push(contracts::ValidationIssue {
+                    rule_id: "availability.materialize-requires-local".to_owned(),
+                    path,
+                    message: "materialize requires local tools on MCP (set OCTOCODE_ENABLE_LOCAL=true or use a preset with local tools); omit materialize to inspect the remote tree.".to_owned(),
+                    schema: None,
+                    received: Some(Value::Bool(true)),
+                });
+            }
+            // A diff search walks a history clone: it runs where ghCloneRepo
+            // does on this surface, and its refusal names the settings.
+            if id == ToolId::GhSearchHistory
+                && query.get("operation").and_then(Value::as_str) == Some("diff")
+                && let Some(clone) = reader_availability
+                    .get(ToolId::GhCloneRepo.as_str())
+                    .filter(|availability| !availability.is_available())
+            {
+                let mut path = prefix.clone();
+                path.push("operation".to_owned());
+                later.push(contracts::ValidationIssue {
+                    rule_id: "availability.diff-requires-clone".to_owned(),
+                    path,
+                    message: format!(
+                        "operation diff searches a history clone, and ghCloneRepo is off here: {} Without it, ghSearchHistory commit with path lists a file's commits.",
+                        clone.reason_text()
+                    ),
+                    schema: None,
+                    received: Some(Value::String("diff".to_owned())),
+                });
             }
             let policy = InputPolicy::of(id);
             // A row a cursor restored carries the runtime's private progress,

@@ -175,6 +175,9 @@ fn a_compact_read_served_whole_states_no_warning_on_any_page() {
 }
 
 mod fit;
+mod hit_index;
+mod overview;
 mod pages;
+mod published_units;
 mod scan_memo;
 mod scan_refusal;

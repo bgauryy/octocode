@@ -15,7 +15,7 @@ Copy `quote` from `node <skill-folder>/scripts/read-page.mjs --url <url> --grep 
 | `id` | any | Cross-review references |
 | `decides` | the deciding claim's or option's id, e.g. `O3` | Groups rows: the summary's `decidingClaims` gives per id the rows, verified rows, `distinctSources`, `supports`, `refutes` and statuses |
 | `direction` | `supports`, `refutes` | Which way this row's quote cuts on that deciding claim |
-| `claimStatus` | `proven`, `contradicted`, `unresolved` | The status of the deciding claim (not of the row) by the [proof bar](proof-bar.md#contradict-and-prove); give every row of one `decides` id the same value, and `conflictingStatus` flags when they differ. A refuting row on a claim the counterevidence defeats carries `contradicted` |
+| `claimStatus` | `supported`, `contradicted`, `unresolved` | The status of the deciding claim (not of the row) by the [proof bar](proof-bar.md#challenge-and-corroborate); give every row of one `decides` id the same value, and `conflictingStatus` flags when they differ. A refuting row on a claim the counterevidence defeats carries `contradicted` |
 | `primary` | `true`, `false` | Original source or not; the summary counts it |
 | `stake` | text | Who gains if the claim is believed; passed through, not counted |
 | `hypothesis` | text | When that context changes interpretation |

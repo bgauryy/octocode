@@ -89,7 +89,7 @@ fn every_misuse_shape_gets_a_one_line_repair() {
                     "queries": [{"path": ".", "matchString": ["x"], "view": "file"}]
                 }"#,
             ),
-            r#"queries.0.view: Value "file" is outside the allowed enum; use "files"; allowed: content, files, filesWithout, countLines, countMatches, matchOnly"#,
+            r#"queries.0.view: Value "file" is outside the allowed enum; use "files"; allowed: content, files, filesWithout, countLines, countMatches, relevance, matchOnly"#,
         ),
         (
             "localFetch",
@@ -100,6 +100,12 @@ fn every_misuse_shape_gets_a_one_line_repair() {
             "localFetch",
             json_fixture(r#"{"queries": [{"path": 5}]}"#),
             r#"queries.0.path: Expected string; send "5", not 5"#,
+        ),
+        (
+            // A boolean is a switch: its quoted form is no value the field means.
+            "localFetch",
+            json_fixture(r#"{"queries": [{"path": true}]}"#),
+            "queries.0.path: Expected string, not a boolean",
         ),
         (
             "localFetch",
@@ -694,8 +700,8 @@ fn a_field_of_a_named_tool_says_which_tool_takes_it() {
         // The owner is named among the tools that take the field (a
         // description may name more than one partner tool).
         let named = line
-            .split_once("it is a ")
-            .and_then(|(_, rest)| rest.split_once(" field"))
+            .split_once("it belongs to ")
+            .and_then(|(_, rest)| rest.split_once(", not "))
             .map_or("", |(tools, _)| tools);
         assert!(
             named.split(" or ").any(|name| name == owner),
@@ -770,11 +776,6 @@ fn a_dropped_field_normalizes_warns_keeps_the_row_and_validates() {
             "graphQuery",
             json!({"operation": "stats", "path": ".", "depth": 2}),
             "depth",
-        ),
-        (
-            "lspSearch",
-            json!({"operation": "diagnostic", "path": "a.ts", "locals": true}),
-            "locals",
         ),
         (
             "ghSearchCode",
@@ -1156,8 +1157,7 @@ fn a_nested_unknown_field_gets_the_name_suggestion_a_direct_call_gets() {
 /// The example also keeps each field the row sent without an issue that
 /// core's example of the form leaves out: a graphQuery `hubs` of a package
 /// with a misspelt field is shown a `hubs` of that package, and a `deps`
-/// keeps its `target` and `path`. The row's brief (`mainGoal`, `reasoning`)
-/// describes the call, not its form, and stays out of the example.
+/// keeps its `target` and `path`.
 #[test]
 fn the_example_keeps_the_rows_fields_its_form_example_leaves_out() {
     for (row, shown) in [
@@ -1166,8 +1166,7 @@ fn the_example_keeps_the_rows_fields_its_form_example_leaves_out() {
             r#"{"operation": "hubs", "path": "packages/app"}"#,
         ),
         (
-            r#"{"operation": "deps", "target": "core.js", "path": "packages/app", "bogus": 1,
-                "mainGoal": "What core.js imports", "reasoning": "deps lists them"}"#,
+            r#"{"operation": "deps", "target": "core.js", "path": "packages/app", "bogus": 1}"#,
             r#"{"operation": "deps", "target": "core.js", "path": "packages/app"}"#,
         ),
     ] {

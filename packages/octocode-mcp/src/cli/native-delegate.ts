@@ -125,7 +125,7 @@ export async function resolveNativeBin(
     const timeoutMs =
       options?.timeoutMs ??
       (options?.argv !== undefined &&
-      servesMcp(options.argv, Boolean(process.stdin.isTTY))
+      servesMcp(options.argv, process.stdin.isTTY)
         ? MCP_FETCH_TIMEOUT_MS
         : undefined);
     try {

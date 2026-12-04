@@ -2,6 +2,7 @@
 //! lead source only: any failure leaves the lookup without a release ref.
 use super::util::github_slug;
 use super::{ArtifactItem, RepositoryStatus, http::RegistryClient};
+use std::time::Duration;
 mod listing;
 mod shared;
 pub(crate) use listing::TagSearch;
@@ -105,7 +106,13 @@ impl CheckFailure {
 pub struct FailedTags(pub CheckFailure);
 
 impl ReleaseTags for FailedTags {
-    fn tag_commit<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> TagCommitFuture<'a> {
+    fn tag_commit<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: Option<Duration>,
+    ) -> TagCommitFuture<'a> {
         let failure = self.0.clone();
         Box::pin(async move { Err(failure) })
     }
@@ -161,9 +168,17 @@ pub type TagCommitsFuture<'a> = std::pin::Pin<
 /// credential and request budget).
 pub trait ReleaseTags: Send + Sync {
     /// The commit `tag` of `owner/repo` names (a branch of that name is not
-    /// a tag), `Ok(None)` when the repository has no such tag.
-    fn tag_commit<'a>(&'a self, owner: &'a str, repo: &'a str, tag: &'a str)
-    -> TagCommitFuture<'a>;
+    /// a tag), `Ok(None)` when the repository has no such tag. `keep_absent`:
+    /// how long GitHub's answer that the tag is missing may stand, the
+    /// lifetime of the registry answers that named the release
+    /// ([`super::http::RegistryLifetime`]); `None` keeps it for no time.
+    fn tag_commit<'a>(
+        &'a self,
+        owner: &'a str,
+        repo: &'a str,
+        tag: &'a str,
+        keep_absent: Option<Duration>,
+    ) -> TagCommitFuture<'a>;
     /// Every tag of `owner/repo`, read whole.
     fn tag_refs<'a>(&'a self, owner: &'a str, repo: &'a str) -> TagRefsFuture<'a>;
     /// The commit each of `tags` (listed by [`Self::tag_refs`]) names, in
@@ -268,7 +283,7 @@ pub(crate) async fn pin_release_tag(
             .filter(|tag| !names_version(tag, bare_version(version)))
         && let (Some(tags), Some((owner, repo))) = (client.tags, github_slug(&repository))
     {
-        found = first_existing_tag(tags, &owner, &repo, &[&[tag.to_owned()]])
+        found = first_existing_tag(tags, &owner, &repo, &[&[tag.to_owned()]], client)
             .await
             .ok()
             .flatten();
@@ -478,6 +493,7 @@ async fn github_release_tag(
         return TagSearch::Unchecked;
     };
     let bare = bare_version(version);
+    let spelling = TagSpelling::new(&owner, &repo, client);
     let Candidates { mut own, mut plain } = tag_candidates(&repo, package, directory, bare);
     let shared = !own.is_empty();
     if let Some(tag) = lookup
@@ -509,7 +525,12 @@ async fn github_release_tag(
         if round.is_empty() {
             continue;
         }
-        match first_existing_tag(tags, &owner, &repo, &[round]).await {
+        let (known, rest) = spelling.first(round, bare);
+        let found = first_existing_tag(tags, &owner, &repo, &[&known, &rest], client).await;
+        if let Ok(Some(release)) = &found {
+            spelling.learn(&release.tag, bare);
+        }
+        match found {
             Ok(Some(release))
                 if needs_commit
                     && !lookup
@@ -591,21 +612,27 @@ async fn go_release_tag(
         Some(directory) => format!("{directory}/{release}"),
         None => release.to_owned(),
     };
-    first_existing_tag(tags, &owner, &repo, &[&[tag]]).await
+    first_existing_tag(tags, &owner, &repo, &[&[tag]], client).await
 }
 
 /// The first of `candidates` (rounds in order, each round's checks together,
 /// a round's candidates in order) the repository has as a tag. A failed check
 /// is no answer: nothing is remembered, and the lookup fails with its cause.
+/// A missing tag stands for as long as the registry answers `client` read
+/// do ([`RegistryClient::absent_lifetime`]).
 async fn first_existing_tag(
     tags: &dyn ReleaseTags,
     owner: &str,
     repo: &str,
     rounds: &[&[String]],
+    client: &RegistryClient<'_>,
 ) -> Result<Option<ReleaseTag>, CheckFailure> {
+    let keep_absent = client.absent_lifetime();
     for round in rounds {
         let answers = futures_util::future::join_all(
-            round.iter().map(|tag| tags.tag_commit(owner, repo, tag)),
+            round
+                .iter()
+                .map(|tag| tags.tag_commit(owner, repo, tag, keep_absent)),
         )
         .await;
         for (tag, commit) in round.iter().zip(answers) {
@@ -618,6 +645,78 @@ async fn first_existing_tag(
         }
     }
     Ok(None)
+}
+
+/// How a repository spells its release tags, as the last lookup that found
+/// one learned it: the text before the version (`v` for `v1.2.3`, `core-v`
+/// for `core-v2.50.1`). A lookup asks the candidate spelled so first, alone,
+/// and the rest only when it is missing. The spelling only orders the
+/// checks, each still GitHub's answer to this call with its own credential,
+/// so it is kept apart from any credential, under GitHub's origin.
+struct TagSpelling<'c> {
+    store: Option<&'c dyn octocode_github::SavedAnswers>,
+    scope: String,
+    identity: String,
+}
+
+impl<'c> TagSpelling<'c> {
+    fn new(owner: &str, repo: &str, client: &RegistryClient<'c>) -> Self {
+        Self {
+            store: client.answers,
+            scope: octocode_github::Partition::new(
+                "https://github.com",
+                None::<&secrecy::SecretString>,
+            )
+            .identity()
+            .to_owned(),
+            identity: format!(
+                "TAG SPELLING {}/{}",
+                owner.to_ascii_lowercase(),
+                repo.to_ascii_lowercase()
+            ),
+        }
+    }
+
+    /// `round` split into the candidate the known spelling names for
+    /// `version`, if it is one of them, and the rest.
+    fn first(&self, round: &[String], version: &str) -> (Vec<String>, Vec<String>) {
+        let known = self
+            .store
+            .and_then(|store| store.load(&self.scope, &self.identity))
+            .map(|saved| format!("{}{version}", saved.answer.body.as_str()));
+        round
+            .iter()
+            .cloned()
+            .partition(|tag| known.as_deref() == Some(tag.as_str()))
+    }
+
+    /// Remember the spelling of `tag`, found for `version`.
+    fn learn(&self, tag: &str, version: &str) {
+        let (Some(store), Some(prefix)) = (
+            self.store,
+            tag.strip_suffix(version)
+                .filter(|_| names_version(tag, version)),
+        ) else {
+            return;
+        };
+        store.save(
+            &self.scope,
+            &self.identity,
+            octocode_github::SavedAnswer {
+                answer: octocode_github::ProviderAnswer {
+                    request: self.identity.clone(),
+                    status: 200,
+                    headers: Vec::new(),
+                    body: prefix.to_owned().into(),
+                    next: None,
+                    not_found: None,
+                },
+                observed_ms: u64::try_from(octocode_runtime_base::civil_date::unix_millis())
+                    .unwrap_or(0),
+                redirected: false,
+            },
+        );
+    }
 }
 
 /// Tags a package's release may carry: its own shapes, `<stem>-v<version>`,

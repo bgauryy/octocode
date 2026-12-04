@@ -70,6 +70,7 @@ mod symbol_cache;
 pub use symbol_cache::SavedSymbols;
 mod syntax;
 mod test_scope;
+mod through;
 mod unanswered;
 pub mod walk;
 pub mod wire;

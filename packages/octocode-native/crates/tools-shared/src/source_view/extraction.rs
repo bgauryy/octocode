@@ -94,6 +94,20 @@ pub fn unmatched_warning(q: &LocalFetchQuery, unmatched: &[String]) -> Option<St
     ))
 }
 
+/// The 1-based lines of `content` one `pattern` of `q` touches, as its read
+/// selects them (`written`: the bytes its redactions wrote, which no
+/// pattern matches).
+pub(super) fn pattern_lines(
+    q: &LocalFetchQuery,
+    content: &str,
+    written: &[std::ops::Range<usize>],
+    lines: &LineOffsets,
+    pattern: &str,
+) -> Result<Vec<usize>, ExtractionError> {
+    let found = spans::match_spans(q, content, written, &[pattern])?;
+    Ok(spans::hit_lines(lines, &found.spans))
+}
+
 /// View-line sentinel for an omission marker (source lines are 1-based).
 pub const OMISSION_LINE: usize = 0;
 

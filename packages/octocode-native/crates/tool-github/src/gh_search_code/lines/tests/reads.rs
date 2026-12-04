@@ -62,6 +62,7 @@ async fn an_oversize_hit_is_refused_during_the_read_and_the_rest_resolve() {
         &["big.txt".to_owned(), "small.txt".to_owned()],
         &Listing {
             keywords: &["needle".to_owned()],
+            alternatives: &[],
             goal: "",
             window: Window::default(),
         },

@@ -69,6 +69,14 @@ impl RuntimeError {
         }
     }
 
+    /// A call cancelled before or while it ran elsewhere (a warm server),
+    /// ended as a cancelled call in this runtime ends.
+    #[cold]
+    #[must_use]
+    pub fn cancelled() -> Self {
+        runtime_execution_error(ExecutionError::Cancelled)
+    }
+
     #[must_use]
     pub fn exit_class(&self) -> ExitClass {
         ExitClass::of(self.code)

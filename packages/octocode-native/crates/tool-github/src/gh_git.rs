@@ -119,6 +119,45 @@ impl GitSetup {
     }
 }
 
+/// A guard a store's owner holds while a read of the store runs.
+pub type StoreGuard = Box<dyn std::any::Any + Send>;
+
+/// Takes a store's lock for one read ([`PinnedHistory::lock`]).
+pub type StoreLock = Arc<dyn Fn(&GitContext<'_>) -> Result<StoreGuard, GitError> + Send + Sync>;
+
+/// A pinned commit's history in a store another module keeps (ghCloneRepo's
+/// shared clone store: every commit and tree, no blob), and the lock its
+/// keeper takes while a read of it runs, so the store is not retired under
+/// the read.
+pub struct PinnedHistory {
+    /// The bare store: read with git, never a read root.
+    pub store: PathBuf,
+    /// The commit the requested ref (else the default branch) resolved to.
+    pub commit: String,
+    /// The ref the request named, else the default branch's name.
+    pub label: String,
+    /// The repository's canonical name.
+    pub owner: String,
+    pub repo: String,
+    /// `owner`/`repo` is the canonical name of a renamed repository.
+    pub renamed: bool,
+    /// Takes the store's lock; dropping the guard releases it.
+    pub lock: StoreLock,
+}
+
+impl std::fmt::Debug for PinnedHistory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PinnedHistory")
+            .field("store", &self.store)
+            .field("commit", &self.commit)
+            .field("label", &self.label)
+            .field("owner", &self.owner)
+            .field("repo", &self.repo)
+            .field("renamed", &self.renamed)
+            .finish_non_exhaustive()
+    }
+}
+
 pub struct GitContext<'a> {
     pub config: &'a GitConfig,
     pub endpoint: &'a GitHubEndpoint,

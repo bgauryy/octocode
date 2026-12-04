@@ -50,6 +50,9 @@ pub(super) struct Attempts<'a> {
     group: Option<Group>,
     spec: RequestSpec,
     redirects: u8,
+    /// This attempt reads a signed download on another host that a
+    /// [`RequestSpec::download`] route redirected to: it carries no token.
+    off_origin: bool,
     /// The rename routes this request's redirects followed, as (old
     /// repository URL, its `/repositories/{id}` URL): the call's own, never
     /// another call's on the same context.
@@ -88,6 +91,7 @@ impl<'a> Attempts<'a> {
             group,
             spec,
             redirects: 0,
+            off_origin: false,
             followed,
             attempt,
         }
@@ -198,7 +202,11 @@ impl<'a> Attempts<'a> {
         .header(ACCEPT, "application/vnd.github+json")
         .header("x-github-api-version", "2022-11-28")
         .headers(spec.headers.clone());
-        if let Some(token) = self.context.resolved_credential() {
+        if let Some(token) = self
+            .context
+            .resolved_credential()
+            .filter(|_| !self.off_origin)
+        {
             request = authorize(request, token.expose_secret());
         }
         if let Some(body) = &spec.body {
@@ -254,8 +262,10 @@ impl<'a> Attempts<'a> {
             .get(LOCATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| self.spec.url.join(value).ok());
-        if let Some(location) = location
-            && matches!(self.spec.method, HttpMethod::Get | HttpMethod::Head)
+        let Some(location) = location else {
+            return Err(Self::redirect_denied(status));
+        };
+        if matches!(self.spec.method, HttpMethod::Get | HttpMethod::Head)
             && self.redirects < 3
             && self.transport.endpoint.permits(&location)
         {
@@ -274,7 +284,25 @@ impl<'a> Attempts<'a> {
             self.spec.url = location;
             return Ok(());
         }
-        Err(ProviderError {
+        // A download route's one redirect to its signed URL on another
+        // host: followed over HTTPS (or to a loopback test server), without
+        // the token, never again from there.
+        if self.spec.download
+            && !self.off_origin
+            && matches!(self.spec.method, HttpMethod::Get)
+            && (location.scheme() == "https" || crate::is_loopback(&location))
+        {
+            self.redirects += 1;
+            self.off_origin = true;
+            self.spec.url = location;
+            return Ok(());
+        }
+        Err(Self::redirect_denied(status))
+    }
+
+    /// A redirect this request may not follow.
+    fn redirect_denied(status: StatusCode) -> ProviderError {
+        ProviderError {
             kind: ProviderErrorKind::RedirectDenied,
             message: "GitHub API redirect was not followed".into(),
             status: Some(status.as_u16()),
@@ -283,7 +311,7 @@ impl<'a> Attempts<'a> {
             reason: None,
             sso_url: None,
             proxy: None,
-        })
+        }
     }
 
     /// Sleep before the next attempt, or fail with `error` when attempts run

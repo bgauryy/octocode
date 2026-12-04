@@ -1,7 +1,6 @@
 //! Listing rows, the one row shape `tree` and `files` share: how a walked
 //! entry becomes a row, how rows sort, group and cost on a page, their line
 //! counts and independently readable entry identities.
-use super::cut::RowCost;
 use octocode_runtime_base::response::result::ToolError;
 use serde_json::{Value, json};
 
@@ -154,7 +153,7 @@ impl Row {
     }
 
     /// The entry text `view` shows before a page reads its details.
-    fn shown_as(&self, view: StructureSearchView) -> &str {
+    pub(super) fn shown_as(&self, view: StructureSearchView) -> &str {
         match view {
             StructureSearchView::Paths => &self.ranked,
             StructureSearchView::Details => &self.entry,
@@ -321,7 +320,8 @@ fn flat_entry(prefix: &str, dir: &str, entry: &str) -> String {
 /// `dir + "/" + name` is a path a local tool takes. `flat` ([`lists_flat`],
 /// holding the listed path as rows name it): each entry alone, in rank
 /// order, its name the entry's own row path, the form localSearch and
-/// astSearch rows take. [`costs`] prices the same form.
+/// astSearch rows take. [`super::fit`] prices the form the response names
+/// from the listed path ([`super::publish::named_from_path`]).
 pub(super) fn listed(rows: &[(String, String)], prefix: &str, flat: Option<&str>) -> Vec<Value> {
     use octocode_runtime_base::response::groups::{Entry, Order, groups};
     if let Some(flat) = flat {
@@ -337,84 +337,6 @@ pub(super) fn listed(rows: &[(String, String)], prefix: &str, flat: Option<&str>
         }),
         Order::Merged,
     )
-}
-
-/// A grouped row costs its serialized entry, plus its group's header with
-/// the directory rendered as the response shows it whenever it opens a group
-/// (a page repeats the header of a group it continues). A `flat` row
-/// ([`listed`]) costs its one string and opens nothing. `deferred_detail`
-/// prices each file at the widest details entry a page makes of it
-/// ([`Row::widest_detail`]). Costs are bound by the
-/// snapshot, so every page of it cuts at the same rows.
-pub(super) fn costs(
-    rows: &[Row],
-    prefix: &str,
-    view: StructureSearchView,
-    deferred_detail: bool,
-    flat: Option<&str>,
-) -> Vec<RowCost> {
-    // A file's deferred details are priced before paging, at the widest
-    // entry the page can make of it, so they cannot overflow the window.
-    let deferred = deferred_detail && view == StructureSearchView::Details;
-    let units = |text: &str| octocode_engine::json_size::utf16_units(text).unwrap_or(0);
-    if let Some(flat) = flat {
-        return rows
-            .iter()
-            .map(|row| {
-                let entry = if deferred && row.kind != EntryKind::Directory {
-                    row.widest_detail(&flat_entry(flat, "", &row.path))
-                } else {
-                    units(&flat_entry(flat, &row.dir, row.shown_as(view)))
-                };
-                // The string and the comma after it.
-                RowCost {
-                    entry: entry + 1,
-                    header: 0,
-                    continues: true,
-                }
-            })
-            .collect();
-    }
-    let dirs = rows
-        .iter()
-        .map(|row| super::group_dir(prefix, &row.dir))
-        .collect::<Vec<_>>();
-    octocode_runtime_base::response::groups::costs(dirs.iter().zip(rows).map(|(dir, row)| {
-        let entry = if deferred && row.kind != EntryKind::Directory {
-            row.widest_detail(&row.display_name)
-        } else {
-            units(row.shown_as(view))
-        };
-        (dir.as_str(), entry)
-    }))
-}
-
-impl Row {
-    /// Serialized chars of the widest details entry a page makes of this
-    /// file once it reads its lines ([`page_entries`]): its own size and
-    /// time, and the widest line field it can have. A file holds no more
-    /// lines than bytes, so that is its size's digits, or the longer word a
-    /// file without a count shows ([`Lines::Unreadable`]). The bound is the
-    /// file's own: one fixed reserve for the longest count any file could
-    /// have would leave every page of ordinary files half empty. `name` is
-    /// the name the listing's form spells the entry by.
-    fn widest_detail(&self, name: &str) -> usize {
-        let most_lines = Lines::Counted(usize::try_from(self.size).unwrap_or(0));
-        let widest = [most_lines, Lines::Unreadable]
-            .into_iter()
-            .max_by_key(|lines| lines.field().len())
-            .unwrap_or(most_lines);
-        octocode_engine::json_size::utf16_units(&entry_text(
-            name,
-            self.kind,
-            Some(self.size),
-            Some(widest),
-            Some(octocode_runtime_base::num::i64_of_f64(
-                self.modified.round(),
-            )),
-        ))
-        .unwrap_or(0)
-    }
 }
 
 /// One listed entry inside its directory group: the name, `/` after a

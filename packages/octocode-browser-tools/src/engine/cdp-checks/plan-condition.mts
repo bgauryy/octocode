@@ -137,12 +137,7 @@ export async function waitCondition(
     stablePolls = settledSameBody ? stablePolls + 1 : 0;
     const elapsed = Date.now() - started;
     const hint = blockedHint(value);
-    if (
-      hint &&
-      timeoutMs > 1500 &&
-      elapsed >= 1200 &&
-      stablePolls >= 3
-    ) {
+    if (hint && timeoutMs > 1500 && elapsed >= 1200 && stablePolls >= 3) {
       throw new Error(
         `Condition blocked (${hint}): ${JSON.stringify(condition)}${pageState(value!)}`
       );

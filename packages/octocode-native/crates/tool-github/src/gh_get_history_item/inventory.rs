@@ -5,7 +5,7 @@ use super::filter::*;
 use super::patch::page::{shape_patch_page, shape_patch_page_reserving};
 use super::text::needle;
 use super::util::{str_at, string, usize_at};
-use super::window::{WindowState, auto_page, patch_window};
+use super::window::{WindowState, auto_page, patch_room};
 use super::{DEFAULT_PAGE_SIZE, HistoryItemRequest};
 use crate::gh_get_history_item::gh_get_history_item_query;
 use octocode_github::MAX_PER_PAGE;
@@ -268,7 +268,7 @@ pub(super) fn shape_pr_files(
         && dropped > 0
         && kept > 0)
         .then_some((dropped, in_scope));
-    let review = review_selection(&slice, patch_window(query.auto_page_chars));
+    let review = review_selection(&slice, patch_room(query));
     if !patches {
         let rows = compact_inventory(&slice);
         if !rows.is_empty() {

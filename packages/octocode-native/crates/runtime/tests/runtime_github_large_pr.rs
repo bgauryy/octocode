@@ -171,6 +171,26 @@ async fn run(server: &MockServer, query: Value) -> Value {
 }
 
 async fn run_status(server: &MockServer, query: Value) -> (String, Value) {
+    run_page(server, query, None).await
+}
+
+/// Characters a page gives each compact inventory row (`"M +1 -1 f9.rs"`,
+/// which renders in far fewer): a page of `rows` such rows holds them all.
+const INVENTORY_ROW_CHARS: usize = 100;
+
+/// [`run`] on a response page sized to hold an inventory of `rows` files.
+async fn run_inventory_of(server: &MockServer, query: Value, rows: usize) -> Value {
+    let (status, data) = run_page(server, query, Some(rows * INVENTORY_ROW_CHARS)).await;
+    assert_eq!(status, "success", "{data}");
+    data
+}
+
+/// The pull request row `query` reads, under `response_chars` when set.
+async fn run_page(
+    server: &MockServer,
+    query: Value,
+    response_chars: Option<usize>,
+) -> (String, Value) {
     let workspace = Workspace::new();
     let runtime = workspace.runtime(&[("GITHUB_API_URL", format!("{}/api/v3", server.uri()))]);
     let mut query = query;
@@ -178,7 +198,11 @@ async fn run_status(server: &MockServer, query: Value) -> (String, Value) {
     query["owner"] = json!("a");
     query["repo"] = json!("b");
     query["number"] = json!(9);
-    let row = support::run(&runtime, "ghGetHistoryItem", query).await;
+    let mut input = json!({"queries": [query]});
+    if let Some(chars) = response_chars {
+        input["responseChars"] = json!(chars);
+    }
+    let row = support::run(&runtime, "ghGetHistoryItem", input).await;
     let (status, data) = (row.status().to_owned(), row.data().clone());
     runtime.close().await;
     (status, data)

@@ -4,6 +4,7 @@
 //! acquires remote files; both render through this engine,
 //! and `tools/local_search` sizes the reads it leads to by the same limits.
 mod block;
+pub mod default_view;
 pub mod extraction;
 pub use extraction::match_spans;
 mod key_outline;

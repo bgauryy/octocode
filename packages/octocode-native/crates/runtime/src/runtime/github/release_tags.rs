@@ -17,6 +17,7 @@ impl octocode_tool_packages::artifact::ReleaseTags for ReleaseTagCheck<'_> {
         owner: &'a str,
         repo: &'a str,
         tag: &'a str,
+        keep_absent: Option<std::time::Duration>,
     ) -> octocode_tool_packages::artifact::TagCommitFuture<'a> {
         use octocode_tool_packages::artifact::CheckFailure;
         Box::pin(async move {
@@ -30,7 +31,7 @@ impl octocode_tool_packages::artifact::ReleaseTags for ReleaseTagCheck<'_> {
             self.services
                 .provider
                 .transport
-                .tag_commit(owner, repo, tag, &request)
+                .tag_commit(owner, repo, tag, keep_absent, &request)
                 .await
                 .map_err(|error| CheckFailure::provider(&error))
         })

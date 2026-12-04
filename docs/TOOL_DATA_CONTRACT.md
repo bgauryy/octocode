@@ -29,6 +29,10 @@ A batch can contain both successful and failed rows.
 
 If a row omits a repository, revision or other repeated field, look in the containing group, the row's `data`, `shared.data` and the original request. For grouped file names, join the directory and file name to get the path.
 
+## Read content
+
+A source read's `content` numbers each line (`<line>\t<text>`): `--` separates two windows, and a number skipped inside a window is an empty line left out, so the window rebuilds exactly (its first and last line and a matched line always show). A first page that does not hold the whole read leads with a map, then `--` and its lines, and its `next` reads on after them: a whole-file read, the file's outline as `view: "symbols"` gives it; a `matchString` read, every hit line, each run inside one declaration behind that declaration's `start-end` row, with each pattern's hit lines in `warnings` when there are several. A cut row has `pagination.total` (or `totalLines`) less `offset` and `length` lines left.
+
 ## Executable continuations
 
 | In the response | How to use it |
@@ -42,7 +46,7 @@ For example, a top-level `next` of `{"tool":"localSearch","input":{"cursor":"…
 
 ## Pages and size
 
-Set `responseChars` beside `queries` on the first call to request a page size (default `20000`), for example `{"queries":[…],"responseChars":8000}`. A `limit` you set cuts the list too, so the reply also carries a top-level `next`: it holds only the rows past your limit. Follow it when your claim needs those rows; a stated `pagination.total` already counts every row. An indivisible value can exceed the target and sets `oversized`. Fixed envelope fields, repeated context and the executable `next` call can also take the delivered page above the target. When a row spans pages, `rowPart` gives the order of its pieces. Append collection items, keep repeated identifiers once and join split text at the returned JSON pointer. Use the output schema's `collectionPaths` when joining results in a script. For source byte windows, use `offset` to put the text in file order.
+Set `responseChars` beside `queries` on the first call to request the size of one reply page, for example `{"queries":[…],"responseChars":20000}`. Without it, each query brings an automatic page of `8000` characters: a batch of N queries pages at N × `8000`, the characters N separate calls would return, in one turn. A reply without `responseChars` whose every row is bounded by its own request and states what it has left (a line selection of one file, from `ranges` or `matchString`; one history item's requested sections, each counted whole) and that fits two automatic pages arrives whole, with no `next`. Whole files, searches and trees keep the one-page rule. A `limit` you set cuts the list too, so the reply also carries a top-level `next`: it holds only the rows past your limit. Follow it when your claim needs those rows; a stated `pagination.total` already counts every row. An indivisible value can exceed the target and sets `oversized`. Fixed envelope fields, repeated context and the executable `next` call can also take the delivered page above the target. When a row spans pages, `rowPart` gives the order of its pieces. Append collection items, keep repeated identifiers once and join split text at the returned JSON pointer. Use the output schema's `collectionPaths` when joining results in a script. For source byte windows, use `offset` to put the text in file order.
 
 ## Errors and recovery
 

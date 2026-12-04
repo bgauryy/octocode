@@ -518,7 +518,6 @@ fn osv_failure(failed: &[(String, ArtifactError)]) -> String {
 pub(super) async fn run(
     (owner, name): (&str, &str),
     resume: Option<&str>,
-    brief: Map<String, Value>,
     view: SecurityCheckView,
     net: &Net<'_>,
 ) -> Result<Value, ArtifactError> {
@@ -537,18 +536,31 @@ pub(super) async fn run(
     };
     let mut osv_part = None;
     let mut reads_on = None;
+    let mut scorecard = None;
     if let RepoRead::Found(facts) | RepoRead::Moved(facts) = &read {
         data["repository"] = repository_block(facts, &today);
-        let listed = advisories::list(
-            owner,
-            name,
-            facts.visibility,
-            net,
-            &Selection::All,
-            from.as_ref(),
-            super::source::View::of(view),
-        )
-        .await?;
+        // The Scorecard is a fact of the repository: the page that begins the
+        // walk states it, as it states the repository's other facts.
+        let (listed, card) = tokio::join!(
+            advisories::list(
+                owner,
+                name,
+                facts.visibility,
+                net,
+                &Selection::All,
+                from.as_ref(),
+                super::source::View::of(view),
+            ),
+            async {
+                if from.is_none() {
+                    Some(super::scorecard::read(facts, net).await)
+                } else {
+                    None
+                }
+            }
+        );
+        let listed = listed?;
+        scorecard = card;
         reads_on = listed.resume.clone();
         if listed.osv_skipped {
             let reason = if facts.visibility == Visibility::Unknown {
@@ -625,6 +637,9 @@ pub(super) async fn run(
     if let (Some(part), Some(sources)) = (osv_part, data["sources"].as_array_mut()) {
         sources.push(part);
     }
+    if let Some(scorecard) = &scorecard {
+        scorecard.apply(&mut data, &today);
+    }
     if let Some(failure) = &failure {
         super::source::state_refusal(&mut data, failure);
         super::source::source_failed(&mut data, std::slice::from_ref(&failure.why));
@@ -642,7 +657,7 @@ pub(super) async fn run(
         );
     }
     if let Some(saved) = reads_on {
-        let mut next = brief;
+        let mut next = Map::new();
         next.insert("operation".into(), json!("repository"));
         name_in(&mut next, owner, name);
         super::summary::carry(view, &mut next);

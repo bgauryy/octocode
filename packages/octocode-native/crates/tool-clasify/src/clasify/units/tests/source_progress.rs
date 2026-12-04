@@ -11,8 +11,9 @@ fn listed(files: usize) -> String {
 
 /// A classified ghSearchCode row, as a caller sends it.
 fn walk_row() -> Row {
-    let rows = super::super::super::rows::parse_rows(&[json_fixture(
-        r#"{
+    let rows = super::super::super::rows::parse_rows(
+        &[json_fixture(
+            r#"{
             "operation": "evaluate",
             "source": {
                 "tool": "ghSearchCode",
@@ -20,7 +21,9 @@ fn walk_row() -> Row {
             },
             "questions": {"hook": {"type": "noul", "instructions": "Calls a React hook."}}
         }"#,
-    )]);
+        )],
+        None,
+    );
     rows.into_iter().next().expect("one row")
 }
 
@@ -100,7 +103,9 @@ fn a_classified_walk_preserves_predicates_and_their_question_keys() {
     let mut query = walk_row().query;
     query["questions"] = json!({"p1":{"type":"noul","instructions":"Is a hook called?"}});
     query["predicates"] = json!(["Is the hook conditional?", "Is the hook in test code?"]);
-    let row = parse_rows(&[query.clone()]).pop().expect("predicate row");
+    let row = parse_rows(&[query.clone()], None)
+        .pop()
+        .expect("predicate row");
     let Some(NextPage::Call(call)) = next_page(&row, ToolId::GhSearchCode, &page_two(), 5, true)
     else {
         panic!("the predicate walk continues");
@@ -109,7 +114,7 @@ fn a_classified_walk_preserves_predicates_and_their_question_keys() {
     assert_eq!(next["questions"], query["questions"]);
     assert_eq!(next["predicates"], query["predicates"]);
     restored_gate(next.clone()).expect("the saved predicate request passes the input gate");
-    let resumed = parse_rows(&[next]).pop().expect("continued row");
+    let resumed = parse_rows(&[next], None).pop().expect("continued row");
     assert_eq!(resumed.keys, row.keys);
     assert_eq!(resumed.questions, row.questions);
 }
@@ -162,7 +167,9 @@ fn a_saved_source_page_admits_only_what_the_walk_has_left() {
     let (max, spent, needed) = (5, 4, 2);
     let mut query = walk_row().query;
     query["maxRequests"] = json!(max);
-    let row = parse_rows(&[query]).pop().expect("bounded source row");
+    let row = parse_rows(&[query], None)
+        .pop()
+        .expect("bounded source row");
     let Some(NextPage::Call(call)) =
         next_page(&row, ToolId::GhSearchCode, &page_two(), spent, true)
     else {
@@ -170,7 +177,7 @@ fn a_saved_source_page_admits_only_what_the_walk_has_left() {
     };
     let next = call.build()["input"]["queries"][0].clone();
     restored_gate(next.clone()).expect("the saved budget passes the input gate");
-    let resumed = parse_rows(&[next]).pop().expect("resumed row");
+    let resumed = parse_rows(&[next], None).pop().expect("resumed row");
     assert_eq!(resumed.budget(), Some(max - spent));
     let first_round = admission::Plan {
         first: needed,
@@ -192,7 +199,7 @@ fn a_saved_source_page_admits_only_what_the_walk_has_left() {
     assert_eq!(refusal["usage"]["walkCalls"], spent);
     let confirmed = refusal["next"]["confirm"]["input"]["queries"][0].clone();
     restored_gate(confirmed.clone()).expect("the confirmation preserves the cursor's state");
-    let row = parse_rows(&[confirmed]).pop().expect("confirmed row");
+    let row = parse_rows(&[confirmed], None).pop().expect("confirmed row");
     assert_eq!(row.max_requests, Some(spent + needed));
     assert_eq!(row.budget(), Some(needed));
     assert!(admission::admit(row.budget(), first_round, 1, 0).is_ok());

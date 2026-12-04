@@ -559,7 +559,7 @@ function getStdioWorker(command: string[]): StdioWorker | undefined {
     return undefined;
   }
   const pending: StdioWorker['pending'] = new Map();
-  let stderrBuf: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  let stderrBuf: Buffer = Buffer.alloc(0);
   child.stderr?.on('data', (chunk: Buffer | string) => {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
     if (buf.length >= MAX_STDIO_STDERR_BYTES) {
@@ -588,7 +588,7 @@ function getStdioWorker(command: string[]): StdioWorker | undefined {
     }
   };
   let answeredAny = false;
-  let chunks: Buffer<ArrayBufferLike>[] = [];
+  let chunks: Buffer[] = [];
   let bufferedBytes = 0;
 
   const worker: StdioWorker = {
@@ -662,10 +662,10 @@ function getStdioWorker(command: string[]): StdioWorker | undefined {
     const err: ExecFileException | null =
       exitCode === 0
         ? null
-        : (Object.assign(new Error(`Command exited with ${exitCode}`), {
+        : Object.assign(new Error(`Command exited with ${exitCode}`), {
             code: exitCode,
             cmd: '',
-          }) as ExecFileException);
+          });
     waiter.fulfill({
       err,
       stdout: typeof reply.stdout === 'string' ? reply.stdout : '',
@@ -777,13 +777,12 @@ function callOverStdio(
   const worker = getStdioWorker(command);
   if (!worker?.child.stdin?.writable) return undefined;
   const reqId = ++stdioSeq;
-  const payload =
-    JSON.stringify({
-      id: reqId,
-      tool,
-      input,
-      ...(rooted && { root: rooted }),
-    }) + '\n';
+  const payload = `${JSON.stringify({
+    id: reqId,
+    tool,
+    input,
+    ...(rooted && { root: rooted }),
+  })}\n`;
   return new Promise<CallOutput>((fulfill, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onAbort = () => {

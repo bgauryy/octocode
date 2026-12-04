@@ -2,7 +2,6 @@
 use octocode_contract_types::{
     StructureSearchQueryFiles, StructureSearchQueryFilesOperation, StructureSearchView,
 };
-use std::num::NonZeroU64;
 
 /// A structureSearch `files` listing of `path` in a search's walk scope: its
 /// globs (`include`, `exclude`), `includeIgnored` and `defaultExcludes` (a
@@ -51,9 +50,9 @@ pub fn files_listing(path: &str) -> Option<StructureSearchQueryFiles> {
         modified_at: None,
         name_regex: None,
         operation: StructureSearchQueryFilesOperation::Files,
-        page: NonZeroU64::MIN,
         path: path.try_into().ok()?,
         permissions: None,
+        row_offset: None,
         scan_offset: None,
         snapshot: None,
         // The path rank in its own order, as the contract states it.

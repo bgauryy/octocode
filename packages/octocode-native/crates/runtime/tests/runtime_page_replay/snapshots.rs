@@ -1,5 +1,5 @@
 //! Saved response pages preserve evidence across source removal and process restarts.
-use super::lines;
+use super::{line_count, lines};
 use crate::support::{self, Run as _, Workspace};
 use octocode_contract_types::ErrorCode;
 use serde_json::json;
@@ -55,7 +55,7 @@ async fn immutable_pages_survive_source_removal_and_persistent_restart() {
         lines.sort_unstable();
         assert_eq!(
             lines,
-            (1..=200).collect::<Vec<_>>(),
+            (1..=u64::try_from(line_count()).expect("lines")).collect::<Vec<_>>(),
             "all captured lines exactly once"
         );
         runtime.close().await;

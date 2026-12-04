@@ -276,13 +276,11 @@ function harResponse(record: NetworkRecord) {
     headers: headerPairs(headers),
     content: mimeToContent(response.mimeType, record.responseBody),
     redirectURL: safeUrl(
-      String(
-        headers.location ??
-          headers.Location ??
-          response.headers?.location ??
-          response.headers?.Location ??
-          ''
-      )
+      headers.location ??
+        headers.Location ??
+        response.headers?.location ??
+        response.headers?.Location ??
+        ''
     ),
     headersSize: -1,
     bodySize: response.encodedDataLength ?? record.encodedDataLength ?? -1,

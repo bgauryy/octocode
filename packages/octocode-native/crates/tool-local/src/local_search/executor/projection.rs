@@ -189,6 +189,7 @@ fn project_files(
             let span = (facts.start as usize, facts.end as usize);
             SearchFile {
                 sorted_at: sorted_at(query, f.sort_time),
+                ranked: None,
                 declarations: Vec::new(),
                 matches: (!layout.list).then_some(shown),
                 total_occurrences: (local_search_query::view(query) == View::CountMatches)

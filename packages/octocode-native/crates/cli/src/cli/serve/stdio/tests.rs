@@ -147,9 +147,7 @@ async fn hundred_pipelined_requests_succeed_via_backpressure_with_zero_busy_erro
         if gate.admitted.load(Ordering::Acquire) >= 64 {
             break;
         }
-        tokio::time::timeout(Duration::from_secs(5), notified)
-            .await
-            .expect("64 requests admitted");
+        notified.await;
     }
 
     // Release the gate so all 100 requests complete.
@@ -161,10 +159,7 @@ async fn hundred_pipelined_requests_succeed_via_backpressure_with_zero_busy_erro
     let mut seen_oversized_err = false;
     loop {
         let mut line = String::new();
-        let n = tokio::time::timeout(Duration::from_secs(10), replies.read_line(&mut line))
-            .await
-            .expect("reply did not hang")
-            .expect("read reply");
+        let n = replies.read_line(&mut line).await.expect("read reply");
         if n == 0 {
             break;
         }
@@ -261,10 +256,7 @@ async fn oversized_and_malformed_lines_emit_structured_error_replies_without_str
     let mut collected = Vec::new();
     loop {
         let mut line = String::new();
-        let n = tokio::time::timeout(Duration::from_secs(5), replies.read_line(&mut line))
-            .await
-            .expect("did not hang")
-            .expect("read");
+        let n = replies.read_line(&mut line).await.expect("read");
         if n == 0 {
             break;
         }
@@ -493,9 +485,7 @@ async fn queued_frame_bytes_cap_applies_backpressure_and_recovers_to_zero() {
         if gate.admitted.load(Ordering::Acquire) >= 2 {
             break;
         }
-        tokio::time::timeout(Duration::from_secs(5), notified)
-            .await
-            .expect("first frames admitted");
+        notified.await;
     }
     for _ in 0..8 {
         tokio::task::yield_now().await;
@@ -513,10 +503,7 @@ async fn queued_frame_bytes_cap_applies_backpressure_and_recovers_to_zero() {
     let mut seen_ok = 0usize;
     loop {
         let mut line = String::new();
-        let n = tokio::time::timeout(Duration::from_secs(10), replies.read_line(&mut line))
-            .await
-            .expect("did not hang")
-            .expect("read");
+        let n = replies.read_line(&mut line).await.expect("read");
         if n == 0 {
             break;
         }

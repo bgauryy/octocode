@@ -196,6 +196,9 @@ fn render(
     // until it fits or holds one line. Each cut is a complete page with its
     // own continuation, so a shorter one loses nothing.
     let mut fill = None;
+    // What the read's first page leads with when it does not hold the whole
+    // view, decided on its first cut that overflows (`None`: not yet).
+    let mut lead: Option<Option<Lead>> = None;
     loop {
         let cut = match cut_page(q, view, ext, source, facts, fill) {
             Ok(cut) => cut,
@@ -208,11 +211,193 @@ fn render(
                 e,
             );
         }
-        let budget = cut.budget;
-        let result = page_result(cut, source, ext, view, source_path, facts);
-        match facts.window.and_then(|share| refit(&result, budget, share)) {
+        let counted = cut.counted;
+        let mut result = page_result(cut, source, ext, view, source_path, facts);
+        if lead.is_none() && overflows(&result) {
+            lead = Some(Lead::of(q, view, ext, source, facts));
+        }
+        if let Some(Some(lead)) = &lead {
+            lead.lead(&mut result);
+        }
+        match facts
+            .window
+            .and_then(|share| refit(&result, counted, share))
+        {
             Some(less) => fill = Some(less),
             None => return result,
+        }
+    }
+}
+
+/// The first page of a line read that does not hold the whole view.
+fn overflows(result: &LocalFetchResult) -> bool {
+    result.status == ReadStatus::Success
+        && result.pagination.as_ref().is_some_and(|page| {
+            page.unit == octocode_contract_types::ReadProgressUnit::Lines
+                && page.offset == 0
+                && page.has_more
+        })
+}
+
+/// What the first page of a read over its page leads with
+/// ([`octocode_runtime_base::response::numbered::OUTLINE`]): a whole read,
+/// the file's outline as `view:"symbols"` gives it; a `matchString` read,
+/// every hit. The page's lines still page as before and its continuation
+/// reads on from them, so the walk reads every line once.
+struct Lead {
+    text: String,
+    /// What the page states beside it: an outline's recovered-parse note, a
+    /// read of several patterns' hits per pattern.
+    notes: Vec<String>,
+}
+
+impl Lead {
+    /// The lead of a first page cut from a whole view (no `readProgress`, no
+    /// streamed window) of the exact text.
+    fn of(
+        q: &LocalFetchQuery,
+        view: &View,
+        ext: &super::extraction::Extraction,
+        source: &Source<'_>,
+        facts: &SourceFacts,
+    ) -> Option<Self> {
+        if local_fetch_query::read_progress(q).is_some()
+            || view.mode.is_some()
+            || facts.byte_origin.is_some()
+            || facts.file_lines.is_some()
+        {
+            return None;
+        }
+        match q {
+            LocalFetchQuery::Content0(asked) if asked.view.is_none() && asked.limit.is_none() => {
+                Self::overview(&view.text, local_fetch_query::path(q))
+            }
+            LocalFetchQuery::ContentMatchString(_) if ext.match_windows.is_empty() => {
+                Self::hits(q, ext, source)
+            }
+            _ => None,
+        }
+    }
+
+    /// The outline of a whole file's declarations, or of a Markdown file's
+    /// headings, when smaller than the file: plain text and data have none.
+    fn overview(text: &str, path: &str) -> Option<Self> {
+        let symbols = super::outline::declared_outline(text, path).ok()?;
+        let outline = symbols.outline.ok()?;
+        (!outline.is_empty() && outline.len() < text.len()).then(|| Self {
+            text: outline,
+            notes: symbols.warning.into_iter().collect(),
+        })
+    }
+
+    /// Every hit line of a match read, one row each (`N\t<line>`), each run
+    /// of hits inside one declaration behind its head row (`S-E\t<head>`,
+    /// as the symbols view states a declaration; a hit on that head is that
+    /// row), and, for several patterns, the hit lines of each.
+    fn hits(
+        q: &LocalFetchQuery,
+        ext: &super::extraction::Extraction,
+        source: &Source<'_>,
+    ) -> Option<Self> {
+        let hits = &ext.matched_lines;
+        if hits.is_empty() {
+            return None;
+        }
+        let path = local_fetch_query::path(q);
+        let text: &str = &source.text;
+        let records: Vec<&str> = text.split_inclusive('\n').collect();
+        // A source whose parse is estimated past the memory budget is not
+        // parsed for its declarations, as its outline is not: its hits
+        // stand alone.
+        let parsable = octocode_syntax::structural::parse_cost(text.as_bytes())
+            <= octocode_syntax::structural::parse_budget();
+        let declared = parsable
+            .then(|| crate::declarations::all_declarations(text, path))
+            .flatten()
+            .unwrap_or_default();
+        let mut index = String::new();
+        let mut row = |gutter: String, line: usize| {
+            let record = records.get(line.wrapping_sub(1)).copied().unwrap_or("");
+            index.push_str(&gutter);
+            index.push(octocode_runtime_base::response::numbered::SEPARATOR);
+            index.push_str(record);
+            if !record.ends_with('\n') {
+                index.push('\n');
+            }
+        };
+        let mut heading: Option<(usize, usize)> = None;
+        for &hit in hits {
+            let declaration = crate::declarations::innermost(&declared, hit)
+                .filter(|declaration| declaration.end > declaration.line);
+            match declaration {
+                Some(declaration) => {
+                    let span = (declaration.line, declaration.end);
+                    if heading != Some(span) {
+                        heading = Some(span);
+                        row(format!("{}-{}", span.0, span.1), span.0);
+                    }
+                    if hit != span.0 {
+                        row(hit.to_string(), hit);
+                    }
+                }
+                None => {
+                    heading = None;
+                    row(hit.to_string(), hit);
+                }
+            }
+        }
+        Some(Self {
+            text: index,
+            notes: Self::per_pattern(q, ext, source).into_iter().collect(),
+        })
+    }
+
+    /// `Hit lines per matchString entry: "a" 3, "b" 196.` for a read of
+    /// several patterns: each entry's hit lines among the read's.
+    fn per_pattern(
+        q: &LocalFetchQuery,
+        ext: &super::extraction::Extraction,
+        source: &Source<'_>,
+    ) -> Option<String> {
+        let patterns = local_fetch_query::match_strings(q);
+        if patterns.len() < 2 {
+            return None;
+        }
+        let text: &str = &source.text;
+        let built;
+        let lines = match source.offsets.as_deref() {
+            Some(lines) => lines,
+            None => {
+                built = super::extraction::LineOffsets::new(text);
+                &built
+            }
+        };
+        let written = source.written();
+        let counts = patterns
+            .iter()
+            .map(|pattern| {
+                let lines =
+                    super::extraction::pattern_lines(q, text, &written, lines, pattern).ok()?;
+                let count = lines
+                    .iter()
+                    .filter(|line| ext.matched_lines.binary_search(line).is_ok())
+                    .count();
+                Some(format!("{} {count}", serde_json::to_string(pattern).ok()?))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(format!(
+            "Hit lines per matchString entry: {}.",
+            counts.join(", ")
+        ))
+    }
+
+    /// Lead `page` with this text, and state its notes.
+    fn lead(&self, page: &mut LocalFetchResult) {
+        page.outline = Some(self.text.clone());
+        for note in &self.notes {
+            if !page.warnings.contains(note) {
+                page.warnings.push(note.clone());
+            }
         }
     }
 }
@@ -223,12 +408,9 @@ fn render(
 /// ([`octocode_runtime_base::response::page_windows::page_chars`]: a share its skeleton
 /// crowds still gives its lines half of itself, and the response pager
 /// splits the row without loss). `None` when the row fits, or no smaller fill
-/// sheds a line. Each refit takes fewer lines than the cut before it.
-fn refit(
-    result: &LocalFetchResult,
-    budget: super::pagination::LineBudget,
-    share: usize,
-) -> Option<usize> {
+/// than the `counted` chars its cut gave its lines sheds a line. Each refit
+/// takes fewer lines than the cut before it.
+fn refit(result: &LocalFetchResult, counted: usize, share: usize) -> Option<usize> {
     let text = result.content.as_deref()?;
     if result.status != ReadStatus::Success
         || result.pagination.as_ref()?.unit != octocode_contract_types::ReadProgressUnit::Lines
@@ -241,10 +423,6 @@ fn refit(
     if published.row <= share {
         return None;
     }
-    let counted: usize = text
-        .split_inclusive('\n')
-        .map(|line| budget.rendered(line))
-        .sum();
     let fill = octocode_runtime_base::response::page_windows::page_chars(
         Some(share),
         published.row - published.text,
@@ -261,21 +439,17 @@ pub(super) struct View {
     pub(super) note: Option<String>,
 }
 
-/// The row of a compact or symbols read of minified text: neither view is
-/// made (an outline would list minifier names, a compact layout keeps
-/// nearly every byte, and both cost a parse), and the read that answers is
-/// a `matchString` selection, each match with its window.
+/// The row of a symbols read of minified text: no outline is made (it would
+/// list minifier names, at the cost of a parse), and the read that answers
+/// is a `matchString` selection, each match with its window. A compact read
+/// of it is its content ([`select_view`]).
 fn minified_text(q: &LocalFetchQuery, minified: Minified, total_lines: usize) -> LocalFetchResult {
-    let view = match local_fetch_query::view(q) {
-        ReadView::Symbols => "symbols",
-        _ => "compact",
-    };
     let Minified { lines, average } = minified;
     let mut result = LocalFetchResult::error(
         local_fetch_query::path(q).to_owned(),
         ErrorCode::LargeSourceWindowOnly,
         format!(
-            "Minified text: {lines} line(s) averaging {average} bytes, so no {view} view is made. Select what you need with matchString, which returns each match with its window."
+            "Minified text: {lines} line(s) averaging {average} bytes, so no symbols view is made. Select what you need with matchString, which returns each match with its window."
         ),
     );
     result.total_lines = Some(total_lines);

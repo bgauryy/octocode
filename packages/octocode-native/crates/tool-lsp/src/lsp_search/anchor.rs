@@ -70,6 +70,20 @@ pub(super) enum AnchorError {
         name: String,
         count: usize,
         candidates: String,
+        /// Each candidate's name line, in file order: the `line` a corrected
+        /// request sends.
+        lines: Vec<u32>,
+    },
+    /// A name path (`Class/method`) with an empty segment.
+    MalformedNamePath {
+        name: String,
+    },
+    /// A name path no declaration of the file's outline ends with.
+    UndeclaredNamePath {
+        name: String,
+        /// Where the file declares the path's last name, as name paths with
+        /// their lines; empty when it declares none.
+        declared: String,
     },
     LineOutOfRange {
         asked: u32,
@@ -99,10 +113,30 @@ impl std::fmt::Display for AnchorError {
                 name,
                 count,
                 candidates,
+                ..
             } => write!(
                 f,
-                "path declares `{name}` {count} times: {candidates}. Send the line of the one meant."
+                "path declares `{name}` {count} times: {candidates}. Send the line of the one meant (each related call does)."
             ),
+            Self::MalformedNamePath { name } => write!(
+                f,
+                "`{name}` has an empty name in its path: a member's path names each declaration around it, Class/method or Outer/Inner/method."
+            ),
+            Self::UndeclaredNamePath { name, declared } => {
+                if declared.is_empty() {
+                    write!(
+                        f,
+                        "`{name}` names no declaration of this file's outline, and the file declares no `{}`.",
+                        name.rsplit('/').next().unwrap_or(name)
+                    )
+                } else {
+                    write!(
+                        f,
+                        "`{name}` names no declaration of this file's outline; `{}` is declared as {declared}.",
+                        name.rsplit('/').next().unwrap_or(name)
+                    )
+                }
+            }
             Self::LineOutOfRange {
                 asked,
                 length,
@@ -147,14 +181,13 @@ pub(super) fn resolve_anchor(
             warning: None,
         });
     }
-    if let Some(name) = lsp_search_query::symbol_name(query) {
+    if let Some(written) = lsp_search_query::symbol_name(query) {
         let source = source.ok_or(AnchorError::MissingSource)?;
         // No `line`: the one declaration of the name in the file is the
-        // line, and the answer is the one a request sending it gets.
-        let asked = match lsp_search_query::anchor_line(query) {
-            Some(asked) => asked,
-            None => declared_line(path, source, name)?,
-        };
+        // line, and the answer is the one a request sending it gets. A name
+        // path anchors on its last name, at the declaration it names.
+        let (asked, name) =
+            declared_anchor(path, source, written, lsp_search_query::anchor_line(query))?;
         past_the_end(source, name, asked)?;
         let resolved = resolve_symbol(
             path,
@@ -251,8 +284,229 @@ fn declared_line(path: &str, source: &str, name: &str) -> Result<u32, AnchorErro
                 name: name.to_owned(),
                 count: several.len(),
                 candidates,
+                lines: several
+                    .iter()
+                    .map(|declaration| declaration.selection_range.start.line.saturating_add(1))
+                    .collect(),
             })
         }
+    }
+}
+
+/// The one-based line a request anchors at, and the name it resolves there:
+/// a `line` sent with a plain name is kept; a plain name without one is its
+/// one declaration ([`declared_line`]); a name path is the declaration it
+/// names ([`path_line`]), anchored on its last name.
+fn declared_anchor<'a>(
+    path: &str,
+    source: &str,
+    name: &'a str,
+    line: Option<u32>,
+) -> Result<(u32, &'a str), AnchorError> {
+    match (NamePath::of(name)?, line) {
+        (Some(named), line) => Ok((path_line(path, source, &named, line)?, named.leaf())),
+        (None, Some(line)) => Ok((line, name)),
+        (None, None) => Ok((declared_line(path, source, name)?, name)),
+    }
+}
+
+/// A `symbolName` naming a member by its path in the file's outline
+/// (`Class/method`, `Outer/Inner/method`): the names of the declarations
+/// around it, outermost first, then its own. It matches every declaration
+/// whose path ends with those names; a leading `/` matches only from the
+/// file's top level.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct NamePath<'a> {
+    written: &'a str,
+    absolute: bool,
+    names: Vec<&'a str>,
+}
+
+impl<'a> NamePath<'a> {
+    /// `Ok(None)` for a plain name: one without `/`, or one spelling an
+    /// operator (`operator/`, `operator/=`), whose `/` separates no names.
+    /// A path with an empty name inside it (`A//m`) is refused.
+    pub(super) fn of(written: &'a str) -> Result<Option<Self>, AnchorError> {
+        let (absolute, rest) = match written.strip_prefix('/') {
+            Some(rest) => (true, rest),
+            None => (false, written),
+        };
+        let names_only = rest.chars().all(|ch| {
+            ch == '/' || matches!(ch, '$' | '#' | '~') || octocode_engine::text::is_ident_char(ch)
+        });
+        if rest.is_empty()
+            || !(absolute || rest.contains('/'))
+            || !names_only
+            || rest.ends_with('/')
+        {
+            return Ok(None);
+        }
+        let names = rest.split('/').collect::<Vec<_>>();
+        if names.iter().any(|name| name.is_empty()) {
+            return Err(AnchorError::MalformedNamePath {
+                name: written.to_owned(),
+            });
+        }
+        Ok(Some(Self {
+            written,
+            absolute,
+            names,
+        }))
+    }
+
+    /// The name the path ends with: the one the server is asked about.
+    pub(super) fn leaf(&self) -> &'a str {
+        self.names.last().copied().unwrap_or(self.written)
+    }
+
+    /// Whether `outline_path` (outermost first) is a declaration this path
+    /// names.
+    fn names_path(&self, outline_path: &[String]) -> bool {
+        if self.absolute {
+            outline_path.len() == self.names.len()
+                && outline_path.iter().zip(&self.names).all(|(a, b)| a == b)
+        } else {
+            outline_path.len() >= self.names.len()
+                && outline_path[outline_path.len() - self.names.len()..]
+                    .iter()
+                    .zip(&self.names)
+                    .all(|(a, b)| a == b)
+        }
+    }
+}
+
+/// Each declaration of `outline` (impl blocks aside) with its name path,
+/// outermost first: the names of the declarations holding it (an impl block
+/// by its type), or, at the top, the type or scope it is written against
+/// (a Go receiver, a C++ `A::B::` qualifier), then its own name.
+fn outline_paths(
+    outline: &octocode_engine::graph::GraphFactsDocument,
+) -> Vec<(&octocode_engine::graph::GraphFactDeclaration, Vec<String>)> {
+    let by_id = outline
+        .declarations
+        .iter()
+        .map(|declaration| (declaration.id.as_str(), declaration))
+        .collect::<std::collections::HashMap<_, _>>();
+    let segment = |declaration: &octocode_engine::graph::GraphFactDeclaration| {
+        if declaration.kind == "impl" {
+            impl_self_type(&declaration.name)
+                .unwrap_or(&declaration.name)
+                .to_owned()
+        } else {
+            declaration.name.clone()
+        }
+    };
+    outline
+        .declarations
+        .iter()
+        .filter(|declaration| declaration.kind != "impl")
+        .map(|declaration| {
+            let mut names = vec![declaration.name.clone()];
+            let mut top = declaration;
+            // A parent chain is a tree's: bounded by the outline's size.
+            for _ in 0..outline.declarations.len() {
+                let Some(holder) = top.parent.as_deref().and_then(|id| by_id.get(id)) else {
+                    break;
+                };
+                names.push(segment(holder));
+                top = holder;
+            }
+            if let Some(owner) = &top.owner {
+                let mut scopes = owner
+                    .split("::")
+                    .flat_map(|scope| scope.split('.'))
+                    .filter(|scope| !scope.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                scopes.reverse();
+                names.extend(scopes);
+            }
+            names.reverse();
+            (declaration, names)
+        })
+        .collect()
+}
+
+/// The one-based name line of the declaration `named` addresses in
+/// `source`. With `line`, the candidates are narrowed to the one declared
+/// on it, else to those whose range holds it. None, or several left, are
+/// refused naming each candidate with its line, never chosen among.
+fn path_line(
+    path: &str,
+    source: &str,
+    named: &NamePath<'_>,
+    line: Option<u32>,
+) -> Result<u32, AnchorError> {
+    let Some(outline) = octocode_tools_shared::declarations::file_document(source, path) else {
+        return Err(AnchorError::NoDeclarationOutline {
+            name: named.written.to_owned(),
+        });
+    };
+    let paths = outline_paths(&outline);
+    let name_line = |declaration: &octocode_engine::graph::GraphFactDeclaration| {
+        declaration.selection_range.start.line.saturating_add(1)
+    };
+    let mut matched = paths
+        .iter()
+        .filter(|(_, outline_path)| named.names_path(outline_path))
+        .collect::<Vec<_>>();
+    if let Some(line) = line {
+        let on_line = matched
+            .iter()
+            .copied()
+            .filter(|(declaration, _)| name_line(declaration) == line)
+            .collect::<Vec<_>>();
+        matched = if on_line.is_empty() {
+            matched
+                .into_iter()
+                .filter(|(declaration, _)| {
+                    let (start, end) = (
+                        declaration.range.start.line.saturating_add(1),
+                        declaration.range.end.line.saturating_add(1),
+                    );
+                    (start..=end).contains(&line)
+                })
+                .collect()
+        } else {
+            on_line
+        };
+    }
+    let described = |found: &[&(&octocode_engine::graph::GraphFactDeclaration, Vec<String>)]| {
+        found
+            .iter()
+            .map(|(declaration, outline_path)| {
+                format!(
+                    "line {} ({} {})",
+                    name_line(declaration),
+                    declaration.kind,
+                    outline_path.join("/")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match matched.as_slice() {
+        [(one, _)] => Ok(name_line(one)),
+        [] => {
+            let leaf = named.leaf();
+            let declared = paths
+                .iter()
+                .filter(|(declaration, _)| declaration.name == leaf)
+                .collect::<Vec<_>>();
+            Err(AnchorError::UndeclaredNamePath {
+                name: named.written.to_owned(),
+                declared: described(&declared),
+            })
+        }
+        several => Err(AnchorError::AmbiguousDeclarations {
+            name: named.written.to_owned(),
+            count: several.len(),
+            candidates: described(several),
+            lines: several
+                .iter()
+                .map(|(declaration, _)| name_line(declaration))
+                .collect(),
+        }),
     }
 }
 
@@ -269,16 +523,45 @@ pub(super) fn anchored_by_name(
     let Some(name) = lsp_search_query::symbol_name(query) else {
         return Ok(None);
     };
-    if lsp_search_query::anchor_line(query).is_some() {
+    let named = NamePath::of(name)?;
+    let line = lsp_search_query::anchor_line(query);
+    if named.is_none() && line.is_some() {
         return Ok(None);
     }
     let Ok(source) = super::source::read_bounded_source(std::path::Path::new(path)) else {
         return Ok(None);
     };
-    let line = declared_line(path, &source.text, name)?;
-    lsp_search_query::edited(query, &json!({ "line": line }))
+    // A name path becomes its last name at the line of the declaration it
+    // names: the request every rung reads, and every call it offers, is
+    // then one any server and text scan answers.
+    let (line, leaf) = declared_anchor(path, &source.text, name, line)?;
+    lsp_search_query::edited(query, &json!({ "line": line, "symbolName": leaf }))
         .map(Some)
         .map_err(|error| AnchorError::QueryEdit(error.to_string()))
+}
+
+/// The row of a request whose name the file declares several times: the
+/// refusal naming each candidate, and per candidate the request sending its
+/// line, which anchors on it. `None` for any other refusal.
+pub(super) fn ambiguous_row(query: &LspSearchQuery, error: &AnchorError) -> Option<Value> {
+    let AnchorError::AmbiguousDeclarations { lines, .. } = error else {
+        return None;
+    };
+    let mut row = json!({
+        "status": "error",
+        "errorCode": octocode_contract_types::ErrorCode::InvalidInput,
+        "error": error.to_string(),
+    });
+    for line in lines {
+        let Ok(candidate) = lsp_search_query::edited(query, &json!({ "line": line })) else {
+            continue;
+        };
+        octocode_runtime_base::response::result::attach_related(
+            &mut row,
+            octocode_runtime_base::response::result::Continuation::related_query(candidate).build(),
+        );
+    }
+    Some(row)
 }
 
 /// A line that spells the name more than once was resolved to one

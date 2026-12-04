@@ -337,10 +337,34 @@ pub fn drop_echoes(tool: ToolId, structured: &mut Value, queries: &[Value], row_
             continue;
         };
         if let Some(data) = row.get_mut("data").and_then(Value::as_object_mut) {
-            data.retain(|key, value| !echoed(key, value, query));
-            drop_resource_echoes(data, query);
+            drop_row_echoes(tool, data, query);
         }
     }
+}
+
+/// Removes from one row's `data` the members that repeat its `query`
+/// unchanged ([`drop_echoes`]).
+fn drop_row_echoes(tool: ToolId, data: &mut Map<String, Value>, query: &Map<String, Value>) {
+    data.retain(|key, value| {
+        tool.echo_query_field(key)
+            .and_then(|field| query.get(field))
+            != Some(value)
+    });
+    drop_resource_echoes(data, query);
+}
+
+/// A row's `data` without the members that repeat its `query`, as a fresh
+/// request's first page publishes it ([`drop_echoes`]); `None` when no
+/// member repeats it.
+#[must_use]
+pub fn without_echoes(tool: ToolId, data: &Value, query: &Value) -> Option<Value> {
+    let (Some(fields), Some(query)) = (data.as_object(), query.as_object()) else {
+        return None;
+    };
+    let mut kept = fields.clone();
+    drop_row_echoes(tool, &mut kept, query);
+    let kept = Value::Object(kept);
+    (kept != *data).then_some(kept)
 }
 
 /// A resource's `source` repeats the row's `resources.<key>` when unchanged.

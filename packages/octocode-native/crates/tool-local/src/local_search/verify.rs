@@ -113,21 +113,6 @@ impl HiddenRows {
     }
 }
 
-/// Notes `source` as judged whole for the output gate, which then takes each
-/// row the page shows of it as a cut of that judgment: only when the check
-/// settled every row against it (`verification`, `hidden`) and the page
-/// withheld none of them (`withheld`), whose text no judgment of it cut.
-fn note_cut_whole(
-    security: &ContentSecurity,
-    source: &std::path::Path,
-    (verification, hidden): (&Verification, &HiddenRows),
-    withheld: bool,
-) {
-    if *verification == Verification::Verified && hidden.of_whole_source() && !withheld {
-        security.note_judged_whole(source);
-    }
-}
-
 /// (path, line, column) of every match whose value redacting a fresh scan
 /// withheld because its file changed during the call (see
 /// [`lines::WithheldRows`]): a page that shows one is unverified.
@@ -273,54 +258,6 @@ fn leave_out(
         kept
     });
     rows.start - before..rows.end - before - within
-}
-
-/// Whether every value of `file` was checked against its source, so the
-/// candidate's state can be judged; a withheld value never is.
-pub(super) fn verify_candidate(
-    scope: &PageScope<'_, impl CancellationCheck>,
-    file: &mut octocode_engine::types::TextSearchFile,
-    (redacted, withheld): (&mut Redacted, &Withheld),
-) -> Result<bool, ToolError> {
-    scope.cancel.check().map_err(ToolError::cancelled)?;
-    let source = scope.output_root.join(&file.path);
-    validate_matched(scope.paths, &source)?;
-    let materialized = materialize_noting(scope, file, 0..file.matches.len())?;
-    // A row withheld while its text was rebuilt shows what the redaction
-    // made of it: a replaced span is reported.
-    for &index in &materialized.replaced {
-        let matched = &file.matches[index];
-        redacted.insert((file.path.clone(), matched.line, matched.column));
-    }
-    let held = !materialized.is_empty() || shows_withheld(withheld, file, &file.matches);
-    let rows = 0..file.matches.len();
-    let hidden = HiddenRows::default();
-    let (verification, rewritten) = guard_source_secrets_noting(
-        file,
-        &source,
-        (scope.expected_digest)(&source),
-        rows,
-        &ValueCheck {
-            security: scope.security,
-            shape: RowShape::of(scope.query),
-            cancel: scope.cancel,
-            judged: Some(scope.judged),
-            hidden: &hidden,
-        },
-    )
-    .map_err(ToolError::cancelled)?;
-    for index in rewritten {
-        let matched = &mut file.matches[index];
-        matched.deferred = None;
-        redacted.insert((file.path.clone(), matched.line, matched.column));
-    }
-    note_cut_whole(scope.security, &source, (&verification, &hidden), held);
-    redacted.extend(hidden.into_redacted(&file.path));
-    match verification {
-        Verification::Verified => Ok(!held),
-        Verification::Unverified => Ok(false),
-        Verification::Changed => Err(changed_since_scan(scope.query)),
-    }
 }
 
 /// Outlines of the page's first shown files, keyed by source path, parsed
@@ -779,6 +716,7 @@ pub(super) fn outline_for_cut(
     if files.is_empty() {
         return Ok(Vec::new());
     }
+    let declaring = super::enclosing::declaring_symbol(scope.query);
     let settle_now = octocode_engine::stamp::settle_clock();
     let whole_limit = octocode_runtime_base::security::SourceLimits::REAL.whole_source;
     let workers = octocode_tools_shared::workers::workers(files.len(), None);
@@ -810,7 +748,7 @@ pub(super) fn outline_for_cut(
                 {
                     return Err(changed_since_scan(scope.query));
                 }
-                let price = FilePrice::of(file, cached_outline.as_ref());
+                let price = FilePrice::of(file, cached_outline.as_ref(), declaring);
                 let cut_file = CutFile {
                     stamp: Some(stamp),
                     digest: Some(cached_digest),
@@ -857,7 +795,7 @@ pub(super) fn outline_for_cut(
                     (stamp, digest, outline.clone()),
                 );
             }
-            let price = FilePrice::of(file, outline.as_ref());
+            let price = FilePrice::of(file, outline.as_ref(), declaring);
             let keep_bytes =
                 read_settled.is_some() && bytes.len() <= scope.security.limits().whole_source;
             let cut_file = CutFile {
@@ -891,7 +829,7 @@ pub(super) fn stream_price(
     security: &ContentSecurity,
     saved: Option<&super::enclosing::SavedOutlines>,
     file: &octocode_engine::types::TextSearchFile,
-    prepared: &PreparedOutlines,
+    (prepared, declaring): (&PreparedOutlines, Option<&str>),
 ) -> FilePrice {
     // The search thread already read and outlined the file for this commit
     // ([`prepare_outline`]): price by that read. Reading it again would
@@ -904,7 +842,7 @@ pub(super) fn stream_price(
         .remove(&file.path)
         .unwrap_or_else(|| fresh_outline(paths, &output_root.join(&file.path), security, saved));
     match read {
-        FreshRead::Read(outline) => FilePrice::of(file, outline.as_ref()),
+        FreshRead::Read(outline) => FilePrice::of(file, outline.as_ref(), declaring),
         FreshRead::Unread => FilePrice::Unread,
     }
 }

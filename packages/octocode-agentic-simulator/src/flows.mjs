@@ -1,5 +1,20 @@
 import { validateFlow } from './schema.mjs';
 
+/** Namespace task and task-reference fields without changing agents or evidence. */
+export function namespaceNode(node, prefix) {
+  const id = task => `${prefix}__${task}`;
+  const namespaced = {
+    ...node,
+    id: id(node.id),
+    after: (node.after ?? []).map(id),
+  };
+  for (const field of ['replyTo', 'agentFrom', 'poolRelease'])
+    if (node[field] !== undefined) namespaced[field] = id(node[field]);
+  if (node.acknowledges !== undefined)
+    namespaced.acknowledges = node.acknowledges.map(id);
+  return namespaced;
+}
+
 /** Compose reusable local task graphs. Links connect explicit module/task endpoints.
  * Agent and evidence identifiers remain shared; only task IDs are namespaced.
  * @param {any} spec
@@ -31,14 +46,7 @@ export function composeFlow(spec) {
       policies: spec.policies,
       nodes: module.nodes,
     });
-    for (const node of local.nodes)
-      nodes.push({
-        ...node,
-        id: endpoint({ module: module.id, task: node.id }),
-        after: (node.after ?? []).map(task =>
-          endpoint({ module: module.id, task })
-        ),
-      });
+    for (const node of local.nodes) nodes.push(namespaceNode(node, module.id));
   }
   const byId = new Map(nodes.map(node => [node.id, node]));
   for (const link of spec.links ?? []) {

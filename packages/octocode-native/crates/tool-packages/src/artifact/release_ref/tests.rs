@@ -327,7 +327,7 @@ async fn a_release_tag_of_any_prefix_is_found_in_the_repository_tag_list() {
             "acme/monorepo@rel/11.4.0",
             "acme/monorepo@rel/1.4.0-rc1",
             "acme/monorepo@v1.3.9",
-            Box::leak(named.into_boxed_str()),
+            octocode_test_support::kept::<str>(named),
         ];
         let tags = super::super::test_http::KnownTags::new(known);
         let client = tag_client(&http, &budget, &tags);
@@ -717,4 +717,78 @@ async fn a_tag_pin_reads_at_the_tag_commit_and_names_the_tag() {
     );
     assert_eq!(item.release_tag.as_deref(), Some("v1.2.6"));
     assert!(item.source_tag);
+}
+
+/// A repository whose release tags were found spelled one way is asked that
+/// spelling first, alone: the other candidates are asked only when it is
+/// missing. The spelling only orders the checks; each is still GitHub's
+/// answer to this call.
+#[tokio::test]
+async fn a_known_tag_spelling_is_asked_first() {
+    let http = super::super::test_http::RouteHttp::new();
+    let budget = super::super::test_http::test_budget();
+    let tags =
+        super::super::test_http::KnownTags::new(vec!["o/r@v1.0.0", "o/r@v1.1.0", "o/r@1.2.0"]);
+    let answers = octocode_providers::saved_answers::KeptAnswers::new(None);
+    let client = RegistryClient {
+        answers: Some(&answers),
+        ..tag_client(&http, &budget, &tags)
+    };
+    let lookup = |version: &'static str| {
+        github_release_tag(
+            "https://github.com/o/r",
+            None,
+            "r",
+            version,
+            Lookup::default(),
+            &client,
+        )
+    };
+    let found = |search: TagSearch| search.found().map(|release| release.tag);
+    assert_eq!(found(lookup("1.0.0").await).as_deref(), Some("v1.0.0"));
+    let first = tags.seen().len();
+    assert!(first >= 2, "both spellings asked: {:?}", tags.seen());
+    assert_eq!(found(lookup("1.1.0").await).as_deref(), Some("v1.1.0"));
+    assert_eq!(
+        tags.seen()[first..],
+        ["o/r@v1.1.0"],
+        "the known spelling alone"
+    );
+    // The spelling changed: the known one is missing, the rest are asked.
+    assert_eq!(found(lookup("1.2.0").await).as_deref(), Some("1.2.0"));
+    assert_eq!(tags.seen()[first + 1..], ["o/r@v1.2.0", "o/r@1.2.0"]);
+}
+
+/// A tag the repository does not have is kept missing for as long as the
+/// registry answers this call read stand on the lifetime their registry
+/// stated: each check is told that lifetime. With no lifetime stated, none
+/// is kept.
+#[tokio::test]
+async fn a_missing_tag_is_kept_for_the_registry_answers_lifetime() {
+    let http = super::super::test_http::RouteHttp::new();
+    let budget = super::super::test_http::test_budget();
+    let tags = super::super::test_http::KnownTags::new(vec!["o/r@v1.0.0"]);
+    let client = tag_client(&http, &budget, &tags);
+    let lookup = || {
+        github_release_tag(
+            "https://github.com/o/r",
+            None,
+            "r",
+            "1.0.0",
+            Lookup::default(),
+            &client,
+        )
+    };
+    lookup().await;
+    assert!(
+        tags.kept_absent().iter().all(Option::is_none),
+        "{:?}",
+        tags.kept_absent()
+    );
+    let lifetime = std::time::Duration::from_secs(300);
+    client.lifetime.stands(Some(lifetime));
+    lookup().await;
+    let told = tags.kept_absent();
+    let last = told.last().copied().flatten().expect("a lifetime");
+    assert!(last <= lifetime && last > lifetime / 2, "{last:?}");
 }

@@ -1,6 +1,8 @@
 //! GitHub history *search* — pull requests, issues, and commits.
 //!
 //! The transport reads current REST listings and indexed search pages.
+mod alerts;
+pub mod diff;
 mod failures;
 mod fetch;
 mod filters;
@@ -8,6 +10,7 @@ mod leads;
 mod pull_facts;
 mod query;
 pub(crate) mod rows;
+mod runs;
 pub mod selected;
 mod shape;
 pub use selected::Output;
@@ -34,6 +37,12 @@ pub enum HistoryOperation {
     PullRequest,
     Issue,
     Commit,
+    /// Served by [`runs`]: never searched, never a [`HistorySearch`].
+    WorkflowRun,
+    /// Served by [`alerts`].
+    Alert,
+    /// Served by [`diff`], through a history clone.
+    Diff,
 }
 
 /// Operation-independent views over the generated wire query.
@@ -98,6 +107,18 @@ pub async fn execute(
     security: &impl ContentScan,
 ) -> Result<Value, GhFailure> {
     let transport = &provider.transport;
+    // Runs and alerts are REST listings of their own; a diff search needs
+    // the git a runtime hands [`diff::run`].
+    match &query {
+        GhSearchHistoryQuery::WorkflowRun(row) => {
+            return runs::run(transport, row, context, security).await;
+        }
+        GhSearchHistoryQuery::CodeScanningAlert(_) | GhSearchHistoryQuery::DependabotAlert(_) => {
+            return alerts::run(transport, &query, context, security).await;
+        }
+        GhSearchHistoryQuery::Diff(_) => return Err(diff::needs_git()),
+        _ => {}
+    }
     let mut query = HistorySearch::new(query).map_err(history_failure)?;
     crate::gh_shared::reject_boolean_keywords(&gh_search_history_query::keywords(&query))
         .map_err(history_failure)?;

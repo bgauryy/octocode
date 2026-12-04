@@ -413,7 +413,8 @@ impl Hit<'_, '_> {
         if lsp_search_query::snapshot(query).is_none()
             && continuations::declares_continuation(&mut row)?
         {
-            seal_scope_revision(query, scope, document, started, cancel).await?;
+            // A saved answer was not read from this text.
+            seal_scope_revision(query, scope, document, None, started, cancel).await?;
         }
         Ok(row)
     }

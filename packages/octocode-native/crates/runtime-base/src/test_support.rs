@@ -293,6 +293,12 @@ pub fn assert_lead_served(tool: ToolId, row: &Value, intended: impl Fn(&Value) -
 /// receives it: the sealed envelope through the response stage (notices,
 /// validation, paging) that every tool's rows pass.
 pub fn staged_response(tool: ToolId, rows: Vec<Value>) -> Value {
+    staged_response_at(tool, rows, 20_000)
+}
+
+/// [`staged_response`] at a `page`-char automatic response page: the first
+/// page a call answers with when its rows, as published, outgrow it.
+pub fn staged_response_at(tool: ToolId, rows: Vec<Value>, page: usize) -> Value {
     use crate::response::stage::{StageInput, respond, settle, state_call_notes};
     let queries = serde_json::json!({ "queries": rows.iter().map(|_| serde_json::json!({})).collect::<Vec<_>>() });
     let rows = rows
@@ -318,7 +324,7 @@ pub fn staged_response(tool: ToolId, rows: Vec<Value>) -> Value {
             structured,
             options: crate::response::page_model::ResponsePageOptions::default(),
             failure,
-            auto_page_chars: 20_000,
+            auto_page_chars: page,
             allow_auto_paging: true,
         },
         None,

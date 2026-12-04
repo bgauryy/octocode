@@ -101,6 +101,8 @@ fn github_row(
     );
     query.insert("ref".into(), Value::String(resolved_ref.to_owned()));
     query.remove("snapshot");
+    // The read states the view it ran in (the runtime stated the minify
+    // setting's on a row that left it out), so its continuations carry it.
     Value::Object(query)
 }
 

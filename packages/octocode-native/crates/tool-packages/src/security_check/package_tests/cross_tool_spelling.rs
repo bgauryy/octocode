@@ -17,7 +17,6 @@ fn the_search_lead_spells_the_ecosystem_as_artifact_search_takes_it() {
             name: "no-such-package-x",
             version: None,
             resume: None,
-            brief: Map::new(),
         };
         let error = not_on_registry(kind, &package, None);
         let Some(calls) = error.calls.as_deref() else {
@@ -74,7 +73,6 @@ fn an_artifact_search_ecosystem_runs_here_as_sent_and_comes_back_unchanged() {
             name: "x",
             version: None,
             resume: None,
-            brief: Map::new(),
         };
         assert_eq!(package_row(&package, "x", None)["ecosystem"], json!(word));
     }

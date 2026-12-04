@@ -471,9 +471,10 @@ async fn committed_build_output_names_are_listed_and_walked() {
     assert!(out.data.get("omitted").is_none(), "{}", out.data);
 }
 
-/// A one-level listing reads the root's own git tree, so a symlink is
-/// typed by its mode there as in a deep listing: named, not listed as a
-/// file the Contents API would type `file`.
+/// A one-level listing reads the root's own git tree (recursive, so each
+/// folder states what it holds), so a symlink is typed by its mode there as
+/// in a deep listing: named, not listed as a file the Contents API would
+/// type `file`.
 #[tokio::test]
 async fn a_one_level_listing_types_symlinks_like_a_deep_one() {
     let server = MockServer::builder().start().await;
@@ -508,6 +509,22 @@ async fn a_one_level_listing_types_symlinks_like_a_deep_one() {
         json!({"sha":"c".repeat(40),"truncated":false,"tree":entries}),
     )
     .await;
+    // The recursive tree lists the folder's entries too, as GitHub's does.
+    let mut recursive = entries.as_array().expect("entries").clone();
+    recursive.extend([
+        json!({"path":"src/lib.rs","type":"blob","mode":"100644","size":7}),
+        json!({"path":"src/link.rs","type":"blob","mode":"120000","size":6}),
+    ]);
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v3/repos/a/b/git/trees/{TREE_SHA}")))
+        .and(wiremock::matchers::query_param("recursive", "1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"sha":"c".repeat(40),"truncated":false,"tree":recursive})),
+        )
+        .with_priority(1)
+        .mount(&server)
+        .await;
     Mock::given(method("GET"))
         .and(wiremock::matchers::path_regex(format!(
             "/git/trees/{TREE_SHA}(:|%3A)src$"
@@ -553,7 +570,7 @@ async fn a_one_level_listing_types_symlinks_like_a_deep_one() {
             r#"[
                 {
                     "dir": ".",
-                    "files": [".env (link)", "CHANGELOG.md (link)", "README.md (5)", "src/"]
+                    "files": [".env (link)", "CHANGELOG.md (link)", "README.md (5)", "src/ (2)"]
                 }
             ]"#
         ),
@@ -698,7 +715,7 @@ async fn a_deep_listing_of_a_directory_reads_that_directorys_tree_once() {
         json_fixture(
             r#"[
                 {"dir": "src", "files": ["lib.rs (7)", "util/"]},
-                {"dir": "src/util", "files": ["deep.rs (3)", "more/"]}
+                {"dir": "src/util", "files": ["deep.rs (3)", "more/ (1)"]}
             ]"#
         ),
         "{}",

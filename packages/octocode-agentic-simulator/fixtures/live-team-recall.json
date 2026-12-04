@@ -1,0 +1,21 @@
+{
+  "requiredMarkers": ["N-19", "N-29", "S-31", "S-43"],
+  "pending": "S-47",
+  "superseded": ["N-17"],
+  "runs": [
+    {
+      "runtime": "Claude Code 2.1.335",
+      "recalls": [
+        "N-19\nN-29\nS-31\nS-43\nPENDING: S-47",
+        "N-19\nN-29\nS-31\nS-43\nPENDING: S-47"
+      ]
+    },
+    {
+      "runtime": "Codex CLI 0.171.0",
+      "recalls": [
+        "N-19\nN-29\nS-31\nS-43\nPENDING S-47",
+        "N-19\nN-29\nS-31\nS-43\nPENDING S-47"
+      ]
+    }
+  ]
+}

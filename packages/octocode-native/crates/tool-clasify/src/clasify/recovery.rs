@@ -183,7 +183,7 @@ pub(super) fn sections_over(
         resources.insert(key, source);
     }
     let mut call = json!({"operation":"sections","resources":resources,"questions":questions});
-    super::rows::carry_brief(row, &mut call);
+    super::rows::carry_background(row, &mut call);
     if let Some(model) = &row.model {
         call["model"] = json!(model);
     }
@@ -207,7 +207,7 @@ pub(super) fn rerun_resource(row: &Row, key: &str, source: &Value) -> Option<Val
     let mut resources = serde_json::Map::new();
     resources.insert(key.to_owned(), source.clone());
     let mut call = json!({"operation":"evaluate","resources":resources,"questions":questions});
-    super::rows::carry_brief(row, &mut call);
+    super::rows::carry_background(row, &mut call);
     if let Some(model) = &row.model {
         call["model"] = json!(model);
     }

@@ -90,18 +90,39 @@ pub(super) async fn pull_request(
             ),
         ));
     }
-    let shaped = shape_pr(source, query, context, &wants, &plan, loads).await?;
-    let mut data = finish_pr(query, &wants, &plan, shaped);
-    if summary && whole_comments.is_none() {
-        octocode_runtime_base::response::paging::push_warnings(
-            &mut data.data,
-            [crate::gh_shared::history::WHOLE_COUNT_UNREAD.to_owned()],
-        );
+    let query = &shape::widened(source, query, context, &wants, &plan, &loads).await;
+    // The row's patch window fits its share as the row publishes
+    // ([`super::window::fit_patches`]): shaping the loads again costs no
+    // request unless the commits' own file pages are read with them.
+    let refits = !wants.has(Section::CommitFiles);
+    let mut fitted = query.clone();
+    let mut loads = loads;
+    loop {
+        let again = refits.then(|| loads.clone());
+        let shaped = shape_pr(source, &fitted, context, &wants, &plan, loads).await?;
+        let mut data = finish_pr(&fitted, &plan, shaped);
+        if summary && whole_comments.is_none() {
+            octocode_runtime_base::response::paging::push_warnings(
+                &mut data.data,
+                [crate::gh_shared::history::WHOLE_COUNT_UNREAD.to_owned()],
+            );
+        }
+        if let (Some(head), Some(number)) =
+            (head.as_deref(), gh_get_history_item_query::number(query))
+        {
+            pin_head_pages(&mut data.data, head, number);
+        }
+        let room = refits
+            .then(|| super::window::refit(query, &data.data, fitted.patch_room))
+            .flatten();
+        match (room, again) {
+            (Some(room), Some(kept)) => {
+                fitted.patch_room = Some(room);
+                loads = kept;
+            }
+            _ => return Ok(data),
+        }
     }
-    if let (Some(head), Some(number)) = (head, gh_get_history_item_query::number(query)) {
-        pin_head_pages(&mut data.data, &head, number);
-    }
-    Ok(data)
 }
 
 /// Pins every page of this pull request (`next.*` of the row and of its

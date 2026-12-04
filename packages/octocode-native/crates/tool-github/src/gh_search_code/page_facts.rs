@@ -103,11 +103,35 @@ pub(super) fn walked(
 /// Files whose hit lines were capped, cut or unresolved offer the remaining
 /// hits. A fully listed file offers no read: its row already holds every hit
 /// line, and the description says how to read one (2026-11-24: a pinned
-/// source lead was followed once in 31 offers).
+/// source lead was followed once in 31 offers). The reads ride as few calls
+/// as hold them, [`reads_per_call`] each, in row order (`readHits`,
+/// `readHits2`, …): one call reads every cut row's rest (2026-12-04: 123
+/// per-row reads were offered and none followed).
 pub(super) fn add_reads(value: &mut serde_json::Value, reads: code_output::PageReads) {
-    for (position, read) in reads.hits.into_iter().enumerate() {
-        value["calls"][octocode_runtime_base::id::numbered("readHits", position)] = read;
+    // A generated query always serializes; a row that did not would fail
+    // the call's contract check, never vanish.
+    let rows = reads
+        .hits
+        .iter()
+        .map(|read| serde_json::to_value(read).unwrap_or(serde_json::Value::Null))
+        .collect::<Vec<_>>();
+    for (position, batch) in rows.chunks(reads_per_call()).enumerate() {
+        value["calls"][octocode_runtime_base::id::numbered("readHits", position)] =
+            octocode_runtime_base::response::result::Continuation::continued_input(
+                ToolId::GhGetFileContent,
+                json!({ "queries": batch }),
+            )
+            .build();
     }
+}
+
+/// The reads one `readHits` call holds: the rows one ghGetFileContent call
+/// takes.
+pub(super) fn reads_per_call() -> usize {
+    static ROWS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+        octocode_runtime_base::response::result::rows_per_call(ToolId::GhGetFileContent)
+    });
+    *ROWS
 }
 
 /// What the page says about its own completeness: provider-index
@@ -183,11 +207,10 @@ pub(super) fn disclose_completeness(
 /// earlier pages' files and those the earlier parts of this page showed) and
 /// holds the files this response shows, out of the reachable total, so every
 /// response states where it stands in the walk. `hasMore` is true while any
-/// file of the walk is left: another search page, or the rest of this one
-/// (which continues as the response).
+/// file of the walk is left: a search page after the last one read, or the
+/// rest of this one (which continues as the response).
 pub(super) fn pagination(
     data: &SearchPage,
-    current: usize,
     past_end: bool,
     part: Option<Part>,
 ) -> Option<serde_json::Value> {
@@ -200,7 +223,7 @@ pub(super) fn pagination(
             .listed
             .earlier_count()
             .saturating_add(data.listed.shown_count());
-        let more = current < data.pages || part.continues;
+        let more = data.last < data.pages || part.continues;
         let facts =
             octocode_runtime_base::response::pages::PageFacts::open(before, part.shown, more)
                 .with_unit("files")
@@ -208,14 +231,59 @@ pub(super) fn pagination(
         // Over several provider pages GitHub's match count is an estimate a
         // walk need not deliver (rows repeat or shift between page reads),
         // and the page's offset counts provider rows, not files delivered:
-        // no total is stated. A search that fits one provider page holds
-        // every file, so its count is exact on each part.
+        // no total is stated (page 1 states GitHub's, `reportedFiles`). A
+        // search that fits one provider page holds every file, so its count
+        // is exact on each part: the files listed when a path filter left
+        // some out or overlapping searches listed some twice.
         if data.pages <= 1 && !past_end {
-            facts.with_total(data.total).to_value()
+            let exact = if data.left_out.total() > 0 || data.overlapping {
+                data.items.len()
+            } else {
+                data.total
+            };
+            facts.with_total(exact).to_value()
         } else {
             facts.to_value()
         }
     })
+}
+
+/// What a page states about its search beside its rows: on page 1 of a
+/// walk over several pages (its first part), the files GitHub reports
+/// (`reportedFiles`, its own estimate: v19 stated it, v20 had no count
+/// before the last page); the files testCode left out
+/// (`testCodeExcluded`, as the local searches state it); and a warning
+/// counting what `include` and `exclude` left out. Filters are no gap: the
+/// page is not partial for them.
+pub(super) fn disclose_filters(value: &mut serde_json::Value, data: &SearchPage, current: usize) {
+    if current == 1 && !data.listed.continues_page() && data.pages > 1 && data.read.is_none() {
+        value["reportedFiles"] = json!(data.matched);
+    }
+    let left = data.left_out;
+    if left.test_code > 0 {
+        value["testCodeExcluded"] = json!({ "files": left.test_code });
+    }
+    let globs = [("include", left.include), ("exclude", left.exclude)]
+        .into_iter()
+        .filter(|&(_, count)| count > 0)
+        .collect::<Vec<_>>();
+    if let Some((&(first, count), rest)) = globs.split_first() {
+        let rest = rest
+            .iter()
+            .map(|(name, count)| format!(", {name} {count}"))
+            .collect::<String>();
+        octocode_runtime_base::response::paging::push_warnings(
+            value,
+            [format!(
+                "{first} left out {}{rest} (filters, not gaps).",
+                octocode_runtime_base::response::pages::counted(
+                    saturating_u64(count),
+                    "file",
+                    "files"
+                )
+            )],
+        );
+    }
 }
 
 /// A response that shows part of a search page.
@@ -255,15 +323,16 @@ pub(super) fn skeleton(
     (current, past_end, continues): (usize, bool, bool),
     endpoint: &octocode_github::GitHubEndpoint,
 ) -> usize {
-    let more = current < data.pages || continues;
+    let more = data.last < data.pages || continues;
     let mut value = json!({"files": []});
     let part = (continues || data.listed.continues_page()).then_some(Part {
         shown: data.items.len(),
         continues,
     });
-    if let Some(pagination) = pagination(data, current, past_end, part) {
+    if let Some(pagination) = pagination(data, past_end, part) {
         value["pagination"] = pagination;
     }
+    disclose_filters(&mut value, data, current);
     let hoisted = if continues {
         octocode_runtime_base::response::pager::continuing_block_chars(ToolId::GhSearchCode)
     } else {

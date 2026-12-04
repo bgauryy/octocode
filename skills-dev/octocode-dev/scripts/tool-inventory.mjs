@@ -97,33 +97,50 @@ export function inventory(root, wanted = []) {
   const runtime = join(root, 'packages/octocode-native/crates/runtime');
   const crates = join(runtime, '..');
   const contract = readJson(join(root, 'packages/octocode-config/contract/tool-contract.json'));
+  const presentationPath = join(root, 'packages/octocode-config/contract/cli-presentation.json');
+  const presentation = existsSync(presentationPath) ? readJson(presentationPath) : { tools: [] };
+  const presentationByTool = new Map((presentation.tools ?? []).map(tool => [tool.name, tool]));
   // The coverage file lives in octocode-runtime-base; its evidence paths are relative to crates/.
   const coverage = readJson(join(crates, 'runtime-base/src/contracts/field-effect-coverage.json'));
 
-  /** `schema` with its `$ref` chain followed through the contract's `$defs`. */
-  function deref(schema, seen = new Set()) {
+  /** `schema` with its `$ref` chain followed through `doc`'s `$defs`. */
+  function derefIn(doc, schema, seen = new Set()) {
     if (!schema?.$ref || seen.has(schema.$ref)) return schema;
     const parts = schema.$ref.slice(2).split('/').map(key => key.replace(/~1/g, '/').replace(/~0/g, '~'));
-    return deref(parts.reduce((value, key) => value?.[key], contract), new Set([...seen, schema.$ref]));
+    return derefIn(doc, parts.reduce((value, key) => value?.[key], doc), new Set([...seen, schema.$ref]));
+  }
+
+  /** True when `schema` or any `$ref` hop it resolves through carries `"x-cursor": true`. */
+  function isXCursor(doc, schema, seen = new Set()) {
+    if (!isObject(schema)) return false;
+    if (schema['x-cursor'] === true) return true;
+    if (!schema.$ref || seen.has(schema.$ref)) return false;
+    const parts = schema.$ref.slice(2).split('/').map(key => key.replace(/~1/g, '/').replace(/~0/g, '~'));
+    return isXCursor(doc, parts.reduce((value, key) => value?.[key], doc), new Set([...seen, schema.$ref]));
   }
 
   /** Published property paths: `.name`, `[]` for array items, `{}` for additionalProperties; `x-cursor` state is private. */
-  function leafFields(schema, prefix = '', out = new Map(), active = new Set()) {
-    schema = deref(schema);
+  function leafFields(schema, doc = contract, prefix = '', out = new Map(), active = new Set(), recordOnlyKnown = false) {
+    schema = derefIn(doc, schema);
     if (!schema || active.has(schema)) return out;
     active = new Set([...active, schema]);
     for (const [name, child] of Object.entries(schema.properties ?? {})) {
-      if (deref(child)?.['x-cursor']) continue;
+      if (isXCursor(doc, child)) continue;
       const path = prefix ? `${prefix}.${name}` : name;
+      const desc = child.description ?? derefIn(doc, child)?.description ?? '';
       const prev = out.get(path);
-      if (!prev || (!prev.description && child.description)) out.set(path, { description: child.description ?? '' });
-      leafFields(child, path, out, active);
+      if (!recordOnlyKnown) {
+        if (!prev || (!prev.description && desc)) out.set(path, { description: desc });
+      } else if (prev && !prev.description && desc) {
+        out.set(path, { description: desc });
+      }
+      leafFields(child, doc, path, out, active, recordOnlyKnown);
     }
-    if (schema.items) leafFields(schema.items, `${prefix}[]`, out, active);
+    if (schema.items) leafFields(schema.items, doc, `${prefix}[]`, out, active, recordOnlyKnown);
     if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
-      leafFields(schema.additionalProperties, `${prefix}{}`, out, active);
+      leafFields(schema.additionalProperties, doc, `${prefix}{}`, out, active, recordOnlyKnown);
     }
-    for (const branch of branchesOf(schema)) leafFields(branch, prefix, out, active);
+    for (const branch of branchesOf(schema)) leafFields(branch, doc, prefix, out, active, recordOnlyKnown);
     return out;
   }
 
@@ -149,7 +166,23 @@ export function inventory(root, wanted = []) {
     const module = moduleOf(crates, tool.name);
     const files = [...new Set([...(module?.files ?? []).flatMap(rsFiles), ...cov.evidence.map(e => join(crates, e)).flatMap(rsFiles)])];
     const corpus = files.map(f => readFileSync(f, 'utf8')).join('\n');
-    const fields = [...leafFields(tool.querySchema)].map(([path, meta]) => {
+    const fieldMap = leafFields(tool.querySchema, contract);
+    const pres = presentationByTool.get(tool.name);
+    if (pres) {
+      const presQuery = pres.views?.query?.querySchema;
+      if (presQuery) leafFields(presQuery, presQuery, '', fieldMap, new Set(), true);
+      const mcpQuery = pres.mcp?.inputSchema?.properties?.queries?.items;
+      if (mcpQuery) leafFields(mcpQuery, pres.mcp.inputSchema, '', fieldMap, new Set(), true);
+      for (const sel of Object.values(pres.selections ?? {})) {
+        if (sel?.querySchema) leafFields(sel.querySchema, sel.querySchema, '', fieldMap, new Set(), true);
+      }
+    }
+    // The nearest ancestor whose description covers `path`'s members (`ranges` for `ranges[].startLine`).
+    const describedBy = path => {
+      for (let at = parentPath(path); at; at = parentPath(at)) if (fieldMap.get(at)?.description) return at;
+      return undefined;
+    };
+    const fields = [...fieldMap].map(([path, meta]) => {
       const leaf = path.split('.').pop().replace(/\[\]$/, '');
       const pattern = new RegExp(`\\b(${leaf}|${snake(leaf)})\\b`, 'g');
       return {
@@ -157,6 +190,7 @@ export function inventory(root, wanted = []) {
         classes: effectsOf(cov.fields, path) ?? [],
         hits: (corpus.match(pattern) ?? []).length,
         descriptionChars: meta.description.length,
+        ...(!meta.description && describedBy(path) && { describedBy: describedBy(path) }),
       };
     });
     report.push({
@@ -168,7 +202,7 @@ export function inventory(root, wanted = []) {
       fields,
       zeroHitFields: fields.filter(f => f.hits === 0).map(f => f.path),
       unclassifiedFields: fields.filter(f => effectsOf(cov.fields, f.path) === undefined).map(f => f.path),
-      undescribedFields: fields.filter(f => f.descriptionChars === 0).map(f => f.path),
+      undescribedFields: fields.filter(f => f.descriptionChars === 0 && !f.describedBy).map(f => f.path),
     });
   }
   return { fingerprint: contract.fingerprint, tools: report };
@@ -275,7 +309,7 @@ function printTable(report) {
     console.log(`module: ${t.moduleDir ?? 'none found'}  files: ${t.evidenceFiles.length}  fields: ${t.fields.length}  variants: ${t.variants.join(', ') || '-'}`);
     console.log(`zero-hit (candidate unused/misnamed): ${t.zeroHitFields.join(', ') || 'none'}`);
     console.log(`unclassified in field-effect-coverage: ${t.unclassifiedFields.join(', ') || 'none'}`);
-    console.log(`no field description (may be carried by a parent/branch): ${t.undescribedFields.length ? t.undescribedFields.join(', ') : 'none'}`);
+    console.log(`no description on the field or any ancestor: ${t.undescribedFields.length ? t.undescribedFields.join(', ') : 'none'}`);
   }
 }
 

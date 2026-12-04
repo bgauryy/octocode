@@ -30,7 +30,10 @@ fn an_empty_listing_leads_to_its_skipped_paths_without_walking_them() {
     assert!(out.get("partialReasons").is_none(), "{out}");
     let retry = &out["calls"]["includeSkipped"]["input"]["queries"][0];
     assert_eq!(retry["defaultExcludes"], false, "{out}");
-    assert!(retry.get("page").is_none(), "a fresh first page: {out}");
+    assert!(
+        retry.get("rowOffset").is_none(),
+        "a fresh first page: {out}"
+    );
     assert!(retry.get("includeIgnored").is_none(), "{out}");
     assert!(retry.get("snapshot").is_none(), "{out}");
 }

@@ -114,6 +114,8 @@ fn ref_tree_lead(query: &GhSearchCodeQuery, reference: &str, moved: &[String]) -
         .map(
             |(((((include, owner), repo), reference), path), sort)| GhStructureQueryTree {
                 include,
+                exclude: Vec::new(),
+                test_code: None,
                 limit: NonZeroU64::new(default_limit).unwrap_or(NonZeroU64::MIN),
                 materialize: None,
                 materialize_offset: None,

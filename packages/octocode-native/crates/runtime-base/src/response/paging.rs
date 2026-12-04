@@ -89,13 +89,20 @@ pub fn push_warnings(row: &mut impl RowFields, warnings: impl IntoIterator<Item 
     append_once(object, "warnings", warnings.iter().map(String::as_str));
 }
 
-/// Marks `row` as ending at a limit no continuation lifts: [`mark_partial`]
-/// plus `terminalLimit:true`.
-pub fn terminal_limit(row: &mut impl RowFields, reason: PartialReason, warnings: &[String]) {
-    mark_partial(row, reason, warnings);
+/// The one writer of `terminalLimit`: marks `row` (a row, or a page object
+/// whose limit its row restates) as ending at a limit no continuation
+/// lifts. A row that stops for a declared reason takes [`terminal_limit`].
+pub fn set_terminal(row: &mut impl RowFields) {
     if let Some(object) = row.fields() {
         object.insert("terminalLimit".into(), json!(true));
     }
+}
+
+/// Marks `row` as ending at a limit no continuation lifts: [`mark_partial`]
+/// plus [`set_terminal`].
+pub fn terminal_limit(row: &mut impl RowFields, reason: PartialReason, warnings: &[String]) {
+    mark_partial(row, reason, warnings);
+    set_terminal(row);
 }
 
 /// Writes a static notice: a note that reads the same on every page and

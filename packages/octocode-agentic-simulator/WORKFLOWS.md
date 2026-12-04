@@ -34,18 +34,18 @@ All catalog graphs include nonempty primary-evidence obligations. Truncating tho
 
 The [interaction-pattern reference](../../skills/octocode-workflows/references/interaction-patterns.md) defines analogies, not automatic performance benefits. These structures map to the existing simulator mechanisms:
 
-| Interaction pattern                      | Available representation                                   | Coverage gap                                                         |
-| ---------------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------- |
-| Pipeline / assembly line                 | Dependencies, messages and verification nodes              | Real schema/semantic conversion checks                               |
-| Dependency graph / build system          | Validated DAG, joins, blocked descendants                  | Live dependency discovery and actual build identities                |
-| Queue / postal network                   | Timed tasks, retries, journal and acknowledgement          | Persistent transport, duplicate/reordered network delivery           |
-| Shared workspace / blackboard            | Artifact locators and scoped memory records                | Arbitration, competing writes and transactional updates              |
-| Feedback loop / thermostat               | Bounded rounds expanded into a DAG; fixed acceptance gate  | Dynamic planning and real control-system stability                   |
-| Reservation / railway signals            | Provider/tool slots and cost reservations                  | Resource-specific ownership leases, expiry and fencing               |
-| Reconciliation / gardener                | World-revision invalidation and explicit rereads           | Real desired/observed-state diff and safe mutation planning          |
-| Compensation / expedition checkpoints    | Checkpoints and explicit action dependencies               | Automatic compensation and atomic rollback                           |
-| Competing hypotheses / immune response   | Distinct evidence lanes and observation gates              | Independence, correlated false alarms and causal inference           |
-| Contract negotiation / adapter handshake | Declared tool results, dependency gates and blocked routes | Live capability negotiation and executable wire-schema compatibility |
+| Interaction pattern                      | Available representation                                                             | Coverage gap                                                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| Pipeline / assembly line                 | Dependencies, messages and verification nodes                                        | Real schema/semantic conversion checks                                                                          |
+| Dependency graph / build system          | Validated DAG, joins, blocked descendants                                            | Live dependency discovery and actual build identities                                                           |
+| Queue / postal network                   | Timed tasks, retries, journal and declared message acknowledgement/reply obligations | Dynamic recipient snapshots, persistent transport, duplicate/reordered delivery, atomic acknowledgement storage |
+| Shared workspace / blackboard            | Artifact locators and scoped memory records                                          | Arbitration, competing writes and transactional updates                                                         |
+| Feedback loop / thermostat               | Bounded rounds expanded into a DAG; fixed acceptance gate                            | Dynamic planning and real control-system stability                                                              |
+| Reservation / railway signals            | Provider/tool slots and cost reservations                                            | Resource-specific ownership leases, expiry and fencing                                                          |
+| Reconciliation / gardener                | World-revision invalidation and explicit rereads                                     | Real desired/observed-state diff and safe mutation planning                                                     |
+| Compensation / expedition checkpoints    | Checkpoints and explicit action dependencies                                         | Automatic compensation and atomic rollback                                                                      |
+| Competing hypotheses / immune response   | Distinct evidence lanes and observation gates                                        | Independence, correlated false alarms and causal inference                                                      |
+| Contract negotiation / adapter handshake | Declared tool results, dependency gates and blocked routes                           | Live capability negotiation and executable wire-schema compatibility                                            |
 
 ## Choose a supervisor method by the missing check
 

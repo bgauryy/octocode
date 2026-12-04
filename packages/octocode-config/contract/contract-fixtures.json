@@ -673,7 +673,87 @@
     }
   },
   {
-    "id": "graph-query.valid-24-drift",
+    "id": "graph-query.valid-24-impact",
+    "tool": "graphQuery",
+    "input": {
+      "queries": [
+        {
+          "operation": "impact",
+          "since": "main",
+          "confidence": "high"
+        }
+      ]
+    },
+    "accepted": true,
+    "normalized": {
+      "queries": [
+        {
+          "operation": "impact",
+          "path": ".",
+          "includeProvenance": false,
+          "limit": 50,
+          "since": "main",
+          "depth": 3,
+          "confidence": "high"
+        }
+      ]
+    }
+  },
+  {
+    "id": "graph-query.valid-25-map",
+    "tool": "graphQuery",
+    "input": {
+      "queries": [
+        {
+          "operation": "map"
+        }
+      ]
+    },
+    "accepted": true,
+    "normalized": {
+      "queries": [
+        {
+          "operation": "map",
+          "path": ".",
+          "includeProvenance": false,
+          "limit": 50
+        }
+      ]
+    }
+  },
+  {
+    "id": "graph-query.valid-26-map",
+    "tool": "graphQuery",
+    "input": {
+      "queries": [
+        {
+          "operation": "map",
+          "target": [
+            "src/a.ts",
+            "src/b.ts#run"
+          ],
+          "limit": 5
+        }
+      ]
+    },
+    "accepted": true,
+    "normalized": {
+      "queries": [
+        {
+          "operation": "map",
+          "path": ".",
+          "includeProvenance": false,
+          "limit": 5,
+          "target": [
+            "src/a.ts",
+            "src/b.ts#run"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "graph-query.valid-27-drift",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -697,7 +777,7 @@
     }
   },
   {
-    "id": "graph-query.valid-25-candidates",
+    "id": "graph-query.valid-28-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -721,7 +801,7 @@
     }
   },
   {
-    "id": "graph-query.valid-26-candidates",
+    "id": "graph-query.valid-29-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -751,7 +831,7 @@
     }
   },
   {
-    "id": "graph-query.valid-27-find",
+    "id": "graph-query.valid-30-find",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -776,7 +856,7 @@
     }
   },
   {
-    "id": "graph-query.valid-28-symbols",
+    "id": "graph-query.valid-31-symbols",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -798,7 +878,7 @@
     }
   },
   {
-    "id": "graph-query.valid-29-symbols",
+    "id": "graph-query.valid-32-symbols",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -829,7 +909,7 @@
     }
   },
   {
-    "id": "graph-query.valid-30-issues",
+    "id": "graph-query.valid-33-issues",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1199,6 +1279,19 @@
         {
           "operation": "impact",
           "since": "main",
+          "confidence": "none"
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "id": "graph-query.invalid-26-map",
+    "tool": "graphQuery",
+    "input": {
+      "queries": [
+        {
+          "operation": "map",
           "confidence": "low"
         }
       ]
@@ -1206,7 +1299,33 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-26-candidates",
+    "id": "graph-query.invalid-27-map",
+    "tool": "graphQuery",
+    "input": {
+      "queries": [
+        {
+          "operation": "map",
+          "target": []
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "id": "graph-query.invalid-28-map",
+    "tool": "graphQuery",
+    "input": {
+      "queries": [
+        {
+          "operation": "map",
+          "depth": 2
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "id": "graph-query.invalid-29-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1218,7 +1337,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-27-symbols",
+    "id": "graph-query.invalid-30-symbols",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1231,7 +1350,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-28-issues",
+    "id": "graph-query.invalid-31-issues",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1246,7 +1365,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-29-issues",
+    "id": "graph-query.invalid-32-issues",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1259,7 +1378,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-30-issues",
+    "id": "graph-query.invalid-33-issues",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1272,7 +1391,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-31-candidates",
+    "id": "graph-query.invalid-34-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1285,7 +1404,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-32-candidates",
+    "id": "graph-query.invalid-35-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1299,7 +1418,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-33-candidates",
+    "id": "graph-query.invalid-36-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1313,7 +1432,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-34-candidates",
+    "id": "graph-query.invalid-37-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1327,7 +1446,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-35-candidates",
+    "id": "graph-query.invalid-38-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1343,7 +1462,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-36-candidates",
+    "id": "graph-query.invalid-39-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1357,7 +1476,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-37-candidates",
+    "id": "graph-query.invalid-40-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1371,7 +1490,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-38-candidates",
+    "id": "graph-query.invalid-41-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1385,7 +1504,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-39-candidates",
+    "id": "graph-query.invalid-42-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1401,7 +1520,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-40-candidates",
+    "id": "graph-query.invalid-43-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1415,7 +1534,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-41-candidates",
+    "id": "graph-query.invalid-44-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1429,7 +1548,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-42-candidates",
+    "id": "graph-query.invalid-45-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1443,7 +1562,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-43-candidates",
+    "id": "graph-query.invalid-46-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1758,8 +1877,7 @@
     "normalized": {
       "queries": [
         {
-          "path": "src/cache.ts",
-          "view": "content"
+          "path": "src/cache.ts"
         }
       ]
     }
@@ -1790,7 +1908,6 @@
       "queries": [
         {
           "path": "src/cache.ts",
-          "view": "content",
           "ranges": [
             {
               "startLine": 3,
@@ -1830,7 +1947,6 @@
       "queries": [
         {
           "path": "src/cache.ts",
-          "view": "content",
           "matchString": [
             "expire",
             "remove"
@@ -1929,7 +2045,6 @@
       "queries": [
         {
           "path": "src/cache.ts",
-          "view": "content",
           "matchString": [
             "expire"
           ],
@@ -2847,7 +2962,7 @@
           "questions",
           "first"
         ],
-        "message": "A box question needs an image: an image source or resource, or assets {<key>: {source}} named in content."
+        "message": "A box question needs an image: an image source or resource, or assets {<key>: {source}} named in content or a question."
       },
       {
         "path": [
@@ -2856,7 +2971,7 @@
           "questions",
           "last"
         ],
-        "message": "A box question needs an image: an image source or resource, or assets {<key>: {source}} named in content."
+        "message": "A box question needs an image: an image source or resource, or assets {<key>: {source}} named in content or a question."
       }
     ]
   },
@@ -3438,8 +3553,7 @@
           "owner": "o",
           "repo": "r",
           "ref": "main",
-          "path": "src/a.ts",
-          "view": "content"
+          "path": "src/a.ts"
         }
       ]
     }
@@ -3467,7 +3581,6 @@
           "owner": "o",
           "repo": "r",
           "path": "src/a.ts",
-          "view": "content",
           "matchString": [
             "expire"
           ],
@@ -3628,7 +3741,6 @@
         {
           "path": "src",
           "view": "paths",
-          "page": 1,
           "operation": "tree",
           "maxDepth": 2
         }
@@ -3663,7 +3775,6 @@
         {
           "path": "src",
           "view": "paths",
-          "page": 1,
           "operation": "files",
           "modifiedAt": {
             "from": "2026-01-01T00:00:00Z"
@@ -3821,7 +3932,6 @@
         {
           "path": "src",
           "view": "paths",
-          "page": 1,
           "operation": "files",
           "sort": {
             "by": "path",
@@ -3878,7 +3988,6 @@
       "queries": [
         {
           "path": "src/a.ts",
-          "view": "content",
           "ranges": [
             {
               "startLine": 5
@@ -3912,7 +4021,6 @@
           "owner": "o",
           "repo": "r",
           "path": "a.ts",
-          "view": "content",
           "ranges": [
             {
               "startLine": 5
@@ -6692,7 +6800,7 @@
           "questions",
           "where"
         ],
-        "message": "A box question needs an image: an image source or resource, or assets {<key>: {source}} named in content."
+        "message": "A box question needs an image: an image source or resource, or assets {<key>: {source}} named in content or a question."
       }
     ]
   },
@@ -6804,6 +6912,8 @@
     "tool": "clasify",
     "accepted": true,
     "input": {
+      "mainGoal": "Check restart",
+      "reasoning": "Inspect source",
       "queries": [
         {
           "operation": "evaluate",
@@ -6813,8 +6923,7 @@
               "type": "noul",
               "instructions": "Does the text require a restart?"
             }
-          },
-          "mainGoal": "Check restart"
+          }
         }
       ]
     },
@@ -6828,7 +6937,28 @@
             }
           },
           "operation": "evaluate",
+          "content": "Restart after rotating the credential."
+        }
+      ],
+      "mainGoal": "Check restart",
+      "reasoning": "Inspect source"
+    }
+  },
+  {
+    "id": "clasify.row-goal-undeclared",
+    "tool": "clasify",
+    "accepted": false,
+    "input": {
+      "queries": [
+        {
+          "operation": "evaluate",
           "content": "Restart after rotating the credential.",
+          "questions": {
+            "relevant": {
+              "type": "noul",
+              "instructions": "Does the text require a restart?"
+            }
+          },
           "mainGoal": "Check restart"
         }
       ]

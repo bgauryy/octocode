@@ -66,6 +66,39 @@ pub(super) fn match_spans(
     Ok(found)
 }
 
+/// Whether a read's patterns match `served` as they match `source`: the two
+/// texts hold the same lines, one for one, and on each line the patterns
+/// select the same texts in the same order. A minified view of a match read
+/// is served only when this holds: a match it would drop, respace or create
+/// is not the source's evidence. A scan cut short by its budget compares
+/// nothing and answers `false`.
+pub(crate) fn same_matches(q: &LocalFetchQuery, source: &str, served: &str) -> bool {
+    let patterns = local_fetch_query::match_strings(q);
+    let per_line = |text: &str| {
+        let found = match_spans(q, text, &[], &patterns).ok()?;
+        if found.truncated {
+            return None;
+        }
+        let starts: Vec<usize> = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+            .collect();
+        Some(
+            found
+                .spans
+                .iter()
+                .map(|&(start, end)| {
+                    let line = starts.partition_point(|&at| at <= start);
+                    (line, text.get(start..end).unwrap_or_default().to_owned())
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    match (per_line(source), per_line(served)) {
+        (Some(source), Some(served)) => source == served,
+        _ => false,
+    }
+}
+
 /// Copy `spans` onto `found`'s, holding the copy through `found`'s own
 /// reservation before it is allocated (the source copy is still alive, so
 /// both are counted). The hold is what the vector allocates: exactly the room
@@ -221,7 +254,7 @@ impl HeldSpans {
     }
 }
 
-/// `regex:"rust"` spans: the Rust regex engine `localSearch` runs, so a
+/// `regexEngine:"rust"` spans: the Rust regex engine `localSearch` runs, so a
 /// pattern has one verdict and one reason in both tools, whatever the
 /// source's size.
 fn rust_ranges(
@@ -249,12 +282,12 @@ fn rust_ranges(
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// `regex:"rust"` scans ([`rust_ranges`]) this thread ran, for tests
+    /// `regexEngine:"rust"` scans ([`rust_ranges`]) this thread ran, for tests
     /// that count them.
     pub static RUST_REGEX_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// `regex:"pcre2"` spans through the engine's deadline-bounded PCRE2 scan,
+/// `regexEngine:"pcre2"` spans through the engine's deadline-bounded PCRE2 scan,
 /// with the read's error prefixes (`invalidPattern`, `executionFailed`).
 fn pcre2_ranges(
     pattern: &str,

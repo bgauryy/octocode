@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   HarnessError, checkPins, cli, fill, isMain, loadManifest, parseArgs, passPath, pool, questionText, questions, realGh, removeTree,
-  removeTreeAndEmptyParents, runChild, runName, runPath, sessionEnv, wrapperBin,
+  removeTreeAndEmptyParents, runChild, runName, runPath, sessionEnv, stopSessionProcesses, wrapperBin,
 } from './lib.mjs';
 
 const HELP = `Usage: node packages/octocode-benchmark/harness/run.mjs <round manifest> [options]
@@ -42,39 +42,65 @@ export function plan(manifest, { pass, only, arms } = {}) {
   return tasks;
 }
 
+/** What a warm-up session asks: any short reply; it only has to send the arm's tools and system prompt once. */
+export const WARMUP_PROMPT = 'Reply with the one word: ready.';
+
 /** The host command line and environment for one run. */
 export function session(manifest, task, { scratch, token, ghReal, ghBin }) {
   const arm = manifest.arms[task.arm];
-  const prompt = `${questionText(task.file, { clones: manifest.clones })}\n\n${arm.instruction}`;
-  const env = { ...sessionEnv(), GITHUB_TOKEN: token, RUN_ID: `p${task.pass}-${task.name}` };
-  const args = ['-p', prompt, '--model', manifest.models.runner, '--setting-sources', '', '--no-session-persistence', '--output-format', 'stream-json', '--verbose'];
+  const prompt = task.prompt ?? `${questionText(task.file, { clones: manifest.clones })}\n\n${arm.instruction}`;
+  // Its own temporary folder: nothing a server or tool leaves in TMPDIR (sockets, caches) is shared between sessions.
+  const env = { ...sessionEnv(), GITHUB_TOKEN: token, RUN_ID: `p${task.pass}-${task.name}`, TMPDIR: path.join(scratch, 'tmp') };
+  // No skills or slash commands: the session's context is the question, the instruction and its arm's tools.
+  const args = ['-p', prompt, '--model', manifest.models.runner, '--setting-sources', '', '--no-session-persistence', '--disable-slash-commands', '--output-format', 'stream-json', '--verbose'];
+  const pin = arm.pin === undefined ? undefined : manifest.pins[arm.pin].path;
   let config;
   let home;
+  let links;
+  let owned = {};
   if (arm.kind === 'shell') {
-    env.PATH = `${ghBin}${path.delimiter}${env.PATH}`;
-    env.BENCH_GH_REAL = ghReal;
-    env.BENCH_GH_LOG = path.join(passPath(manifest, task.pass), 'gh-log.jsonl');
-    args.push('--strict-mcp-config', '--tools', 'Bash', '--allowedTools', 'Bash(gh:*)', ...arm.filters.map(filter => `Bash(${filter}:*)`));
+    if (arm.command === 'gh') {
+      env.PATH = `${ghBin}${path.delimiter}${env.PATH}`;
+      env.BENCH_GH_REAL = ghReal;
+      env.BENCH_GH_LOG = path.join(passPath(manifest, task.pass), 'gh-log.jsonl');
+    } else {
+      // The pinned binary under the command's name, on a PATH folder of the session's own, and a home of its own
+      // for what the tool keeps (its daemon, caches). The host keeps its own HOME: its sign-in lives there.
+      const bin = path.join(scratch, 'bin');
+      links = { [path.join(bin, arm.command)]: pin };
+      env.PATH = `${bin}${path.delimiter}${env.PATH}`;
+      home = path.join(scratch, 'home');
+    }
+    owned = fill(arm.env ?? {}, manifest, { home, pin });
+    Object.assign(env, owned);
+    const allowed = (arm.subcommands ?? ['']).map(sub => `Bash(${`${arm.command} ${sub}`.trim()}:*)`);
+    args.push('--strict-mcp-config', '--tools', 'Bash', '--allowedTools', ...allowed, ...arm.filters.map(filter => `Bash(${filter}:*)`));
   } else {
     home = path.join(scratch, 'home');
-    const pin = arm.pin === undefined ? undefined : manifest.pins[arm.pin].path;
     config = { mcpServers: { octocode: fill({ command: arm.server.command, args: arm.server.args ?? [], env: arm.server.env ?? {} }, manifest, { home, pin }) } };
+    owned = config.mcpServers.octocode.env;
     // toolSearch: the host keeps its tool search, so MCP schemas load on demand instead of all upfront.
     args.push('--mcp-config', path.join(scratch, 'mcp.json'), '--strict-mcp-config', '--tools', arm.toolSearch ? 'ToolSearch' : '', '--allowedTools', 'mcp__octocode', ...(arm.toolSearch ? ['ToolSearch'] : []));
   }
-  return { prompt, env, args, config, home };
+  // What marks the processes this session starts: its TMPDIR, and each variable that points at its home.
+  const marks = { TMPDIR: env.TMPDIR, ...Object.fromEntries(Object.entries(owned).filter(([, value]) => home !== undefined && value === home)) };
+  return { prompt, env, args, config, home, links, marks };
 }
 
-async function runOne(manifest, task, context) {
-  const out = runPath(manifest, task.pass, task.set, task.id, task.arm);
-  if (fs.existsSync(path.join(out, 'result.json'))) return { task, status: 'skip', ok: true };
+async function runOne(manifest, task, context, { out = runPath(manifest, task.pass, task.set, task.id, task.arm), resume = true } = {}) {
+  if (resume && fs.existsSync(path.join(out, 'result.json'))) return { task, status: 'skip', ok: true };
   const scratch = path.join(manifest.scratch, `pass-${task.pass}`, task.name);
   removeTree(scratch);
   removeTree(out);
   fs.mkdirSync(out, { recursive: true });
   fs.mkdirSync(scratch, { recursive: true });
-  const { prompt, env, args, config, home } = session(manifest, task, { ...context, scratch });
+  const { prompt, env, args, config, home, links, marks } = session(manifest, task, { ...context, scratch });
+  fs.mkdirSync(env.TMPDIR, { recursive: true });
   if (home) fs.mkdirSync(home, { recursive: true });
+  for (const [link, target] of Object.entries(links ?? {})) {
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(target, link);
+  }
   if (config) fs.writeFileSync(path.join(scratch, 'mcp.json'), JSON.stringify(config));
   fs.writeFileSync(path.join(out, 'prompt.md'), prompt);
   const started = Date.now();
@@ -82,24 +108,30 @@ async function runOne(manifest, task, context) {
   try {
     ran = await runChild(context.host, args, { cwd: manifest.neutralCwd, env, timeoutMs: manifest.timeouts.runSeconds * 1000 });
   } finally {
+    // What the session left running under its private HOME and TMPDIR (v20's idle daemon, its language servers)
+    // stops before its folder goes: they write there, and nothing after the session reads them.
+    await stopSessionProcesses(marks);
     removeTreeAndEmptyParents(scratch, manifest.scratch);
   }
   const wall = Math.round((Date.now() - started) / 100) / 10;
   fs.writeFileSync(path.join(out, 'transcript.jsonl'), ran.stdout);
   if (ran.stderr) fs.writeFileSync(path.join(out, 'stderr.txt'), ran.timedOut ? 'timeout' : ran.stderr);
-  let result;
+  // The answer is the first result: a later one is a follow-up turn the host started on its own (a background
+  // command that finished after the answer), not the report. It is counted, and stored apart.
+  const results = [];
   for (const line of ran.stdout.split('\n')) {
     try {
       const event = JSON.parse(line);
-      if (event?.type === 'result') result = event;
+      if (event?.type === 'result') results.push(event);
     } catch {
       // not an event line
     }
   }
+  const [result, ...later] = results;
   const { result: answer = '', ...rest } = result ?? {};
   fs.writeFileSync(path.join(out, 'answer.md'), answer ?? '');
   const arm = manifest.arms[task.arm];
-  const record = { rc: ran.code, wall_s: wall, started: started / 1000, pass: task.pass, arm: task.arm, pin: arm.pin === undefined ? undefined : manifest.pins[arm.pin], home, result: rest };
+  const record = { rc: ran.code, wall_s: wall, started: started / 1000, pass: task.pass, arm: task.arm, pin: arm.pin === undefined ? undefined : manifest.pins[arm.pin], home, result: rest, ...(later.length ? { laterResults: later } : {}) };
   fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(record));
   return { task, ok: ran.code === 0 && Boolean(result), status: `rc=${ran.code} wall=${wall}s turns=${result?.num_turns} cost=${result?.total_cost_usd}` };
 }
@@ -166,6 +198,7 @@ export async function runAll(manifest, tasks, { host, token, ghReal, jobs, log =
   const ghBin = wrapperBin(manifest);
   let failed = 0;
   try {
+    if (manifest.warmup) await warmUp(manifest, tasks, { host, token, ghReal, ghBin }, log);
     await pool(tasks, jobs, task => runOne(manifest, task, { host, token, ghReal, ghBin }), ({ task, status, ok }) => {
       if (!ok) failed += 1;
       const line = `pass ${task.pass} ${task.name} ${status}`;
@@ -176,6 +209,25 @@ export async function runAll(manifest, tasks, { host, token, ghReal, jobs, log =
     removeTreeAndEmptyParents(ghBin, manifest.scratch);
   }
   return failed;
+}
+
+/**
+ * One untimed session per arm that still has runs, before them: it sends the arm's tools and system prompt once, so
+ * the first runs read them from the prompt cache like every later run does, instead of each writing them at once.
+ * Stored under <pass dir>/warmup/<arm>/, which no analysis reads.
+ */
+async function warmUp(manifest, tasks, context, log) {
+  const pending = tasks.filter(task => !fs.existsSync(path.join(runPath(manifest, task.pass, task.set, task.id, task.arm), 'result.json')));
+  if (!pending.length) return;
+  const { pass } = pending[0];
+  const arms = [...new Set(pending.map(task => task.arm))];
+  await Promise.all(arms.map(async arm => {
+    const task = { pass, set: 'warmup', id: arm, arm, name: `warmup-${arm}`, prompt: WARMUP_PROMPT };
+    const { status } = await runOne(manifest, task, context, { out: path.join(passPath(manifest, pass), 'warmup', arm), resume: false });
+    const line = `pass ${pass} warmup ${arm} ${status}`;
+    log(line);
+    fs.appendFileSync(path.join(passPath(manifest, pass), 'run.log'), `${line}\n`);
+  }));
 }
 
 if (isMain(import.meta.url)) await cli(main, HELP);

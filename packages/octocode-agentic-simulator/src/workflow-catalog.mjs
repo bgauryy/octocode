@@ -104,7 +104,13 @@ export const workflowCatalog = [
   },
 ];
 
-const agent = (id, name) => ({ id, name, window: 16000, reserve: 1000 });
+const agent = (id, name) => ({
+  id,
+  name,
+  window: 16000,
+  reserve: 1000,
+  grants: ['localRead', 'write', 'egress'],
+});
 const read = (id, who, evidence, after = [], tokens = 1200) => ({
   id,
   type: 'tool',

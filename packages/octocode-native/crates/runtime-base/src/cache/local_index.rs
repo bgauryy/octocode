@@ -1,12 +1,15 @@
-//! Top-level-subtree `zerocopy` `.pack` store for source-free trigram and
-//! judgment metadata (`cache/local-index/<workspace_id>/<bucket>.pack`).
+//! Top-level-subtree `zerocopy` `.pack` store for trigram and judgment
+//! metadata (`cache/local-index/<workspace_id>/<bucket>.pack`): no source
+//! text, and only filters of text a read shows unredacted
+//! ([`IndexPersistence::serves_unchanged`]).
 //!
 //! Routes each workspace into `<= 64` subtree packfiles derived from the
 //! top-level relative directory component, hydrates cold packs under per-pack
 //! single-flight coordination backed by [`octocode_engine::memory::MEMORY`],
 //! unlinks corrupt packs on `crc32fast`/bounds failure, backs off for `60s` on
 //! read-only or full filesystems, and merges dirty packs in parallel under
-//! short advisory `.pack.lock` files.
+//! short advisory `.pack.lock` files. A file whose path a reply shows
+//! redacted is indexed in memory only (`shown_as_is`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, Hasher};
@@ -511,6 +514,9 @@ impl IndexPersistence for LocalIndexStore {
         let Some(parent) = path.parent() else {
             return;
         };
+        if !shown_as_is(&parent.join(&entry.file_name)) {
+            return;
+        }
         let coord = self.coord_for_dir(parent);
         let mut dirty = self.dirty.lock();
         let dir_map = dirty
@@ -535,6 +541,33 @@ impl IndexPersistence for LocalIndexStore {
     fn flush(&self) {
         self.flush_at(Instant::now());
     }
+
+    /// Judged as a whole read of `path` judges its source
+    /// ([`crate::security::JudgedText::judge`]): bytes past the size a read
+    /// judges whole are not judged here, so they stay in memory.
+    fn serves_unchanged(&self, path: &Path, bytes: &[u8]) -> bool {
+        let security = crate::security::ContentSecurity::new();
+        bytes.len() as u64 <= security.limits().whole_source_bytes()
+            && crate::security::searched_text(bytes, |text| {
+                Some(crate::security::JudgedText::judge(text, path, &security))
+            })
+            .is_none()
+    }
+}
+
+/// Whether a reply shows `path` as it is, so the index may name it on disk.
+/// A pack names an entry by its directory and file name and `.root` by its
+/// workspace root, each a part of `path`; a path the redactor rewrites (a
+/// file, directory or workspace root named after a credential) is held in
+/// this process's trigram memo alone, as a held saved response is, and a
+/// later process indexes it again on its first read. A path with no UTF-8
+/// form has no persisted form ([`encode_subtree_pack`] skips it).
+fn shown_as_is(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| {
+        crate::security::ContentSecurity::new()
+            .sanitize_leaf(text)
+            .is_none()
+    })
 }
 
 fn read_existing_pack_into(pack_path: &Path, merged: &mut DirtyPackMap) -> std::io::Result<()> {

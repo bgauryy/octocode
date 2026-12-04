@@ -96,7 +96,6 @@ async fn answer_viewed(
             version,
             resume,
             // securityCheck declares no brief field: only clasify takes one.
-            brief: Map::new(),
         },
         &Net {
             http,
@@ -106,6 +105,7 @@ async fn answer_viewed(
             config: &crate::security_check::tests::default_config(),
             github: None,
             osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
             share: &crate::artifact::CallShare::new(),
         },
     )
@@ -985,7 +985,6 @@ async fn the_latest_read_runs_alongside_osv() {
         name: "lodash",
         version: Some("4.17.20"),
         resume: None,
-        brief: Map::new(),
     };
     let net = Net {
         http: &http,
@@ -995,6 +994,7 @@ async fn the_latest_read_runs_alongside_osv() {
         config: &config,
         github: None,
         osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+        deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
         share: &crate::artifact::CallShare::new(),
     };
     let row = run(&package, &net);
@@ -1088,7 +1088,6 @@ async fn monorepo_page(
             name: "lodash",
             version: Some("4.17.20"),
             resume,
-            brief: Map::new(),
         },
         &crate::security_check::github_double::net(http, &budget, &reused, &config, github),
     )
@@ -1945,7 +1944,6 @@ async fn a_resumed_page_whose_osv_read_fails_is_still_an_error() {
             name: "lodash",
             version: Some("4.17.20"),
             resume: Some(&resume),
-            brief: Map::new(),
         },
         &crate::security_check::github_double::net(&http, &budget, &reused, &config, &github),
     )
@@ -2050,7 +2048,6 @@ async fn moved_row(github: &crate::security_check::github_double::Double) -> Val
             name: "minimist",
             version: Some("1.2.0"),
             resume: None,
-            brief: Map::new(),
         },
         &crate::security_check::github_double::net(&http, &budget, &reused, &config, github),
     )
@@ -2223,7 +2220,6 @@ async fn minimist_page(
             name: "minimist",
             version: Some("1.2.0"),
             resume,
-            brief: Map::new(),
         },
         &crate::security_check::github_double::net(http, &budget, &reused, &config, github),
     )
@@ -2726,7 +2722,6 @@ async fn npms_placeholder_states_no_repository_trust() {
             name: "lodash",
             version: Some("0.0.1-security"),
             resume: None,
-            brief: Map::new(),
         },
         &crate::security_check::github_double::net(&http, &budget, &reused, &config, &github),
     )
@@ -3217,7 +3212,6 @@ fn every_name_search_lead_runs_without_a_repair() {
             name: "x",
             version: None,
             resume: None,
-            brief: Map::new(),
         };
         let near = crate::artifact::lookalike::Near {
             own: None,
@@ -3262,7 +3256,6 @@ fn a_missing_scoped_npm_name_searches_its_scope() {
         name: "@octocodeai/definitely-not-a-real-pkg-zz9",
         version: None,
         resume: None,
-        brief: Map::new(),
     };
     let error = not_on_registry(ArtifactType::Npm, &package, None);
     let lead = &error.calls.expect("lead")["broadenSearch"]["input"]["queries"][0];
@@ -3291,6 +3284,7 @@ async fn an_uppercase_scoped_npm_name_emits_a_lowercase_repair_lead() {
         config: &config,
         github: None,
         osv_api: "https://api.osv.dev",
+        deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
         share: &share,
     };
     let error = crate::security_check::run(&query, &net)
@@ -3431,7 +3425,6 @@ async fn withdrawn_advisories_are_one_sentence_in_both_views_and_never_read() {
                 name: "lodash",
                 version: Some("4.17.20"),
                 resume: None,
-                brief: Map::new(),
             },
             &crate::security_check::github_double::net(&http, &budget, &reused, &config, &github),
         )

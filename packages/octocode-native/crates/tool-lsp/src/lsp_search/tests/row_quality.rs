@@ -360,13 +360,13 @@ fn reach_files() -> Vec<(&'static str, String)> {
     ];
     for name in ["f1", "f2", "f3", "f4", "f5", "f6"] {
         files.push((
-            Box::leak(format!("src/outer/{name}.rs").into_boxed_str()),
+            octocode_test_support::kept::<str>(format!("src/outer/{name}.rs")),
             "fn user() { helper(); }\n".to_owned(),
         ));
     }
     for name in ["g1", "g2", "g3", "g4", "g5", "g6"] {
         files.push((
-            Box::leak(format!("src/other/{name}.rs").into_boxed_str()),
+            octocode_test_support::kept::<str>(format!("src/other/{name}.rs")),
             "fn user() { helper(); }\n".to_owned(),
         ));
     }
@@ -382,7 +382,7 @@ fn a_text_lead_over_many_files_searches_the_declarations_module_not_the_root() {
     case.listed = vec![("src/outer/inner.rs", 0, 14)];
     case.declaration = ("src/outer/inner.rs", 0, 14);
     case.unresolved = (1..=6)
-        .map(|n| &*Box::leak(format!("src/outer/f{n}.rs").into_boxed_str()))
+        .map(|n| octocode_test_support::kept::<str>(format!("src/outer/f{n}.rs")))
         .collect();
     let row = case.row();
     assert!(is_partial(&row), "{row}");

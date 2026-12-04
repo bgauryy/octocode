@@ -254,7 +254,8 @@ function createLog({ out, persistAll }: { out: string; persistAll: boolean }) {
       retainedRows += e.rows.length;
       rowIndices.push(index);
       let head = 0;
-      while (retainedRows > MAX_RETAINED_ROWS && head < rowIndices.length - 1) {
+      while (head < rowIndices.length - 1) {
+        if (retainedRows <= MAX_RETAINED_ROWS) break;
         compactRowAt(rowIndices[head++]);
       }
       if (head > 0) rowIndices = rowIndices.slice(head);

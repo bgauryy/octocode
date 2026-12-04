@@ -76,6 +76,8 @@ pub(super) fn uses_search(q: &HistorySearch) -> bool {
         HistoryOperation::Commit => !gh_search_history_query::keywords(q).is_empty(),
         HistoryOperation::Issue => true,
         HistoryOperation::PullRequest => should_use_search_for_prs(q),
+        // Served by their own modules before any search is built.
+        HistoryOperation::WorkflowRun | HistoryOperation::Alert | HistoryOperation::Diff => false,
     }
 }
 
@@ -188,6 +190,7 @@ pub(super) fn build_query(q: &HistorySearch) -> Result<String, ProviderError> {
         HistoryOperation::PullRequest | HistoryOperation::Issue => {
             issue_terms(q, &mut out)?;
         }
+        HistoryOperation::WorkflowRun | HistoryOperation::Alert | HistoryOperation::Diff => {}
     }
     Ok(out.finish())
 }

@@ -261,11 +261,10 @@ fn an_exact_miss_and_a_qualified_note_both_attach_with_their_own_leads() {
         1,
         "{out}"
     );
+    // The rule the hint names is the one the row needs: it leads.
     assert_eq!(
         lead_rules(&out),
         [
-            json_fixture(r#"{"kind": "impl_item", "regex": "ToolOutput"}"#),
-            json_fixture(r#"{"kind": "impl_item"}"#),
             json_fixture(
                 r#"{
                     "any": [
@@ -273,7 +272,9 @@ fn an_exact_miss_and_a_qualified_note_both_attach_with_their_own_leads() {
                         {"pattern": "impl $QUALIFIER::ToolOutput for $T {}"}
                     ]
                 }"#
-            )
+            ),
+            json_fixture(r#"{"kind": "impl_item", "regex": "ToolOutput"}"#),
+            json_fixture(r#"{"kind": "impl_item"}"#),
         ],
         "{out}"
     );

@@ -18,7 +18,7 @@ pub use content::{
     private_key_block_line_ranges, private_key_blocks_hidden, redact_private_key_blocks,
     row_shown_unchecked, snippet_may_hold_key_material,
 };
-pub use input::{Admitted, CheckedQuery, InputPolicy};
+pub use input::{Admitted, CheckedQuery, InputPolicy, holds_credential};
 pub use judged::{
     JudgedFiles, JudgedLeaf, JudgedLeaves, JudgedSource, JudgedText, WholePass, meets_written,
     searched_text,

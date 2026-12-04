@@ -35,3 +35,4 @@ pub mod stage;
 pub mod symbol_outline;
 pub mod wire;
 pub mod workflow_lead;
+pub mod yaml;

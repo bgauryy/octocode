@@ -22,6 +22,13 @@ pub(super) struct Fetched {
 
 /// One fetched body as the read's row: the shared extraction, a missed
 /// match's facts, the status, and the read's pages and leads.
+///
+/// The row fits its `window` as the response publishes it: the shared read
+/// is cut to the window less what this row publishes beside it (the
+/// repository, the commit, the rewritten continuations), measured on the
+/// row the read built, never estimated. A row over its window is cut again
+/// from the kept view (no provider request) with that measured room, until
+/// it fits or no smaller cut sheds a line.
 pub(super) fn shape(
     query: &GhGetFileContentQuery,
     acquired: octocode_github::ContentResponse,
@@ -29,32 +36,83 @@ pub(super) fn shape(
     security: &impl ContentScan,
     cancel: &octocode_runtime_base::execution::ExecutionContext,
 ) -> Result<GhGetFileContentResult, ProviderError> {
-    let Fetched {
-        window,
-        renamed_warning,
-        symlink_target,
-    } = fetched;
-    let scan_name = symlink_target.as_deref().unwrap_or(access::path(query));
     let local = local_query(query).map_err(access::decode_display)?;
-    // Selected and whole-file views use the configured response budget;
-    // bare reads retain the shared source-head preview policy. The shared
-    // read fits the row's window less what this row adds around it.
+    // What the row adds beside the shared read before any continuation is
+    // rewritten: its repository and commit, measured.
+    let mut beside = identity_chars(query, &acquired.resolved_ref, &fetched);
+    loop {
+        let (result, shared) =
+            shape_beside(query, &local, &acquired, &fetched, beside, security, cancel)?;
+        let Some(window) = fetched.window else {
+            return Ok(result);
+        };
+        let row = published(&result);
+        let around = row.saturating_sub(shared);
+        if row <= window || around <= beside {
+            return Ok(result);
+        }
+        beside = around;
+    }
+}
+
+/// Response chars the row's own identity members (`owner`, `repo`,
+/// `commitSha`, a `symlinkTarget`) take beside the shared read's members.
+fn identity_chars(query: &GhGetFileContentQuery, sha: &str, fetched: &Fetched) -> usize {
+    let mut members = json!({
+        "owner": access::owner(query),
+        "repo": access::repo(query),
+        "commitSha": sha,
+    });
+    if let Some(target) = &fetched.symlink_target {
+        members["symlinkTarget"] = json!(target);
+    }
+    // The members join the row's own behind one more comma; the braces are
+    // the row's.
+    octocode_engine::json_size::utf16_units(&members)
+        .unwrap_or(0)
+        .saturating_sub(1)
+}
+
+/// Response chars of `value` as the response publishes it
+/// ([`octocode_runtime_base::response::read_share::published_chars`]).
+fn published(value: &impl serde::Serialize) -> usize {
+    serde_json::to_value(value).map_or(0, |row| {
+        octocode_runtime_base::response::read_share::published_chars(&row).row
+    })
+}
+
+/// [`shape`] with the shared read cut to the window less `beside`, and the
+/// published chars of the shared read's own row.
+fn shape_beside(
+    query: &GhGetFileContentQuery,
+    local: &LocalFetchQuery,
+    acquired: &octocode_github::ContentResponse,
+    fetched: &Fetched,
+    beside: usize,
+    security: &impl ContentScan,
+    cancel: &octocode_runtime_base::execution::ExecutionContext,
+) -> Result<(GhGetFileContentResult, usize), ProviderError> {
+    let scan_name = fetched
+        .symlink_target
+        .as_deref()
+        .unwrap_or(access::path(query));
     let facts = octocode_tools_shared::source_view::SourceFacts {
-        window,
-        beside: row_envelope_chars(query, &acquired.resolved_ref),
+        window: fetched.window,
+        beside,
         interior: false,
         byte_origin: None,
         file_lines: None,
         local_file: false,
     };
     let mut content = process_fetched_content(
-        &local,
+        local,
         &acquired.bytes,
         Path::new(scan_name),
         &facts,
         security,
         cancel,
     );
+    let shared = published(&content);
     let match_not_found = settle_status(&mut content, query, &acquired.bytes)?;
     if let Some(pointer) = super::lfs::parse(&acquired.bytes) {
         content.warnings.push(super::lfs::warning(
@@ -65,41 +123,22 @@ pub(super) fn shape(
             access::path(query),
         ));
     }
-    if let Some(warning) = renamed_warning {
-        content.warnings.insert(0, warning);
+    if let Some(warning) = &fetched.renamed_warning {
+        content.warnings.insert(0, warning.clone());
     }
-    let next = read_leads(&mut content, query, &local, match_not_found, &acquired);
-    Ok(GhGetFileContentResult {
+    let next = read_leads(&mut content, query, local, match_not_found, acquired);
+    let result = GhGetFileContentResult {
         owner: access::owner(query).to_owned(),
         repo: access::repo(query).to_owned(),
         file: GhGetFileContentFile {
             content,
-            commit_sha: acquired.resolved_ref,
-            symlink_target,
+            commit_sha: acquired.resolved_ref.clone(),
+            symlink_target: fetched.symlink_target.clone(),
             match_not_found: match_not_found.then_some(true),
             calls: next,
         },
-    })
-}
-
-/// Continuations a page's row may carry that the read rewrites with the
-/// repository coordinates (its next window, the unfiltered view and the
-/// next candidate page of a ranked read).
-const REWRITTEN_CONTINUATIONS: usize = 3;
-/// The quoted keys and separators of `"owner":"…","repo":"…","ref":"…"`,
-/// and the longer tool name on one rewritten continuation.
-const COORDINATE_KEYS_CHARS: usize = 64;
-/// `commitSha` beside the row's content.
-const ROW_FIELDS_CHARS: usize = 48;
-
-/// Response chars a GitHub file row adds around the shared read's row: the
-/// repository and resolved commit beside the content and on each
-/// continuation the read rewrites. The shared read is cut to the row's
-/// window less this, so the whole row fits that window.
-pub(super) fn row_envelope_chars(query: &GhGetFileContentQuery, sha: &str) -> usize {
-    let coordinates =
-        access::owner(query).len() + access::repo(query).len() + sha.len() + COORDINATE_KEYS_CHARS;
-    coordinates * (1 + REWRITTEN_CONTINUATIONS) + ROW_FIELDS_CHARS
+    };
+    Ok((result, shared))
 }
 
 /// The read's status: a missed selection is an empty read that says why

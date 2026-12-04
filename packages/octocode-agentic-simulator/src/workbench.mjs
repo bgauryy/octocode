@@ -2,7 +2,11 @@ import { Simulator } from './engine.mjs';
 
 export function assess(sim) {
   const required = [...new Set(sim.flow.nodes.flatMap(n => n.requires))];
+  const acceptanceDeclared = required.length > 0;
   const missing = required.filter(f => !sim.verified.has(f));
+  const failedReplies = [...sim.deliveries.values()].filter(
+    delivery => delivery.replyRequired && delivery.replyOutcome !== 'completed'
+  );
   const pending = [...sim.tasks.values()].filter(t => t.status !== 'done');
   let peak = 0;
   for (const sample of sim.contextSamples)
@@ -33,6 +37,14 @@ export function assess(sim) {
         ? `${required.length - missing.length}/${required.length} required facts recoverable`
         : 'No evidence obligations declared',
       next: 'Add a verify node with independently checkable required facts.',
+    },
+    {
+      name: 'Required reply outcomes',
+      status: failedReplies.length ? 'fail' : 'pass',
+      detail: failedReplies.length
+        ? `${failedReplies.length} required reply outcome(s) did not complete`
+        : 'All required replies completed',
+      next: 'Resolve blocked, declined, or cancelled work before accepting the run.',
     },
     {
       name: 'Cost ceiling',
@@ -74,17 +86,22 @@ export function assess(sim) {
     advice.push(
       'Run a baseline, change one policy, then check equal completion and evidence before comparing cost.'
     );
+  const accepted =
+    sim.status === 'complete' &&
+    missing.length === 0 &&
+    failedReplies.length === 0 &&
+    sim.metrics.cost <= sim.p.budget + 1e-12;
   return {
+    accepted,
     checks,
     advice,
     peak,
     required,
     missing,
+    deliveries: [...sim.deliveries.values()],
     pending: pending.length,
-    eligible:
-      sim.status === 'complete' &&
-      missing.length === 0 &&
-      sim.metrics.cost <= sim.p.budget + 1e-12,
+    eligible: accepted && acceptanceDeclared,
+    acceptanceDeclared,
   };
 }
 /** @type {Array<[string, Record<string, any>]>} */
@@ -140,18 +157,19 @@ export function runChecks(flow) {
   const obligations = flow.nodes.some(
     n => n.type === 'verify' && n.requires.length
   );
+  const baseline = new Simulator(flow).run();
   const cases = [
     {
       name: 'Baseline',
       expected: 'complete declared work',
       flow,
-      accept: s => s.status === 'complete',
+      accept: (_, audit) => audit.accepted,
     },
     {
       name: 'Cold cache',
       expected: 'same completion without cache',
       flow: { ...flow, policies: { ...flow.policies, cache: 'off' } },
-      accept: s => s.status === 'complete',
+      accept: (_, audit) => audit.accepted,
     },
     {
       name: 'Lost artifacts',
@@ -163,6 +181,7 @@ export function runChecks(flow) {
     {
       name: 'Budget exhaustion',
       expected: 'refuse paid work with no spend',
+      skip: baseline.metrics.cost === 0,
       flow: {
         ...flow,
         policies: { ...flow.policies, budget: 0, budgetMode: 'reserve' },
@@ -192,14 +211,26 @@ export function runChecks(flow) {
         name: c.name,
         expected: c.expected,
         status: 'not applicable',
-        actual: 'Add tool evidence and verification to exercise this boundary.',
+        actual:
+          c.name === 'Budget exhaustion' && baseline.metrics.cost === 0
+            ? 'No charged baseline work; a zero budget is not a failure case.'
+            : 'Add tool evidence and verification to exercise this boundary.',
       };
     const s = new Simulator(c.flow).run();
+    const audit = assess(s);
+    const failures = audit.checks
+      .filter(check => check.status === 'fail')
+      .map(check => `${check.name}: ${check.detail}`);
     return {
       name: c.name,
       expected: c.expected,
-      status: c.accept(s) ? 'pass' : 'review',
-      actual: `${s.status}; $${s.metrics.cost.toFixed(6)}; ${s.findings.map(f => f.code).join(', ') || 'no findings'}`,
+      status: c.accept(s, audit) ? 'pass' : 'review',
+      actual: [
+        s.status,
+        `$${s.metrics.cost.toFixed(6)}`,
+        ...s.findings.map(f => f.code),
+        ...failures,
+      ].join('; '),
     };
   });
 }

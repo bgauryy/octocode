@@ -139,7 +139,6 @@ pub(super) fn assess_and_save(
                 subtype_2: None,
                 subtype_3: Some(ClasifyQuerySectionsAssessment {
                     assessment,
-                    main_goal: None,
                     operation: ClasifyQuerySectionsAssessmentOperation::Sections,
                     view: Some(ClasifyView::Details),
                 }),
@@ -163,7 +162,6 @@ pub(super) fn assess_and_save(
             subtype_2: None,
             subtype_3: Some(ClasifyQuerySectionsAssessment {
                 assessment,
-                main_goal: None,
                 operation: ClasifyQuerySectionsAssessmentOperation::Sections,
                 view: None,
             }),

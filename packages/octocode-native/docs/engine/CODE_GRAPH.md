@@ -151,7 +151,7 @@ snapshot ID; a pruned snapshot fails explicitly instead of switching to `latest`
 question. Traversal defaults
 to high-confidence calls. Graph absence is not proof of unused code: verify symbol
 identity and consequential callers with `lspSearch` and source reads. `graphQuery`
-exposes 20 operations; `issues` ranks heuristic findings. No language server or LLM
+exposes 22 operations; `issues` ranks heuristic findings and `map` ranks files. No language server or LLM
 is required for snapshot creation.
 
 ### Choosing a query
@@ -169,6 +169,7 @@ is required for snapshot creation.
 | `path` | Required `target` and `to`; optional edge filters, `direction`, `kind` | Shortest candidate path; calls between two symbols, otherwise imports; no depth option. Condition compatibility is not assessed and execution is not observed. |
 | `cycles` | Optional edge filters | Production cycles; imports by default |
 | `hubs` | Optional edge filters, `kind`, `direction: in/out` | Production nodes ranked by incoming edge count by default |
+| `map` | Optional `target` (files, symbols or directories; one or a list) | Every file, most central first; see [`map`](#map-where-to-start) |
 | `cochange` | Required file `target` | Files under the scope that non-merge Git commits changed together with `target` (`commits`, `share` of the target's commits, `linked` when an edge of the snapshot joins the two either way), most commits first; `summary.targetCommits`. Read from Git at query time, not stored; renames are not followed, files outside the scope are left out, and nothing is capped: rows page. In a shallow clone the boundary commits (Git's `shallow` file) have no parents, so Git lists their whole tree: they count toward nothing, and `warnings` says the history is shallow |
 | `diagnostics` | Optional `target` code or file prefix | Matching scan/link diagnostics. An `outside-root` or `unresolved-internal` row of an import adds `importKind`, the edge kind that import would link as, spelled as a linked import's `detail` (`static-import`, `type-import`, `dynamic-import`, `type-named-reexport`, `rust-use`, `python-lazy-import`, ...), and `load`, when it takes effect; one statement whose bindings differ (`import { type T, v }`) is one row with its strongest kind. Rows about no import have none |
 | `witnesses` | Optional source `target` (one or a list), destination `to`, edge filters | Occurrences supporting linked relations; a file target includes its symbols. An import of a package (`to: pkg:<name>`) keeps how the package is declared in `detail` (`external`, `external-dev`, `external-unknown`, ...) and the import's own kind in `importKind`, spelled as for a file import. Every form that loads a package is one: an import, a dynamic `import()`, a `require` or `createRequire` call, and a re-export (`export … from`, `export * from`, their `type` forms); the edge stays one per file, package and declaration status, its witnesses one per site. Every `imports` witness states `load` (`eager`, `deferred`, `type`, `compile`, `data`, `unknown`), read from the one kind table in `ast_graph/edges.rs` |
@@ -179,10 +180,18 @@ is required for snapshot creation.
 | `drift` | Required `baseline` snapshot ID | Structural changes from baseline to selected snapshot; use matching scopes |
 
 Edge filters are `edges` and `confidence`; confidence defaults to `high` and
-affects only call edges, including in `witnesses`.
-Unambiguous re-export bindings retain high confidence;
-medium includes scoped or ambiguous candidates, and low includes global name
-matches. Name matches without an import (same package, import scope, type
+is the floor of every name-bound edge (`calls`, `uses`, `inherits`, `passes`),
+including in `witnesses`, whose `filteredByConfidence` counts what it left out.
+Each row of those kinds states its `confidence`, and `via` names the binding
+strategy; a row states its connection's strongest binding when several edges
+join the same two nodes. Imports resolve a module path and `contains` a
+declaration: they carry no confidence and pass every floor.
+Bindings through an import, the caller's own file, a known receiver or
+qualifier type, or a SCIP index are high; unambiguous re-export bindings
+retain high confidence;
+medium includes scoped or ambiguous candidates (`via` `same-package` or
+`import-scope` for a name the caller's package or imported files hold, or one
+of several targets), and low includes global name matches (`unique-name`). Name matches without an import (same package, import scope, type
 qualifier, receiver type, unique name) stay inside one language family:
 JavaScript/TypeScript, C/C++/CUDA and Java/Scala each form one family, and
 every other language is its own. Unique-name matches also need a name of at
@@ -362,8 +371,12 @@ at its `exportLine`, a critical file by `dependents` to its `farthestDepth`.
 - Rows are dependents, not breakage: `direct` means "depends on the change
   directly, inspect first". Only tests or execution prove a break.
 - `depth` defaults to 3. Rows carry `depth`, `risk` (`direct` at depth 1,
-  `likely` at 2, `transitive` at 3+), `packageDistance`, `confidence` and
-  `typesOnly`.
+  `likely` at 2, `transitive` at 3+), `packageDistance`, `confidence` (the
+  weakest binding along the path) and `typesOnly`.
+- `confidence` is optional: omitted, every binding carries the change;
+  `high` follows only bound edges, so the rows, `testsToRun` and
+  `affectedEntrypoints` are the proven blast radius (the tests that reach the
+  change by bound edges).
 - The summary (first page only) counts rows `byDepth`, lists `components`,
   and counts `affectedEntrypoints`, `testsToRun` and `testFunctions`
   (including Rust `mod tests` and pytest `test_*` functions); each counted
@@ -373,6 +386,29 @@ at its `exportLine`, a critical file by `dependents` to its `farthestDepth`.
 - A change to a config linking reads (manifest, workspace list,
   tsconfig/pyproject/go.mod) affects everything
   below its directory; `allAffected` marks a root-level change.
+
+### `map`: where to start
+
+- Every file of the snapshot is a row, ranked by PageRank (importer →
+  imported, damping 0.85) over the production edges between files: imports,
+  and the calls, uses and inherits of their symbols lifted to their files,
+  each weighted by its sites, at the `high` binding floor. Plain PageRank
+  lets an import cycle pass rank around itself, so two files that import only
+  each other would outrank a file the rest of the scope depends on; the map
+  ranks each strongly connected group as one node and splits its rank among
+  its files by their PageRank over the whole file graph (`query/map.rs`).
+  Ranks sum to 1; equal ranks list in key order.
+- A row states `rank`, `fanIn` and `fanOut` (distinct files it is reached
+  from and reaches) and `declarations`: every symbol another file reaches by
+  a binding (`refs`: how many files), then each exported top-level
+  declaration nothing references, most referenced first; each gives `name`,
+  `kind`, `line` and the `params`/`returns` written, never a body.
+- `target` personalizes the ranking: rank starts at the files it names (a
+  symbol's file, every file under a directory), so they and what they use
+  rank first and a file they never reach ranks 0; the first page states them
+  as `around`.
+- Pages end at `limit` rows or `responseChars`, whichever comes first;
+  `next` continues, and walking it lists every file once.
 
 ### Weights and the co-change overlay
 
@@ -384,6 +420,7 @@ runtime frequency.
 | Binding confidence | `confidence` (`high`, `medium`, `low`) | The resolution strategy; categorical by design |
 | Connection strength | `sites` | Distinct witness occurrences behind an edge; `hubs` sums the counted edges |
 | Structural importance | `pageRank` (`hubs` `rankBy: "pageRank"`) | PageRank over the admitted edges, each weighted by `sites`; `direction: "out"` reverses them. `path` stays unweighted: shortest-path algorithms read a weight as cost, PageRank as strength |
+| File centrality | `rank` (`map`) | PageRank over the file graph with each import cycle as one node, split by its files' PageRank; see [`map`](#map-where-to-start) |
 | Change coupling | `cochange`: `commits`, `share`, `linked`, summary `targetCommits` | `git log --no-merges --full-diff` of the target at query time; not stored in the snapshot. Renames are not followed |
 | Runtime frequency | — | Not modeled: it needs observed profiles |
 

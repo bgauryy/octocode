@@ -138,14 +138,12 @@ async fn structure_walks_reach_every_file_once_in_listing_and_tree_views() {
             let rows=walk(&runtime,mcp,"structureSearch",json!({"operation":operation,"path":workspace.workspace,"include":["**/*.rs"],"maxDepth":4}),4000,|value| {
                 let mut paths=Vec::new();
                 for result in value["results"].as_array().expect("results") {
-                    for group in result["data"]["files"].as_array().into_iter().flatten() {
-                        for entry in group["files"].as_array().expect("entries") {
-                            let entry=entry.as_str().expect("entry");
-                            if entry.ends_with('/') { continue; }
-                            let name=entry.strip_suffix(')').and_then(|entry|entry.rsplit_once(" (")).map_or(entry,|(name,_)|name);
-                            paths.push(format!("{}/{name}",group["dir"].as_str().expect("dir")));
-                        }
-                    }
+                    // Each page names its entries from the row's `path`.
+                    paths.extend(
+                        crate::support::listed_paths(&result["data"], ".")
+                            .into_iter()
+                            .filter(|path| !path.ends_with('/')),
+                    );
                 }
                 paths
             }).await;

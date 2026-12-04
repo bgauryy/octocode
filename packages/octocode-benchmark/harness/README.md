@@ -25,7 +25,10 @@ $DEV bench test                        # the harness's own tests
 
 Stored answers and verdicts are never overwritten: a run or a grading that already has its result is skipped.
 Scratch (session homes, MCP configs, the `gh` wrapper's PATH folder, the replay home) lives under
-`.octocode/tmp/<round>/` and is removed when each run ends, read-only Go module caches included.
+`.octocode/tmp/<round>/` and is removed when each run ends, read-only Go module caches included. Before removing a
+session's folder, the runner stops, by PID, every process whose environment still holds that session's `TMPDIR` or a
+variable the arm points at the session's home (`HOME`, `OCTOCODE_HOME`): an MCP server's or CLI's background process (v20's `serve` stays up 10 minutes after its last client) and the
+language servers it started, which keep writing there and would otherwise run beside later sessions.
 
 ## Round manifest
 
@@ -37,19 +40,22 @@ A JSON file you write for the round; paths in it are relative to the repository 
 | `passes`, `jobs` | How many times every question is answered, and how many sessions run at once |
 | `passDir` | Where a pass is stored inside the campaign; `pass-{n}` unless stated |
 | `seed` | Fixes the judge's answer order and the bootstrap interval; the round name unless stated |
-| `neutralCwd` | The empty directory sessions start in. It must sit outside any tree that has `CLAUDE.md` or `AGENTS.md` above it |
+| `neutralCwd` | The empty directory sessions start in. It must sit outside any tree that has `CLAUDE.md` or `AGENTS.md` above it. Give each round its own: the host's system prompt names this directory, so a new one keeps a session from reading the cached prompt of an identical session in an earlier round, which would make that arm's first call look warmer than the other's |
+| `scratch` | Where session homes, MCP configs and each session's `TMPDIR` go; `.octocode/tmp/<round>/` unless stated. For a round isolated from this repository, put it, `neutralCwd`, `clones`, `campaign` and the servers outside the repository |
 | `clones` | The pinned local clones: served to Octocode arms, readable by the judge |
 | `models` | `runner` and `judge` model IDs |
 | `timeouts` | `runSeconds` and `judgeSeconds`: when a session is ended and recorded as failed |
 | `pins` | Named binaries, each with `path` and `sha256`. A pin that is not the recorded file stops the round |
-| `arms` | Named toolsets. `kind: "mcp"` gives `server` (`command`, `args`, `env`) and optionally `pin`; `kind: "shell"` gives Bash with `gh` and the listed `filters`. Each has the `instruction` line added to the question |
+| `arms` | Named toolsets. `kind: "mcp"` gives `server` (`command`, `args`, `env`) and optionally `pin`. `kind: "shell"` gives Bash with one `command` and the listed `filters`: `gh` (the default) runs through the read-only wrapper; any other command is the arm's `pin` on a PATH folder of the session's own, under that name. `subcommands` limits the command to the listed first words (`["--help", "ghGetFileContent"]`), and `env` adds variables. Each has the `instruction` line added to the question |
+| `warmup` | `true` runs one untimed session per arm before its first run, stored under `<pass dir>/warmup/<arm>/` and left out of every table, so no arm's first runs write the whole prompt to the cache while another arm's prompt is already there |
 | `sets` | Question sets: `questions` (folder), `ids` (`"Q1-Q30"` or a list), `arms` (per arm `"all"` or the IDs it answers) |
 | `groups` | Named groups of questions for the tables; one per set unless stated |
 | `compare` | `[arm, otherArm]` pairs for the paired ratios |
 | `judge` | Optional: `arms` to grade, `brief` to use |
 
-Placeholders in an arm's `server`: `{repo}`, `{bench}`, `{clones}`, `{scratch}`, `{home}` (the session's own
-Octocode home), `{pin}` (the arm's pin) and `{pin:<name>}`.
+Placeholders in an arm's `server` or a shell arm's `env`: `{repo}`, `{bench}`, `{clones}`, `{scratch}`, `{home}` (the
+session's own Octocode home), `{pin}` (the arm's pin) and `{pin:<name>}`. A shell arm keeps the host's HOME, where
+its sign-in lives: point the tool's own home at `{home}` with its variable (`OCTOCODE_HOME`).
 
 **Two builds side by side.** Give each build its own arm and pin, for example `v20-base` and `v20-cand`. Both
 start the same server with `NODE_ENV=development` and `OCTOCODE_NATIVE_BIN` set to `{pin}`. Freeze each binary
@@ -65,8 +71,11 @@ per pass, question and arm, in this order:
 - inside a pass, the arms of one question next to each other, so they share the same minutes;
 - the arm that goes first rotates with the question and the pass.
 
-Each session gets a cleaned environment (no Octocode, GitHub or host variables from the caller), no project
-settings, and only its arm's tools. A shell arm finds [gh-readonly](gh-readonly) first on its PATH: it refuses
+Each session gets a cleaned environment (no Octocode, GitHub or host variables from the caller, no variable whose
+value names this repository, such as `PWD`, `OLDPWD` or an IDE's workspace path, and no `PATH` folder inside it), its
+own `TMPDIR` under its scratch, no project settings, no skills or slash commands (`--disable-slash-commands`), and
+only its arm's tools. The stored answer is the session's first `result`; a later one (a follow-up turn the host
+started after the answer) is kept apart in `result.json` as `laterResults`. A shell arm finds [gh-readonly](gh-readonly) first on its PATH: it refuses
 writes and non-GET API calls, passes everything else to the real `gh` unchanged, and logs each call to
 `gh-log.jsonl` in the pass folder.
 
@@ -105,6 +114,9 @@ Prints per group of questions and writes the same to `numbers.json` and `tables.
 - **Ledger per arm:** reply characters and tokens by tool and by output field path (array steps as `*`); for a
   shell arm by `gh` command and by the filters it was piped through; file requests by mode (whole, ranges,
   filter, outline); cursor calls; failed calls by cause, refusals apart from errors; first-call cached tokens.
+- **Tool latency:** per tool, and per tool and file type (the extension of the call's `path` or `uri`, so an LSP
+  call shows its language), the calls, median, 90th percentile and total time from the host's `tool_use` event to its
+  `tool_result` event; and tool time per question, with parallel calls counted once.
 - **Price of one more model call:** the cached re-read of the context so far plus its output, and beside it the
   new input an average call reads. Prices per token are fitted from the round's own usage and reported cost.
 - **Facts**, when the verdicts carry them: right, missing, wrong and unsupported per arm, and cost per answer

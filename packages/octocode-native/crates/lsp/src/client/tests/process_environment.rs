@@ -131,5 +131,12 @@ require(process.argv[2]);
                 "unrequested {key} reached the server"
             );
         }
+        // A server never installs a toolchain: rust-analyzer's own `cargo`
+        // runs through the rustup proxy, which would install the one a
+        // workspace pins.
+        assert_eq!(
+            observed["RUSTUP_AUTO_INSTALL"], "0",
+            "server environment for RUSTUP_AUTO_INSTALL, {mode}"
+        );
     }
 }

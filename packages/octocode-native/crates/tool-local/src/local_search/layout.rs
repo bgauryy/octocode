@@ -10,11 +10,11 @@ use super::local_search_query;
 #[cfg(test)]
 pub(super) use costs::priced_on_this_thread;
 pub(super) use costs::{FilePrice, NamePricing};
-use costs::{PageCosts, RowName};
+use costs::{Listed, PageCosts, RowName};
 #[cfg(test)]
 use entries::listed_file_chars;
 pub(super) use entries::{file_pagination, row_chars, row_chars_with_value};
-use entries::{fits_whole, pagination_chars};
+use entries::fits_whole;
 use octocode_contract_types::LocalSearchQuery;
 use octocode_engine::num::saturating_u32;
 use octocode_engine::types::SearchContext;
@@ -112,8 +112,10 @@ pub(super) type StreamPricer =
 /// page's. It prices the page as the cut does: each file's path named from
 /// the root, as the page shows it, each hit row's enclosing name by the
 /// file's outline (`price`, called only for a file of an outlined language
-/// with rows on this page, as the cut outlines its page's files), and the
-/// per-file paging of a file with more than one row. So the stream ends on
+/// with rows on this page, as the cut outlines its page's files), each
+/// declaration once per file entry as the page lists it. A file that does
+/// not fit whole ends the page inside it, so its per-file paging decides
+/// nothing here. So the stream ends on
 /// the file the cut ends in or before, and the next page searches only that
 /// file again, not the files past the cut. Only text the redaction changes
 /// or withholds after the walk prices otherwise. Files are given in walk
@@ -142,16 +144,13 @@ pub(super) fn page_fill(
         let (chars, count) = if list {
             (costs.listed(file, view), 1)
         } else {
+            // The file whole: one that does not fit ends the page inside it,
+            // where the cut charges its `pagination`.
             let rows = &file.matches[skipped..];
             (
                 costs.file(file)
                     + rows.iter().map(|row| costs.row(row)).sum::<usize>()
-                    + streamed_names(&mut costs, &mut price, file, rows)
-                    + if rows.len() > 1 {
-                        pagination_chars(file)
-                    } else {
-                        0
-                    },
+                    + streamed_names(&mut costs, &mut price, file, rows),
                 rows.len().max(1),
             )
         };
@@ -182,9 +181,11 @@ fn streamed_names(
         return 0;
     }
     costs.owners.insert(PRICED, price(file));
+    // The file's entry on this page lists each declaration once.
+    let mut listed = Listed::default();
     let chars = rows
         .iter()
-        .map(|row| costs.name(PRICED, file, row).chars())
+        .map(|row| listed.charge(costs.name(PRICED, file, row)))
         .sum();
     costs.owners.remove(&PRICED);
     chars

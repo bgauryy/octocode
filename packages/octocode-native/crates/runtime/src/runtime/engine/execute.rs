@@ -221,7 +221,9 @@ impl ToolRuntime {
         let origin = saved.map_or(RowOrigin::Request, |member| member.work.origin());
         let page_shape = saved
             .and_then(|member| match &member.work {
-                super::cursors::SavedWork::ResponsePage { shape, .. } => Some(shape.clone()),
+                super::cursors::SavedWork::ResponsePage { shape, .. } => {
+                    Some(super::cursors::PageShape::clone(shape))
+                }
                 _ => None,
             })
             .unwrap_or_default();
@@ -260,6 +262,21 @@ impl ToolRuntime {
                     Some(replay),
                 )
             } else {
+                // The call's brief is the caller's prose, gated as a row's
+                // prose is, before any row is admitted.
+                let mut brief = json!({});
+                for field in contracts::BRIEF_FIELDS {
+                    if let Some(value) = normalized_input.get(field) {
+                        brief[field] = value.clone();
+                    }
+                }
+                if let Err(issues) = self.security.check_call_brief(&mut brief) {
+                    return Ok(Err(invalid_input_error(
+                        &tool,
+                        contracts::ContractValidationError { issues },
+                        normalized_input,
+                    )));
+                }
                 let AdmittedRows {
                     queries,
                     rejected: rejected_rows,
@@ -271,6 +288,13 @@ impl ToolRuntime {
                     json!({"queries": queries.iter().map(|query| &**query).collect::<Vec<_>>()});
                 if let Some(chars) = normalized_input.get("responseChars") {
                     response_query["responseChars"] = chars.clone();
+                }
+                // The brief rides with the rows: clasify's judge reads the
+                // goal, and a saved continuation keeps it (`publish`).
+                if let Value::Object(brief) = brief {
+                    for (field, value) in brief {
+                        response_query[field] = value;
+                    }
                 }
                 let rejected_at = rejected_rows
                     .iter()

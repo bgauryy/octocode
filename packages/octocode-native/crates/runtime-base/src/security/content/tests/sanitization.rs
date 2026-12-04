@@ -117,17 +117,10 @@ fn body_only_pem_window_does_not_leak_through_sanitize_text() {
 /// mostly-UTF-8 text keeps UTF-8 with stray bytes replaced.
 fn non_utf8_text_decodes_like_local_fetch_reads() {
     let policy = ContentSecurity::new();
+    let mostly_utf8 = ["é".as_bytes(), &[0xff]].concat();
     for (bytes, expected) in [
         (&[b'a', 0xff, b'b'][..], "a\u{ff}b"),
-        (
-            "é".as_bytes()
-                .iter()
-                .chain(&[0xff])
-                .copied()
-                .collect::<Vec<_>>()
-                .leak(),
-            "é\u{fffd}",
-        ),
+        (&mostly_utf8[..], "é\u{fffd}"),
     ] {
         let result = policy
             .validate_text_bytes(bytes, None, 8)

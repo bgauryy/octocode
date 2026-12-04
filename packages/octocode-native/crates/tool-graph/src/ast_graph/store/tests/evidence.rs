@@ -106,8 +106,11 @@ fn unresolved_sites_are_attributable_and_empty_population_is_unavailable() {
     }
 }
 
+/// The floor applies to every name binding, not calls alone: an ambiguous
+/// use (one name two star re-exports supply) is left out at `high`, counted
+/// in `filteredByConfidence`, and listed with its confidence at `medium`.
 #[test]
-fn witness_confidence_filters_calls_without_hiding_noncall_evidence() {
+fn witness_confidence_filters_every_binding_and_counts_what_it_leaves_out() {
     let dir = git_app(&[
         ("a.ts", "export function target() {}\n"),
         ("b.ts", "export function target() {}\n"),
@@ -116,9 +119,15 @@ fn witness_confidence_filters_calls_without_hiding_noncall_evidence() {
     ]);
     let built = ingest_root(&dir.0, &dir.0.join("app"), None, false);
     assert_eq!(built.class, ExitClass::Success, "{}", built.value);
-    let out = ask(&dir.0, "witnesses", Some("main.ts"), |o| {
+    let strict = ask(&dir.0, "witnesses", Some("main.ts"), |o| {
         o.edges = vec!["uses".into()];
         o.confidence = Some("high".into());
+    });
+    assert_eq!(strict.value["pagination"]["total"], 0, "{}", strict.value);
+    assert_eq!(strict.value["filteredByConfidence"], 2, "{}", strict.value);
+    let out = ask(&dir.0, "witnesses", Some("main.ts"), |o| {
+        o.edges = vec!["uses".into()];
+        o.confidence = Some("medium".into());
     });
     assert_eq!(out.value["pagination"]["total"], 2, "{}", out.value);
     for row in out.value["rows"].as_array().unwrap() {

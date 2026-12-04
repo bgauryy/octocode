@@ -156,7 +156,10 @@ fn ask_rustup(
         .arg("which")
         .arg(name)
         .current_dir(workspace_root)
-        .env("RUSTUP_AUTO_INSTALL", "0");
+        .env(
+            crate::client::NO_TOOLCHAIN_INSTALL.0,
+            crate::client::NO_TOOLCHAIN_INSTALL.1,
+        );
     for passthrough in [
         "HOME",
         "USERPROFILE",

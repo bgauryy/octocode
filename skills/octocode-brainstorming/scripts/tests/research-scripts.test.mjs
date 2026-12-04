@@ -135,12 +135,12 @@ test('keys.mjs reports each key with its source in process, home, workspace orde
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("step 1's key check reports the optional search keys without failing when some are missing", async () => {
+test('the documented key check reports optional search keys without failing when some are missing', async () => {
   const skill = readFileSync(new URL('../../SKILL.md', import.meta.url), 'utf8');
-  const command = /`node <skill-folder>\/scripts\/keys\.mjs ([^`]+)`/.exec(skill.split('\n').find((line) => line.startsWith('1. ')) ?? '');
-  assert.ok(command, 'step 1 runs keys.mjs');
+  const command = /`node <skill-folder>\/scripts\/keys\.mjs ([^`]+)`/.exec(skill);
+  assert.ok(command, 'the skill documents a keys.mjs command');
   const args = command[1].split(/\s+/);
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'bs-step1-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'bs-search-keys-')));
   try {
     writeFileSync(join(root, '.env'), 'TAVILY_API_KEY=home-secret\n');
     const r = await new Promise((resolve) => {
@@ -444,8 +444,8 @@ test('verify-claims counts several ledgers, reuses earlier results, checks the d
     const a = join(dir, 'a.jsonl');
     const b = join(dir, 'b.jsonl');
     writeFileSync(a, [
-      { id: 'A1', claim: 'premortems find more failure modes', url: `${base}/article`, quote: 'wrote a premortem found more failure modes', claimStatus: 'proven', primary: true },
-      { id: 'A2', claim: 'premortems find more failure modes', url: `${base}/moved`, quote: 'found more failure modes than the control group', claimStatus: 'proven', primary: false },
+      { id: 'A1', claim: 'premortems find more failure modes', url: `${base}/article`, quote: 'wrote a premortem found more failure modes', claimStatus: 'supported', primary: true },
+      { id: 'A2', claim: 'premortems find more failure modes', url: `${base}/moved`, quote: 'found more failure modes than the control group', claimStatus: 'supported', primary: false },
     ].map((r) => JSON.stringify(r)).join('\n'));
     writeFileSync(b, `${JSON.stringify({ id: 'B1', claim: 'the effect is limited', url: `${base}/old`, quote: 'the effect held for small teams only', claimStatus: 'maybe' })}\n`);
     const env = { OCTOCODE_NET_GUARD_TEST_LOOPBACK: '1' };
@@ -455,7 +455,7 @@ test('verify-claims counts several ledgers, reuses earlier results, checks the d
     assert.deepEqual(r.json.claims.map((c) => c.dateInWindow), ['yes', 'yes', 'no']);
     assert.deepEqual(r.json.claims[0].sameSourceAs, ['A2']);
     assert.equal(r.json.claims[0].distinctSources, 1, 'a redirect to the same page is not a second source');
-    assert.deepEqual(r.json.claimStatus, { counts: { proven: 2, maybe: 1 }, invalid: ['maybe'] });
+    assert.deepEqual(r.json.claimStatus, { counts: { supported: 2, maybe: 1 }, invalid: ['maybe'] });
     assert.deepEqual(r.json.primary.counts, { true: 1, false: 1 });
     assert.ok('modified' in r.json.claims[0]);
     const outFlag = await run('verify-claims.mjs', ['--ledger', a, '--ledger', b, '--out', join(dir, 'x.jsonl')], env);
@@ -494,11 +494,11 @@ test('verify-claims groups rows by the deciding claim they serve and summarizes 
     writeFileSync(ledger, [
       { id: 'A', decides: 'O3', direction: 'supports', claim: 'vendor benchmark: pooler halves tail latency', url: `${base}/a`, quote: 'The pooler halved tail latency for short transactions', claimStatus: 'unresolved', stake: 'vendor' },
       { id: 'B', decides: 'O3', direction: 'supports', claim: 'independent test: pooler halves tail latency', url: `${base}/b`, quote: 'found the pooler halved tail latency for short transactions', claimStatus: 'unresolved' },
-      { id: 'C', decides: 'O3', direction: 'refutes', claim: 'transaction pooling breaks prepared statements', url: `${base}/c`, quote: 'Transaction pooling breaks session-level prepared statements', claimStatus: 'proven' },
+      { id: 'C', decides: 'O3', direction: 'refutes', claim: 'transaction pooling breaks prepared statements', url: `${base}/c`, quote: 'Transaction pooling breaks session-level prepared statements', claimStatus: 'supported' },
     ].map((r) => JSON.stringify(r)).join('\n'));
     const r = await run('verify-claims.mjs', ['--ledger', ledger, '--since', '2025-01-01'], { OCTOCODE_NET_GUARD_TEST_LOOPBACK: '1' });
     assert.equal(r.status, 0, r.stdout);
-    assert.deepEqual(r.json.decidingClaims.O3, { rows: 3, verified: 3, distinctSources: 3, supports: 2, refutes: 1, claimStatus: ['proven', 'unresolved'], conflictingStatus: true });
+    assert.deepEqual(r.json.decidingClaims.O3, { rows: 3, verified: 3, distinctSources: 3, supports: 2, refutes: 1, claimStatus: ['supported', 'unresolved'], conflictingStatus: true });
     assert.deepEqual(r.json.claims.map((c) => c.distinctSources), [3, 3, 3], 'sources are counted per deciding claim, not per row text');
     assert.deepEqual(r.json.dateWindow, { since: '2025-01-01', until: null, yes: 2, no: 0, unknown: 1 });
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }

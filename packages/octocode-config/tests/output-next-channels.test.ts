@@ -47,4 +47,10 @@ describe('output reference next channels (pkg-13)', () => {
       'next.restart',
     ]);
   });
+
+  it("describes lspSearch's nextCandidatePage as workspace syntax candidate paging", () => {
+    const output = at(tool('lspSearch'), 'output');
+    expect(output['next.nextCandidatePage']).toMatch(/subtypes/);
+    expect(output['next.nextCandidatePage']).not.toMatch(/billed/);
+  });
 });

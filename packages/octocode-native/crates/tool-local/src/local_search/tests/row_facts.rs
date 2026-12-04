@@ -204,10 +204,11 @@ fn walk(root: &std::path::Path, fields: Value) -> (Vec<Value>, Value) {
     }
 }
 
-/// A walk over several pages states the files it walked so far on every
-/// page and, on its last, the search's totals: the same as one page that
-/// holds the whole walk states, whether its pages end between files or
-/// inside one.
+/// A walk over several pages states the search's totals on its first page
+/// (one count of the scope) and on its last (what the walk counted), the
+/// same as one page that holds the whole walk states, whether its pages end
+/// between files or inside one; the pages between state the files walked so
+/// far.
 #[test]
 fn a_walk_states_files_walked_so_far_and_its_totals_on_its_last_page() {
     let dir = tempfile::tempdir().expect("fixture");
@@ -246,8 +247,14 @@ fn a_walk_states_files_walked_so_far_and_its_totals_on_its_last_page() {
         fields["limit"] = json!(limit);
         let (pages, last) = walk(&root, fields);
         assert!(pages.len() > 2, "limit {limit}: {pages:?}");
+        assert_eq!(
+            totals(&pages[0]),
+            totals(&whole[0]),
+            "limit {limit}: page 1 states the scope's totals: {}",
+            pages[0]
+        );
         let mut walked = 0;
-        for page in &pages[..pages.len() - 1] {
+        for page in &pages[1..pages.len() - 1] {
             let scanned = page["filesScanned"].as_u64().expect("filesScanned");
             assert!(
                 scanned >= walked,

@@ -8,12 +8,12 @@ npx octocode-mcp schema --view full | node -e "let d='';process.stdin.on('data',
 
 ## Language matrix
 
-The default build registers **13 graph/search grammar entries covering 30 extensions in 12 language families**; TypeScript and TSX are separate entries. It links **15 parser grammars** in total: CSS and SCSS serve compact file reads only. The graph/search registry lives in `crates/syntax/src/signatures/languages/registry.rs`, with membership checked in `signatures/languages/tests/registry.rs`. Structural match, syntax trees, symbols, signatures, graph facts, and LSP grammar adapters derive from it. Built-in language-server routes are a separate table (`crates/lsp/src/config/catalog.rs`) covering **27 extensions**: Assembly has no route.
+The default build registers **13 graph/search grammar entries covering 35 extensions in 12 language families**; TypeScript and TSX are separate entries. It links **15 parser grammars** in total: CSS and SCSS serve compact file reads only. The graph/search registry lives in `crates/syntax/src/signatures/languages/registry.rs`, with membership checked in `signatures/languages/tests/registry.rs`. Structural match, syntax trees, symbols, signatures, graph facts, and LSP grammar adapters derive from it. Built-in language-server routes are a separate table (`crates/lsp/src/config/catalog.rs`) covering **32 extensions**: Assembly has no route.
 
 | Language | Extensions | Native AST search | Cross-file import linking | Built-in LSP route |
 |---|---|---|---|---|
 | C | `c` `h` | Yes; `.h` defaults to C (see [C++ headers](#c-headers)) | Quoted relative includes | `clangd` |
-| C++ | `cc` `cpp` `cxx` `hh` `hpp` `hxx` | Yes | Quoted relative includes | `clangd` |
+| C++ | `cc` `cpp` `cxx` `hh` `hpp` `hxx` `inl` `ipp` `tpp` `cppm` `ixx` | Yes | Quoted relative includes | `clangd` |
 | CUDA | `cu` `cuh` | Yes | Quoted relative includes | `clangd` |
 | Assembly | `asm` `assembly` `s` | Yes; symbols are labels and directives | None | Custom server only |
 | C# | `cs` | Yes | None | `csharp-ls` |

@@ -278,7 +278,7 @@ fn a_git_tree_symlink_is_listed_as_a_link() {
     assert!(traversal.omitted.is_empty());
     let targets = LinkTargets::from([("docs".to_owned(), "README.md".to_owned())]);
     assert_eq!(
-        build_structure(&traversal.entries, &targets),
+        build_structure(&traversal.entries, &targets, &FolderCounts::new()),
         vec![json_fixture(
             r#"{
                 "dir": ".",
@@ -354,6 +354,7 @@ fn structure_dirs_are_repo_relative() {
             },
         ],
         &LinkTargets::new(),
+        &FolderCounts::new(),
     );
     assert_eq!(
         rows,
@@ -370,6 +371,7 @@ fn structure_dirs_are_repo_relative() {
             oid: None,
         }],
         &LinkTargets::new(),
+        &FolderCounts::new(),
     );
     assert_eq!(root, vec![json!("README.md (1)")]);
 }
@@ -421,7 +423,7 @@ fn one_entry_per_directory_lists_flat() {
         .map(|n| file(&format!("packages/p{n}/package.json"), 10 + n))
         .chain([file("package.json", 3)])
         .collect::<Vec<_>>();
-    let rows = build_structure(&entries, &LinkTargets::new());
+    let rows = build_structure(&entries, &LinkTargets::new(), &FolderCounts::new());
     assert_eq!(rows.len(), entries.len());
     assert!(rows.iter().all(Value::is_string), "{rows:?}");
     let mut expected = entries
@@ -471,9 +473,15 @@ fn a_directory_with_several_entries_stays_grouped_among_flat_rows() {
         "c/sub/",
         "d/link (link -> a/one.rs)",
     ]);
-    assert_eq!(json!(build_structure(&entries, &targets)), expected);
+    assert_eq!(
+        json!(build_structure(&entries, &targets, &FolderCounts::new())),
+        expected
+    );
     // A rank lists runs: a run of one is flat, a longer run a group.
-    assert_eq!(json!(ranked_structure(&entries, &targets)), expected);
+    assert_eq!(
+        json!(ranked_structure(&entries, &targets, &FolderCounts::new())),
+        expected
+    );
 }
 
 mod provider_tests;

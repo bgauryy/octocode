@@ -105,6 +105,11 @@ export function fitPrices(rows) {
   return { perMillion: Object.fromEntries(keys.map(key => [key, round(perToken[key] * 1e6, 4)])), perToken, sessions: rows.length, worstRelativeError: round(worst, 4) };
 }
 
+/** An error row's `errorCode` or `status: error` line in a YAML or text reply: `errorCode: notFound`, `- errorCode: …`, `# errorCode: …`. */
+const NON_JSON_ERROR = /^(?:# )?[ \t]*(?:- )?(?:errorCode|status: error)\b/m;
+const NON_JSON_CODE = /^(?:# )?[ \t]*(?:- )?errorCode: (?:'|")?(\w+)/m;
+const NON_JSON_CLASS = /^(?:# )?[ \t]*(?:- )?errorClass: (?:'|")?(\w+)/m;
+
 /** Whether a reply reports a failure. Shell arms fail by exit, HTTP status or refusal; tool arms by an error row. */
 export function replyFailed(kind, result) {
   if (result.isError) return true;
@@ -113,7 +118,9 @@ export function replyFailed(kind, result) {
   try {
     reply = JSON.parse(result.text);
   } catch {
-    return /^\s*(result: \d+ \(error\)|status: error)/.test(result.text);
+    // A YAML or text reply (`output.mcpResult`): an error row states its
+    // errorCode or status on a line of its own.
+    return /^\s*(result: \d+ \(error\)|status: error)/.test(result.text) || NON_JSON_ERROR.test(result.text);
   }
   if (!isRecord(reply)) return false;
   if (!Array.isArray(reply.results)) return 'errorCode' in reply || reply.status === 'error';
@@ -130,8 +137,8 @@ export function failureCause(kind, result) {
     if (exit) return `error: exit ${exit[1]}`;
     return 'refused: host permission';
   }
-  const code = /"errorCode":"(\w+)"/.exec(result.text)?.[1];
-  const errorClass = /"errorClass":"(\w+)"/.exec(result.text)?.[1];
+  const code = /"errorCode":"(\w+)"/.exec(result.text)?.[1] ?? NON_JSON_CODE.exec(result.text)?.[1];
+  const errorClass = /"errorClass":"(\w+)"/.exec(result.text)?.[1] ?? NON_JSON_CLASS.exec(result.text)?.[1];
   if (code) return `${errorClass === 'refused' ? 'refused' : 'error'}: ${code}`;
   return result.isError ? 'error: host' : 'error: unnamed';
 }
@@ -191,14 +198,17 @@ export function pipeline(command) {
 
 const FLAGS_WITH_VALUE = new Set(['-X', '--method', '-H', '--header', '-q', '--jq', '-f', '-F', '--field', '--raw-field', '-R', '--repo', '-t', '--template', '--json', '-L', '--limit']);
 
-/** A shell call as {tool, filters, fileMode}: the gh command by kind, the filters it is piped through. */
-export function shellCall(command) {
+/** A shell call as {tool, filters, fileMode}: the arm's command by kind (`gh` by default), the filters it is piped through. */
+export function shellCall(command, armCommand = 'gh') {
   const [first = [], ...rest] = pipeline(command);
   // Words that are neither a flag nor the value of a flag that takes one.
   const words = first.filter((word, i) => !word.startsWith('-') && !FLAGS_WITH_VALUE.has(first[i - 1]));
   let tool = words.slice(0, 3).join(' ') || '(empty)';
   let endpoint = '';
-  if (words[0] === 'gh' && words[1] === 'api') {
+  if (armCommand !== 'gh') {
+    // Another command's calls: the command and its first word, the tool or a flag such as --help.
+    tool = first[0] === armCommand ? first.slice(0, 2).join(' ') : `(not a ${armCommand} command)`;
+  } else if (words[0] === 'gh' && words[1] === 'api') {
     endpoint = (words[2] ?? '').replace(/^['"]|['"]$/g, '').replace(/^\//, '').split('?')[0];
     const parts = endpoint.split('/');
     tool = `gh api ${parts[0] === 'repos' ? ['repos/*', ...parts.slice(3, parts[3] === 'git' ? 5 : 4)].join('/') : parts.slice(0, 2).join('/')}`;
@@ -226,15 +236,36 @@ export function readMode(query) {
   return 'whole';
 }
 
+/** The lower-cased extension of the file a call names (its first query's path or uri), or undefined for a folder or none. */
+export function callExtension(input) {
+  const query = Array.isArray(input?.queries) ? input.queries[0] : input;
+  const target = isRecord(query) ? (query.path ?? query.uri) : undefined;
+  const ext = typeof target === 'string' ? path.extname(target).toLowerCase() : '';
+  return ext || undefined;
+}
+
+/** Seconds covered by a set of [start, end] millisecond intervals, overlaps counted once. */
+export function coveredSeconds(intervals) {
+  let total = 0;
+  let end = -Infinity;
+  for (const [from, to] of intervals.toSorted((a, b) => a[0] - b[0])) {
+    if (to <= end) continue;
+    total += to - Math.max(from, end);
+    end = to;
+  }
+  return total / 1000;
+}
+
 const rangeLines = query => sum((Array.isArray(query?.ranges) ? query.ranges : []).map(range => (Number.isFinite(range?.startLine) && Number.isFinite(range?.endLine) ? Math.max(0, range.endLine - range.startLine + 1) : 0)));
 
 /** Everything measured from one stored run. */
-export function runMetrics(dir, kind) {
+export function runMetrics(dir, kind, armCommand = 'gh') {
   const stored = JSON.parse(fs.readFileSync(path.join(dir, 'result.json'), 'utf8'));
   const result = stored.result ?? {};
   const { tools, steps } = readTranscript(path.join(dir, 'transcript.jsonl'));
   const usage = result.usage ?? {};
-  const ledger = { tools: {}, fields: {}, filters: {}, fileReads: {}, rangeLines: 0, cursor: { calls: 0, chars: 0 }, failures: {}, tokens: { prompt: 0, modelTurn: 0, replies: 0 } };
+  const ledger = { tools: {}, fields: {}, filters: {}, fileReads: {}, rangeLines: 0, cursor: { calls: 0, chars: 0 }, failures: {}, tokens: { prompt: 0, modelTurn: 0, replies: 0 }, latency: {} };
+  const intervals = [];
   let calls = 0;
   let failed = 0;
   let chars = 0;
@@ -269,7 +300,7 @@ export function runMetrics(dir, kind) {
       }
       let tool = use?.name?.split('__').at(-1) ?? '(unknown)';
       if (kind === 'shell') {
-        const call = shellCall(String(use?.input?.command ?? ''));
+        const call = shellCall(String(use?.input?.command ?? ''), armCommand);
         tool = call.tool;
         bump(ledger.filters, call.filters, { calls: 1, chars: count, tokens });
         if (call.fileMode) bump(ledger.fileReads, call.fileMode, { requests: 1 });
@@ -289,6 +320,13 @@ export function runMetrics(dir, kind) {
         }
       }
       bump(ledger.tools, tool, { calls: 1, failed: isFailed ? 1 : 0, chars: count, tokens });
+      if (Number.isFinite(use?.at) && Number.isFinite(reply.at)) {
+        const ms = Math.max(0, reply.at - use.at);
+        intervals.push([use.at, use.at + ms]);
+        (ledger.latency[tool] ??= []).push(ms);
+        const ext = kind === 'shell' ? undefined : callExtension(use.input);
+        if (ext) (ledger.latency[`${tool} ${ext}`] ??= []).push(ms);
+      }
     });
   });
   const first = stepsOut[0] ?? { cacheRead: 0, cacheWrite: 0 };
@@ -297,6 +335,7 @@ export function runMetrics(dir, kind) {
   return {
     rc: stored.rc,
     time: stored.wall_s,
+    toolTime: coveredSeconds(intervals),
     turns: result.num_turns,
     calls,
     failed,
@@ -351,9 +390,13 @@ function mergeLedger(into, from) {
   into.cursor.calls += from.cursor.calls;
   into.cursor.chars += from.cursor.chars;
   for (const key of Object.keys(into.tokens)) into.tokens[key] += from.tokens[key];
+  for (const [key, values] of Object.entries(from.latency)) (into.latency[key] ??= []).push(...values);
 }
 
-const emptyLedger = () => ({ tools: {}, fields: {}, filters: {}, fileReads: {}, rangeLines: 0, cursor: { calls: 0, chars: 0 }, failures: {}, tokens: { prompt: 0, modelTurn: 0, replies: 0 } });
+const emptyLedger = () => ({ tools: {}, fields: {}, filters: {}, fileReads: {}, rangeLines: 0, cursor: { calls: 0, chars: 0 }, failures: {}, tokens: { prompt: 0, modelTurn: 0, replies: 0 }, latency: {} });
+
+/** The value at fraction `q` of the sorted values (nearest rank). */
+const quantile = (values, q) => (values.length ? values.toSorted((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(q * values.length) - 1)] : 0);
 
 /** One arm over a list of {metrics, judge} rows (one per question and pass). */
 function summarize(arm, rows, others, prices) {
@@ -372,6 +415,8 @@ function summarize(arm, rows, others, prices) {
     failed: sum(runs.map(run => run.failed)),
     modelCalls: sum(runs.map(run => run.modelCalls)),
     time: median(runs.map(run => run.time)),
+    toolTime: round(median(runs.map(run => run.toolTime))),
+    toolTimeTotal: Math.round(sum(runs.map(run => run.toolTime))),
     timeTotal: Math.round(sum(runs.map(run => run.time))),
     input: median(runs.map(run => run.input)),
     new: median(runs.map(run => run.new)),
@@ -440,6 +485,7 @@ function summarize(arm, rows, others, prices) {
     failures: { refusals: sum(failures.filter(([cause]) => cause.startsWith('refused')).map(([, row]) => row.calls)), errors: sum(failures.filter(([cause]) => !cause.startsWith('refused')).map(([, row]) => row.calls)), byCause: table(ledger.failures) },
     newInputTokens: { questionAndUncachedPrompt: Math.round(tokens.prompt), modelsOwnTurns: Math.round(tokens.modelTurn), replies: Math.round(tokens.replies), total: Math.round(tokens.prompt + tokens.modelTurn + tokens.replies), providerReported: out.newTotal },
     replyCharsPerToken: tokens.replies ? round(out.charsTotal / tokens.replies) : null,
+    latency: Object.fromEntries(Object.entries(ledger.latency).toSorted(([, a], [, b]) => b.length - a.length).map(([key, values]) => [key, { calls: values.length, medianMs: Math.round(median(values)), p90Ms: Math.round(quantile(values, 0.9)), totalS: round(sum(values) / 1000, 1) }])),
     firstCallCachedTokens: { median: out.firstCallCacheRead, min: Math.min(...runs.map(run => run.firstCallCacheRead)), max: Math.max(...runs.map(run => run.firstCallCacheRead)), cold: out.coldPrompt },
   };
   return out;
@@ -478,7 +524,7 @@ export function analyze(manifest) {
       for (const arm of question.arms) {
         const dir = runPath(manifest, pass, question.set, question.id, arm);
         if (!fs.existsSync(path.join(dir, 'result.json'))) continue;
-        arms[arm] = runMetrics(dir, manifest.arms[arm].kind);
+        arms[arm] = runMetrics(dir, manifest.arms[arm].kind, manifest.arms[arm].command);
         sessions.push({ ...arms[arm].usage, cost: arms[arm].cost });
       }
       if (Object.keys(arms).length) entry.passes[pass] = { arms, judge: judged(path.join(passPath(manifest, pass), 'judge'), question.name, question.arms) ?? null };
@@ -552,6 +598,10 @@ export function tables(numbers) {
       if (Object.keys(ledger.filters).length) {
         lines.push('', '| Piped through | Calls | Characters |', '|---|---:|---:|');
         for (const [filter, row] of Object.entries(ledger.filters)) lines.push(`| \`${filter.replaceAll('|', '\\|')}\` | ${row.calls} | ${row.chars.toLocaleString('en-US')} |`);
+      }
+      if (Object.keys(ledger.latency).length) {
+        lines.push('', `Tool time per question (the host's tool_use to tool_result time, parallel calls counted once): median ${s.toolTime} s, ${s.toolTimeTotal} s in all.`, '', '| Tool (file type) | Calls | Median | 90th percentile | Total |', '|---|---:|---:|---:|---:|');
+        for (const [key, row] of Object.entries(ledger.latency)) lines.push(`| \`${key}\` | ${row.calls} | ${(row.medianMs / 1000).toFixed(2)} s | ${(row.p90Ms / 1000).toFixed(2)} s | ${row.totalS} s |`);
       }
       const { rangeLines: lineCount, ...modes } = ledger.fileReads;
       lines.push('', `File requests by mode: ${Object.entries(modes).map(([mode, row]) => `${mode} ${row.requests}`).join(', ') || 'none'}${lineCount ? `; ${lineCount.toLocaleString('en-US')} lines asked for by range` : ''}. Cursor calls: ${ledger.cursor.calls} (${ledger.cursor.chars.toLocaleString('en-US')} characters).`);

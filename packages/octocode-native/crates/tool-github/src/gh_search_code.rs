@@ -2,6 +2,7 @@
 mod code_output;
 mod cut;
 mod empty;
+mod filters;
 mod fragments;
 mod leads;
 mod lines;
@@ -232,13 +233,14 @@ fn limit(query: &GhSearchCodeQuery) -> usize {
 }
 
 /// Files each merged search lists per page: GitHub ANDs repeated
-/// `extension:` qualifiers, so each of `k` extensions is its own search of
+/// `extension:` qualifiers and has no OR, so each of `k` extension ×
+/// `matchString` searches ([`query::scopes`]) is its own search of
 /// `floor(per / k)` files on the same page number, and the merged page
-/// holds at most `per`. A search lists at least one file, so more
-/// extensions than `per` merge into more than `per` files: the page then
-/// shows `per` of them a part ([`execute_within`]).
+/// holds at most `per`. A search lists at least one file, so more searches
+/// than `per` merge into more than `per` files: the page then shows `per`
+/// of them a part ([`execute_within`]).
 fn per_search(query: &GhSearchCodeQuery, per: usize) -> usize {
-    (per / query.extensions.len().max(1)).max(1)
+    (per / query::scopes(query).len().max(1)).max(1)
 }
 
 /// [`execute_within`] with no response window: every row of the page.
@@ -379,7 +381,9 @@ async fn execute_within(
     });
     // The rest of a page is this response's own continuation
     // (`continues_page`); `pagination` counts it as files left.
-    let more_pages = current < data.pages;
+    // A page the path filters thinned may have read later pages: the walk
+    // resumes after the last one read.
+    let more_pages = data.last < data.pages;
     let continues_page = within.is_some();
     let more = more_pages || continues_page;
     if resolution.is_none() {
@@ -406,9 +410,10 @@ async fn execute_within(
         shown: shown_files,
         continues: continues_page,
     });
-    if let Some(pagination) = pagination(&data, current, past_end, part) {
+    if let Some(pagination) = pagination(&data, past_end, part) {
         value["pagination"] = pagination;
     }
+    page_facts::disclose_filters(&mut value, &data, current);
     // Every page of a ref search states the index scope (a page can be read
     // on its own); the head the first page read rides the continuation.
     // A page read from the file its path names matched and listed lines at
@@ -420,7 +425,11 @@ async fn execute_within(
     };
     // The rest of a part's page is the same page again (`add_next` names
     // the page after the one it is given), carrying what its parts showed.
-    let continued = if continues_page { current - 1 } else { current };
+    let continued = if continues_page {
+        current - 1
+    } else {
+        data.last
+    };
     add_next(
         &mut value,
         ToolId::GhSearchCode,
@@ -440,7 +449,8 @@ async fn execute_within(
     let mut output = ToolData::from(value);
     output.diagnostics.continues_page = continues_page;
     disclose_incomplete(&mut output, &data);
-    if data.fetched == 0 {
+    // No file GitHub returned, or none the path filters kept on a last page.
+    if data.fetched == 0 || (shown_files == 0 && !more && !past_end) {
         output.status = Some("empty");
     }
     if data.fetched == 0 && data.incomplete && query.repo.is_none() {

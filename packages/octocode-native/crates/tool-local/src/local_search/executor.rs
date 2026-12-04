@@ -1,4 +1,5 @@
 mod projection;
+mod relevance;
 mod scanned;
 mod settle;
 
@@ -20,6 +21,9 @@ use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::security::ContentSecurity;
 use projection::annotate_rows;
 pub(super) use projection::order_files;
+pub(crate) use relevance::WordCounts;
+#[cfg(test)]
+pub(super) use relevance::fresh_counts_on_this_thread;
 #[cfg(test)]
 pub(super) use scanned::scan;
 #[cfg(test)]
@@ -70,6 +74,17 @@ pub fn execute_local_search_with_index(
     outlines: Option<Arc<super::SavedOutlines>>,
 ) -> Result<LocalSearchResult, ToolError> {
     cancel.check().map_err(ToolError::cancelled)?;
+    if local_search_query::view(query) == local_search_query::View::Relevance {
+        return relevance::execute(
+            build,
+            query,
+            paths,
+            security,
+            cancel,
+            response_window,
+            (index_store, outlines),
+        );
+    }
     let (resumed, query) = super::window::resumed(query)?;
     let query = &*query;
     check_each_term(query)?;
@@ -89,16 +104,24 @@ pub fn execute_local_search_with_index(
         cancel,
         (response_window, terms),
         resumed,
-        index_store,
+        index_store.clone(),
         outlines,
     )
     .map_err(written)?;
     if let Some(pause) = scan.paused.take() {
         return super::window::paused_row(build, query, pause, (&scan.query_key, &scan.policy_key));
     }
+    let totals = scope_totals(build, joined, (paths, security), cancel, &scan, index_store);
     let alternates = Alternates::new(query, &scan);
-    let mut row =
-        page_of(build, joined, paths, security, cancel, scan, &alternates).map_err(written)?;
+    let mut row = page_of(
+        build,
+        joined,
+        (paths, security),
+        cancel,
+        (scan, totals.as_ref()),
+        &alternates,
+    )
+    .map_err(written)?;
     alternates.offer_regex_reading(&mut row);
     alternates.offer_dead_terms(&mut row);
     // Spans that are the caller's one term state only where they are.
@@ -107,6 +130,72 @@ pub fn execute_local_search_with_index(
         local_search_query::as_written(next, query, joined);
     }
     Ok(row)
+}
+
+/// The whole scope's totals for page 1 of a traversal walk that goes on:
+/// the walk reads only the files its page needs, so one count of the
+/// scope (the query as a `countMatches` view, which reads every file the
+/// walk would) states what the walk's later pages hold. `None` on any other
+/// page, for a view whose rows such a count does not total (unique spans,
+/// files without a hit), and when the count failed or missed content: then
+/// the page states no total it cannot prove.
+fn scope_totals(
+    build: &str,
+    query: &LocalSearchQuery,
+    (paths, security): (&PathPolicy, &ContentSecurity),
+    cancel: &impl CancellationCheck,
+    scan: &Scanned,
+    index_store: Option<Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
+) -> Option<octocode_engine::types::TextSearchStats> {
+    use local_search_query::View;
+    let facts = scan.stream.as_ref()?;
+    let first_page = facts.listed == 0 && facts.start_row == 0;
+    let totaled = match local_search_query::view(query) {
+        View::Content | View::Files => true,
+        View::MatchOnly => query_unique(query).is_none(),
+        _ => false,
+    };
+    if facts.ended || !first_page || !totaled {
+        return None;
+    }
+    let counting = local_search_query::edited(
+        query,
+        &serde_json::json!({
+            "view": "countMatches",
+            "contextLines": null,
+            "unique": null,
+            "limit": null,
+            "page": null,
+            "snapshot": null,
+        }),
+    )
+    .ok()?;
+    let counted = scan_resumed(
+        build,
+        &counting,
+        (paths, security.limits()),
+        cancel,
+        (None, None),
+        None,
+        index_store,
+        None,
+    )
+    .ok()?;
+    let stats = counted.parsed.stats;
+    (counted.paused.is_none()
+        && !stats.capped.unwrap_or(false)
+        && stats.error_count.unwrap_or(0) == 0)
+        .then_some(stats)
+}
+
+/// The `unique` mode of a matchOnly query, when it lists or counts distinct
+/// spans: a page's rows are then not the scope's occurrences.
+fn query_unique(query: &LocalSearchQuery) -> Option<String> {
+    let row = octocode_runtime_base::response::result::query_value(query);
+    row.get("unique")
+        .and_then(serde_json::Value::as_str)
+        .filter(|unique| *unique != "off")
+        .map(str::to_owned)
 }
 
 /// A bad term of a list fails naming that term: the list runs as one joined
@@ -131,10 +220,9 @@ fn check_each_term(query: &LocalSearchQuery) -> Result<(), ToolError> {
 pub(super) fn page_of(
     build: &str,
     query: &LocalSearchQuery,
-    paths: &PathPolicy,
-    security: &ContentSecurity,
+    (paths, security): (&PathPolicy, &ContentSecurity),
     cancel: &impl CancellationCheck,
-    mut scan: Scanned,
+    (mut scan, scope_totals): (Scanned, Option<&octocode_engine::types::TextSearchStats>),
     alternates: &Alternates<'_>,
 ) -> Result<LocalSearchResult, ToolError> {
     // The bytes a stored scan's secret check must read, or `None` when the
@@ -208,18 +296,13 @@ pub(super) fn page_of(
         )?
     };
     cancel.check().map_err(ToolError::cancelled)?;
-    let mut rows = annotate_rows(
+    let rows = annotate_rows(
         &scope,
         &view.layout,
         (std::mem::take(&mut view.parsed.files), &view.facts),
         &shaped.redacted,
         shaped.outlines,
     );
-    // A tally shows its values in place of rows: their redaction is said
-    // as a shown row's is.
-    if let Some(tally) = &shaped.tally {
-        rows.shown_redacted = tally.redacted;
-    }
     let page = Page {
         root,
         layout: &view.layout,
@@ -227,6 +310,7 @@ pub(super) fn page_of(
         skipped: &scan.skipped,
         alternates,
         total_files: view.totals.files,
+        scope_totals,
     };
     let continuation_missing = next.is_none();
     let mut result = settle_row(&scope, &page, rows, next, continuation_missing)?;
@@ -248,7 +332,6 @@ pub(super) fn page_of(
     }
     super::leads::add_window_reads(&mut result);
     result.warnings.extend(shaped.notes);
-    result.unique_values = shaped.tally.map(|tally| tally.values);
     result.source_snapshot = Some(scan.identity);
     Ok(result)
 }
@@ -285,8 +368,6 @@ pub(super) struct Shaped {
     pub(super) redaction: Redaction,
     /// Outlines parsed from the verified reads (see [`verify_shown`]).
     pub(super) outlines: Outlines,
-    /// `unique: "countAll"`: the scan's tally, shown in place of rows.
-    pub(super) tally: Option<super::tally::Tally>,
     /// Scan-wide facts the row states (a `keyPath` scope's shared lines).
     pub(super) notes: Vec<String>,
     /// Where a streamed page's walk goes on; `None` when it ended.
@@ -330,11 +411,6 @@ pub(super) fn shape_page(
         })
         .into_iter()
         .collect::<Vec<_>>();
-    if super::tally::counts_all(query) {
-        let mut shaped = super::tally::shape(scope, parsed, (redacted, withheld), redaction)?;
-        shaped.notes = notes;
-        return Ok(shaped);
-    }
     let whole = super::layout::list_view(local_search_query::view(query));
     // A whole scan is encoded before the page reorders and fills it;
     // deflated only if the page's cursor keeps it (see
@@ -435,7 +511,6 @@ pub(super) fn shape_page(
         redacted,
         redaction,
         outlines,
-        tally: None,
         notes,
         walk,
     })
@@ -486,7 +561,6 @@ fn shape_stored_page(
         redacted,
         redaction: Redaction::default(),
         outlines,
-        tally: None,
         notes: Vec::new(),
         walk: None,
     })

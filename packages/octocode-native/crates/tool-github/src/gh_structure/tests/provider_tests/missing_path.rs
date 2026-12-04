@@ -45,7 +45,8 @@ async fn a_missing_path_is_classified_as_missing_and_located_from_its_parent_lis
     assert_eq!(failure.message, "Path not found in a/b: docs/nope/missing");
     let calls = failure.calls.expect("recovery lead");
     assert_eq!(calls["viewTree"]["input"]["queries"][0]["path"], "docs");
-    // Cost: the repository and its head, the path's own tree read, the
+    // Cost: the repository and its head, the path's own tree read (its
+    // recursive tree, then the one level a folder walk reads), the
     // trees of its folders up to the deepest that answers (a Contents read
     // of a link to a file answers the target's bytes, so a tree types the
     // path first), the Contents read, then the folder trees from the missing
@@ -72,6 +73,7 @@ async fn a_missing_path_is_classified_as_missing_and_located_from_its_parent_lis
         [
             "",
             "/commits/HEAD",
+            &format!("/git/trees/{SHA}:docs%2Fnope%2Fmissing"),
             &format!("/git/trees/{SHA}:docs%2Fnope%2Fmissing"),
             &format!("/git/trees/{SHA}:docs%2Fnope"),
             &format!("/git/trees/{SHA}:docs"),

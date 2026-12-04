@@ -75,7 +75,8 @@ dev gates                                            # every release gate in one
 - For local core development, `dev setup --install` resolves the sibling package via a relative `file:` override. `dev setup --reset --install` restores the published pin in `packages/octocode-config/package.json`.
 - Full checks without native: `dev lint:ci`, `dev typecheck:ci`, `dev test:ci`; run `dev skills:check` after
  editing `skills/`.
-- End-to-end checks are agent prompts: [tool checks](packages/octocode-benchmark/CHECKS.md).
+- End-to-end checks: `dev e2e --tier local|github|all [--bin <pin>]` runs every tool's cases on one binary, CLI and
+  MCP; what it cannot judge stays in [tool checks](packages/octocode-benchmark/CHECKS.md).
 
 **Change flow:** core change → build core → `dev contracts:regen` → rebuild native → rebuild consumers.
 Native change → rebuild native and the affected interface → restart MCP → exercise `octo config --json`,

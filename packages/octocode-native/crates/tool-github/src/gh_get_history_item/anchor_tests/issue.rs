@@ -212,8 +212,8 @@ async fn an_issue_summary_previews_a_long_body_and_the_body_read_holds_it_whole(
 
 /// A summary previews what GitHub shows of the body: its template's HTML
 /// comments (`<!-- … -->`, hidden when rendered) spend none of the preview,
-/// and the body read keeps them verbatim. A body of only comments still
-/// previews its text: an absent preview means an empty body.
+/// and the body read leaves them out too; an unclosed `<!--` is shown. A
+/// body of only comments shows nothing, so it previews nothing.
 #[tokio::test]
 async fn an_issue_preview_skips_the_html_comments_github_hides() {
     let server = MockServer::builder().start().await;
@@ -249,9 +249,14 @@ async fn an_issue_preview_skips_the_html_comments_github_hides() {
         "{out}"
     );
     let whole = summary(7, json!(["body"])).await;
-    assert_eq!(whole["issues"][0]["body"], json!(body), "{whole}");
+    let shown = whole["issues"][0]["body"].as_str().expect("body");
+    assert!(
+        !shown.contains("template") && !shown.contains("A clear description"),
+        "{whole}"
+    );
+    assert!(shown.ends_with("It crashes.\n<!-- unclosed"), "{whole}");
     let only = summary(8, Value::Null).await;
-    assert_eq!(only["issues"][0]["bodyPreview"], comments_only, "{only}");
+    assert!(only["issues"][0].get("bodyPreview").is_none(), "{only}");
 }
 
 /// A discussion the caller asked for is stated even when it holds no

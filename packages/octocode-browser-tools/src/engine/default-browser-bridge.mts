@@ -918,7 +918,9 @@ async function runDaemon(
           typeof ti.targetId === 'string' &&
           typeof ti.openerId === 'string' &&
           octoTabIds.has(ti.openerId) &&
-          !/^(?:chrome-extension|chrome|devtools):/i.test(String(ti.url ?? ''))
+          !/^(?:chrome-extension|chrome|devtools):/i.test(
+            typeof ti.url === 'string' ? ti.url : ''
+          )
         ) {
           octoTabIds.add(ti.targetId);
         }

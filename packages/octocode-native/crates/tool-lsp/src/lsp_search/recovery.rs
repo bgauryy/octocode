@@ -69,6 +69,11 @@ impl Withheld {
         self.0.is_empty()
     }
 
+    /// The withheld locations' URIs, in answer order.
+    pub(super) fn uris(&self) -> &[String] {
+        &self.0
+    }
+
     /// The withheld files as a message may name them, each once in answer
     /// order: as the policy shows a path outside its roots
     /// ([`PathPolicy::redact`](octocode_runtime_base::policy::path::PathPolicy::redact):

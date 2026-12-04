@@ -125,10 +125,10 @@ fn commit_with_files(sha: &str, message: &str) -> Value {
     })
 }
 
-/// A commit's patch read keeps one lead, its source read naming the commit
-/// and its parent; the pull request it names stays reachable: a `(#N)`
-/// headline states it on the row, and the whole message (one documented
-/// call, the commit without `sections`) states a `PR-URL:` trailer.
+/// A commit's patch read returns the patches beside the commit and its
+/// parent (the two sides its lines number); the pull request it names stays
+/// reachable: the summary read (one documented call, the commit without
+/// `sections`) states it, from a `(#N)` headline or a `PR-URL:` trailer.
 #[tokio::test]
 async fn a_commit_patch_read_keeps_its_pull_request_reachable() {
     let server = MockServer::builder().start().await;
@@ -171,6 +171,12 @@ async fn a_commit_patch_read_keeps_its_pull_request_reachable() {
             ],
             "{data}"
         );
+        for key in ["message", "pullRequest"] {
+            assert!(
+                data.get(key).is_none(),
+                "a patches read states {key}: {data}"
+            );
+        }
         let named = format!("#{number}");
         let full = call(
             &runtime,
@@ -184,10 +190,7 @@ async fn a_commit_patch_read_keeps_its_pull_request_reachable() {
                 text.contains(&named) || text.contains(&format!("/pull/{number}"))
             })
         };
-        assert!(
-            stated(&data["message"]) && stated(&row_data(&full)["message"]),
-            "{data}"
-        );
+        assert!(stated(&row_data(&full)["message"]), "{data}");
     }
     runtime.close().await;
 }

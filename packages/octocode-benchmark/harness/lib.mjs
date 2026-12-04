@@ -1,6 +1,6 @@
 // Shared parts of the benchmark harness: the round manifest, paths, seeded randomness, a job pool,
 // transcript reading and scratch cleanup. See README.md in this folder.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -80,6 +80,7 @@ export function checkManifest(raw, source = '<manifest>') {
   const passes = raw.passes ?? 1;
   need(Number.isSafeInteger(passes) && passes >= 1, '"passes" must be a positive integer');
   const jobs = raw.jobs ?? 1;
+  need(raw.warmup === undefined || typeof raw.warmup === 'boolean', '"warmup" must be true or false');
   need(Number.isSafeInteger(jobs) && jobs >= 1, '"jobs" must be a positive integer');
   need(isRecord(raw.arms) && Object.keys(raw.arms).length, '"arms" must name at least one arm');
   need(isRecord(raw.sets) && Object.keys(raw.sets).length, '"sets" must name at least one question set');
@@ -98,7 +99,15 @@ export function checkManifest(raw, source = '<manifest>') {
     need(typeof arm.instruction === 'string' && arm.instruction, `arm "${name}" needs the "instruction" line appended to each question`);
     if (arm.kind === 'mcp') need(isRecord(arm.server) && typeof arm.server.command === 'string', `arm "${name}" needs "server": {command, args, env}`);
     if (arm.pin !== undefined) need(pins[arm.pin], `arm "${name}" names pin "${arm.pin}", which "pins" does not define`);
-    arms[name] = { filters: [], ...arm, name };
+    if (arm.kind === 'shell') {
+      // A shell arm's command: `gh` through the read-only wrapper, or a pinned binary under the command's name.
+      const command = arm.command ?? 'gh';
+      need(typeof command === 'string' && /^[\w.+-]+$/.test(command), `arm "${name}": "command" must be one command name`);
+      need(command === 'gh' || arm.pin !== undefined, `arm "${name}" runs "${command}", so it needs "pin": the binary it runs`);
+      need(arm.subcommands === undefined || (Array.isArray(arm.subcommands) && arm.subcommands.length && arm.subcommands.every(sub => typeof sub === 'string' && /^\S+$/.test(sub))), `arm "${name}": "subcommands" must list single words`);
+      need(arm.env === undefined || isRecord(arm.env), `arm "${name}": "env" must be an object`);
+      arms[name] = { filters: [], ...arm, command, name };
+    } else arms[name] = { filters: [], ...arm, name };
   }
   const sets = {};
   for (const [name, set] of Object.entries(raw.sets)) {
@@ -122,17 +131,19 @@ export function checkManifest(raw, source = '<manifest>') {
   const compare = raw.compare ?? [];
   need(Array.isArray(compare) && compare.every(pair => Array.isArray(pair) && pair.length === 2 && pair.every(arm => arms[arm])), '"compare" must list [arm, otherArm] pairs of defined arms');
   need(typeof raw.neutralCwd === 'string', '"neutralCwd" must name the empty directory sessions start in');
+  need(raw.scratch === undefined || (typeof raw.scratch === 'string' && raw.scratch), '"scratch" must name the folder for session homes and configs');
   const campaign = resolvePath(raw.campaign ?? path.join('packages', 'octocode-benchmark', 'campaigns', raw.round));
   return {
     source,
     round: raw.round,
     host: raw.host ?? 'claude',
+    warmup: raw.warmup ?? false,
     passes,
     jobs,
     seed: raw.seed ?? raw.round,
     campaign,
     passDir,
-    scratch: path.join(REPO, '.octocode', 'tmp', raw.round),
+    scratch: raw.scratch === undefined ? path.join(REPO, '.octocode', 'tmp', raw.round) : resolvePath(raw.scratch),
     neutralCwd: resolvePath(raw.neutralCwd),
     clones: resolvePath(raw.clones ?? path.join('packages', 'octocode-benchmark', 'local', 'repos')),
     models: { runner: raw.models?.runner, judge: raw.models?.judge },
@@ -286,6 +297,58 @@ export function removeTree(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+/**
+ * PIDs of this user's processes, this one aside, whose environment holds one of `env`'s entries exactly
+ * (`KEY=value`): what a session left running under its private HOME or TMPDIR.
+ */
+function pidsWithEnv(env) {
+  const wanted = Object.entries(env).map(([key, value]) => `${key}=${value}`);
+  const listed = spawnSync('ps', ['-axE', '-ww', '-o', 'pid=', '-o', 'command='], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  if (listed.status !== 0) throw new HarnessError(`ps -axE failed: ${listed.stderr}`);
+  const pids = [];
+  for (const line of listed.stdout.split('\n')) {
+    const row = /^\s*(\d+) (.*)$/.exec(line);
+    if (!row || Number(row[1]) === process.pid) continue;
+    const words = row[2].split(' ');
+    if (wanted.some(entry => words.includes(entry))) pids.push(Number(row[1]));
+  }
+  return pids;
+}
+
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Stops, by PID, every process whose environment holds one of `env`'s entries, and returns their PIDs in order.
+ * v20's daemon idles for minutes after its session ends and the language servers it started keep writing under
+ * the session's HOME, so its folder cannot be removed under them. SIGTERM first; SIGKILL for what still runs
+ * after `graceMs`; listed again until nothing matches, since a dying daemon can start nothing new but its
+ * children may outlive it.
+ */
+export async function stopSessionProcesses(env, { graceMs = 5000 } = {}) {
+  const stopped = [];
+  for (let pids = pidsWithEnv(env); pids.length; pids = pidsWithEnv(env).filter(pid => !stopped.includes(pid) || isAlive(pid))) {
+    for (const pid of pids) {
+      if (!stopped.includes(pid)) stopped.push(pid);
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        // Already gone.
+      }
+    }
+    const deadline = Date.now() + graceMs;
+    while (pids.some(isAlive) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
+    for (const pid of pids.filter(isAlive)) process.kill(pid, 'SIGKILL');
+  }
+  return stopped.toSorted((a, b) => a - b);
+}
+
 /** Removes `dir` and then each parent up to (not including) `stop` while it is empty. */
 export function removeTreeAndEmptyParents(dir, stop) {
   removeTree(dir);
@@ -302,12 +365,30 @@ export function removeTreeAndEmptyParents(dir, stop) {
 }
 
 /** The environment a session starts with: the caller's, minus anything that configures Octocode, gh or the host. */
-export function sessionEnv(base = process.env) {
+export function sessionEnv(base = process.env, repo = REPO) {
   // Every setting's variable (their earlier `OCTOCODE_*` names fall under the prefixes below).
   const settings = CONFIG_FIELDS.flatMap(field => (field.env ? [field.env.name] : []));
   const dropped = new Set([...settings, 'NODE_ENV', 'RUN_ID']);
   const prefixes = ['OCTOCODE', 'GH_', 'GITHUB_', 'CLAUDECODE', 'CLAUDE_CODE_', 'BENCH_GH_'];
-  return Object.fromEntries(Object.entries(base).filter(([key]) => !dropped.has(key) && !prefixes.some(prefix => key.startsWith(prefix))));
+  // A session never learns where this repository is: no variable that names it (PWD, OLDPWD, an IDE's
+  // workspace path, npm_* paths) and no PATH folder inside it.
+  const inRepo = dir => dir === repo || dir.startsWith(`${repo}${path.sep}`);
+  const env = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (dropped.has(key) || prefixes.some(prefix => key.startsWith(prefix))) continue;
+    if (key === 'PATH') env.PATH = value.split(path.delimiter).filter(dir => !inRepo(dir)).join(path.delimiter);
+    else if (!value.includes(repo)) env[key] = value;
+  }
+  return env;
+}
+
+/** Whether `file` is this harness's wrapper: the file itself, a link to it, or a copy that `wrapperBin` made. */
+function isWrapper(file) {
+  const wrapper = path.join(HARNESS, 'gh-readonly');
+  const real = fs.realpathSync(file);
+  if (real === wrapper) return true;
+  const bytes = fs.readFileSync(wrapper);
+  return fs.statSync(real).size === bytes.length && fs.readFileSync(real).equals(bytes);
 }
 
 /** The first `gh` on PATH that is not this harness's wrapper. */
@@ -316,7 +397,7 @@ export function realGh(env = process.env) {
     const candidate = path.join(dir, 'gh');
     try {
       fs.accessSync(candidate, fs.constants.X_OK);
-      if (fs.realpathSync(candidate) !== path.join(HARNESS, 'gh-readonly')) return candidate;
+      if (!isWrapper(candidate)) return candidate;
     } catch {
       // not here
     }
@@ -328,9 +409,13 @@ export function realGh(env = process.env) {
 export function wrapperBin(manifest) {
   const dir = path.join(manifest.scratch, 'bin');
   fs.mkdirSync(dir, { recursive: true });
-  const link = path.join(dir, 'gh');
-  fs.rmSync(link, { force: true });
-  fs.symlinkSync(path.join(HARNESS, 'gh-readonly'), link);
+  // A copy beside its own package.json, not a link: a shell arm runs nothing from this repository, and the copy
+  // still loads as an ES module. The old entry is removed first, so an earlier link is never written through.
+  const gh = path.join(dir, 'gh');
+  fs.rmSync(gh, { force: true });
+  fs.copyFileSync(path.join(HARNESS, 'gh-readonly'), gh);
+  fs.chmodSync(gh, 0o755);
+  fs.writeFileSync(path.join(dir, 'package.json'), '{ "type": "module" }\n');
   return dir;
 }
 
@@ -356,6 +441,8 @@ export function readTranscript(file) {
       continue;
     }
     if (event?.type === 'system' && event.subtype === 'init') tools = event.tools;
+    // When the host stamps its events, a call's latency is its tool_result's time minus its tool_use's.
+    const at = typeof event?.timestamp === 'string' ? Date.parse(event.timestamp) : undefined;
     if (event?.type === 'assistant' && isRecord(event.message)) {
       const { id, usage = {}, content = [] } = event.message;
       let step = byId.get(id);
@@ -365,14 +452,14 @@ export function readTranscript(file) {
         steps.push(step);
       }
       for (const block of content) {
-        if (block.type === 'tool_use') step.blocks.push({ type: 'tool_use', id: block.id, name: block.name, input: block.input, chars: codePoints(JSON.stringify(block.input ?? {})) });
+        if (block.type === 'tool_use') step.blocks.push({ type: 'tool_use', id: block.id, name: block.name, input: block.input, chars: codePoints(JSON.stringify(block.input ?? {})), at });
         else step.blocks.push({ type: block.type, chars: codePoints(block.text ?? block.thinking ?? '') });
       }
     }
     if (event?.type === 'user' && Array.isArray(event.message?.content)) {
       for (const block of event.message.content) {
         if (isRecord(block) && block.type === 'tool_result' && steps.length) {
-          steps.at(-1).results.push({ id: block.tool_use_id, text: textOf(block.content), isError: Boolean(block.is_error) });
+          steps.at(-1).results.push({ id: block.tool_use_id, text: textOf(block.content), isError: Boolean(block.is_error), at });
         }
       }
     }

@@ -20,9 +20,10 @@ pub(super) struct CutPage<'a> {
     /// scope notes (a long-line byte walk) judge it, not the cut.
     pub(super) read: &'a LocalFetchQuery,
     scanned: ScannedPage,
-    /// What the page's lines were cut to: a refit of a row wider than its
-    /// share counts its lines the same way.
-    pub(super) budget: super::super::pagination::LineBudget,
+    /// Response chars of the page's lines as its cut counted them
+    /// ([`super::super::pagination::LineBudget::rendered`]): a refit of a row
+    /// wider than its share sheds a line only with a smaller fill than this.
+    pub(super) counted: usize,
 }
 
 /// Cut the returned page from the view. A complete view over the limit
@@ -66,19 +67,23 @@ pub(super) fn cut_page<'a>(
             Some(selected) => SourceLines::of_selected_gutter(&view.text, selected),
         })
         .flatten();
-    // A line page's lines take `fill`, counted as they render: escapes and
-    // the gutter the response adds to a numbered view. The first cut takes
-    // the row's whole share; the row's measured skeleton then refits it
-    // (`view::render`), so the row as published fits its share. A line
-    // longer than the byte budget (`line`) reads in byte pages.
+    // A line page's lines take `fill`, counted as the response publishes
+    // them: escapes, and in a numbered view each line's own gutter and a
+    // separator's `--` line. The first cut takes the row's whole share; the
+    // row's measured skeleton then refits it (`view::render`), so the row as
+    // published fits its share. A line longer than the byte budget (`line`)
+    // reads in byte pages.
     let numbered = matches!(view.mode, None | Some(ReadView::Content));
     let budget = super::super::pagination::LineBudget {
         fill: fill.unwrap_or(facts.window.unwrap_or(line_page_bytes)),
         line: line_page_bytes,
-        gutter: if numbered {
-            super::super::pagination::gutter_chars(facts.file_lines.unwrap_or(source.total_lines))
-        } else {
-            0
+        numbers: match (numbered, facts.file_lines) {
+            (false, _) => super::super::pagination::Numbers::Verbatim,
+            (true, None) => super::super::pagination::Numbers::Source,
+            // A window's lines are its own, the gutter the file's.
+            (true, Some(lines)) => super::super::pagination::Numbers::Widest(
+                super::super::pagination::gutter_chars(lines),
+            ),
         },
     };
     let raw = facts.byte_origin.is_none() && view.mode.is_none();
@@ -117,8 +122,20 @@ pub(super) fn cut_page<'a>(
                 more: origin.base + view.text.len() < origin.total,
             },
         ),
+        // The content view's lines are raw source: its separators are where
+        // the extraction put them, never a line's text.
+        gaps: if numbered {
+            super::super::pagination::Gaps::At(ext.source_lines.as_deref().unwrap_or_default())
+        } else {
+            super::super::pagination::Gaps::ByText
+        },
     };
     let mut scanned = page_of(&window);
+    let counted = budget.rendered_lines(
+        window.gaps,
+        scanned.page.view_lines.0.saturating_sub(1),
+        &scanned.page.text,
+    );
     if let Some(origin) = &facts.byte_origin
         && scanned.page.pagination.unit == ReadProgressUnit::Bytes
     {
@@ -138,7 +155,7 @@ pub(super) fn cut_page<'a>(
         asked,
         read: asked,
         scanned,
-        budget,
+        counted,
     })
 }
 
@@ -185,7 +202,7 @@ pub(super) fn page_result(
         asked,
         read,
         scanned,
-        budget: _,
+        counted: _,
     } = cut;
     let q = q.as_ref();
     let mut warnings = source.warnings.clone();
@@ -274,7 +291,21 @@ pub(super) fn page_result(
         ext.blocks.clone()
     };
     let mut matched_lines = ext.matched_lines.clone();
-    matched_lines.retain(|n| source_ranges.iter().any(|r| *n >= r.start && *n <= r.end));
+    if view.mode == Some(ReadView::Compact) {
+        // A minified page numbers each of its rows with its source line.
+        let shown: std::collections::BTreeSet<usize> = pg
+            .text
+            .lines()
+            .filter_map(|row| {
+                let (number, _) =
+                    row.split_once(octocode_runtime_base::response::numbered::SEPARATOR)?;
+                number.parse().ok()
+            })
+            .collect();
+        matched_lines.retain(|n| shown.contains(n));
+    } else {
+        matched_lines.retain(|n| source_ranges.iter().any(|r| *n >= r.start && *n <= r.end));
+    }
     let match_keys = crate::match_keys::line_key_paths(source_path, &source.text, &matched_lines);
     let (_, ret_bytes, _) = result_counts(&pg.text);
     // The view lines the page shows, as `sourceLineRanges` places them: a

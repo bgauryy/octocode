@@ -869,13 +869,18 @@ fn manifest(lines: usize) -> String {
 }
 
 /// A text under one read page is cut finer than in halves: a fact on two of
-/// its 192 lines is read with a part of them, not with half the file.
+/// its lines (the longest manifest under one page) is read with a part of
+/// them, not with half the file.
 #[test]
 fn a_text_under_one_page_is_cut_finer_than_halves() {
-    let text = manifest(192);
+    let mut lines = 62;
+    while rendered_chars(&manifest(lines + 1)) < PAGE {
+        lines += 1;
+    }
+    let text = manifest(lines);
     assert!(
-        rendered_chars(&text) < PAGE,
-        "the fixture is under one page"
+        rendered_chars(&text) < PAGE && lines > 61,
+        "the fixture is under one page and holds the fact on lines 60-61"
     );
     let state = json!({"source":{"path":"package.json"},"text":text});
     let located = locate(&source(), &state, &[noul()], PAGE).expect("located");
@@ -892,11 +897,11 @@ fn a_text_under_one_page_is_cut_finer_than_halves() {
         })
         .expect("a part holds line 60");
     assert!(
-        deciding.1 - deciding.0 + 1 < 192 / 2,
+        deciding.1 - deciding.0 + 1 < lines / 2,
         "{deciding:?} of {:?}",
         located.parts
     );
-    assert_covers(&located.parts, 192);
+    assert_covers(&located.parts, lines);
 }
 
 /// Every companion lists every part, so more companion questions buy fewer,

@@ -196,3 +196,129 @@ fn bloom16k_indexes_multimegabyte_files_and_directory_shard_codec_roundtrips() {
     let decoded = decode_directory_shard(&encoded).expect("valid shard");
     assert_eq!(decoded, entries);
 }
+
+/// A store that keeps every record it is handed.
+#[derive(Debug, Default)]
+struct RecordingStore {
+    recorded: std::sync::Mutex<Vec<PersistedFileIndex>>,
+    /// A read of every file redacts some of it.
+    redacts: bool,
+    judged: std::sync::atomic::AtomicUsize,
+}
+
+impl IndexPersistence for RecordingStore {
+    fn ensure_directory_loaded(&self, _parent_dir: &Path) {}
+
+    fn record_file(&self, _path: &Path, entry: PersistedFileIndex) {
+        self.recorded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(entry);
+    }
+
+    fn flush(&self) {}
+
+    fn serves_unchanged(&self, _path: &Path, _bytes: &[u8]) -> bool {
+        self.judged
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        !self.redacts
+    }
+}
+
+impl RecordingStore {
+    fn recorded(&self) -> Vec<PersistedFileIndex> {
+        self.recorded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// Whether the memo's entry for `(path, stamp)` was judged with `masked`
+/// spans and its filter may hold every trigram of `word`.
+fn memo_entry(path: &Path, stamp: SourceStamp, word: &str) -> Option<(Option<u32>, bool)> {
+    let query = TrigramQuery::for_anchor_groups(&[&[word.to_owned()]])?;
+    with_path_key(path, |key| {
+        let hit = TRIGRAMS.get(key)?;
+        (hit.value.stamp == stamp).then(|| (hit.value.judged_masked, hit.value.admits(&query)))
+    })
+    .flatten()
+}
+
+/// An unjudged record of a version the memo holds judged leaves that entry
+/// as it is: its filter is of the text the judge served, so raw bytes never
+/// replace it, and never reach a store under its judgment.
+#[test]
+fn an_unjudged_record_never_replaces_a_judged_entry_of_the_same_version() {
+    let raw = b"key = SECRETVALUEQZX\n";
+    let served = b"key = [REDACTED]\n";
+    let path = std::path::PathBuf::from("/virtual/judged_then_raw.env");
+    let stamp = dummy_stamp(raw.len() as u64, 3_000_001);
+    record_served_judged_with(&path, stamp, served, 1, Some(1), None);
+    assert_eq!(
+        memo_entry(&path, stamp, "secretvalueqzx"),
+        Some((Some(1), false))
+    );
+
+    let store = RecordingStore::default();
+    record_bytes_with(&path, stamp, raw, Some([7; 32]), Some(&store));
+    assert_eq!(store.recorded(), Vec::new(), "raw bytes reach no store");
+    assert_eq!(
+        memo_entry(&path, stamp, "secretvalueqzx"),
+        Some((Some(1), false)),
+        "the served filter stays"
+    );
+}
+
+/// A filter of served text speaks for that text alone: an anchor search
+/// over raw bytes (`astSearch`) never takes it as proof that a word the raw
+/// bytes hold is absent, even when the entry carries the raw bytes' digest.
+#[test]
+fn a_served_filter_never_proves_a_word_of_the_raw_bytes_absent() {
+    let raw = b"key = SECRETVALUEQZX\n";
+    let served = b"key = [REDACTED]\n";
+    let path = std::path::PathBuf::from("/virtual/raw_then_judged.env");
+    let stamp = dummy_stamp(raw.len() as u64, 3_000_002);
+    record_bytes(&path, stamp, raw, Some([9; 32]));
+    record_served_judged_with(&path, stamp, served, 1, Some(1), None);
+    let raw_word =
+        TrigramQuery::for_anchor_groups(&[&["SECRETVALUEQZX".to_owned()]]).expect("anchor query");
+    assert_eq!(raw_word.proven_absent_digest(&path, stamp), None);
+    let absent = TrigramQuery::for_anchor_groups(&[&["UNSEEN_IDENTIFIER_QQ".to_owned()]])
+        .expect("anchor query");
+    assert_eq!(
+        absent.proven_absent_digest(&path, stamp),
+        None,
+        "a served filter proves nothing of the raw bytes"
+    );
+}
+
+/// Bytes no judge has read reach a store only when it finds a read shows
+/// them as they are, recorded as judged clean; bytes it would show redacted
+/// stay in this process's memo, which still proves a miss.
+#[test]
+fn unjudged_bytes_persist_only_when_the_store_finds_them_shown_as_they_are() {
+    let text = b"let token = \"hunter2hunter2\";\n";
+    for redacts in [false, true] {
+        let path = std::path::PathBuf::from(format!("/virtual/store_judged_{redacts}.rs"));
+        let stamp = dummy_stamp(text.len() as u64, 3_000_003);
+        let store = RecordingStore {
+            redacts,
+            ..RecordingStore::default()
+        };
+        record_bytes_with(&path, stamp, text, Some([4; 32]), Some(&store));
+        assert_eq!(store.judged.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let kept: Vec<_> = store
+            .recorded()
+            .into_iter()
+            .map(|entry| entry.judged_masked)
+            .collect();
+        assert_eq!(kept, if redacts { vec![] } else { vec![Some(0)] });
+        let absent = TrigramQuery::for_anchor_groups(&[&["UNSEEN_IDENTIFIER_QR".to_owned()]])
+            .expect("anchor query");
+        assert!(
+            absent.proven_absent_digest(&path, stamp).is_some(),
+            "the memo proves a miss either way (redacts: {redacts})"
+        );
+    }
+}

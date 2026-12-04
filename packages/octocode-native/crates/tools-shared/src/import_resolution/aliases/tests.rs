@@ -87,6 +87,30 @@ fn c_includes_fall_back_to_a_unique_path_suffix() {
     assert_eq!(context.header_by_suffix("missing.h", "src/server.c"), None);
 }
 
+/// Files of templates and inline bodies (`.inl`, `.ipp`, `.tpp`) are
+/// `#include`d by a path under an include root, as headers are.
+#[test]
+fn c_includes_of_inline_and_template_bodies_resolve_by_path_suffix() {
+    let dir = Fixture::new();
+    let files = [
+        "lib/include/a/vec.inl",
+        "lib/include/a/map.ipp",
+        "lib/include/a/set.tpp",
+        "src/main.cpp",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<BTreeSet<_>>();
+    let context = load(dir.0.as_path(), &files);
+    for spec in ["a/vec.inl", "a/map.ipp", "a/set.tpp"] {
+        assert_eq!(
+            context.header_by_suffix(spec, "src/main.cpp"),
+            Some(format!("lib/include/{spec}")),
+            "{spec}"
+        );
+    }
+}
+
 #[test]
 fn jsonc_comments_and_trailing_commas_are_tolerated() {
     let raw = "{\n // c\n \"a\": \"x//y/*z*/\", /* b */\n \"b\": [1, 2,],\n \"c\": {\"d\": 1,},\n}";

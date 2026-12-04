@@ -2,6 +2,25 @@
 use super::cursor::Cursor;
 use serde_json::Value;
 
+/// The automatic page of a call of `queries` queries that names no
+/// `responseChars`: one automatic page of `per_query` chars per query, so a
+/// batch shares the characters its queries would return as separate calls,
+/// without a turn per query. An explicit `responseChars` is the size of one
+/// reply page, whatever the batch.
+#[must_use]
+pub fn automatic_page(per_query: usize, queries: usize) -> usize {
+    per_query.saturating_mul(queries.max(1))
+}
+
+/// The page an automatic reply bounded by its own requests fills whole
+/// instead of a first page and a cursor (`pages::bounded`): two of its
+/// automatic `page`s. The bound is the page itself: a second page costs a
+/// turn worth more than the page it carries.
+#[must_use]
+pub fn bounded_page(page: usize) -> usize {
+    page.saturating_mul(2)
+}
+
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 pub struct ResponsePageOptions {
     #[serde(rename = "responseChars")]

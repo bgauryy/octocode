@@ -15,6 +15,41 @@ pub(crate) struct SymbolsView {
 /// spans. The outline's lines are the source's own: no whitespace pass,
 /// which would join tokens (`boolean{`, `string,...args`).
 pub(super) fn render_symbols_view(source: &str, path: &str) -> SymbolsView {
+    let (outline, warning) = match declared_outline(source, path) {
+        Ok(SymbolsView { outline, warning }) => (outline, warning),
+        Err(reason)
+            if reason == OutlineUnavailable::UnsupportedLanguage
+                && octocode_runtime_base::content::DocumentFormat::of(
+                    path.split(['?', '#']).next().unwrap_or(path),
+                ) == Some(octocode_runtime_base::content::DocumentFormat::Markdown) =>
+        {
+            (Err(OutlineUnavailable::NoDeclarations), None)
+        }
+        // A data document lists its keys, gutters and spans included.
+        Err(reason) => match super::key_outline::key_outline(source, path) {
+            Some(keys) if keys.text.len() < source.len() => (
+                Ok(keys.text),
+                keys.unparsed.map(|lines| {
+                    let noun = if lines.contains([',', '-']) { "lines" } else { "line" };
+                    format!(
+                        "The parser could not parse {noun} {lines} of this file and resumed after them, so this outline may miss keys or tables there."
+                    )
+                }),
+            ),
+            Some(_) => (Err(OutlineUnavailable::NotSmaller), None),
+            None => (Err(reason), None),
+        },
+    };
+    SymbolsView { outline, warning }
+}
+
+/// The outline of `source`'s declarations, or of a Markdown file's headings,
+/// as the symbols view renders them, with the recovered-parse note; `Err`
+/// says why it has none. A data document's key outline is not one.
+pub(super) fn declared_outline(
+    source: &str,
+    path: &str,
+) -> Result<SymbolsView, OutlineUnavailable> {
     // The one outline every reader shows: astSearch symbols lists this
     // declarations document's rows, this view renders them as source rows.
     // Both projections borrow the document of this request's own parse.
@@ -45,45 +80,19 @@ pub(super) fn render_symbols_view(source: &str, path: &str) -> SymbolsView {
     } else {
         Err(OutlineUnavailable::ParseFailed)
     };
-    let code = |outline: String| {
-        let outline = declaration_ranges(
+    let code = |outline: String| SymbolsView {
+        outline: Ok(declaration_ranges(
             octocode_runtime_base::response::numbered::tab_gutter(&outline),
             declarations,
-        );
-        (
-            Ok(outline),
-            super::block::outline_recovery_warning(declarations, path, &redacted),
-        )
+        )),
+        warning: super::block::outline_recovery_warning(declarations, path, &redacted),
     };
-    let (outline, warning) = match signatures {
-        Ok(outline) => code(outline),
-        Err(reason) => match octocode_runtime_base::content::markdown_heading_outline(source, path) {
-            Some(headings) => code(headings),
-            None
-                if reason == OutlineUnavailable::UnsupportedLanguage
-                    && octocode_runtime_base::content::DocumentFormat::of(
-                        path.split(['?', '#']).next().unwrap_or(path),
-                    ) == Some(octocode_runtime_base::content::DocumentFormat::Markdown) =>
-            {
-                (Err(OutlineUnavailable::NoDeclarations), None)
-            }
-            // A data document lists its keys, gutters and spans included.
-            None => match super::key_outline::key_outline(source, path) {
-                Some(keys) if keys.text.len() < source.len() => (
-                    Ok(keys.text),
-                    keys.unparsed.map(|lines| {
-                        let noun = if lines.contains([',', '-']) { "lines" } else { "line" };
-                        format!(
-                            "The parser could not parse {noun} {lines} of this file and resumed after them, so this outline may miss keys or tables there."
-                        )
-                    }),
-                ),
-                Some(_) => (Err(OutlineUnavailable::NotSmaller), None),
-                None => (Err(reason), None),
-            },
-        },
-    };
-    SymbolsView { outline, warning }
+    match signatures {
+        Ok(outline) => Ok(code(outline)),
+        Err(reason) => octocode_runtime_base::content::markdown_heading_outline(source, path)
+            .map(code)
+            .ok_or(reason),
+    }
 }
 
 /// An outline whose declaration heads carry their line span: the gutter

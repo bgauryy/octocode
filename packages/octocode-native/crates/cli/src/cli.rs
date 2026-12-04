@@ -97,10 +97,11 @@ const ROOT_HELP_HEAD: &str = r#"Route by where the evidence is: this checkout (l
 Which tool, how little to ask for: schema --view flow.
 
 Tools: one JSON envelope: {"queries":[…]}, optionally with "responseChars" (page
-size target; the rest pages, nothing dropped), or {"cursor":"…"} alone. A clasify
-query takes mainGoal (the user's question), background optional. --input FILE|-
-reads the same JSON from a file or stdin; clasify --content - reads one row's text
-from stdin."#;
+size target; the rest pages, nothing dropped), or {"cursor":"…"} alone. One subject
+per call, stated once beside queries or the cursor: "mainGoal" (the user's
+question; clasify's judge reads it) and "reasoning" (why this call). --input
+FILE|- reads the same JSON from a file or stdin; clasify --content - reads one
+row's text from stdin."#;
 
 /// The long root help after the required fields: discovery and output rules.
 const ROOT_HELP_TAIL: &str = r#"Discovery, smallest first: schema <tool> --view variants (operations, required

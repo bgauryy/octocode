@@ -393,7 +393,7 @@ impl Query<'_> {
                 ));
             }
         }
-        if how.filter.kinds.contains(&EdgeKind::Calls) {
+        if how.filter.binds() {
             for weaker in [Confidence::Medium, Confidence::Low] {
                 if weaker <= how.filter.weakest {
                     continue;
@@ -501,8 +501,10 @@ impl Query<'_> {
         let direction = self.flags.direction.unwrap_or(Direction::Out);
         let mut out = path(g, from, to, direction, &filter, self.cancel)?;
         out.value["interpretation"] = json!({"kind":"candidate","conditionCompatibility":"notAssessed","execution":"notObserved"});
-        if filter.kinds.contains(&EdgeKind::Calls) {
+        if filter.binds() {
             out.value["confidence"] = json!(filter.weakest.as_str());
+        }
+        if filter.kinds.contains(&EdgeKind::Calls) {
             out.value["coverage"] = g.coverage(from);
         }
         if out.value["found"] == false {
@@ -577,7 +579,7 @@ impl Query<'_> {
 
 /// What a `hubs` page ranks by: the row value it sorts on, the edge kinds
 /// counted (reversed for a PageRank over outgoing edges), what weights them
-/// and, when calls are among them, the weakest call confidence.
+/// and, when name-bound kinds are among them, the weakest confidence.
 fn ranking(filter: &EdgeFilter, direction: Direction, rank_by: RankBy) -> String {
     let kinds = filter
         .kinds
@@ -593,7 +595,7 @@ fn ranking(filter: &EdgeFilter, direction: Direction, rank_by: RankBy) -> String
         }
         (RankBy::PageRank, _) => format!("pageRank of {kinds} weighted by sites"),
     };
-    if filter.kinds.contains(&EdgeKind::Calls) {
+    if filter.binds() {
         format!("{ranked} (confidence {})", filter.weakest.as_str())
     } else {
         ranked

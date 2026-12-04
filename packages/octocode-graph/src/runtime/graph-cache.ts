@@ -185,7 +185,7 @@ function sourceModules(pkg: string) {
     .filter(
       e =>
         e.isFile() &&
-        /\.ts$/.test(e.name) &&
+        e.name.endsWith('.ts') &&
         !/^(browser|assets)(\/|$)/.test(
           relative(src, e.parentPath).split(sep).join('/')
         )

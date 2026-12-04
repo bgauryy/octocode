@@ -374,6 +374,10 @@ async fn server_command(
     // environment is never read: another caller's server is not started
     // under this process's.
     command.env_clear();
+    let (guard, off) = crate::client::NO_TOOLCHAIN_INSTALL;
+    if !spawn_env.contains_key(guard) {
+        command.env(guard, off);
+    }
     command.envs(&spawn_env);
     Ok(command)
 }

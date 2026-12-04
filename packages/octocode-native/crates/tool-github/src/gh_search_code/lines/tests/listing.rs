@@ -22,6 +22,7 @@ fn every_keyword_line_is_numbered_case_insensitively() {
                 "4\t    await wrap_app(s)".into()
             ],
             matched: vec![2, 4],
+            partial: Vec::new(),
             best: 2,
             total: 2,
             line_count: 4,

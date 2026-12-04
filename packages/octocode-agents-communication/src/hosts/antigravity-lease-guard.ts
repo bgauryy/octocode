@@ -26,7 +26,7 @@ async function input(): Promise<unknown> {
 type Values = Record<string, string | boolean | undefined>;
 function validate(values: Values): asserts values is Record<string, string> {
   for (const key of Object.keys(options)) {
-    if (typeof values[key] !== 'string' || !values[key] || /[\r\n\0]/.test(values[key] as string)) throw Error(`Missing or invalid --${key}`);
+    if (typeof values[key] !== 'string' || !values[key] || /[\r\n\0]/.test(values[key])) throw Error(`Missing or invalid --${key}`);
   }
   for (const key of ['binary', 'workspace', 'database']) if (!isAbsolute(values[key] as string)) throw Error(`--${key} must be absolute`);
 }
@@ -56,7 +56,7 @@ async function guard(values: Values) {
   if (event.agent_id !== undefined && event.agent_id !== null) {
     return deny('File edit blocked: subagents cannot write under the parent communication lease.');
   }
-  const pathField = EDIT_TOOLS[toolName]!;
+  const pathField = EDIT_TOOLS[toolName];
   const rawPath = isObject(toolCall?.args) ? toolCall.args[pathField] : undefined;
   let cwd: string | undefined;
   if (typeof event.cwd === 'string' && event.cwd.trim() !== '') {

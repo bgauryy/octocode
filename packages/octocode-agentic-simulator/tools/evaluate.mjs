@@ -22,13 +22,12 @@ if (!file || flags.some(flag => !['--suite', '--sweep'].includes(flag))) {
       checks: flags.includes('--suite') ? runChecks(sim.flow) : undefined,
       candidates: flags.includes('--sweep') ? sweep(sim.flow) : undefined,
     };
-    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
-    process.exitCode =
-      sim.status !== 'complete'
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    process.exitCode = !report.assessment.accepted
+      ? 1
+      : report.checks?.some(c => c.status === 'review')
         ? 1
-        : report.checks?.some(c => c.status === 'review')
-          ? 1
-          : 0;
+        : 0;
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
     process.exitCode = 2;

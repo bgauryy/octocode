@@ -257,9 +257,10 @@ async fn a_secret_on_a_graphql_read_hit_line_is_redacted_in_the_served_string() 
     static FILES: std::sync::OnceLock<Vec<(&'static str, &'static str)>> =
         std::sync::OnceLock::new();
     let files: &'static [(&'static str, &'static str)] = FILES.get_or_init(|| {
-        let secret: &'static str = Box::leak(
-            format!("fn x() {{}}\nlet alpha = \"ghp_{}\";\n", "Zq7".repeat(12)).into_boxed_str(),
-        );
+        let secret: &'static str = octocode_test_support::kept::<str>(format!(
+            "fn x() {{}}\nlet alpha = \"ghp_{}\";\n",
+            "Zq7".repeat(12)
+        ));
         vec![("app.rs", secret), ("src/a.rs", "// alpha\n")]
     });
     let server = MockServer::builder().start().await;
@@ -342,7 +343,8 @@ async fn a_context_detected_secret_on_a_hit_line_is_redacted_in_the_served_strin
         .expect("sanitized");
     assert!(!bare.contains(VALUE), "the context detector fires: {bare}");
     let files: &'static [(&'static str, &'static str)] = FILES.get_or_init(|| {
-        let text: &'static str = Box::leak(format!("fn x() {{}}\n{line}\n").into_boxed_str());
+        let text: &'static str =
+            octocode_test_support::kept::<str>(format!("fn x() {{}}\n{line}\n"));
         vec![("conf.rs", text)]
     });
     let server = MockServer::builder().start().await;
@@ -393,4 +395,73 @@ async fn a_context_detected_secret_on_a_hit_line_is_redacted_in_the_served_strin
             "{round}: the value is served: {data}"
         );
     }
+}
+
+/// A page shown in a response window reads its first files in one round:
+/// one GraphQL request reads as many files as the first rows a window
+/// shows cost in latency, so ten hits that fit are read in one request, not
+/// in growing batches of three and six (2026-12-04: 4.7–5.8 s cold pages).
+#[tokio::test]
+async fn a_windowed_page_of_ten_hits_is_read_in_one_graphql_request() {
+    static FILES: &[(&str, &str)] = &[
+        ("a0.rs", "fn alpha0() {}\n"),
+        ("a1.rs", "fn alpha1() {}\n"),
+        ("a2.rs", "fn alpha2() {}\n"),
+        ("a3.rs", "fn alpha3() {}\n"),
+        ("a4.rs", "fn alpha4() {}\n"),
+        ("a5.rs", "fn alpha5() {}\n"),
+        ("a6.rs", "fn alpha6() {}\n"),
+        ("a7.rs", "fn alpha7() {}\n"),
+        ("a8.rs", "fn alpha8() {}\n"),
+        ("a9.rs", "fn alpha9() {}\n"),
+    ];
+    let server = MockServer::builder().start().await;
+    let items = FILES
+        .iter()
+        .map(|(file, _)| {
+            json!({"name": file, "path": file, "sha": oid(file),
+                   "html_url": format!("https://github.com/a/b/blob/{SHA}/{file}"),
+                   "repository": {"full_name": "a/b", "html_url": "https://x", "url": "https://x"}})
+        })
+        .collect::<Vec<_>>();
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/code"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"total_count": FILES.len(), "incomplete_results": false, "items": items}),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(graphql_files(FILES))
+        .mount(&server)
+        .await;
+    let provider = keeping_provider(&server);
+    let query: GhSearchCodeQuery =
+        serde_json::from_value(json!({"owner": "a", "repo": "b", "keywords": ["alpha"]}))
+            .expect("query");
+    let context = default_context();
+    let out = super::super::run(
+        &provider,
+        &query,
+        Ok(&context),
+        &Passthrough,
+        &octocode_runtime_base::policy::discovery::is_sensitive_repository_file,
+        Some(100_000),
+    )
+    .await
+    .expect("a page");
+    assert_eq!(paths_of(&out).len(), FILES.len(), "{}", out.data);
+    let asked = server.received_requests().await.expect("recorded");
+    let per_kind = |kind: &str| {
+        asked
+            .iter()
+            .filter(|request| request.url.path() == kind)
+            .count()
+    };
+    assert_eq!(
+        (per_kind("/api/v3/search/code"), per_kind("/api/graphql")),
+        (1, 1),
+        "one search and one read round: {asked:?}"
+    );
 }

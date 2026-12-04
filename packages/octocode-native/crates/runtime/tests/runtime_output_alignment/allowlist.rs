@@ -48,14 +48,13 @@ const UNRANKED: &[&str] = &[
     "B5 stated once | securityCheck | advisories[].database",
 ];
 
-/// Equal to a request value by design or by the fixture, and kept: a listing
-/// group's `dir` is the one split path form; the recorded repository's owner
-/// wrote its commits; the language-server double answers in the file asked
-/// about, and a references answer lists the declaration at the anchor line
-/// (`displayRange.startLine` before, which this check did not read). An entry
-/// leaves only when its fixture or the listing shape changes.
+/// Equal to a request value by design or by the fixture, and kept: the
+/// recorded repository's owner wrote its commits; the language-server double
+/// answers in the file asked about, and a references answer lists the
+/// declaration at the anchor line (`displayRange.startLine` before, which
+/// this check did not read). An entry leaves only when its fixture or the
+/// listing shape changes.
 const KEPT: &[&str] = &[
-    "B4 echo | structureSearch | files[].dir <- request path",
     "B4 echo | ghGetHistoryItem | author.login <- request owner",
     "B4 echo | lspSearch | files[].path <- request path",
     "B4 echo | lspSearch | files[].matches[].line <- request line",

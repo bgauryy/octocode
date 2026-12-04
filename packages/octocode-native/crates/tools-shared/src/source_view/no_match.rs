@@ -21,6 +21,11 @@ pub fn masked_unsearched(masked: usize) -> String {
     format!("{values} (maskedSpans) {verb} never searched")
 }
 
+/// The clause a minified read's miss adds: the patterns ran on the exact
+/// source, so `view: content` would select no more.
+pub(super) const UNMINIFIED_SEARCHED: &str =
+    "The unminified source was searched: view: content matches nothing more.";
+
 /// A matchString that selected no line: an empty row with its one hint and
 /// at most one call, the first cause that explains the miss. In order: the
 /// same read ignoring case, when that selects lines; the same read without
@@ -46,9 +51,7 @@ pub(super) fn no_match(q: &LocalFetchQuery, source: &Source<'_>) -> LocalFetchRe
         let count = insensitive_match_count(q, &source.text, &written);
         (count > 0).then(|| {
             let mut query = q.clone();
-            if let Some(matched) = local_fetch_query::matched_mut(&mut query) {
-                matched.case_mode = CaseMode::Insensitive;
-            }
+            local_fetch_query::set_case_mode(&mut query, CaseMode::Insensitive);
             let hint = format!(
                 "No case-sensitive match; {} ignoring case: the related[] call reads them.",
                 lines(count)
@@ -147,6 +150,13 @@ pub(super) fn no_match(q: &LocalFetchQuery, source: &Source<'_>) -> LocalFetchRe
             || (format!("{absent}."), None),
             |(hint, next)| (hint, Some(next)),
         );
+    // A minified read searched the exact source: rereading it unminified
+    // finds nothing more, so the hint says so.
+    let hint = if local_fetch_query::view(q) == octocode_contract_types::ReadView::Compact {
+        format!("{hint} {UNMINIFIED_SEARCHED}")
+    } else {
+        hint
+    };
     LocalFetchResult {
         path: local_fetch_query::path(q).to_owned(),
         source_sha256: Some(source.sha256.clone()),
@@ -304,9 +314,7 @@ fn insensitive_match_count(
         return 0;
     }
     let mut insensitive = q.clone();
-    if let Some(matched) = local_fetch_query::matched_mut(&mut insensitive) {
-        matched.case_mode = CaseMode::Insensitive;
-    }
+    local_fetch_query::set_case_mode(&mut insensitive, CaseMode::Insensitive);
     super::extraction::extract(&insensitive, text, written)
         .ok()
         .and_then(|extraction| extraction.count)

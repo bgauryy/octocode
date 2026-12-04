@@ -405,7 +405,9 @@ fn long_declaration_content_is_cut_to_the_page_and_the_rest_is_one_read() {
             octocode_runtime_base::id::ToolId::LocalFetch,
             &rest["input"]["queries"][0]
         ),
-        octocode_contract_types::ReadView::Content
+        // The rest is a read that leaves `view` out: the default minify
+        // setting's.
+        octocode_tools_shared::test_support::default_read_view()
     );
     let short = "a\nb\nc";
     let mut small =
@@ -489,4 +491,216 @@ fn syntax_kinds_speak_the_lsp_symbol_kind_vocabulary() {
         );
     }
     assert_eq!(wire_kind("trait"), "interface");
+}
+
+/// An outline three declarations deep: classes `A` (a method, and a class
+/// `Inner` holding a method and a field) and `B` (a method), and a
+/// function `f`.
+fn nested_outline() -> serde_json::Value {
+    fn symbol(
+        name: &str,
+        kind: u64,
+        (start, end): (u64, u64),
+        children: Vec<serde_json::Value>,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "name": name,
+            "kind": kind,
+            "range": {"start": {"line": start, "character": 0}, "end": {"line": end, "character": 1}},
+            "selectionRange": {"start": {"line": start, "character": 6}, "end": {"line": start, "character": 7}},
+            "children": children
+        })
+    }
+    serde_json::json!([
+        symbol(
+            "A",
+            5,
+            (0, 20),
+            vec![
+                symbol("one", 6, (1, 3), vec![]),
+                symbol(
+                    "Inner",
+                    5,
+                    (4, 10),
+                    vec![
+                        symbol("deep", 6, (5, 7), vec![]),
+                        symbol("deeper", 8, (8, 8), vec![])
+                    ]
+                ),
+            ]
+        ),
+        symbol("B", 5, (21, 30), vec![symbol("two", 6, (22, 24), vec![])]),
+        symbol("f", 12, (31, 33), vec![]),
+    ])
+}
+
+/// Every page of a `documentSymbols` outline of `raw`, followed through
+/// `next`.
+fn outline_pages(mut query: LspSearchQuery, raw: &serde_json::Value) -> Vec<serde_json::Value> {
+    let mut pages = Vec::new();
+    loop {
+        let row = items_payload(&query, "documentSymbols", raw.clone(), TEST_BUDGET);
+        octocode_runtime_base::contracts::validate_output("lspSearch", &public_row(&row))
+            .expect("outline page satisfies the output contract");
+        let next = row.pointer("/next/nextPage/input/queries/0").cloned();
+        pages.push(row);
+        match next {
+            Some(next) => query = serde_json::from_value(next).expect("executable next page"),
+            None => return pages,
+        }
+        assert!(pages.len() <= 16, "the walk ends");
+    }
+}
+
+/// Each declaration of `rows` once, as `(symbolName, line)`, members after
+/// their holder.
+fn declared(rows: &serde_json::Value) -> Vec<(String, u64)> {
+    octocode_runtime_base::response::symbol_outline::flatten_members(rows.as_array().expect("rows"))
+        .iter()
+        .map(|row| {
+            (
+                row["symbolName"].as_str().expect("name").to_owned(),
+                row["line"].as_u64().expect("line"),
+            )
+        })
+        .collect()
+}
+
+/// How deep `rows` nest: 1 for rows without members.
+fn nesting(rows: &serde_json::Value) -> usize {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| 1 + row.get("members").map_or(0, nesting))
+        .max()
+        .unwrap_or(0)
+}
+
+/// `maxDepth` serves the declarations at most that deep first, each at the
+/// bound counting the members it leaves out; the later pages of the same
+/// walk list those members, each once, naming its holder. A walk of every
+/// page lists every declaration of the whole outline exactly once; a depth
+/// past the outline's own, like none, changes nothing.
+#[test]
+fn max_depth_serves_the_shallow_outline_first_and_every_member_through_next() {
+    let raw = nested_outline();
+    let ask = |max_depth: Option<u64>, limit: Option<u64>| {
+        let mut asked =
+            serde_json::json!({"operation": "documentSymbols", "path": "file:///repo/src/a.ts"});
+        if let Some(depth) = max_depth {
+            asked["maxDepth"] = serde_json::json!(depth);
+        }
+        if let Some(limit) = limit {
+            asked["limit"] = serde_json::json!(limit);
+        }
+        serde_json::from_value::<LspSearchQuery>(asked).expect("documentSymbols query")
+    };
+    let whole = outline_pages(ask(None, None), &raw);
+    let [whole] = whole.as_slice() else {
+        panic!("one page: {whole:?}");
+    };
+    let everything = declared(&whole["symbols"]);
+    let deepest = nesting(&whole["symbols"]);
+    for limit in [None, Some(1)] {
+        // Past the outline's own depth, like none, nothing changes but the
+        // query its continuations repeat.
+        let rows = |pages: Vec<serde_json::Value>| {
+            pages
+                .into_iter()
+                .map(|mut page| {
+                    page.as_object_mut().expect("row").shift_remove("next");
+                    page
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(outline_pages(
+                ask(Some(u64::try_from(deepest).expect("depth")), limit),
+                &raw
+            )),
+            rows(outline_pages(ask(None, limit), &raw)),
+            "{limit:?}"
+        );
+        for depth in 1..deepest {
+            let pages = outline_pages(ask(Some(u64::try_from(depth).expect("depth")), limit), &raw);
+            let mut listed = pages
+                .iter()
+                .flat_map(|page| declared(&page["symbols"]))
+                .collect::<Vec<_>>();
+            listed.sort();
+            let mut expected = everything.clone();
+            expected.sort();
+            assert_eq!(listed, expected, "maxDepth {depth} {limit:?}: {pages:?}");
+            // The shallow outline comes first, whole, then the members.
+            let shallow = pages
+                .iter()
+                .take_while(|page| {
+                    page["symbols"]
+                        .as_array()
+                        .expect("rows")
+                        .iter()
+                        .all(|row| row.get("parent").is_none())
+                })
+                .collect::<Vec<_>>();
+            assert!(!shallow.is_empty(), "{pages:?}");
+            for page in &shallow {
+                assert!(
+                    nesting(&page["symbols"]) <= depth,
+                    "maxDepth {depth}: {page}"
+                );
+                assert_eq!(page["pagination"]["total"], everything.len(), "{page}");
+            }
+            let below = &pages[shallow.len()..];
+            assert!(
+                !below.is_empty(),
+                "maxDepth {depth} leaves members: {pages:?}"
+            );
+            for page in below {
+                for row in page["symbols"].as_array().expect("rows") {
+                    assert!(
+                        row.get("parent").is_some() && row.get("parentLine").is_some(),
+                        "a member below maxDepth names its holder: {page}"
+                    );
+                }
+            }
+            // Each declaration at the bound counts what it leaves out.
+            let warned = shallow
+                .iter()
+                .flat_map(|page| page["warnings"].as_array().into_iter().flatten())
+                .filter_map(serde_json::Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n");
+            for page in &shallow {
+                let mut at_bound = page["symbols"].clone();
+                for _ in 1..depth {
+                    at_bound = serde_json::Value::Array(
+                        at_bound
+                            .as_array()
+                            .expect("rows")
+                            .iter()
+                            .flat_map(|row| row["members"].as_array().cloned().unwrap_or_default())
+                            .collect(),
+                    );
+                }
+                for row in at_bound.as_array().expect("rows") {
+                    let (name, line) = (
+                        row["symbolName"].as_str().expect("name"),
+                        row["line"].as_u64().expect("line"),
+                    );
+                    let left = below
+                        .iter()
+                        .flat_map(|page| page["symbols"].as_array().cloned().unwrap_or_default())
+                        .filter(|member| member["parent"] == name && member["parentLine"] == line)
+                        .map(|member| declared(&serde_json::json!([member])).len())
+                        .sum::<usize>();
+                    if left > 0 {
+                        assert!(
+                            warned.contains(&format!("{name} (line {line}): {left}")),
+                            "maxDepth {depth}: {name} counts {left}: {warned}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

@@ -87,7 +87,16 @@ impl Request<'_> {
         if lsp_search_query::snapshot(query).is_none()
             && continuations::declares_continuation(&mut row)?
         {
-            seal_scope_revision(query, &site.scope, Some(&document), started, self.cancel).await?;
+            // The syntax answer parsed this very text.
+            seal_scope_revision(
+                query,
+                &site.scope,
+                Some(&document),
+                Some(&site.file.path),
+                started,
+                self.cancel,
+            )
+            .await?;
         }
         Ok(row)
     }

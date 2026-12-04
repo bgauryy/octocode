@@ -51,6 +51,7 @@ async fn answer(http: &RouteHttp, query: Value) -> Result<Value, ArtifactError> 
             config: &default_config(),
             github: None,
             osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
             share: &crate::artifact::CallShare::new(),
         },
     )
@@ -2124,18 +2125,17 @@ fn a_lead_another_lead_already_holds_is_dropped() {
         "GHSA-r5fr-rjxr-66jc",
         "GHSA-xxjr-mmjv-4gpg",
     ];
-    let brief = serde_json::Map::new();
     for narrower_first in [false, true] {
         let mut data = json_fixture(r#"{"answer": "lodash@4.17.15 is affected."}"#);
         if narrower_first {
-            super::answer::advisory_calls(&mut data, "globalAdvisories", &ids[3..], &brief, false);
-            super::answer::advisory_calls(&mut data, "readWhole", &ids, &brief, false);
+            super::answer::advisory_calls(&mut data, "globalAdvisories", &ids[3..], false);
+            super::answer::advisory_calls(&mut data, "readWhole", &ids, false);
         } else {
-            super::answer::advisory_calls(&mut data, "readWhole", &ids, &brief, false);
-            super::answer::advisory_calls(&mut data, "globalAdvisories", &ids[3..], &brief, false);
+            super::answer::advisory_calls(&mut data, "readWhole", &ids, false);
+            super::answer::advisory_calls(&mut data, "globalAdvisories", &ids[3..], false);
         }
         // A lead asking an id no other lead asks stays.
-        super::answer::advisory_calls(&mut data, "other", &["GHSA-8p5q-j9m2-g8wr"], &brief, false);
+        super::answer::advisory_calls(&mut data, "other", &["GHSA-8p5q-j9m2-g8wr"], false);
         octocode_runtime_base::response::result::finish_calls(&mut data);
         let asked = data["related"]
             .as_array()
@@ -2409,6 +2409,7 @@ async fn follow_aliases_caps_in_flight_osv_gets_at_eight_and_preserves_order() {
             config: &config,
             github: None,
             osv_api: &osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
             share: &share,
         },
     )

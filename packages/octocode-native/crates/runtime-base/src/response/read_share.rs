@@ -1,8 +1,9 @@
 //! Source line pages share one response window. Each source row is first
 //! read with an equal share of what the envelope leaves ([`row_window`]), and
 //! the reader cuts its line page so the whole row, as published, fits that
-//! share: it counts each line as it renders (`LineBudget::rendered`: JSON
-//! escaping, UTF-16 and the gutter), measures the row's skeleton
+//! share: it counts each line as it publishes (`LineBudget::rendered`: JSON
+//! escaping, UTF-16, its own line's gutter and a window separator as one
+//! `--` line, [`super::numbered::row_units`]), measures the row's skeleton
 //! ([`published_chars`]) and cuts again when the row is wider. A byte page, a
 //! one-line page or a completed ranked row without a replay plan remains
 //! indivisible; one source line may itself exceed the share.
@@ -20,19 +21,16 @@ use serde_json::{Value, json};
 
 /// The response chars each row of a `tool` call of `rows` rows may take
 /// from a `page`-char response: an equal share of what the envelope leaves
-/// when the rows read sources (their readers fit the share exactly).
+/// (the tools that cut their own windows fit the share exactly, as the row
+/// publishes).
 pub fn row_window(tool: ToolId, page: usize, rows: usize) -> usize {
     (rows_room(tool, page, rows) / rows.max(1)).max(1)
 }
 
 /// The response chars the `rows` rows of a `tool` call share of a
-/// `page`-char response: what the envelope leaves when the rows read sources.
+/// `page`-char response: what the envelope around their `data` leaves.
 pub fn rows_room(tool: ToolId, page: usize, rows: usize) -> usize {
-    if tool.reads_source() {
-        page.saturating_sub(frame_chars(tool, rows))
-    } else {
-        page
-    }
+    page.saturating_sub(frame_chars(tool, rows))
 }
 
 /// Whether the rows of one `tool` call fill the response page together
@@ -157,6 +155,48 @@ pub fn published_chars(row: &Value) -> Published {
         row: utf16_units(data).unwrap_or(0) + walk,
         text: data["content"].as_str().map_or(0, string_body_units),
     }
+}
+
+/// Response chars a source read's published row ([`published_chars`])
+/// loses when a fresh request's first page drops the members that repeat
+/// its `query` ([`super::pages::drop_echoes`]): the room its rows take
+/// beside their share on that page, counted in the unit they fill it in.
+#[must_use]
+pub fn echo_chars(tool: ToolId, row: &Value, query: &Value) -> usize {
+    super::pages::without_echoes(tool, row, query).map_or(0, |kept| {
+        published_chars(row)
+            .row
+            .saturating_sub(published_chars(&kept).row)
+    })
+}
+
+/// Response chars of `tool`'s native result row `row` (its `data`) once
+/// published, as the response pager counts it: its guidance kept as its
+/// type keeps it, its notices placed, its source lines numbered, what its hoist plan states once stated
+/// ([`super::hoist::apply_on`]), its blocks published, each call it
+/// continues by naming the cursor publication issues for it, and its own
+/// page walk stated as the reply's `next`. The one measure a tool that cuts
+/// its own windows fits its row's share with: a window counted in any other
+/// unit splits a row the page holds, or cuts one short.
+pub fn published_row_chars(tool: ToolId, row: &Value) -> usize {
+    let mut staged =
+        json!({"results":[super::rows::result_row(0, row.clone(), row["status"].as_str())]});
+    // The row's guidance as its type keeps it: an evidence row's hints and
+    // advisory leads go, and no producer's mark is served.
+    super::workflow_lead::retain_guidance(tool, &mut staged, &Value::Null);
+    super::notices::place(&mut staged, "results");
+    let data = &mut staged["results"][0]["data"];
+    if tool.reads_source() {
+        super::numbered::number_read_row(data);
+    }
+    if let Some(data) = data.as_object_mut() {
+        super::hoist::apply_on(tool, data);
+    }
+    super::pages::publish_rows(&mut staged);
+    let data = &mut staged["results"][0]["data"];
+    as_cursors(data);
+    let walk = extract_linear_walk_chars(data);
+    utf16_units(data).unwrap_or(0) + walk
 }
 
 /// Remove the row's own page walk (`next.nextPage`) and return the UTF-16

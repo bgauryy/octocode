@@ -297,6 +297,11 @@ async fn hierarchy_walk_collects_per_node_failures_and_skips_out_of_policy_nodes
     let walk = walk(&graph, 2).await;
     assert!(walk.edges.is_empty());
     assert_eq!(walk.out_of_policy, 2);
+    assert_eq!(
+        walk.withheld_files.iter().collect::<Vec<_>>(),
+        ["file:///etc/hosts"],
+        "a withheld citation is kept for the removal proof"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

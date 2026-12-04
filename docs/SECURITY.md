@@ -9,7 +9,7 @@ Octocode runs on your machine. The CLI and MCP server share one set of path, cre
 | Local file search, reads and graph builds | Files are processed locally. Graph snapshots go to the configured directory. |
 | GitHub search, read, history, clone | GitHub or your Enterprise host, with that host's credential |
 | Package lookup | The package registry and its source host |
-| `securityCheck` | OSV, GitHub, public registries. [Advisory egress](#advisory-egress) |
+| `securityCheck` | OSV, GitHub, public registries; deps.dev for a public repository's OpenSSF Scorecard. [Advisory egress](#advisory-egress) |
 | `clasify` | The classification provider; for a `url` source, also that page's host. [Classification egress](#classification-egress) |
 
 ### Preview an outbound query
@@ -37,7 +37,7 @@ Language servers can run project code, so use them only on projects you trust. C
 
 ## Classification egress
 
-Listing catalog tools sends nothing. A `clasify` call sends questions, context (a `clasify` row's `mainGoal` and `background`, never its `reasoning`) and selected evidence to the provider, after access and redaction checks. The default provider is TypeSafe at `https://api.typesafe.ai` (model `jev-latest`); set `OCTOCODE_TYPESAFE_HOST` and `OCTOCODE_TYPESAFE_KEY` in home or process configuration, then restart MCP. URL captures fetch a public HTTPS page with no stored credential. PNG and JPEG pixels are not text-redacted: treat a sent image as disclosed. [Classification guide](OCTOCODE_CLASIFY.md)
+Listing catalog tools sends nothing. A `clasify` call sends questions, context (the call's `mainGoal` and a `clasify` row's `background`, never `reasoning`) and selected evidence to the provider, after access and redaction checks. The default provider is TypeSafe at `https://api.typesafe.ai` (model `jev-latest`); set `OCTOCODE_TYPESAFE_HOST` and `OCTOCODE_TYPESAFE_KEY` in home or process configuration, then restart MCP. URL captures fetch a public HTTPS page with no stored credential. PNG and JPEG pixels are not text-redacted: treat a sent image as disclosed. [Classification guide](OCTOCODE_CLASIFY.md)
 
 ## Advisory egress
 
@@ -45,9 +45,9 @@ Listing catalog tools sends nothing. A `clasify` call sends questions, context (
 
 | Operation | What is sent |
 |---|---|
-| `package` | OSV receives the name and version when supplied, including names missing from a registry. The registry and GitHub can also receive the package coordinates; for npm, the downloads API receives the name and similar names for a lookalike check. |
+| `package` | OSV receives the name and version when supplied, including names missing from a registry. The registry and GitHub can also receive the package coordinates; for npm, the downloads API receives the name and similar names for a lookalike check. deps.dev (`api.deps.dev`) receives `github.com/owner/name` of the source repository the registry names, only after GitHub identifies it as public. |
 | `url` | Octocode reads coordinates from a registry page, package URL (purl) or GitHub advisory, repository or commit URL, then sends what the matching operation in this table sends. |
-| `repository` | GitHub gets `owner/name`; OSV gets advisory IDs only after GitHub identifies the repository as public |
+| `repository` | GitHub gets `owner/name`; after GitHub identifies the repository as public, OSV gets its advisory IDs and deps.dev (`api.deps.dev`) gets `github.com/owner/name` for its OpenSSF Scorecard |
 | `commit` | OSV receives the full hash. Use a public commit. When you supply a repository, GitHub also receives the repository and hash. |
 | `advisory` | OSV gets the ID; for a GHSA, GitHub also gets the ID and any repository given |
 

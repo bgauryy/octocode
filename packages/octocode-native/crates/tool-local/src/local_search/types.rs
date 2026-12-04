@@ -157,6 +157,9 @@ pub struct SearchFile {
     /// order.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub sorted_at: Option<SortedAt>,
+    /// `view: "relevance"`: the file's score and each word's share of it.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub ranked: Option<Ranked>,
     /// JSON and TOML files: each hit line's key path (`matchKeys`).
     #[serde(
         rename = "matchKeys",
@@ -190,6 +193,14 @@ pub struct SearchFile {
     /// read of it ends. Never serialized.
     #[serde(skip)]
     pub(crate) lines: Option<u32>,
+}
+
+/// A ranked file's BM25 score (`score`) and each question word's share of it
+/// (`terms`, in question order), to three decimals.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Ranked {
+    pub score: f64,
+    pub terms: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A file's time under the key its sort ranked it by: one member, the key
@@ -274,10 +285,6 @@ pub struct LocalSearchResult {
     pub status: SearchStatus,
     #[serde(flatten)]
     pub stats: SearchStats,
-    /// `unique: "countAll"`: each matched value once over the whole scan,
-    /// its occurrences and the files holding it, most frequent first.
-    #[serde(rename = "uniqueValues", skip_serializing_if = "Option::is_none")]
-    pub unique_values: Option<Vec<super::tally::UniqueValue>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SearchFile>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -161,7 +161,7 @@ fn files_past_the_scan_window_continue_to_every_entry() {
             let query = &lead["input"]["queries"][0];
             query
                 .get("scanOffset")
-                .filter(|_| query.get("page").is_none())
+                .filter(|_| query.get("rowOffset").is_none())
                 .cloned()
         })
         .collect::<Vec<_>>();
@@ -259,10 +259,10 @@ fn a_window_offers_at_most_one_walk_continuation() {
                 TimeWindow::Paused,
             ] {
                 for requested in [10, maximum] {
-                    for total_pages in [1, 2] {
+                    for end in [requested, requested / 2] {
                         let cut = Cut {
-                            page: 1,
-                            total_pages,
+                            offset: 0,
+                            end,
                             total: requested,
                             requested,
                             available: requested + usize::from(limit_cut),
@@ -291,7 +291,7 @@ fn a_window_offers_at_most_one_walk_continuation() {
                         let lead = out["next"]
                             .get("nextPage")
                             .map(|lead| &lead["input"]["queries"][0])
-                            .filter(|query| query.get("page").is_none())
+                            .filter(|query| query.get("rowOffset").is_none())
                             .map(kind);
                         let expected = cut.walk_lead().map(|lead| match lead {
                             Move::Resume { .. } => "resume",
@@ -299,7 +299,7 @@ fn a_window_offers_at_most_one_walk_continuation() {
                             Move::Page { .. } => panic!("a walk lead never pages"),
                         });
                         assert_eq!(lead, expected, "{out}");
-                        if total_pages > 1 {
+                        if end < requested {
                             assert!(lead.is_none(), "the window's own pages first: {out}");
                         } else if limit_cut && time_cut.is_none() {
                             assert_eq!(lead, Some("window"), "{out}");

@@ -586,10 +586,10 @@ describe('open.cookies, script, open/launch/proxy/flow/tabs/helper, and typed pl
   });
 
   test('waitCondition fast-fails under 1500ms on closed dialog or virtualized grid instead of 8000ms timeout', async () => {
-    for (const [kind, probe] of [
-      [
-        'closed <dialog>',
-        {
+    for (const { kind, probe } of [
+      {
+        kind: 'closed <dialog>',
+        probe: {
           ready: true,
           complete: true,
           url: 'https://example.test/app',
@@ -599,10 +599,10 @@ describe('open.cookies, script, open/launch/proxy/flow/tabs/helper, and typed pl
           hasVirtualizedGrid: false,
           matched: false,
         },
-      ],
-      [
-        'virtualized grid',
-        {
+      },
+      {
+        kind: 'virtualized grid',
+        probe: {
           ready: true,
           complete: true,
           url: 'https://example.test/grid',
@@ -612,7 +612,7 @@ describe('open.cookies, script, open/launch/proxy/flow/tabs/helper, and typed pl
           hasVirtualizedGrid: true,
           matched: false,
         },
-      ],
+      },
     ]) {
       const t0 = Date.now();
       await assert.rejects(

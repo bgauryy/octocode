@@ -7,7 +7,10 @@ function fanout(count) {
   return {
     version: 1,
     name: 'Scale accounting',
-    agents: Array.from({ length: count }, (_, i) => ({ id: `a${i}` })),
+    agents: Array.from({ length: count }, (_, i) => ({
+      id: `a${i}`,
+      grants: ['localRead'],
+    })),
     nodes: Array.from({ length: count }, (_, i) => [
       {
         id: `read${i}`,
@@ -42,6 +45,40 @@ function fanout(count) {
     },
   };
 }
+
+test('high-fan-in verification has declared report size instead of per-fact synthetic growth', () => {
+  const count = 512;
+  const sim = new Simulator({
+    version: 1,
+    name: 'High fan-in verification',
+    agents: [{ id: 'lead', grants: ['localRead'] }],
+    nodes: [
+      ...Array.from({ length: count }, (_, index) => ({
+        id: `read${index}`,
+        type: 'tool',
+        agent: 'lead',
+        tokens: 1,
+        evidence: [`fact${index}`],
+        duration: 1,
+      })),
+      {
+        id: 'verify-all',
+        type: 'verify',
+        agent: 'lead',
+        requires: Array.from({ length: count }, (_, index) => `fact${index}`),
+        after: Array.from({ length: count }, (_, index) => `read${index}`),
+        reportTokens: 240,
+      },
+    ],
+  }).run();
+  assert.equal(sim.status, 'complete');
+  assert.equal(sim.verified.size, count);
+  assert.equal(
+    sim.agents.get('lead').blocks.find(block => block.kind === 'verification')
+      .tokens,
+    240
+  );
+});
 
 test('1000 agents complete 3000 tasks with exact billing and change-only context history', () => {
   const start = performance.now();

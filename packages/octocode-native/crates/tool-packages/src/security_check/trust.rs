@@ -62,6 +62,9 @@ pub(super) struct Trust {
     /// The first page states every trust fact; the last page of a resumed walk
     /// states only the advisory comparison, as the first page said the rest.
     first_page: bool,
+    /// deps.dev's OpenSSF Scorecard of the stated repository, read on the
+    /// first page once that repository is known ([`Self::scorecard_of`]).
+    scorecard: Option<super::scorecard::Scorecard>,
 }
 
 /// The repository the registry's latest release names, when GitHub lacks the
@@ -119,6 +122,7 @@ pub(super) async fn read(registered: Registered, confirmed: &Confirmed, net: &Ne
         successor: None,
         advisories,
         first_page: true,
+        scorecard: None,
     }
 }
 
@@ -245,6 +249,26 @@ impl Trust {
             read,
             status,
         });
+    }
+
+    /// The repository whose Scorecard the first page states: the one the row
+    /// states, once GitHub described it. `None`: no repository to score, or a
+    /// later page, which states no trust fact.
+    pub(super) fn scorecard_of(&self) -> Option<repository::RepoFacts> {
+        let Repo::Github { read, status } = &self.repo else {
+            return None;
+        };
+        match self.stated_read(read, status).0 {
+            RepoRead::Found(facts) | RepoRead::Moved(facts) if self.first_page => {
+                Some(facts.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The Scorecard read for [`Self::scorecard_of`]'s repository.
+    pub(super) fn scored(&mut self, scorecard: super::scorecard::Scorecard) {
+        self.scorecard = Some(scorecard);
     }
 
     /// The repository read the row states: the latest release's, once GitHub
@@ -394,7 +418,7 @@ impl Trust {
     }
 
     /// Adds `cautions`, `repository` and the GitHub `sources[]` entry.
-    pub(super) fn apply(&self, data: &mut Value, brief: &Map<String, Value>) {
+    pub(super) fn apply(&self, data: &mut Value) {
         let Ok(contract) = security_contract() else {
             return;
         };
@@ -423,7 +447,7 @@ impl Trust {
                 }
                 let mut entry = github_source(read, status, &today);
                 if let Some(listing) = &self.advisories {
-                    listed(data, &mut entry, listing, read, brief);
+                    listed(data, &mut entry, listing, read);
                     self.name_compared(data, listing);
                 }
                 source = Some(entry);
@@ -458,6 +482,9 @@ impl Trust {
                 None => data["sources"] = json!([source]),
             }
         }
+        if whole && let Some(scorecard) = &self.scorecard {
+            scorecard.apply(data, &today);
+        }
         if let Repo::Github { read, .. } = &self.repo
             && let RepoRead::Failed(failure) = &**read
         {
@@ -483,13 +510,7 @@ impl Trust {
 }
 
 /// What the GitHub entry and the row say of the repository's advisory list.
-fn listed(
-    data: &mut Value,
-    entry: &mut Value,
-    listing: &Listing,
-    read: &RepoRead,
-    brief: &Map<String, Value>,
-) {
+fn listed(data: &mut Value, entry: &mut Value, listing: &Listing, read: &RepoRead) {
     let (RepoRead::Found(facts) | RepoRead::Moved(facts)) = read else {
         return;
     };
@@ -507,7 +528,7 @@ fn listed(
         entry["facts"]["repositoryAdvisories"] = json!(listing.others);
         // Ids only here: the repository row lists each with its summary,
         // severity and fixes.
-        let mut row = brief.clone();
+        let mut row = Map::new();
         row.insert("operation".into(), json!("repository"));
         repository::name_in(&mut row, &facts.owner, &facts.name);
         data["calls"]["repositoryAdvisories"] = Continuation::related_input(
@@ -530,7 +551,7 @@ fn listed(
                 ids.join(", ")
             )],
         );
-        let mut row = brief.clone();
+        let mut row = Map::new();
         row.insert("operation".into(), json!("repository"));
         repository::name_in(&mut row, &facts.owner, &facts.name);
         // Uncompared advisories are named here and read only there.

@@ -62,3 +62,18 @@ fn manifests_yield_components_dependencies_and_entries() {
         Some("app")
     );
 }
+
+/// C++ module interface units (`.cppm`, `.ixx`) are compiled, as `.cpp` is:
+/// each is a root. Files of templates and inline bodies (`.inl`, `.ipp`,
+/// `.tpp`) are `#include`d, so none is a root by its extension.
+#[test]
+fn cpp_module_units_are_roots_and_included_bodies_are_not() {
+    let mains = BTreeSet::new();
+    let rule = |file: &str| entries::convention_rule(file, &mains, SourceMarks::default());
+    for unit in ["src/a.cpp", "src/m.cppm", "src/m.ixx"] {
+        assert_eq!(rule(unit), Some("compilation unit"), "{unit}");
+    }
+    for included in ["src/a.inl", "src/a.ipp", "src/a.tpp", "src/a.hpp"] {
+        assert_eq!(rule(included), None, "{included}");
+    }
+}

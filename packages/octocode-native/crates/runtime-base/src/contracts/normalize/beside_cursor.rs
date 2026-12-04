@@ -7,7 +7,8 @@
 //! to refuse, led by the fields that refuse it, and the refusal can name what
 //! the cursor holds. A private progress field
 //! ([`crate::contracts::state_fields`]) is never compared: only the issued
-//! cursor supplies one.
+//! cursor supplies one. The call's brief (`mainGoal`, `reasoning`) is the
+//! continuing call's own and passes as sent.
 
 use serde_json::{Map, Value};
 
@@ -50,9 +51,15 @@ pub fn read_beside_cursor(tool_name: &str, input: &mut Value, saved: &Value) -> 
     if !request.get("cursor").is_some_and(Value::is_string) {
         return BesideCursor::AsSent;
     }
+    // The brief is the continuing call's own, not its query's: it stays as
+    // sent and is compared with nothing.
     let beside: Vec<String> = request
         .keys()
-        .filter(|field| *field != "cursor" && *field != PAGE_SIZE)
+        .filter(|field| {
+            *field != "cursor"
+                && *field != PAGE_SIZE
+                && !crate::contracts::BRIEF_FIELDS.contains(&field.as_str())
+        })
         .cloned()
         .collect();
     if beside.is_empty() {

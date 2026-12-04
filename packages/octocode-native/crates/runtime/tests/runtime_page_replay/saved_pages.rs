@@ -1,6 +1,6 @@
 //! Saved pages bind the complete request and security boundary; lost storage never silently reacquires evidence.
 
-use super::lines;
+use super::{line_count, lines};
 use crate::support::{self, Run as _, Workspace};
 use octocode_contract_types::ErrorCode;
 use octocode_test_support::json_fixture;
@@ -128,7 +128,7 @@ async fn failed_snapshot_retention_returns_complete_result_without_display_next(
             .as_array()
             .expect("complete match array")
             .len(),
-        200
+        line_count()
     );
     runtime.close().await;
 }

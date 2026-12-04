@@ -138,13 +138,17 @@ pub async fn locations(
     security: &octocode_runtime_base::security::ContentSecurity,
 ) -> Value {
     salted_locations(
-        query, sources, kind, provider, snippets, None, budget, security,
+        query, sources, kind, provider, snippets, None, budget, security, None,
     )
     .await
 }
 
 /// [`locations`] whose snapshot also covers `salt` (the importer candidate
 /// digest), so a later page goes stale when the salt changes.
+///
+/// With `dispatch`, each call or reference row of the page states the
+/// interface or abstract method it reaches the anchor through
+/// ([`super::through`]), resolved once the page is cut.
 pub(super) async fn salted_locations(
     query: &LspSearchQuery,
     sources: &mut SourceCache<'_>,
@@ -154,6 +158,7 @@ pub(super) async fn salted_locations(
     salt: Option<&str>,
     budget: usize,
     security: &octocode_runtime_base::security::ContentSecurity,
+    dispatch: Option<&super::through::Dispatch<'_>>,
 ) -> Value {
     // Defense in depth: the engine already refused unauthorized snippet
     // reads; any location still naming an unauthorized path is dropped.
@@ -198,6 +203,7 @@ pub(super) async fn salted_locations(
             salt,
             budget,
             security,
+            dispatch,
         };
         location_page(query, sources, &locations, shape).await
     };
@@ -213,6 +219,8 @@ struct LocationShape<'a> {
     budget: usize,
     /// The scanner that redacts the source a byte window is cut from.
     security: &'a octocode_runtime_base::security::ContentSecurity,
+    /// Resolves what each call or reference of the page targets.
+    dispatch: Option<&'a super::through::Dispatch<'a>>,
 }
 
 /// The page row of the kept, ordered `locations`.
@@ -226,6 +234,7 @@ async fn location_page(
         salt,
         budget,
         security,
+        dispatch,
     }: LocationShape<'_>,
 ) -> Value {
     let snapshot = salted_snapshot(query, kind, locations, salt);
@@ -255,6 +264,12 @@ async fn location_page(
         &Pages::of(query, budget, &sizes, &snapshot),
     );
     let mut page = entries[range.clone()].to_vec();
+    // What each site of the page targets, asked once the page is cut: the
+    // marks change no row, order or page.
+    let unresolved = match dispatch.filter(|_| !grouped) {
+        Some(dispatch) => super::through::mark_locations(&mut page, dispatch, sources).await,
+        None => 0,
+    };
     // Which rows keep their column, read over every location of the answer
     // (sorted, so the sites of one line lie together): a pair a page
     // boundary splits keeps its columns on both pages.
@@ -353,6 +368,10 @@ async fn location_page(
         }
     };
     let mut row = location_payload(kind, provider, key, rows, locations, pagination);
+    octocode_runtime_base::response::paging::push_warnings(
+        &mut row,
+        super::through::unresolved_warning(unresolved),
+    );
     if redacted > 0 {
         octocode_runtime_base::security::mark_redacted(&mut row);
     }

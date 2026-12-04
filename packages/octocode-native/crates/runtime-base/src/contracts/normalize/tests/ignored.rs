@@ -204,16 +204,33 @@ fn a_leading_dot_extension_is_read_as_the_suffix_and_said() {
     }
 }
 
+/// Clasify bills: a row's `reasoning`, which nothing reads, is dropped and
+/// said; a row's `mainGoal`, which its judge reads, is never dropped, so
+/// the call is refused and the refusal names the call's place for it.
 #[test]
-fn clasify_reasoning_is_dropped_and_said() {
+fn clasify_drops_a_row_reasoning_and_refuses_a_row_goal_naming_the_call() {
     let sent = json!({"queries": [{"operation": "models", "reasoning": "why"}]});
     let (input, notes, refused) = run("clasify", sent);
     assert_eq!(refused, None);
     assert!(input["queries"][0].get("reasoning").is_none());
     assert!(
-        notes.iter().any(|note| note.contains("reasoning dropped")),
+        notes
+            .iter()
+            .any(|note| note.contains("reasoning dropped") && note.contains("beside queries")),
         "{notes:?}"
     );
+    let sent = json!({"queries": [{"operation": "models", "mainGoal": "g"}]});
+    let (input, _, refused) = run("clasify", sent);
+    assert_eq!(input["queries"][0]["mainGoal"], "g", "{input}");
+    let refused = refused.expect("a row goal is refused");
+    assert!(
+        refused.contains("'mainGoal' is a request field: put it beside queries"),
+        "{refused}"
+    );
+    let sent = json!({"mainGoal": "g", "queries": [{"operation": "models"}]});
+    let (input, notes, refused) = run("clasify", sent);
+    assert_eq!(refused, None, "{notes:?}");
+    assert_eq!(input["mainGoal"], "g");
 }
 
 /// graphQuery flags native parses whatever the operation (`depth`, `edges`,
@@ -273,6 +290,12 @@ fn a_field_a_servable_row_cannot_use_is_dropped_and_said() {
             "lspSearch",
             json!({"operation": "diagnostic", "path": "a.ts", "locals": true}),
             "locals",
+            "it needs operation documentSymbols",
+        ),
+        (
+            "lspSearch",
+            json!({"operation": "diagnostic", "path": "a.ts", "maxDepth": 1}),
+            "maxDepth",
             "it needs operation documentSymbols",
         ),
         (
@@ -559,4 +582,53 @@ fn operation_and_filter_tables_match_embedded_contract_and_never_drop_valid_fiel
             }
         }
     }
+}
+
+#[test]
+fn ast_search_content_noop_defaults_drop_silently_without_warnings() {
+    for row in [
+        json!({
+            "operation": "syntaxTree",
+            "content": "let a = 1;",
+            "parser": "typescript",
+            "includeProvenance": false
+        }),
+        json!({
+            "operation": "match",
+            "content": "let a = 1;",
+            "parser": "typescript",
+            "rule": {"pattern": "let $A = $B"},
+            "sort": {"by": "path", "order": "asc"}
+        }),
+    ] {
+        let (input, notes, refused) = run("astSearch", json!({ "queries": [row] }));
+        assert_eq!(refused, None, "{input}");
+        assert!(
+            input["queries"][0].get("includeProvenance").is_none(),
+            "{input}"
+        );
+        assert!(input["queries"][0].get("sort").is_none(), "{input}");
+        assert!(notes.is_empty(), "expected 0 warnings, got: {notes:?}");
+    }
+}
+
+/// A comparison's `include` also scopes its commits, so a commits-only
+/// compare keeps it; on a pull request's commits it filters nothing and is
+/// dropped and said.
+#[test]
+fn compare_commits_keep_include() {
+    let kept = json!({"queries": [{"owner": "a", "repo": "b", "operation": "compare",
+        "baseRef": "v1", "headRef": "v2", "sections": ["commits"], "include": ["lib/**"]}]});
+    let (input, notes, refused) = run("ghGetHistoryItem", kept.clone());
+    assert_eq!((input, notes, refused), (kept, Vec::new(), None));
+    let (input, notes, _) = run(
+        "ghGetHistoryItem",
+        json!({"queries": [{"owner": "a", "repo": "b", "operation": "pullRequest",
+            "number": 1, "sections": ["commits"], "include": ["lib/**"]}]}),
+    );
+    assert!(input["queries"][0].get("include").is_none(), "{input}");
+    assert!(
+        notes.iter().any(|note| note.contains("include dropped")),
+        "{notes:?}"
+    );
 }

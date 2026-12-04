@@ -210,7 +210,7 @@ async fn a_snippet_is_bounded_by_its_published_limit_not_a_query_strings() {
     let limit = code_limit();
     let line = "call(alpha, beta);\n";
     let sized = |chars: usize| line.repeat(chars / line.len() + 1)[..chars].to_owned();
-    // Longer than any other caller string may be, and within the bound.
+    // The whole bound runs: every complete call in it matches.
     let within = data(
         &runtime,
         snippet(
@@ -219,8 +219,9 @@ async fn a_snippet_is_bounded_by_its_published_limit_not_a_query_strings() {
         ),
     )
     .await;
-    assert!(
-        within["matchCount"].as_u64().is_some_and(|n| n > 500),
+    assert_eq!(
+        within["matchCount"].as_u64(),
+        u64::try_from(limit / line.len()).ok(),
         "{within}"
     );
     let text = refusal(
@@ -289,8 +290,15 @@ async fn a_credential_in_a_snippet_is_redacted_not_refused() {
 async fn a_paged_snippet_continues_by_cursor_and_lists_the_file_rows() {
     let workspace = Workspace::new();
     let token = token();
-    let source = (0..250)
-        .map(|index| format!("call{index}(alpha, \"{token}\");\n"))
+    // As many calls as the published bound holds: a snippet's answer is
+    // several of its own size, so it spans pages at any default page.
+    let line = |index: usize| format!("call{index}(alpha, \"{token}\");\n");
+    let source = (0..)
+        .map(line)
+        .scan(0, |chars, line| {
+            *chars += line.chars().count();
+            (*chars <= code_limit()).then_some(line)
+        })
         .collect::<String>();
     assert!(source.chars().count() <= code_limit());
     let file = workspace.write("src/a.ts", &source);

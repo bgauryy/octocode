@@ -1,6 +1,6 @@
 //! Default-layout pages cut from one row stream.
 
-use super::costs::RowName;
+use super::costs::{Listed, RowName};
 use super::entries::pagination_chars;
 
 /// Serialized sizes a streamed page is cut by.
@@ -10,7 +10,7 @@ pub(super) struct StreamCosts<'a> {
     /// One match row.
     pub(super) row: &'a dyn Fn(&octocode_engine::types::TextSearchMatch) -> usize,
     /// The enclosing name a row (by file index and rank) carries.
-    pub(super) name: &'a dyn Fn(usize, usize) -> RowName,
+    pub(super) name: &'a dyn Fn(usize, usize) -> RowName<'a>,
 }
 
 /// Rows one page shows: (file index, rank-order row range), in page order.
@@ -72,12 +72,15 @@ pub(super) fn stream_pages(
     // Files whose `pagination` this page already counts (used only when `!single_pass`).
     let mut paged = std::collections::HashSet::<usize>::new();
     let mut current_paged: Option<usize> = None;
+    // The declarations each file entry on this page lists so far: a row
+    // naming one its entry lists is charged only its index.
+    let mut listed = std::collections::HashMap::<usize, Listed>::new();
     // Each file entry's own chars and its `pagination`'s, priced once: a
     // file rides several pages.
     let mut entries_chars = vec![None::<(usize, usize)>; files.len()];
     let mut used = 0usize;
     let limit = limit.unwrap_or(usize::MAX).max(1);
-    let mut listed = 0usize;
+    let mut entries = 0usize;
     for (index, rows) in first.chain(rest) {
         let file = &files[index];
         let (file_chars, pagination) = *entries_chars[index]
@@ -92,31 +95,86 @@ pub(super) fn stream_pages(
             let more_after = row.is_some_and(|row| row + 1 < file.matches.len());
             let name = row.map_or(RowName::None, |row| (costs.name)(index, row));
             let row_chars = row.map_or(0, |row| (costs.row)(&file.matches[row]));
-            let step_cost = |page: &PageRows,
-                             current_paged: Option<usize>,
-                             slot: &std::collections::HashMap<usize, usize>,
-                             paged: &std::collections::HashSet<usize>| {
+            // The row and, when it opens the file's entry on this page, the
+            // entry: not its `pagination`, which [`completes`] decides.
+            let base = |page: &PageRows,
+                        slot: &std::collections::HashMap<usize, usize>,
+                        listed: &std::collections::HashMap<usize, Listed>| {
                 let on_page = if single_pass {
                     page.last().is_some_and(|(last, _)| *last == index)
                 } else {
                     slot.contains_key(&index)
                 };
-                let already_paged = if single_pass {
+                let names = match name {
+                    RowName::Owned(_) => listed.get(&index).map_or_else(
+                        || Listed::default().chars(name),
+                        |listed| listed.chars(name),
+                    ),
+                    name => Listed::default().chars(name),
+                };
+                row_chars + names + if on_page { 0 } else { file_chars }
+            };
+            // Whether every later row of the file fits this page after this
+            // one, which then ends the file's entry here and states no
+            // `pagination` for it. It sums those rows only until they pass
+            // the page's room, so it reads at most a page of them.
+            let completes = |used: usize,
+                             entries: usize,
+                             listed: &std::collections::HashMap<usize, Listed>| {
+                let Some(row) = row else {
+                    return true;
+                };
+                if per_file < file.matches.len() {
+                    return false;
+                }
+                let mut names = listed.get(&index).cloned().unwrap_or_default();
+                names.charge(name);
+                let mut entries = entries + 1;
+                let mut used = used;
+                for later in row + 1..file.matches.len() {
+                    if entries >= limit {
+                        return false;
+                    }
+                    used = used.saturating_add(
+                        (costs.row)(&file.matches[later]) + names.charge((costs.name)(index, later)),
+                    );
+                    entries += 1;
+                    if used > budget {
+                        return false;
+                    }
+                }
+                true
+            };
+            // What the row adds: its base, and its file's `pagination` the
+            // first time the page holds a row of a file that goes on past
+            // the page.
+            let step_cost = |page: &PageRows,
+                             current_paged: Option<usize>,
+                             slot: &std::collections::HashMap<usize, usize>,
+                             paged: &std::collections::HashSet<usize>,
+                             listed: &std::collections::HashMap<usize, Listed>,
+                             (used, entries): (usize, usize)| {
+                let settled = if single_pass {
                     current_paged == Some(index)
                 } else {
                     paged.contains(&index)
                 };
-                row_chars
-                    + name.chars()
-                    + if on_page { 0 } else { file_chars }
-                    + if more_after && !already_paged {
-                        pagination
-                    } else {
-                        0
-                    }
+                let base = base(page, slot, listed);
+                if !more_after || settled || completes(used + base, entries, listed) {
+                    base
+                } else {
+                    base + pagination
+                }
             };
-            let added = step_cost(&page, current_paged, &slot, &paged);
-            let over_budget = used + added > budget || listed >= limit;
+            let added = step_cost(
+                &page,
+                current_paged,
+                &slot,
+                &paged,
+                &listed,
+                (used, entries),
+            );
+            let over_budget = used + added > budget || entries >= limit;
             if !page.is_empty() && over_budget {
                 pages.push(std::mem::take(&mut page));
                 if through.is_some_and(|through| pages.len() > through) {
@@ -131,11 +189,22 @@ pub(super) fn stream_pages(
                     slot.clear();
                     paged.clear();
                 }
+                listed.clear();
                 used = 0;
-                listed = 0;
+                entries = 0;
             }
-            used += step_cost(&page, current_paged, &slot, &paged);
-            listed += 1;
+            used += step_cost(
+                &page,
+                current_paged,
+                &slot,
+                &paged,
+                &listed,
+                (used, entries),
+            );
+            if let RowName::Owned(_) = name {
+                listed.entry(index).or_default().charge(name);
+            }
+            entries += 1;
             if more_after {
                 if single_pass {
                     current_paged = Some(index);

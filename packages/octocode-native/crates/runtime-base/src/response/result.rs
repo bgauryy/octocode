@@ -500,12 +500,19 @@ pub fn finish_calls(value: &mut Value) {
 }
 
 /// Producers declare each call's semantics. Only that explicit kind chooses its output channel.
+/// A related call the row needs ([`Continuation::required`]) is listed before the optional ones:
+/// the row's own words point at the first lead.
 pub fn attach_calls(data: &mut Value, calls: Value) {
     let Some(entries) = calls.as_object() else {
         data["next"] = calls;
         return;
     };
-    for (name, call) in entries {
+    let needed = |call: &Value| call[REQUIRED_KEY] == true;
+    let ordered = entries
+        .iter()
+        .filter(|(_, call)| needed(call))
+        .chain(entries.iter().filter(|(_, call)| !needed(call)));
+    for (name, call) in ordered {
         match call["kind"].as_str() {
             Some("related") => attach_related(data, call.clone()),
             _ => {

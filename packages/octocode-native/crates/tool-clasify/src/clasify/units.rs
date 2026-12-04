@@ -642,7 +642,7 @@ fn next_page(
     if !progress.is_empty() {
         call["sourceProgress"] = Value::Object(progress);
     }
-    super::rows::carry_brief(row, &mut call);
+    super::rows::carry_background(row, &mut call);
     if let Some(model) = &row.model {
         call["model"] = json!(model);
     }

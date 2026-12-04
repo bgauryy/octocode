@@ -30,8 +30,10 @@ fn a_comment_separates_and_a_multiline_one_leaves_its_breaks() {
     );
 }
 
+/// A `\r` before a row's newline is a CRLF line ending, not text: a literal
+/// keeps every other byte, and each row ends in `\n`.
 #[test]
-fn a_literal_keeps_its_bytes_and_line_endings() {
+fn a_literal_keeps_its_bytes_and_ends_its_rows_in_a_newline() {
     let source = "    x = `a  \r\n\r\n   b`  ;  \r\ny\n";
     let start = source.find('`').unwrap();
     let end = source.rfind('`').unwrap() + 1;
@@ -43,12 +45,41 @@ fn a_literal_keeps_its_bytes_and_line_endings() {
     assert_eq!(
         rows(source, &[literal], Indent::Strip),
         [
-            (1, "x = `a  \r\n".to_owned()),
-            (2, "\r\n".to_owned()),
+            (1, "x = `a  \n".to_owned()),
+            (2, "\n".to_owned()),
             (3, "   b`;\n".to_owned()),
             (4, "y\n".to_owned()),
         ]
     );
+}
+
+/// A CRLF source compacts to rows that end in `\n` with no `\r`: code
+/// rows, a kept line and block comment, and a template literal's rows.
+#[test]
+fn no_compact_row_of_a_crlf_source_holds_a_carriage_return() {
+    let source = "// @ts-check\r\n/**\r\n * @type {string}\r\n */\r\nconst t = `a  \r\n\r\n b`;  /* gone */\r\nlet u  =  1;\r\n";
+    let view = crate::minify::apply::apply_content_view_minification(source, "m.js");
+    assert_eq!(view.whitespace_only, None);
+    let text: String = view.lines.iter().map(|kept| kept.text.as_str()).collect();
+    for kept in [
+        "// @ts-check",
+        "/**",
+        "@type {string}",
+        "`a  ",
+        " b`",
+        "let u = 1;",
+    ] {
+        assert!(text.contains(kept), "lost {kept:?}: {text:?}");
+    }
+    assert!(!text.contains("gone"), "{text:?}");
+    for kept in &view.lines {
+        assert!(
+            kept.text.ends_with('\n') && !kept.text.contains('\r'),
+            "line {}: {:?}",
+            kept.line,
+            kept.text
+        );
+    }
 }
 
 #[test]

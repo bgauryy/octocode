@@ -151,7 +151,7 @@ impl Route {
         let light_defaults = match self.finish {
             Finish::AsIs => None,
             Finish::RustAnalyzer => {
-                apply_rust_analyzer_defaults(&mut config);
+                apply_rust_analyzer_defaults(&mut config, options.octocode_home.as_deref());
                 Some(rust_analyzer_light_options())
             }
             Finish::Defaults => {

@@ -86,10 +86,10 @@ fn acquisition_failure_offers_fresh_scoped_retry_only_when_repeat_can_succeed() 
     let mut failure = json_fixture(r#"{"errorCode": "classificationContextFailed"}"#);
     add(&row, None, &mut failure, true);
     assert_eq!(failure["related"][0]["kind"], "related");
-    assert_eq!(
-        failure["related"][0]["input"]["queries"][0],
-        source["query"]
-    );
+    // The source's own read, exact as the capture would have judged it.
+    let mut exact = source["query"].clone();
+    exact["view"] = serde_json::json!("content");
+    assert_eq!(failure["related"][0]["input"]["queries"][0], exact);
     assert!(failure.get("next").is_none());
     // Too large to judge whole: no read of it, a ready call in parts.
     let mut asked = source_row();

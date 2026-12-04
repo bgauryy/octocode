@@ -38,8 +38,10 @@ pub(super) struct Lexed {
 
 /// The regions of `source` under the first grammar for `extension` that
 /// reads it without an error: the extension's owner, then any grammar that
-/// also parses it (a `.h` of C++ is not C). Else the first that reads most of
-/// it: what it cannot read (macros a grammar does not expand) stays as it is.
+/// also parses it (a `.h` of C++ is not C). Else the one that leaves the
+/// fewest bytes unread, the first of those on a tie, if it reads more than
+/// half: what it cannot read (macros a grammar does not expand) stays as it
+/// is.
 pub(super) fn lex(
     source: &str,
     extension: &str,
@@ -49,7 +51,8 @@ pub(super) fn lex(
     if candidates.is_empty() {
         return Err(WhitespaceOnly::NoGrammar);
     }
-    let mut readable = None;
+    // The readable candidate with the fewest unread bytes so far.
+    let mut readable: Option<(usize, Lexed)> = None;
     for grammar in candidates {
         let tree = match parse_until_stopped(source, grammar.language, stop) {
             Ok(tree) => tree,
@@ -72,11 +75,14 @@ pub(super) fn lex(
         if unread == 0 {
             return Ok(lexed);
         }
-        if readable.is_none() && unread * 2 < source.len() {
-            readable = Some(lexed);
+        let fewer = readable.as_ref().is_none_or(|(least, _)| unread < *least);
+        if fewer && unread * 2 < source.len() {
+            readable = Some((unread, lexed));
         }
     }
-    readable.ok_or(WhitespaceOnly::SyntaxErrors)
+    readable
+        .map(|(_, lexed)| lexed)
+        .ok_or(WhitespaceOnly::SyntaxErrors)
 }
 
 /// A grammar whose scanner emits indent tokens has significant layout.

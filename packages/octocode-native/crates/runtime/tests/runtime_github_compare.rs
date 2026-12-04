@@ -5,6 +5,7 @@ use serde_json::json;
 use wiremock::matchers::{method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+mod bounded;
 mod capped;
 mod pages;
 mod patches;

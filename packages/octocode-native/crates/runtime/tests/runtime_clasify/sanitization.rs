@@ -119,7 +119,7 @@ async fn a_captured_source_reaches_the_provider_as_its_reader_shows_it() {
             .run(
                 "view".into(),
                 "localFetch".into(),
-                json!({"queries":[{"path": path}]}),
+                json!({"queries":[{"path": path, "view": "content"}]}),
             )
             .await
             .expect("read")
@@ -253,7 +253,7 @@ async fn a_key_file_shows_one_placeholder_form_in_every_view() {
             .run(
                 "view".into(),
                 "localFetch".into(),
-                json!({"queries":[{"path": path}]}),
+                json!({"queries":[{"path": path, "view": "content"}]}),
             )
             .await
             .expect("read")

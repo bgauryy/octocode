@@ -2,10 +2,9 @@
 use super::LineRange;
 use crate::variant_field::variant_field;
 use octocode_contract_types::{
-    CaseMode, ContentView, LocalFetchQuery, LocalFetchQueryContent0,
-    LocalFetchQueryContentMatchString, LocalFetchQueryContentRanges, LocalFetchQuerySymbols,
-    LocalFetchQuerySymbolsView, ReadProgress, ReadProgressUnit, ReadView, RegexEngine,
-    SourceLineRange,
+    CaseMode, LocalFetchQuery, LocalFetchQueryContent0, LocalFetchQueryContentRanges,
+    LocalFetchQuerySymbols, LocalFetchQuerySymbolsView, ReadProgress, ReadProgressUnit, ReadView,
+    RegexEngine, SourceLineRange,
 };
 use octocode_engine::num::saturating_usize;
 use octocode_runtime_base::num::usize_of_signed;
@@ -17,7 +16,8 @@ macro_rules! each_shape {
         variant_field!($query, each [
             LocalFetchQuery::Content0, LocalFetchQuery::ContentRanges,
             LocalFetchQuery::ContentMatchString, LocalFetchQuery::Compact3,
-            LocalFetchQuery::CompactRanges, LocalFetchQuery::Symbols,
+            LocalFetchQuery::CompactRanges, LocalFetchQuery::CompactMatchString,
+            LocalFetchQuery::Symbols,
         ] $q => $body)
     };
 }
@@ -28,7 +28,17 @@ macro_rules! ranged_view {
     ($query:expr, $q:ident => $body:expr, else => $other:expr) => {
         variant_field!($query, each [
             LocalFetchQuery::ContentRanges, LocalFetchQuery::ContentMatchString,
-            LocalFetchQuery::CompactRanges,
+            LocalFetchQuery::CompactRanges, LocalFetchQuery::CompactMatchString,
+        ] $q => $body, else => $other)
+    };
+}
+
+/// Binds `$q` to the query struct of a `matchString` read, in either text
+/// view; `$other` answers for the rest.
+macro_rules! match_view {
+    ($query:expr, $q:ident => $body:expr, else => $other:expr) => {
+        variant_field!($query, each [
+            LocalFetchQuery::ContentMatchString, LocalFetchQuery::CompactMatchString,
         ] $q => $body, else => $other)
     };
 }
@@ -37,60 +47,65 @@ pub fn path(query: &LocalFetchQuery) -> &str {
     each_shape!(query, q => q.path.as_str())
 }
 
-pub(crate) fn matched(query: &LocalFetchQuery) -> Option<&LocalFetchQueryContentMatchString> {
-    variant_field!(query, each [LocalFetchQuery::ContentMatchString] q => Some(q), else => None)
+/// A `matchString` read's matcher: its patterns' engine and case mode.
+pub(crate) fn matcher(query: &LocalFetchQuery) -> Option<(RegexEngine, CaseMode)> {
+    match_view!(query, q => Some((q.regex_engine, q.case_mode)), else => None)
 }
 
-pub(crate) fn matched_mut(
-    query: &mut LocalFetchQuery,
-) -> Option<&mut LocalFetchQueryContentMatchString> {
-    variant_field!(query, each [LocalFetchQuery::ContentMatchString] q => Some(q), else => None)
+/// Sets a `matchString` read's case mode; any other read has none.
+pub(crate) fn set_case_mode(query: &mut LocalFetchQuery, mode: CaseMode) {
+    match_view!(query, q => q.case_mode = mode, else => ());
 }
 
 pub(crate) fn has_matches(query: &LocalFetchQuery) -> bool {
-    matched(query).is_some()
+    matcher(query).is_some()
 }
 
 pub fn is_regex(query: &LocalFetchQuery) -> bool {
-    matched(query).is_some_and(|q| q.regex_engine != RegexEngine::Literal)
+    matcher(query).is_some_and(|(engine, _)| engine != RegexEngine::Literal)
 }
 
 pub(crate) fn is_pcre2(query: &LocalFetchQuery) -> bool {
-    matched(query).is_some_and(|q| q.regex_engine == RegexEngine::Pcre2)
+    matcher(query).is_some_and(|(engine, _)| engine == RegexEngine::Pcre2)
 }
 
 pub fn case_sensitive_for(query: &LocalFetchQuery, pattern: &str) -> bool {
-    matched(query).is_some_and(|q| match q.case_mode {
+    matcher(query).is_some_and(|(_, mode)| match mode {
         CaseMode::Sensitive => true,
         CaseMode::Smart => pattern.chars().any(char::is_uppercase),
         CaseMode::Insensitive => false,
     })
 }
 
+/// A `matchString` read's `contextLines` as sent; `None` for any other read.
+pub(crate) fn sent_context_lines(
+    query: &LocalFetchQuery,
+) -> Option<octocode_contract_types::ContextLines> {
+    match_view!(query, q => q.context_lines.clone(), else => None)
+}
+
 /// The lines kept around each `matchString` hit: the query's `contextLines`,
 /// else the contract's default (`limits.defaultReadContextLines`).
 pub fn context_lines(query: &LocalFetchQuery) -> octocode_engine::types::SearchContext {
-    matched(query)
-        .and_then(|q| q.context_lines.as_ref())
-        .map_or_else(
-            || {
-                octocode_engine::types::SearchContext::symmetric(
-                    octocode_engine::num::saturating_u32(
-                        octocode_runtime_base::id::DEFAULT_READ_CONTEXT_LINES,
-                    ),
-                )
-            },
-            |context| octocode_engine::types::SearchContext {
-                before: octocode_runtime_base::num::u32_of_signed(context.before),
-                after: octocode_runtime_base::num::u32_of_signed(context.after),
-            },
-        )
+    sent_context_lines(query).as_ref().map_or_else(
+        || {
+            octocode_engine::types::SearchContext::symmetric(octocode_engine::num::saturating_u32(
+                octocode_runtime_base::id::DEFAULT_READ_CONTEXT_LINES,
+            ))
+        },
+        |context| octocode_engine::types::SearchContext {
+            before: octocode_runtime_base::num::u32_of_signed(context.before),
+            after: octocode_runtime_base::num::u32_of_signed(context.after),
+        },
+    )
 }
 
 pub fn match_strings(query: &LocalFetchQuery) -> Vec<&str> {
-    matched(query).map_or_else(Vec::new, |q| {
-        q.match_string.0.iter().map(|term| term.as_str()).collect()
-    })
+    match_view!(
+        query,
+        q => q.match_string.0.iter().map(|term| term.as_str()).collect(),
+        else => Vec::new()
+    )
 }
 
 fn ranges(query: &LocalFetchQuery) -> &[SourceLineRange] {
@@ -136,11 +151,18 @@ pub fn block(query: &LocalFetchQuery) -> bool {
     ranged_view!(query, q => q.block == Some(true), else => false)
 }
 
+/// The view a read is served in. A content form's `view` may be left out:
+/// the runtime states the minify setting's view before a read runs, so a
+/// form without one is content, the form it parsed as.
 pub fn view(query: &LocalFetchQuery) -> ReadView {
     match query {
-        LocalFetchQuery::Compact3(_) | LocalFetchQuery::CompactRanges(_) => ReadView::Compact,
+        LocalFetchQuery::Compact3(_)
+        | LocalFetchQuery::CompactRanges(_)
+        | LocalFetchQuery::CompactMatchString(_) => ReadView::Compact,
         LocalFetchQuery::Symbols(_) => ReadView::Symbols,
-        _ => ReadView::Content,
+        LocalFetchQuery::Content0(_)
+        | LocalFetchQuery::ContentRanges(_)
+        | LocalFetchQuery::ContentMatchString(_) => ReadView::Content,
     }
 }
 
@@ -236,7 +258,8 @@ pub fn set_snapshot(
     each_shape!(query, q => { q.snapshot = snapshot.map(str::parse).transpose()?; Ok(()) })
 }
 
-/// A whole-file `content` read of `path`: the lead that opens a file.
+/// A whole-file read of `path`, in the view the minify setting gives an
+/// omitted one: the lead that opens a file.
 pub fn read_lead(path: &str) -> Option<LocalFetchQuery> {
     Some(
         LocalFetchQueryContent0 {
@@ -244,14 +267,15 @@ pub fn read_lead(path: &str) -> Option<LocalFetchQuery> {
             path: path.try_into().ok()?,
             read_progress: None,
             snapshot: None,
-            view: ContentView::Content,
+            view: None,
         }
         .into(),
     )
 }
 
-/// A `content` read of `path` over the inclusive `(start, end)` line
-/// windows; `None` when a window starts or ends before line 1.
+/// A read of `path` over the inclusive `(start, end)` line windows, in the
+/// view the minify setting gives an omitted one; `None` when a window starts
+/// or ends before line 1.
 pub fn ranges_lead(path: &str, windows: &[(u64, u64)]) -> Option<LocalFetchQuery> {
     let ranges = windows
         .iter()
@@ -270,7 +294,7 @@ pub fn ranges_lead(path: &str, windows: &[(u64, u64)]) -> Option<LocalFetchQuery
             ranges,
             read_progress: None,
             snapshot: None,
-            view: ContentView::Content,
+            view: None,
         }
         .into(),
     )

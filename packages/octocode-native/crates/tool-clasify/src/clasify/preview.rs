@@ -228,8 +228,13 @@ fn declared_selection(row: &Row, evaluator: &Evaluator) -> Map<String, Value> {
         "model",
         "longContext",
     ] {
-        if let Some(value) = row.query.get(key) {
-            selection.insert(key.to_owned(), value.clone());
+        // The goal is the call's, read by every row's judge.
+        let value = match key {
+            "mainGoal" => row.goal.clone().map(Value::String),
+            key => row.query.get(key).cloned(),
+        };
+        if let Some(value) = value {
+            selection.insert(key.to_owned(), value);
         }
     }
     selection

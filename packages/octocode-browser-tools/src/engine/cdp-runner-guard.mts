@@ -107,6 +107,24 @@ function resolveAllowedPortOption(
   return undefined;
 }
 
+function textOf(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  if (
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
+  ) {
+    return String(value);
+  }
+  if (typeof value === 'symbol') return value.toString();
+  try {
+    return JSON.stringify(value) ?? '';
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
+}
+
 export function checkEndpoint(
   what: string,
   host: unknown,
@@ -121,12 +139,12 @@ export function checkEndpoint(
     const numericPort = Number(port);
     if (normalized === '0.0.0.0') {
       if (!Number.isSafeInteger(numericPort) || numericPort !== allowedPort) {
-        refusePort(what, `${String(host)}:${String(port ?? '')}`, allowedPort);
+        refusePort(what, `${String(host)}:${textOf(port)}`, allowedPort);
       }
       refuse(what, host);
     }
     if (!Number.isSafeInteger(numericPort) || numericPort !== allowedPort) {
-      refusePort(what, `${String(host)}:${String(port ?? '')}`, allowedPort);
+      refusePort(what, `${String(host)}:${textOf(port)}`, allowedPort);
     }
     return;
   }
@@ -152,14 +170,14 @@ function parseConnectEndpoint(args: unknown[]): {
       refuse('net', `unix:${o.path}`);
     }
     if (o.path !== undefined && o.path !== null) {
-      refuse('net', `unix:${String(o.path)}`);
+      refuse('net', `unix:${textOf(o.path)}`);
     }
     // A custom lookup picks the address after this check, so the name alone proves nothing.
     if (o.lookup) refuse('net', 'custom lookup');
     const host =
       o.host === undefined || o.host === null || o.host === ''
         ? 'localhost'
-        : String(o.host);
+        : textOf(o.host);
     const port = o.port !== undefined ? Number(o.port) : undefined;
     return { host, port };
   }

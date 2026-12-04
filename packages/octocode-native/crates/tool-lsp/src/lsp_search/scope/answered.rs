@@ -21,35 +21,61 @@ impl Scope {
             .contains(file)
     }
 
-    /// Whether a file the server's answer covers under the scope root is
-    /// gone: a file removed after the server read it leaves no stamp for a
-    /// later walk to compare. Files outside the root (and non-file URIs)
-    /// are not this scope's to prove.
-    pub(in super::super) async fn answered_removed(
+    /// Whether a file the answer cites under the scope root (one it covers,
+    /// or one whose text the read policy withheld) is gone by a removal that
+    /// may have come after `started`, the instant the page began: a removed
+    /// file leaves no stamp for a later walk to compare, but the directory
+    /// it left does ([`removed_since`]). A cited file gone before the page
+    /// began (a server citing a file it has not seen removed) is no change
+    /// the page could have read, and keeps the revision: its continuation
+    /// would otherwise restart into the same citation for ever. Files
+    /// outside the root (and non-file URIs) are not this scope's to prove.
+    pub(in super::super) async fn cited_removed(
         &self,
+        started: SystemTime,
         cancel: &dyn CancellationCheck,
     ) -> Result<bool, LspFailure> {
         let root = PathBuf::from(&self.root);
-        let answered = self
-            .answered
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|file| Path::new(file).starts_with(&root))
-            .cloned()
-            .collect::<Vec<_>>();
-        if answered.is_empty() {
+        let mut cited = Vec::new();
+        for files in [&self.answered, &self.withheld_citations] {
+            cited.extend(
+                files
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .filter(|file| Path::new(file).starts_with(&root))
+                    .cloned(),
+            );
+        }
+        if cited.is_empty() {
             return Ok(false);
         }
+        let Some(started_ns) = started
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|since| u64::try_from(since.as_nanos()).ok())
+        else {
+            return Ok(true);
+        };
         let removed = blocking_cancellable(cancel, move |stopped| {
-            answered.iter().take_while(|_| !stopped()).any(|file| {
-                std::fs::symlink_metadata(file)
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-            })
+            cited
+                .iter()
+                .take_while(|_| !stopped())
+                .any(|file| removed_since(Path::new(file), &root, started_ns))
         })
         .await?;
         // A check the request stopped proves nothing.
         Ok(removed.unwrap_or(true))
+    }
+
+    /// Record files (paths or `file://` uris) the answer cites whose text
+    /// the read policy withheld: they cover nothing, but their removal
+    /// while the page ran is a change ([`Self::cited_removed`]).
+    pub(in super::super) fn cite_withheld(&self, files: impl IntoIterator<Item = impl AsRef<str>>) {
+        self.withheld_citations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(files.into_iter().map(|file| canonical_uri(file.as_ref())));
     }
 
     /// Record files (paths or `file://` uris) the server's answer covers.
@@ -310,4 +336,27 @@ impl Listed {
             .collect::<Vec<_>>();
         (!lines.is_empty()).then_some(lines)
     }
+}
+
+/// Whether `file` is gone and the nearest directory above it that remains
+/// (up to `root`) was last written since `started_ns`, by the settle rule
+/// of its stamp ([`SourceStamp::settled_by`](octocode_engine::stamp::SourceStamp::settled_by)):
+/// the removal may have come after the page began. A directory that cannot
+/// be stamped, or a root that is gone too, proves nothing.
+fn removed_since(file: &Path, root: &Path, started_ns: u64) -> bool {
+    let not_found = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    std::fs::symlink_metadata(file).is_err_and(|error| not_found(&error))
+        && file
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| dir.starts_with(root))
+            .find_map(|dir| match std::fs::symlink_metadata(dir) {
+                Ok(meta) => Some(
+                    octocode_engine::stamp::SourceStamp::of(&meta)
+                        .is_none_or(|stamp| !stamp.settled_by(started_ns)),
+                ),
+                Err(error) if not_found(&error) => None,
+                Err(_) => Some(true),
+            })
+            .unwrap_or(true)
 }

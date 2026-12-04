@@ -9,12 +9,12 @@ fn item(path: &str) -> serde_json::Value {
         "repository":{"full_name":"a/b","html_url":"https://x","url":"https://x"}})
 }
 
-/// Mount GitHub's answer to the search `q`: `items` of `total` matches,
-/// sent `times` times.
-async fn answer(server: &MockServer, q: &str, total: usize, items: &[&str], times: u64) {
+/// Mount GitHub's answer to the search `q` (its terms in any order): `items`
+/// of `total` matches, sent `times` times.
+async fn answer(server: &MockServer, q: &'static str, total: usize, items: &[&str], times: u64) {
     Mock::given(method("GET"))
         .and(path("/api/v3/search/code"))
-        .and(query_param("q", q))
+        .and(super::Terms(q))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "total_count":total,"incomplete_results":false,
             "items":items.iter().map(|path| item(path)).collect::<Vec<_>>()

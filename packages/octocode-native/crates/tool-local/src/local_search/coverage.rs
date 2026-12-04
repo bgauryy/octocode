@@ -235,8 +235,9 @@ impl Coverage {
         // unreadable-path explanation as a warning.
         if self.pattern_error_count > 0 {
             warnings.push(format!(
-                "patternLimit: the regex hit the engine's matching limit in {}, which went unsearched; simplify nested repetition, or use regex:\"rust\".",
-                octocode_runtime_base::response::pages::counted(u64::from(self.pattern_error_count), "file", "files")
+                "patternLimit: the regex hit the engine's matching limit in {}, which went unsearched; simplify nested repetition, or use {}.",
+                octocode_runtime_base::response::pages::counted(u64::from(self.pattern_error_count), "file", "files"),
+                octocode_engine::types::PatternSyntax::Regex.as_query()
             ));
         }
         warnings

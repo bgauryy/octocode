@@ -14,7 +14,8 @@
 // files all the time. A site the rule should really allow says why, in the code:
 //   #[cfg_attr(octocode_clippy_ratchet, expect(clippy::disallowed_methods, reason = "..."))]
 // Only this mode loads the bans and enables that cfg, so plain Clippy has no unfulfilled expectation.
-// The banned paths and their reasons are in packages/octocode-native/clippy-ratchet.toml.
+// The banned paths and their reasons are in packages/octocode-native/clippy-ratchet.toml. A ban in clippy.toml is
+// no ratchet: it holds in every target, tests included, here as under plain Clippy.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -297,15 +298,24 @@ function readBaseline() {
   return entries;
 }
 
-/** clippy.toml's settings with the ratchet's bans, under target/: plain clippy never reads this. */
+const BANS = /^disallowed-methods = \[\n([\s\S]*?)^\]\n/m;
+
+/** The paths clippy.toml bans in every target. */
+export const plainBans = base =>
+  [...(BANS.exec(base)?.[1] ?? '').matchAll(/path = "([^"]+)"/g)].map(
+    ([, banned]) => banned
+  );
+
+/** clippy.toml with the ratchet's bans added to its own, under target/: plain clippy never reads this. */
 export function ratchetConfig(base, bans) {
-  return `${base.replace(/^disallowed-methods = \[[\s\S]*?^\]\n/m, '')}${bans}`;
+  const own = BANS.exec(base)?.[1] ?? '';
+  return `${base.replace(BANS, '')}${bans.replace(BANS, (_, added) => `disallowed-methods = [\n${own}${added}]\n`)}`;
 }
 
-function writeConfig() {
+function writeConfig(base) {
   const dir = path.join(NATIVE, 'target', 'rust-lint');
   const text = ratchetConfig(
-    fs.readFileSync(path.join(NATIVE, 'clippy.toml'), 'utf8'),
+    base,
     fs.readFileSync(path.join(NATIVE, 'clippy-ratchet.toml'), 'utf8')
   );
   fs.mkdirSync(dir, { recursive: true });
@@ -361,12 +371,16 @@ function clippy(allTargets, confDir) {
   return { status: run.status, records };
 }
 
-/** Everything a ratchet does not cover fails as under `-D warnings`. */
-function reportOthers(records) {
+/** Everything a ratchet does not cover, a call clippy.toml bans included, fails as under `-D warnings`. */
+export function others(records, banned) {
+  const keys = new Set(
+    banned.map(item => `clippy::disallowed_methods(${item})`)
+  );
   const shown = new Set();
   for (const { reason, message } of records) {
-    if (reason !== 'compiler-message' || RATCHET.includes(message.code?.code))
-      continue;
+    if (reason !== 'compiler-message') continue;
+    const key = ratchetKey(message);
+    if (key && !keys.has(key)) continue;
     if (
       !['warning', 'error'].includes(message.level) ||
       /generated \d+ warning|aborting due to|could not compile/.test(
@@ -374,20 +388,21 @@ function reportOthers(records) {
       )
     )
       continue;
-    if (!shown.has(message.rendered)) process.stderr.write(message.rendered);
     shown.add(message.rendered);
   }
-  return shown.size;
+  return [...shown];
 }
 
 function main() {
-  const confDir = writeConfig();
+  const base = fs.readFileSync(path.join(NATIVE, 'clippy.toml'), 'utf8');
+  const confDir = writeConfig(base);
   const production = clippy(false, confDir);
   const all = production.status === 0 ? clippy(true, confDir) : production;
-  const others = reportOthers(all.records);
-  if (all.status !== 0 || others > 0) {
+  const failures = others(all.records, plainBans(base));
+  for (const rendered of failures) process.stderr.write(rendered);
+  if (all.status !== 0 || failures.length > 0) {
     console.error(
-      `rust-lint: clippy failed (exit ${all.status}, ${others} diagnostics above)`
+      `rust-lint: clippy failed (exit ${all.status}, ${failures.length} diagnostics above)`
     );
     return 1;
   }

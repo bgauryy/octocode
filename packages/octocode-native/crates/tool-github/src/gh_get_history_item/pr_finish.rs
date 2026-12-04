@@ -92,12 +92,7 @@ fn unmatched_leads(query: &HistoryItemRequest, literal_missed: bool) -> Map<Stri
     leads
 }
 
-pub(super) fn finish_pr(
-    query: &HistoryItemRequest,
-    wants: &Sections,
-    plan: &PrPlan,
-    shaped: ShapedPr,
-) -> ToolData {
+pub(super) fn finish_pr(query: &HistoryItemRequest, plan: &PrPlan, shaped: ShapedPr) -> ToolData {
     let ShapedPr {
         row,
         files,
@@ -110,12 +105,14 @@ pub(super) fn finish_pr(
     // A `matchString` miss in the files is an empty row only when no other
     // section of the read (body, comments, reviews) holds evidence;
     // otherwise the row says so in a warning.
-    let other_evidence = wants.has(Section::Body)
-        || ["comments", "reviewComments", "reviews"].iter().any(|key| {
-            row.get(*key)
-                .and_then(Value::as_array)
-                .is_some_and(|items| !items.is_empty())
-        });
+    let other_evidence = row.get("body").is_some()
+        || ["comments", "reviewComments", "reviews", "commits"]
+            .iter()
+            .any(|key| {
+                row.get(*key)
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| !items.is_empty())
+            });
     let mut out = json!({"pullRequests":[row]});
     lift_terminal_limits(&mut out);
     let needle_missed = mark_unmatched(&mut out, query, plan, &files, other_evidence);
@@ -306,7 +303,7 @@ fn lift_terminal_limits(out: &mut Value) {
     let Some(row) = out.pointer_mut("/pullRequests/0") else {
         return;
     };
-    let limited: Vec<Value> = row
+    let limited: Vec<Option<Value>> = row
         .get_mut("sectionPagination")
         .and_then(Value::as_object_mut)
         .into_iter()
@@ -314,10 +311,10 @@ fn lift_terminal_limits(out: &mut Value) {
         .filter_map(Value::as_object_mut)
         .filter_map(|page| {
             (page.remove("terminalLimit") == Some(Value::Bool(true)))
-                .then(|| json!({"terminalLimit": true, "providerLimit": page.get("providerLimit")}))
+                .then(|| page.get("providerLimit").cloned())
         })
         .collect();
-    for mut page in limited {
-        super::window::lift_page_limits(row, &mut page);
+    for limit in limited {
+        super::window::restate_limit(row, limit.as_ref());
     }
 }

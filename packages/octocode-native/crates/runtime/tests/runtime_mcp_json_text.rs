@@ -1,7 +1,7 @@
 //! The MCP text channel is JSON only: every `CallToolResult` carries exactly
 //! one text block and no duplicate structured copy.
 
-use crate::support::{Run as _, Workspace, clasify_runtime, mcp_payload};
+use crate::support::{Run as _, Workspace, clasify_runtime, hits_in_one_window, mcp_payload};
 use octocode_native::runtime::ToolRuntime;
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
@@ -26,8 +26,11 @@ async fn mcp(runtime: &ToolRuntime, tool: &str, input: Value) -> Value {
     result
 }
 
+/// Matching lines one search result holds whole (a match renders in under
+/// 64 characters), so every later page of a smaller `responseChars` is a
+/// saved replay of that result.
 fn lines(word: &str) -> String {
-    (0..200)
+    (0..hits_in_one_window(64))
         .map(|index| format!("needle {word} {index}\n"))
         .collect()
 }

@@ -395,6 +395,25 @@ fn an_unknown_field_in_a_row_without_its_selector_names_every_form() {
     }
 }
 
+/// A field of the objects an array field holds (`ranges[].startLine`), sent
+/// on the row itself, is named with that array and the element to send.
+#[test]
+fn a_field_of_an_array_s_elements_names_the_array_and_its_element() {
+    let error = prepare_rows(
+        "localFetch",
+        json!({"queries": [{"path": "a.ts", "startLine": 3, "endLine": 9}]}),
+    )
+    .expect_err("unknown fields");
+    let rendered =
+        crate::contracts::format_input_error("localFetch", &error, &serde_json::Value::Null);
+    let lead = rendered["error"].as_str().expect("error");
+    assert!(
+        lead.contains("'startLine' is a field of ranges"),
+        "{rendered}"
+    );
+    assert!(lead.contains(r#"ranges:[{"startLine":…"#), "{rendered}");
+}
+
 /// A wrong value leads over a missing form selector: the value is wrong under
 /// any form. Nothing is dropped: the selector follows in `details`.
 #[test]

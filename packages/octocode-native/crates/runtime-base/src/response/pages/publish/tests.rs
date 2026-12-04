@@ -595,3 +595,43 @@ fn a_capped_section_block_survives_publishing_and_publishing_again() {
     publish_rows(&mut twice);
     assert_eq!(once, twice);
 }
+
+/// What a fresh request's first page drops of a row is what its rows are
+/// granted beside their share, in the unit they fill it in: the published
+/// row's chars less those of the row without its echoes. A value the tool
+/// changed is no echo and takes no room.
+#[test]
+fn a_rows_echo_chars_are_what_its_published_row_loses() {
+    use crate::response::read_share::{echo_chars, published_chars};
+    for (tool, query, data) in [
+        (
+            ToolId::LocalFetch,
+            json!({"path": "src/lib.rs"}),
+            json!({"path": "src/lib.rs", "content": "fn main() {}\n", "totalLines": 1}),
+        ),
+        (
+            ToolId::GhGetFileContent,
+            json!({"owner": "o", "repo": "r", "path": "a.md", "ref": "abc123"}),
+            json!({"owner": "o", "repo": "r", "path": "a.md", "commitSha": "abc123", "content": "x", "totalLines": 1}),
+        ),
+    ] {
+        let mut published = json!({"results": [{"index": 0, "data": data.clone()}]});
+        drop_echoes(tool, &mut published, &[query.clone()], &[0]);
+        let kept = &published["results"][0]["data"];
+        assert_ne!(kept, &data);
+        assert_eq!(
+            echo_chars(tool, &data, &query),
+            published_chars(&data).row - published_chars(kept).row,
+            "{tool:?} {data}"
+        );
+        assert!(echo_chars(tool, &data, &query) > 0);
+    }
+    assert_eq!(
+        echo_chars(
+            ToolId::LocalFetch,
+            &json!({"path": "./src/lib.rs", "content": "x", "totalLines": 1}),
+            &json!({"path": "src/lib.rs"})
+        ),
+        0
+    );
+}

@@ -322,10 +322,9 @@ function impactConfirm(
     (I.D.chunks?.length ?? 0) > 1 && I.D.callStats?.lsp !== 'ok';
   if (weak <= 0 && !crossChunkUnconfirmed) return undefined;
   const seedSet = new Set(seeds);
+  const isExported = (s: { exported?: boolean }) => s.exported !== false;
   const symbols = (I.D.symbols ?? [])
-    .filter(
-      s => seedSet.has(fileOf(s.id)) && s.exported !== false && s.line != null
-    )
+    .filter(s => seedSet.has(fileOf(s.id)) && isExported(s) && s.line != null)
     .slice(0, 5);
   if (!symbols.length) return undefined;
   return {

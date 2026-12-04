@@ -290,10 +290,24 @@ pub(super) const RANK_TIE: f64 = 1e-9;
 /// every member, as the undamped share is. Members' ranks sum to 1; any other
 /// node ranks 0. Unit weights give the classic, unweighted PageRank.
 pub(super) fn page_rank(len: usize, members: &[u32], out: &[Vec<(u32, f64)>]) -> Vec<f64> {
+    personalized_page_rank(len, members, out, None)
+}
+
+/// [`page_rank`] whose undamped share and dangling rank return to the
+/// members in proportion to `teleport` (by node id; non-negative, summing to
+/// 1 over `members`) instead of evenly: rank starts at the teleport's members
+/// and flows along the edges from them, so a member neither they nor its
+/// predecessors reach ranks 0. `None` is the even teleport of [`page_rank`].
+pub(super) fn personalized_page_rank(
+    len: usize,
+    members: &[u32],
+    out: &[Vec<(u32, f64)>],
+    teleport: Option<&[f64]>,
+) -> Vec<f64> {
     let count = members.len().max(1) as f64;
     let mut rank = vec![0.0; len];
     for node in members {
-        rank[*node as usize] = 1.0 / count;
+        rank[*node as usize] = teleport.map_or(1.0 / count, |t| t[*node as usize]);
     }
     let edges = |node: u32| out.get(node as usize).map_or(&[][..], Vec::as_slice);
     for _ in 0..ITERATIONS {
@@ -312,9 +326,11 @@ pub(super) fn page_rank(len: usize, members: &[u32], out: &[Vec<(u32, f64)>]) ->
                 dangling += r;
             }
         }
-        let base = (1.0 - DAMPING) / count + DAMPING * dangling / count;
+        let even = (1.0 - DAMPING) / count + DAMPING * dangling / count;
+        let returned = (1.0 - DAMPING) + DAMPING * dangling;
         let mut delta = 0.0;
         for node in members {
+            let base = teleport.map_or(even, |t| returned * t[*node as usize]);
             let value = base + DAMPING * next[*node as usize];
             delta += (value - rank[*node as usize]).abs();
             next[*node as usize] = value;

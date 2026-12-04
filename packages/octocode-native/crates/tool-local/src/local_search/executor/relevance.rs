@@ -1,0 +1,834 @@
+//! `view: "relevance"`: whole files ranked for a question, lexically. The
+//! question's words (identifiers split, function words dropped) find the
+//! candidate files with the walk every view runs, so its scope, filters,
+//! ignore rules and limits are the search's; each candidate is read as a
+//! read serves it (redacted) and scored with BM25 over the words its
+//! identifiers and comments split into, length-normalized by bytes against
+//! the scope's mean. Same files, same order: the ranking keeps no index and
+//! sorts ties by path.
+
+mod words;
+
+use super::super::cursor::{SNAPSHOT_SCHEME, build_next, malformed_snapshot, stale_snapshot};
+use super::super::layout::Layout;
+use super::super::local_search_query;
+use super::super::probes::Alternates;
+use super::super::types::{LocalSearchResult, Ranked, SearchFile, SearchMatch};
+use super::super::verify::{PageScope, validate_matched};
+use super::projection::Annotated;
+use super::scanned::{Scanned, scan_resumed};
+use super::settle::{Page, settle_row};
+use octocode_contract_types::{ErrorCode, LocalSearchQuery};
+use octocode_runtime_base::execution::cancel::CancellationCheck;
+use octocode_runtime_base::id::MAX_INPUT_ARRAY_ITEMS;
+use octocode_runtime_base::policy::path::PathPolicy;
+use octocode_runtime_base::response::result::ToolError;
+use octocode_runtime_base::security::ContentSecurity;
+use serde_json::{Map, json};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Lines a ranked file shows: those holding the most of the question's
+/// weight.
+const BEST_LINES: usize = 3;
+/// Files a page ranks when the request sends no `limit`.
+const PAGE_FILES: usize = 10;
+
+/// One candidate file, read and counted.
+struct Counted {
+    /// Where it is.
+    source: PathBuf,
+    /// Its path as the scan named it, under the output root.
+    shown: String,
+    /// SHA-256 of the bytes counted: a page's second read must find them.
+    digest: [u8; 32],
+    /// Its length in bytes, BM25's document length.
+    length: u64,
+    /// Per question word, in order: how often the file holds it.
+    counts: Vec<u32>,
+    /// Each line holding a question word (1-based), with the words it holds
+    /// as bits in question order.
+    lines: Vec<(u32, u128)>,
+}
+
+/// A ranked file: its score and each word's share of it.
+struct Scored {
+    counted: Counted,
+    score: f64,
+    shares: Vec<f64>,
+}
+
+/// One relevance row: the scope's files holding the question's words,
+/// ranked, one page of them with their best lines.
+pub(super) fn execute(
+    build: &'static str,
+    query: &LocalSearchQuery,
+    paths: &PathPolicy,
+    security: &ContentSecurity,
+    cancel: &impl CancellationCheck,
+    response_window: Option<usize>,
+    (index_store, saved): (
+        Option<Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
+        Option<Arc<super::super::SavedOutlines>>,
+    ),
+) -> Result<LocalSearchResult, ToolError> {
+    if let Some(error) = malformed_snapshot(query) {
+        return Err(error);
+    }
+    let question = words::query_words(
+        local_search_query::patterns(query)
+            .0
+            .iter()
+            .map(|entry| entry.as_str()),
+    );
+    if question.is_empty() {
+        return Err(ToolError::new(
+            ErrorCode::InvalidInput,
+            "matchString holds no word to rank by: view relevance reads letters and digits.",
+        ));
+    }
+    if question.len() > MAX_INPUT_ARRAY_ITEMS {
+        return Err(ToolError::new(
+            ErrorCode::InvalidInput,
+            format!(
+                "matchString holds {} distinct words; view relevance ranks by at most {MAX_INPUT_ARRAY_ITEMS}.",
+                question.len()
+            ),
+        ));
+    }
+    // The candidates: every file of the scope that spells a word, case
+    // ignored, found by the walk the other views run (sorted by path, so
+    // the scan reads its whole scope before any page).
+    let candidates = local_search_query::edited(
+        query,
+        &json!({
+            "view": "files",
+            "matchString": question,
+            "caseMode": "insensitive",
+            "sort": {"by": "path"},
+            "page": null,
+            "snapshot": null,
+            "limit": null,
+        }),
+    )?;
+    let joined = local_search_query::normalized(&candidates)?;
+    let mut scan = scan_resumed(
+        build,
+        &joined,
+        (paths, security.limits()),
+        cancel,
+        (response_window, None),
+        None,
+        index_store,
+        None,
+    )?;
+    if scan.paused.is_some() {
+        return Err(ToolError::new(
+            ErrorCode::ExecutionFailed,
+            "the relevance scan paused: a literal search runs in one window",
+        ));
+    }
+    super::refuse_binary_target(
+        &scan.validated.canonical,
+        &scan.validated.display,
+        &scan.parsed.stats,
+    )?;
+    let root = scan.validated.canonical.clone();
+    let output_root = if root.is_file() {
+        root.parent().unwrap_or(&root).to_path_buf()
+    } else {
+        root.clone()
+    };
+    let ranked = rank(
+        &question,
+        count_candidates(
+            (&question, saved.as_ref()),
+            &mut scan,
+            &output_root,
+            paths,
+            security,
+            cancel,
+        )?,
+        &scan.parsed.stats,
+    );
+    let identity = identity(build, query, &root, &ranked, &scan.parsed.stats);
+    if local_search_query::snapshot(query).is_some_and(|sent| sent != identity) {
+        return Err(stale_snapshot(query));
+    }
+    settle(
+        query,
+        (&question, ranked, identity),
+        &scan,
+        &output_root,
+        (paths, security, cancel),
+        &joined,
+    )
+}
+
+/// What counting one text found for one question: each word's count and
+/// each line holding a word (1-based), with the words it holds as bits,
+/// both in the question's sorted word order ([`Question::sorted`]), so a
+/// question asked in another order reads them too. Kept by the digest of
+/// the text, its path (which sets how a read redacts it) and the sorted
+/// words: a repeat reads them instead of judging and counting the text
+/// again. Source-free: counts and line numbers, no text.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct WordCounts {
+    pub(crate) counts: Vec<u32>,
+    /// Each line and its words' bits, low and high halves.
+    pub(crate) lines: Vec<(u32, u64, u64)>,
+}
+
+impl WordCounts {
+    /// Bytes a kept count takes.
+    fn weight(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.counts.len() * std::mem::size_of::<u32>()
+            + self.lines.len() * std::mem::size_of::<(u32, u64, u64)>()
+    }
+}
+
+/// Word counts of the texts this process counted, redacted ones included
+/// (those are never saved): see [`WordCounts`]. A cache-bypass scope reads
+/// and keeps none.
+static COUNTS: octocode_tools_shared::page_memo::PageMemo<Arc<WordCounts>> =
+    octocode_tools_shared::page_memo::PageMemo::reusable();
+
+/// A question's words as counts are kept: sorted, with where each question
+/// word sits among them, and their digest, the key's part a kept count
+/// shares with every question of the same words.
+struct Question<'a> {
+    words: &'a [String],
+    /// `sorted[at]` is the position of question word `at` in sorted order.
+    sorted: Vec<usize>,
+    key: String,
+}
+
+impl<'a> Question<'a> {
+    fn new(words: &'a [String]) -> Self {
+        let mut order = (0..words.len()).collect::<Vec<_>>();
+        order.sort_by(|a, b| words[*a].cmp(&words[*b]));
+        let mut sorted = vec![0; words.len()];
+        for (position, at) in order.iter().enumerate() {
+            sorted[*at] = position;
+        }
+        let spelled = order
+            .iter()
+            .map(|at| words[*at].as_str())
+            .collect::<Vec<_>>();
+        let key = hex::encode(octocode_engine::digest::sha256_digest(
+            serde_json::to_string(&spelled)
+                .unwrap_or_default()
+                .as_bytes(),
+        ));
+        Self { words, sorted, key }
+    }
+
+    /// The key of `source`'s counts when its bytes hash to `digest`.
+    fn key(&self, digest: &[u8; 32], source: &Path) -> String {
+        format!("{}{}\u{0}{}", hex::encode(digest), self.key, source.display())
+    }
+
+    /// `counts` and `lines` (question order) in sorted order.
+    fn keep(&self, counts: &[u32], lines: &[(u32, u128)]) -> WordCounts {
+        let mut sorted_counts = vec![0; counts.len()];
+        for (at, count) in counts.iter().enumerate() {
+            sorted_counts[self.sorted[at]] = *count;
+        }
+        let lines = lines
+            .iter()
+            .map(|(line, held)| {
+                let bits = self.permuted(*held, |at| self.sorted[at]);
+                (*line, bits as u64, (bits >> 64) as u64)
+            })
+            .collect();
+        WordCounts {
+            counts: sorted_counts,
+            lines,
+        }
+    }
+
+    /// `kept` (sorted order) in question order.
+    fn read(&self, kept: &WordCounts) -> Option<(Vec<u32>, Vec<(u32, u128)>)> {
+        if kept.counts.len() != self.words.len() {
+            return None;
+        }
+        let counts = self
+            .sorted
+            .iter()
+            .map(|position| kept.counts[*position])
+            .collect();
+        let back = |position: usize| self.sorted.iter().position(|at| *at == position);
+        let lines = kept
+            .lines
+            .iter()
+            .map(|(line, low, high)| {
+                let bits = u128::from(*low) | (u128::from(*high) << 64);
+                let mut held = 0_u128;
+                for position in (0..self.words.len()).filter(|at| bits & (1_u128 << at) != 0) {
+                    held |= 1_u128 << back(position)?;
+                }
+                Some((*line, held))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((counts, lines))
+    }
+
+    /// `bits` with bit `at` moved to bit `to(at)`.
+    fn permuted(&self, bits: u128, to: impl Fn(usize) -> usize) -> u128 {
+        (0..self.words.len())
+            .filter(|at| bits & (1_u128 << at) != 0)
+            .fold(0, |moved, at| moved | (1_u128 << to(at)))
+    }
+}
+
+/// What reading one candidate found.
+enum Read {
+    /// It holds a question word; `fresh` when this call counted it.
+    Counted(Counted, bool),
+    /// Only longer words spell the question's (`cached` for `cache`): none
+    /// is one of its words.
+    NoWord,
+    /// Gone, unreadable or too large to read whole since the scan.
+    LeftOut(PathBuf),
+}
+
+/// Reads and counts each file the scan matched, on the share of the host's
+/// cores this call may take, in the scan's order. A file the read policy now
+/// denies fails the request; one gone, unreadable or too large to read
+/// whole since the scan is counted as a file the search could not read, and
+/// not ranked.
+fn count_candidates(
+    (question, saved): (&[String], Option<&Arc<super::super::SavedOutlines>>),
+    scan: &mut Scanned,
+    output_root: &Path,
+    paths: &PathPolicy,
+    security: &ContentSecurity,
+    cancel: &impl CancellationCheck,
+) -> Result<Vec<Counted>, ToolError> {
+    let index = question
+        .iter()
+        .enumerate()
+        .map(|(at, word)| (word.as_str(), at))
+        .collect::<rustc_hash::FxHashMap<_, _>>();
+    let files = &scan.parsed.files;
+    let asked = Question::new(question);
+    // Read on this thread: the workers below run outside its scope.
+    let reuse = !octocode_io::memo::is_cache_bypassed();
+    let saved = saved.map(Arc::as_ref);
+    let read = |file: &octocode_engine::types::TextSearchFile| -> Result<Read, ToolError> {
+        cancel.check().map_err(ToolError::cancelled)?;
+        let source = output_root.join(&file.path);
+        validate_matched(paths, &source)?;
+        let Some(bytes) =
+            super::super::sources::read_entry(&source, security.limits().whole_source)
+        else {
+            return Ok(Read::LeftOut(source));
+        };
+        let digest = octocode_engine::digest::sha256_digest(&bytes);
+        let key = asked.key(&digest, &source);
+        let kept = reuse
+            .then(|| {
+                COUNTS
+                    .get(&key, "", |kept| Arc::clone(kept))
+                    .or_else(|| saved?.load_counts(&key))
+            })
+            .flatten()
+            .and_then(|kept| asked.read(&kept));
+        let fresh = kept.is_none();
+        let (counts, lines) = match kept {
+            Some(kept) => kept,
+            None => {
+                let judged = judged(&bytes, &source, security);
+                let mut counts = vec![0_u32; question.len()];
+                let mut lines = Vec::new();
+                each_served_line(&judged, |line, text, written| {
+                    let mut held = 0_u128;
+                    for_each_word(text, written, |_, word| {
+                        if let Some(&at) = index.get(word) {
+                            counts[at] = counts[at].saturating_add(1);
+                            held |= 1_u128 << at;
+                        }
+                    });
+                    if held != 0 {
+                        lines.push((line, held));
+                    }
+                });
+                if reuse {
+                    let kept = asked.keep(&counts, &lines);
+                    // A count of a text a read redacts stays in memory.
+                    if let Some(saved) = saved.filter(|_| !judged.is_redacted()) {
+                        saved.save_counts(&key, &kept);
+                    }
+                    COUNTS.put(key, String::new(), kept.weight(), Arc::new(kept));
+                }
+                (counts, lines)
+            }
+        };
+        Ok(if lines.is_empty() {
+            Read::NoWord
+        } else {
+            Read::Counted(
+                Counted {
+                    source,
+                    shown: file.path.clone(),
+                    digest,
+                    length: octocode_engine::num::saturating_u64(bytes.len()),
+                    counts,
+                    lines,
+                },
+                fresh,
+            )
+        })
+    };
+    let workers = octocode_engine::cpu::host().share().min(files.len()).max(1);
+    let mut outcomes = octocode_engine::cpu::run_parallel(workers, |worker| {
+        (worker..files.len())
+            .step_by(workers)
+            .map(|at| (at, read(&files[at])))
+            .collect::<Vec<_>>()
+    })
+    .map_err(|_| {
+        ToolError::new(
+            ErrorCode::ExecutionFailed,
+            "a worker reading the ranking's files failed",
+        )
+    })?
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    outcomes.sort_by_key(|(at, _)| *at);
+    let mut counted = Vec::with_capacity(outcomes.len());
+    let mut recounted = 0usize;
+    let mut left_out = Vec::new();
+    for (_, outcome) in outcomes {
+        match outcome? {
+            Read::Counted(file, fresh) => {
+                recounted += usize::from(fresh);
+                counted.push(file);
+            }
+            Read::NoWord => {}
+            Read::LeftOut(source) => left_out.push(source),
+        }
+    }
+    #[cfg(test)]
+    FRESH_COUNTS.with(|count| count.set(count.get() + recounted));
+    let _ = recounted;
+    let whole = security.limits().whole_source;
+    for source in left_out {
+        let stats = &mut scan.parsed.stats;
+        stats.error_count = Some(stats.error_count.unwrap_or(0).saturating_add(1));
+        if stats.first_error.is_none() {
+            stats.first_error = Some(format!(
+                "{}: gone, unreadable or over the {whole} bytes a ranking reads whole since the search matched it; not ranked",
+                source.display()
+            ));
+        }
+    }
+    Ok(counted)
+}
+
+/// `bytes` of the file at `source`, decoded and judged whole as a read of
+/// it is: what the ranking counts and shows.
+fn judged(
+    bytes: &[u8],
+    source: &Path,
+    security: &ContentSecurity,
+) -> Arc<octocode_runtime_base::security::JudgedText> {
+    let raw = octocode_engine::text::decode(bytes).text;
+    security.judge_source(&raw, source, |_| {
+        octocode_runtime_base::security::JudgedText::judge(&raw, source, security)
+    })
+}
+
+/// Each line of `judged` as a read serves it (1-based), with the byte
+/// ranges of it the redaction wrote: no word there is the source's.
+fn each_served_line(
+    judged: &octocode_runtime_base::security::JudgedText,
+    mut visit: impl FnMut(u32, &str, &[std::ops::Range<usize>]),
+) {
+    if judged.is_redacted() {
+        let count = judged.raw().lines().count();
+        for line in 1..=count {
+            if let Some(text) = judged.lines(line, 1) {
+                visit(
+                    octocode_engine::num::saturating_u32(line),
+                    &text,
+                    &judged.written_in_line(line),
+                );
+            }
+        }
+    } else {
+        for (text, line) in judged.raw().lines().zip(1_u32..) {
+            visit(line, text, &[]);
+        }
+    }
+}
+
+/// Calls `visit` with each word of `text` outside `written` ([`words::spans`]):
+/// its byte span and its lowercase spelling.
+fn for_each_word(
+    text: &str,
+    written: &[std::ops::Range<usize>],
+    mut visit: impl FnMut(std::ops::Range<usize>, &str),
+) {
+    let mut lower = String::new();
+    for word in words::spans(text) {
+        if written
+            .iter()
+            .any(|at| at.start < word.end && word.start < at.end)
+        {
+            continue;
+        }
+        let Some(spelled) = text.get(word.clone()) else {
+            continue;
+        };
+        lower.clear();
+        lower.extend(spelled.chars().flat_map(char::to_lowercase));
+        visit(word, &lower);
+    }
+}
+
+/// The counted files scored and ranked: score descending, ties by path.
+/// The scope is every file the scan searched (`filesScanned`), its mean
+/// length the bytes it searched over that count.
+fn rank(
+    question: &[String],
+    counted: Vec<Counted>,
+    stats: &octocode_engine::types::TextSearchStats,
+) -> Vec<Scored> {
+    let files = stats
+        .files_searched
+        .unwrap_or(0)
+        .max(octocode_engine::num::saturating_u32(counted.len()));
+    let bytes = stats
+        .bytes_searched
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .unwrap_or_else(|| counted.iter().map(|file| file.length).sum());
+    let mean_length = if files == 0 {
+        0.0
+    } else {
+        words::as_float(bytes) / f64::from(files)
+    };
+    let held_by = (0..question.len())
+        .map(|at| {
+            octocode_engine::num::saturating_u32(
+                counted.iter().filter(|file| file.counts[at] > 0).count(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut scored = counted
+        .into_iter()
+        .map(|counted| {
+            let shares = counted
+                .counts
+                .iter()
+                .zip(&held_by)
+                .map(|(count, held_by)| {
+                    words::contribution((*count, counted.length, mean_length), (*held_by, files))
+                })
+                .collect::<Vec<_>>();
+            Scored {
+                score: shares.iter().sum(),
+                shares,
+                counted,
+            }
+        })
+        .collect::<Vec<_>>();
+    scored.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.counted.shown.cmp(&b.counted.shown))
+    });
+    scored
+}
+
+/// The ranking's snapshot: the request's search semantics under its root,
+/// the scope's size, and each ranked file with the digest of the bytes
+/// counted, in rank order. A later page that ranks otherwise restarts.
+fn identity(
+    build: &str,
+    query: &LocalSearchQuery,
+    root: &Path,
+    ranked: &[Scored],
+    stats: &octocode_engine::types::TextSearchStats,
+) -> String {
+    let files = ranked
+        .iter()
+        .map(|file| json!([file.counted.shown, hex::encode(file.counted.digest)]))
+        .collect::<Vec<_>>();
+    let digest = octocode_runtime_base::digest::json_sha256(&json!([
+        super::super::cursor::query_key(query, root, 0),
+        stats.files_searched,
+        stats.bytes_searched,
+        files,
+    ]));
+    format!("{SNAPSHOT_SCHEME}{build}:{digest}")
+}
+
+/// The page `query` asks for, as the row every view settles: its files
+/// with their best lines, the scope's coverage and leads, and the next
+/// page's call.
+fn settle(
+    query: &LocalSearchQuery,
+    (question, ranked, identity): (&[String], Vec<Scored>, String),
+    scan: &Scanned,
+    output_root: &Path,
+    (paths, security, cancel): (&PathPolicy, &ContentSecurity, &impl CancellationCheck),
+    joined: &LocalSearchQuery,
+) -> Result<LocalSearchResult, ToolError> {
+    let total = ranked.len();
+    let per_page = local_search_query::limit(query)
+        .unwrap_or(PAGE_FILES)
+        .max(1);
+    let total_pages = total.div_ceil(per_page).max(1);
+    let page = local_search_query::page(query).max(1);
+    let offset = octocode_engine::num::saturating_usize(page - 1).saturating_mul(per_page);
+    let shown = ranked
+        .iter()
+        .skip(offset)
+        .take(per_page)
+        .collect::<Vec<_>>();
+    let weights = word_weights(&ranked, question.len());
+    let mut files = Vec::with_capacity(shown.len());
+    for file in &shown {
+        cancel.check().map_err(ToolError::cancelled)?;
+        files.push(row(file, question, &weights, paths, security, query)?);
+    }
+    let total_pages = octocode_engine::num::saturating_u32(total_pages);
+    let snapshot = (total > 0
+        && (local_search_query::snapshot(query).is_some() || page < total_pages))
+        .then_some(identity.as_str());
+    let next = build_next(query, page, total_pages, snapshot)?;
+    let layout = Layout {
+        list: true,
+        shown: Vec::new(),
+        total_pages,
+        total_items: octocode_engine::num::saturating_u32(total),
+        offset: offset.min(total),
+        length: shown.len(),
+        row_unit: "files",
+        out_of_range: total > 0 && offset >= total,
+        merge_context: None,
+        pages: None,
+        walk: None,
+    };
+    let expected = |_: &Path| super::super::sources::Expected::Fresh;
+    let scope = PageScope {
+        query,
+        paths,
+        output_root,
+        expected_digest: &expected,
+        security,
+        cancel,
+        judged: &scan.learned.judged,
+        outlines: None,
+    };
+    let alternates = Alternates::new(joined, scan);
+    let ranked_files = octocode_engine::num::saturating_u32(total);
+    let page_facts = Page {
+        root: &scan.validated.canonical,
+        layout: &layout,
+        scanned: &scan.parsed.stats,
+        skipped: &scan.skipped,
+        alternates: &alternates,
+        total_files: ranked_files,
+        scope_totals: None,
+    };
+    let continuation_missing = next.is_none();
+    let mut result = settle_row(
+        &scope,
+        &page_facts,
+        Annotated {
+            files,
+            shown_redacted: 0,
+            notes: Vec::new(),
+        },
+        next,
+        continuation_missing,
+    )?;
+    // The files ranked are the files holding a word, not every file the
+    // walk matched by spelling (`cached` holds `cache`), and the walk's
+    // counts of those spellings are no count of words: a row states the
+    // words each file holds, in `terms`.
+    result.stats.total_occurrences = None;
+    result.stats.matched_lines = None;
+    result.stats.files_matched = ranked_files;
+    if result.stats.matched_files.is_some() {
+        result.stats.matched_files = Some(ranked_files);
+    }
+    for file in &mut result.files {
+        let absolute = output_root.join(&file.path);
+        file.path = paths
+            .workspace_relative(&absolute)
+            .unwrap_or_else(|| absolute.to_string_lossy().into_owned());
+    }
+    super::super::leads::add_window_reads(&mut result);
+    result.source_snapshot = Some(identity);
+    Ok(result)
+}
+
+/// Each question word's weight in a line: its rarity among the ranked
+/// files, so a line holding the rarer words is the better line.
+fn word_weights(ranked: &[Scored], words: usize) -> Vec<f64> {
+    let files = octocode_engine::num::saturating_u32(ranked.len());
+    (0..words)
+        .map(|at| {
+            let held_by = ranked
+                .iter()
+                .filter(|file| file.counted.counts[at] > 0)
+                .count();
+            words::rarity(octocode_engine::num::saturating_u32(held_by), files)
+        })
+        .collect()
+}
+
+/// The row of one ranked file: its score, each word's share, and its best
+/// lines read again as a read serves them. A file whose bytes changed since
+/// they were counted restarts the request.
+fn row(
+    file: &Scored,
+    question: &[String],
+    weights: &[f64],
+    paths: &PathPolicy,
+    security: &ContentSecurity,
+    query: &LocalSearchQuery,
+) -> Result<SearchFile, ToolError> {
+    let counted = &file.counted;
+    validate_matched(paths, &counted.source)?;
+    let bytes = super::super::sources::read_entry(&counted.source, security.limits().whole_source)
+        .filter(|bytes| octocode_engine::digest::sha256_digest(bytes) == counted.digest)
+        .ok_or_else(|| stale_snapshot(query))?;
+    let judged = judged(&bytes, &counted.source, security);
+    let weight = |held: u128| {
+        weights
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| (held & (1_u128 << at)) != 0)
+            .map(|(_, weight)| weight)
+            .sum::<f64>()
+    };
+    let mut best = counted.lines.clone();
+    best.sort_by(|a, b| weight(b.1).total_cmp(&weight(a.1)).then(a.0.cmp(&b.0)));
+    let mut matches = Vec::with_capacity(BEST_LINES);
+    for (line, held) in best.into_iter().take(BEST_LINES) {
+        let at = octocode_engine::num::saturating_usize(line);
+        let Some(text) = judged.lines(at, 1) else {
+            continue;
+        };
+        let written = judged.written_in_line(at);
+        matches.push(shown_line(line, &text, &written, held, question));
+    }
+    // Every value is a cut of the one judgment of the file: judged, for the
+    // output gate.
+    security.note_judged_whole(&counted.source);
+    for matched in &matches {
+        security.show(&counted.source, &matched.value);
+    }
+    let mut terms = Map::new();
+    for ((word, share), count) in question.iter().zip(&file.shares).zip(&counted.counts) {
+        if *count > 0 {
+            terms.insert(word.clone(), json!(words::rounded(*share)));
+        }
+    }
+    Ok(SearchFile {
+        path: counted.shown.clone(),
+        sorted_at: None,
+        ranked: Some(Ranked {
+            score: words::rounded(file.score),
+            terms,
+        }),
+        match_keys: Vec::new(),
+        declarations: Vec::new(),
+        matches: Some(matches),
+        total_occurrences: None,
+        // How many lines hold a question word: the rows show the best.
+        total_matched_lines: Some(octocode_engine::num::saturating_u32(counted.lines.len())),
+        term_counts: None,
+        pagination: None,
+        next: None,
+        lines: None,
+    })
+}
+
+/// One best line as a row: the line whole, or, past the length a row shows
+/// whole, the window around its first question word with that word's
+/// column, as a content row of a long line shows it.
+fn shown_line(
+    line: u32,
+    text: &str,
+    written: &[std::ops::Range<usize>],
+    held: u128,
+    question: &[String],
+) -> SearchMatch {
+    let longest = octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE;
+    let margin = octocode_tools_shared::source_view::extraction::MATCH_MARGIN;
+    let mut first = None;
+    if text.len() > longest {
+        for_each_word(text, written, |span, word| {
+            if first.is_none()
+                && question
+                    .iter()
+                    .position(|asked| asked == word)
+                    .is_some_and(|at| (held & (1_u128 << at)) != 0)
+            {
+                first = Some(span);
+            }
+        });
+    }
+    let window = first.and_then(|hit| {
+        let start = floor_char(text, hit.start.saturating_sub(margin));
+        let end = ceil_char(text, (hit.end + margin).min(text.len()));
+        let column = text.get(..hit.start)?.encode_utf16().count() + 1;
+        Some((
+            text.get(start..end)?.to_owned(),
+            Some(octocode_engine::num::saturating_u32(column)),
+            Some(octocode_engine::num::saturating_u32(start)),
+        ))
+    });
+    let (value, column, window_start) = window.unwrap_or_else(|| (text.to_owned(), None, None));
+    SearchMatch {
+        line,
+        column,
+        value,
+        window_start,
+        byte_offset: 0,
+        match_len: 0,
+        first_line: line,
+        end_line: None,
+        match_lines: None,
+        match_spans: Vec::new(),
+        count: None,
+        enclosing: None,
+        declaration: None,
+    }
+}
+
+/// The char boundary at or before `at`.
+fn floor_char(text: &str, mut at: usize) -> usize {
+    while at > 0 && !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// The char boundary at or after `at`.
+fn ceil_char(text: &str, mut at: usize) -> usize {
+    while at < text.len() && !text.is_char_boundary(at) {
+        at += 1;
+    }
+    at
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Candidate files this thread's rankings counted afresh, not read back
+    /// from kept counts.
+    static FRESH_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Files the rankings on this thread counted afresh so far.
+#[cfg(test)]
+pub(crate) fn fresh_counts_on_this_thread() -> usize {
+    FRESH_COUNTS.with(std::cell::Cell::get)
+}

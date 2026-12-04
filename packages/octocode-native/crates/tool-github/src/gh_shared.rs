@@ -19,6 +19,7 @@ pub mod test_support;
 #[cfg(test)]
 mod tests;
 pub mod text;
+pub mod workflow_run;
 pub use default_branch::{
     DefaultBranchRetry, WarmTarget, default_branch, default_branch_retry, unresolved_refs,
     with_default_branch,

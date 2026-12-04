@@ -92,6 +92,7 @@ async fn first_page(
         WindowState::COMPLETE,
         &query,
         &default_context(),
+        &mut Vec::new(),
     )
     .await
     .expect("commit section");

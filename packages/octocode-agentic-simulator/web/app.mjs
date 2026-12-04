@@ -11,7 +11,7 @@ import {
   markOrchestrationFrontier,
 } from '../src/orchestration.mjs';
 import { runCampaign } from '../src/research.mjs';
-import probes from '../fixtures/omp-source-probes.json' with { type: 'json' };
+import probes from '../fixtures/source-probes.json' with { type: 'json' };
 
 const $ = id => document.getElementById(id);
 const esc = value =>
@@ -70,10 +70,9 @@ function load(next) {
   $('editor').value = JSON.stringify(flow, null, 2);
   $('description').textContent = flow.description;
   $('trace-agent').innerHTML =
-    '<option value="">All agents</option>' +
-    flow.agents
+    `<option value="">All agents</option>${flow.agents
       .map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`)
-      .join('');
+      .join('')}`;
   $('dirty').textContent = 'Settings active';
   $('comparison').replaceChildren();
   $('check-results').innerHTML =
@@ -98,10 +97,9 @@ function load(next) {
       .map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`)
       .join('');
   $('algorithm-worker-profile').innerHTML =
-    '<option value="">Use common profile</option>' +
-    flow.agents
+    `<option value="">Use common profile</option>${flow.agents
       .map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`)
-      .join('');
+      .join('')}`;
   $('flow-name').textContent = flow.name;
   permissionFields();
   profileFields();
@@ -224,7 +222,7 @@ function timeline() {
         : 'other';
     svg += `<rect tabindex="0" aria-label="${esc(e.task)} ${esc(e.kind)} ${sec(e.start)} to ${sec(e.end)}" class="${cls}" x="${x}" y="${y}" width="${w}" height="22" rx="3" opacity="${e.status === 'running' ? '.5' : '.85'}"><title>${esc(e.task)} · ${esc(e.kind)} · ${sec(e.start)}–${sec(e.end)} · ${esc(e.status)}</title></rect>`;
   }
-  $('timeline').innerHTML = svg + '</svg>';
+  $('timeline').innerHTML = `${svg}</svg>`;
 }
 function render() {
   if (sim.status !== 'ready') pause();
@@ -262,16 +260,13 @@ function render() {
     `${taskPage * 100 + 1}–${Math.min(tasks.length, (taskPage + 1) * 100)} of ${tasks.length} tasks. Every task is available through these pages.`;
   $('tasks-prev').disabled = taskPage === 0;
   $('tasks-next').disabled = (taskPage + 1) * 100 >= tasks.length;
-  $('graph').innerHTML =
-    '<div class="task-grid">' +
-    tasks
-      .slice(taskPage * 100, (taskPage + 1) * 100)
-      .map(
-        t =>
-          `<div class="task-node" data-state="${t.status}"><strong>${esc(t.id)} · ${t.status}</strong>${esc(t.type)} / ${esc(t.agent)}${t.to ? ` → ${esc(t.to)}` : ''}<small>After: ${esc(t.after.join(', ') || 'start')}</small>${t.reason ? `<small>${esc(t.reason)}</small>` : ''}</div>`
-      )
-      .join('') +
-    '</div>';
+  $('graph').innerHTML = `<div class="task-grid">${tasks
+    .slice(taskPage * 100, (taskPage + 1) * 100)
+    .map(
+      t =>
+        `<div class="task-node" data-state="${t.status}"><strong>${esc(t.id)} · ${t.status}</strong>${esc(t.type)} / ${esc(t.agent)}${t.to ? ` → ${esc(t.to)}` : ''}<small>After: ${esc(t.after.join(', ') || 'start')}</small>${t.reason ? `<small>${esc(t.reason)}</small>` : ''}</div>`
+    )
+    .join('')}</div>`;
   $('findings').innerHTML = sim.findings.length
     ? sim.findings
         .map(
@@ -280,6 +275,28 @@ function render() {
         )
         .join('')
     : '<p class="muted">No detected violations yet. Absence of findings is not proof of real-world correctness.</p>';
+  $('deliveries').innerHTML = sim.deliveries.size
+    ? table(
+        [
+          'Message',
+          'From → to',
+          'Required outcome',
+          'Status',
+          'Acknowledged',
+          'Replied',
+          'Reply outcome',
+        ],
+        [...sim.deliveries.values()].map(d => [
+          d.message,
+          `${d.from} → ${d.to}`,
+          d.replyRequired ? 'reply' : 'acknowledgement',
+          d.status,
+          d.acknowledged ? 'yes' : 'no',
+          d.replied ? 'yes' : 'no',
+          d.replyOutcome ?? '—',
+        ])
+      )
+    : '<p class="muted">No delivery outcomes were declared.</p>';
   $('artifacts').innerHTML = table(
     ['Artifact', 'Capture', 'Saved / source', 'Recoverable facts'],
     [...sim.artifacts.values()].map(a => [
@@ -293,12 +310,10 @@ function render() {
   const events = sim.events
     .filter(e => !agent || e.agent === agent)
     .slice(-120);
-  $('trace').innerHTML =
-    table(
-      ['Virtual time', 'Agent', 'Event', 'Detail'],
-      events.map(e => [sec(e.time), e.agent ?? 'system', e.type, e.message])
-    ) +
-    '<p class="small muted">Latest 120 matching events. Export includes the complete run.</p>';
+  $('trace').innerHTML = `${table(
+    ['Virtual time', 'Agent', 'Event', 'Detail'],
+    events.map(e => [sec(e.time), e.agent ?? 'system', e.type, e.message])
+  )}<p class="small muted">Latest 120 matching events. Export includes the complete run.</p>`;
 }
 $('scenario').innerHTML = scenarios
   .map(([id, name]) => `<option value="${id}">${name}</option>`)
@@ -423,39 +438,33 @@ $('compare').addEventListener('click', () =>
         ...flow,
         policies: { ...p, [key]: changes[key] },
       }).run();
-    $('comparison').innerHTML =
-      table(
+    const aAudit = assess(a);
+    const bAudit = assess(b);
+    const outcome = (run, audit) =>
+      audit.accepted ? 'Accepted' : `${run.status} · acceptance failed`;
+    $('comparison').innerHTML = `${table(
+      ['Run', 'Outcome', 'Virtual time', 'Cost', 'Input', 'Cached', 'Verified'],
+      [
         [
-          'Run',
-          'Outcome',
-          'Virtual time',
-          'Cost',
-          'Input',
-          'Cached',
-          'Verified',
+          'A · current',
+          outcome(a, aAudit),
+          sec(a.time),
+          usd(a.metrics.cost),
+          num(a.metrics.input),
+          num(a.metrics.cached),
+          a.verified.size,
         ],
         [
-          [
-            'A · current',
-            a.status,
-            sec(a.time),
-            usd(a.metrics.cost),
-            num(a.metrics.input),
-            num(a.metrics.cached),
-            a.verified.size,
-          ],
-          [
-            `B · ${key}=${changes[key]}`,
-            b.status,
-            sec(b.time),
-            usd(b.metrics.cost),
-            num(b.metrics.input),
-            num(b.metrics.cached),
-            b.verified.size,
-          ],
-        ]
-      ) +
-      `<p class="small ${a.status !== b.status ? 'danger' : 'muted'}">${a.status !== b.status ? 'Outcomes differ: do not interpret lower cost as an efficiency win.' : 'Same completion status; inspect verified evidence and findings before drawing a conclusion.'}</p>`;
+          `B · ${key}=${changes[key]}`,
+          outcome(b, bAudit),
+          sec(b.time),
+          usd(b.metrics.cost),
+          num(b.metrics.input),
+          num(b.metrics.cached),
+          b.verified.size,
+        ],
+      ]
+    )}<p class="small ${!aAudit.accepted || !bAudit.accepted ? 'danger' : 'muted'}">${!aAudit.accepted || !bAudit.accepted ? 'At least one run failed acceptance. Check the failed requirements before comparing cost.' : 'Both runs passed acceptance. Inspect the verified evidence and findings before comparing cost.'}</p>`;
   })
 );
 $('load-json').addEventListener('click', () =>
@@ -485,12 +494,10 @@ $('export-flow').addEventListener('click', () =>
 $('export-trace').addEventListener('click', () =>
   download('agentic-run.json', sim.export())
 );
-$('source-results').innerHTML =
-  table(
-    ['Hypothesis', 'Actual module observation', 'Verdict'],
-    probes.results.map(r => [r.hypothesis, r.observed, r.verdict])
-  ) +
-  `<p class="small muted">Commit ${probes.commit.slice(0, 7)} · ${esc(probes.scope)}</p>`;
+$('source-results').innerHTML = `${table(
+  ['Hypothesis', 'Actual module observation', 'Verdict'],
+  probes.results.map(r => [r.hypothesis, r.observed, r.verdict])
+)}<p class="small muted">Commit ${probes.commit.slice(0, 7)} · ${esc(probes.scope)}</p>`;
 window.addEventListener('resize', () => {
   timeline();
   contextChart();
@@ -574,9 +581,9 @@ function dependencyDiagram() {
   }
   for (const t of tasks) {
     const p = positions.get(t.id);
-    svg += `<g class="dag-node ${t.status}" tabindex="0" role="button" data-task="${esc(t.id)}" aria-label="${esc(t.id)} ${t.status}, ${esc(t.type)}, agent ${esc(t.agent)}"><title>${esc(t.id)} · ${t.status}${t.reason ? ' · ' + esc(t.reason) : ''}</title><rect x="${p.x}" y="${p.y}" width="150" height="58" rx="7"/><text x="${p.x + 10}" y="${p.y + 22}">${esc(t.id.length > 19 ? t.id.slice(0, 18) + '…' : t.id)}</text><text class="secondary" x="${p.x + 10}" y="${p.y + 42}">${esc(t.agent)} · ${esc(t.type)}</text></g>`;
+    svg += `<g class="dag-node ${t.status}" tabindex="0" role="button" data-task="${esc(t.id)}" aria-label="${esc(t.id)} ${t.status}, ${esc(t.type)}, agent ${esc(t.agent)}"><title>${esc(t.id)} · ${t.status}${t.reason ? ` · ${esc(t.reason)}` : ''}</title><rect x="${p.x}" y="${p.y}" width="150" height="58" rx="7"/><text x="${p.x + 10}" y="${p.y + 22}">${esc(t.id.length > 19 ? `${t.id.slice(0, 18)}…` : t.id)}</text><text class="secondary" x="${p.x + 10}" y="${p.y + 42}">${esc(t.agent)} · ${esc(t.type)}</text></g>`;
   }
-  $('dag').innerHTML = svg + '</svg>';
+  $('dag').innerHTML = `${svg}</svg>`;
 }
 function renderWorkbench() {
   const audit = assess(sim),
@@ -712,7 +719,7 @@ const areas = [
 ];
 $('areas').innerHTML = areas
   .map(
-    ([name, settings, tab, description, coverage], i) =>
+    ([name, _settings, _tab, description, coverage], i) =>
       `<button class="area-card" data-area="${i}"><span class="area-top"><strong>${name}</strong><span aria-hidden="true">↗</span></span><span>${description}</span><small>${coverage}</small></button>`
   )
   .join('');
@@ -774,8 +781,7 @@ $('sweep').addEventListener('click', () =>
       svg += `<circle tabindex="0" aria-label="${esc(label)}; ${usd(x.cost)}; ${sec(x.time)}" cx="${l + (x.time / maxTime) * (width - l - r)}" cy="${height - b - (x.cost / maxCost) * (height - t - b)}" r="${group.length > 1 ? 7 : 5}" class="${x.frontier ? 'frontier' : x.eligible ? 'candidate' : 'failed'}"><title>${esc(label)} · ${usd(x.cost)} · ${sec(x.time)}</title></circle>`;
     }
     $('sweep-chart').innerHTML =
-      svg +
-      '</svg><p class="small muted">Horizontal: virtual time · vertical: total modeled cost · grouped points share cost/time. Full details remain in the table.</p>';
+      `${svg}</svg><p class="small muted">Horizontal: virtual time · vertical: total modeled cost · grouped points share cost/time. Full details remain in the table.</p>`;
   })
 );
 $('sweep-results').addEventListener('click', event => {
@@ -1138,45 +1144,42 @@ $('run-campaign').addEventListener('click', () =>
     pause();
     const campaign = runCampaign();
     lastCampaign = campaign;
-    $('campaign-results').innerHTML =
-      table(
-        [
-          'Candidate',
-          'Completed cases',
-          'Frontier cases',
-          'Total spend',
-          'Worst virtual time',
-          'All cases completed',
-        ],
-        campaign.summary.map(row => [
-          row.candidate,
-          `${row.completed} / ${row.total}`,
-          row.frontierCases,
-          usd(row.totalCost),
-          sec(row.worstTime),
-          row.robust ? 'Yes' : 'No',
-        ])
-      ) +
-      table(
-        [
-          'Workload',
-          'Candidate',
-          'Outcome',
-          'Cost',
-          'Time',
-          'Evidence count',
-          'Trade-off',
-        ],
-        campaign.runs.map(row => [
-          row.workload,
-          row.candidate,
-          row.status,
-          usd(row.cost),
-          sec(row.time),
-          row.verifiedCount,
-          row.frontier ? 'Frontier' : row.eligible ? 'Dominated' : 'Ineligible',
-        ])
-      ) +
-      '<p class="small muted">Failures stay in the report. Total spend includes incomplete work. Inspect individual workload results before choosing a harness.</p>';
+    $('campaign-results').innerHTML = `${table(
+      [
+        'Candidate',
+        'Completed cases',
+        'Frontier cases',
+        'Total spend',
+        'Worst virtual time',
+        'All cases completed',
+      ],
+      campaign.summary.map(row => [
+        row.candidate,
+        `${row.completed} / ${row.total}`,
+        row.frontierCases,
+        usd(row.totalCost),
+        sec(row.worstTime),
+        row.robust ? 'Yes' : 'No',
+      ])
+    )}${table(
+      [
+        'Workload',
+        'Candidate',
+        'Outcome',
+        'Cost',
+        'Time',
+        'Evidence count',
+        'Trade-off',
+      ],
+      campaign.runs.map(row => [
+        row.workload,
+        row.candidate,
+        row.status,
+        usd(row.cost),
+        sec(row.time),
+        row.verifiedCount,
+        row.frontier ? 'Frontier' : row.eligible ? 'Dominated' : 'Ineligible',
+      ])
+    )}<p class="small muted">Failures stay in the report. Total spend includes incomplete work. Inspect individual workload results before choosing a harness.</p>`;
   })
 );

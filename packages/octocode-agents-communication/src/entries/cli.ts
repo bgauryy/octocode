@@ -41,7 +41,7 @@ export interface CommunicationCliCommand {
   annotations?: CommunicationToolAnnotations;
   mcpName?: string;
   fidelityNotes: readonly string[];
-  run: (input: Record<string, unknown>, context?: { signal?: AbortSignal }) => Promise<unknown> | unknown;
+  run: (input: Record<string, unknown>, context?: { signal?: AbortSignal }) => unknown;
 }
 export interface CommunicationCliSpec {
   name: string;
@@ -95,7 +95,7 @@ function encodeNullableString(raw: string): string {
 
 function firstPositionalAfter(args: readonly string[], start: number, command?: CliCommand): number {
   for (let index = start; index < args.length; index += 1) {
-    const token = args[index]!;
+    const token = args[index];
     if (token === '--') return index + 1 < args.length ? index + 1 : -1;
     if (token === '-' || !token.startsWith('-')) return index;
     if (command && token.startsWith('--') && !token.includes('=')) {
@@ -188,22 +188,22 @@ export async function runCommunicationCli(argv: readonly string[] = process.argv
   const command = !isHelp && head !== -1 ? spec.commands.find(item => item.name === args[head]) : undefined;
   if (command) {
     let position = firstPositionalAfter(args, head + 1, command);
-    if (command.name === 'schema' && position !== -1 && args[position] !== '-' && !args[position]!.startsWith('{')) {
+    if (command.name === 'schema' && position !== -1 && args[position] !== '-' && !args[position].startsWith('{')) {
       const next = firstPositionalAfter(args, position + 1, command);
-      if ((args[position] === 'db' || args[position] === 'inbox' || args[position] === 'schema') && next === position + 1 && !args[next]!.startsWith('-')) {
+      if ((args[position] === 'db' || args[position] === 'inbox' || args[position] === 'schema') && next === position + 1 && !args[next].startsWith('-')) {
         args.splice(position, 2, '--command', `${args[position]} ${args[next]}`);
       } else {
-        args.splice(position, 1, '--command', args[position]!);
+        args.splice(position, 1, '--command', args[position]);
       }
       position = -1;
-    } else if (command.name === 'schema-type' && position !== -1 && args[position] !== '-' && !args[position]!.startsWith('{')) {
-      args.splice(position, 1, '--type', args[position]!);
+    } else if (command.name === 'schema-type' && position !== -1 && args[position] !== '-' && !args[position].startsWith('{')) {
+      args.splice(position, 1, '--type', args[position]);
       position = -1;
     }
     // Existing JSON invocations remain valid; all values still pass shared schema validation.
-    if (position !== -1 && (args[position]!.startsWith('{') || args[position] === '-')) {
+    if (position !== -1 && (args[position].startsWith('{') || args[position] === '-')) {
       try {
-        const raw = args[position] === '-' ? await readStdin() : args[position]!;
+        const raw = args[position] === '-' ? await readStdin() : args[position];
         if (Buffer.byteLength(raw) > maxInputBytes) throw new Error('JSON input exceeds 8 MiB');
         const input: unknown = JSON.parse(raw);
         if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('JSON input must be an object');
@@ -228,7 +228,7 @@ export async function runCommunicationCli(argv: readonly string[] = process.argv
     const nullableStrings = nullableStringFlags.get(command);
     if (nullableStrings?.size) {
       for (let index = head + 1; index < args.length; index += 1) {
-        const token = args[index]!;
+        const token = args[index];
         if (token === '--') break;
         if (!token.startsWith('--')) continue;
         const equals = token.indexOf('=');
@@ -240,7 +240,7 @@ export async function runCommunicationCli(argv: readonly string[] = process.argv
         }
         if (equals >= 0) args[index] = `--${name}=${encodeNullableString(token.slice(equals + 1))}`;
         else if (index + 1 < args.length && args[index + 1] !== '--') {
-          args[index + 1] = encodeNullableString(args[index + 1]!);
+          args[index + 1] = encodeNullableString(args[index + 1]);
           index += 1;
         }
       }

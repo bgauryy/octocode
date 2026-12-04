@@ -283,7 +283,9 @@ const SERVER_ROUTES: &[(&[&str], ServerSpec)] = &[
         },
     ),
     (
-        &[".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"],
+        &[
+            ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".inl", ".ipp", ".tpp", ".cppm", ".ixx",
+        ],
         ServerSpec {
             language_id: "cpp",
             command: "clangd",

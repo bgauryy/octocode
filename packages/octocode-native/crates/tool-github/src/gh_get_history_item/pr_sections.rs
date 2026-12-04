@@ -23,8 +23,9 @@ use serde_json::{Map, Value, json};
 
 mod commit_files;
 
-/// Commit-detail requests in flight at once for `commits.includeFiles`.
-const COMMIT_DETAIL_CONCURRENCY: usize = 4;
+/// Commit-detail requests in flight at once: a pull request's
+/// `commitFiles`, a comparison's commits scoped by `include`.
+pub(super) const COMMIT_DETAIL_CONCURRENCY: usize = 4;
 
 /// Lines a review-comment read shows on each side of its anchor.
 const COMMENT_CODE_PAD: u64 = 3;
@@ -314,11 +315,12 @@ pub(super) async fn shape_pr_commits(
     state: WindowState,
     query: &HistoryItemRequest,
     context: &RequestContext,
+    warnings: &mut Vec<String>,
 ) -> Result<Vec<(String, Value)>, ProviderError> {
     let include_files = query.sections().has(Section::CommitFiles);
     let scope = FileScope::from_query(query).map_err(|message| validation(&message))?;
     let filter = FileFilter {
-        needle: None,
+        needle: query.matcher.as_deref(),
         scope: scope.as_ref(),
     };
     let (slice, page) = state.paginate(
@@ -326,6 +328,7 @@ pub(super) async fn shape_pr_commits(
         gh_get_history_item_query::page(query),
         Some(gh_get_history_item_query::collection_page_size(query)),
     );
+    let slice_len = slice.len();
     // Each commit's file window runs through shared admission and deadline;
     // a few commits load at once, preserving the commit page's order.
     let shaped: Vec<(Value, Option<Value>)> = futures_util::stream::iter(slice)
@@ -363,7 +366,19 @@ pub(super) async fn shape_pr_commits(
         .await?;
     let mut continuations = Vec::new();
     let mut commits = Vec::with_capacity(shaped.len());
+    let mut dropped_commits = 0usize;
     for (mut commit, more_files) in shaped {
+        if include_files
+            && query.matcher.is_some()
+            && commit
+                .get("files")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            && more_files.is_none()
+        {
+            dropped_commits += 1;
+            continue;
+        }
         if let Some(page) = commit.pointer_mut("/sectionPagination/files") {
             lift_page_limits(row, page);
         }
@@ -374,6 +389,14 @@ pub(super) async fn shape_pr_commits(
                 octocode_runtime_base::id::numbered("continueCommitFiles", continuations.len());
             continuations.push((name, read));
         }
+    }
+    if dropped_commits > 0 {
+        warnings.push(super::filter::match_dropped_warning(
+            dropped_commits,
+            slice_len,
+            "commits",
+            "changed file patch",
+        ));
     }
     row["commits"] = Value::Array(commits);
     pagination.insert(Axis::Commits.key().into(), page);

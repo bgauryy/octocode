@@ -98,6 +98,11 @@ pub(super) fn select(
             fields.remove("typeName");
         }
     }
+    let below = super::depth::bound(
+        ast_search_query_symbols::max_depth(q),
+        &mut declarations,
+        &mut name_columns,
+    );
     // Hashed as it serializes: built into one `Value` first, it would copy every
     // row of the outline to hash it.
     let snapshot = octocode_runtime_base::digest::json_sha256(&(
@@ -121,8 +126,7 @@ pub(super) fn select(
     let text_search = (recovered || skipped > 0 || truncated || declarations.is_empty())
         .then(|| text_search_lead(q, canonical))
         .flatten();
-    let spans = octocode_runtime_base::response::symbol_outline::top_level_spans(&declarations);
-    let sizes = row_sizes(&declarations, &spans, per_row_path.then_some(row_paths));
+    let (spans, sizes) = paged_spans(&declarations, below, per_row_path.then_some(row_paths));
     Ok(SymbolSet {
         text_search,
         path: canonical.to_string_lossy().into_owned(),
@@ -131,6 +135,7 @@ pub(super) fn select(
         name_columns,
         spans,
         sizes,
+        below,
         source_descriptors,
         diagnostics,
         files_scanned: scanned,
@@ -152,6 +157,30 @@ pub(super) fn select(
         test_code_unread,
         walk_errors,
     })
+}
+
+/// One span per top-level row of `declarations` and what each adds to its
+/// page ([`row_sizes`]). With rows `below` a depth bound, the rows within it
+/// and the rows below it are spanned apart: a row below it never nests
+/// under a row within it, whose page it never shares.
+fn paged_spans(
+    declarations: &[Value],
+    below: Option<super::depth::Below>,
+    directory: Option<crate::ast_search::RowPaths<'_>>,
+) -> (Vec<std::ops::Range<usize>>, Vec<usize>) {
+    use octocode_runtime_base::response::symbol_outline::top_level_spans;
+    let start = below.map_or(declarations.len(), |below| below.start);
+    let (within, under) = declarations.split_at(start.min(declarations.len()));
+    let mut spans = top_level_spans(within);
+    let mut sizes = row_sizes(within, &spans, directory);
+    let under_spans = top_level_spans(under);
+    sizes.extend(row_sizes(under, &under_spans, directory));
+    spans.extend(
+        under_spans
+            .into_iter()
+            .map(|span| span.start + start..span.end + start),
+    );
+    (spans, sizes)
 }
 
 /// The declaration rows of every file, each with its file, plus each file's
@@ -273,6 +302,9 @@ pub(crate) struct SymbolSet {
     /// What each top-level row adds to its page ([`row_sizes`]): these depend
     /// only on the rows and the query's path scope, so pages share them.
     pub(super) sizes: Vec<usize>,
+    /// The rows below the query's `maxDepth`, after the rows within it
+    /// ([`super::depth`]); `None` when none lies below it.
+    pub(super) below: Option<super::depth::Below>,
     pub(super) source_descriptors: octocode_engine::text::analysis::SourceDescriptors,
     pub(super) diagnostics: Vec<Value>,
     pub(super) files_scanned: usize,
@@ -315,6 +347,7 @@ impl SymbolSet {
             name_columns: Vec::new(),
             spans: Vec::new(),
             sizes: Vec::new(),
+            below: None,
             source_descriptors: Default::default(),
             diagnostics: Vec::new(),
             files_scanned: resume as usize,

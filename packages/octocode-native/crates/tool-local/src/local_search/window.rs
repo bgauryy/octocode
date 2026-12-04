@@ -1,4 +1,4 @@
-//! A `regex:"pcre2"` search in windows of its call's budget.
+//! A `regexEngine:"pcre2"` search in windows of its call's budget.
 //!
 //! Nothing bounds the time of one PCRE2 match, so a first page's PCRE2
 //! search ends its window at the midpoint of what its call has left
@@ -152,7 +152,6 @@ pub(super) fn paused_row(
             matched_files: None,
             ..super::executor::search_stats(local_search_query::view(query), &so_far, 0)
         },
-        unique_values: None,
         files: Vec::new(),
         pagination: None,
         hints: Vec::new(),
@@ -164,7 +163,8 @@ pub(super) fn paused_row(
         is_partial: true,
         terminal_limit: false,
         warnings: vec![format!(
-            "The PCRE2 (regex:\"pcre2\") search paused at its time budget after {position} files in walk order (matchCount and filesScanned count those): the result ranks every file in scope, so files are listed once the search ends; `the reply's next` resumes it there."
+            "The PCRE2 ({}) search paused at its time budget after {position} files in walk order (matchCount and filesScanned count those): the result ranks every file in scope, so files are listed once the search ends; `the reply's next` resumes it there.",
+            octocode_engine::types::PatternSyntax::Pcre2.as_query()
         )],
         skipped_paths: None,
         source_snapshot: None,

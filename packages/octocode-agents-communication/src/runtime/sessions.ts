@@ -65,7 +65,7 @@ export function autoInitialize(host: SessionHost, input: JoinInput): { session: 
     const matches = input.vendorSession === undefined ? [] : host.hostIdentities(input.vendor, input.vendorSession);
     if (matches.length > 1) throw new ValidationError('Ambiguous host binding; supply the exact session at MCP startup');
     if (matches.length === 1) {
-      const row = host.known(matches[0]!.id, false);
+      const row = host.known(matches[0].id, false);
       if (row.expiresAt <= now()) {
         revive(host, row.id, row);
         return { session: row.id, revivedOrCreated: true };

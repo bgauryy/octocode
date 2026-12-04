@@ -32,11 +32,20 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
     ("diagnosticsNotPublished", &[LspSearch]),
     ("documentAnalysisErrors", &[LspSearch]),
     ("dynamicDispatch", &[LspSearch]),
-    ("filesSkipped", &[LocalSearch, AstSearch, GraphQuery]),
+    (
+        "filesSkipped",
+        &[LocalSearch, AstSearch, GraphQuery, GhSearchHistory],
+    ),
     ("filesUnevaluated", &[AstSearch, LspSearch, StructureSearch]),
     (
         "fileTooLarge",
-        &[LocalSearch, LocalFetch, AstSearch, LspSearch],
+        &[
+            LocalSearch,
+            LocalFetch,
+            AstSearch,
+            LspSearch,
+            GhSearchHistory,
+        ],
     ),
     ("heritageUnread", &[LspSearch]),
     ("hierarchyCandidateLimit", &[LspSearch]),
@@ -81,7 +90,7 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
         &[GhSearchCode, GhSearchHistory, ArtifactSearch],
     ),
     ("providerResultsShifted", &[GhSearchCode]),
-    ("regexMatchLimit", &[LocalSearch]),
+    ("regexMatchLimit", &[LocalSearch, GhSearchHistory]),
     (
         "scanBudget",
         &[

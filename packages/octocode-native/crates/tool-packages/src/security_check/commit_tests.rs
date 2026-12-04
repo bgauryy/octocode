@@ -46,7 +46,6 @@ async fn row_in(github: &Double, view: octocode_contract_types::SecurityCheckVie
         SHA,
         Some(("lodash", "lodash")),
         None,
-        Map::new(),
         view,
         &net(&http, &budget, &reused, &config, github),
     )
@@ -371,7 +370,6 @@ async fn url_row(url: &str, record: Value, github: &Double) -> Value {
     let config = crate::security_check::tests::default_config();
     crate::security_check::from_url(
         url,
-        Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &net(&http, &budget, &reused, &config, github),
     )
@@ -418,7 +416,6 @@ async fn row_with_osv_record(github: &Double, record: Value) -> Value {
         SHA,
         Some(("lodash", "lodash")),
         None,
-        Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &net(&http, &budget, &reused, &config, github),
     )
@@ -609,7 +606,6 @@ async fn commit_call(
         SHA,
         repo,
         resume,
-        Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &net(http, &budget, &reused, &config, github),
     )

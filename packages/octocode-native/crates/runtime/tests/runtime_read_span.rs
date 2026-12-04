@@ -228,7 +228,8 @@ async fn match_context_is_explicit_and_block_selects_the_whole_declaration() {
             (1..=21).collect(),
         ),
     ] {
-        let mut query = json!({"path":path});
+        // Context lines as the source has them: exact text.
+        let mut query = json!({"path":path,"view":"content"});
         query
             .as_object_mut()
             .expect("row")

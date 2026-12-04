@@ -557,10 +557,11 @@ fn streaming_canonical_handle_matches_reference_canonical_json_across_all_work_v
                 length: 4096,
                 offset: 2,
             },
-            shape: PageShape {
+            shape: Box::new(PageShape {
                 beside_rows: 128,
                 repairs: vec!["trimmed".into(), "redacted".into()],
-            },
+                echoes_dropped: true,
+            }),
             index: Some(0),
             rows: None,
         },
@@ -571,10 +572,11 @@ fn streaming_canonical_handle_matches_reference_canonical_json_across_all_work_v
                 length: 8192,
                 offset: 1,
             },
-            shape: PageShape {
+            shape: Box::new(PageShape {
                 beside_rows: 0,
                 repairs: Vec::new(),
-            },
+                echoes_dropped: false,
+            }),
             index: None,
             rows: Some(vec![0, 2, 5]),
         },

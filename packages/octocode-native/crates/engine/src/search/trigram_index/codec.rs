@@ -17,8 +17,11 @@ pub use crate::types::{IndexPersistence, PersistedFileIndex, PersistedFilter};
 
 use super::Filter;
 
-/// Eight-byte packfile magic and format version (`v2`).
-pub const PACK_MAGIC: [u8; 8] = *b"OCPK\x02\x00\x00\x00";
+/// Eight-byte packfile magic and format version (`v4`). `v4` packs name no
+/// path a reply shows redacted and hold no filter of text a read redacts
+/// (the store holds such entries in memory); an older pack fails
+/// [`PackView::parse`] and is discarded, never merged.
+pub const PACK_MAGIC: [u8; 8] = *b"OCPK\x04\x00\x00\x00";
 
 const FLAG_ASCII_ONLY: u8 = 0x01;
 const FLAG_HAS_JUDGED_MASKED: u8 = 0x02;
@@ -556,7 +559,7 @@ pub fn decode_subtree_pack(bytes: &[u8]) -> Option<Vec<SubtreeDirEntries>> {
     Some(dirs)
 }
 
-/// Encode `entries` of a single directory using the `v2` `.pack` format.
+/// Encode `entries` of a single directory using the `v4` `.pack` format.
 #[must_use]
 pub fn encode_directory_shard(entries: &[PersistedFileIndex]) -> Vec<u8> {
     let group = SubtreeDirEntries {

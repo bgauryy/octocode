@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Pools brainstorming options from independent passes (SKILL.md step 3): counts the distinct options each pass
+ * Pools brainstorming options from separate perspectives (SKILL.md step 3): counts the distinct options each pass
  * added, groups the duplicates the agent marked with `sameAs`, and lists unmarked pairs that share most of their
  * words so the agent can judge them. Judging whether two options mean the same is the agent's; counting is this
  * script's. Reads files; changes nothing.
@@ -17,7 +17,7 @@ const STOP_WORDS = new Set(['the', 'and', 'for', 'with', 'into', 'from', 'that',
 
 const USAGE = `Usage: pool-options.mjs --options <file.jsonl> [--options <file.jsonl>]... [--min-similarity <0-1>]
 
-Pools the options of independent brainstorming passes. Each line of a file is one option:
+Pools the options of brainstorming perspectives. Each line of a file is one option:
   {"id":"A1","pass":"<pass name>","origin":"user|yours|found","option":"<short name>","claim":"<testable claim>","sameAs":"<id>"}
 id, pass, origin and option are required; claim is optional; sameAs marks this option as a duplicate of another id
 (your judgment after reading both). Rows are read in file and line order; a pass is new when it first appears.
@@ -25,12 +25,13 @@ id, pass, origin and option are required; claim is optional; sameAs marks this o
 Prints JSON on stdout:
   options, distinct      rows read and distinct options after sameAs merges
   passes[]               per pass in order: options, new (distinct options it introduced), repeats
-  saturated              true when there are two or more passes and the last one added no new distinct option
+  lastPassAddedNoOptions true when the last pass added no distinct option; descriptive only, never a stop signal
   clusters[]             each distinct option: id (its first row), option, members, passes, origins
   candidates[]           unmerged pairs whose words overlap at least --min-similarity (default ${DEFAULT_MIN_SIMILARITY}),
                          highest first: read both, then add sameAs or leave them apart, and rerun
   origins                distinct options that include each origin (user, yours, found)
-Resolve candidates before reading saturated: it counts only sameAs merges.
+Resolve candidates before reading novelty counts: they count only sameAs merges. Stop only when no remaining
+relevant perspective can change the decision, or report the boundary preventing further work.
 Exit 0 with a result, 1 when the files hold no option, 2 for invalid input (the message names file:line).`;
 
 /** The words of a text that can tell two options apart: lowercased, unaccented, without punctuation or stop words. */
@@ -129,7 +130,7 @@ export function poolOptions(rows, { minSimilarity = DEFAULT_MIN_SIMILARITY } = {
     options: rows.length,
     distinct: clusters.size,
     passes: passList,
-    saturated: passList.length >= 2 && passList.at(-1).new === 0,
+    lastPassAddedNoOptions: passList.length > 0 && passList.at(-1).new === 0,
     clusters: [...clusters.values()],
     candidates,
     origins,

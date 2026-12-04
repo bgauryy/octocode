@@ -740,7 +740,7 @@ pub(crate) fn sized_test_budget(bytes: usize) -> &'static octocode_io::memo::Mem
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     LIMIT.store(bytes, Ordering::SeqCst);
     let budget: &'static octocode_io::memo::MemoryBudget =
-        Box::leak(Box::new(octocode_io::memo::MemoryBudget::new(limit)));
+        octocode_test_support::kept(octocode_io::memo::MemoryBudget::new(limit));
     assert_eq!(budget.limit(), bytes);
     budget
 }

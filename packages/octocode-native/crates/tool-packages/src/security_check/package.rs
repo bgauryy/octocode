@@ -32,8 +32,6 @@ pub(super) struct Package<'a> {
     pub release: Option<&'a str>,
     /// The source's token: this row continues a walk the registry confirmed.
     pub resume: Option<&'a str>,
-    /// `mainGoal` and `reasoning`, carried into the next page.
-    pub brief: Map<String, Value>,
     /// How much of the finished row the answer states.
     pub view: SecurityCheckView,
 }
@@ -224,12 +222,16 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
         Err(error) => Some(octocode_runtime_base::security::quoted(&error.message).into_owned()),
     };
     let finished = results.iter().all(|result| result.resume.is_none());
+    // The source repository's Scorecard, once the repository the row states
+    // is known: a fact of the first page, as the repository's other facts.
+    let scored = notes.trust.as_ref().and_then(Trust::scorecard_of);
     // Each of these reads OSV's answer and none reads another's: the upgrade
     // probes, the aliases set against the list, GitHub's database (compared
     // with OSV's whole list only) and, on the last page of a resumed walk, the
     // source repository (the first page could not compare its advisories with
-    // a walk that was not whole; this page holds all of OSV's records).
-    let (upgrade, disputes, mut github, ()) = tokio::join!(
+    // a walk that was not whole; this page holds all of OSV's records). The
+    // Scorecard reads none of them.
+    let (upgrade, disputes, mut github, (), scorecard) = tokio::join!(
         async {
             match osv_failed {
                 // No upgrade stands on OSV's list when OSV did not answer.
@@ -249,7 +251,16 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
                 last_page_trust(package, &confirmed, &mut notes, net).await;
             }
         },
+        async {
+            match &scored {
+                Some(facts) => Some(super::scorecard::read(facts, net).await),
+                None => None,
+            }
+        },
     );
+    if let (Some(trust), Some(scorecard)) = (&mut notes.trust, scorecard) {
+        trust.scored(scorecard);
+    }
     let mut results = results;
     let disputes = disputes.mark(&mut results);
     if let Some(trust) = &mut notes.trust {
@@ -284,7 +295,7 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
         needs_release,
     );
     if let Some(github) = &github {
-        github.apply(&mut data, &package.brief);
+        github.apply(&mut data);
         octocode_runtime_base::response::result::finish_calls(&mut data);
     }
     if let Some(error) = &osv_failed {
@@ -881,7 +892,7 @@ fn not_on_registry(
         None => vec!["Check the name and ecosystem as the manifest spells them.".to_owned()],
     };
     let package_query = |candidate: &str| {
-        let mut row = package.brief.clone();
+        let mut row = Map::new();
         row.insert("operation".into(), json!("package"));
         row.insert("ecosystem".into(), json!(package.ecosystem.to_string()));
         row.insert("packageName".into(), json!(candidate));
@@ -916,7 +927,7 @@ fn not_on_registry(
             if queries.len() >= limit {
                 break;
             }
-            let mut row = package.brief.clone();
+            let mut row = Map::new();
             row.insert("operation".into(), json!("package"));
             row.insert("ecosystem".into(), json!(package.ecosystem.to_string()));
             row.insert("packageName".into(), json!(other));
@@ -948,7 +959,7 @@ fn not_on_registry(
             }
             _ => target_name,
         };
-        let mut search = package.brief.clone();
+        let mut search = Map::new();
         search.insert("operation".into(), json!("search"));
         search.insert("ecosystem".into(), json!(kind));
         search.insert("keywords".into(), json!([keyword]));
@@ -1013,7 +1024,7 @@ fn attach_lowercase_npm_repair(package: &Package<'_>, error: &mut ArtifactError)
         if !error.hints.contains(&hint) {
             error.hints.push(hint);
         }
-        let mut row = package.brief.clone();
+        let mut row = Map::new();
         row.insert("operation".into(), json!("package"));
         row.insert("ecosystem".into(), json!(package.ecosystem.to_string()));
         row.insert("packageName".into(), json!(lower));
@@ -1362,9 +1373,9 @@ fn sentence(message: &str) -> String {
 }
 
 /// The next row of a stopped walk, or the row that reads the nearest published
-/// versions, carrying the query's brief.
+/// versions.
 fn package_row(package: &Package<'_>, name: &str, version: Option<&str>) -> Map<String, Value> {
-    let mut row = package.brief.clone();
+    let mut row = Map::new();
     row.insert("operation".into(), json!("package"));
     row.insert("ecosystem".into(), json!(package.ecosystem.to_string()));
     if let Some(release) = package.release {
@@ -1609,7 +1620,7 @@ fn respond(
             );
         }
     }
-    answer::read_disputing(&mut data, results, &package.brief);
+    answer::read_disputing(&mut data, results);
     pinned_calls(&mut data, package, &notes.pinned);
     module_call(&mut data, package, shown, version, &facts);
     paging::push_warnings(&mut data, notes.prerelease_warning);
@@ -1642,7 +1653,7 @@ fn respond(
         );
     }
     if let Some(trust) = &notes.trust {
-        trust.apply(&mut data, &package.brief);
+        trust.apply(&mut data);
     }
     if let Some(mut absent) = notes.absent {
         match version {

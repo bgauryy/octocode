@@ -332,10 +332,11 @@ async fn pr_include_miss_offers_the_file_inventory() {
     checks::assert_leads_valid(&out);
 }
 
-/// Comment text is GitHub's verbatim text by default: an HTML comment in a
-/// discussion or inline review comment stays, and no raw re-read is needed.
+/// Comment text is the text GitHub shows: an HTML comment in a discussion
+/// or inline review comment (hidden when rendered) is left out, the words
+/// and emoji around it stay, and no raw re-read is offered.
 #[tokio::test]
-async fn pr_comment_bodies_are_verbatim_by_default() {
+async fn pr_comment_bodies_are_the_text_github_shows() {
     let server = MockServer::builder().start().await;
     mount_pr(&server, json!([])).await;
     let comment = |id: u64| {
@@ -377,7 +378,7 @@ async fn pr_comment_bodies_are_verbatim_by_default() {
     let row = &out["pullRequests"][0];
     for section in ["comments", "reviewComments"] {
         assert_eq!(
-            row[section][0]["body"], "See <!-- hidden note --> this \u{1f6a8}",
+            row[section][0]["body"], "See this \u{1f6a8}",
             "{section}: {out}"
         );
     }

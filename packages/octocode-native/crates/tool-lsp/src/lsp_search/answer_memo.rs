@@ -95,11 +95,7 @@ impl AnswerKey {
             return None;
         }
         let (fingerprint, _) = walked?.fingerprint.as_ref()?;
-        let mut asked = lsp_search_query::to_row(query);
-        if let Some(fields) = asked.as_object_mut() {
-            fields.remove("mainGoal");
-            fields.remove("reasoning");
-        }
+        let asked = lsp_search_query::to_row(query);
         let asked = serde_json::json!([
             asked,
             target.path,

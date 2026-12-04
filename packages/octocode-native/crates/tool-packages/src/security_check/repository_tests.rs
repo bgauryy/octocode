@@ -105,7 +105,6 @@ async fn row(read: RepoRead, repo: &str) -> Result<Value, ArtifactError> {
     run(
         repo.split_once('/').expect("owner/name"),
         None,
-        serde_json::Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &Net {
             http: &http,
@@ -115,6 +114,7 @@ async fn row(read: RepoRead, repo: &str) -> Result<Value, ArtifactError> {
             config: &config,
             github: Some(&fake),
             osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
             share: &crate::artifact::CallShare::new(),
         },
     )
@@ -229,7 +229,6 @@ async fn a_github_transport_that_could_not_be_built_says_why_on_the_row() {
     let data = run(
         ("o", "r"),
         None,
-        serde_json::Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &Net {
             http: &http,
@@ -239,6 +238,7 @@ async fn a_github_transport_that_could_not_be_built_says_why_on_the_row() {
             config: &config,
             github: Some(&failed),
             osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
             share: &crate::artifact::CallShare::new(),
         },
     )
@@ -445,8 +445,18 @@ async fn a_repository_summary_counts_and_links_and_details_lists() {
     assert_eq!(summary["link"], worst["link"], "{summary}");
     for detail in ["repository", "sources"] {
         assert!(details.get(detail).is_some(), "{detail}: {details}");
-        assert!(summary.get(detail).is_none(), "{detail}: {summary}");
     }
+    assert!(summary.get("repository").is_none(), "{summary}");
+    // The summary keeps only a source that says why it did not answer whole:
+    // here deps.dev, not asked about a repository GitHub does not call public.
+    assert!(
+        summary["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|entry| entry["why"].is_string() && entry["source"] != "github"),
+        "{summary}"
+    );
     // The summary lists each counted advisory once, briefly.
     let brief = summary["advisories"].as_array().expect("brief rows");
     assert_eq!(brief.len(), counted.len(), "{summary}");

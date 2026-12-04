@@ -146,7 +146,8 @@ test('borrowed MCP server survives expired session during initialize and tools/c
   const expiredCall = await rpc('tools/call', { name: 'messages', arguments: { type: 'read', input: {} } });
   assert.equal(expiredCall.result.isError, true);
   assert.match(expiredCall.result.content[0].text, /Unknown or expired session/);
-  assert.equal(expiredCall.result._meta.caller.id, agent.id);
+  const { _meta: expiredMeta } = expiredCall.result;
+  assert.equal(expiredMeta.caller.id, agent.id);
 
   // Once the external lifecycle owner resumes the session, the same MCP connection works immediately!
   raw('resume', { vendor: 'claude' }, agent.id);
@@ -355,18 +356,18 @@ test('view HTTP API decodes URL-encoded standard base64 cursors and braced/URN a
 
   const cursor = Buffer.from(JSON.stringify({ entity: 'message', id: 3, filters: {}, pad: '??????' })).toString('base64');
   assert.match(cursor, /[+/=]/);
-  const resCursor = await fetch(`${ready.url}api/message?${new URLSearchParams({ after: cursor })}`);
+  const resCursor = await fetch(`${ready.url}api/message?${new URLSearchParams({ after: cursor }).toString()}`);
   assert.equal(resCursor.status, 200);
   const bodyCursor = (await resCursor.json()) as JsonRecord;
   assert.equal(bodyCursor.items.length, 2);
 
-  const resAgent = await fetch(`${ready.url}api/session?${new URLSearchParams({ agent: `{${a.toUpperCase()}}` })}`);
+  const resAgent = await fetch(`${ready.url}api/session?${new URLSearchParams({ agent: `{${a.toUpperCase()}}` }).toString()}`);
   assert.equal(resAgent.status, 200);
   const bodyAgent = (await resAgent.json()) as JsonRecord;
   assert.equal(bodyAgent.items.length, 1);
   assert.equal(bodyAgent.items[0].id, a);
 
-  const resUrn = await fetch(`${ready.url}api/session?${new URLSearchParams({ agent: `urn:uuid:${a}` })}`);
+  const resUrn = await fetch(`${ready.url}api/session?${new URLSearchParams({ agent: `urn:uuid:${a}` }).toString()}`);
   assert.equal(resUrn.status, 200);
   assert.equal(((await resUrn.json()) as JsonRecord).items.length, 1);
 

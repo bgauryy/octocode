@@ -86,7 +86,11 @@ pub(in crate::gh_structure) async fn walk_contents(
             .await;
         for ((path, _), tree) in subtrees.into_iter().zip(trees) {
             match tree.transpose()? {
-                Some(Some(tree)) => absorb(&mut traversal, traversal_from_git_tree(tree, &at)),
+                Some(Some(tree)) => {
+                    let mut read = traversal_from_git_tree(tree, &at);
+                    read.whole.insert(path);
+                    absorb(&mut traversal, read);
+                }
                 Some(None) => below.push(path),
                 None => {}
             }
@@ -377,4 +381,6 @@ fn absorb(traversal: &mut Traversal, read: Traversal) {
     traversal.failed_subtrees += read.failed_subtrees;
     traversal.contents_limit |= read.contents_limit;
     traversal.unchecked += read.unchecked;
+    traversal.deeper.extend(read.deeper);
+    traversal.whole.extend(read.whole);
 }

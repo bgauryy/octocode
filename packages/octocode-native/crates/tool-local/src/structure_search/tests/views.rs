@@ -182,10 +182,13 @@ fn paths_page_costs_exclude_detail_fields() {
     }
     for operation in ["tree", "files"] {
         let mut query = json!({"operation":operation,"view":"details", "path": root.0});
-        let detailed = run_budget(&root.0, query.clone(), 250).expect("details");
+        let detailed = run_budget(&root.0, query.clone(), 400).expect("details");
         query["view"] = json!("paths");
-        let compact = run_budget(&root.0, query, 250).expect("paths");
-        assert!(entries(&compact).len() > entries(&detailed).len());
+        let compact = run_budget(&root.0, query, 400).expect("paths");
+        assert!(
+            entries(&compact).len() > entries(&detailed).len(),
+            "{compact} {detailed}"
+        );
     }
 }
 

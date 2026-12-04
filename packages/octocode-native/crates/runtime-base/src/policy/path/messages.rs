@@ -243,13 +243,6 @@ pub fn repeated_folder_note(meant: &str) -> String {
     )
 }
 
-/// What a row warns when it read `named` for the missing `requested`, which
-/// repeats a run of its folders ([`PathPolicy::validate_meant`]): the one
-/// wording every local tool states for a path it read as another.
-pub fn repeated_folder_warning(named: &str, requested: &str) -> String {
-    format!("read path as {named}: {requested} repeats a folder and does not exist.")
-}
-
 /// Whether the OS refused the path for too many link hops. Errno numbers
 /// differ by OS (`ELOOP` is 40 on Linux and 62 on macOS), so each OS names
 /// its own.

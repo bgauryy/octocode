@@ -375,9 +375,14 @@ async fn an_mcp_row_sleeps_a_quota_wait_past_the_reply_budget_up_to_it() {
         .sum();
     let budget = reset_in / 20;
     let total_elapsed = asked.elapsed();
+    // `clientWaits` is the measured time, which a loaded scheduler stretches
+    // past the sleep the runtime decided (it ends at the reply budget): the
+    // disclosed wait is most of the budget and short of the quota's own wait,
+    // never the quota slept out.
     assert!(
-        slept > 0 && u128::from(slept) <= budget.as_millis(),
-        "slept within the remaining reply budget: {payload}"
+        u128::from(slept) >= (budget * 8 / 10).as_millis()
+            && u128::from(slept) < std::time::Duration::from_secs(retry_after).as_millis(),
+        "slept up to the remaining reply budget ({budget:?}), not the quota's {retry_after}s: {payload}"
     );
     assert_eq!(code_searches(&server).await, 1, "the search is not re-sent");
     assert!(

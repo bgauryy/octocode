@@ -16,7 +16,9 @@
     "./workflows": "./src/workflow-catalog.mjs",
     "./orchestration": "./src/orchestration.mjs",
     "./cache-layers": "./src/cache-layers.mjs",
-    "./research": "./src/research.mjs"
+    "./research": "./src/research.mjs",
+    "./trace-import": "./src/trace-import.mjs",
+    "./mailbox": "./src/mailbox.mjs"
   },
   "scripts": {
     "build": "node tools/build.mjs",
@@ -24,13 +26,13 @@
     "test": "node --test tests/*.test.mjs",
     "test:run": "node --test tests/*.test.mjs",
     "test:browser": "node tests/browser.mjs",
-    "lint:own": "prettier --check src web tools tests examples README.md RFC.md RESEARCH.md WORKFLOWS.md QUESTIONS.md package.json tsconfig.json",
-    "lint:oxlint": "oxlint -c ../../.oxlintrc.json .",
+    "lint:own": "yarn run -T prettier --check src web tools tests examples README.md RFC.md RESEARCH.md WORKFLOWS.md QUESTIONS.md package.json tsconfig.json",
+    "lint:oxlint": "yarn run -T oxlint -c ../../.oxlintrc.json .",
     "lint": "yarn lint:own && yarn lint:oxlint",
-    "typecheck": "tsgo --noEmit -p tsconfig.json",
+    "typecheck": "yarn run -T tsgo --noEmit -p tsconfig.json",
     "verify:own": "yarn build && yarn typecheck && yarn lint:own && yarn test:run",
     "verify": "yarn verify:own && yarn lint:oxlint",
-    "test:source": "bun test tests/omp-source.test.ts",
+    "test:source": "bun test tests/source-probe.test.ts",
     "evaluate": "node tools/evaluate.mjs",
     "research": "node tools/research.mjs"
   },

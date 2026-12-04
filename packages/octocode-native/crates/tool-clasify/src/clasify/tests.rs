@@ -499,12 +499,15 @@ fn classification_disclosures_keep_resource_coverage_and_failed_resource_recover
 /// most) and offers the same row at the ceiling as `next.confirm`.
 #[test]
 fn an_over_budget_row_states_its_price_and_offers_the_confirm_call() {
-    let rows = super::rows::parse_rows(&[json!({
-        "operation": "evaluate",
-        "source": {"tool": "ghSearchCode", "query": {"owner": "o", "repo": "r", "keywords": ["x"]}},
-        "questions": {"q": {"type": "noul", "instructions": "Is it?"}},
-        "maxRequests": 2
-    })]);
+    let rows = super::rows::parse_rows(
+        &[json!({
+            "operation": "evaluate",
+            "source": {"tool": "ghSearchCode", "query": {"owner": "o", "repo": "r", "keywords": ["x"]}},
+            "questions": {"q": {"type": "noul", "instructions": "Is it?"}},
+            "maxRequests": 2
+        })],
+        None,
+    );
     let over = reply::OverBudget {
         units: 63,
         price: reply::Price {
@@ -633,7 +636,7 @@ fn every_bound_refusal_is_a_row_the_output_contract_takes() {
     use octocode_runtime_base::test_support::assert_row_contract;
     let questions = json!({"q":{"type":"noul","instructions":"Is it?"}});
     let local = |path: &str| json!({"tool":"localFetch","query":{"path":path}});
-    let row = |query: Value| super::rows::parse_rows(&[query]).remove(0);
+    let row = |query: Value| super::rows::parse_rows(&[query], None).remove(0);
     let search = row(json!({"operation":"evaluate","questions":questions,
         "source":{"tool":"localSearch","query":{"path":".","matchString":["x"]}}}));
     let whole = row(json!({"operation":"evaluate","questions":questions,"source":local("big.md")}));
@@ -730,11 +733,14 @@ fn an_unset_row_may_spend_what_its_named_requests_could() {
 /// taken here yet, which is why its token bound is that high.
 #[test]
 fn a_refusal_priced_at_whole_windows_says_why() {
-    let rows = super::rows::parse_rows(&[json!({
-        "operation": "evaluate",
-        "source": {"tool": "localSearch", "query": {"path": ".", "matchString": ["x"]}},
-        "questions": {"q": {"type": "noul", "instructions": "Is it?"}}
-    })]);
+    let rows = super::rows::parse_rows(
+        &[json!({
+            "operation": "evaluate",
+            "source": {"tool": "localSearch", "query": {"path": ".", "matchString": ["x"]}},
+            "questions": {"q": {"type": "noul", "instructions": "Is it?"}}
+        })],
+        None,
+    );
     let window = 64_000;
     let refused = |tokens| {
         let over = super::admission::admit(

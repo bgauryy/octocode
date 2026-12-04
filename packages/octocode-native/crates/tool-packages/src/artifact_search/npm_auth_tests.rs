@@ -171,7 +171,7 @@ async fn an_npm_git_head_missing_upstream_is_no_release_ref() {
     );
 
     let commit_only: &'static str =
-        Box::leak(format!("microsoft/TypeScript@{sha}").into_boxed_str());
+        octocode_test_support::kept::<str>(format!("microsoft/TypeScript@{sha}"));
     for refs in [KnownTags::new(vec![commit_only]), KnownTags::always(None)] {
         let checked = ArtifactCall {
             tags: Some(&refs),
@@ -198,7 +198,7 @@ async fn an_npm_git_head_missing_upstream_is_no_release_ref() {
     // A release tag naming the recorded commit proves it; one naming another
     // commit is said on the row, and the ref stays what the registry named.
     let tied: &'static str =
-        Box::leak(format!("microsoft/TypeScript@v7.0.2={sha}").into_boxed_str());
+        octocode_test_support::kept::<str>(format!("microsoft/TypeScript@v7.0.2={sha}"));
     let refs = KnownTags::new(vec![commit_only, tied]);
     let checked = ArtifactCall {
         tags: Some(&refs),

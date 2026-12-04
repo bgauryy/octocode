@@ -21,11 +21,9 @@ fn paths_of(out: &octocode_runtime_base::response::result::ToolData) -> Vec<Stri
 }
 
 /// GitHub's answer to one caller page of a code search (page `page` at
-/// `limit` a page, listing `names` in `a/b` of `total` matches) as the wide
-/// read asks for it: a first page at its `limit`, a later one in the
-/// provider page holding it (GitHub's second page at `limit` times the largest
-/// power of two no greater than `page - 1`, or a `MAX_PER_PAGE` page once that
-/// passes it), other files before it. Served once, so mounts in walk order are the successive
+/// `limit` a page, listing `names` in `a/b` of `total` matches) as the
+/// transport asks for it: the `MAX_PER_PAGE` provider page holding it, other
+/// files before it. Served once, so mounts in walk order are the successive
 /// answers of a search whose results move between page reads.
 async fn mount_answer(
     server: &MockServer,
@@ -35,15 +33,9 @@ async fn mount_answer(
     names: &[&str],
 ) {
     let offset = (page - 1) * limit;
-    // A first page asks for itself; a walk reads provider pages that double.
-    let largest = octocode_github::MAX_PER_PAGE;
-    let (provider_page, per) = match page.checked_sub(1).filter(|before| *before > 0) {
-        None => (1, limit),
-        Some(before) => match limit * (1 << before.ilog2()) {
-            size if size <= largest => (2, size),
-            _ => (offset / largest + 1, largest),
-        },
-    };
+    // Every read of a code search asks for whole provider pages of one size.
+    let per = octocode_github::MAX_PER_PAGE;
+    let provider_page = offset / per + 1;
     let items = (0..offset - (provider_page - 1) * per)
         .map(|slot| format!("slot{slot}.rs"))
         .chain(names.iter().map(|name| (*name).to_owned()))
@@ -64,6 +56,26 @@ async fn mount_answer(
         .await;
 }
 
+/// A search whose `q` holds exactly `expected`'s terms, in any order: the
+/// transport sends a search's terms in one order (phrases here hold no
+/// space).
+struct Terms(&'static str);
+
+impl wiremock::Match for Terms {
+    fn matches(&self, request: &wiremock::Request) -> bool {
+        let sorted = |q: &str| {
+            let mut terms = q.split_whitespace().collect::<Vec<_>>();
+            terms.sort_unstable();
+            terms.join(" ")
+        };
+        request
+            .url
+            .query_pairs()
+            .find(|(key, _)| key == "q")
+            .is_some_and(|(_, q)| sorted(&q) == sorted(self.0))
+    }
+}
+
 /// The row `out`'s `next.nextPage` resumes, as the issued cursor replays it
 /// (the saved-request path, which alone accepts private progress).
 fn next_page(out: &octocode_runtime_base::response::result::ToolData) -> GhSearchCodeQuery {
@@ -74,9 +86,12 @@ fn next_page(out: &octocode_runtime_base::response::result::ToolData) -> GhSearc
     serde_json::from_value(prepared["queries"][0].clone()).expect("query")
 }
 
+mod alternatives;
 mod backed;
+mod cut_reads;
 mod empty;
 mod empty_leads;
+mod filters;
 mod index_limit;
 mod oversized;
 mod owner_wide;

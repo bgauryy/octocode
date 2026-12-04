@@ -16,7 +16,6 @@ use super::{ScanOutput, engine_error};
 use crate::local_search::cursor::{SNAPSHOT_SCHEME, stale_snapshot};
 use crate::local_search::layout::{PageRows, StreamPricer, page_fill};
 use crate::local_search::local_search_query;
-use crate::local_search::tally;
 use octocode_contract_types::{ErrorCode, LocalSearchQuery, RegexEngine};
 use octocode_engine::search::text_search::{
     Anchor, Landmark, Pin, Stream, Streamed, Streaming, search_stream,
@@ -171,8 +170,8 @@ impl Counted {
 
 /// Whether `query` reads as a stream: the walk order, a linear engine, a
 /// view whose rows are decided per file, and no page or judgment that needs
-/// the whole scope first. Count views and counted
-/// uniqueness rank or total the whole scope, and PCRE2 runs in windows
+/// the whole scope first. Count views rank or total the whole scope, and
+/// PCRE2 runs in windows
 /// ([`crate::local_search::window`]).
 pub(crate) fn streams(query: &LocalSearchQuery) -> bool {
     use local_search_query::View;
@@ -182,7 +181,6 @@ pub(crate) fn streams(query: &LocalSearchQuery) -> bool {
             local_search_query::view(query),
             View::Content | View::MatchOnly | View::Files | View::FilesWithout
         )
-        && !tally::counts_all(query)
         && local_search_query::page(query) <= 1
 }
 
@@ -344,7 +342,13 @@ pub(super) fn scan_stream(
         paths,
         output_root,
         (page_budget, start),
-        stream_pricer(paths, output_root, (limits, saved), prepared.clone()),
+        stream_pricer(
+            paths,
+            output_root,
+            (limits, saved),
+            prepared.clone(),
+            crate::local_search::enclosing::declaring_symbol(query).map(str::to_owned),
+        ),
     );
     let recorder_for_fill = Arc::clone(&recorder);
     let stream = Stream {
@@ -430,6 +434,7 @@ fn stream_pricer(
         Option<&std::sync::Arc<crate::local_search::SavedOutlines>>,
     ),
     prepared: crate::local_search::verify::PreparedOutlines,
+    declaring: Option<String>,
 ) -> StreamPricer {
     let (paths, output_root) = (paths.clone(), output_root.to_path_buf());
     let security = octocode_runtime_base::security::ContentSecurity::with_limits(limits);
@@ -441,7 +446,7 @@ fn stream_pricer(
             &security,
             saved.as_deref(),
             file,
-            &prepared,
+            (&prepared, declaring.as_deref()),
         )
     })
 }

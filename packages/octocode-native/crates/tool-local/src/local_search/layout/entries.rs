@@ -4,7 +4,7 @@ use crate::local_search::local_search_query::View;
 
 use super::super::types::Paging;
 use super::Layout;
-use super::costs::{PageCosts, RowName};
+use super::costs::{Listed, PageCosts, RowName};
 use octocode_engine::json_size::string_body_units;
 
 /// Per-file paging, reported only while more rows remain. It counts the
@@ -25,8 +25,10 @@ pub(crate) fn file_pagination(
     (end < total).then(|| Paging::of(layout.row_unit, shown, true, false))
 }
 
-/// Serialized chars of one file entry around its rows and path.
-pub(super) const FILE_ENTRY_CHARS: usize = "{\"path\":\"\",\"matches\":[]},".len();
+/// Serialized chars of one file entry around its rows and path, with its
+/// comma. Each row is priced with its comma ([`row_chars`]), one more than
+/// its list holds: the entry is charged one char less for it.
+pub(super) const FILE_ENTRY_CHARS: usize = "{\"path\":\"\",\"matches\":[]},".len() - 1;
 
 /// Serialized chars of one match row as a page shows it, with its separator.
 /// The value is priced in place, never copied.
@@ -125,13 +127,15 @@ pub(super) fn fits_whole(
     let mut used = 0usize;
     files.iter().enumerate().all(|(index, file)| {
         used = used.saturating_add(costs.file(file));
+        // The declarations this file's entry lists so far.
+        let mut listed = Listed::default();
         used <= budget
             && file.matches.iter().all(|m| {
                 let name = match costs.name(index, file, m) {
                     RowName::Reserved if unpriced_free => RowName::None,
                     name => name,
                 };
-                used = used.saturating_add(costs.row(m) + name.chars());
+                used = used.saturating_add(costs.row(m) + listed.charge(name));
                 used <= budget
             })
     })

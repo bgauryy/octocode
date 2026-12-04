@@ -340,8 +340,9 @@ fn symbols_view_spans_sit_on_the_head_row_below_annotations() {
 }
 
 /// A compact view no smaller than the content view of the same lines (here
-/// nothing to remove) is not served as compact: the content view is, with
-/// `viewFallback` saying why, and no warning beside it.
+/// nothing to remove) is not served as compact: the exact text is, and the
+/// row says nothing of minifying (no `minified`, no `viewFallback`, no
+/// warning).
 #[test]
 fn a_compact_view_no_smaller_than_the_content_view_serves_the_content() {
     let t = Fixture::new();
@@ -353,15 +354,7 @@ fn a_compact_view_no_smaller_than_the_content_view_serves_the_content() {
         &Paths(t.0.clone()),
     );
     assert_eq!(r.view, None, "{:?}", r.view_fallback);
-    let fallback = r.view_fallback.as_ref().expect("viewFallback");
-    assert_eq!(
-        (
-            fallback.requested,
-            fallback.applied,
-            fallback.reason.as_str()
-        ),
-        (ReadView::Compact, ReadView::Content, "not-smaller")
-    );
+    assert_eq!(r.view_fallback, None);
     // The content view as the runtime serves it; the response numbers it.
     assert_eq!(r.content.as_deref(), Some(source));
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);

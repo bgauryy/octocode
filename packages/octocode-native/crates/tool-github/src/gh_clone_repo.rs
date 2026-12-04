@@ -2,6 +2,7 @@
 mod checkout;
 mod evict;
 mod git;
+pub mod history;
 mod pin;
 mod plan;
 mod precheck;

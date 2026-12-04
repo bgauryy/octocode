@@ -88,6 +88,9 @@ fn a_capture_is_saved_immutably_and_its_lead_reads_exactly_those_bytes() {
             "path": file,
             "snapshot": snapshot,
             "ranges": [{"startLine":1,"endLine":selection.text.lines().count()}],
+            // A captured page is read to be quoted: exact, whatever the
+            // minify setting.
+            "view": "content",
         })
     );
     assert_eq!(

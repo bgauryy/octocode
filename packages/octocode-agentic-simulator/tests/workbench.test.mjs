@@ -38,10 +38,94 @@ test('failure suite distinguishes correctly blocked runs from success', () => {
   const lost = results.find(r => r.name === 'Lost artifacts');
   assert.match(lost.actual, /blocked/);
 });
+test('evidence-free flows are not optimization eligible and skip zero-spend budget fault', () => {
+  const flow = {
+    version: 1,
+    name: 'Free wait',
+    agents: [{ id: 'a' }],
+    nodes: [{ id: 'pause', type: 'wait', agent: 'a', duration: 10 }],
+  };
+  const sim = new Simulator(flow).run();
+  const audit = assess(sim);
+  assert.equal(
+    audit.checks.find(c => c.name === 'Primary evidence').status,
+    'unknown'
+  );
+  assert.equal(audit.acceptanceDeclared, false);
+  assert.equal(audit.eligible, false);
+  const budget = runChecks(flow).find(c => c.name === 'Budget exhaustion');
+  assert.equal(budget.status, 'not applicable');
+});
+
+test('required blocked replies fail acceptance in the suite and CLI', async t => {
+  const flow = {
+    version: 1,
+    name: 'Blocked required work',
+    agents: [{ id: 'a' }, { id: 'b' }],
+    nodes: [
+      {
+        id: 'request',
+        type: 'message',
+        agent: 'a',
+        to: 'b',
+        replyRequired: true,
+      },
+      {
+        id: 'reply',
+        type: 'message',
+        agent: 'b',
+        to: 'a',
+        after: ['request'],
+        replyTo: 'request',
+        replyOutcome: 'blocked',
+      },
+      { id: 'read', type: 'tool', agent: 'a', tokens: 10, evidence: ['fact'] },
+      {
+        id: 'verify',
+        type: 'verify',
+        agent: 'a',
+        after: ['read'],
+        requires: ['fact'],
+      },
+    ],
+  };
+  const sim = new Simulator(flow).run();
+  const audit = assess(sim);
+  assert.equal(sim.status, 'complete');
+  assert.equal(
+    audit.checks.find(c => c.name === 'Required reply outcomes').status,
+    'fail'
+  );
+  assert.equal(audit.eligible, false);
+  assert.equal(audit.accepted, false);
+  const results = runChecks(sim.flow);
+  assert.equal(results.find(row => row.name === 'Baseline').status, 'review');
+  assert.equal(results.find(row => row.name === 'Cold cache').status, 'review');
+  const { mkdir, mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const cwd = new URL('../', import.meta.url);
+  const scratch = new URL('../../../.octocode/tmp/', import.meta.url);
+  await mkdir(scratch, { recursive: true });
+  const path = await mkdtemp(
+    fileURLToPath(new URL('workbench-roast-', scratch))
+  );
+  t.after(() => rm(path, { recursive: true, force: true }));
+  await writeFile(`${path}/flow.json`, JSON.stringify(flow));
+  for (const flags of [[], ['--suite']]) {
+    const result = spawnSync(
+      process.execPath,
+      ['tools/evaluate.mjs', `${path}/flow.json`, ...flags],
+      { cwd, encoding: 'utf8' }
+    );
+    assert.equal(result.status, 1, result.stderr || result.stdout);
+    assert.equal(JSON.parse(result.stdout).assessment.accepted, false);
+  }
+});
 test('modular graphs namespace local tasks and wire explicit endpoints', () => {
   const f = composeFlow({
     name: 'Two modules',
-    agents: [{ id: 'a' }],
+    agents: [{ id: 'a', grants: ['localRead', 'write'] }],
     modules: [
       {
         id: 'collect',
@@ -91,7 +175,7 @@ test('unknown mutation outcome halts instead of retrying a possibly committed wr
   const s = new Simulator({
     version: 1,
     name: 'Unknown commit',
-    agents: [{ id: 'a' }],
+    agents: [{ id: 'a', grants: ['localRead', 'write'] }],
     nodes: [
       {
         id: 'write',

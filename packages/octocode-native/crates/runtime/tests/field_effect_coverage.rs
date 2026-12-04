@@ -32,6 +32,25 @@ fn deref<'a>(contract: &'a Value, mut schema: &'a Value) -> &'a Value {
     schema
 }
 
+/// Whether `schema` or any `$ref` hop it resolves through carries `"x-cursor": true`.
+fn is_x_cursor<'a>(contract: &'a Value, mut schema: &'a Value) -> bool {
+    let mut hops = 0;
+    loop {
+        if schema["x-cursor"] == true {
+            return true;
+        }
+        let Some(reference) = schema["$ref"].as_str() else {
+            return false;
+        };
+        let pointer = reference.strip_prefix('#').expect("local $ref");
+        schema = contract
+            .pointer(pointer)
+            .unwrap_or_else(|| panic!("$ref {reference} resolves"));
+        hops += 1;
+        assert!(hops < 64, "$ref chain does not end: {reference}");
+    }
+}
+
 /// Every published property path under `schema`, appended to `out`.
 fn walk(
     contract: &Value,
@@ -48,7 +67,7 @@ fn walk(
     active.push(id);
     if let Some(properties) = schema["properties"].as_object() {
         for (name, child) in properties {
-            if deref(contract, child)["x-cursor"] == true {
+            if is_x_cursor(contract, child) {
                 continue;
             }
             let path = if prefix.is_empty() {

@@ -236,7 +236,21 @@ try {
   await page.locator('#scenario').selectOption('research');
   await page.locator('#quick-check').click();
   assert.equal(await page.locator('#check-results tbody tr').count(), 5);
-  assert.equal(await page.locator('#audit .audit-item').count(), 5);
+  for (const name of [
+    'Work completion',
+    'Primary evidence',
+    'Required reply outcomes',
+    'Cost ceiling',
+    'Context pressure',
+    'Drain state',
+  ])
+    assert.equal(
+      await page
+        .locator('#audit .audit-item')
+        .filter({ hasText: name })
+        .count(),
+      1
+    );
   assert.equal(await page.locator('#areas .area-card').count(), 6);
   await page.locator('[data-tab="compare"]').click();
   await page.locator('#sweep').click();

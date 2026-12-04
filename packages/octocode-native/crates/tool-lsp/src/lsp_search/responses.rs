@@ -146,13 +146,23 @@ const UNSETTLED: &str = "unsettled";
 /// if no file it covers was written since `started`, the instant the page
 /// began ([`scope::written_since`]); otherwise the revision is
 /// [`UNSETTLED`], and the next page answers `staleSnapshot` with its restart
-/// lead, the refusal of any changed scope. A file the answer cites that is
-/// gone by then ([`scope::Scope::answered_removed`]) leaves no stamp, so it
-/// unsettles the revision too.
+/// lead, the refusal of any changed scope. A file the answer cites that was
+/// removed since `started` ([`scope::Scope::cited_removed`]) leaves no
+/// stamp, so it unsettles the revision too.
+///
+/// `answered_from` names the anchor file when the answering engine read its
+/// text from `document` itself (the server rung sends that text as
+/// `didOpen`/`didChange`, the syntax rung parses it). The revision digests
+/// that text, so a write to the anchor is either what the page read or a
+/// digest the next page does not match: its write time proves nothing more,
+/// and an anchor written just before the page began (inside the settle
+/// window, as when a page follows an edit by milliseconds) keeps the
+/// continuation.
 pub(super) async fn seal_scope_revision(
     query: &LspSearchQuery,
     scope: &scope::Scope,
     document: Option<&source::Source>,
+    answered_from: Option<&str>,
     started: SystemTime,
     cancel: &dyn CancellationCheck,
 ) -> Result<(), LspFailure> {
@@ -174,12 +184,15 @@ pub(super) async fn seal_scope_revision(
             .as_ref()
             .map(|(digest, _)| digest.as_str()),
     );
+    let digested = answered_from.map(|path| scope.entry_key(path));
     if !before_reads
-        && (walked
-            .fingerprint
-            .as_ref()
-            .is_some_and(|(_, entries)| scope::written_since(entries, started))
-            || scope.answered_removed(cancel).await?)
+        && (walked.fingerprint.as_ref().is_some_and(|(_, entries)| {
+            let settle_proved = entries
+                .iter()
+                .filter(|(path, _)| digested.as_ref() != Some(*path))
+                .map(|(_, stamp)| stamp.as_str());
+            scope::written_since(settle_proved, started)
+        }) || scope.cited_removed(started, cancel).await?)
     {
         let nanos = walked
             .observed

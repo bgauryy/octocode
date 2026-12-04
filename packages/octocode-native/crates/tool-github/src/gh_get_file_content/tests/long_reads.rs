@@ -55,8 +55,9 @@ async fn walk(
 }
 
 /// `block` on a declaration longer than a page reads it from its first
-/// line: page 1 is as full as a plain read's, and `next.nextPage` alone
-/// reaches its last line.
+/// line: page 1 is full (its published row holds every line its window
+/// does, as a plain read's page does), and `next.nextPage` alone reaches
+/// its last line.
 #[tokio::test]
 async fn a_long_block_fills_its_first_page_and_pages_to_its_end() {
     let server = MockServer::builder().start().await;
@@ -67,9 +68,7 @@ async fn a_long_block_fills_its_first_page_and_pages_to_its_end() {
     let source = format!("import x from 'x';\n\n{declaration}\nexport const after = 1;\n");
     serve(&server, "index.ts", &source).await;
     let provider = mock_provider(&server, RetryPolicy::default());
-    let base = json!({"owner":"a","repo":"b","path":"index.ts","ref":SHA});
-    let plain = read(&provider, base.clone()).await;
-    let plain_page = plain.file.content.pagination.clone().expect("pagination");
+    let base = json!({"owner":"a","repo":"b","path":"index.ts","ref":SHA,"view":"content"});
     let mut query = base;
     query["matchString"] = json_fixture(r#"["function createServer"]"#);
     query["block"] = json!(true);
@@ -85,9 +84,21 @@ async fn a_long_block_fills_its_first_page_and_pages_to_its_end() {
     );
     let page = file.pagination.as_ref().expect("pagination");
     assert_eq!(page.unit, ReadProgressUnit::Lines);
+    let published = octocode_runtime_base::response::read_share::published_chars(
+        &serde_json::to_value(&first).expect("row"),
+    )
+    .row;
+    let next_line = file.source_line_ranges.last().expect("lines").end + 1;
+    let next_chars = octocode_runtime_base::response::numbered::row_units(
+        u64::try_from(next_line).expect("line"),
+        source
+            .split_inclusive('\n')
+            .nth(next_line - 1)
+            .expect("next line"),
+    );
     assert!(
-        page.length + 3 >= plain_page.length,
-        "page 1 holds a full page of the body: {page:?} against {plain_page:?}"
+        published <= READ_WINDOW && published + next_chars > READ_WINDOW,
+        "page 1 holds a full page of the body: {published} chars, {page:?}"
     );
     assert_eq!(file.blocks.len(), 1, "{:?}", file.blocks);
     let pages = walk(&provider, query).await;
