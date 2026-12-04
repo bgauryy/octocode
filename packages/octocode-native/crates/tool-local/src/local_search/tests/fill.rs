@@ -97,10 +97,18 @@ fn every_page_but_the_last_holds_all_its_budget_allows() {
             );
             assert!(!walk.rows.is_empty());
             assert!(pages.len() > 2, "{sort} {window}: the fixture pages");
-            let held = if sort == "traversal" { pages.len() - 1 } else { 1 };
+            let held = if sort == "traversal" {
+                pages.len() - 1
+            } else {
+                1
+            };
             for (at, pair) in pages.windows(2).enumerate().take(held) {
                 let used = items(&pair[0]);
-                assert!(used <= budget, "{sort} {window} page {}: {used} > {budget}", at + 1);
+                assert!(
+                    used <= budget,
+                    "{sort} {window} page {}: {used} > {budget}",
+                    at + 1
+                );
                 let next = opening_row(&pair[1]);
                 assert!(
                     used + next > budget,

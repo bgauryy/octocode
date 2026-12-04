@@ -226,7 +226,12 @@ impl<'a> Question<'a> {
 
     /// The key of `source`'s counts when its bytes hash to `digest`.
     fn key(&self, digest: &[u8; 32], source: &Path) -> String {
-        format!("{}{}\u{0}{}", hex::encode(digest), self.key, source.display())
+        format!(
+            "{}{}\u{0}{}",
+            hex::encode(digest),
+            self.key,
+            source.display()
+        )
     }
 
     /// `counts` and `lines` (question order) in sorted order.

@@ -89,7 +89,11 @@ impl SavedOutlines {
     }
 
     /// Keep `counts` under `key`.
-    pub(crate) fn save_counts(&self, key: &str, counts: &crate::local_search::executor::WordCounts) {
+    pub(crate) fn save_counts(
+        &self,
+        key: &str,
+        counts: &crate::local_search::executor::WordCounts,
+    ) {
         self.counts.put_confirmed(
             self.counts_key(key),
             counts.clone(),

@@ -233,7 +233,8 @@ fn names_are_charged_as_the_declarations_the_reply_delivers() {
             row.as_object_mut().expect("row").shift_remove(key);
         }
     }
-    let size = |value: &serde_json::Value| octocode_engine::json_size::utf16_units(value).expect("size");
+    let size =
+        |value: &serde_json::Value| octocode_engine::json_size::utf16_units(value).expect("size");
     let sent = size(delivered) - size(&bare);
     assert_eq!(charged, sent, "{delivered}");
 }

@@ -118,33 +118,33 @@ pub(super) fn stream_pages(
             // one, which then ends the file's entry here and states no
             // `pagination` for it. It sums those rows only until they pass
             // the page's room, so it reads at most a page of them.
-            let completes = |used: usize,
-                             entries: usize,
-                             listed: &std::collections::HashMap<usize, Listed>| {
-                let Some(row) = row else {
-                    return true;
+            let completes =
+                |used: usize, entries: usize, listed: &std::collections::HashMap<usize, Listed>| {
+                    let Some(row) = row else {
+                        return true;
+                    };
+                    if per_file < file.matches.len() {
+                        return false;
+                    }
+                    let mut names = listed.get(&index).cloned().unwrap_or_default();
+                    names.charge(name);
+                    let mut entries = entries + 1;
+                    let mut used = used;
+                    for later in row + 1..file.matches.len() {
+                        if entries >= limit {
+                            return false;
+                        }
+                        used = used.saturating_add(
+                            (costs.row)(&file.matches[later])
+                                + names.charge((costs.name)(index, later)),
+                        );
+                        entries += 1;
+                        if used > budget {
+                            return false;
+                        }
+                    }
+                    true
                 };
-                if per_file < file.matches.len() {
-                    return false;
-                }
-                let mut names = listed.get(&index).cloned().unwrap_or_default();
-                names.charge(name);
-                let mut entries = entries + 1;
-                let mut used = used;
-                for later in row + 1..file.matches.len() {
-                    if entries >= limit {
-                        return false;
-                    }
-                    used = used.saturating_add(
-                        (costs.row)(&file.matches[later]) + names.charge((costs.name)(index, later)),
-                    );
-                    entries += 1;
-                    if used > budget {
-                        return false;
-                    }
-                }
-                true
-            };
             // What the row adds: its base, and its file's `pagination` the
             // first time the page holds a row of a file that goes on past
             // the page.

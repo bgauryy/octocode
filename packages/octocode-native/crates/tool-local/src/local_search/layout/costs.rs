@@ -69,9 +69,9 @@ impl FilePrice {
                     let mut labels = HashMap::<usize, u32>::new();
                     let mut listed_at = |index: usize| {
                         let chars = *labels.entry(index).or_insert_with(|| {
-                            outline.label(index).map_or(0, |declaration| {
-                                saturating_u32(listed_chars(&declaration))
-                            })
+                            outline
+                                .label(index)
+                                .map_or(0, |declaration| saturating_u32(listed_chars(&declaration)))
                         });
                         (saturating_u32(index), chars)
                     };
@@ -96,12 +96,13 @@ impl FilePrice {
                             let enclosing = listed.len().checked_sub(1);
                             let declared = declared.map(|index| {
                                 let key = saturating_u32(index);
-                                listed.iter().position(|(known, _)| *known == key).unwrap_or_else(
-                                    || {
+                                listed
+                                    .iter()
+                                    .position(|(known, _)| *known == key)
+                                    .unwrap_or_else(|| {
                                         listed.push(listed_at(index));
                                         listed.len() - 1
-                                    },
-                                )
+                                    })
                             });
                             (!listed.is_empty()).then(|| {
                                 (
@@ -271,8 +272,9 @@ impl Listed {
             chars += DECLARATIONS_FIELD_CHARS;
         }
         let index_chars = |at: Option<usize>, field: usize| {
-            at.and_then(|at| positions.get(at))
-                .map_or(0, |position| field + super::entries::digits(*position as u64))
+            at.and_then(|at| positions.get(at)).map_or(0, |position| {
+                field + super::entries::digits(*position as u64)
+            })
         };
         chars += index_chars(owner.enclosing, ENCLOSING_FIELD_CHARS)
             + index_chars(owner.declared, DECLARATION_FIELD_CHARS);

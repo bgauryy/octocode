@@ -11,10 +11,10 @@ use super::local_search_query;
 pub(super) use costs::priced_on_this_thread;
 pub(super) use costs::{FilePrice, NamePricing};
 use costs::{Listed, PageCosts, RowName};
+use entries::fits_whole;
 #[cfg(test)]
 use entries::listed_file_chars;
 pub(super) use entries::{file_pagination, row_chars, row_chars_with_value};
-use entries::fits_whole;
 use octocode_contract_types::LocalSearchQuery;
 use octocode_engine::num::saturating_u32;
 use octocode_engine::types::SearchContext;

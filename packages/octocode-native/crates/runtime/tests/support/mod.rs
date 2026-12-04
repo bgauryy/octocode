@@ -19,6 +19,7 @@ pub mod checks;
 mod cursor;
 mod providers;
 pub mod recorded;
+mod source_lines;
 mod workspace;
 
 pub use cursor::assert_cursor_only;
@@ -26,6 +27,7 @@ pub use providers::{
     LONG_WINDOW_TOKENS, PROVIDER_LIMITS, WINDOW_TOKENS, capture_allowed, clasify_runtime,
     github_api, provider_env,
 };
+pub use source_lines::window_lines;
 pub use workspace::Workspace;
 
 /// The internal limits fixtures run under: no retries, a 5 s network

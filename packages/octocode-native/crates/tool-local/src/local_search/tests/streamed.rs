@@ -123,7 +123,12 @@ fn page_one_of_a_walk_states_the_scopes_totals() {
     for view in ["content", "matchOnly", "files"] {
         let page = first_page(root.path(), serde_json::json!({"view": view}), Some(2500));
         assert_eq!(page["pagination"]["hasMore"], true, "{view}: {page}");
-        for total in ["matchCount", "matchedLineCount", "matchedFiles", "filesScanned"] {
+        for total in [
+            "matchCount",
+            "matchedLineCount",
+            "matchedFiles",
+            "filesScanned",
+        ] {
             assert_eq!(page[total], count[total], "{view} {total}: {page}");
         }
         assert!(page["matchCount"].as_u64().is_some(), "{view}: {page}");
