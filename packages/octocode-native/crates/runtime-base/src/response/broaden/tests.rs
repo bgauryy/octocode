@@ -10,8 +10,12 @@ fn broadening_drops_one_filter_group_or_keyword_and_keeps_public_scope() {
             "keywords": ["cache", "redis"],
             "filters": {"language": "Rust"},
             "sort": {"by": "stars", "order": "desc"},
-            "page": 3
+            "rowOffset": 30
         }"#,
+    );
+    assert!(
+        crate::contracts::state_fields(ToolId::GhSearchRepo).contains("rowOffset"),
+        "the fixture sets the tool's walk position"
     );
     let lead = broaden(
         ToolId::GhSearchRepo,
@@ -32,7 +36,10 @@ fn broadening_drops_one_filter_group_or_keyword_and_keeps_public_scope() {
     for variant in variants {
         assert_eq!(variant["owner"], row["owner"]);
         assert_eq!(variant["sort"], row["sort"]);
-        assert!(variant.get("page").is_none());
+        // A broader search starts at its first row: no walk position.
+        for field in crate::contracts::state_fields(ToolId::GhSearchRepo) {
+            assert!(variant.get(field).is_none(), "{field}: {variant}");
+        }
         let filter_removed = variant.get("filters").is_none();
         let keyword_removed = variant["keywords"].as_array().expect("keywords").len() == 1;
         assert_ne!(

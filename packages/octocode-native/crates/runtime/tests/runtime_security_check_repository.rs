@@ -357,7 +357,9 @@ async fn a_github_url_reads_as_the_repository_operation_in_a_mixed_batch() {
 /// A public repository's Scorecard through the real transport: deps.dev is
 /// asked once, at the project key GitHub's own spelling percent-encodes, and
 /// every check it publishes is on the details row; the summary keeps those
-/// under Scorecard's best. A private repository is never named to deps.dev.
+/// that failed (scored 0 to 9, under Scorecard's best), an inconclusive one
+/// (-1) staying the details view's. A private repository is never named to
+/// deps.dev.
 #[tokio::test]
 async fn a_public_repository_s_scorecard_is_deps_dev_s_record_through_the_transport() {
     let server = MockServer::builder().start().await;
@@ -468,7 +470,7 @@ async fn a_public_repository_s_scorecard_is_deps_dev_s_record_through_the_transp
     );
     let under_best = checks
         .iter()
-        .filter(|(_, score)| *score < 10)
+        .filter(|(_, score)| (0..10).contains(score))
         .map(|(name, _)| (*name).to_owned())
         .collect::<Vec<_>>();
     assert_eq!(listed(&summary["scorecard"]), under_best, "{summary}");

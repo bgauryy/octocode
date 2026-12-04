@@ -254,6 +254,7 @@ async fn a_numbered_armor_line_keeps_its_number() {
         .expect("search")
         .structured_content
         .into_value();
+    let output = crate::support::hit_objects(&output);
     let rows = &output["results"][0]["data"]["files"][0]["matches"];
     let begin = rows[0]["value"].as_str().expect("begin row");
     let end = rows[1]["value"].as_str().expect("end row");
@@ -283,12 +284,13 @@ async fn match_only_empty_matches_end_with_their_line() {
             json!({"matchString": [pattern], "regexEngine": "rust", "view": "matchOnly"}),
         );
         async move {
-            call(runtime, "localSearch", query)
-                .await
-                .expect("search")
-                .structured_content
-                .into_value()["results"][0]["data"]
-                .clone()
+            crate::support::hit_objects(
+                &call(runtime, "localSearch", query)
+                    .await
+                    .expect("search")
+                    .structured_content
+                    .into_value()["results"][0]["data"],
+            )
         }
     };
     let lines = run("^.*$").await;

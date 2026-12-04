@@ -36,6 +36,7 @@ fn page_rows(output: &Value) -> Vec<String> {
         "a page dropped key paths to keep its size: {output}"
     );
     let mut rows = Vec::new();
+    let output = &crate::support::hit_objects(output);
     let files = output["results"]
         .as_array()
         .into_iter()

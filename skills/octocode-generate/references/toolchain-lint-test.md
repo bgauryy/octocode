@@ -14,7 +14,7 @@ Load when choosing a JavaScript or TypeScript lint and format lane, the `typeche
 
 ## TypeScript
 
-`typescript@latest` is TypeScript 7 (native). The `typecheck` script is `tsc -b --noEmit`: it also checks solution-style configs (`"files": []` plus `references`, as Vite generates), where `tsc --noEmit` checks nothing and passes. The template tsconfig is strict with `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `erasableSyntaxOnly` and `rewriteRelativeImportExtensions`, so `node src/index.ts` runs directly and `.ts` imports compile to `.js`. Tools that import the compiler API (typescript-eslint) still need TypeScript 6; its tsgo backend for 7.1 is experimental.
+Resolve TypeScript and compiler-API consumers together; do not upgrade a starter past its peers. Inspect the actual project graph: a root with `"files": []` and `references` needs a build-mode check or explicit referenced-project checks; `tsc --noEmit` at that root can check nothing. Confirm the installed compiler supports the chosen flags and generate framework route/types first when required. The plain Node.js template is strict and uses erasable syntax with rewritten `.ts` imports; preserve framework-specific configs. See [build quality](build-quality.md) for coverage and current framework guidance.
 
 ## Test
 
@@ -31,4 +31,4 @@ Keep tests minimal and meaningful: one test per core feature through its public 
 
 ## Build, package and unused code
 
-Apps use the framework build. TypeScript libraries: tsdown (ESM + `.d.ts`), checked with `publint` and `@arethetypeswrong/cli`. Monorepo tasks: Turborepo or Nx. Unused files and dependencies: knip (TypeScript), `cargo machete` (Rust).
+Apps use the framework build. TypeScript libraries can use tsdown (ESM + `.d.ts`), with `publint` and `@arethetypeswrong/cli` for packaging checks; choose export formats from consumer needs. Add Turborepo or Nx only when the workspace needs task coordination. Unused-code tools such as knip or `cargo machete` provide leads; confirm consumers before removal. Follow [build quality](build-quality.md) for bundle budgets, packed-consumer checks, build-cache correctness and production runtime proof.

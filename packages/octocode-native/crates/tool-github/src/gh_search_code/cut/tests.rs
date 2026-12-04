@@ -264,13 +264,14 @@ fn a_ranked_cut_lists_every_term_hits_first_and_its_read_the_rest_once() {
             let FileHits::Lines {
                 lines,
                 matched,
-                partial,
+                subsets,
                 best,
                 ..
             } = &whole
             else {
                 panic!("hits: {whole:?}");
             };
+            let partial = &subsets.partial;
             assert_eq!(matched, &hits);
             assert_eq!(
                 partial.iter().copied().collect::<BTreeSet<_>>(),
@@ -292,12 +293,13 @@ fn a_ranked_cut_lists_every_term_hits_first_and_its_read_the_rest_once() {
                 let FileHits::Lines {
                     lines: shown,
                     matched: shown_hits,
-                    partial: shown_partial,
+                    subsets: shown_subsets,
                     ..
                 } = &listed
                 else {
                     panic!("{label}: a cut lists lines");
                 };
+                let shown_partial = &shown_subsets.partial;
                 assert_eq!(shown_hits.len(), count, "{label}: {cut:?}");
                 let shown_every = shown_hits
                     .iter()

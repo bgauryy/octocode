@@ -46,12 +46,22 @@ pub(super) struct Terms<'a> {
     pub(super) any: &'a [String],
 }
 
+/// The hit lines of a [`FileHits::Lines`] listing that a cut or a read
+/// treats apart, ascending: boxed, so a file whose read failed (every other
+/// [`FileHits`] variant) holds no room for them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Subsets {
+    /// The hit lines (of `matched`) that hold only some of several
+    /// keywords: a cut row lists every line holding all of them before any
+    /// of these ([`super::cut::Ranked`]).
+    pub(super) partial: Vec<u32>,
+    /// The listed lines too long for a byte page: `lines` lists windows of
+    /// each ([`blob::line_windows`]), and the row's read reads each whole.
+    pub(super) windowed: Vec<u32>,
+}
+
 /// One file's hits at a resolved commit.
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a page's hits are built once per file and read in place; boxing the listing would add an allocation per file for 20 bytes over the threshold"
-)]
 pub(super) enum FileHits {
     /// Every keyword line in source order, preserved whole for response pagination.
     Lines {
@@ -59,10 +69,8 @@ pub(super) enum FileHits {
         /// The hit lines' numbers, ascending: `lines` also lists context
         /// when it holds more entries than this.
         matched: Vec<u32>,
-        /// The hit lines (of `matched`) that hold only some of several
-        /// keywords, ascending: a cut row lists every line holding all of
-        /// them before any of these ([`super::cut::Ranked`]).
-        partial: Vec<u32>,
+        /// The partial and windowed hit lines ([`Subsets`]).
+        subsets: Box<Subsets>,
         /// The hit that best fits the goal ([`hit_score`](scoring::hit_score)):
         /// a cut row lists the hits around it.
         best: u32,
@@ -77,10 +85,6 @@ pub(super) enum FileHits {
         /// literal placeholder of the source): the row's text is then not
         /// verbatim.
         redacted: usize,
-        /// The listed lines too long for a byte page, ascending: `lines`
-        /// lists windows of each ([`blob::line_windows`]), and the row's read
-        /// reads each whole.
-        windowed: Vec<u32>,
     },
     /// The blob was read but no line holds a keyword (index lag or
     /// tokenization differences): keep the index fragments.
@@ -391,15 +395,17 @@ pub(super) fn scan_terms(
         declared,
         lines,
         matched: hits.iter().map(Hit::number).collect(),
-        partial: hits
-            .iter()
-            .filter(|hit| !hit.every)
-            .map(Hit::number)
-            .collect(),
+        subsets: Box::new(Subsets {
+            partial: hits
+                .iter()
+                .filter(|hit| !hit.every)
+                .map(Hit::number)
+                .collect(),
+            windowed,
+        }),
         best,
         total: hits.len(),
         line_count: blob.lowered.len(),
-        windowed,
     }
 }
 

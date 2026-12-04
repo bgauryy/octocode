@@ -275,7 +275,7 @@ async fn merged_search_windows_share_one_request_each_hit_with_its_own_window() 
     .expect("search")
     .structured_content
     .into_value();
-    let rows = &search["results"][0]["data"]["files"][0]["matches"];
+    let rows = &crate::support::hit_objects(&search)["results"][0]["data"]["files"][0]["matches"];
     assert_eq!(rows.as_array().map(Vec::len), Some(1), "{search}");
     let hits = rows[0]["matchedLines"]
         .as_array()

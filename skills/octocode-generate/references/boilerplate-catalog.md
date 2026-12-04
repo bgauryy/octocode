@@ -1,8 +1,8 @@
-Load when a boilerplate may hold more of the requested features than the framework's own CLI: the leading boilerplates per kind of project, and how to judge one. [Creational CLIs and boilerplates](boilerplates.md) holds the order of preference and the ways to create.
+Load to find a candidate base matching the PRD. [Starter selection](boilerplates.md) owns comparison, source pinning and quality checks; this catalog is a lead list, not an endorsement or ranking.
 
 # Leading boilerplates
 
-Stars and push dates below were read from GitHub on 2026-11-26. Re-check them, and read the boilerplate's README and `package.json` at its default branch before choosing it ([research](research.md#recipe), steps 3–5).
+Historical stars, push dates and versions below were collected on 2026-11-26 and do not establish suitability or current maintenance. Inspect the current source and selected release using Octocode, then record PRD coverage, compatibility, hooks and missing gates. An official starter may still lack lint, typecheck or tests.
 
 | Building | Boilerplate or CLI | Stars, last push | Start |
 |---|---|---|---|
@@ -31,10 +31,7 @@ Stars and push dates below were read from GitHub on 2026-11-26. Re-check them, a
 
 ## Judge a boilerplate
 
-- Its last push is recent and it is not archived.
-- Its `package.json` (or manifest) is on the major versions you plan to install.
-- Its license fits the project.
-- Its issues show no unresolved breakage.
-- It covers more of the requested features than the official CLI.
+- Apply the [starter comparison](boilerplates.md) against Must features, runtime, license, maintenance evidence and total adaptation/removal work. Release cadence and unresolved relevant issues matter more than stars or a blanket “recent push” rule.
+- For APIs, CLIs, libraries and AI services use the [service catalog](stacks-services.md); for native apps and games use the [app catalog](stacks-apps.md). The ecosystem's official generator may be the best boilerplate; do not force a web stack onto another deliverable.
 
-Remove the features the user did not ask for, then run the same gates as for any scaffold.
+Remove unrequested features only after checking their callers/configuration with Octocode, preserve attribution, and run the same applicable [quality checks](build-quality.md) as for any scaffold.

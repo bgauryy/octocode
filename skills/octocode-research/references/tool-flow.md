@@ -12,7 +12,6 @@ The routes the server instructions serve, generated from core (`node skills/comm
 | .git is never readable: local rows state commitSha, ref and remote | `localSearch` |
 | code shape: declarations, calls, nesting → astSearch | `astSearch` |
 | definitions, callers, uses → lspSearch at a hit's line; "every caller" needs it | `lspSearch` |
-| e.g. localSearch → hit path, line → lspSearch callers → localFetch matchString, block:true | `localSearch`, `lspSearch`, `localFetch` |
 | GitHub: ghSearchRepo find · ghStructure tree, refs · ghSearchCode text · ghGetFileContent read | `ghSearchRepo`, `ghStructure`, `ghSearchCode`, `ghGetFileContent` |
 | why, when, who → ghSearchHistory (path for one file) → ghGetHistoryItem | `ghSearchHistory`, `ghGetHistoryItem` |
 | first release with a change → ghSearchHistory commit → ghStructure refs → ghGetHistoryItem compare | `ghSearchHistory`, `ghStructure`, `ghGetHistoryItem` |

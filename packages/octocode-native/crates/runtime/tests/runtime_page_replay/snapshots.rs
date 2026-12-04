@@ -1,5 +1,6 @@
-//! Saved response pages preserve evidence across source removal and process restarts.
-use super::{line_count, lines};
+//! Saved response pages preserve evidence across source removal and process
+//! restarts: one astSearch result cut into display pages.
+use super::{calls, display_query, line_count, lines};
 use crate::support::{self, Run as _, Workspace};
 use octocode_contract_types::ErrorCode;
 use serde_json::json;
@@ -8,14 +9,14 @@ use serde_json::json;
 async fn immutable_pages_survive_source_removal_and_persistent_restart() {
     for restart in [false, true] {
         let workspace = Workspace::new();
-        let file = workspace.write("saved.txt", lines("captured"));
+        let file = workspace.write("saved.ts", calls("captured"));
         let env = [("OCTOCODE_STORAGE_MODE", "persistent".into())];
         let mut runtime = workspace.runtime(&env);
         let first = runtime
             .run(
                 "first".into(),
-                "localSearch".into(),
-                json!({"queries":[{"path":file,"matchString":["needle"]}],"responseChars":800}),
+                "astSearch".into(),
+                json!({"queries":[display_query(&file)],"responseChars":800}),
             )
             .await
             .expect("capture");
@@ -39,7 +40,7 @@ async fn immutable_pages_survive_source_removal_and_persistent_restart() {
         collect(&first.structured_content, &mut lines);
         for page in 2..=250 {
             let output = runtime
-                .run(format!("page-{page}"), "localSearch".into(), next)
+                .run(format!("page-{page}"), "astSearch".into(), next)
                 .await
                 .expect("immutable page")
                 .structured_content;

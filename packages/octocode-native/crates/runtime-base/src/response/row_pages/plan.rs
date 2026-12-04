@@ -238,15 +238,17 @@ impl RowPlan {
                     &self.delivered[p.row],
                     &self.arena.page_context.optional_paths,
                 );
-                if p.of > 1 {
-                    let context = self.arena.page_context;
+                let context = self.arena.page_context;
+                let placeholders = if p.of > 1 {
                     drop_filled_elsewhere(
                         &mut value,
                         &self.filled[p.row],
                         &context.collection_routes,
                         &|pointer| context.requires(pointer),
-                    );
-                }
+                    )
+                } else {
+                    Vec::new()
+                };
                 if let Some(row) = value.as_object_mut() {
                     restore_fields(row, self.guidance[p.row].clone());
                 }
@@ -282,6 +284,9 @@ impl RowPlan {
                         value["rowPart"]["text"] = text;
                     }
                 }
+                // A required slot whose items another part delivers stays
+                // only where the part, as published, needs it to validate.
+                context.drop_restated(&mut value, &placeholders);
                 self.arena
                     .attach_evidence(&p.fragment, &mut value, cancelled)?;
                 Ok(value)

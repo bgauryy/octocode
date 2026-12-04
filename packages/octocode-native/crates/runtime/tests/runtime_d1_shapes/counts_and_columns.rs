@@ -54,7 +54,7 @@ async fn local_search_counts_are_match_line_and_file_counts() {
         ),
     )
     .await;
-    let row = &merged.data()["files"][0]["matches"][0];
+    let row = &merged.hit_data()["files"][0]["matches"][0];
     assert_eq!(
         row["matchedLines"],
         json_fixture(r#"[1, 3]"#),
@@ -114,7 +114,7 @@ async fn every_column_is_one_based() {
         ),
     )
     .await;
-    let rows = &spans.data()["files"][0]["matches"];
+    let rows = &spans.hit_data()["files"][0]["matches"];
     assert_eq!(rows[0]["column"], 4, "{}", spans.structured_content);
     assert_eq!(rows[1]["column"], 10, "{}", spans.structured_content);
     let matched = support::run(

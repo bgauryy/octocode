@@ -249,7 +249,13 @@ async fn refs_with_ref_resolves_one_ref() {
     .await
     .expect("one ref");
     let data = row_data(&outcome);
-    assert!(data.get("owner").is_none() && data.get("repo").is_none());
+    // A repository listing names the repository it lists
+    // (`ToolId::echo_query_field`), so its ref and commit stand alone.
+    assert_eq!(
+        (&data["owner"], &data["repo"]),
+        (&json!("a"), &json!("b")),
+        "{data}"
+    );
     assert_eq!(data["commitSha"], "7".repeat(40));
     assert_eq!(data["refKind"], "tag");
     assert!(

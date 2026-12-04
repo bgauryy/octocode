@@ -238,7 +238,7 @@ pub(super) fn execute_ordinary_queries(
                         |query| execute(query, open_context),
                     )
                 };
-                fill_page(rows, queries, (room(page), share), &read_again).and_then(|mut rows| {
+                fill_page(rows, queries, (room(page), share), read_again).and_then(|mut rows| {
                     // Rows still reading that their requests bound read on
                     // into the bounded page when every one finishes there.
                     let fills = match plan.bounded {

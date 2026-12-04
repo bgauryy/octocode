@@ -858,8 +858,13 @@ async fn a_views_own_warnings_read_as_written() {
             .flatten()
             .filter_map(Value::as_str)
             .collect();
+        // No warning carries a placeholder the scan wrote into file text; the
+        // note naming the redacted lines is the tool's own text.
         for warning in &warnings {
-            assert!(!warning.contains("[REDACTED-"), "{view}: {warning}");
+            assert!(
+                !octocode_security::placeholder_regex().is_match(warning),
+                "{view}: {warning}"
+            );
         }
         let content = data["content"].as_str().unwrap_or_default();
         let redacted = data["redacted"] == json!(true);
@@ -868,6 +873,14 @@ async fn a_views_own_warnings_read_as_written() {
             content.contains("[REDACTED-"),
             "{view} {path:?}: {warnings:?} {content}"
         );
+        if !redacted {
+            assert!(
+                warnings
+                    .iter()
+                    .all(|warning| !warning.to_lowercase().contains("redacted")),
+                "{view} {path:?}: a read that replaced nothing states no redaction: {warnings:?}"
+            );
+        }
     }
     runtime.close().await;
 }
@@ -1152,15 +1165,17 @@ async fn every_view_serves_a_key_blocks_armor_and_none_of_its_body() {
     }
     // Each armor span is the request's one term: it is served, never
     // redacted, and states only where it is.
-    let spans: Value = serde_json::from_str(
-        &tool_text(
-            &runtime,
-            "localSearch",
-            json!({"path": workspace.workspace, "matchString": ["PRIVATE KEY"], "view": "matchOnly"}),
+    let spans: Value = crate::support::hit_objects(
+        &serde_json::from_str(
+            &tool_text(
+                &runtime,
+                "localSearch",
+                json!({"path": workspace.workspace, "matchString": ["PRIVATE KEY"], "view": "matchOnly"}),
+            )
+            .await,
         )
-        .await,
-    )
-    .expect("json");
+        .expect("json"),
+    );
     let files = spans["results"][0]["data"]["files"]
         .as_array()
         .unwrap_or_else(|| panic!("{spans}"));
@@ -1203,7 +1218,8 @@ async fn a_comment_that_quotes_an_armor_reads_whole() {
 }
 
 /// One redaction statement for every tool: a row whose text had a known secret
-/// replaced carries `redacted: true` and no redaction warning or hint; a
+/// replaced carries `redacted: true` and at most one note, naming the line its
+/// placeholder sits on (a read's own page states it; no hint repeats it); a
 /// source that only holds literal placeholder text carries neither.
 #[tokio::test]
 async fn a_redacted_row_is_flagged_once_and_a_literal_placeholder_is_not() {
@@ -1260,10 +1276,25 @@ async fn a_redacted_row_is_flagged_once_and_a_literal_placeholder_is_not() {
             .map(std::string::ToString::to_string)
             .collect::<String>()
             .to_lowercase();
-            assert!(
-                !notes.contains("redact"),
-                "{tool} {extra}: a redaction notice: {notes}"
-            );
+            let statements = notes.matches("redact").count();
+            if flagged {
+                assert!(
+                    statements <= 1,
+                    "{tool} {extra}: the redaction is stated more than once: {notes}"
+                );
+                if statements == 1 {
+                    // The token sits on line 2.
+                    assert!(
+                        notes.contains("line 2 "),
+                        "{tool} {extra}: the note names the redacted line: {notes}"
+                    );
+                }
+            } else {
+                assert_eq!(
+                    statements, 0,
+                    "{tool} {extra}: a redaction notice for literal text: {notes}"
+                );
+            }
         }
     }
     runtime.close().await;

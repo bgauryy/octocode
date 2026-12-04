@@ -494,7 +494,7 @@ fn is_pseudo_version(version: &str) -> bool {
                 hash.len() == 12
                     && hash.bytes().all(|b| b.is_ascii_hexdigit())
                     && stamp.starts_with(['-', '.'])
-                    && stamp[1..].bytes().all(|b| b.is_ascii_digit()),
+                    && stamp.bytes().skip(1).all(|b| b.is_ascii_digit()),
             )
         })
         .unwrap_or(false)

@@ -77,7 +77,8 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
         json_fixture(r#"{"path": "pkg", "matchString": ["let"]}"#),
     )
     .await;
-    let file = &hits.data()["files"][0];
+    let data = hits.hit_data();
+    let file = &data["files"][0];
     let first = &file["matches"][0];
     let owner = first["enclosing"].as_u64().expect("enclosing index");
     let declaration = file["declarations"][usize::try_from(owner).expect("index")]
@@ -206,10 +207,22 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     );
     assert_eq!(&RUST_SOURCE[7..10], "run");
     assert_eq!(&RUST_SOURCE[19..29], "let a = 1;");
+    // The row names the declaration it sits in by its index in the file's
+    // `declarations`, as a localSearch hit does.
+    let declarations = &matched.data()["files"][0]["declarations"];
+    assert_eq!(
+        declarations[0]
+            .as_str()
+            .and_then(octocode_runtime_base::response::symbol_outline::outline_row)
+            .map(|(_, row)| row["symbolName"].clone()),
+        Some(json!("run")),
+        "{}",
+        matched.structured_content
+    );
     assert_eq!(
         matched.data()["files"][0]["matches"][0],
         json!({
-            "line":2,"value":"let a = 1;","sourceDigest":SOURCE_DIGEST,
+            "line":2,"enclosing":0,"value":"let a = 1;","sourceDigest":SOURCE_DIGEST,
             "sourceRange":{"startByte":19,"endByte":29},
             "sourceOrigin":copied_origin(match_unit,match_snapshot,19,29)
         }),

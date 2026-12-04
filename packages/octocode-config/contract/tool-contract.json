@@ -30183,7 +30183,7 @@
     "restart": "branch",
     "retry": "branch"
   },
-  "fingerprint": "4db2c4a12f53fbd50a4025b11b261d356f133e3f5c358d260f9afb11fe18084d",
+  "fingerprint": "2da2c2538807b5144c4e9c19cd68596b88521fca3e49aa1f555f8161f26390df",
   "limits": {
     "defaultReadContextLines": 0,
     "defaultResponseChars": 8000,
@@ -34106,7 +34106,8 @@
             "operation": "tree",
             "owner": "bgauryy",
             "path": "packages/octocode-mcp",
-            "repo": "octocode"
+            "repo": "octocode",
+            "testCode": "exclude"
           },
           "fields": [
             "operation",

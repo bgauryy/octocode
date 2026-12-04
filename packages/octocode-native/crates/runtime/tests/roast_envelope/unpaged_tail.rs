@@ -1,6 +1,7 @@
 //! A saved page whose response is gone and cannot be retained again serves
 //! the rest of the response from that page on: the pages before it are not
-//! sent twice.
+//! sent twice. The response is one astSearch result cut into display pages
+//! (a localSearch walk reads each page live and saves none).
 
 use crate::support::{self, Run as _, Workspace};
 use serde_json::{Value, json};
@@ -20,10 +21,10 @@ fn lines(output: &Value) -> Vec<u64> {
         .collect()
 }
 
-/// `lines` matching lines of uneven length.
+/// `lines` matching calls of uneven length.
 fn source(lines: usize) -> String {
     (0..lines)
-        .map(|index| format!("needle {index} {}\n", "long value ".repeat(index % 7)))
+        .map(|index| format!("needle(\"{index} {}\");\n", "long value ".repeat(index % 7)))
         .collect()
 }
 
@@ -40,15 +41,15 @@ async fn a_page_that_cannot_be_retained_again_serves_from_its_own_page_to_the_en
     let workspace = Workspace::new();
     // One search result, so the tail is the rest of that one response.
     let total = support::hits_in_one_window(HIT_CHARS);
-    let file = workspace.write("saved.txt", source(total));
+    let file = workspace.write("saved.ts", source(total));
     let store = workspace.home.join("tmp/response-pages");
     let env = [("OCTOCODE_STORAGE_MODE", "persistent".to_owned())];
     let runtime = workspace.runtime(&env);
     let first = runtime
         .run(
             "first".into(),
-            "localSearch".into(),
-            json!({"queries":[{"path":file,"matchString":["needle"]}],"responseChars":600}),
+            "astSearch".into(),
+            json!({"queries":[{"operation":"match","path":file,"rule":{"pattern":"needle($A)"}}],"responseChars":600}),
         )
         .await
         .expect("first page")
@@ -64,7 +65,7 @@ async fn a_page_that_cannot_be_retained_again_serves_from_its_own_page_to_the_en
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o500)).expect("read-only");
     let runtime = workspace.runtime(&env);
     let tail = runtime
-        .run("later".into(), "localSearch".into(), next)
+        .run("later".into(), "astSearch".into(), next)
         .await
         .expect("the page is served")
         .structured_content

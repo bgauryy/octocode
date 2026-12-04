@@ -10,7 +10,7 @@ use super::page_facts::reads_per_call;
 use super::{CODE_ROW_ID, GhSearchCodeQuery, Withholds};
 use crate::gh_shared::{field_names, pick_rows};
 use octocode_engine::json_size::utf16_units;
-use octocode_github::{GitHubProvider, ProviderError, RequestContext};
+use octocode_github::{FILES_PER_REQUEST, GitHubProvider, ProviderError, RequestContext};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::security::scan::ContentScan;
 use serde_json::{Map, Value, json};
@@ -40,13 +40,6 @@ pub(super) fn budget(window: Option<usize>, skeleton: impl Fn(bool) -> usize) ->
 /// (each costs one core-quota request, and the next part shows it unread).
 const READ_AHEAD: usize = 2;
 
-/// The rows the first batch reads: as many files as one GraphQL request
-/// reads (`FILES_PER_REQUEST` in `octocode_github`'s batched contents
-/// read), which take one round trip whether three or ten are read. The
-/// first rows of a window are read in one round, not in batches of three
-/// and six (2026-12-04: 4.7–5.8 s cold pages).
-const FIRST_READS: usize = 10;
-
 /// Read the files of the leading rows of `items` that `room` holds, in rank
 /// order, and return how many rows the page shows (at least one) and the
 /// run of hits each lists ([`Shown`]): every row when all of them fit
@@ -57,7 +50,9 @@ const FIRST_READS: usize = 10;
 ///
 /// Each batch holds as many rows as the room left holds at the largest row
 /// measured so far, and no more than [`READ_AHEAD`] times the rows already
-/// shown (the first, [`FIRST_READS`]: one request's worth). So batches grow
+/// shown (the first, [`FILES_PER_REQUEST`]: the files one GraphQL request
+/// reads in one round trip, whether three or ten are read; batches of three
+/// and six took 4.7–5.8 s cold, 2026-12-04). So batches grow
 /// 10, 20, 60, …, the reads of a batch go out together, and a batch read
 /// past the window costs at most [`READ_AHEAD`] times the rows shown (the
 /// first, one request), in about `log3` round trips of the rows it reads.
@@ -99,7 +94,7 @@ pub(super) async fn read(
         let left = |limit: usize| limit.saturating_sub(used.fitted());
         let ahead = shown.saturating_mul(READ_AHEAD);
         let take = match cut {
-            _ if shown == 0 => FIRST_READS,
+            _ if shown == 0 => FILES_PER_REQUEST,
             None => read_sizes.fitting(shown, ahead.min(total - shown), largest, left(room.part)),
             Some(_) if !read_sizes.fits(shown, total - shown, smallest, left(room.whole)) => 0,
             Some(_) => {
@@ -298,7 +293,7 @@ impl Runs {
         let FileHits::Lines {
             lines,
             matched,
-            partial,
+            subsets,
             best,
             total,
             line_count,
@@ -308,6 +303,7 @@ impl Runs {
         else {
             return none;
         };
+        let partial = &subsets.partial;
         let listed = query.fields.is_empty()
             || query
                 .fields
@@ -625,17 +621,19 @@ impl Used {
         }
     }
 
-    /// The chars the rows take, each at its smallest cut, with what a page
-    /// of cut rows states besides them ([`cut_page_chars`]) and the
-    /// `readHits` calls their reads open.
+    /// The fewest chars the rows can take: listed whole, or each at its
+    /// smallest cut with what a page of cut rows states besides them
+    /// ([`cut_page_chars`]) and the `readHits` calls their reads open,
+    /// whichever is smaller. Rows that fit whole need no cut, so a page
+    /// never reserves a cut's statements for rows [`share`] lists whole.
     fn fitted(&self) -> usize {
         match self.saved {
             0 => self.chars(),
-            saved => {
+            saved => self.chars().min(
                 self.chars().saturating_sub(saved)
                     + cut_page_chars()
-                    + ReadSizes { reads: self.reads }.add(self.cut)
-            }
+                    + ReadSizes { reads: self.reads }.add(self.cut),
+            ),
         }
     }
 }

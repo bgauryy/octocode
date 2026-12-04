@@ -2,8 +2,9 @@
 //! family, through the response stage. Every `call` of this test crate
 //! checks the rule ([`crate::support::assert_named_calls_carried`]); these
 //! cases are the ones a producer below the stage cannot see: an answer
-//! whose warning sends the reader to a `related` call the row needs, and an
-//! empty or failed row whose recovery names its calls.
+//! whose warning sends the reader to a call the row needs (`related`, or a
+//! repository search's `next.split`), and an empty or failed row whose
+//! recovery names its calls.
 use crate::support::{Workspace, assert_named_calls_carried, call, row_data, row_status};
 use octocode_native::runtime::ToolRuntime;
 use octocode_test_support::json_fixture;
@@ -117,7 +118,14 @@ async fn a_capped_github_search_carries_the_call_past_its_window() {
     .await
     .expect("repository search");
     assert_eq!(row_status(&outcome), "success", "{}", row_data(&outcome));
-    assert_names_and_carries(row_data(&outcome), "ghSearchRepo");
+    // The search past the window is the row's own `next.split`: the warning
+    // names that channel, and the row carries it.
+    let data = row_data(&outcome);
+    assert!(
+        data["warnings"].to_string().contains("next.split"),
+        "the case must name next.split: {data}"
+    );
+    assert_eq!(data["next"]["split"]["tool"], "ghSearchRepo", "{data}");
     runtime.close().await;
 }
 

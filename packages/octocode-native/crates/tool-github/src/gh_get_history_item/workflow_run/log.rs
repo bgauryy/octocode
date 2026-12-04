@@ -9,9 +9,9 @@
 //! not the cleanup steps after it); the walk then reads back to the start,
 //! then over the text after the failure from the end, so walking every
 //! window reads each shown char once.
+use super::super::SCAN_PATH;
 use super::super::source::Source;
-use super::super::{SCAN_PATH, validation};
-use octocode_github::{ProviderError, RequestContext, RequestSpec};
+use octocode_github::{ProviderError, RequestContext};
 use std::ops::Range;
 
 /// Bytes the first range read of a log asks for: a log this long arrives
@@ -49,14 +49,6 @@ impl LogText {
     }
 }
 
-/// One range read: where the bytes served start, the bytes, and the log's
-/// size.
-struct Served {
-    start: usize,
-    bytes: bytes::Bytes,
-    total: usize,
-}
-
 /// `job`'s log, shown and redacted ([module docs](self)): read whole when it
 /// fits the body limit, else its last `limit` bytes.
 pub(super) async fn read(
@@ -66,19 +58,16 @@ pub(super) async fn read(
     context: &RequestContext,
 ) -> Result<LogText, ProviderError> {
     let limit = context.budget.max_body_bytes.max(1);
-    let first = fetch(
-        source,
-        (owner, repo),
-        job,
-        0..FIRST_READ_BYTES.min(limit),
-        context,
-    )
-    .await?;
+    let first = source
+        .job_log_range(owner, repo, job, 0..FIRST_READ_BYTES.min(limit), context)
+        .await?;
     let served = if first.start == 0 && first.bytes.len() >= first.total {
         first
     } else {
         let from = first.total.saturating_sub(limit);
-        fetch(source, (owner, repo), job, from..first.total, context).await?
+        source
+            .job_log_range(owner, repo, job, from..first.total, context)
+            .await?
     };
     // A tail that starts inside a line starts at its first whole line.
     let skip = if served.start == 0 {
@@ -94,66 +83,6 @@ pub(super) async fn read(
         unread_bytes: served.start + skip,
         total_bytes: served.total,
     })
-}
-
-/// The bytes of `job`'s log in `range`, by an HTTP range read of its signed
-/// download. A server that ignores the range serves the whole log; an empty
-/// log answers 416 to any range.
-async fn fetch(
-    source: &Source<'_>,
-    (owner, repo): (&str, &str),
-    job: u64,
-    range: Range<usize>,
-    context: &RequestContext,
-) -> Result<Served, ProviderError> {
-    let id = job.to_string();
-    let url = source
-        .endpoint()
-        .rest(&["repos", owner, repo, "actions", "jobs", &id, "logs"])?;
-    let mut spec = RequestSpec::download(url);
-    let asked = format!("bytes={}-{}", range.start, range.end.saturating_sub(1))
-        .parse()
-        .map_err(|_| validation("a log byte range is not a header value"))?;
-    spec.headers.insert("range", asked);
-    let page = match source.execute(spec, context).await {
-        Ok(page) => page,
-        Err(error) if error.status == Some(416) => {
-            return Ok(Served {
-                start: 0,
-                bytes: bytes::Bytes::new(),
-                total: 0,
-            });
-        }
-        Err(error) => return Err(error),
-    };
-    let ranged = (page.status == 206)
-        .then(|| {
-            page.headers
-                .get("content-range")
-                .and_then(|value| value.to_str().ok())
-                .and_then(content_range)
-        })
-        .flatten();
-    Ok(match ranged {
-        Some((start, total)) => Served {
-            start,
-            total: total.unwrap_or(start + page.body.len()),
-            bytes: page.body,
-        },
-        None => Served {
-            start: 0,
-            total: page.body.len(),
-            bytes: page.body,
-        },
-    })
-}
-
-/// The first byte and the whole size a `Content-Range` (`bytes 0-99/1234`)
-/// states; the size is `None` when the server does not know it (`*`).
-fn content_range(value: &str) -> Option<(usize, Option<usize>)> {
-    let (span, total) = value.strip_prefix("bytes ")?.split_once('/')?;
-    let start = span.split_once('-')?.0.trim().parse().ok()?;
-    Some((start, total.trim().parse().ok()))
 }
 
 /// `raw` as a reader is shown it: a leading byte-order mark, each line's
@@ -218,12 +147,12 @@ fn push_without_escapes(out: &mut String, line: &str) {
     let mut kept = 0;
     while let Some(found) = memchr::memchr(0x1b, &bytes[at..]) {
         let escape = at + found;
-        out.push_str(&line[kept..escape]);
+        out.push_str(line.get(kept..escape).unwrap_or_default());
         let end = escape_end(bytes, escape);
         at = end;
         kept = end;
     }
-    out.push_str(&line[kept..]);
+    out.push_str(line.get(kept..).unwrap_or_default());
 }
 
 /// Where the escape sequence starting at `escape` (an ESC byte) ends.

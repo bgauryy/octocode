@@ -51,8 +51,7 @@ fn every_tool_discloses_skipped_paths_in_one_shape() {
                 r#"{
                     "operation": "files",
                     "path": ".",
-                    "page": 3,
-                    "snapshot": "x"
+                    "limit": 3
                 }"#,
             ),
             &said.causes,
@@ -94,10 +93,12 @@ fn every_tool_discloses_skipped_paths_in_one_shape() {
     let row = &out["calls"]["includeSkipped"]["input"]["queries"][0];
     assert_eq!(row["includeIgnored"], true, "{row}");
     assert_eq!(row["defaultExcludes"], false, "{row}");
-    assert!(
-        row.get("page").is_none() && row.get("snapshot").is_none(),
-        "{row}"
-    );
+    // The lead is a fresh first call: the query's own search, never a
+    // walk position the contract marks as cursor state.
+    assert_eq!(row["limit"], 3, "{row}");
+    for field in octocode_runtime_base::contracts::state_fields(ToolId::StructureSearch) {
+        assert!(row.get(field).is_none(), "{field}: {row}");
+    }
 }
 
 /// A walk's ledger is disclosed by its causes, the default excludes too for

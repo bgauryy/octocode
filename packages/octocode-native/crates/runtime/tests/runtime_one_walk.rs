@@ -149,23 +149,32 @@ async fn a_file_spanning_pages_is_read_once_through_the_replys_next() {
     runtime.close().await;
 }
 
+/// A row whose page outgrows the reply is cut into parts, and the reply's
+/// `next` after its final part reads the row's next page: the walk reads
+/// every match once. (A localSearch page is cut at a whole hit by its walk,
+/// so its rows do not split; an astSearch match page of `limit` rows does.)
 #[tokio::test]
 async fn the_final_part_of_a_split_row_carries_the_rows_next_page() {
     let workspace = Workspace::new();
     for file in 0..6 {
-        workspace.write(&format!("docs/f{file}.txt"), numbered(file, 25));
+        workspace.write(
+            &format!("docs/f{file}.ts"),
+            (1..=25)
+                .map(|line| format!("export const v{file}_{line} = old({line});\n"))
+                .collect::<String>(),
+        );
     }
     let runtime = workspace.runtime(&[]);
     let pages = walk(
         &runtime,
-        "localSearch",
+        "astSearch",
         json_fixture(
             r#"{
                 "queries": [
                     {
+                        "operation": "match",
                         "path": "docs",
-                        "matchString": ["needle"],
-                        "view": "content",
+                        "rule": {"pattern": "old($A)"},
                         "limit": 40
                     }
                 ],
@@ -177,12 +186,22 @@ async fn the_final_part_of_a_split_row_carries_the_rows_next_page() {
     let mut seen = BTreeSet::new();
     pages.iter().for_each(|page| collect_hits(page, &mut seen));
     assert_eq!(seen.len(), 150, "every hit once");
-    assert!(
-        pages
-            .iter()
-            .any(|page| page["results"][0]["rowPart"]["part"].as_u64() > Some(1)),
-        "a split row"
-    );
+    let finals = pages
+        .iter()
+        .enumerate()
+        .filter(|(_, page)| {
+            let part = &page["results"][0]["rowPart"];
+            part["part"].as_u64() > Some(1) && part["part"] == part["of"]
+        })
+        .collect::<Vec<_>>();
+    assert!(!finals.is_empty(), "a split row");
+    for (at, page) in finals {
+        assert_eq!(
+            page.get("next").is_some(),
+            at + 1 < pages.len(),
+            "the final part carries the row's next page: {page}"
+        );
+    }
     for page in &pages {
         let block = &page;
         assert!(block.get("page").is_none() && block.get("totalPages").is_none());

@@ -21,14 +21,29 @@ pub trait Enough {
 
 /// The rows of a page's window, priced at the least each can publish: its
 /// shaped row without `owner`, which a page whose rows share it states once
-/// (`/data/owner`). Rows past the window are surely past what the page
-/// shows; a first page also stops at `limit` rows.
+/// (`/data/owner`), and with it once two of them name different owners,
+/// since no page showing both states it once. Rows past the window are
+/// surely past what the page shows; a first page also stops at `limit`
+/// rows.
 pub(super) struct Window<'a> {
     chars: usize,
     limit: Option<usize>,
     price: &'a (dyn Fn(&RepositorySearchItem) -> usize + Sync),
     priced: usize,
     used: usize,
+    /// What the priced rows' `owner` members take, and whether the rows
+    /// share one owner.
+    owners: usize,
+    shared: Owners,
+}
+
+/// The owners of the rows a [`Window`] priced so far.
+enum Owners {
+    None,
+    /// Every row names this one.
+    One(String),
+    /// Two rows name different owners: each row states its own.
+    Several,
 }
 
 impl<'a> Window<'a> {
@@ -43,6 +58,8 @@ impl<'a> Window<'a> {
             price,
             priced: 0,
             used: 0,
+            owners: 0,
+            shared: Owners::None,
         }
     }
 }
@@ -51,9 +68,25 @@ impl Enough for Window<'_> {
     fn holds(&mut self, rows: &[Candidate]) -> bool {
         for row in &rows[self.priced.min(rows.len())..] {
             self.used = self.used.saturating_add((self.price)(&row.item));
+            let owner = row.item.full_name.split('/').next().unwrap_or_default();
+            // `"owner":"<login>",` beside the row's other members.
+            self.owners = self.owners.saturating_add(
+                octocode_engine::json_size::utf16_units(&serde_json::json!({ "owner": owner }))
+                    .unwrap_or(0)
+                    .saturating_sub(1),
+            );
+            self.shared = match std::mem::replace(&mut self.shared, Owners::None) {
+                Owners::None => Owners::One(owner.to_owned()),
+                Owners::One(first) if first == owner => Owners::One(first),
+                Owners::One(_) | Owners::Several => Owners::Several,
+            };
         }
         self.priced = rows.len();
-        self.limit.is_some_and(|limit| rows.len() >= limit) || self.used > self.chars
+        let used = match self.shared {
+            Owners::Several => self.used.saturating_add(self.owners),
+            Owners::None | Owners::One(_) => self.used,
+        };
+        self.limit.is_some_and(|limit| rows.len() >= limit) || used > self.chars
     }
 }
 

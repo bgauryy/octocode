@@ -14,7 +14,7 @@ async fn matching_and_context_have_the_same_meaning_in_search_and_reads() {
     for (mode, expected) in [("sensitive", vec![5]), ("insensitive", vec![2, 5])] {
         for tool in ["localSearch", "localFetch"] {
             let result=call(&runtime,tool,json!({"path":path,"matchString":["needle"],"caseMode":mode,"regexEngine":"literal","contextLines":{"before":1,"after":0}})).await.expect("query executes");
-            let data = row_data(&result);
+            let data = &crate::support::hit_objects(row_data(&result));
             let content = if tool == "localFetch" {
                 data["content"].as_str().expect("source").to_owned()
             } else {

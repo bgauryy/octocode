@@ -280,17 +280,17 @@ impl Cut {
         let FileHits::Lines {
             lines,
             matched,
-            partial,
+            subsets,
             best,
             total,
             line_count,
             declared,
             redacted,
-            windowed,
         } = hits
         else {
             return None;
         };
+        let super::lines::Subsets { partial, windowed } = subsets.as_ref();
         let count = u32::try_from(*line_count).unwrap_or(u32::MAX);
         let every = holds_every(matched, partial);
         let segments = self.segments(&every);
@@ -344,13 +344,12 @@ impl Cut {
             FileHits::Lines {
                 lines,
                 matched,
-                partial,
+                subsets: Box::new(super::lines::Subsets { partial, windowed }),
                 declared,
                 best: *best,
                 total: *total,
                 line_count: *line_count,
                 redacted: shown,
-                windowed,
             },
             unlisted,
         ))

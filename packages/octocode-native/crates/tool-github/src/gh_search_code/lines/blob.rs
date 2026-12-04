@@ -363,7 +363,10 @@ impl Blob<'_> {
     /// Line `index` as listed: one `"<number>\t<text>"` entry, or, for a line
     /// longer than a byte page, one `"<number>\t<text> (col N)"` entry per
     /// window of it ([`line_windows`]), N the 1-based column (UTF-16 units)
-    /// the window starts at, as localSearch states a long line's hit.
+    /// of the window's first hit, as a localSearch hit states its own: `col`
+    /// means a hit's column in every hit string. The keyword locates that
+    /// hit in the window; a window with no keyword in view (the line's head)
+    /// states no column.
     fn list(
         &self,
         index: usize,
@@ -381,14 +384,18 @@ impl Blob<'_> {
             return;
         };
         windowed.push(number);
-        for range in windows {
-            let column =
-                octocode_engine::text::utf8_offsets::byte_to_utf16_offset(&shown, range.start) + 1;
-            listed.push(format!(
-                "{number}{}{} (col {column})",
-                octocode_runtime_base::response::numbered::SEPARATOR,
-                &shown[range],
-            ));
+        for (range, first_hit) in windows {
+            let text = shown.get(range).unwrap_or_default();
+            let mut entry = format!(
+                "{number}{}{text}",
+                octocode_runtime_base::response::numbered::SEPARATOR
+            );
+            if let Some(hit) = first_hit {
+                let column =
+                    octocode_engine::text::utf8_offsets::byte_to_utf16_offset(&shown, hit) + 1;
+                entry.push_str(&format!(" (col {column})"));
+            }
+            listed.push(entry);
         }
     }
 
@@ -454,16 +461,20 @@ impl Blob<'_> {
     }
 }
 
-/// The windows a line too long for one byte page is listed as: `None` for a
-/// line of at most [`MIN_BYTE_PAGE`] bytes, listed whole. Else the line's
-/// text [`MATCH_MARGIN`] bytes on each side of each keyword in it
+/// The windows a line too long for one byte page is listed as, each with
+/// the byte its first keyword hit starts at: `None` for a line of at most
+/// [`MIN_BYTE_PAGE`] bytes, listed whole. Else the line's text
+/// [`MATCH_MARGIN`] bytes on each side of each keyword in it
 /// (case-insensitive), on character boundaries, overlapping and touching
 /// windows joined, as a localSearch row shows such a line
 /// (`octocode_engine::types::RowWindow`); a line with no keyword in view (a
 /// context line, or one whose keyword the sealed view hides) shows its first
-/// [`MATCH_MARGIN`] bytes. `None` too when the windows join into the whole
-/// line.
-pub(super) fn line_windows(text: &str, needles: &[String]) -> Option<Vec<std::ops::Range<usize>>> {
+/// [`MATCH_MARGIN`] bytes, with no hit. `None` too when the windows join
+/// into the whole line.
+pub(super) fn line_windows(
+    text: &str,
+    needles: &[String],
+) -> Option<Vec<(std::ops::Range<usize>, Option<usize>)>> {
     if text.len() <= MIN_BYTE_PAGE {
         return None;
     }
@@ -492,18 +503,18 @@ pub(super) fn line_windows(text: &str, needles: &[String]) -> Option<Vec<std::op
         })
         .collect::<Vec<_>>();
     found.sort_by_key(|hit| (hit.start, hit.end));
-    let mut windows: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut windows: Vec<(std::ops::Range<usize>, Option<usize>)> = Vec::new();
     for hit in found {
         let from = text.floor_char_boundary(hit.start.saturating_sub(MATCH_MARGIN));
         let to = text.ceil_char_boundary(hit.end.saturating_add(MATCH_MARGIN).min(text.len()));
         match windows.last_mut() {
-            Some(before) if from <= before.end => before.end = before.end.max(to),
-            _ => windows.push(from..to),
+            Some((before, _)) if from <= before.end => before.end = before.end.max(to),
+            _ => windows.push((from..to, Some(hit.start))),
         }
     }
     if windows.is_empty() {
-        windows.push(0..text.ceil_char_boundary(MATCH_MARGIN));
+        windows.push((0..text.ceil_char_boundary(MATCH_MARGIN), None));
     }
-    let whole = matches!(windows.as_slice(), [one] if *one == (0..text.len()));
+    let whole = matches!(windows.as_slice(), [(one, _)] if *one == (0..text.len()));
     (!whole).then_some(windows)
 }

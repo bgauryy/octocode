@@ -1,5 +1,6 @@
 //! Workflow run reads against a mock GitHub API: the run, its jobs and steps,
-//! and failed jobs' logs walked tail-first to the start, once.
+//! each failed job's log read on its own, walked tail-first to the start,
+//! once.
 use super::super::{HistoryItemRequest, execute};
 use super::window_start;
 use crate::gh_shared::test_support::{fixture_context, one_shot_provider};
@@ -112,10 +113,11 @@ fn a_window_starts_at_a_line_inside_its_budget() {
 }
 
 /// A run read names the run as a listing row does, each job with its steps,
-/// the failed job first with its log's last window, ending at GitHub's error
-/// mark; the passing job's log is not read.
+/// the failed job first; it reads no log (a log can take seconds and
+/// megabytes): each failed job carries the job read of its log, whose first
+/// window ends at GitHub's error mark. A passing job offers no log read.
 #[tokio::test]
-async fn a_run_read_shows_jobs_steps_and_the_failed_jobs_log_tail() {
+async fn a_run_read_reads_no_log_and_leads_each_failed_job_to_its_log() {
     let server = MockServer::start().await;
     let log = log_of(5);
     mount_run(&server, &log).await;
@@ -135,35 +137,52 @@ async fn a_run_read_shows_jobs_steps_and_the_failed_jobs_log_tail() {
     let jobs = data["jobs"].as_array().expect("jobs");
     assert_eq!(jobs[0]["steps"], json!(["6 failure 0s Use Cross"]));
     assert_eq!(jobs[1]["steps"], json!(["1 success 2s Set up job"]));
-    assert!(jobs[1].get("log").is_none(), "{}", jobs[1]);
-    assert_eq!(jobs[0]["log"], shown_of(5), "the whole log fits one window");
-    assert!(jobs[0].get("next").is_none(), "nothing before it");
+    for job in jobs {
+        assert!(job.get("log").is_none(), "{job}");
+    }
+    assert!(jobs[1].get("next").is_none(), "{}", jobs[1]);
+    assert!(
+        data.get("warnings").is_none(),
+        "no log, no log note: {data}"
+    );
     let requests = server.received_requests().await.expect("recorded");
     assert!(
         !requests
             .iter()
-            .any(|request| request.url.path().ends_with("/jobs/11/logs")),
-        "a passing job's log is not read"
+            .any(|request| request.url.path().ends_with("/logs")),
+        "a run read reads no log"
     );
+    let call = &jobs[0]["next"]["log"];
+    assert_eq!(call["tool"], "ghGetHistoryItem", "{data}");
+    let row = call["input"]["queries"][0].clone();
+    assert_eq!(
+        row,
+        json!({"operation": "workflowRun", "owner": "o", "repo": "r", "runId": 5, "jobId": 12})
+    );
+    let page = read(&server, row, None, &Passthrough).await;
+    assert_eq!(page["log"], shown_of(5), "the whole log fits one window");
+    assert!(page.get("next").is_none(), "nothing before it: {page}");
 }
 
 /// A log longer than its window is walked tail-first: the run read's
-/// `next.log` reads the window before, each job read's own walk the one
-/// before that, and the windows rebuild the shown log exactly once.
+/// `next.log` reads the job's window at its failure, each job read's own
+/// walk the one before that, and the windows rebuild the shown log exactly
+/// once.
 #[tokio::test]
 async fn a_long_log_walks_from_its_tail_to_its_start_once() {
     let server = MockServer::start().await;
     let log = log_of(400);
     let shown = shown_of(400);
     mount_run(&server, &log).await;
-    let first = read(&server, run_row(), Some(2_000), &Passthrough).await;
-    let failed = &first["jobs"][0];
-    let tail = failed["log"].as_str().expect("tail");
+    let run = read(&server, run_row(), Some(2_000), &Passthrough).await;
+    let job = run["jobs"][0]["next"]["log"]["input"]["queries"][0].clone();
+    let first = read(&server, job, Some(2_000), &Passthrough).await;
+    let tail = first["log"].as_str().expect("tail");
     assert!(shown.ends_with(tail), "the first window is the tail");
     assert!(tail.contains("##[error]"), "{tail}");
     assert!(tail.len() < log.len());
     let mut windows = vec![tail.to_owned()];
-    let mut next = failed["next"]["log"].clone();
+    let mut next = first["next"]["nextPage"].clone();
     let mut hops = 0;
     while next.is_object() {
         hops += 1;
@@ -209,8 +228,10 @@ async fn a_log_is_redacted_before_it_is_windowed() {
         log_of(3)
     );
     mount_run(&server, &log).await;
-    let data = read(&server, run_row(), None, &Marked).await;
-    let text = data["jobs"][0]["log"].as_str().expect("log");
+    let mut job = run_row();
+    job["jobId"] = json!(12);
+    let data = read(&server, job, None, &Marked).await;
+    let text = data["log"].as_str().expect("log");
     assert!(!text.contains("ghp_SECRET0123"), "{text}");
     assert!(text.contains("[REDACTED-GITHUB-TOKEN]"), "{text}");
 }

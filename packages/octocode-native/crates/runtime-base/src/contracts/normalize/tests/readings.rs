@@ -515,3 +515,30 @@ fn a_row_field_repeated_beside_queries_with_the_rows_value_is_dropped() {
         assert_eq!(input["operation"], kept["operation"], "{input}");
     }
 }
+
+/// A text `keywords` holding whitespace reads as the one keyword it is, and
+/// says so: the caller may have meant each word as its own keyword, which
+/// searches differently. A one-word text reads as a list silently.
+#[test]
+fn a_keywords_text_with_whitespace_is_read_as_one_keyword_and_said() {
+    for tool in ["ghSearchCode", "ghSearchRepo"] {
+        let row = |keywords: &str| match tool {
+            "ghSearchRepo" => json!({"operation": "search", "keywords": keywords}),
+            _ => json!({"owner": "o", "keywords": keywords}),
+        };
+        let (read, said) = normalized_input(tool, json!({"queries": [row("cache redis")]}));
+        assert_eq!(
+            read["queries"][0]["keywords"],
+            json!(["cache redis"]),
+            "{tool}"
+        );
+        let [note] = said.as_slice() else {
+            panic!("{tool}: one warning: {said:?}");
+        };
+        assert!(note.contains("keywords"), "{tool}: {note}");
+        assert!(note.contains(r#"["cache","redis"]"#), "{tool}: {note}");
+        let (read, said) = normalized_input(tool, json!({"queries": [row("cache")]}));
+        assert_eq!(read["queries"][0]["keywords"], json!(["cache"]), "{tool}");
+        assert!(said.is_empty(), "{tool}: {said:?}");
+    }
+}

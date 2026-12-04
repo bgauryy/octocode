@@ -247,7 +247,7 @@ async fn a_key_file_shows_one_placeholder_form_in_every_view() {
     let server = provider(1).await;
     let runtime = crate::support::clasify_runtime(&workspace, &server, &[]);
     let path = workspace.write("keys.txt", &file);
-    let data = |output: Value| output["results"][0]["data"].clone();
+    let data = |output: Value| crate::support::hit_objects(&output)["results"][0]["data"].clone();
     let read = data(
         runtime
             .run(

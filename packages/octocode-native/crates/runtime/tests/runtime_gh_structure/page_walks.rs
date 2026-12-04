@@ -233,12 +233,13 @@ async fn walk_sorted(
     while let Some(input) = pending.take() {
         let outcome = call(runtime, "ghStructure", input).await.expect("listing");
         let data = row_data(&outcome);
-        assert!(data.get("warnings").is_none(), "{data}");
+        let page_start = listed.len();
         for group in data["files"].as_array().expect("rows") {
             // The root's one entry on a page is a flat row: its path, which
             // for a root entry is its name.
             if let Some(entry) = group.as_str() {
-                assert!(!entry.trim_end_matches('/').contains('/'), "{data}");
+                let name = entry.split(" (").next().unwrap_or(entry);
+                assert!(!name.trim_end_matches('/').contains('/'), "{data}");
                 listed.push(entry.to_owned());
                 continue;
             }
@@ -251,6 +252,12 @@ async fn walk_sorted(
                     .map(|entry| entry.as_str().expect("entry").to_owned()),
             );
         }
+        // A page says counts are unknown exactly when it lists a folder
+        // without one: a folder the walk did not read whole.
+        let uncounted = listed[page_start..]
+            .iter()
+            .any(|entry| entry.ends_with('/'));
+        assert_eq!(data.get("warnings").is_some(), uncounted, "{data}");
         pages += 1;
         pending = outcome.structured_content.pointer("/next/input").cloned();
         if let Some(input) = &pending {
@@ -263,7 +270,10 @@ async fn walk_sorted(
 
 /// `sort` ranks the whole listing before a page is cut: each key and order
 /// lists every entry once across its pages, in that order. Equal sizes keep
-/// path order; a folder has no size and ranks last in either direction.
+/// path order; a folder has no size and ranks last in either direction. A
+/// size rank reads every level, so each (empty) folder states its count; a
+/// path rank reads one level, and GitHub answers no recursive tree here, so
+/// its folders state none and their pages say so.
 #[tokio::test]
 async fn a_sorted_tree_ranks_the_whole_listing_and_pages_it_stably() {
     let entries = [
@@ -285,8 +295,8 @@ async fn a_sorted_tree_ranks_the_whole_listing_and_pages_it_stably() {
                 "a.rs (30)",
                 "c.rs (30)",
                 "e.rs (7)",
-                "docs/",
-                "src/",
+                "docs/ (0)",
+                "src/ (0)",
             ],
         ),
         (
@@ -296,8 +306,8 @@ async fn a_sorted_tree_ranks_the_whole_listing_and_pages_it_stably() {
                 "a.rs (30)",
                 "c.rs (30)",
                 "b.rs (500)",
-                "docs/",
-                "src/",
+                "docs/ (0)",
+                "src/ (0)",
             ],
         ),
         (

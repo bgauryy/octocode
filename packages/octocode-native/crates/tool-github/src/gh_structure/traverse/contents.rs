@@ -23,6 +23,9 @@ pub(in crate::gh_structure) async fn walk_contents(
     // The folders of the next level. The first level is the requested root.
     let mut level = vec![at.root.to_owned()];
     let mut visited = HashSet::new();
+    // Each folder whose own listing the walk read in full, with the folders
+    // it holds: what makes a folder's whole subtree read ([`mark_whole`]).
+    let mut read_in_full = std::collections::HashMap::new();
     let mut depth = 1usize;
     let mut gate = Gate::new(pace);
     while !level.is_empty() {
@@ -44,7 +47,10 @@ pub(in crate::gh_structure) async fn walk_contents(
             .await;
         let mut below = Vec::new();
         let mut subtrees = Vec::new();
-        for read in reads.into_iter().flatten() {
+        for (path, read) in level.iter().zip(reads) {
+            let Some(read) = read else {
+                continue;
+            };
             let folder = match read {
                 Ok(folder) => folder,
                 Err(error) if !required && !terminal_failure(&error) => {
@@ -53,6 +59,16 @@ pub(in crate::gh_structure) async fn walk_contents(
                 }
                 Err(error) => return Err(error),
             };
+            if !folder.listed.contents_limit && folder.listed.unchecked == 0 {
+                read_in_full.insert(
+                    path.clone(),
+                    folder
+                        .folders
+                        .iter()
+                        .map(|(below, _)| below.clone())
+                        .collect::<Vec<_>>(),
+                );
+            }
             absorb(&mut traversal, folder.listed);
             if depth >= at.max_depth {
                 continue;
@@ -101,7 +117,41 @@ pub(in crate::gh_structure) async fn walk_contents(
         level = below;
         depth += 1;
     }
+    mark_whole(&mut traversal, &read_in_full, at.root);
     Ok(Walked::Done(traversal))
+}
+
+/// Add to `traversal.whole` each folder from `root` down whose whole
+/// subtree the walk read: its own listing in full (`read_in_full`, with the
+/// folders it holds) and every folder below it whole, read so or from a
+/// recursive subtree. A folder past the depth, whose own folders were not
+/// read, or one a read failed for, is not whole, nor any folder above it:
+/// its count stays unknown.
+fn mark_whole(
+    traversal: &mut Traversal,
+    read_in_full: &std::collections::HashMap<String, Vec<String>>,
+    root: &str,
+) {
+    // Folders in walk order, deepest last: judged deepest first, so each
+    // folder's own folders are judged before it.
+    let mut order = vec![root.to_owned()];
+    let mut at = 0;
+    while let Some(folder) = order.get(at) {
+        if let Some(below) = read_in_full.get(folder) {
+            order.extend(below.iter().cloned());
+        }
+        at += 1;
+    }
+    for folder in order.into_iter().rev() {
+        if traversal.whole.contains(&folder) {
+            continue;
+        }
+        if let Some(below) = read_in_full.get(&folder)
+            && below.iter().all(|below| traversal.whole.contains(below))
+        {
+            traversal.whole.insert(folder);
+        }
+    }
 }
 
 /// What a walk read: every entry, or, when the call's time paused it, how

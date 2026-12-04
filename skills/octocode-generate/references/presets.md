@@ -1,15 +1,15 @@
-Load when choosing the default stack for what the user is building, after the [intake](intake.md) answers and before research.
+Load after [requirements validation](requirements.md) to find stack candidates for research and starter comparison.
 
 # Stack presets
 
-The default wins unless an alternative's condition holds. Take exact commands from the catalog row and confirm them by [research](research.md) before planning.
+Defaults are starting candidates. The PRD, existing constraints and [starter comparison](boilerplates.md) decide; do not add auth, billing, databases or services merely because a preset includes them. Take commands from the catalog and confirm them by [research](research.md) before planning.
 
-When two rows fit (a booking SaaS fits both "SaaS" and "bookings"), the user's named tools decide: Stripe, multi-tenancy or your own database mean the SaaS row; wanting a hosted business backend with its own payments, bookings and dashboard means Wix Headless. Still tied: ask, with the deciding difference as each option's description.
+When two rows fit (a booking SaaS fits both "SaaS" and "bookings"), separate the frontend from the backend choice. Existing or named platforms lead; a booking feature alone does not select a hosted business platform. Without that requirement, take the general web preset matching the requested rendering and record the assumption. Ask only when the remaining backend choice materially changes cost or scope.
 
 | Building | Default | Alternative → when |
 |---|---|---|
 | SaaS or full-stack web app | Next.js (App Router, TypeScript, Tailwind) + Drizzle + Postgres + Better Auth, or a SaaS boilerplate that already has billing and teams ([boilerplates](boilerplates.md)) | TanStack Start → end-to-end typed routes and server functions; React Router → web-standard loaders on any host; SvelteKit or Nuxt → a Svelte or Vue team |
-| Store, bookings, events or CMS site | Wix Headless on its official Next.js or Astro template | Shopify Hydrogen → commerce on Shopify; Sanity or Contentful → content only |
+| Store, bookings, events or CMS site | The general web preset matching its rendering needs, connected to an existing backend when supplied | Wix Headless on its official Next.js or Astro template → a requested managed business platform; Shopify Hydrogen → commerce on Shopify; Sanity or Contentful → hosted content |
 | App on an existing backend platform | The platform's SDK in the matching frontend: Base44 (`@base44/sdk`), Firebase, Supabase | — |
 | Web, API and mobile sharing code | Turborepo with Next.js and Expo apps and shared packages | Better-T-Stack → choose frontend, backend, ORM and auth in one command |
 | Marketing site, blog, docs | Astro (Starlight for docs) | Next.js → the site becomes an app |

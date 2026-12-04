@@ -159,6 +159,7 @@ async fn rejected_rows_and_admitted_evidence_keep_original_indices_across_pages(
                 .structured_content;
             octocode_runtime_base::contracts::validate_output("localSearch", &output)
                 .expect("page output contract");
+            let output = crate::support::hit_objects(&output);
             for row in output["results"].as_array().expect("indexed rows") {
                 let index = row["index"].as_u64().expect("original index");
                 if row["status"] == "error" {

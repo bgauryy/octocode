@@ -1280,7 +1280,7 @@ fn foreign_word(sent: &str) -> &'static [&'static str] {
 
 /// The one line an unknown field is refused with: where it goes (the form
 /// that declares it, beside `queries`, inside the rows, inside the row field
-/// that holds it), else the declared field to use ([`FOREIGN_WORDS`], the
+/// that holds it, beside the row object it was sent in), else the declared field to use ([`FOREIGN_WORDS`], the
 /// nearest spelling, a name sharing its words), else the allowed fields. In
 /// a row without its selector, the fields of every form are the allowed
 /// ones.
@@ -1378,6 +1378,19 @@ fn unknown_field_message(
     // tool: it goes inside that query.
     if let Some(message) = tool_query_field(issue, request, &known, field, &query) {
         return message;
+    }
+    // A field of the row sent inside one of the row's objects (`limit`
+    // inside `filters`): it goes beside that object.
+    if let [queries, index, holder, _, ..] = issue.path.as_slice()
+        && queries == "queries"
+        && authored_row_fields(tool_name)
+            .iter()
+            .any(|name| name == field)
+        && operation_takes(tool_name, operation, field)
+    {
+        return format!(
+            "'{field}' is a query field, not one of {query}: put it beside {holder} in queries[{index}]."
+        );
     }
     // A row field a caller authors, sent beside `queries`: it goes in the
     // rows.

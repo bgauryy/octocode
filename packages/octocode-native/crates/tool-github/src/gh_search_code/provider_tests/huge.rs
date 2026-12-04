@@ -76,9 +76,10 @@ async fn a_file_of_200k_lines_lists_its_deep_hit_on_page_1() {
 
 /// Hits in a one-megabyte line: the line is listed as windows of
 /// [`MATCH_MARGIN`] bytes around its hits (two hits close together share
-/// one), each stating the column it starts at, so every hit is located by
-/// its line and column on page 1 and the page stays within its window; the
-/// row's read walks the whole line once, in byte pages.
+/// one), each stating the column of its first hit, as a localSearch hit
+/// states its own, so every hit is located by its line and column on page 1
+/// and the page stays within its window; the row's read walks the whole line
+/// once, in byte pages.
 #[tokio::test]
 async fn a_megabyte_line_is_listed_as_located_windows_and_read_whole() {
     let half = 512 * 1024;
@@ -106,12 +107,22 @@ async fn a_megabyte_line_is_listed_as_located_windows_and_read_whole() {
         })
         .collect::<Vec<_>>();
     assert_eq!(windows.len(), 2, "overlapping windows join: {windows:?}");
+    // The column is the window's first hit: the line is ASCII, so the window
+    // starts that hit's offset in it before the column.
+    let starts = windows
+        .iter()
+        .map(|(number, column, text)| {
+            assert_eq!(number, "2", "{windows:?}");
+            let first = text.find("needle").expect("a window holds its hit");
+            assert!(hits.contains(&(column - 1)), "col {column} is a hit's");
+            (column - 1 - first, text)
+        })
+        .collect::<Vec<_>>();
     for &at in &hits {
-        let located = windows.iter().any(|(number, column, text)| {
-            number == "2"
-                && *column <= at + 1
+        let located = starts.iter().any(|(start, text)| {
+            *start <= at
                 && text
-                    .get(at + 1 - column..)
+                    .get(at - start..)
                     .is_some_and(|rest| rest.starts_with("needle"))
         });
         assert!(located, "the hit at byte {at} is located: {windows:?}");

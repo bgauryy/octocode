@@ -243,8 +243,7 @@ impl Split {
                 .filter(|(_, count)| *count > before && *count < self.total);
             let Some(&(at, count)) = inner
                 .clone()
-                .filter(|(_, count)| *count <= before + unit)
-                .last()
+                .rfind(|(_, count)| *count <= before + unit)
                 .or_else(|| inner.clone().next())
             else {
                 break;

@@ -41,6 +41,25 @@ pub struct ActionsPage {
     pub next: Option<NextPage>,
 }
 
+/// A byte range of a job's log ([`GitHubTransport::job_log_range`]).
+#[derive(Clone, Debug, Default)]
+pub struct LogRange {
+    /// Where the served bytes start in the log (0 when the server ignored
+    /// the range and served the whole log).
+    pub start: usize,
+    pub bytes: bytes::Bytes,
+    /// The log's size: the `Content-Range` total, else the bytes served.
+    pub total: usize,
+}
+
+/// The first byte and the whole size a `Content-Range` (`bytes 0-99/1234`)
+/// states; the size is `None` when the server does not know it (`*`).
+fn content_range(value: &str) -> Option<(usize, Option<usize>)> {
+    let (span, total) = value.strip_prefix("bytes ")?.split_once('/')?;
+    let start = span.split_once('-')?.0.trim().parse().ok()?;
+    Some((start, total.trim().parse().ok()))
+}
+
 /// Where GitHub's `Link` header says the next page starts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NextPage {
@@ -213,22 +232,59 @@ impl GitHubTransport {
         })
     }
 
-    /// One job's log text as GitHub stores it. GitHub answers the API route
-    /// with a redirect to a signed download URL on another host, which is
-    /// followed without the token ([`RequestSpec::download`]).
-    pub async fn job_log(
+    /// The bytes of one job's log in `range`, by an HTTP range read. GitHub
+    /// answers the API route with a redirect to a signed download URL on
+    /// another host, which is followed without the token
+    /// ([`RequestSpec::download`]). A server that ignores the range serves
+    /// the whole log; an empty log answers `416` to any range, read as an
+    /// empty log.
+    pub async fn job_log_range(
         &self,
         owner: &str,
         repo: &str,
         job_id: u64,
+        range: std::ops::Range<usize>,
         context: &RequestContext,
-    ) -> Result<bytes::Bytes, ProviderError> {
+    ) -> Result<LogRange, ProviderError> {
         let id = job_id.to_string();
         let url = self
             .endpoint()
             .rest(&["repos", owner, repo, "actions", "jobs", &id, "logs"])?;
-        let response = self.execute(RequestSpec::download(url), context).await?;
-        Ok(response.body)
+        let mut spec = RequestSpec::download(url);
+        let asked = format!("bytes={}-{}", range.start, range.end.saturating_sub(1))
+            .parse()
+            .map_err(|_| {
+                ProviderError::new(
+                    ProviderErrorKind::Validation,
+                    "a log byte range is not a header value",
+                )
+            })?;
+        spec.headers.insert("range", asked);
+        let page = match self.execute(spec, context).await {
+            Ok(page) => page,
+            Err(error) if error.status == Some(416) => return Ok(LogRange::default()),
+            Err(error) => return Err(error),
+        };
+        let ranged = (page.status == 206)
+            .then(|| {
+                page.headers
+                    .get("content-range")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(content_range)
+            })
+            .flatten();
+        Ok(match ranged {
+            Some((start, total)) => LogRange {
+                start,
+                total: total.unwrap_or(start + page.body.len()),
+                bytes: page.body,
+            },
+            None => LogRange {
+                start: 0,
+                total: page.body.len(),
+                bytes: page.body,
+            },
+        })
     }
 
     /// One page of a repository's code-scanning or Dependabot alerts, as

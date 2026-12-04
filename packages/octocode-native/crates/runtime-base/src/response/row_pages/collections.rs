@@ -471,13 +471,18 @@ pub(super) fn filled_collections(row: &Value, routes: &CollectionRoutes) -> BTre
 /// row's indexes: a part that continues element `index` of `array` holds it
 /// at index 0), wherever the schema lets a part omit it (`requires`): an
 /// empty list beside items delivered on another part would read as an empty
-/// section. A collection the row held empty stays `[]`.
+/// section. A collection the row held empty stays `[]`. Returns the emptied
+/// placeholders kept because some output variant requires them, for
+/// [`PageContextFields::drop_restated`] to drop where this part validates
+/// without them.
+///
+/// [`PageContextFields::drop_restated`]: crate::contracts::output_fields::PageContextFields::drop_restated
 pub(super) fn drop_filled_elsewhere(
     part: &mut Value,
     filled: &BTreeSet<String>,
     routes: &CollectionRoutes,
     requires: &dyn Fn(&str) -> bool,
-) {
+) -> Vec<String> {
     let continued = part.pointer("/rowPart/continues").and_then(|marker| {
         Some((
             marker.get("array")?.as_str()?.to_owned(),
@@ -495,14 +500,13 @@ pub(super) fn drop_filled_elsewhere(
             })
             .unwrap_or_else(|| path.to_owned())
     };
-    let elsewhere = collections(part, routes, false)
+    let (required, elsewhere): (Vec<_>, Vec<_>) = collections(part, routes, false)
         .into_iter()
-        .filter(|(path, value)| {
-            emptied(Some(value)) && !requires(path) && filled.contains(&joined(path))
-        })
+        .filter(|(path, value)| emptied(Some(value)) && filled.contains(&joined(path)))
         .map(|(path, _)| path)
-        .collect::<Vec<_>>();
+        .partition(|path| requires(path));
     for path in elsewhere {
         remove_slot(part, &path);
     }
+    required
 }

@@ -21,7 +21,7 @@ fn fixture(workspace: &Workspace) {
 
 /// The first result row's data, without its leads.
 fn data(output: &Value) -> Value {
-    let mut data = output["results"][0]["data"].clone();
+    let mut data = crate::support::hit_objects(&output["results"][0]["data"]);
     if let Some(map) = data.as_object_mut() {
         map.remove("next");
         map.remove("related");

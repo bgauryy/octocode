@@ -45,6 +45,7 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
             AstSearch,
             LspSearch,
             GhSearchHistory,
+            GhGetHistoryItem,
         ],
     ),
     ("heritageUnread", &[LspSearch]),

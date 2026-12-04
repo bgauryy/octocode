@@ -190,9 +190,10 @@ pub(super) fn shape_files(
                     total,
                     declared,
                     redacted: shown_redacted,
-                    windowed,
+                    subsets,
                     ..
                 } if reads_lines => {
+                    let windowed = &subsets.windowed;
                     redacted += shown_redacted;
                     // Before the hits that need them: a split row then
                     // delivers a declaration on its hit's part or an earlier

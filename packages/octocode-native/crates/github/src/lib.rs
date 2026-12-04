@@ -34,12 +34,12 @@ mod tree;
 /// (branches, tags, comments, reviews, commits, changed files).
 pub const MAX_PER_PAGE: usize = 100;
 
-pub use actions::{ActionsPage, AlertKind, AlertRequest, NextPage, WorkflowRunRequest};
+pub use actions::{ActionsPage, AlertKind, AlertRequest, LogRange, NextPage, WorkflowRunRequest};
 
 pub use budget::{AuthAdmission, GitHubBudget, GitHubPacing, GitLimiter, LimiterKey};
 pub use content::{
-    ContentRequest, ContentResponse, FilesAtCommit, GitHubProvider, Submodule, decode_content,
-    is_full_sha,
+    ContentRequest, ContentResponse, FILES_PER_REQUEST, FilesAtCommit, GitHubProvider, Submodule,
+    decode_content, is_full_sha,
 };
 pub use endpoint::{
     Deployment, GitHubEndpoint, api_base_for_host, credential_host, is_loopback, names_localhost,

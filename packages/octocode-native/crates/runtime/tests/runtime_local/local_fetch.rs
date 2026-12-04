@@ -86,7 +86,17 @@ async fn local_fetch_redacted_content_is_marked_not_verbatim() {
             "{extra}: {data}"
         );
         assert_eq!(data["redacted"], json!(true), "{extra}: {data}");
-        assert!(data.get("warnings").is_none(), "{extra}: {data}");
+        // One note states the redaction, naming the line its placeholder
+        // sits on (line 2), and no other.
+        let notes = data["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|warning| warning.contains("REDACTED"))
+            .collect::<Vec<_>>();
+        assert_eq!(notes.len(), 1, "{extra}: {data}");
+        assert!(notes[0].contains("line 2 "), "{extra}: {data}");
     }
     let outcome = call(&runtime, "localFetch", query_path(&clean, json!({})))
         .await

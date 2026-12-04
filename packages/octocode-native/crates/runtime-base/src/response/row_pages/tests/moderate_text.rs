@@ -110,8 +110,12 @@ fn a_text_shorter_than_a_page_is_never_cut() {
         let (parts, joined) = walk_and_join(ToolId::SecurityCheck, &data, budget);
         assert_joins_to(&joined, &data, &format!("budget {budget}"));
         for part in &parts {
+            // Whole where shown; absent or, where the part needs it to
+            // validate, empty elsewhere: never a piece.
             assert!(
-                part["data"]["answer"] == "" || part["data"]["answer"] == data["answer"],
+                part["data"]
+                    .get("answer")
+                    .is_none_or(|answer| *answer == "" || *answer == data["answer"]),
                 "budget {budget}: {part}"
             );
             for advisory in part["data"]["advisories"].as_array().into_iter().flatten() {
@@ -167,4 +171,51 @@ fn a_split_row_repeats_no_caution() {
             "budget {budget}: each caution arrives once"
         );
     }
+}
+
+/// Whether `part` (a result row part) holds an emptied member at `name` of
+/// its `data`: required evidence kept as `""`, `[]` or `{}` so it validates.
+fn emptied(part: &Value, name: &str) -> bool {
+    match &part["data"][name] {
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(members) => members.is_empty(),
+        _ => false,
+    }
+}
+
+/// A later part carries no emptied placeholder of a row-level fact
+/// (`answer: ""`, `advisories: []`) that it validates without: the first
+/// part states the fact, a later part names the row and carries what it
+/// continues, and the parts still join back to the row. An emptied member
+/// stays only where the part fails its output schema without it.
+#[test]
+fn a_later_part_carries_no_emptied_member_it_validates_without() {
+    let tool = ToolId::SecurityCheck;
+    let data = details_row();
+    let mut later = 0;
+    for budget in (700..=4_000).step_by(150) {
+        let (parts, joined) = walk_and_join(tool, &data, budget);
+        assert_joins_to(&joined, &data, &format!("budget {budget}"));
+        for part in parts.iter().skip(1) {
+            later += 1;
+            for name in part["data"].as_object().expect("part data").keys() {
+                if !emptied(part, name) {
+                    continue;
+                }
+                let mut without = part.clone();
+                without["data"]
+                    .as_object_mut()
+                    .expect("part data")
+                    .shift_remove(name);
+                let mut output = crate::test_support::published(tool, &without["data"]);
+                output["results"][0]["rowPart"] = without["rowPart"].clone();
+                assert!(
+                    crate::contracts::validate_output(tool.as_str(), &output).is_err(),
+                    "budget {budget}: a later part carries data.{name} emptied, which it validates without: {part}"
+                );
+            }
+        }
+    }
+    assert!(later > 0, "some budget splits the row");
 }

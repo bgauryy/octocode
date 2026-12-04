@@ -37,6 +37,8 @@ To use memory mode for a project, put this in `.octocode/.octocoderc` and restar
 {"storage":{"mode":"memory"}}
 ```
 
+A GitHub search answer is reused for 5 minutes and a pull-request read for 1 minute when GitHub's own cache lifetime does not cover the repeat; a reply served from such a reuse states `observedAt`, the time GitHub gave it, so later changes are not shown.
+
 ### Turn off result reuse
 
 `storage.cache` (`OCTOCODE_CACHE`, default `true`) decides whether a call can reuse what an earlier call computed. With `storage.cache = false`, every call computes its answer again: it reads no saved provider answer, outline, symbol, index or graph checkpoint, from memory or disk, and saves none. Cursors still page: the pages a call issues for its own `next` calls stay where `storage.mode` keeps them. `storage.mode` alone decides whether `ghCloneRepo` and `materialize: true` run. Some session state is not a reused result, so it is kept: language servers an MCP session already started and how they were found, the GitHub credential, refused credentials, learned model context limits, and clones.

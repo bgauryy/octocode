@@ -41,7 +41,6 @@ const WAVE_4: &[&str] = &[
 /// pull request is open; every fixture edge has one source occurrence). The wave that extends `STATED_ONCE_GROUPS` decides
 /// each.
 const UNRANKED: &[&str] = &[
-    "B5 stated once | ghSearchHistory | pullRequests[].state",
     "B5 stated once | graphQuery | rows[].sites",
     // Source record shown whole as published: the database name every
     // advisory of the fixture page shares.
@@ -52,10 +51,17 @@ const UNRANKED: &[&str] = &[
 /// recorded repository's owner wrote its commits; the language-server double
 /// answers in the file asked about, and a references answer lists the
 /// declaration at the anchor line (`displayRange.startLine` before, which
-/// this check did not read). An entry leaves only when its fixture or the
-/// listing shape changes.
+/// this check did not read) and names that declaration (the symbol asked
+/// about, at the line asked) in the `declarations` its hits' `enclosing`
+/// index; a localSearch `view: "files"` group names its folder in full, so
+/// the fixture's one folder, the request's `path`, joins its file names to
+/// workspace paths. An entry leaves only when its fixture or the listing
+/// shape changes.
 const KEPT: &[&str] = &[
     "B4 echo | ghGetHistoryItem | author.login <- request owner",
+    "B4 echo | localSearch | files[].dir <- request path",
+    "B4 echo | lspSearch | files[].declarations[].line <- request line",
+    "B4 echo | lspSearch | files[].declarations[].symbolName <- request symbolName",
     "B4 echo | lspSearch | files[].path <- request path",
     "B4 echo | lspSearch | files[].matches[].line <- request line",
 ];

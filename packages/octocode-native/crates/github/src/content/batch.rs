@@ -30,7 +30,7 @@ use crate::{RequestContext, ResponsePage};
 /// worth, so each answer stays a few megabytes at most (GitHub's blob text
 /// is at most 512,000 bytes; a larger one comes back `isTruncated` and its
 /// read asks REST).
-const FILES_PER_REQUEST: usize = 10;
+pub const FILES_PER_REQUEST: usize = 10;
 
 /// The git modes of a regular file: plain and executable.
 const REGULAR_MODES: [u32; 2] = [0o100_644, 0o100_755];

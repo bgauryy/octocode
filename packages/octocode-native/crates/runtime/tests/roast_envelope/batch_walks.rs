@@ -23,6 +23,28 @@ async fn run(runtime: &ToolRuntime, input: Value) -> Value {
     output
 }
 
+/// Each file a `view: "files"` row lists: a `{path}` entry, or each name of
+/// a `{dir, files}` group joined below its `dir`.
+fn listed(files: &Value) -> Vec<String> {
+    files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|file| match file["path"].as_str() {
+            Some(path) => vec![path.to_owned()],
+            None => {
+                let dir = file["dir"].as_str().expect("a group names its dir");
+                file["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|name| format!("{dir}/{}", name.as_str().expect("a file name")))
+                    .collect()
+            }
+        })
+        .collect()
+}
+
 fn row(output: &Value, index: u64) -> Option<&Value> {
     output["results"]
         .as_array()?
@@ -81,13 +103,7 @@ async fn one_loop_through_next_reads_a_split_row_and_a_whole_rows_later_pages() 
             );
         }
         if let Some(row) = row(&page, 1) {
-            small.extend(
-                row["data"]["files"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|file| file["path"].as_str().map(str::to_owned)),
-            );
+            small.extend(listed(&row["data"]["files"]));
         }
         if let Some(row) = row(&page, 0) {
             big += row["data"]["files"]

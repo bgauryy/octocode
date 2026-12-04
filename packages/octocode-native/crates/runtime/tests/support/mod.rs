@@ -30,23 +30,17 @@ pub use providers::{
 pub use source_lines::window_lines;
 pub use workspace::Workspace;
 
-/// The internal limits fixtures run under: no retries, a 5 s network
-/// timeout so a test that reaches an endpoint it did not mock fails fast,
-/// and no client-side GitHub spacing (only the throttle tests pay
-/// production pacing, through [`PACED_LIMITS`]).
 /// `output` with every localSearch hit string (`files[].matches`, groups'
 /// `files[].files[].matches`) read back as the row object it states
 /// (`response::symbol_outline::hit_row`), for a test that reads hit fields.
 pub fn hit_objects(output: &Value) -> Value {
+    // Each hit is read back alone: a later part may open with the rest of
+    // a hit string its `rowPart.text` continues, which is no hit string.
     fn walk(value: &mut Value) {
         match value {
             Value::Object(fields) => {
-                if let Some(Value::Array(items)) = fields.get_mut("matches")
-                    && items.iter().any(Value::is_string)
-                    && let Some(rows) =
-                        octocode_runtime_base::response::symbol_outline::hit_rows(items)
-                {
-                    *items = rows;
+                if let Some(Value::Array(items)) = fields.get_mut("matches") {
+                    items.iter_mut().for_each(|item| *item = hit_object(item));
                 }
                 fields.values_mut().for_each(walk);
             }
@@ -59,6 +53,19 @@ pub fn hit_objects(output: &Value) -> Value {
     output
 }
 
+/// One hit as its row object: a hit string read back
+/// (`response::symbol_outline::hit_row`), anything else as it is (an
+/// object, or the rest of a hit string a later part continues).
+pub fn hit_object(hit: &Value) -> Value {
+    hit.as_str()
+        .and_then(octocode_runtime_base::response::symbol_outline::hit_row)
+        .unwrap_or_else(|| hit.clone())
+}
+
+/// The internal limits fixtures run under: no retries, a 5 s network
+/// timeout so a test that reaches an endpoint it did not mock fails fast,
+/// and no client-side GitHub spacing (only the throttle tests pay
+/// production pacing, through [`PACED_LIMITS`]).
 pub const FIXTURE_LIMITS: RuntimeLimits = RuntimeLimits {
     max_retries: 0,
     network_timeout: std::time::Duration::from_secs(5),
@@ -446,6 +453,12 @@ impl std::ops::Deref for Row {
 impl Row {
     pub fn data(&self) -> &Value {
         row_data(&self.outcome)
+    }
+
+    /// [`Self::data`] with every hit string read back as its row object
+    /// ([`hit_objects`]), for a test that reads hit fields.
+    pub fn hit_data(&self) -> Value {
+        hit_objects(self.data())
     }
 
     pub fn status(&self) -> &str {

@@ -93,8 +93,13 @@ fn numbered(text: &str) -> BTreeMap<u64, String> {
 /// Every `(line, text)` a response holds under `key` in an object that
 /// states its `line`.
 fn rows(value: &Value, key: &str, out: &mut Vec<(u64, String)>) {
+    // A hit string states its row: read it back as the object it is.
+    row_objects(&crate::support::hit_objects(value), key, out);
+}
+
+fn row_objects(value: &Value, key: &str, out: &mut Vec<(u64, String)>) {
     match value {
-        Value::Array(items) => items.iter().for_each(|item| rows(item, key, out)),
+        Value::Array(items) => items.iter().for_each(|item| row_objects(item, key, out)),
         Value::Object(fields) => {
             if let (Some(line), Some(text)) = (
                 fields.get("line").and_then(Value::as_u64),
@@ -102,7 +107,9 @@ fn rows(value: &Value, key: &str, out: &mut Vec<(u64, String)>) {
             ) {
                 out.push((line, text.to_owned()));
             }
-            fields.values().for_each(|field| rows(field, key, out));
+            fields
+                .values()
+                .for_each(|field| row_objects(field, key, out));
         }
         _ => {}
     }

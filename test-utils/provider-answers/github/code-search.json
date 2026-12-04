@@ -8,7 +8,7 @@
    "Hello"
   ]
  },
- "recordedAt": "2026-11-05",
+ "recordedAt": "2026-12-04",
  "unread": [
   "items[*].git_url",
   "items[*].html_url",
@@ -79,7 +79,7 @@
   {
    "request": {
     "method": "GET",
-    "url": "https://api.github.com/search/code?q=Hello+repo%3Aoctocat%2FHello-World+in%3Afile&page=1&per_page=50",
+    "url": "https://api.github.com/search/code?q=Hello+in%3Afile+repo%3Aoctocat%2FHello-World&page=1&per_page=100",
     "accept": "application/vnd.github.v3.text-match+json"
    },
    "status": 200,
@@ -192,27 +192,52 @@
   },
   {
    "request": {
-    "method": "GET",
-    "url": "https://api.github.com/repos/octocat/Hello-World/contents/README?ref=7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
-    "accept": "application/vnd.github.raw"
+    "method": "POST",
+    "url": "https://api.github.com/graphql",
+    "accept": "application/vnd.github+json",
+    "body": {
+     "query": "query($f0:String!,$d0:String!,$o0:String!,$n0:String!){ r0: repository(owner:$o0,name:$n0){ f0: object(expression:$f0) { ... on Blob { oid byteSize isBinary isTruncated text } } d0: object(expression:$d0) { ... on Tree { entries { name mode type oid } } ... on Commit { tree { entries { name mode type oid } } } } } }",
+     "variables": {
+      "f0": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d:README",
+      "d0": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+      "o0": "octocat",
+      "n0": "Hello-World"
+     }
+    }
    },
    "status": 200,
    "headers": [
     [
-     "cache-control",
-     "private, max-age=60, s-maxage=60"
-    ],
-    [
      "content-type",
-     "application/vnd.github.raw; charset=utf-8"
-    ],
-    [
-     "etag",
-     "\"980a0d5f19a64b4b30a87d4206aade58726b60e3\""
+     "application/json; charset=utf-8"
     ]
    ],
-   "digest": "sha256:03ba204e50d126e4674c005e04d82e84c21366780af1f43bd54a37816b6ab340",
-   "body": "Hello World!\n"
+   "digest": "sha256:cd1f70ba04b264cfb0a831ce10cda3e18802b77bc1c1e8477b8090da249ef9af",
+   "body": {
+    "data": {
+     "r0": {
+      "f0": {
+       "oid": "980a0d5f19a64b4b30a87d4206aade58726b60e3",
+       "byteSize": 13,
+       "isBinary": false,
+       "isTruncated": false,
+       "text": "Hello World!\n"
+      },
+      "d0": {
+       "tree": {
+        "entries": [
+         {
+          "name": "README",
+          "mode": 33188,
+          "type": "blob",
+          "oid": "980a0d5f19a64b4b30a87d4206aade58726b60e3"
+         }
+        ]
+       }
+      }
+     }
+    }
+   }
   }
  ]
 }

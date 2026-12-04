@@ -223,6 +223,11 @@ fn hits_in_json(text: &str) -> Vec<Hit> {
     for file in files.into_iter().flatten() {
         let path = file["path"].as_str().expect("path");
         for hit in file["matches"].as_array().into_iter().flatten() {
+            // A hit string reads back as its row (`line`, `value`, tags).
+            let hit = &hit
+                .as_str()
+                .and_then(octocode_runtime_base::response::symbol_outline::hit_row)
+                .unwrap_or_else(|| hit.clone());
             let line = usize::try_from(hit["line"].as_u64().expect("line")).expect("line");
             let value = hit["value"].as_str().expect("value");
             hits.push((path.to_owned(), line, value.to_owned()));

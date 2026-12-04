@@ -1,13 +1,16 @@
-//! A workflow run read (`operation: "workflowRun"`): the run's summary, one
-//! page of its jobs (latest attempt), failed jobs first, with their steps,
-//! and each failed job's log window at its failure; with `jobId`, one job's
-//! log, a window at a time.
+//! A workflow run read (`operation: "workflowRun"`): the run's summary and
+//! one page of its jobs (latest attempt), failed jobs first, with their
+//! steps; with `jobId`, one job's log, a window at a time.
 //!
-//! A log is read by byte range from its end and shown without its line
-//! timestamps and ANSI escapes ([`log`]). Its first window ends at the
+//! A run read reads no log: a log is a download of up to megabytes from
+//! another host, and fetching every failed job's up front made a cold run
+//! read take 36 s instead of 12.8 s (2026-12-04). Each failed job's
+//! `next.log` is that job's read instead, sent only when the caller wants
+//! the log. A log is read by byte range from its end and shown without its
+//! line timestamps and ANSI escapes ([`log`]). Its first window ends at the
 //! failure; a job read's own walk (`next.nextPage`) reads the windows before
 //! it, then those after it, so walking every window reads each shown char
-//! once. On a run read, a failed job's `next.log` is that job's read.
+//! once.
 use super::source::Source;
 use super::text::paginate_text;
 use super::window::log_window;
@@ -23,7 +26,7 @@ mod log;
 #[cfg(test)]
 mod tests;
 
-/// Job conclusions whose log a run read shows: the job did not succeed by
+/// Job conclusions whose log a run read offers: the job did not succeed by
 /// its own steps.
 const FAILED: [&str; 2] = ["failure", "timed_out"];
 
@@ -49,7 +52,7 @@ pub(super) async fn workflow_run(
             octocode_runtime_base::response::collection::insert_row_walk(
                 &mut data,
                 ToolId::GhGetHistoryItem,
-                Continuation::continued(ToolId::GhGetHistoryItem, log_read(q, job, offset)),
+                Continuation::continued(ToolId::GhGetHistoryItem, log_read(q, job, Some(offset))),
             );
         }
         disclose(&mut data, &[(job, &log)], context);
@@ -59,20 +62,24 @@ pub(super) async fn workflow_run(
         .workflow_run(owner, repo, q.run_id.get(), context)
         .await?;
     let mut data = summary(&run, owner, repo);
-    jobs(source, query, q, &mut data, budget, context).await?;
+    jobs(source, query, q, &mut data, context).await?;
     Ok(ToolData::from(data))
 }
 
-/// The job read that shows `job`'s log window ending at `offset`.
-fn log_read(q: &GhGetHistoryItemQueryWorkflowRun, job: u64, offset: usize) -> Value {
-    json!({
+/// The job read that shows `job`'s log window ending at `offset`; without
+/// one, the first window, which ends at the failure.
+fn log_read(q: &GhGetHistoryItemQueryWorkflowRun, job: u64, offset: Option<usize>) -> Value {
+    let mut read = json!({
         "operation": "workflowRun",
         "owner": q.owner.as_str(),
         "repo": q.repo.as_str(),
         "runId": q.run_id.get(),
         "jobId": job,
-        "offset": offset,
-    })
+    });
+    if let Some(offset) = offset {
+        read["offset"] = json!(offset);
+    }
+    read
 }
 
 /// What the logs a row shows leave out, stated once: the view's rule, and
@@ -144,13 +151,12 @@ async fn all_jobs(
 }
 
 /// One page of the run's jobs, failed ones first, each with its steps; each
-/// failed job with its log's window at the failure and the read of the rest.
+/// failed job with the read of its log (`next.log`), sent only when asked.
 async fn jobs(
     source: &Source<'_>,
     query: &HistoryItemRequest,
     q: &GhGetHistoryItemQueryWorkflowRun,
     data: &mut Value,
-    budget: usize,
     context: &RequestContext,
 ) -> Result<(), ProviderError> {
     let page = q
@@ -166,52 +172,23 @@ async fn jobs(
     let first = page.saturating_sub(1).saturating_mul(per);
     let shown = all.iter().skip(first).take(per).collect::<Vec<_>>();
     let has_more = first.saturating_add(shown.len()) < all.len();
-    // The failed jobs share the row's log window evenly; their logs are
-    // read together.
-    let share = budget / shown.iter().filter(|job| failing(job)).count().max(1);
-    let logs = futures_util::future::join_all(shown.iter().map(|job| async move {
-        match job.get("id").and_then(Value::as_u64) {
-            Some(id) if failing(job) => Some((
-                id,
-                log::read(source, (q.owner.as_str(), q.repo.as_str()), id, context).await,
-            )),
-            _ => None,
-        }
-    }))
-    .await;
     let mut rows = Vec::with_capacity(shown.len());
-    let mut warnings = Vec::new();
-    let mut read = Vec::new();
-    for (job, log) in shown.iter().zip(logs) {
+    for job in &shown {
         let mut row = job_row(job);
-        match log {
-            Some((id, Ok(log))) => {
-                if let Some(offset) = place_window(&mut row, &log.shown, None, share) {
-                    octocode_runtime_base::response::collection::relocate_walk(
-                        &mut row,
-                        ToolId::GhGetHistoryItem,
-                        "log",
-                        Continuation::continued(ToolId::GhGetHistoryItem, log_read(q, id, offset))
-                            .build(),
-                    );
-                }
-                read.push((id, log));
-            }
-            Some((id, Err(error))) => warnings.push(format!(
-                "The log of failed job {id} could not be read: {}.",
-                octocode_runtime_base::security::quoted(&error.message)
-            )),
-            None => {}
+        if failing(job)
+            && let Some(id) = job.get("id").and_then(Value::as_u64)
+        {
+            octocode_runtime_base::response::collection::relocate_walk(
+                &mut row,
+                ToolId::GhGetHistoryItem,
+                "log",
+                Continuation::continued(ToolId::GhGetHistoryItem, log_read(q, id, None)).build(),
+            );
         }
         rows.push(row);
     }
     data["jobCount"] = json!(total);
     data["jobs"] = Value::Array(rows);
-    if !warnings.is_empty() {
-        data["warnings"] = json!(warnings);
-    }
-    let logs = read.iter().map(|(id, log)| (*id, log)).collect::<Vec<_>>();
-    disclose(data, &logs, context);
     if has_more || page > 1 {
         data["pagination"] = octocode_runtime_base::response::pages::PageFacts::open(
             octocode_runtime_base::response::pages::PageFacts::start_of(page, per),

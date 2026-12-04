@@ -1,6 +1,7 @@
-//! A clasify evaluation over a source whose reply spans three pages: walking
-//! the reply's `next` bills each page once, each page but the last says what
-//! the next costs, and every source row is judged exactly once.
+//! A clasify evaluation over a source whose reply spans several pages (as
+//! many as the source tool serves it in): walking the reply's `next` bills
+//! each page once, each page but the last says what the next costs, and
+//! every source row is judged exactly once.
 use super::{provider, provider_calls};
 use crate::runtime_clasify::{clasify, sent};
 use crate::support::{self, Run as _, Workspace, clasify_runtime};
@@ -64,14 +65,40 @@ fn number_before(note: &str, after: &str) -> u64 {
         .unwrap_or_else(|| panic!("no number before {after}: {note}"))
 }
 
+/// The source query of the walks: `limit` 1 holds the first page to one
+/// row, so the source spans more than one page.
+fn source_query() -> Value {
+    json!({"operation":"search","keywords":["needle"],"limit":1})
+}
+
+/// How many pages ghSearchRepo serves `query` in, walked through its `next`.
+async fn source_pages(runtime: &octocode_native::runtime::ToolRuntime, query: &Value) -> usize {
+    let mut page = follow_tool(
+        runtime,
+        "ghSearchRepo",
+        "source-0",
+        json!({"queries":[query]}),
+    )
+    .await;
+    let mut pages = 1;
+    while let Some(next) = crate::support::next_input(&page) {
+        page = follow_tool(runtime, "ghSearchRepo", &format!("source-{pages}"), next).await;
+        pages += 1;
+        assert!(pages <= FILES.len(), "the source walk ends: {page:#}");
+    }
+    assert!(pages > 1, "the source spans several pages: {page:#}");
+    pages
+}
+
 #[tokio::test]
-async fn a_three_page_source_walk_bills_each_page_once_and_judges_each_row_once() {
+async fn a_multi_page_source_walk_bills_each_page_once_and_judges_each_row_once() {
     let server = provider().await;
     let github = github_serving_pages().await;
     let workspace = Workspace::new();
     let runtime = clasify_runtime(&workspace, &server, &support::github_api(&github));
+    let source_pages = source_pages(&runtime, &source_query()).await;
     let row = json!({"operation":"evaluate",
-        "source":{"tool":"ghSearchRepo","query":{"operation":"search","keywords":["needle"],"limit":1}},
+        "source":{"tool":"ghSearchRepo","query":source_query()},
         "questions":{"q":{"type":"noul","instructions":"The entry names a restart."}}});
     let mut page = clasify(&runtime, vec![row]).await;
     let (mut pages, mut last_remaining) = (0usize, None::<u64>);
@@ -119,7 +146,7 @@ async fn a_three_page_source_walk_bills_each_page_once_and_judges_each_row_once(
             .structured_content
             .into_value();
     }
-    assert_eq!(pages, 3, "the source spans three pages");
+    assert_eq!(pages, source_pages, "one page for each page of the source");
     assert_eq!(judged_rows, FILES.len() as u64);
     let bodies = sent(&server).await;
     for file in FILES {
@@ -134,7 +161,7 @@ async fn a_three_page_source_walk_bills_each_page_once_and_judges_each_row_once(
 
 fn walk_row(max_requests: Option<u64>) -> Value {
     let mut row = json!({"operation":"evaluate",
-        "source":{"tool":"ghSearchRepo","query":{"operation":"search","keywords":["needle"],"limit":1}},
+        "source":{"tool":"ghSearchRepo","query":source_query()},
         "questions":{"q":{"type":"noul","instructions":"The entry names a restart."}}});
     if let Some(max) = max_requests {
         row["maxRequests"] = json!(max);
@@ -143,8 +170,17 @@ fn walk_row(max_requests: Option<u64>) -> Value {
 }
 
 async fn follow(runtime: &octocode_native::runtime::ToolRuntime, id: &str, next: Value) -> Value {
+    follow_tool(runtime, "clasify", id, next).await
+}
+
+async fn follow_tool(
+    runtime: &octocode_native::runtime::ToolRuntime,
+    tool: &str,
+    id: &str,
+    input: Value,
+) -> Value {
     runtime
-        .run(id.into(), "clasify".into(), next)
+        .run(id.into(), tool.into(), input)
         .await
         .expect("next page")
         .structured_content
@@ -157,7 +193,8 @@ async fn maxrequests_bounds_the_whole_walk_and_each_page_states_the_walks_reques
     let github = github_serving_pages().await;
     let workspace = Workspace::new();
     let runtime = clasify_runtime(&workspace, &server, &support::github_api(&github));
-    let budget = 2;
+    // A budget one request short of the walk's pages.
+    let budget = u64::try_from(source_pages(&runtime, &source_query()).await - 1).expect("pages");
     let mut page = clasify(&runtime, vec![walk_row(Some(budget))]).await;
     let mut walked = 0;
     // Pages within the budget bill, each stating the walk's cumulative requests.

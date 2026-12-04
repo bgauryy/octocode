@@ -83,12 +83,12 @@ impl Outlined {
                 here
             })
             .map_or(text.len(), |(at, _)| at);
-        let rest = &text[start..];
+        let rest = text.get(start..).unwrap_or_default();
         let end = rest
             .char_indices()
             .find(|(_, c)| !octocode_engine::text::is_ident_char(*c))
             .map_or(rest.len(), |(at, _)| at);
-        &rest[..end]
+        rest.get(..end).unwrap_or_default()
     }
 }
 

@@ -94,12 +94,13 @@ pub(super) fn scan_keeping(
     let weight = match &hits {
         FileHits::Lines {
             lines,
-            partial,
+            subsets,
             declared,
             ..
         } => {
             lines.iter().map(String::len).sum::<usize>()
-                + std::mem::size_of_val(partial.as_slice())
+                + std::mem::size_of_val(subsets.partial.as_slice())
+                + std::mem::size_of_val(subsets.windowed.as_slice())
                 + declared
                     .iter()
                     .map(|declared| {

@@ -60,11 +60,12 @@ pub async fn run(
     let missing_owner = owner_only(query).filter(|_| {
         error.kind == octocode_github::ProviderErrorKind::NotFound && error.reason.is_none()
     });
+    let window = octocode_runtime_base::response::page_windows::row_window(window);
     let failure = with_search_repair(
         search_failure(error),
         ToolId::GhSearchRepo,
         query,
-        read_size(query),
+        read_size(query, &Shape::of(query), window),
         access::owner(query),
         access::repo(query),
     );
@@ -87,16 +88,20 @@ pub async fn run(
     })
 }
 
-/// Rows each provider page of a walk holds: the caller's `limit`, else
-/// GitHub's largest page ([`octocode_github::MAX_PER_PAGE`], which no page
-/// size can pass). One size for every page of a walk, so a provider page one
-/// page read is the request the next page reuses (the walk's journal). A page
-/// without `limit` shows about 60 default rows, so one read of the largest
-/// page (about 3.5 s) fills it where two of 50 (about 2 s each) would be
-/// needed; a small `limit` keeps a small first read (about 0.8 s for 10).
-fn read_size(query: &GhSearchRepoQuery) -> usize {
+/// Rows each provider page of a walk holds: the caller's `limit`, else the
+/// rows the page's window holds at a typical row's price
+/// ([`Shape::typical_price`]), within GitHub's largest page
+/// ([`octocode_github::MAX_PER_PAGE`]). A request size, never a bound on
+/// what a page shows: a page reads on across provider pages until its
+/// window holds ([`walk::search_rows`]). One size for every page of a walk,
+/// so a provider page one page read is the request the next page reuses
+/// (the walk's journal). GitHub answers a smaller page sooner (live,
+/// 2026-12-04: 100 rows about 4.2 s cold, 80 about 3.3 s, 60 about 2.5 s), so
+/// a first page asks for what it can show, in one request when its rows are
+/// typical; a small `limit` keeps a small read (about 0.8 s for 10).
+fn read_size(query: &GhSearchRepoQuery, shape: &Shape, window: usize) -> usize {
     access::limit(query)
-        .unwrap_or(octocode_github::MAX_PER_PAGE)
+        .unwrap_or_else(|| window / shape.typical_price().max(1))
         .clamp(1, octocode_github::MAX_PER_PAGE)
 }
 
@@ -121,7 +126,7 @@ pub(crate) async fn execute(
     let read = read_rows(
         provider,
         query,
-        (offset, read_size(query)),
+        (offset, read_size(query, &shape, window)),
         context,
         &mut enough,
     )
@@ -276,6 +281,32 @@ impl Shape {
         lean_rows(value, "repositories", &self.detail, &self.fields);
         pick_rows(value, "repositories", REPO_ID, &self.fields);
         hoist_marks(value);
+    }
+
+    /// Response chars a typical row of this shape takes, its `owner` with
+    /// it (a search's rows rarely share one): the row of a repository whose
+    /// names and description run at the low end of live default searches
+    /// (2026-12-04: two searches' rows took 97 chars at the 10th percentile,
+    /// 124 at the median), so a page of typical rows fits the read it
+    /// sizes ([`read_size`]). A `fields` pick prices its own row.
+    fn typical_price(&self) -> usize {
+        let typical = json!({
+            "full_name": "octo-owner/octo-project", "name": "octo-project",
+            "html_url": "https://github.com/octo-owner/octo-project",
+            "default_branch": "main",
+            "description": "Parses, formats and checks typical input",
+            "stargazers_count": 1_234, "forks_count": 123,
+            "pushed_at": "2026-01-01T00:00:00Z", "language": "Rust",
+        });
+        let Some(row) = serde_json::from_value::<RepositorySearchItem>(typical)
+            .ok()
+            .and_then(|item| self.row(item).ok())
+        else {
+            return 1;
+        };
+        let mut page = json!({ "repositories": [row] });
+        self.publish(&mut page);
+        octocode_engine::json_size::utf16_units(&page["repositories"][0]).unwrap_or(0) + 1
     }
 
     fn price(&self, item: &RepositorySearchItem) -> usize {

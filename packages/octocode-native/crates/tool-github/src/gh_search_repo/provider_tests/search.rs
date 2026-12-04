@@ -674,3 +674,88 @@ async fn a_repeat_in_any_term_order_sends_nothing_and_the_page_follows_the_limit
         "the page the limit needs"
     );
 }
+
+/// A first page without `limit` asks GitHub for the rows its window holds at
+/// a typical row's price, not for GitHub's largest page: 100 rows took about
+/// 4.2 s cold where 60 took about 2.5 s (live, 2026-12-04). A page of
+/// typical rows is then one request, the window (not the provider page)
+/// ends it, and a later page still fills across provider pages.
+#[tokio::test]
+async fn a_first_page_asks_for_the_rows_its_window_holds() {
+    let server = MockServer::builder().start().await;
+    let items = (0..300)
+        .map(|n| {
+            let mut item = repo_item(&format!("project-{n:03}"), false);
+            item["full_name"] = json!(format!("owner-{n:03}/project-{n:03}"));
+            item["stargazers_count"] = json!(1_000 + n);
+            item["description"] = json!(format!(
+                "A library for parsing and printing things, number {n:03}"
+            ));
+            item
+        })
+        .collect::<Vec<_>>();
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/repositories"))
+        .respond_with(octocode_test_support::mock_http::SearchIndex(items))
+        .mount(&server)
+        .await;
+    let provider = one_shot_provider(&server);
+    let query: GhSearchRepoQuery =
+        serde_json::from_value(json!({"operation": "search", "keywords": ["parser"]}))
+            .expect("query");
+    let window = 8_000;
+    let first = execute(&provider, &query, &default_context(), Some(window))
+        .await
+        .expect("first page");
+    let asked = server.received_requests().await.expect("recorded");
+    let per_page = |request: &wiremock::Request| {
+        request
+            .url
+            .query_pairs()
+            .find(|(key, _)| key == "per_page")
+            .and_then(|(_, value)| value.parse::<usize>().ok())
+            .expect("per_page")
+    };
+    assert_eq!(asked.len(), 1, "a page of typical rows is one request");
+    let first_size = per_page(&asked[0]);
+    assert!(
+        first_size < octocode_github::MAX_PER_PAGE,
+        "asked {first_size} rows"
+    );
+    let shown = first.data["repositories"].as_array().map_or(0, Vec::len);
+    assert!(
+        shown > 0 && shown < first_size,
+        "the window ends the page, not the provider page: {shown} of {first_size}"
+    );
+    // The next page starts after the rows shown and fills its window across
+    // provider pages: it reads on past the end of the first one.
+    let next: GhSearchRepoQuery = serde_json::from_value(json!({
+        "operation": "search", "keywords": ["parser"], "rowOffset": shown
+    }))
+    .expect("next query");
+    let second = execute(&provider, &next, &default_context(), Some(window))
+        .await
+        .expect("second page");
+    let places = second.data["repositories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            row["repo"]
+                .as_str()?
+                .strip_prefix("project-")?
+                .parse::<usize>()
+                .ok()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(places.first(), Some(&shown), "{}", second.data);
+    assert!(
+        places.iter().any(|place| *place >= first_size),
+        "the page reads on past the first provider page: {}",
+        second.data
+    );
+    assert!(
+        places.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "rows in order, none twice: {places:?}"
+    );
+}

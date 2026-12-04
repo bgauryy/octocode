@@ -538,20 +538,21 @@ fn number_within_range(schema: &Value, defs: &Value, sent: &Value) -> Option<Val
         .cloned()
 }
 
-/// The text `sent` reduced to the characters its schema's `pattern`
-/// accepts one by one (`.js` → `js` for an extension that may hold no `.`),
-/// when that text satisfies the pattern whole and differs from `sent`:
-/// the fix the constraint itself states, from the caller's own value.
+/// The text `sent` with the characters its schema's `pattern` refuses one
+/// by one trimmed off both ends (`.js` → `js` for an extension that may
+/// hold no `.`), when that text satisfies the pattern whole and differs
+/// from `sent`: the fix the constraint itself states, from the caller's own
+/// value. A refused character inside the text is never removed: "Jun Yang"
+/// is no login "JunYang", so it has no such fix.
 fn text_within_pattern(schema: &Value, defs: &Value, sent: &Value) -> Option<Value> {
     let shape = resolve_ref(schema, defs);
     let pattern = shape["pattern"].as_str()?;
     let sent = sent.as_str()?;
-    let kept = sent
-        .chars()
-        .filter(|character| super::schema::pattern_matches(pattern, &character.to_string()))
-        .collect::<String>();
-    (kept != sent && !kept.is_empty() && super::schema::pattern_matches(pattern, &kept))
-        .then_some(Value::String(kept))
+    let refused =
+        |character: char| !super::schema::pattern_matches(pattern, &character.to_string());
+    let kept = sent.trim_matches(refused);
+    (kept != sent && !kept.is_empty() && super::schema::pattern_matches(pattern, kept))
+        .then(|| Value::String(kept.to_owned()))
 }
 
 /// `own` with each fault that is a text outside an enum naming a boolean

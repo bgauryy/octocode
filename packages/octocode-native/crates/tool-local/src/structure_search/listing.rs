@@ -287,7 +287,7 @@ pub(super) fn execute_listing<Q: Listing>(
     )?;
     // A later page of this window reads the walk this one stored.
     if !stored && more {
-        memo::put(page.snapshot.clone(), policy, paths, root, &walk);
+        memo::put(page.snapshot, policy, paths, root, &walk);
     }
     let walk_flags = q.walk().under(paths.global_ignore());
     note_path_in_name_regex(&mut out, q);

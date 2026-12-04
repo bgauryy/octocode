@@ -245,7 +245,10 @@ impl<'a> Question<'a> {
             .iter()
             .map(|(line, held)| {
                 let bits = self.permuted(*held, |at| self.sorted[at]);
-                (*line, bits as u64, (bits >> 64) as u64)
+                // The low and the high 64 bits: each half fits `u64` whole.
+                let low = u64::try_from(bits & u128::from(u64::MAX)).unwrap_or(u64::MAX);
+                let high = u64::try_from(bits >> 64).unwrap_or(u64::MAX);
+                (*line, low, high)
             })
             .collect();
         WordCounts {

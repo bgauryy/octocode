@@ -1,6 +1,8 @@
 //! A saved page whose response is no longer retained re-executes its rows
 //! and answers only when the sources reproduce the content its earlier pages
-//! were cut from; a lost handle never executes.
+//! were cut from; a lost handle never executes. The local responses are one
+//! astSearch result cut into display pages (a localSearch walk reads each
+//! page live and saves none).
 
 use crate::support::{Run as _, Workspace};
 use octocode_contract_types::ErrorCode;
@@ -17,7 +19,7 @@ fn env() -> Vec<(&'static str, String)> {
 }
 
 /// Rendered characters a match of [`source`] takes at most.
-const HIT_CHARS: usize = 128;
+const HIT_CHARS: usize = 160;
 
 /// The lines [`source`] writes: one search result holds them whole, so a
 /// later page replays or re-executes that one result.
@@ -36,16 +38,21 @@ fn every_line() -> Vec<u64> {
     (1..=u64::try_from(line_count()).expect("lines")).collect()
 }
 
-/// Lines with multi-byte text, so every page boundary is Unicode-checked.
+/// Calls with multi-byte text, so every page boundary is Unicode-checked.
 fn source() -> String {
     (0..line_count())
         .map(|index| {
             format!(
-                "needle ünïcødé 😀 {index} {}\n",
+                "needle(\"ünïcødé 😀 {index} {}\");\n",
                 "long value ".repeat(index % 7)
             )
         })
         .collect()
+}
+
+/// The astSearch query matching every call of [`source`] at `path`.
+fn query(path: &Path) -> Value {
+    json!({"operation":"match","path":path,"rule":{"pattern":"needle($A)"}})
 }
 
 /// Make every entry under `dir` look unused for longer than any lifetime.
@@ -60,15 +67,23 @@ fn age(dir: &Path) {
     }
 }
 
-/// Evict every saved response: what a store under memory pressure does.
+/// Evict every saved response: what a store under memory pressure does. A
+/// reply whose pages are its rows' own walks (ghSearchRepo, `rowPageWindow`)
+/// saves none, so its store may not exist: nothing to evict.
 fn evict(dir: &Path) {
-    for entry in std::fs::read_dir(dir).expect("store").flatten() {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("store: {error}"),
+    };
+    for entry in entries.flatten() {
         std::fs::remove_file(entry.path()).expect("evict entry");
     }
 }
 
 /// Every hit (line and value) of a page, in order.
 fn hits(output: &Value) -> Vec<(u64, String)> {
+    let output = crate::support::hit_objects(output);
     let mut hits = Vec::new();
     for row in output["results"].as_array().into_iter().flatten() {
         for file in row["data"]["files"].as_array().into_iter().flatten() {
@@ -102,7 +117,7 @@ type Walked = (Value, Vec<(u64, String)>, usize);
 async fn walk(workspace: &Workspace, start: Value, mut before: impl FnMut()) -> Walked {
     let mut runtime = workspace.runtime(&env());
     let first = runtime
-        .run("first".into(), "localSearch".into(), start)
+        .run("first".into(), "astSearch".into(), start)
         .await
         .expect("first page")
         .structured_content
@@ -117,7 +132,7 @@ async fn walk(workspace: &Workspace, start: Value, mut before: impl FnMut()) -> 
         runtime = workspace.runtime(&env());
         pages += 1;
         let output = runtime
-            .run(format!("page-{pages}"), "localSearch".into(), input)
+            .run(format!("page-{pages}"), "astSearch".into(), input)
             .await
             .unwrap_or_else(|error| panic!("page {pages}: {error:?}"))
             .structured_content;
@@ -134,11 +149,12 @@ async fn walk(workspace: &Workspace, start: Value, mut before: impl FnMut()) -> 
 #[tokio::test]
 async fn an_unretained_replay_reexecutes_and_every_page_is_read_exactly_once() {
     let workspace = Workspace::new();
-    let file = workspace.write("saved.txt", source());
+    let file = workspace.write("saved.ts", source());
     let pages = workspace.home.join("tmp/response-pages");
-    let start = |chars: usize| json!({"queries":[{"path":file,"matchString":["needle"]}],"responseChars":chars});
+    let start = |chars: usize| json!({"queries":[query(&file)],"responseChars":chars});
     for chars in page_sizes() {
         let (_, retained, _) = walk(&workspace, start(chars), || {}).await;
+        assert!(pages.is_dir(), "the display pages are saved at {chars}");
         let (_, reexecuted, _) = walk(&workspace, start(chars), || evict(&pages)).await;
         let lines: Vec<u64> = reexecuted.iter().map(|(line, _)| *line).collect();
         assert_eq!(lines, every_line(), "every hit exactly once at {chars}");
@@ -156,13 +172,12 @@ async fn an_unretained_replay_reexecutes_and_every_page_is_read_exactly_once() {
 #[tokio::test]
 async fn a_rejected_row_rides_page_one_without_oversizing_it() {
     let workspace = Workspace::new();
-    let file = workspace.write("saved.txt", source());
+    let file = workspace.write("saved.ts", source());
     let pages = workspace.home.join("tmp/response-pages");
     let start = |chars: usize| {
-        json!({"queries":[
-            {"path":file,"matchString":["needle"]},
-            {"path":file,"matchString":["needle"],"bogusField":1}
-        ],"responseChars":chars})
+        let mut bogus = query(&file);
+        bogus["bogusField"] = json!(1);
+        json!({"queries":[query(&file), bogus],"responseChars":chars})
     };
     for chars in page_sizes() {
         let (first, retained, replayed_rejections) = walk(&workspace, start(chars), || {}).await;
@@ -230,7 +245,10 @@ fn reuse_facts(output: &Value, seen: &mut [(Vec<String>, Vec<Value>); 2]) {
 /// B105: a re-executed page whose run reused saved answers at other moments
 /// than the first run (row 0 was live, now reused) still answers: the moment
 /// is call metadata (`observedAt`) outside the snapshot. Each row's evidence
-/// arrives once, and row 1's moment once, on its first part.
+/// arrives once. ghSearchRepo pages are its rows' own walks
+/// (`rowPageWindow`): each later page re-reads the row's saved answer and
+/// states the one moment it was observed; row 0's first page, live, states
+/// none.
 #[tokio::test]
 async fn a_reexecution_with_another_reuse_moment_is_not_stale() {
     let server = search_server().await;
@@ -266,6 +284,11 @@ async fn a_reexecution_with_another_reuse_moment_is_not_stale() {
     );
     let mut seen: [(Vec<String>, Vec<Value>); 2] = Default::default();
     reuse_facts(&first, &mut seen);
+    assert_eq!(
+        seen[0].1,
+        Vec::<Value>::new(),
+        "row 0's first page was live"
+    );
     let mut next = first.pointer("/next/input").cloned();
     while let Some(input) = next {
         runtime.close().await;
@@ -283,17 +306,21 @@ async fn a_reexecution_with_another_reuse_moment_is_not_stale() {
     let repositories = ["\"r0\"", "\"r1\"", "\"r2\""].map(str::to_owned).to_vec();
     assert_eq!(seen[0].0, repositories, "row 0 once");
     assert_eq!(seen[1].0, repositories, "row 1 once");
-    assert_eq!(
-        seen[0].1,
-        Vec::<Value>::new(),
-        "row 0's first part was live"
-    );
-    assert_eq!(seen[1].1.len(), 1, "row 1's moment once: {:?}", seen[1].1);
-    assert!(
-        seen[1].1[0]
-            .as_str()
-            .is_some_and(|moment| moment.ends_with('Z'))
-    );
+    // A row's later pages re-read one saved answer: they state its one
+    // moment, a UTC second. Row 1 was reused from its first page on.
+    assert!(!seen[1].1.is_empty(), "row 1 states its reused moment");
+    for (row, (_, moments)) in seen.iter().enumerate() {
+        assert!(
+            moments.windows(2).all(|pair| pair[0] == pair[1]),
+            "row {row} states one moment: {moments:?}"
+        );
+        assert!(
+            moments
+                .iter()
+                .all(|moment| moment.as_str().is_some_and(|moment| moment.ends_with('Z'))),
+            "row {row}: {moments:?}"
+        );
+    }
 }
 
 /// A batch that names no `responseChars` pages at one automatic page per
@@ -380,13 +407,13 @@ async fn an_automatic_batch_page_reexecutes_at_the_page_it_was_cut_at() {
 #[tokio::test]
 async fn a_changed_source_or_a_lost_handle_never_answers_a_saved_page() {
     let workspace = Workspace::new();
-    let file = workspace.write("saved.txt", source());
+    let file = workspace.write("saved.ts", source());
     let runtime = workspace.runtime(&env());
     let first = runtime
         .run(
             "first".into(),
-            "localSearch".into(),
-            json!({"queries":[{"path":file,"matchString":["needle"]}],"responseChars":600}),
+            "astSearch".into(),
+            json!({"queries":[query(&file)],"responseChars":600}),
         )
         .await
         .expect("first page")
@@ -396,12 +423,12 @@ async fn a_changed_source_or_a_lost_handle_never_answers_a_saved_page() {
     evict(&workspace.home.join("tmp/response-pages"));
     std::fs::write(
         &file,
-        source().replace("needle ünïcødé 😀 7 ", "needle changed 7 "),
+        source().replace("needle(\"ünïcødé 😀 7 ", "needle(\"changed 7 "),
     )
     .expect("edit source");
     let runtime = workspace.runtime(&env());
     let error = runtime
-        .run("changed".into(), "localSearch".into(), next.clone())
+        .run("changed".into(), "astSearch".into(), next.clone())
         .await
         .expect_err("changed source");
     assert_eq!(error.code, ErrorCode::StaleSnapshot);
@@ -411,7 +438,7 @@ async fn a_changed_source_or_a_lost_handle_never_answers_a_saved_page() {
     age(&workspace.home.join("tmp/continuations"));
     let runtime = workspace.runtime(&env());
     let error = runtime
-        .run("lost".into(), "localSearch".into(), next)
+        .run("lost".into(), "astSearch".into(), next)
         .await
         .expect_err("lost handle");
     assert_eq!(error.code, ErrorCode::ResponseSnapshotExpired);
@@ -425,13 +452,13 @@ async fn a_changed_source_or_a_lost_handle_never_answers_a_saved_page() {
 #[tokio::test]
 async fn a_saved_page_edited_in_place_answers_a_restart() {
     let workspace = Workspace::new();
-    let file = workspace.write("saved.txt", source());
+    let file = workspace.write("saved.ts", source());
     let runtime = workspace.runtime(&env());
     let first = runtime
         .run(
             "first".into(),
-            "localSearch".into(),
-            json!({"queries":[{"path":file,"matchString":["needle"]}],"responseChars":900}),
+            "astSearch".into(),
+            json!({"queries":[query(&file)],"responseChars":900}),
         )
         .await
         .expect("first page")
@@ -465,9 +492,7 @@ async fn a_saved_page_edited_in_place_answers_a_restart() {
     }
     assert!(edited > 0, "a saved page held a line to edit");
     let runtime = workspace.runtime(&env());
-    let outcome = runtime
-        .run("later".into(), "localSearch".into(), next)
-        .await;
+    let outcome = runtime.run("later".into(), "astSearch".into(), next).await;
     runtime.close().await;
     match outcome {
         Err(error) => {

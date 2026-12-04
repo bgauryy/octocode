@@ -92,7 +92,7 @@ fn normalize(tool_name: &str, input: Value) -> (Value, Vec<Note>, Vec<Note>) {
     ignored::read_extension_dots(tool_name, &mut request, &mut said);
     ignored::drop_empty_optionals(tool_name, &mut request);
     let mut request = if request.get("queries").is_some_and(Value::is_array) {
-        read_values(tool_name, id, request, &mut quiet)
+        read_values(tool_name, id, request, (&mut said, &mut quiet))
     } else {
         request
     };
@@ -314,7 +314,12 @@ fn envelope_fields(id: ToolId) -> Vec<String> {
 /// wrong with it (a selector in another case would otherwise hide the field
 /// at fault behind the form it failed to select), and states no note. The
 /// whole request stays as sent when its envelope still fails.
-fn read_values(tool_name: &str, id: ToolId, input: Value, notes: &mut Vec<Note>) -> Value {
+fn read_values(
+    tool_name: &str,
+    id: ToolId,
+    input: Value,
+    (said, quiet): (&mut Vec<Note>, &mut Vec<Note>),
+) -> Value {
     let Ok((_, mut issues)) = validate_batch(tool_name, input.clone(), false) else {
         return input;
     };
@@ -324,12 +329,14 @@ fn read_values(tool_name: &str, id: ToolId, input: Value, notes: &mut Vec<Note>)
     const MAX_READ_VALUE_ROUNDS: usize = 16;
     let query = &tool["querySchema"];
     let mut read = input.clone();
-    let mut made: Vec<Note> = Vec::new();
+    // Each note with whether it is said (a reading that may change what
+    // the caller meant) or made silently.
+    let mut made: Vec<(Note, bool)> = Vec::new();
     for _ in 0..MAX_READ_VALUE_ROUNDS {
         let before = made.len();
         for issue in issues.rows.iter().flatten().chain(&issues.envelope) {
-            if let Some(note) = read_value(query, &mut read, issue) {
-                made.push((row_of(&issue.path), note));
+            if let Some((note, stated)) = read_value(query, &mut read, issue) {
+                made.push(((row_of(&issue.path), note), stated));
             }
         }
         if made.is_empty() {
@@ -353,9 +360,15 @@ fn read_values(tool_name: &str, id: ToolId, input: Value, notes: &mut Vec<Note>)
         .enumerate()
         .filter(|(_, issues)| !issues.is_empty())
     {
-        made.retain(|(row, _)| *row != Some(index));
+        made.retain(|((row, _), _)| *row != Some(index));
     }
-    notes.extend(made);
+    for (note, stated) in made {
+        if stated {
+            said.push(note);
+        } else {
+            quiet.push(note);
+        }
+    }
     read
 }
 
@@ -382,7 +395,7 @@ fn below_row(path: &[String]) -> &[String] {
 /// object requires is never filled from the object's default: that default
 /// says what omitting the whole object means, and the member can decide
 /// what the others mean (`sort:{"order":"desc"}` lacks the key it ranks by).
-fn read_value(query: &Value, input: &mut Value, issue: &ValidationIssue) -> Option<String> {
+fn read_value(query: &Value, input: &mut Value, issue: &ValidationIssue) -> Option<(String, bool)> {
     let (schema, received) = (issue.schema.as_ref()?, issue.received.as_ref()?);
     let meant = match issue.rule_id.as_str() {
         "schema.type" => super::validate::lenient_value(schema, &query["$defs"], received)?,
@@ -393,9 +406,28 @@ fn read_value(query: &Value, input: &mut Value, issue: &ValidationIssue) -> Opti
     if *slot != *received {
         return None;
     }
-    let note = notes::reading(&notes::label(below_row(&issue.path)), received, &meant);
+    let label = notes::label(below_row(&issue.path));
+    let note = match words_as_one_keyword(&issue.path, received, &meant) {
+        Some(words) => (notes::one_keyword(&label, &meant, &words), true),
+        None => (notes::reading(&label, received, &meant), false),
+    };
     *slot = meant;
     Some(note)
+}
+
+/// The words of a `keywords` text holding whitespace that is read as the
+/// one-item list holding it: one keyword, while the caller may have meant
+/// each word as its own, which searches differently.
+fn words_as_one_keyword(path: &[String], received: &Value, meant: &Value) -> Option<Vec<String>> {
+    let text = received.as_str()?;
+    let words = text
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    (path.last().is_some_and(|field| field == "keywords")
+        && words.len() > 1
+        && meant.as_array().is_some_and(|items| items.len() == 1))
+    .then_some(words)
 }
 
 /// The page size a request sets; a cursor carries the one its walk was cut at.

@@ -94,10 +94,11 @@ fn later_parts_restate_no_evidence_the_schema_does_not_need_and_join_exactly_onc
             for part in parts.iter().skip(1) {
                 for (name, value) in part["data"].as_object().expect("part data") {
                     let pointer = format!("/data/{}", crate::json_pointer::escape(name));
+                    // A list with items is what the part delivers; an
+                    // emptied member is a placeholder, judged like a fact.
                     if context.at(&pointer)
                         != Some(crate::contracts::output_fields::PageContext::RequiredEvidence)
-                        || value.is_array()
-                        || value.as_str().is_some_and(str::is_empty)
+                        || value.as_array().is_some_and(|items| !items.is_empty())
                     {
                         continue;
                     }

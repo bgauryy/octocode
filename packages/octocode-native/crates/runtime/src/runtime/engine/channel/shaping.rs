@@ -167,10 +167,20 @@ impl ChannelRun {
                 fills: Fills::OnePage,
             });
         }
-        let response_page = self
+        let asked = self
             .options
             .response_chars
             .unwrap_or(self.output.auto_page_chars);
+        // A host that keeps no saved work resumes no row walk, but it serves
+        // a reply whole beside the notice that says so
+        // ([`ChannelRun::remember_page`]): its rows read the automatic page
+        // at least, so a smaller `responseChars` cuts display pages of it
+        // (served whole there), never row walks it could not resume.
+        let response_page = if self.can_resume {
+            asked
+        } else {
+            asked.max(self.output.auto_page_chars)
+        };
         // Rows sized to their share of the response page (source reads, list
         // pages) fit beside what the envelope publishes besides them.
         let beside_rows = |page: usize| match page {

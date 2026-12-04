@@ -6,7 +6,7 @@ Every integration needs the same four things:
 
 - **Env.** Each key or ID goes in `.env.example`. Expose only public IDs to the client (`NEXT_PUBLIC_`, `VITE_`, `EXPO_PUBLIC_`); keep secrets server-side.
 - **Seam.** One module wraps the SDK (`lib/analytics.ts`, `lib/db.ts`), so the rest of the code and the tests depend on your interface.
-- **Off switch.** A missing env value disables the integration rather than breaking development and CI.
+- **Configuration behavior.** Optional services can stay off when env is missing. Required database, auth or other journey dependencies must fail with an actionable configuration error or explicitly disable the affected flow; never bypass access checks or report fake success. Development/CI can use an explicit emulator or test seam, recorded as such in verification.
 - **One minimal test.** Run it against an emulator or local server, or a fake of the seam, never the live service.
 
 ## Analytics

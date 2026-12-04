@@ -27,9 +27,9 @@ fn with_token() -> RequestContext {
 }
 
 /// A job log is a redirect to a signed URL on another host: the log is read
-/// there, and that request carries no token.
+/// there by the byte range asked, and that request carries no token.
 #[tokio::test]
-async fn a_job_log_follows_its_signed_redirect_without_the_token() {
+async fn a_job_log_range_follows_its_signed_redirect_without_the_token() {
     let api = MockServer::start().await;
     let storage = MockServer::start().await;
     Mock::given(method("GET"))
@@ -43,14 +43,22 @@ async fn a_job_log_follows_its_signed_redirect_without_the_token() {
     Mock::given(method("GET"))
         .and(path("/logs/7.txt"))
         .and(query_param("sig", "abc"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("line 1\n##[error]boom\n"))
+        .and(wiremock::matchers::header("range", "bytes=7-21"))
+        .respond_with(
+            ResponseTemplate::new(206)
+                .insert_header("content-range", "bytes 7-21/40")
+                .set_body_string("##[error]boom\n"),
+        )
         .mount(&storage)
         .await;
     let log = transport(&api)
-        .job_log("o", "r", 7, &with_token())
+        .job_log_range("o", "r", 7, 7..22, &with_token())
         .await
         .expect("log");
-    assert_eq!(&log[..], b"line 1\n##[error]boom\n");
+    assert_eq!(
+        (log.start, &log.bytes[..], log.total),
+        (7, &b"##[error]boom\n"[..], 40)
+    );
     let api_calls = api.received_requests().await.expect("recorded");
     assert!(
         api_calls[0].headers.contains_key("authorization"),

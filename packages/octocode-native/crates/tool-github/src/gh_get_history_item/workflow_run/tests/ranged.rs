@@ -197,8 +197,8 @@ fn rebuilt(pages: &[Value]) -> String {
 }
 
 /// Failed jobs lead the page, wherever GitHub lists them: a run whose only
-/// failure is its 150th job shows it first, with its log, and the count
-/// stays every job's.
+/// failure is its 150th job shows it first, with the read of its log, and
+/// the count stays every job's.
 #[tokio::test]
 async fn failed_jobs_lead_the_jobs_page_across_provider_pages() {
     let server = MockServer::start().await;
@@ -219,7 +219,9 @@ async fn failed_jobs_lead_the_jobs_page_across_provider_pages() {
     assert_eq!(data["jobCount"], 150);
     let listed = data["jobs"].as_array().expect("jobs");
     assert_eq!(listed[0]["jobId"], 12, "{}", listed[0]);
-    assert_eq!(listed[0]["log"], log.shown);
+    let job = listed[0]["next"]["log"]["input"]["queries"][0].clone();
+    assert_eq!(job["jobId"], 12, "{}", listed[0]);
+    assert_eq!(read(&server, job, 8_000, 4 << 20).await["log"], log.shown);
     assert_eq!(listed[1]["jobId"], 100, "the rest keep GitHub's order");
     assert!(listed[1..].iter().all(|job| job["conclusion"] == "success"));
 }
@@ -290,14 +292,16 @@ async fn the_first_window_ends_at_the_failure_and_the_walk_reads_each_char_once(
     lines.extend((0..300).map(|n| format!("[command]/usr/bin/git config --unset key{n}")));
     let log = Log::of(&lines);
     mount(&server, &[job(12, "failure")], &log.raw).await;
-    let first = read(
+    let run = read(
         &server,
         json!({"operation": "workflowRun", "owner": "o", "repo": "r", "runId": 5}),
         2_000,
         4 << 20,
     )
     .await;
-    let tail = first["jobs"][0]["log"].as_str().expect("tail");
+    let job = run["jobs"][0]["next"]["log"]["input"]["queries"][0].clone();
+    let first = read(&server, job, 2_000, 4 << 20).await;
+    let tail = first["log"].as_str().expect("tail");
     assert!(
         tail.ends_with("##[error]Process completed with exit code 1.\n"),
         "{tail}"

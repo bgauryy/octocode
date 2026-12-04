@@ -1,6 +1,6 @@
 //! Saved pages bind the complete request and security boundary; lost storage never silently reacquires evidence.
 
-use super::{line_count, lines};
+use super::{calls, display_query, line_count, lines};
 use crate::support::{self, Run as _, Workspace};
 use octocode_contract_types::ErrorCode;
 use octocode_test_support::json_fixture;
@@ -105,13 +105,13 @@ async fn failed_snapshot_retention_returns_complete_result_without_display_next(
     std::fs::write(workspace.home.join("tmp/response-pages"), "block directory")
         .expect("blocked cache");
     let runtime = workspace.runtime(&[("OCTOCODE_STORAGE_MODE", "persistent".into())]);
-    let file = workspace.write("saved.txt", lines("all-evidence"));
+    let file = workspace.write("saved.ts", calls("all-evidence"));
     let response = runtime
         .run(
             "fallback".into(),
-            "localSearch".into(),
+            "astSearch".into(),
             json!({
-                "queries":[{"path":file,"matchString":["needle"]}],
+                "queries":[display_query(&file)],
                 "responseChars":800
             }),
         )

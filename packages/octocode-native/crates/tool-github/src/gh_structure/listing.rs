@@ -411,7 +411,8 @@ pub(super) fn uncounted_folders(page: &[TreeEntry], counts: &FolderCounts) -> us
 
 /// The folders above a repository path, deepest last: `a/b/c` → `a`, `a/b`.
 fn folders_above(path: &str) -> impl Iterator<Item = &str> {
-    path.match_indices('/').map(move |(at, _)| &path[..at])
+    path.match_indices('/')
+        .filter_map(move |(at, _)| path.get(..at))
 }
 
 /// One entry in the structureSearch form: a file its size, a folder a

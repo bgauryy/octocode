@@ -25,6 +25,11 @@ fn localsearch_emits_structured_results() {
     // matchOnly with one literal term omits a value equal to that term; the
     // span is its line and column.
     let span = &data["files"][0]["matches"][0];
+    // A hit string reads back as its row.
+    let span = &span
+        .as_str()
+        .and_then(octocode_runtime_base::response::symbol_outline::hit_row)
+        .unwrap_or_else(|| span.clone());
     assert!(span.get("value").is_none(), "{data}");
     assert_eq!(
         (span["line"].as_u64(), span["column"].as_u64()),

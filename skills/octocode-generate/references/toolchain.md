@@ -4,7 +4,7 @@ Load when choosing lint, format, typecheck, test, build, hooks or CI; the JavaSc
 
 ## Gates per ecosystem
 
-`verify-project.mjs` derives these gates; CI runs the same commands. A gate the project lacks is `missing` with a `hint`: add it rather than skip it.
+`verify-project.mjs` derives these gates; CI runs the same commands. Follow [build quality](build-quality.md) to inspect their actual coverage, bundling and runtime proof: an inferred gate name does not prove scope. A gate the project lacks is `missing` with a `hint`: add it rather than skip it.
 
 | Stack (marker) | format | lint | typecheck | test | build | Template |
 |---|---|---|---|---|---|---|

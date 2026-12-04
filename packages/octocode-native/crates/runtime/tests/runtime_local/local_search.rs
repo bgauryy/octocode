@@ -10,7 +10,7 @@ async fn literal_and_regex_matchers_have_explicit_distinct_semantics() {
     for (engine, expected) in [("literal", vec![1, 3]), ("rust", vec![1, 2, 3, 4, 5])] {
         let found=call(&runtime,"localSearch",json!({"path":workspace.workspace,"matchString":["a.c","x|y"],"regexEngine":engine,"contextLines":{"before":0,"after":0}})).await.expect("search");
         assert_eq!(row_status(&found), "success");
-        let lines = row_data(&found)["files"][0]["matches"]
+        let lines = crate::support::hit_objects(row_data(&found))["files"][0]["matches"]
             .as_array()
             .expect("matches")
             .iter()
@@ -129,6 +129,7 @@ async fn long_unicode_lines_show_a_window_around_the_hit_and_lead_to_the_whole_l
                 .into_value()
         };
         checks::assert_output_contract("localSearch", &output);
+        let output = crate::support::hit_objects(&output);
         assert!(output.get("next").is_none(), "MCP={mcp}: one page");
         let rows = output["results"].as_array().expect("rows");
         assert_eq!(rows.len(), 1);
@@ -228,7 +229,7 @@ async fn a_decoded_source_read_preserves_the_hit_and_hides_only_its_secret() {
             found.structured_content
         );
         assert_eq!(row_data(&found)["matchCount"], 1);
-        let data = row_data(&found);
+        let data = &crate::support::hit_objects(row_data(&found));
         assert!(data.get("related").is_none(), "{data}");
         let hit = &data["files"][0];
         let end = hit["matches"][0]["line"].as_u64().expect("hit line");

@@ -616,7 +616,7 @@ fn a_rows_echo_chars_are_what_its_published_row_loses() {
         ),
     ] {
         let mut published = json!({"results": [{"index": 0, "data": data.clone()}]});
-        drop_echoes(tool, &mut published, &[query.clone()], &[0]);
+        drop_echoes(tool, &mut published, std::slice::from_ref(&query), &[0]);
         let kept = &published["results"][0]["data"];
         assert_ne!(kept, &data);
         assert_eq!(

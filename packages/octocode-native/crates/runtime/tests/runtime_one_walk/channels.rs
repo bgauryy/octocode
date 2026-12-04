@@ -108,7 +108,9 @@ fn hits(pages: &[Value]) -> Vec<(u64, String, u64)> {
                 if std::mem::take(&mut continued) {
                     continue;
                 }
-                let line = hit["line"].as_u64().expect("hit line");
+                let line = crate::support::hit_object(hit)["line"]
+                    .as_u64()
+                    .expect("hit line");
                 found.push((
                     index,
                     file["path"].as_str().unwrap_or_default().to_owned(),

@@ -39,6 +39,8 @@ Search for literal text or a regular expression. Pass the returned path and line
 {"queries":[{"path":"README.md","matchString":["Octocode"]}]}
 ```
 
+Each hit is one string, `<line>\t<text>` with its tags (`in N` names the enclosing declaration in the file's `declarations`, `col N` the hit's column): [hit rows](TOOL_DATA_CONTRACT.md#read-content). Page 1 states `matchCount` and `matchedFiles` when its scan covered the scope; on a larger scope it states `filesScanned` and a `related` `countMatches` call, and the walk's last page states the totals.
+
 To find the files a question is about, `view: "relevance"` (experimental) ranks whole files by BM25 over the words of `matchString`, with identifiers split at case changes, `_` and `-`, and comments counted. Each file states its score, each word's share of it and its best lines. The ranking is lexical, not embeddings, and the same files always come back in the same order, with ties sorted by path.
 
 ```json
@@ -97,7 +99,7 @@ Find a repository by keyword or list an owner's repositories. Use the returned `
 
 ### `ghSearchCode`
 
-Search GitHub's default-branch index. A requested `ref` checks indexed candidates at that revision. For files unique to another branch, browse that branch with `ghStructure`. Paths in `alsoAt` share the displayed matches. GitHub allows 10 code searches a minute; a file `path` in one repository is read directly and spends none. GitHub code search has no OR, so `matchString` (literal alternatives, any one of them beside every keyword) runs one search per alternative and extension, merged and deduplicated. `include`, `exclude` and `testCode` filter hits by path with the local tools' glob rule and test-path convention; a page they thin is refilled from the next page while search quota remains, and the reply counts what each filter left out. Page 1 of a walk over several pages states GitHub's own count in `reportedFiles`; a row cut to fit the window states every hit's line number in `matchedLines`.
+Search GitHub's default-branch index. A requested `ref` checks indexed candidates at that revision. For files unique to another branch, browse that branch with `ghStructure`. Paths in `alsoAt` share the displayed matches. GitHub allows 10 code searches a minute. Terms inside one known file are one `ghGetFileContent` read with several `matchString` patterns, not a search. GitHub code search has no OR, so `matchString` (literal alternatives, any one of them beside every keyword) runs one search per alternative and extension, merged and deduplicated. `include`, `exclude` and `testCode` filter hits by path with the local tools' glob rule and test-path convention; a page they thin is refilled from the next page while search quota remains, and the reply counts what each filter left out. Page 1 of a walk over several pages states GitHub's own count in `reportedFiles`; a row cut to fit the window states every hit's line number in `matchedLines`. A line over 4 KB is listed as windows around its hits, each ending `(col N)`, N the hit's column.
 
 ### `ghStructure`
 
@@ -115,6 +117,8 @@ Find commits, pull requests and issues. This request finds commits that changed 
 {"queries":[{"operation":"commit","owner":"octocat","repo":"Hello-World","path":"README"}]}
 ```
 
+Each row is one line: the pull request or issue number, commit SHA or run id, its date and author, one token per further fact, then the title after the first `: ` ([history rows](TOOL_DATA_CONTRACT.md#read-content)).
+
 `workflowRun` lists a repository's GitHub Actions runs, newest first, filtered by `workflow` (a file name such as `ci.yml`, or an id), branch (`filters.headRef`), event, status or conclusion, head commit and creation date. `codeScanningAlert` and `dependabotAlert` list security alerts; GitHub serves them only to a token with the `security_events` (or `repo`) scope whose account can see the repository's alerts, and a refusal names what is missing rather than reading as no alerts.
 
 `diff` finds the commits that added or removed `matchString` in a file, like `git log -S`: the history is read from a [clone store](#ghclonerepo), so it needs what `ghCloneRepo` needs. The reply states the commit, path and number of commits searched; a `next` call continues the same walk.
@@ -125,9 +129,9 @@ Find commits, pull requests and issues. This request finds commits that changed 
 
 ### `ghGetHistoryItem`
 
-Read a commit, pull request or issue, or compare two refs. Start with a summary and follow the returned call for the patch, files or discussion you need. Use `octocode-mcp schema ghGetHistoryItem --select operation=commit` for the sections available on a commit.
+Read a commit, pull request or issue, or compare two refs. Start with a summary and follow the returned call for the patch, files or discussion you need. Use `octocode-mcp schema ghGetHistoryItem --select operation=commit` for the sections available on a commit. `sections: ["hunks"]` lists each changed file with one line per `@@` hunk header and no patch text, to pick the patch to read; `include` narrows the files (on a comparison, also the commits that touch one). A read that asks for several sections continues all of them through the one top-level `next`; a `next.<section>` left on a row reads a section the request did not ask for.
 
-`workflowRun` reads one Actions run by its `runId`: its jobs with their steps, and each failed job's log from its end. A job's `next.log` call reads the text before the window shown; `jobId` reads one job's log.
+`workflowRun` reads one Actions run by its `runId`: its jobs with their steps, failed first, and no log. A failed job's `next.log` call reads its log, the first window ending at the failure (`##[error]`), without ANSI escapes or timestamps; `jobId` reads one job's log.
 
 ### `ghCloneRepo`
 

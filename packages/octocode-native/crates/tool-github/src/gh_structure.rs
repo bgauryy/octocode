@@ -394,9 +394,11 @@ impl Scope {
         };
         let below = self.below(path);
         exclude.matches(below, is_dir)
-            || below
-                .match_indices('/')
-                .any(|(at, _)| exclude.matches(&below[..at], true))
+            || below.match_indices('/').any(|(at, _)| {
+                below
+                    .get(..at)
+                    .is_some_and(|above| exclude.matches(above, true))
+            })
     }
 
     /// Whether `testCode` keeps the entry at `path` (repo-relative): a

@@ -1,6 +1,6 @@
 # Research with Octocode and the web
 
-Load before writing the plan, and when a scaffold, install or gate fails. The catalogs name each row's docs as `owner/repo/path` or a URL (rows verified on 2026-11-26). Re-read that source at the current release before trusting a flag, then cite the finding in the plan's Evidence table as `owner/repo@commitSha:path:line` or a URL. Save longer notes to the project's `context/research.md`.
+Load after requirements validation, before starter selection and planning, and when a scaffold, install or gate fails. The catalogs name docs as `owner/repo/path` or a URL (rows verified on 2026-11-26). Re-read the selected release before trusting a flag; cite deciding evidence in the PRD or plan as `owner/repo@commitSha:path:line` or a URL. Save longer notes to `context/research.md`. For local wiring, consumers and gate coverage, follow the [Octocode quality loop](octocode-quality.md).
 
 A preset the user accepted needs steps 1–3 and 6–7. A new SDK or an unusual feature adds steps 4–5, a jump from a version you know adds step 8, and a failure uses [the failure table](#when-something-fails).
 
@@ -10,7 +10,9 @@ A preset the user accepted needs steps 1–3 and 6–7. A new SDK or an unusual 
 | Web | Docs that live only on a website, provider comparisons, pricing and limits, announcements newer than a release | The host's web search; read a page with `clasify` `source:{"url":…}` and its `next.read`, or the host's fetch tool |
 | Brainstorm | An open idea, or several viable stacks with no deciding constraint | The `octocode-brainstorming` skill when installed: options, then evidence for and against each |
 
-Use the Octocode MCP tools when they are listed. Otherwise the CLI takes the same input: `npx -y octocode-mcp <tool> '{"queries":[…]}'`. GitHub tools need a sign-in (`npx -y octocode-mcp auth login`); `npx -y octocode-mcp auth status` shows it. Batch independent lookups (up to 5 queries in one call). Follow every reply's `next` before citing.
+For interface decisions, use [design resources](design-resources.md); for web navigation, SEO and performance, [web quality](web-quality.md); for reactive data and cache behavior, [state and caching](state-and-caching.md). Read the applicable official guidance at the selected version, and connect the finding to a user journey and a check.
+
+Use the Octocode MCP tools when listed, otherwise an already installed and authorized CLI: `octocode-mcp <tool> '{"queries":[…]}'`. `octocode-mcp auth status` checks its existing GitHub sign-in. If tools or authentication are unavailable, continue with the host's read-only GitHub/web tools and record the gap. Put any proposed bootstrap, installation or sign-in in the plan; do not run `npx` downloads or start authentication merely to research before approval. Batch independent lookups (up to 5 queries in one call). Follow every reply's `next` before citing.
 
 ## Recipe
 
@@ -18,7 +20,7 @@ Use the Octocode MCP tools when they are listed. Otherwise the CLI takes the sam
 |---|---|---|
 | 1. Resolve the scaffolder and framework | `artifactSearch` `{"operation":"resolve","ecosystem":"npm","packageName":"create-next-app"}` (ecosystems: npm, pypi, crates, maven, nuget, go, packagist, rubygems) | Version, source `owner/repo`, release `ref` |
 | 2. Read the current command | `ghGetFileContent` on the row's docs path at that `ref`, with `matchString` on the command name; for exact flags, the CLI's argument parser in the same repository. A doc that lives only on a website: the Web mode above | The non-interactive command, what it sets up, any prompt it still shows |
-| 3. Read the generated template | `ghStructure` `tree` of the template folder at the `ref`, then `ghGetFileContent` on its manifest and config files | Scripts, lint and test tooling, files the skill's templates must not duplicate |
+| 3. Compare candidate starters | `ghStructure` at each candidate's `ref`, then `ghGetFileContent` on required-feature implementation, manifests, lockfiles, license, hooks, lint/type/test/build config and CI | PRD features present/adapt/missing, service requirements, quality gaps and adaptation cost; files the skill's templates must not duplicate |
 | 4. Find the closest official example | `ghStructure` `tree` of the framework's `examples/` folder, or `ghSearchCode` with the framework's `owner` and a feature term (`betterAuth`, `drizzle`, `expo-router`) | Integration code to follow, at the version you install |
 | 5. Community reference apps, only for a feature no official example covers | `ghSearchRepo` with `keywords`, `filters.pushedAt.from` (recent), `sort:{"by":"stars"}`; then `ghStructure` on the best hit | A maintained app on the same major versions |
 | 6. Dependency trust | After `check-versions.mjs`: `securityCheck` `{"operation":"package","ecosystem":"npm","packageName":"<name>","version":"<resolved>"}` for each runtime dependency (ecosystems npm, pypi, crates, maven, nuget, go, packagist, rubygems, Pub, Hex, SwiftURL; `GitHub Actions` for workflow actions) | Advisories and `upgradeTo`. `affected:false` means none known to OSV, not proven safe |

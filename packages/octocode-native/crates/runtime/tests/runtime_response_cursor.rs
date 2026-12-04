@@ -12,6 +12,33 @@ fn source() -> String {
         .collect()
 }
 
+/// Rendered characters a match of [`calls`] takes at most.
+const CALL_HIT_CHARS: usize = 80;
+
+/// The texts [`calls`] captures, one a call: as many as one astSearch
+/// result holds whole.
+fn captured_texts() -> Vec<String> {
+    (0..support::hits_in_one_window(CALL_HIT_CHARS))
+        .map(|index| format!("needle captured {index:03}"))
+        .collect()
+}
+
+/// [`captured_texts`] as calls, `capture("needle captured <n>");`: one
+/// astSearch result holds them whole and is cut into display pages, which a
+/// persistent store keeps. (A localSearch walk reads each page live from
+/// its source and saves no display page.)
+fn calls() -> String {
+    captured_texts()
+        .iter()
+        .map(|text| format!("capture(\"{text}\");\n"))
+        .collect()
+}
+
+/// The astSearch query matching every call of a [`calls`] file at `path`.
+fn display_query(path: &std::path::Path) -> Value {
+    json!({"operation":"match","path":path,"rule":{"pattern":"capture($A)"}})
+}
+
 /// The MCP pages of `input`, each requested with only the previous page's
 /// cursor. Asserts every continuation is the cursor alone and canonical,
 /// and the last page ends the walk.
@@ -96,14 +123,14 @@ async fn mcp_walks_every_captured_line_following_only_the_cursor() {
 #[tokio::test]
 async fn the_cursor_walks_saved_pages_across_persistent_restarts() {
     let workspace = Workspace::new();
-    let file = workspace.write("cursor.txt", source());
+    let file = workspace.write("cursor.ts", calls());
     let env = [("OCTOCODE_STORAGE_MODE", "persistent".into())];
-    let queries = json!([{"path": file, "matchString": ["needle"]}]);
+    let queries = json!([display_query(&file)]);
     let runtime = workspace.runtime(&env);
     let first = runtime
         .run_mcp(
             "first".into(),
-            "localSearch".into(),
+            "astSearch".into(),
             json!({"queries": queries, "responseChars": 900}),
         )
         .await
@@ -123,7 +150,7 @@ async fn the_cursor_walks_saved_pages_across_persistent_restarts() {
         let page = runtime
             .run_mcp(
                 "later".into(),
-                "localSearch".into(),
+                "astSearch".into(),
                 pagination["next"]["input"].clone(),
             )
             .await
@@ -134,7 +161,7 @@ async fn the_cursor_walks_saved_pages_across_persistent_restarts() {
         assert_eq!(pagination["replayed"], true, "{pagination}");
     }
     seen.sort();
-    let expected: Vec<String> = source().lines().map(str::to_owned).collect();
+    let expected = captured_texts();
     assert_eq!(seen.len(), expected.len(), "{seen:?}");
     for (seen, line) in seen.iter().zip(&expected) {
         assert!(seen.contains(line.as_str()), "{seen} / {line}");
@@ -260,13 +287,13 @@ async fn later_pages(
 #[tokio::test]
 async fn a_page_size_beside_a_cursor_reads_the_same_pages_and_says_so() {
     let workspace = Workspace::new();
-    let file = workspace.write("captured.txt", source());
+    let file = workspace.write("captured.ts", calls());
     let issued = 1200;
-    let start = json!({"queries":[{"path":file,"matchString":["needle"]}],"responseChars":issued});
+    let start = json!({"queries":[display_query(&file)],"responseChars":issued});
     for evicted in [false, true] {
         let alone = later_pages(
             &workspace,
-            "localSearch",
+            "astSearch",
             &start,
             &json!({}),
             evicted.then_some(0),
@@ -280,7 +307,7 @@ async fn a_page_size_beside_a_cursor_reads_the_same_pages_and_says_so() {
         for size in [60_000, issued, 300] {
             let sized = later_pages(
                 &workspace,
-                "localSearch",
+                "astSearch",
                 &start,
                 &json!({"responseChars": size}),
                 evicted.then_some(0),
@@ -321,20 +348,22 @@ async fn a_page_size_beside_a_cursor_reads_the_same_pages_and_says_so() {
 /// including the original repair notes and space reserved for rejected rows.
 async fn repaired_pages_after_eviction(repair: bool, rejected: bool) {
     let workspace = Workspace::new();
-    let file = workspace.write("captured.txt", source());
-    let mut row = json!({"path":file,"matchString":["needle"]});
+    let file = workspace.write("captured.ts", calls());
+    let mut row = display_query(&file);
     if repair {
-        row["limit"] = json!(LINES.to_string());
+        row["limit"] = json!(captured_texts().len().to_string());
     }
     let mut queries = vec![row];
     if rejected {
-        queries.insert(0, json!({"path":file,"matchString":["needle"],"offset":1}));
+        let mut bogus = display_query(&file);
+        bogus["offset"] = json!(1);
+        queries.insert(0, bogus);
     }
     let start = json!({"queries":queries,"responseChars":1200});
-    let retained = later_pages(&workspace, "localSearch", &start, &json!({}), None).await;
+    let retained = later_pages(&workspace, "astSearch", &start, &json!({}), None).await;
     assert!(retained.len() > 1, "the fixture spans response pages");
     for after in [0, 1] {
-        let rerun = later_pages(&workspace, "localSearch", &start, &json!({}), Some(after)).await;
+        let rerun = later_pages(&workspace, "astSearch", &start, &json!({}), Some(after)).await;
         assert_eq!(
             rerun, retained,
             "eviction preserves complete result rows and warnings on the same page"
@@ -343,7 +372,7 @@ async fn repaired_pages_after_eviction(repair: bool, rejected: bool) {
     if repair {
         let sized = later_pages(
             &workspace,
-            "localSearch",
+            "astSearch",
             &start,
             &json_fixture(r#"{"responseChars": 60000}"#),
             Some(1),
@@ -433,15 +462,17 @@ async fn mixed_read_response_pages_survive_eviction() {
 #[tokio::test]
 async fn a_repaired_response_still_refuses_changed_source_after_eviction() {
     let workspace = Workspace::new();
-    let file = workspace.write("captured.txt", source());
+    let file = workspace.write("captured.ts", calls());
     let env = [("OCTOCODE_STORAGE_MODE", "persistent".into())];
     let runtime = workspace.runtime(&env);
+    let mut row = display_query(&file);
+    row["limit"] = json!(captured_texts().len().to_string());
     let first = runtime
         .run(
             "first".into(),
-            "localSearch".into(),
+            "astSearch".into(),
             json!({
-                "queries":[{"path":file,"matchString":["needle"],"limit":LINES.to_string()}],
+                "queries":[row],
                 "responseChars":1200
             }),
         )
@@ -457,10 +488,10 @@ async fn a_repaired_response_still_refuses_changed_source_after_eviction() {
     {
         std::fs::remove_file(entry.path()).unwrap();
     }
-    std::fs::write(file, source().replace("captured 007", "changed 007")).unwrap();
+    std::fs::write(file, calls().replace("captured 007", "changed 007")).unwrap();
     let runtime = workspace.runtime(&env);
     let error = runtime
-        .run("changed".into(), "localSearch".into(), next)
+        .run("changed".into(), "astSearch".into(), next)
         .await
         .expect_err("changed evidence is not replayed");
     assert_eq!(

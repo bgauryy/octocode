@@ -666,3 +666,60 @@ async fn a_listing_of_a_submodule_or_symlink_leads_to_its_content() {
         "{next}"
     );
 }
+
+/// A listing GitHub answers no recursive tree for walks folder by folder,
+/// and a folder whose whole subtree that walk read has a known count: an
+/// empty folder states `(0)`, never that its count is unknown. A folder
+/// below the depth was not read, so its count stays unknown and the page
+/// says so for it alone.
+#[tokio::test]
+async fn a_folder_walk_states_the_count_of_every_folder_it_read_whole() {
+    let server = server().await;
+    let entry = |path: &str, kind: &str| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        json!({"name": name, "path": path, "type": kind, "size": 3})
+    };
+    let folders = [
+        ("", json!([entry("docs", "dir"), entry("src", "dir")])),
+        ("docs", json!([])),
+        (
+            "src",
+            json!([entry("src/a.rs", "file"), entry("src/deep", "dir")]),
+        ),
+        ("src/deep", json!([entry("src/deep/b.rs", "file")])),
+    ];
+    for (dir, entries) in &folders {
+        mount_folder_tree(&server, "/api/v3/repos/a/b", SHA, dir, entries).await;
+    }
+    let listed = |depth: u64| {
+        let server = &server;
+        async move {
+            list(
+                server,
+                json!({"operation": "tree", "owner": "a", "repo": "b", "ref": SHA, "maxDepth": depth}),
+            )
+            .await
+            .expect("listing")
+            .data
+        }
+    };
+    // Every level read: each folder's count is known, the empty one's 0.
+    let data = listed(3).await;
+    assert!(
+        listed_paths(&data).contains(&"docs/ (0)".to_owned()),
+        "{data}"
+    );
+    assert!(data.get("warnings").is_none(), "{data}");
+    // `src/deep` is past the depth: unread, so `src/deep` and `src` above it
+    // state no count; `docs` was read whole.
+    let data = listed(2).await;
+    let paths = listed_paths(&data);
+    assert!(paths.contains(&"docs/ (0)".to_owned()), "{data}");
+    assert!(paths.contains(&"src/deep/".to_owned()), "{data}");
+    assert!(
+        data["warnings"]
+            .to_string()
+            .contains("1 folder(s) listed without (n)"),
+        "{data}"
+    );
+}

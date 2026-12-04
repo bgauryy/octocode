@@ -1,6 +1,8 @@
 //! Pull request continuations: identity-only headers, pinned heads, merge state, verbatim views and file-page grids.
 
-use super::{SHA, mount_file_batches, mount_pr, numbered, pr, raw_patch, rest_file, run};
+use super::{
+    SHA, mount_file_batches, mount_pr, numbered, pr, raw_patch, rest_file, run, run_with_exit,
+};
 use crate::support::{self, Run as _};
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};

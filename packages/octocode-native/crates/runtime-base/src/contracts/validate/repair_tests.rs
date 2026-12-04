@@ -1614,6 +1614,25 @@ fn a_refused_text_is_shown_repaired_by_its_own_constraint() {
     assert_eq!(shown["extensions"], json!(["js", "ts"]), "{shown}");
 }
 
+/// A repair example never invents a value: the constraint may trim refused
+/// characters off the ends of the text sent, never out of its middle (a
+/// name "Jun Yang" is not the login "JunYang").
+#[test]
+fn a_refused_text_is_never_repaired_by_removing_its_inner_characters() {
+    let shown = shown_example(
+        "ghSearchHistory",
+        json!({"operation": "pullRequest", "owner": "cli", "repo": "cli",
+            "filters": {"author": "Jun Yang"}}),
+    );
+    assert_ne!(shown["filters"]["author"], "JunYang", "{shown}");
+    let trimmed = shown_example(
+        "ghSearchHistory",
+        json!({"operation": "pullRequest", "owner": "cli", "repo": "cli",
+            "filters": {"author": " octocat "}}),
+    );
+    assert_eq!(trimmed["filters"]["author"], "octocat", "{trimmed}");
+}
+
 /// A value outside an enum that names a boolean sibling of the same object
 /// (`state: "merged"` and `isMerged`) is shown as that sibling, true, with
 /// the refused field left out.

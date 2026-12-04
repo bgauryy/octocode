@@ -135,6 +135,23 @@ async fn github_tree_materialize_with_unwritten_folders_is_not_complete() {
         })))
         .mount(&server)
         .await;
+    // GitHub answers the commit's recursive tree on the first call, as it
+    // does for any commit that exists: a continuation replays the answers
+    // the call that issued it saw (a not-found among them), so the
+    // expansion reads this same tree without asking again.
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v3/repos/a/b/git/trees/{sha}")))
+        .and(query_param("recursive", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"sha":sha,"truncated":false,"tree":[
+                {"path":"one.rs","type":"blob","mode":"100644","sha":"a".repeat(40)},
+                {"path":"router","type":"tree","mode":"040000","sha":"b".repeat(40)},
+                {"path":"router/inside.rs","type":"blob","mode":"100644","sha":"c".repeat(40)}
+            ]}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
     let workspace = Workspace::new();
     let runtime = workspace.runtime(&[("GITHUB_API_URL", format!("{}/api/v3", server.uri()))]);
     let outcome = call(
@@ -173,19 +190,6 @@ async fn github_tree_materialize_with_unwritten_folders_is_not_complete() {
     let deeper = &data["next"]["expandDepth"];
     assert_eq!(deeper["tool"], "ghStructure", "{data}");
     assert!(deeper["input"]["cursor"].is_string(), "{data}");
-    Mock::given(method("GET"))
-        .and(path(format!("/api/v3/repos/a/b/git/trees/{sha}")))
-        .and(query_param("recursive", "1"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(
-            json!({"sha":sha,"truncated":false,"tree":[
-                {"path":"one.rs","type":"blob","mode":"100644","sha":"a".repeat(40)},
-                {"path":"router","type":"tree","mode":"040000","sha":"b".repeat(40)},
-                {"path":"router/inside.rs","type":"blob","mode":"100644","sha":"c".repeat(40)}
-            ]}),
-        ))
-        .expect(1)
-        .mount(&server)
-        .await;
     Mock::given(method("GET"))
         .and(path("/api/v3/repos/a/b/contents/router%2Finside.rs"))
         .and(query_param("ref",sha))
