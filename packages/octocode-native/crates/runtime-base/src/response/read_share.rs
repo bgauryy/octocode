@@ -116,7 +116,20 @@ pub fn published_chars(row: &Value) -> Published {
             .numbered_text_units
             .unwrap_or_else(|| string_body_units(content));
         let mut skeleton = serde_json::Map::with_capacity(map.len());
+        // What the row leads with rides in its `content` once published,
+        // ahead of its lines behind one gap line; the key never publishes
+        // (`numbered::number_read_row`).
+        let mut lead = 0;
         for (key, value) in map {
+            if key == super::numbered::OUTLINE {
+                if let Some(outline) = value.as_str() {
+                    lead = string_body_units(outline) + string_body_units(super::numbered::GAP);
+                    if !outline.is_empty() && !outline.ends_with('\n') {
+                        lead += string_body_units("\n");
+                    }
+                }
+                continue;
+            }
             if measure.drop_source_line_ranges && key == "sourceLineRanges" {
                 continue;
             }
@@ -137,6 +150,7 @@ pub fn published_chars(row: &Value) -> Published {
         let data = &mut staged["results"][0]["data"];
         as_cursors(data);
         let walk = extract_linear_walk_chars(data);
+        let text = text + lead;
         return Published {
             row: utf16_units(data).unwrap_or(0) + text + walk,
             text,

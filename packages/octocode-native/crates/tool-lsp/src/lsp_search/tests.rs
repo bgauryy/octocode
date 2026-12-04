@@ -25,6 +25,7 @@ mod continuations;
 mod diagnostics;
 mod directory_roots;
 mod empty_rows;
+mod enclosing;
 mod failures;
 mod fixtures;
 mod hierarchy;

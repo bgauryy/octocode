@@ -1,8 +1,9 @@
-//! One search, one request: whatever the caller's `limit` and page, and in
-//! whatever order its ANDed terms come, a search asks GitHub for the same
-//! provider page (one fixed size, its terms in one order), so every repeat
-//! shares one saved answer; each caller page is cut from it locally and
-//! holds exactly the rows GitHub's own `page`/`per_page` would answer.
+//! A search's ANDed terms reach GitHub in one order, so the same search in
+//! any order is one request and an identical repeat sends nothing. A code
+//! search asks GitHub's largest page whatever the caller's `limit` and page:
+//! every one shares its request. A repository, issue or commit search asks
+//! for the page its caller needs. Each caller page holds exactly the rows
+//! GitHub's own `page`/`per_page` would answer.
 use super::*;
 use crate::tests::saved_answers::Memory;
 use wiremock::Request;
@@ -146,60 +147,98 @@ fn orders() -> Vec<String> {
     .collect()
 }
 
+/// A server ranking [`MATCHES`] rows on `kind`'s route, and a transport to
+/// it that keeps answers.
+async fn ranking(kind: Kind) -> (MockServer, GitHubTransport) {
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path(kind.route()))
+        .respond_with(ranked)
+        .mount(&server)
+        .await;
+    let (mut transport, _) = executor_transport(&server, GitHubBudget::relaxed(), short_retry());
+    transport.set_saved_answers(Some(Arc::new(Memory::default())));
+    (server, transport)
+}
+
+/// A query parameter of `request`.
+fn shape(request: &Request, name: &str) -> Option<String> {
+    request
+        .url
+        .query_pairs()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
+}
+
+/// A code search reads one provider page size for every `limit`, page and
+/// term order: each provider page is asked once.
 #[tokio::test]
-async fn every_limit_page_and_term_order_shares_one_request() {
-    for kind in Kind::ALL {
-        let server = MockServer::builder().start().await;
-        Mock::given(method("GET"))
-            .and(path(kind.route()))
-            .respond_with(ranked)
-            .mount(&server)
-            .await;
-        let (mut transport, _) =
-            executor_transport(&server, GitHubBudget::relaxed(), short_retry());
-        transport.set_saved_answers(Some(Arc::new(Memory::default())));
-        for query in orders() {
-            for per_page in [1, 7, 10, 30, 50, 99, 100] {
-                for page in [1, 2] {
-                    let start = (page - 1) * per_page;
-                    let expected = (start..(start + per_page).min(MATCHES))
-                        .map(row)
-                        .collect::<Vec<_>>();
-                    assert_eq!(
-                        kind.rows(&transport, &query, page, per_page).await,
-                        expected,
-                        "{kind:?} {query} page {page} of {per_page}: GitHub's own rows"
-                    );
-                }
+async fn every_limit_page_and_term_order_of_a_code_search_shares_one_request() {
+    let kind = Kind::Code;
+    let (server, transport) = ranking(kind).await;
+    for query in orders() {
+        for per_page in [1, 7, 10, 30, 50, 99, 100] {
+            for page in [1, 2] {
+                let start = (page - 1) * per_page;
+                let expected = (start..(start + per_page).min(MATCHES))
+                    .map(row)
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    kind.rows(&transport, &query, page, per_page).await,
+                    expected,
+                    "{kind:?} {query} page {page} of {per_page}: GitHub's own rows"
+                );
             }
         }
-        let asked = server.received_requests().await.expect("recorded");
-        let shape = |request: &Request, name: &str| {
-            request
-                .url
-                .query_pairs()
-                .find(|(key, _)| key == name)
-                .map(|(_, value)| value.into_owned())
-        };
-        let first = &asked[0];
-        let mut pages = Vec::new();
-        for request in &asked {
-            assert_eq!(
-                shape(request, "q"),
-                shape(first, "q"),
-                "{kind:?}: one order of the terms"
-            );
-            assert_eq!(
-                shape(request, "per_page"),
-                shape(first, "per_page"),
-                "{kind:?}: one provider page size whatever the limit"
-            );
-            let page = shape(request, "page");
-            assert!(
-                !pages.contains(&page),
-                "{kind:?}: provider page {page:?} asked twice"
-            );
-            pages.push(page);
+    }
+    let asked = server.received_requests().await.expect("recorded");
+    let first = &asked[0];
+    let mut pages = Vec::new();
+    for request in &asked {
+        assert_eq!(
+            shape(request, "q"),
+            shape(first, "q"),
+            "{kind:?}: one order of the terms"
+        );
+        assert_eq!(
+            shape(request, "per_page"),
+            shape(first, "per_page"),
+            "{kind:?}: one provider page size whatever the limit"
+        );
+        let page = shape(request, "page");
+        assert!(
+            !pages.contains(&page),
+            "{kind:?}: provider page {page:?} asked twice"
+        );
+        pages.push(page);
+    }
+}
+
+/// A repository, issue or commit search's first page asks GitHub for the
+/// page its caller needs (`per_page` = the limit), in one order of its terms
+/// however they came: every order and every identical repeat is answered by
+/// that one request. Every kind lists GitHub's own rows.
+#[tokio::test]
+async fn other_searches_ask_the_page_they_need_once_for_every_term_order() {
+    for kind in Kind::ALL {
+        for per_page in [7, 30] {
+            let (server, transport) = ranking(kind).await;
+            for query in orders().iter().chain(orders().iter()) {
+                assert_eq!(
+                    kind.rows(&transport, query, 1, per_page).await,
+                    (0..per_page).map(row).collect::<Vec<_>>(),
+                    "{kind:?} {query} at {per_page}: GitHub's own rows"
+                );
+            }
+            let asked = server.received_requests().await.expect("recorded");
+            assert_eq!(asked.len(), 1, "{kind:?} at {per_page}: one request");
+            if !matches!(kind, Kind::Code) {
+                assert_eq!(
+                    shape(&asked[0], "per_page"),
+                    Some(per_page.to_string()),
+                    "{kind:?}: the page its caller needs"
+                );
+            }
         }
     }
 }

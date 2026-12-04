@@ -200,7 +200,8 @@ pub(super) fn recovered_bodies_notice(bodies: &NamedBodies) -> Option<String> {
 }
 
 /// The warning that names the files whose recovered parse could hide a
-/// match (see `octocode_syntax::structural`'s recovery criterion): the
+/// match (see `octocode_syntax::structural`'s recovery criterion), each at
+/// its first syntax error's line (`path:line`, [`first_error_line`]): the
 /// matches listed are not all of the file's.
 pub(super) fn recovered_notice(files: &NamedFiles) -> Option<String> {
     let names = files.listed();
@@ -210,8 +211,27 @@ pub(super) fn recovered_notice(files: &NamedFiles) -> Option<String> {
         count => (count, "files"),
     };
     Some(format!(
-        "{count} {noun} parsed with syntax errors that could hide a match ({names}); astSearch syntaxTree shows where."
+        "{count} {noun} parsed with syntax errors that could hide a match ({names}); matches near those lines may be missing."
     ))
+}
+
+/// The first line of `file`, read as its matches were, that holds a syntax
+/// error (an `ERROR` node of its grammar); `None` when none is found.
+pub(super) fn first_error_line(scope: &Scope, file: &std::path::Path) -> Option<u32> {
+    let bytes = scope.parse_source(file).ok().flatten()?;
+    let text = super::super::source::matched_text(file, &bytes).ok()?;
+    let parser = super::scan::parser_extension(scope, file);
+    octocode_syntax::structural::search_detailed(
+        &text,
+        &file.to_string_lossy(),
+        (!parser.is_empty()).then_some(parser.as_str()),
+        None,
+        Some(&serde_json::json!({"kind": "ERROR"})),
+    )
+    .matches
+    .iter()
+    .map(|found| found.start_line)
+    .min()
 }
 
 /// One file's row on the result page, with what its matches withheld.

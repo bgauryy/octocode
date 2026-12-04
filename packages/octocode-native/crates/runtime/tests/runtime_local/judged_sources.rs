@@ -75,13 +75,18 @@ process.stdin.on('data', chunk => {
 });
 "#;
 
-/// The lines of a numbered text (`<line>\t<text>`), by line.
+/// The lines of a numbered text (`<line>\t<text>`), by line, with the empty
+/// lines a window leaves out between its records (`support::window_lines`).
 fn numbered(text: &str) -> BTreeMap<u64, String> {
-    text.lines()
-        .filter_map(|record| {
-            let (number, line) = record.split_once('\t')?;
-            Some((number.trim().parse().ok()?, line.to_owned()))
-        })
+    let records = text.lines().filter(|record| {
+        *record == "--"
+            || record
+                .split_once('\t')
+                .is_some_and(|(number, _)| number.trim().parse::<u64>().is_ok())
+    });
+    crate::support::window_lines(records, None)
+        .into_iter()
+        .map(|(number, line)| (u64::try_from(number).expect("line number"), line))
         .collect()
 }
 

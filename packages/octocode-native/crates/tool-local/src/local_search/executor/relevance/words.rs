@@ -63,14 +63,51 @@ pub(super) fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// `word` (lowercase) with an English plural ending and a silent final `e`
+/// folded, so a word and its plural are one word: a final `s` is dropped,
+/// except after `s`, `u` or `i` (class, status, analysis); then `ie` becomes
+/// `y` (entries: entry), or a final `e` is dropped (caches, cache: cach;
+/// matches, match: match; boxes, box: box). Words of three letters or
+/// fewer, and words with other than ASCII letters, stay. A word only ever
+/// loses letters from its end (or `ie` turns `y`), so the [`spelled`] stem
+/// is in every form it folds.
+pub(super) fn fold(word: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    if word.len() <= 3 || !word.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        return Cow::Borrowed(word);
+    }
+    let single = match word.strip_suffix('s') {
+        Some(stem) if !["s", "u", "i"].iter().any(|ending| stem.ends_with(ending)) => stem,
+        _ => word,
+    };
+    if let Some(stem) = single.strip_suffix("ie").filter(|stem| stem.len() >= 3) {
+        return Cow::Owned(format!("{stem}y"));
+    }
+    match single.strip_suffix('e') {
+        Some(stem) if single.len() > 3 => Cow::Borrowed(stem),
+        _ => Cow::Borrowed(single),
+    }
+}
+
+/// What a candidate search spells to find every file holding a word that
+/// [`fold`]s to `folded`, case ignored: the stem, without the `y` an `ie`
+/// became (entry: entr, which `entries` holds too).
+pub(super) fn spelled(folded: &str) -> &str {
+    match folded.strip_suffix('y') {
+        Some(stem) if folded.len() >= 5 => stem,
+        _ => folded,
+    }
+}
+
 /// The words a relevance ranking looks for in `entries` (the request's
-/// `matchString`), in order, each once: function words and one-character
-/// words left out unless nothing else is left.
+/// `matchString`), in order, as written (lowercase), each once by its
+/// [`fold`]: function words and one-character words left out unless nothing
+/// else is left.
 pub(super) fn query_words<'a>(entries: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut every = Vec::<String>::new();
     for entry in entries {
         for word in words(entry) {
-            if !every.contains(&word) {
+            if !every.iter().any(|known| fold(known) == fold(&word)) {
                 every.push(word);
             }
         }

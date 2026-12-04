@@ -3,7 +3,7 @@
 use crate::support::{Workspace, call, row_data, row_status};
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn sha(n: usize) -> String {
@@ -18,31 +18,15 @@ async fn repository(server: &MockServer) {
         )
         .mount(server)
         .await;
-    // Ten branches b0..b9 served three per page.
-    for page in 1..=4usize {
-        let rows: Vec<Value> = (0..10usize)
-            .skip((page - 1) * 3)
-            .take(3)
-            .map(|n| json!({"name": format!("b{n}"), "commit": {"sha": sha(n)}}))
-            .collect();
-        let mut response = ResponseTemplate::new(200).set_body_json(rows);
-        if page < 4 {
-            response = response.insert_header(
-                "link",
-                format!(
-                    "<{}/api/v3/repos/a/b/branches?per_page=3&page={}>; rel=\"next\"",
-                    server.uri(),
-                    page + 1
-                ),
-            );
-        }
-        Mock::given(method("GET"))
-            .and(path("/api/v3/repos/a/b/branches"))
-            .and(query_param("page", page.to_string()))
-            .respond_with(response)
-            .mount(server)
-            .await;
-    }
+    // Ten branches b0..b9, read whole as git refs.
+    let branches: Vec<Value> = (0..10usize)
+        .map(|n| json!({"ref": format!("refs/heads/b{n}"), "object": {"sha": sha(n)}}))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/git/matching-refs/heads"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(branches))
+        .mount(server)
+        .await;
     let tags: Vec<Value> = (0..10usize)
         .map(|n| {
             json!({"ref": format!("refs/tags/v1.{n}.0"),

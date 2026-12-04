@@ -115,8 +115,13 @@ locks so concurrent blob/page writes do not serialize across unrelated digests) 
 GitHub and registry responses by origin and exact
 credential, and `SavedAnswer::reuse` applies the origin's rule: a SHA-named read
 needs no question, `max-age` holds until it lapses, a validator asks (GitHub's 304
-costs no rate limit), and only GitHub search, which offers neither, takes a chosen
-window (`SEARCH_REUSE_WINDOW`). Before batch rows run, `runtime::github::BatchWarm`
+costs no rate limit), and only GitHub search, which offers neither (repository,
+issue and commit searches state `no-cache`), takes a chosen window
+(`SEARCH_REUSE_WINDOW`, `SavedAnswer::search_reuse`). Every search sends its
+ANDed terms in one order (`canonical_terms`), so every term order of it shares
+one request; a code search also asks GitHub's largest page whatever its
+`limit`, while other searches ask for the page their caller needs. A missing tag is kept as long as the registry answer that named the
+release stands (`GitHubTransport::keep_absent`). Before batch rows run, `runtime::github::BatchWarm`
 resolves shared repository refs once (`ghGetFileContent`, `ghStructure`), warms
 multi-file commit reads across concurrent GraphQL chunks with tree-entry vouching
 (`GitHubProvider::warm_files_at_commits`, also used by `ghSearchCode`'s `LinePlan`),

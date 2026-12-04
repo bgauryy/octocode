@@ -35,7 +35,13 @@ async fn a_refs_page_of_a_renamed_repository_warns_and_leads_canonically() {
         json!([{"ref":"refs/tags/v1","object":{"sha":SHA}}]),
     )
     .await;
-    mount_json(&server, "/api/v3/repos/a/b/branches", 200, json!([])).await;
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/git/matching-refs/heads",
+        200,
+        json!([]),
+    )
+    .await;
     let out = list(
         &server,
         json_fixture(r#"{"owner": "a", "repo": "b", "operation": "refs"}"#),
@@ -143,6 +149,7 @@ async fn a_missing_ref_of_a_renamed_repository_names_it_canonically() {
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing ref");
@@ -220,13 +227,15 @@ async fn a_listing_of_a_renamed_repository_keeps_canonical_identity() {
         (Some("c"), Some("d")),
         "{data}"
     );
+    // The rename leads; the walk (this mock answers no recursive tree) then
+    // says its one folder's count is unknown.
     assert_eq!(
-        data["warnings"],
-        json!([crate::gh_shared::renamed_warning(
+        data["warnings"][0],
+        json!(crate::gh_shared::renamed_warning(
             "a",
             "b",
             &("c".into(), "d".into())
-        )]),
+        )),
         "{data}"
     );
     assert!(data.get("related").is_none(), "{data}");

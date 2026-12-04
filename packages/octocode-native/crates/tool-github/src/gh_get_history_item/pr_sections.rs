@@ -329,15 +329,17 @@ pub(super) async fn shape_pr_commits(
         Some(gh_get_history_item_query::collection_page_size(query)),
     );
     let slice_len = slice.len();
+    // A `matchString` over the commit list alone keeps the commits whose
+    // message holds it: their bodies show where it hit. Any other list is
+    // one headline row per commit, whose `commitSha` reads the whole message.
+    let bodies = query.matcher.is_some() && !include_files && !query.sections().lists_files();
     // Each commit's file window runs through shared admission and deadline;
     // a few commits load at once, preserving the commit page's order.
     let shaped: Vec<(Value, Option<Value>)> = futures_util::stream::iter(slice)
         .map(|item| async move {
             let sha = string(item.get("sha"));
-            // The shared commit row; a pull request's commit list keeps
-            // each message whole: the body follows its headline.
             let mut commit = commit::row(&item);
-            if let Some(body) = commit::message_body(&item) {
+            if let Some(body) = commit::message_body(&item).filter(|_| bodies) {
                 commit["messageBody"] = json!(body);
             }
             let mut more_files = None;

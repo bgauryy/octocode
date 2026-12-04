@@ -87,7 +87,12 @@ pub(super) fn promote_pr_continuations(out: &mut Value, q: &HistoryItemRequest) 
     let waiting = waiting_lists(pages);
     let mut unreached = false;
     for (key, entry) in pages.iter_mut() {
-        if entry.get("hasMore").and_then(Value::as_bool) != Some(true) || waiting.contains(key) {
+        // A page whose shaper already built its walk (a commit list read on
+        // through the comparison past GitHub's cap) keeps it.
+        if entry.get("hasMore").and_then(Value::as_bool) != Some(true)
+            || waiting.contains(key)
+            || entry.get("next").is_some()
+        {
             continue;
         }
         let axis = Axis::parse(key);

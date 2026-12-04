@@ -77,7 +77,9 @@ use dialect::{is_oxc_dialect, on_oxc_worker, source_type_for, with_js_program};
 pub(crate) use local_binding::local_binding_scope;
 use outline::{declared_types_of, mark_member_exports, module_outline, push_heritage_edges};
 use validity::assess_recovery;
-use walk::{collect_member_functions, collect_program, push_defined_exports};
+use walk::{
+    collect_callback_calls, collect_member_functions, collect_program, push_defined_exports,
+};
 
 /// The kind of a TypeScript type alias, module-private: LSP has no type-alias
 /// kind, and the tree never leaves this module, so declarations name it
@@ -400,6 +402,7 @@ fn declarations_of(
         let mut symbols = Vec::new();
         collect_program(&parser_ret.program, &line_index, &mut symbols);
         collect_member_functions(&parser_ret.program.body, &line_index, &mut symbols);
+        collect_callback_calls(&parser_ret.program.body, &line_index, &mut symbols);
         symbols.sort_by_key(|symbol| (symbol.range.start.line, symbol.range.start.character));
         let (mut declarations, edges, imports, exports) = module_outline(
             &parser_ret.program,

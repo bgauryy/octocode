@@ -39,6 +39,7 @@ impl GitHubTransport {
                 |page, per_page| self.code_search_spec(request, page, per_page),
                 request.page,
                 request.per_page,
+                context,
             )?;
             for spec in specs {
                 if !self.answers_unasked(&spec, context)

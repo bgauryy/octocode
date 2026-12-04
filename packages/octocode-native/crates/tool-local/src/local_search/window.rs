@@ -6,7 +6,7 @@
 //! Past it the engine pauses after the last file it finished in walk order
 //! ([`octocode_engine::search::text_search::Pause`]). Every order ranks the
 //! whole scope, so a paused window lists no file: it keeps what it searched
-//! and answers `next.nextPage`, the same query with `scanOffset` (where the
+//! and answers `next.nextPage`, the same query with `walkOffset` (where the
 //! search resumes, in walk order) and `snapshot` (the pin of the files before
 //! it). The window that ends the search answers as the query without them
 //! does: the same files, counts and snapshot as a search that never paused.
@@ -28,7 +28,7 @@ use serde_json::json;
 use std::borrow::Cow;
 use std::sync::Mutex;
 
-/// Where a query resumes a paused search: `scanOffset` and the pin its
+/// Where a query resumes a paused search: `walkOffset` and the pin its
 /// `snapshot` carries.
 pub(super) struct Resumed {
     position: u32,
@@ -40,9 +40,10 @@ pub(super) struct Resumed {
 pub(super) fn resumed(
     query: &LocalSearchQuery,
 ) -> Result<(Option<Resumed>, Cow<'_, LocalSearchQuery>), ToolError> {
-    // `scanOffset` of a linear engine counts the rows a streamed page
-    // listed ([`super::executor::streamed`]); only a PCRE2 search resumes.
-    let Some(position) = local_search_query::scan_offset(query)
+    // `walkOffset` of a linear engine counts the candidates a streamed
+    // walk passed ([`super::executor::streamed`]); only a PCRE2 search
+    // resumes a paused window by it.
+    let Some(position) = local_search_query::walk_offset(query)
         .filter(|_| local_search_query::regex_mode(query) == RegexEngine::Pcre2)
     else {
         return Ok((None, Cow::Borrowed(query)));
@@ -56,7 +57,7 @@ pub(super) fn resumed(
             .map_or(snapshot, |(_, digest)| digest)
             .to_owned()
     });
-    let plain = local_search_query::edited(query, &json!({"scanOffset": null, "snapshot": null}))?;
+    let plain = local_search_query::edited(query, &json!({"walkOffset": null, "snapshot": null}))?;
     Ok((Some(Resumed { position, pin }), Cow::Owned(plain)))
 }
 
@@ -82,8 +83,7 @@ pub(super) fn window(
     (query_key, policy): (&str, &str),
     cancel: &dyn CancellationCheck,
 ) -> SearchWindow {
-    let first_page =
-        local_search_query::page(query) <= 1 && local_search_query::snapshot(query).is_none();
+    let first_page = local_search_query::snapshot(query).is_none();
     if local_search_query::regex_mode(query) != RegexEngine::Pcre2 || !first_page {
         return SearchWindow::default();
     }
@@ -127,7 +127,7 @@ pub(super) fn paused_row(
     let snapshot = format!("{SNAPSHOT_SCHEME}{}:{pin}", build);
     let resume = local_search_query::edited(
         query,
-        &json!({"scanOffset": position, "snapshot": snapshot, "page": null}),
+        &json!({"walkOffset": position, "snapshot": snapshot}),
     )?;
     let saturating = octocode_engine::num::saturating_u32;
     // Counted in the view's units, as a page with no file states them.
@@ -170,6 +170,7 @@ pub(super) fn paused_row(
         source_snapshot: None,
         derived_value: None,
         scope_stated_on_page_one: false,
+        grouped: None,
     })
 }
 

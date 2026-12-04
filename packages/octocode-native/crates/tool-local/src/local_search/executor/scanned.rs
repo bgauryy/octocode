@@ -119,7 +119,7 @@ pub(crate) fn scan_resumed(
     // root's spelling a fixed size (`page_windows`), so a continuation that
     // names the same root relative to the workspace cuts the same pages.
     let page_budget = octocode_runtime_base::response::page_windows::page_budget(response_window);
-    let query_key = query_key(query, &validated.canonical, page_budget);
+    let query_key = query_key(query, &validated.canonical);
     if streamed::streams(query) {
         let output_root = if validated.canonical.is_file() {
             validated.canonical.parent().unwrap_or(&validated.canonical)

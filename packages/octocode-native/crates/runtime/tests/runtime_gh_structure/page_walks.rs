@@ -3,8 +3,8 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
-/// Walking every opaque continuation lists each entry exactly once at the
-/// default `limit`, and costs the one listing however many pages it takes.
+/// Walking every opaque continuation lists each entry exactly once at its
+/// `limit`, and costs the one listing however many pages it takes.
 #[tokio::test]
 async fn a_large_tree_lists_every_entry_once_through_opaque_continuations() {
     let names = (0..650)
@@ -15,7 +15,7 @@ async fn a_large_tree_lists_every_entry_once_through_opaque_continuations() {
     let runtime = github(&workspace, &server);
     let mut pending = Some(json_fixture(
         r#"{
-            "queries": [{"operation": "tree", "owner": "a", "repo": "b"}]
+            "queries": [{"operation": "tree", "owner": "a", "repo": "b", "limit": 300}]
         }"#,
     ));
     let mut listed = Vec::new();
@@ -33,16 +33,13 @@ async fn a_large_tree_lists_every_entry_once_through_opaque_continuations() {
         );
         let data = row_data(&outcome);
         assert!(data.get("warnings").is_none(), "{data}");
-        // The first response to the fresh request leaves out the fields that
-        // repeat its query; a page read through a cursor keeps them, because
-        // its request names none of them. Every page states the listed
-        // commit as `commitSha`, and `ref` only as the branch that
-        // resolved.
-        for echo in ["owner", "repo"] {
-            assert_eq!(
-                data.get(echo).is_some(),
-                !sizes.is_empty(),
-                "{echo} on page {}: {data}",
+        // Every page names the repository it lists, the first one too, and
+        // states the listed commit as `commitSha`, and `ref` only as the
+        // branch that resolved.
+        for identity in ["owner", "repo"] {
+            assert!(
+                data.get(identity).is_some(),
+                "{identity} on page {}: {data}",
                 sizes.len() + 1
             );
         }
@@ -52,7 +49,8 @@ async fn a_large_tree_lists_every_entry_once_through_opaque_continuations() {
             "page {}: {data}",
             sizes.len() + 1
         );
-        let page = data["files"][0]["files"].as_array().expect("entries");
+        // The root's own entries: names, as structureSearch states them.
+        let page = data["files"].as_array().expect("entries");
         sizes.push(page.len());
         listed.extend(page.iter().map(|entry| entry.as_str().unwrap().to_owned()));
         assert!(data.pointer("/next/nextPage").is_none(), "{data}");
@@ -72,10 +70,10 @@ async fn a_large_tree_lists_every_entry_once_through_opaque_continuations() {
     runtime.close().await;
 }
 
-/// A listing under `path` names each row's `dir` repo-relative, the same base
-/// as `path` and `include`.
+/// A listing under `path` names its rows from it, as structureSearch does:
+/// the same base as `include`.
 #[tokio::test]
-async fn a_scoped_listing_names_repo_relative_dirs() {
+async fn a_scoped_listing_names_its_rows_from_its_path() {
     let server = listing_server(&[]).await;
     Mock::given(method("GET"))
         .and(path(format!("/api/v3/repos/a/b/git/trees/{SHA}:pkg")))
@@ -109,11 +107,9 @@ async fn a_scoped_listing_names_repo_relative_dirs() {
     assert_eq!(
         data["files"],
         json_fixture(
-            // `pkg/src` lists one entry: its repo-relative path, flat.
-            r#"[
-                {"dir": "pkg", "files": ["a.rs (1)", "src/"]},
-                "pkg/src/lib.rs (1)"
-            ]"#
+            // `pkg`'s own entries are names; `src` lists one entry: its path
+            // from `pkg`, flat.
+            r#"["a.rs (1)", "src/", "src/lib.rs (1)"]"#
         ),
         "{data}"
     );
@@ -207,8 +203,8 @@ async fn a_size_rank_opens_every_level_and_leads_to_its_top_row() {
     assert_eq!(
         data["files"],
         json_fixture(
-            // Each directory lists one entry here: its repo-relative path.
-            r#"["node/plugins/css.ts (1200)", "node/config.ts (900)"]"#
+            // Each directory lists one entry here: its path from `node`.
+            r#"["plugins/css.ts (1200)", "config.ts (900)"]"#
         ),
         "{data}"
     );
@@ -219,7 +215,7 @@ async fn a_size_rank_opens_every_level_and_leads_to_its_top_row() {
         .await
         .expect("bounded");
     let data = row_data(&outcome);
-    assert_eq!(data["files"][0]["files"][0], "config.ts (900)", "{data}");
+    assert_eq!(data["files"][0], "config.ts (900)", "{data}");
     runtime.close().await;
 }
 
@@ -454,7 +450,7 @@ async fn a_sort_over_a_partial_walk_says_what_it_ranked() {
             })
     };
     assert!(warned(data), "{data}");
-    assert_eq!(data["files"][0]["files"][0], "b.rs (500)", "{data}");
+    assert_eq!(data["files"][0], "b.rs (500)", "{data}");
     // Path order claims no rank, so it adds no such warning.
     let listed = call(
         &runtime,

@@ -88,7 +88,8 @@ impl Directory {
             // Source-free top-level-subtree zerocopy trigram & judgment packfiles.
             Self::LocalIndex => home.join("cache/local-index"),
             // Source-free declaration outlines of unchanged texts: coordinates
-            // and kinds only (`octocode_tool_local::local_search::SavedOutlines`).
+            // and kinds only, and relevance word counts of unredacted texts
+            // (`octocode_tool_local::local_search::SavedOutlines`).
             Self::StructuralOutlines => home.join("cache/structural-outlines"),
         }
     }

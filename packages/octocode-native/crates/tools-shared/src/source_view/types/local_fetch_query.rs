@@ -113,7 +113,19 @@ fn ranges(query: &LocalFetchQuery) -> &[SourceLineRange] {
 }
 
 /// The end of a range sent without `endLine`: past any file, below overflow.
-const OPEN_END: usize = i32::MAX as usize;
+/// It means "to the file's end" and is never shown: a reply names such a
+/// range by its first line.
+pub const OPEN_END: usize = i32::MAX as usize;
+
+/// A requested range as a reply names it: `4-9`, or `from line 4` for one
+/// sent without `endLine`.
+pub fn named_range(range: &LineRange) -> String {
+    if range.end == OPEN_END {
+        format!("from line {}", range.start)
+    } else {
+        format!("{}-{}", range.start, range.end)
+    }
+}
 
 pub fn line_ranges(query: &LocalFetchQuery) -> Vec<LineRange> {
     ranges(query)

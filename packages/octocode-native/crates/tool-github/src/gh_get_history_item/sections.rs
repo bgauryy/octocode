@@ -4,6 +4,7 @@ use super::{GhGetHistoryItemQuery, ItemOperation, gh_get_history_item_query};
 pub(crate) enum Section {
     Body,
     Files,
+    Hunks,
     Patches,
     Comments,
     ReviewComments,
@@ -16,6 +17,7 @@ impl Section {
         match self {
             Self::Body => "body",
             Self::Files => "files",
+            Self::Hunks => "hunks",
             Self::Patches => "patches",
             Self::Comments => "comments",
             Self::ReviewComments => "reviewComments",
@@ -37,13 +39,14 @@ use serde_json::Value;
 /// searches: an issue's comments, else the patches). Continuations set it back on the wire in the
 /// published order ([`Sections::wire`]).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Sections(u8);
+pub(crate) struct Sections(u16);
 
 impl Sections {
     /// Every section, in the published order.
-    const ORDER: [Section; 8] = [
+    const ORDER: [Section; 9] = [
         Section::Body,
         Section::Files,
+        Section::Hunks,
         Section::Patches,
         Section::Comments,
         Section::ReviewComments,
@@ -52,7 +55,7 @@ impl Sections {
         Section::CommitFiles,
     ];
 
-    fn bit(section: Section) -> u8 {
+    fn bit(section: Section) -> u16 {
         let index = Self::ORDER
             .iter()
             .position(|known| *known == section)
@@ -92,9 +95,10 @@ impl Sections {
     pub(crate) fn is_empty(self) -> bool {
         self.0 == 0
     }
-    /// The read lists changed files: as an inventory or with patches.
+    /// The read lists changed files: as an inventory, with each file's hunk
+    /// headers, or with patches.
     pub(crate) fn lists_files(self) -> bool {
-        self.has(Section::Files) || self.has(Section::Patches)
+        self.has(Section::Files) || self.has(Section::Hunks) || self.has(Section::Patches)
     }
     /// The read lists commits (with or without each commit's paths).
     pub(crate) fn lists_commits(self) -> bool {
@@ -139,7 +143,7 @@ pub(crate) fn drop_idle_file_filters(query: &mut Value) {
                 .any(|section| section.as_str().is_some_and(|name| wanted.contains(&name)))
         })
     };
-    let lists_files = sections.is_none() || names(&["files", "patches", "commitFiles"]);
+    let lists_files = sections.is_none() || names(&["files", "hunks", "patches", "commitFiles"]);
     if lists_files {
         return;
     }

@@ -132,12 +132,13 @@ impl Search {
         })?;
         let session = blobs.open(&history.owner, &history.repo).await?;
         let ends = octocode_runtime_base::execution::cancel::halfway(setup.cancellation.as_ref());
+        let path = q.path.as_ref().map(|path| path.as_str());
         let mut walk = Walk {
             offset: q.offset.map_or(0, octocode_engine::num::saturating_usize),
             limit: super::gh_search_history_query::limit(query),
+            path: path.map(|path| path.trim_end_matches('/').to_owned()),
             ..Walk::default()
         };
-        let path = q.path.as_ref().map(|path| path.as_str());
         let mut slowest = Duration::ZERO;
         loop {
             let started = Instant::now();
@@ -151,7 +152,9 @@ impl Search {
             }
             let ended = window.len() < WAVE_COMMITS;
             let counts = count_blobs(&session, &window, setup, &self.counter).await?;
-            walk.take(window, &counts, setup);
+            walk.take(window, &counts, &|path| {
+                setup.path_policy.withholds_repository_file(path)
+            });
             walk.waves += 1;
             slowest = slowest.max(started.elapsed());
             if walk.rows.len() >= walk.limit {
@@ -252,7 +255,10 @@ struct Change {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct Listed {
     sha: String,
+    /// The git email, which `filters.author` takes back (a history clone
+    /// knows no GitHub login); the git name when the commit has no email.
     author: String,
+    /// The committer date in UTC, as every history row states a date.
     committed_at: String,
     headline: String,
     changes: Vec<Change>,
@@ -299,7 +305,7 @@ fn list(
             "--no-abbrev",
             "--no-renames",
             "--no-color",
-            "--format=%x1e%H%x1f%an%x1f%cI%x1f%s",
+            "--format=%x1e%H%x1f%ae%x1f%an%x1f%cI%x1f%s",
             &skip,
             &count,
             commit,
@@ -320,9 +326,9 @@ fn list(
 }
 
 /// The commits of `git log --raw -z` in the [`list`] format: a header
-/// record (`\x1e` sha, author, date, headline joined by `\x1f`) per
-/// commit, then its `:<modes> <old> <new> <status>` records, each followed
-/// by its path.
+/// record (`\x1e` sha, author email, author name, date, headline joined by
+/// `\x1f`) per commit, then its `:<modes> <old> <new> <status>` records,
+/// each followed by its path.
 fn parse_log(stdout: &str) -> Vec<Listed> {
     let mut listed = Vec::new();
     let mut current: Option<Listed> = None;
@@ -332,11 +338,17 @@ fn parse_log(stdout: &str) -> Vec<Listed> {
     while let Some(field) = fields.next() {
         if let Some(header) = field.strip_prefix('\u{1e}') {
             listed.extend(current.take());
-            let mut parts = header.splitn(4, '\u{1f}');
+            let mut parts = header.splitn(5, '\u{1f}');
+            let sha = parts.next().unwrap_or_default().to_owned();
+            let (email, name) = (
+                parts.next().unwrap_or_default(),
+                parts.next().unwrap_or_default(),
+            );
+            let author = if email.trim().is_empty() { name } else { email };
             current = Some(Listed {
-                sha: parts.next().unwrap_or_default().to_owned(),
-                author: parts.next().unwrap_or_default().to_owned(),
-                committed_at: parts.next().unwrap_or_default().to_owned(),
+                sha,
+                author: author.to_owned(),
+                committed_at: crate::gh_shared::dates::utc_date(parts.next()),
                 headline: parts.next().unwrap_or_default().to_owned(),
                 changes: Vec::new(),
             });
@@ -403,6 +415,9 @@ struct Walk {
     /// Commits walked before this page and in it: where the next page resumes.
     offset: usize,
     limit: usize,
+    /// The searched path, without a trailing `/`: a change to it is named
+    /// by its count alone.
+    path: Option<String>,
     rows: Vec<Value>,
     waves: usize,
     /// The walk read the pinned commit's whole history in scope.
@@ -418,8 +433,14 @@ struct Walk {
 }
 
 impl Walk {
-    /// Walks `window` in order until the page holds `limit` rows.
-    fn take(&mut self, window: Vec<Listed>, counts: &HashMap<String, Count>, setup: &GitSetup) {
+    /// Walks `window` in order until the page holds `limit` rows; a change
+    /// to a file `withholds` names is never searched.
+    fn take(
+        &mut self,
+        window: Vec<Listed>,
+        counts: &HashMap<String, Count>,
+        withholds: &dyn Fn(&str) -> bool,
+    ) {
         let last = window.len();
         for (at, commit) in window.into_iter().enumerate() {
             self.offset += 1;
@@ -428,7 +449,7 @@ impl Walk {
                 if change.submodule {
                     continue;
                 }
-                if setup.path_policy.withholds_repository_file(&change.path) {
+                if withholds(&change.path) {
                     self.withheld += 1;
                     continue;
                 }
@@ -442,7 +463,7 @@ impl Walk {
                 match (side(&change.old), side(&change.new)) {
                     (Count::Text(before), Count::Text(after)) => {
                         if before != after {
-                            files.push(change.path.clone());
+                            files.push(self.changed(&change.path, before, after));
                         }
                     }
                     (Count::Binary, _) | (_, Count::Binary) => self.binary += 1,
@@ -467,6 +488,22 @@ impl Walk {
         }
     }
 
+    /// A file whose count went from `before` to `after`: `+n` added `n`
+    /// matches, `-n` removed them, then `=<path>` unless it is the searched
+    /// path.
+    fn changed(&self, path: &str, before: usize, after: usize) -> String {
+        let delta = if after > before {
+            format!("+{}", after - before)
+        } else {
+            format!("-{}", before - after)
+        };
+        if self.path.as_deref() == Some(path) {
+            delta
+        } else {
+            format!("{delta}={path}")
+        }
+    }
+
     /// The page: its rows, what the walk read, what it could not search,
     /// and the call that resumes it.
     fn shape(self, q: &GhSearchHistoryQueryDiff, store: &PinnedHistory) -> Value {
@@ -475,8 +512,13 @@ impl Walk {
             searched["path"] = json!(path.as_str());
         }
         let shown = self.rows.len();
+        let rows = self
+            .rows
+            .into_iter()
+            .map(super::lines::commit)
+            .collect::<Vec<_>>();
         let mut data = json!({
-            "commits": self.rows,
+            "commits": rows,
             "owner": store.owner,
             "repo": store.repo,
             "commitSha": store.commit,

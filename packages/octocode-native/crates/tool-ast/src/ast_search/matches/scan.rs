@@ -297,10 +297,17 @@ pub(super) fn scan_directory_keeping_with_index(
                     &scope.canonical,
                     std::path::Path::new(&file.path),
                 );
+                // A published row also names its declaration, which the
+                // scan cannot place: the window's page starts charge each
+                // row and each file a typical one
+                // ([`super::enclosing::NAMED_ROW_CHARS`]), so a published
+                // page ends near the window's end, not well short of it.
                 fill.add(
                     *position,
-                    header_chars(&shown, row_paths),
-                    prices.iter().map(|price| *price as usize),
+                    header_chars(&shown, row_paths) + *super::enclosing::NAMED_FILE_CHARS,
+                    prices
+                        .iter()
+                        .map(|price| *price as usize + super::enclosing::NAMED_ROW_CHARS),
                 );
             }
         }

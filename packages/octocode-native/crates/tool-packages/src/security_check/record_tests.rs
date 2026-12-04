@@ -481,10 +481,10 @@ fn a_live_record_keeps_the_advisory_live_beside_a_withdrawn_duplicate() {
     assert!(Standing::of(&[&also, &duplicate]).is_withdrawn());
 }
 
-/// A brief row leads with what decides an upgrade and names none of the record's
-/// internals; the whole record stays one call away.
+/// A brief row leads with its one-line title and what decides an upgrade, and
+/// names none of the record's internals; the whole record stays one call away.
 #[test]
-fn a_brief_row_states_only_what_decides_an_upgrade() {
+fn a_brief_row_states_its_title_and_what_decides_an_upgrade() {
     let item = row(
         json_fixture(
             r#"{
@@ -517,6 +517,7 @@ fn a_brief_row_states_only_what_decides_an_upgrade() {
         json_fixture(
             r#"{
                 "id": "GHSA-29mw-wpgm-hmr9",
+                "summary": "ReDoS",
                 "cves": ["CVE-2020-28500"],
                 "severity": "moderate",
                 "fixedIn": ["4.17.21"],
@@ -524,7 +525,8 @@ fn a_brief_row_states_only_what_decides_an_upgrade() {
             }"#
         )
     );
-    // No severity word: the vector as published. No text is on a list row.
+    // No severity word: the vector as published. No summary: the first line
+    // of its details is its title, whole.
     let bare = row(
         json_fixture(
             r#"{
@@ -536,7 +538,7 @@ fn a_brief_row_states_only_what_decides_an_upgrade() {
         ArtifactType::Pypi,
         "x",
     );
-    assert!(bare.brief().get("summary").is_none());
+    assert_eq!(bare.brief()["summary"], "First line.");
     assert_eq!(bare.brief()["cvss"][0]["vector"], "CVSS:3.1/AV:L");
     assert!(
         bare.brief()["cvss"][0].get("score").is_none(),
@@ -884,4 +886,53 @@ fn a_brief_row_lists_no_cve_that_is_only_its_id() {
     )
     .brief();
     assert_eq!(alias["cves"], json!(["CVE-2021-23337"]), "{alias}");
+}
+
+/// A commit row's brief names where each advisory is fixed: every repository
+/// its records' GIT ranges name, once (a `.git` spelling is the same
+/// repository), a GitHub one as owner and repo, each with its fix commits in
+/// the order the records state them.
+#[test]
+fn a_commit_brief_names_each_repository_and_its_fix_commits() {
+    let all = |record: &str| advisory(&json_fixture(record), &Selection::All).expect("record");
+    let cve = all(r#"{
+        "id": "CVE-2026-22693",
+        "details": "Null pointer dereference.",
+        "affected": [{"ranges": [
+            {"type": "GIT", "repo": "https://github.com/harfbuzz/harfbuzz",
+             "events": [{"introduced": "0"}, {"fixed": "b0af59229cc233a66106c696534ac39be56093d8"}, {"fixed": "1265ff8d990284f04d8768f35b0e20ae5f60daae"}]},
+            {"type": "GIT", "repo": "https://git.example.org/mirror.git",
+             "events": [{"introduced": "0"}, {"fixed": "cc8e9a436fa408a1c63f4b9afb7643cea76a079c"}]},
+            {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "12.3.0"}]}
+        ]}]
+    }"#);
+    let twin = all(r#"{
+        "id": "GHSA-xvjr-f2r9-c7ww",
+        "aliases": ["CVE-2026-22693"],
+        "summary": "Null Pointer Dereference in SubtableUnicodesCache::create",
+        "affected": [{"ranges": [
+            {"type": "GIT", "repo": "https://github.com/harfbuzz/harfbuzz.git",
+             "events": [{"introduced": "0"}, {"fixed": "1265ff8d990284f04d8768f35b0e20ae5f60daae"}]}
+        ]}]
+    }"#);
+    let row = commit_brief(&[&cve, &twin]);
+    assert_eq!(
+        row["fixCommits"],
+        json!([
+            {"owner": "harfbuzz", "repo": "harfbuzz", "fixed": [
+                "b0af59229cc233a66106c696534ac39be56093d8",
+                "1265ff8d990284f04d8768f35b0e20ae5f60daae"
+            ]},
+            {"url": "https://git.example.org/mirror.git", "fixed": ["cc8e9a436fa408a1c63f4b9afb7643cea76a079c"]}
+        ]),
+        "{row}"
+    );
+    // The title is the first record stating a summary, before any record's
+    // details.
+    assert_eq!(
+        row["summary"], "Null Pointer Dereference in SubtableUnicodesCache::create",
+        "{row}"
+    );
+    // A package row's brief names no commit.
+    assert!(group_brief(&[&cve, &twin]).get("fixCommits").is_none());
 }

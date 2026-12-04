@@ -130,9 +130,10 @@ fn merge_commits_are_marked() {
     assert!(commit(json!([])).get("merge").is_none());
 }
 
-/// Row diet: commit authors are a login (else name) without email, list
-/// rows drop the message body, issue rows drop updatedAt and empty
-/// labels, PR rows drop empty labels and zero comment counts.
+/// Row diet: a commit author is its login, else the email the author
+/// filter takes back (the name only without either); list rows drop the
+/// message body, issue rows drop updatedAt and empty labels, PR rows drop
+/// empty labels and zero comment counts.
 #[test]
 fn history_rows_carry_no_emails_or_empty_fields() {
     let raw = json_fixture(
@@ -151,25 +152,27 @@ fn history_rows_carry_no_emails_or_empty_fields() {
             "committer": {"login": "web-flow"}
         }"#,
     );
-    for row in [
-        crate::gh_shared::commit::row(&raw),
-        map_commit_list(raw.clone()),
-    ] {
-        assert_eq!(row["author"], "dev", "{row}");
-        octocode_runtime_base::test_support::checks::assert_absent(&row, "@");
-        assert!(row.get("messageBody").is_none(), "{row}");
-        assert!(row.get("committer").is_none(), "{row}");
-    }
-    let nameless = json_fixture(
+    let row = map_commit_list(raw.clone());
+    assert_eq!(row["author"], "dev", "{row}");
+    octocode_runtime_base::test_support::checks::assert_absent(&row, "@");
+    assert!(row.get("messageBody").is_none(), "{row}");
+    assert!(row.get("committer").is_none(), "{row}");
+    let unlinked = json_fixture(
         r#"{
             "sha": "abc",
             "commit": {
                 "message": "x",
-                "author": {"name": "Dev", "email": "d@e.f"}
+                "author": {"name": "Jun Yang", "email": "jy@e.f"},
+                "committer": {"name": "Jun Yang", "email": "jy@e.f"}
             }
         }"#,
     );
-    assert_eq!(map_commit_list(nameless)["author"], "Dev");
+    let row = map_commit_list(unlinked);
+    assert_eq!(row["author"], "jy@e.f", "the email filters.author takes");
+    assert!(row.get("committer").is_none(), "the same person: {row}");
+    let emailless =
+        json_fixture(r#"{"sha": "abc", "commit": {"message": "x", "author": {"name": "Dev"}}}"#);
+    assert_eq!(map_commit_list(emailless)["author"], "Dev");
     let other = json_fixture(
         r#"{
             "sha": "abc",
@@ -324,10 +327,11 @@ fn issue_rows_carry_the_stated_comment_count() {
     assert!(unstated.get("commentsCount").is_none(), "{unstated}");
 }
 
-/// A row drops what its query already says: the filtered `state`, and a
-/// merged row's `createdAt` unless the rows are sorted by creation.
+/// A row drops what its query already says, the filtered `state`, and keeps
+/// its `createdAt` beside `mergedAt`: the date a creation-ordered list (the
+/// default) is sorted by.
 #[test]
-fn rows_drop_the_filtered_state_and_a_merged_rows_created_at() {
+fn rows_drop_the_filtered_state_and_keep_a_merged_rows_created_at() {
     let merged = || {
         map_pr(json_fixture(
             r#"{
@@ -341,19 +345,18 @@ fn rows_drop_the_filtered_state_and_a_merged_rows_created_at() {
         ))
     };
     let mut row = merged();
-    super::rows::drop_implied(&mut row, Some("merged"), false, &[]);
+    super::rows::drop_implied(&mut row, Some("merged"), &[]);
     assert!(row.get("state").is_none(), "{row}");
-    assert!(row.get("createdAt").is_none(), "{row}");
+    assert_eq!(row["createdAt"], "2026-09-19T10:00:00Z");
     assert_eq!(row["mergedAt"], "2026-09-20T10:00:00Z");
     // A key the caller picked is what they asked for: it stays.
     let mut row = merged();
     let picked = ["state", "createdAt"].map(String::from);
-    super::rows::drop_implied(&mut row, Some("merged"), false, &picked);
+    super::rows::drop_implied(&mut row, Some("merged"), &picked);
     assert_eq!(row["state"], "merged");
-    assert_eq!(row["createdAt"], "2026-09-19T10:00:00Z");
     // `closed` also lists merged PRs: their state stays.
     let mut row = merged();
-    super::rows::drop_implied(&mut row, Some("closed"), true, &[]);
+    super::rows::drop_implied(&mut row, Some("closed"), &[]);
     assert_eq!(row["state"], "merged");
     assert_eq!(row["createdAt"], "2026-09-19T10:00:00Z");
 }
@@ -382,30 +385,6 @@ fn fields_keep_the_row_id_then_the_picked_keys_in_request_order() {
         pick_fields(row, &["number"], &[]),
         json_fixture(r#"{"number": 1, "title": "t", "state": "open", "author": "a"}"#)
     );
-}
-
-/// `since`/`until` filter pull requests on their created date, so the rows
-/// show it beside `mergedAt`: otherwise a merged row dated outside the window
-/// looks like a filter bug.
-#[test]
-fn rows_filtered_on_the_created_window_keep_created_at() {
-    let window = parse(
-        r#"{"operation":"pullRequest","owner":"a","repo":"b","filters":{"isMerged":true,"createdAt":{"from":"2026-09-01T00:00:00Z"}}}"#,
-    );
-    assert!(super::shape::keeps_created(
-        &search(&window).expect("query")
-    ));
-    let plain =
-        parse(r#"{"operation":"pullRequest","owner":"a","repo":"b","filters":{"isMerged":true}}"#);
-    assert!(!super::shape::keeps_created(
-        &search(&plain).expect("query")
-    ));
-    let qualifier = parse(
-        r#"{"operation":"pullRequest","owner":"a","repo":"b","filters":{"createdAt":{"from":"2026-01-02T00:00:00Z"}}}"#,
-    );
-    assert!(super::shape::keeps_created(
-        &search(&qualifier).expect("query")
-    ));
 }
 
 /// Saved history rows carry the repository required to read their item.
@@ -487,7 +466,11 @@ fn the_search_terms_are_said_only_where_the_rows_do_not_explain_the_answer() {
         )
     };
     let hit = shaped(vec![row()], false);
-    assert_eq!(hit["pullRequests"][0]["number"], 1, "{hit}");
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&hit, "pullRequests", 0)["number"],
+        1,
+        "{hit}"
+    );
     assert!(hit.get("effectiveQuery").is_none(), "{hit}");
     let empty = shaped(Vec::new(), false);
     assert_eq!(empty["effectiveQuery"], "fix is:pr repo:o/r", "{empty}");
@@ -563,8 +546,9 @@ fn keyword_commit_rows_carry_the_committer_and_the_merge_mark() {
     assert_eq!(value["commits"][0]["committer"], "b", "{value}");
     assert_eq!(value["commits"][0]["author"], "a", "{value}");
     let value = shaped_page(search, vec![item]);
-    assert_eq!(value["commits"][0]["merge"], true, "{value}");
-    assert!(value["commits"][0].get("committer").is_none(), "{value}");
+    let row = crate::gh_search_history::lines::parse::row(&value, "commits", 0);
+    assert_eq!(row["merge"], true, "{value}");
+    assert!(row.get("committer").is_none(), "{value}");
 }
 
 /// `updatedAt` is offered by `fields` on pull requests and issues: a pick
@@ -589,7 +573,9 @@ fn a_picked_updated_at_is_returned_and_a_default_row_keeps_it_only_when_sorted_b
                 .expect("row")
                 .extend(selection.as_object().expect("selection").clone());
             let value = shaped_page(row, vec![item.clone()]);
-            value[collection][0].get("updatedAt").cloned()
+            crate::gh_search_history::lines::parse::row(&value, collection, 0)
+                .get("updatedAt")
+                .cloned()
         };
         assert_eq!(
             updated(json!({"fields": ["title", "updatedAt"]})),
@@ -608,4 +594,34 @@ fn a_picked_updated_at_is_returned_and_a_default_row_keeps_it_only_when_sorted_b
             "{operation}: a pick without it"
         );
     }
+}
+
+/// The last page of a REST list states the list's exact size: the pages of
+/// `limit` rows before it and its own rows. A middle page knows no size.
+#[test]
+fn the_last_page_of_a_list_states_its_exact_total() {
+    let query = search(&parse(
+        r#"{"operation":"commit","owner":"o","repo":"r","path":"src"}"#,
+    ))
+    .expect("query");
+    let page = |items: usize, has_more: bool| octocode_github::HistoryPage {
+        total_count: 0,
+        incomplete_results: false,
+        items: (0..items)
+            .map(|n| json!({"sha": format!("{n:040}"), "commit": {"message": "m"}}))
+            .collect(),
+        warnings: Vec::new(),
+        listed: true,
+        has_more,
+        list_total: None,
+    };
+    let last = page(2, false);
+    let paging = super::shape::Paging::new(&last, 3, 5);
+    let value = super::shape::shape(&query, last, &paging, String::new());
+    assert_eq!(value["pagination"]["total"], 12, "{value}");
+    assert_eq!(value["pagination"]["offset"], 10, "{value}");
+    let middle = page(5, true);
+    let paging = super::shape::Paging::new(&middle, 2, 5);
+    let value = super::shape::shape(&query, middle, &paging, String::new());
+    assert!(value["pagination"].get("total").is_none(), "{value}");
 }

@@ -461,3 +461,20 @@ fn a_miss_in_a_file_without_an_outline_searches_its_folder() {
     assert!(next.get("read").is_none(), "{next}");
     assert!(next.get("findText").is_some(), "{next}");
 }
+
+/// An entry that matched nothing in a source with masked secret values may
+/// sit inside one: the warning says those values were never searched
+/// instead of a flat "matched nothing".
+#[test]
+fn an_unmatched_entry_over_masked_values_says_they_were_not_searched() {
+    let t = Fixture::new();
+    let p = t.0.join("a.txt");
+    fs::write(&p, "alpha\nvalue SECRET\n").expect("fixture");
+    let read = fetch(
+        &qj(&p, json_fixture(r#"{"matchString": ["alpha", "SECRET"]}"#)),
+        &Paths(t.0.clone()),
+    );
+    let named = unmatched_named(&read.warnings);
+    assert_eq!(named.len(), 1, "{:?}", read.warnings);
+    assert!(named[0].contains("never searched"), "{named:?}");
+}

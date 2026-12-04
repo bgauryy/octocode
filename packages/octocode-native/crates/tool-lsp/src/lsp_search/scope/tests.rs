@@ -6,6 +6,7 @@ mod answer_gaps;
 mod code_use_memo;
 mod fingerprints;
 mod listing;
+mod module_reach;
 mod poisoned_locks;
 mod question;
 mod reach;

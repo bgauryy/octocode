@@ -23,7 +23,7 @@ async fn tree_pins_its_pages_to_the_resolved_commit() {
     .await;
     mount_ref(&server, "HEAD").await;
     let entries = json!(
-        (0..=octocode_runtime_base::contracts::query_limits::gh_structure::tree::LIMIT_DEFAULT)
+        (0..=2_000)
             .map(|i| json!({"name":format!("f{i:03}.rs"),"path":format!("f{i:03}.rs"),"type":"file","size":1}))
             .collect::<Vec<_>>()
     );

@@ -76,11 +76,11 @@ pub(super) fn attach_match_continuations(
     q: MatchQuery<'_>,
     out: &mut Value,
     cut: ScanCut<'_>,
-    more: bool,
+    next: Option<Move>,
     snapshot: &str,
 ) -> Result<(), ToolError> {
     let truncated = cut.truncated;
-    let page = u64::from(q.page().max(1));
+    let more = next.is_some();
     // The scan continues after the files this window evaluated
     // (`scanOffset`), so the lead is offered once the window's last page is
     // reached.
@@ -98,11 +98,11 @@ pub(super) fn attach_match_continuations(
             )
         })
     };
-    if more {
+    if let Some(next) = next {
         out["calls"] = octocode_runtime_base::response::collection::walk_calls(
             ToolId::AstSearch,
             None,
-            with(Move::Page(page + 1))?,
+            with(next)?,
         );
     }
     match expand_scan.filter(|_| !more) {
@@ -150,6 +150,27 @@ pub(super) fn insert_expand_scan(
         })?;
     insert_next(&mut out["calls"], AstSearchChannel::ExpandScan, call);
     Ok(())
+}
+
+/// The call that counts every match of `q`'s scope: the same rule and
+/// scope in the countMatches view, from its first page.
+pub(super) fn count_lead(q: MatchQuery<'_>) -> Option<Value> {
+    let mut row =
+        octocode_runtime_base::response::result::fresh_query_row(ToolId::AstSearch, &q.to_value());
+    let fields = row.as_object_mut()?;
+    for content_only in ["includeCaptures", "includeProvenance", "limit"] {
+        fields.remove(content_only);
+    }
+    fields.insert("view".to_owned(), json!("countMatches"));
+    Some(
+        octocode_runtime_base::response::result::Continuation::related_input(
+            ToolId::AstSearch,
+            json!({ "queries": [row] }),
+        )
+        // The total the row asked for and does not state yet.
+        .required()
+        .build(),
+    )
 }
 
 /// A query that does not compile against one file leads to that file's

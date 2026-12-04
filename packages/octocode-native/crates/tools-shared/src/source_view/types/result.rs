@@ -36,6 +36,10 @@ pub struct LocalFetchResult {
     /// a whole read that does not fit its page: publication places it ahead
     /// of the page's lines ([`octocode_runtime_base::response::numbered`]).
     pub outline: Option<String>,
+    /// Every line of the source ends in `\r\n` and this page is a raw line
+    /// page: numbering shows its rows without the `\r`
+    /// ([`octocode_runtime_base::response::numbered::CRLF`]).
+    pub crlf: bool,
     pub view: Option<ReadView>,
     pub view_fallback: Option<ViewFallback>,
     pub error_code: Option<ErrorCode>,
@@ -101,6 +105,7 @@ impl LocalFetchResult {
             source_sha256: None,
             content: None,
             outline: None,
+            crlf: false,
             view: None,
             view_fallback: None,
             error_code: None,
@@ -386,6 +391,9 @@ impl Serialize for LocalFetchResult {
             octocode_runtime_base::response::numbered::OUTLINE,
             &self.outline,
         )?;
+        if self.crlf {
+            map.serialize_entry(octocode_runtime_base::response::numbered::CRLF, &true)?;
+        }
         // Exact text states nothing: a minified page says so, an outline
         // names its view.
         match self.view {

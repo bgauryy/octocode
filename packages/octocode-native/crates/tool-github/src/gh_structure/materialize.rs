@@ -115,7 +115,7 @@ pub(super) fn expand_depth(
             )?),
             ..query.clone()
         },
-        &["page", "materializeOffset"],
+        &["rowOffset", "materializeOffset"],
     );
     let deepest = max_listing_depth();
     next["maxDepth"] = json!(deepest);

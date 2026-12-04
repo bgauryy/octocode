@@ -185,6 +185,23 @@ async fn run_inventory_of(server: &MockServer, query: Value, rows: usize) -> Val
     data
 }
 
+/// The pull request row `query` reads and the reply's one exit, its
+/// top-level `next` (`Null` when the reply is read to its end).
+async fn run_with_exit(server: &MockServer, query: Value) -> (Value, Value) {
+    let workspace = Workspace::new();
+    let runtime = workspace.runtime(&[("GITHUB_API_URL", format!("{}/api/v3", server.uri()))]);
+    let mut query = query;
+    query["operation"] = json!("pullRequest");
+    query["owner"] = json!("a");
+    query["repo"] = json!("b");
+    query["number"] = json!(9);
+    let row = support::run(&runtime, "ghGetHistoryItem", json!({"queries": [query]})).await;
+    let exit = row.structured_content["next"].clone();
+    let data = row.data().clone();
+    runtime.close().await;
+    (data, exit)
+}
+
 /// The pull request row `query` reads, under `response_chars` when set.
 async fn run_page(
     server: &MockServer,

@@ -134,9 +134,17 @@ pub(super) fn match_extract(
     }
     let unmatched = unmatched_terms(q, (content, written), patterns, (&missed, &regions))?;
     let mut warnings = vec![];
-    let windows = context_windows(q, lines, &hits, &regions);
+    let mut windows = context_windows(q, lines, &hits, &regions);
     let mut blocks = vec![];
     let mut next = NextCalls::default();
+    if !local_fetch_query::block(q) {
+        let left_out = clip_long_context(lines, &hits, &mut windows);
+        if let Some(note) = long_context_note(lines, &left_out) {
+            warnings.push(note);
+            next.read = super::super::types::line_read(q, &left_out)
+                .map(super::super::types::FetchCall::needed);
+        }
+    }
     let windows = if local_fetch_query::block(q) {
         super::super::block::widen_matches(
             content,
@@ -173,6 +181,86 @@ pub(super) fn match_extract(
         match_limited: limit_line.is_some(),
         match_windows,
         unmatched,
+    })
+}
+
+/// Each hit's context window stopped before its nearest context line too
+/// long to show whole ([`FITS_ANY_BYTE_PAGE`], the length past which a hit
+/// line itself shows only bytes around its match): such a line would fill
+/// the read's pages ahead of the hit. Returns the context lines left out,
+/// as sorted disjoint ranges.
+fn clip_long_context(
+    lines: &LineOffsets,
+    hits: &[usize],
+    windows: &mut [LineRange],
+) -> Vec<LineRange> {
+    let long = |line: usize| lines.start(line) - lines.start(line - 1) > FITS_ANY_BYTE_PAGE;
+    let mut left_out = Vec::new();
+    for (&hit, window) in hits.iter().zip(windows.iter_mut()) {
+        if let Some(edge) = (window.start..hit).rev().find(|&line| long(line)) {
+            left_out.push(LineRange {
+                start: window.start,
+                end: edge,
+            });
+            window.start = edge + 1;
+        }
+        if let Some(edge) = (hit + 1..=window.end).find(|&line| long(line)) {
+            left_out.push(LineRange {
+                start: edge,
+                end: window.end,
+            });
+            window.end = edge - 1;
+        }
+    }
+    // A line another hit's window shows is not left out.
+    let shown = merge_ranges(windows.to_vec());
+    let mut out: Vec<LineRange> = Vec::new();
+    for range in merge_ranges(left_out) {
+        let mut line = range.start;
+        while line <= range.end {
+            let at = shown.partition_point(|window| window.end < line);
+            match shown.get(at).filter(|window| window.start <= line) {
+                Some(window) => line = window.end + 1,
+                None => {
+                    let end = shown
+                        .get(at)
+                        .map_or(range.end, |window| range.end.min(window.start - 1));
+                    out.push(LineRange { start: line, end });
+                    line = end + 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The warning of context lines [`clip_long_context`] left out, naming the
+/// long ones and the read that returns them all.
+fn long_context_note(lines: &LineOffsets, left_out: &[LineRange]) -> Option<String> {
+    let long: Vec<String> = left_out
+        .iter()
+        .flat_map(|range| range.start..=range.end)
+        .filter_map(|line| {
+            let bytes = lines.start(line) - lines.start(line - 1);
+            (bytes > FITS_ANY_BYTE_PAGE).then(|| format!("{line} ({bytes} bytes)"))
+        })
+        .collect();
+    let spans: Vec<String> = left_out
+        .iter()
+        .map(|range| {
+            if range.start == range.end {
+                range.start.to_string()
+            } else {
+                format!("{}-{}", range.start, range.end)
+            }
+        })
+        .collect();
+    (!left_out.is_empty()).then(|| {
+        format!(
+            "contextLines: line {} too long to show whole, so each hit's window stops before it; context left out: lines {}, which the related read returns.",
+            long.join(", "),
+            spans.join(", ")
+        )
     })
 }
 

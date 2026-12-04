@@ -675,9 +675,22 @@ pub(super) fn drop_operation_only(tool_name: &str, request: &mut Value, said: &m
         }
         .filter(|operation| operation_known(tool_name, operation))
         .map(str::to_owned);
-        let Some(operation) = operation else {
+        let Some(mut operation) = operation else {
             continue;
         };
+        // A ghSearchRepo listing that names one repository means that
+        // repository: read as `get`, not as the owner's whole listing.
+        if tool_name == "ghSearchRepo"
+            && operation == "list"
+            && fields.get("repo").is_some_and(Value::is_string)
+        {
+            operation = "get".to_owned();
+            fields.insert("operation".to_owned(), Value::String(operation.clone()));
+            said.push((
+                Some(index),
+                "operation list read as get: repo names one repository".to_owned(),
+            ));
+        }
         for (tool, field, ops) in OPERATION_ONLY {
             if *tool == tool_name
                 && fields.contains_key(*field)

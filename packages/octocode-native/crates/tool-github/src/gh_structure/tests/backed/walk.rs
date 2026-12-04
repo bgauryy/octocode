@@ -86,17 +86,15 @@ async fn tree_pattern_finds_paths_by_name_at_any_depth() {
         })))
         .mount(&server)
         .await;
-    // Globs read paths below the listed path; the row stays repo-relative.
+    // Globs read paths below the listed path, and rows are named from it.
     let mut under = find("routing.py");
     under["path"] = json!("starlette");
     let under = run(&server, under)
         .await
         .expect("glob relative to the listed path");
     assert_eq!(under.data["summary"]["fileCount"], 1);
-    assert_eq!(
-        under.data["files"],
-        json_fixture(r#"["starlette/routing.py (3)"]"#)
-    );
+    assert_eq!(under.data["path"], "starlette");
+    assert_eq!(under.data["files"], json_fixture(r#"["routing.py (3)"]"#));
     let invalid = run(&server, find("src/[")).await.expect_err("bad glob");
     assert_eq!(invalid.kind, ProviderErrorKind::Validation);
 }
@@ -222,7 +220,7 @@ async fn an_include_that_restates_path_leads_to_the_path_relative_globs() {
     );
     let hints = out.data["hints"].to_string();
     // The related request's globs, relative to path, list what they name:
-    // the rows stay repo-relative.
+    // the rows are named from that path.
     let mut relative = broaden["input"]["queries"][0].clone();
     relative
         .as_object_mut()
@@ -231,7 +229,7 @@ async fn an_include_that_restates_path_leads_to_the_path_relative_globs() {
     let listed = run(&server, relative).await.expect("relative globs");
     let rows = listed.data["files"].to_string();
     assert!(
-        rows.contains("routing.py") && rows.contains("a.py") && rows.contains("starlette"),
+        rows.contains("routing.py") && rows.contains("a.py") && listed.data["path"] == "starlette",
         "{}",
         listed.data
     );
@@ -336,10 +334,9 @@ async fn deep_tree_is_fetched_once_at_the_resolved_commit() {
 async fn committed_build_output_names_are_listed_and_walked() {
     let expected = json_fixture(
         r#"[
-            {
-                "dir": ".",
-                "files": ["app.rs (3)", "coverage/", "node_modules/"]
-            },
+            "app.rs (3)",
+            "coverage/",
+            "node_modules/",
             "coverage/coverage.go (2)",
             "node_modules/kept.rs (4)"
         ]"#,
@@ -566,14 +563,7 @@ async fn a_one_level_listing_types_symlinks_like_a_deep_one() {
     .expect("root level");
     assert_eq!(
         root.data["files"],
-        json_fixture(
-            r#"[
-                {
-                    "dir": ".",
-                    "files": [".env (link)", "CHANGELOG.md (link)", "README.md (5)", "src/ (2)"]
-                }
-            ]"#
-        ),
+        json_fixture(r#"[".env (link)", "CHANGELOG.md (link)", "README.md (5)", "src/ (2)"]"#),
         "{}",
         root.data
     );
@@ -609,7 +599,7 @@ async fn a_one_level_listing_types_symlinks_like_a_deep_one() {
     .expect("nested level");
     assert_eq!(
         nested.data["files"],
-        json_fixture(r#"[{"dir": "src", "files": ["lib.rs (7)", "link.rs (link)"]}]"#),
+        json_fixture(r#"["lib.rs (7)", "link.rs (link)"]"#),
         "{}",
         nested.data
     );
@@ -714,8 +704,9 @@ async fn a_deep_listing_of_a_directory_reads_that_directorys_tree_once() {
         out.data["files"],
         json_fixture(
             r#"[
-                {"dir": "src", "files": ["lib.rs (7)", "util/"]},
-                {"dir": "src/util", "files": ["deep.rs (3)", "more/ (1)"]}
+                "lib.rs (7)",
+                "util/",
+                {"dir": "util", "files": ["deep.rs (3)", "more/ (1)"]}
             ]"#
         ),
         "{}",

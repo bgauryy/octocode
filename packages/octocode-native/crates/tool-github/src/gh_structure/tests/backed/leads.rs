@@ -196,7 +196,7 @@ async fn one_materialize_writes_the_whole_selection_and_reports_complete() {
         assert!(local.join(format!("deep/er/f{n}.rs")).exists(), "f{n}");
     }
     let next = &out.data["next"]["nextPage"]["input"]["queries"][0];
-    assert_eq!(next["page"], 2, "{}", out.data);
+    assert_eq!(next["rowOffset"], 10, "{}", out.data);
     assert!(next.get("materialize").is_none(), "{next}");
 }
 
@@ -398,7 +398,17 @@ async fn a_listing_exposes_the_identity_for_an_explicit_outline_read() {
     )
     .await
     .expect("listing");
-    assert_eq!(out.data["files"][0]["dir"], "pkg", "{}", out.data);
+    // The listed folder's own entries are named from its `path`.
+    assert_eq!(out.data["path"], "pkg", "{}", out.data);
+    assert!(
+        out.data["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .all(serde_json::Value::is_string),
+        "{}",
+        out.data
+    );
     assert!(out.data["files"].to_string().contains("__init__.py (4)"));
     assert_eq!(out.data["commitSha"], SHA);
     assert!(out.data.get("related").is_none(), "{}", out.data);

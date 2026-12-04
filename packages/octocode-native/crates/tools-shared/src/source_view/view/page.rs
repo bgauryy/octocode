@@ -214,8 +214,17 @@ pub(super) fn page_result(
         .then(|| page_source_ranges(ext.source_lines.as_deref(), pg.view_lines))
         .and_then(|ranges| ranges.last().map(|range| range.end));
     warnings.extend(ext.clip_warnings(last_shown, source.total_lines));
+    // A read whose every source line ends in `\r\n`: a raw line page shows
+    // its rows without the `\r`, and the read's first page says so once.
+    // (The page's source text is its view's: a kept view holds no other.)
+    let crlf = view.mode.is_none()
+        && pg.pagination.unit == octocode_contract_types::ReadProgressUnit::Lines
+        && every_line_crlf(&view.text);
     if local_fetch_query::offset(asked).unwrap_or(0) == 0 {
         warnings.extend(view.note.iter().cloned());
+        if crlf {
+            warnings.push(CRLF_NOTE.to_owned());
+        }
     }
     warnings.extend(scanned.warnings);
     let source_redactions = if source.redacted_lines.is_empty() {
@@ -236,13 +245,22 @@ pub(super) fn page_result(
         scanned.redactions + source_redactions,
         &mut warnings,
     );
+    warnings.extend(redacted_lines_note(
+        &pg,
+        source,
+        page_lines(&pg, ext.source_lines.as_deref(), view.mode),
+        scanned.redactions > 0,
+    ));
     let next = continue_calls(q, &pg, ext);
+    // The warning names the whole-line read only on a row that carries it.
     if pg.rest_of_line
+        && next.as_ref().is_some_and(|next| next.read.is_some())
         && let Some(line) = page_source_ranges(ext.source_lines.as_deref(), pg.view_lines).first()
     {
         warnings.push(format!(
-            "Every match in line {} is shown with its window; the rest of the line is not. The related read returns the whole line.",
-            line.start
+            "Every match in line {} is shown with {} bytes on each side, whatever contextLines asks; the rest of the line is not paged: the related read returns the whole line.",
+            line.start,
+            super::super::extraction::MATCH_MARGIN
         ));
     }
     // The read's first page states what every page shares.
@@ -251,6 +269,7 @@ pub(super) fn page_result(
         warnings.extend(super::super::extraction::unmatched_warning(
             asked,
             &ext.unmatched,
+            source.redactions_total(),
         ));
     }
     let out_of_range = pg.out_of_range;
@@ -363,6 +382,7 @@ pub(super) fn page_result(
         out_of_range,
         next,
         continued: !first_page,
+        crlf,
         ..LocalFetchResult::blank(ReadStatus::Success)
     };
     // The view removed every selected line (a comment-only range read
@@ -430,6 +450,78 @@ fn judged_page(
         page,
         octocode_runtime_base::response::numbered::is_separator,
     )
+}
+
+/// The note naming the source lines of `pg` (`lines`, its source line per
+/// text line) whose secret-shaped text became a placeholder: the lines the
+/// source-wide redaction changed, and, when the page's own scan redacted
+/// (`page_redacted`), the lines its placeholders sit on. `None` for none.
+fn redacted_lines_note(
+    pg: &super::super::pagination::Page,
+    source: &Source<'_>,
+    lines: Vec<usize>,
+    page_redacted: bool,
+) -> Option<String> {
+    if source.redacted_lines.is_empty() && !page_redacted {
+        return None;
+    }
+    let placeholder = octocode_security::placeholder_regex();
+    let mut redacted: Vec<usize> = pg
+        .text
+        .lines()
+        .zip(lines)
+        .filter(|&(text, line)| {
+            line != super::super::extraction::OMISSION_LINE
+                && (source.redactions_on([line]) > 0
+                    || (page_redacted && placeholder.is_match(text)))
+        })
+        .map(|(_, line)| line)
+        .collect();
+    redacted.sort_unstable();
+    redacted.dedup();
+    let named: Vec<String> = compress_ranges(&redacted)
+        .iter()
+        .map(|range| {
+            if range.start == range.end {
+                range.start.to_string()
+            } else {
+                format!("{}-{}", range.start, range.end)
+            }
+        })
+        .collect();
+    match named.as_slice() {
+        [] => None,
+        [one] if !one.contains('-') => Some(format!(
+            "Secret-shaped text on line {one} shows as a [REDACTED-…] placeholder."
+        )),
+        _ => Some(format!(
+            "Secret-shaped text on lines {} shows as [REDACTED-…] placeholders.",
+            named.join(", ")
+        )),
+    }
+}
+
+/// The first page's note of a read whose every line ends in `\r\n`.
+const CRLF_NOTE: &str =
+    "Every line this read selects ends in CRLF (\\r\\n); rows show each without its \\r.";
+
+/// Whether the source lines of `view` (a raw view: the source's lines and the
+/// omission markers between its windows) have line breaks and every one is
+/// `\r\n`.
+fn every_line_crlf(view: &str) -> bool {
+    let bytes = view.as_bytes();
+    let mut start = 0;
+    let mut any = false;
+    for at in memchr::memchr_iter(b'\n', bytes) {
+        let record = view.get(start..=at).unwrap_or_default();
+        start = at + 1;
+        if record.ends_with("\r\n") {
+            any = true;
+        } else if !octocode_runtime_base::response::numbered::is_separator(record) {
+            return false;
+        }
+    }
+    any
 }
 
 /// The hint of a read whose minified view removed every selected line.

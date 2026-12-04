@@ -387,10 +387,11 @@ async fn pr_comment_bodies_are_the_text_github_shows() {
 }
 
 /// A pull request's commits are the one commit row every history list
-/// shows (headline, login author, committer date in UTC), and keep the
-/// message past its headline as `messageBody`.
+/// shows (headline, login author, committer date in UTC), each one line:
+/// its `commitSha` reads the whole message. A `matchString` over the list
+/// keeps the commits whose message holds it, each with its `messageBody`.
 #[tokio::test]
-async fn pr_commit_rows_are_the_shared_commit_row_with_their_body() {
+async fn pr_commit_rows_are_the_shared_commit_row() {
     let server = MockServer::builder().start().await;
     mount_json(
         &server,
@@ -428,12 +429,22 @@ async fn pr_commit_rows_are_the_shared_commit_row_with_their_body() {
     assert_eq!(
         data["pullRequests"][0]["commits"],
         json!([
-            {"commitSha":HEAD,"committedAt":"2024-02-01T00:00:00Z","messageHeadline":"Fix parser",
-                "author":"ada","messageBody":"Why it broke."},
-            // A commit with nothing beside its row (no body) is one line.
+            format!("{HEAD} 2024-02-01T00:00:00Z ada: Fix parser"),
             format!("{BASE} 2024-01-02T00:00:00Z Ada: one line")
         ]),
         "{data}"
+    );
+    let matched = read(
+        &server,
+        json!({"operation":"pullRequest","owner":"o","repo":"r","number":1,
+            "sections":["commits"],"matchString":["broke"]}),
+    )
+    .await;
+    assert_eq!(
+        matched["pullRequests"][0]["commits"],
+        json!([{"commitSha":HEAD,"committedAt":"2024-02-01T00:00:00Z",
+            "messageHeadline":"Fix parser","author":"ada","messageBody":"Why it broke."}]),
+        "{matched}"
     );
 }
 

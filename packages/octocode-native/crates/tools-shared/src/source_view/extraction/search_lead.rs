@@ -29,7 +29,6 @@ pub fn text_search_query(path: &str, terms: &[&str]) -> Option<LocalSearchQueryC
         match_string: TextMatchTerms(terms),
         max_depth: None,
         multiline: LocalSearchQueryMultiline::Off,
-        page: std::num::NonZeroU64::MIN,
         path: path.try_into().ok()?,
         regex_engine: RegexEngine::Literal,
         row_offset: None,

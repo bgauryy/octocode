@@ -9,7 +9,6 @@ use octocode_github::{ProviderErrorKind, RequestContext};
 use octocode_runtime_base::response::paging::push_warnings;
 use octocode_runtime_base::response::result::Continuation;
 use serde_json::{Value, json};
-use std::num::NonZeroU64;
 
 /// The default-branch head a ref search's index warning names: the one the
 /// walk's first page read (`indexHead`, carried by the continuation), else
@@ -93,8 +92,6 @@ fn ref_tree_lead(query: &GhSearchCodeQuery, reference: &str, moved: &[String]) -
     } else {
         ""
     };
-    let default_limit =
-        octocode_runtime_base::contracts::query_limits::gh_structure::tree::LIMIT_DEFAULT as u64;
     let listing = moved
         .iter()
         // A name at any depth, read literally (`[id].ts` is no class).
@@ -116,14 +113,14 @@ fn ref_tree_lead(query: &GhSearchCodeQuery, reference: &str, moved: &[String]) -
                 include,
                 exclude: Vec::new(),
                 test_code: None,
-                limit: NonZeroU64::new(default_limit).unwrap_or(NonZeroU64::MIN),
+                limit: None,
                 materialize: None,
                 materialize_offset: None,
                 max_depth: None,
                 operation: GhStructureQueryTreeOperation::Tree,
                 owner,
-                page: None,
                 path,
+                row_offset: None,
                 ref_: Some(reference),
                 repo,
                 sort,

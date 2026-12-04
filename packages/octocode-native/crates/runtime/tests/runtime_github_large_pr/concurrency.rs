@@ -40,9 +40,10 @@ async fn selected_patch_scan_reads_file_batches_concurrently() {
 }
 
 /// Rows of one call share one patch budget: two large patch reads take one
-/// page's patch characters between them, not a whole window each; each row
-/// keeps its own exact patch continuation. A row that still outgrows its
-/// share splits into parts the reply's `next` reaches, losing nothing.
+/// page's patch characters between them, not a whole window each. A row that
+/// still outgrows its share splits into parts the reply's `next` reaches,
+/// losing nothing; after the last part, that one `next` continues both rows'
+/// patch walks, each row at its own exact offset.
 #[tokio::test]
 async fn patch_rows_in_one_call_share_one_budget() {
     let server = MockServer::builder().start().await;
@@ -76,9 +77,10 @@ async fn patch_rows_in_one_call_share_one_budget() {
         )
         .await
         .expect("two patch rows");
-    // Every part of the one response; the reply's `next` is only ever the
-    // response's own continuation, never a row's section walk.
+    // Every part of the one response (replayed), then the reply's one walk,
+    // which continues both rows.
     let mut pages = vec![outcome.structured_content.into_value()];
+    let mut walked = None;
     while let Some(next) = support::next_input(pages.last().expect("a page")) {
         assert!(pages.len() < 10, "the response's parts end");
         let page = runtime
@@ -91,15 +93,15 @@ async fn patch_rows_in_one_call_share_one_budget() {
             .expect("the next part")
             .structured_content
             .into_value();
-        assert_eq!(
-            page["replayed"], true,
-            "a part of the same response: {page}"
-        );
+        if page["replayed"] != true {
+            walked = Some(page);
+            break;
+        }
         pages.push(page);
     }
-    // Each row's window and section walk, from whichever of its parts holds them.
+    // Each row's window, from whichever of its parts holds it, and where the
+    // walk reads that row on.
     let mut windows: [Option<Value>; 2] = [None, None];
-    let mut walks: [Option<Value>; 2] = [None, None];
     for row in pages
         .iter()
         .flat_map(|page| page["results"].as_array().into_iter().flatten())
@@ -109,8 +111,13 @@ async fn patch_rows_in_one_call_share_one_budget() {
         if let Some(window) = pr.pointer("/sectionPagination/patches") {
             windows[index].get_or_insert_with(|| window.clone());
         }
-        if let Some(walk) = pr.pointer("/next/patches/input/cursor") {
-            walks[index].get_or_insert_with(|| walk.clone());
+    }
+    let walked = walked.expect("the reply's next continues the patch walks");
+    let mut walks: [Option<Value>; 2] = [None, None];
+    for row in walked["results"].as_array().into_iter().flatten() {
+        let index = usize::try_from(row["index"].as_u64().expect("index")).expect("index");
+        if let Some(window) = row.pointer("/data/pullRequests/0/sectionPagination/patches") {
+            walks[index].get_or_insert_with(|| window["offset"].clone());
         }
     }
     let mut taken = 0;
@@ -120,9 +127,10 @@ async fn patch_rows_in_one_call_share_one_budget() {
         let length = window["length"].as_u64().unwrap_or(0);
         assert!(length > 0, "row {index}: {window}");
         taken += length;
-        assert!(
-            walks[index].as_ref().is_some_and(Value::is_string),
-            "row {index} keeps its own patch walk"
+        assert_eq!(
+            walks[index].as_ref().and_then(Value::as_u64),
+            Some(length),
+            "row {index} reads on at its own offset"
         );
     }
     // One budget: both windows together fit the call's automatic page (one

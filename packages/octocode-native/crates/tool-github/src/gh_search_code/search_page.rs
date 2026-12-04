@@ -116,10 +116,16 @@ pub(super) async fn search_page(
     per: usize,
     context: &RequestContext,
     withholds: Withholds<'_>,
+    pinned: Option<&str>,
 ) -> Result<SearchPage, ProviderError> {
     // A glob that does not compile is refused before anything is read.
     let filters = PathFilters::of(query)?;
-    let kind = probe_path(provider, query, current, context, withholds, &filters).await?;
+    let at = Probe {
+        current,
+        pinned,
+        filters: &filters,
+    };
+    let kind = probe_path(provider, query, at, context, withholds).await?;
     if let PathKind::File(page) = kind {
         return Ok(*page);
     }
@@ -133,6 +139,16 @@ pub(super) async fn search_page(
         return Ok(folder);
     }
     search_as(provider, query, PathAs::File, at, context, &filters).await
+}
+
+/// What a path probe reads at: the merged page asked for, the commit the
+/// row's `ref` already resolved to (`None`: resolve it, or the default
+/// branch), and the path filters.
+#[derive(Clone, Copy)]
+struct Probe<'a> {
+    current: usize,
+    pinned: Option<&'a str>,
+    filters: &'a PathFilters,
 }
 
 /// The merged page a response starts at and the files a page holds.
@@ -179,10 +195,13 @@ enum Read {
 async fn probe_path(
     provider: &GitHubProvider,
     query: &GhSearchCodeQuery,
-    current: usize,
+    Probe {
+        current,
+        pinned,
+        filters,
+    }: Probe<'_>,
     context: &RequestContext,
     withholds: Withholds<'_>,
-    filters: &PathFilters,
 ) -> Result<PathKind, ProviderError> {
     let (Some(repo), Some(path)) = (
         query.repo.as_deref(),
@@ -197,10 +216,16 @@ async fn probe_path(
     }
     let owner = query.owner.as_str();
     let reference = super::code_output::requested_ref(query);
-    let commit = match provider
-        .resolve_reference(owner, repo, reference, context)
-        .await
-    {
+    // A ref the row already resolved is read at that commit.
+    let resolved = match pinned {
+        Some(commit) => Ok(commit.to_owned()),
+        None => {
+            provider
+                .resolve_reference(owner, repo, reference, context)
+                .await
+        }
+    };
+    let commit = match resolved {
         Ok(commit) => commit,
         Err(error) if error.is_cancelled_or_timed_out() => return Err(error),
         Err(_) => return Ok(PathKind::Undecided),

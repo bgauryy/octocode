@@ -21,6 +21,7 @@ fn plan(omit: Vec<Omit>, holders: Vec<Holder>, batch: Batch) -> Plan {
         batch,
         refs: Vec::new(),
         outline: Vec::new(),
+        hits: Vec::new(),
     }
 }
 
@@ -47,6 +48,17 @@ fn recovered(plan: &Plan, envelope: &Value, row: usize, path: &[String]) -> Opti
     let data = &envelope["results"][row]["data"];
     if let Some(value) = data.pointer(&crate::json_pointer::of(path)) {
         return Some(value.clone());
+    }
+    // A hit the stage wrote as a hit string reads back from it.
+    if let Some(at) = path.iter().position(|step| step == "matches")
+        && path.len() > at + 2
+        && let Some(Value::String(text)) = data.pointer(&crate::json_pointer::of(&path[..at + 2]))
+        && let Some(value) = crate::response::symbol_outline::hit_row(text).and_then(|hit| {
+            hit.pointer(&crate::json_pointer::of(&path[at + 2..]))
+                .cloned()
+        })
+    {
+        return Some(value);
     }
     for entry in &plan.omit {
         let Some(bound) = bound_by(&entry.at, path) else {

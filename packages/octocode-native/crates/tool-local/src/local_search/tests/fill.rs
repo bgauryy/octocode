@@ -41,9 +41,14 @@ fn opening_row(page: &serde_json::Value) -> usize {
     else {
         return entry_chars(&entry);
     };
+    // A hit string names its declarations in its tags: read it back.
+    let row = first
+        .as_str()
+        .and_then(octocode_runtime_base::response::symbol_outline::hit_row)
+        .unwrap_or_else(|| first.clone());
     let named = ["enclosing", "declaration"]
         .into_iter()
-        .filter_map(|key| first.get(key)?.as_u64())
+        .filter_map(|key| row.get(key)?.as_u64())
         .collect::<std::collections::BTreeSet<_>>();
     let object = entry.as_object_mut().expect("entry");
     object.remove("pagination");
@@ -78,9 +83,8 @@ fn fixture() -> tempfile::TempDir {
 /// Every page but the last is full: the row that opens the next page would
 /// not have fit it. Rows that share a declaration name it once per file
 /// entry, so a page charged each row its declaration whole stops early. A
-/// sorted cut outlines the files of its first page (and the row after it)
-/// only: its later pages reserve names for the files no page outlined yet,
-/// so only its first page is held to this.
+/// ranked scan's page is cut from its row offset with its own files
+/// outlined, so its later pages are held to this as its first is.
 #[test]
 fn every_page_but_the_last_holds_all_its_budget_allows() {
     let root = fixture();
@@ -97,12 +101,7 @@ fn every_page_but_the_last_holds_all_its_budget_allows() {
             );
             assert!(!walk.rows.is_empty());
             assert!(pages.len() > 2, "{sort} {window}: the fixture pages");
-            let held = if sort == "traversal" {
-                pages.len() - 1
-            } else {
-                1
-            };
-            for (at, pair) in pages.windows(2).enumerate().take(held) {
+            for (at, pair) in pages.windows(2).enumerate() {
                 let used = items(&pair[0]);
                 assert!(
                     used <= budget,
@@ -143,4 +142,73 @@ fn a_result_whose_published_rows_fit_the_budget_is_one_reply() {
         1,
         "{needed} published chars fit a {window}-char window's budget: {pages:?}"
     );
+}
+
+/// A file of 300,000 lines and a line of a megabyte: page 1 holds the first
+/// hit with its path and line (a file over the outline ceiling names no
+/// enclosing declaration, and its row says so); a hit in the long line
+/// is a window of it with its column; every page holds its budget, unless
+/// one row alone outgrows it; and the walk reaches each hit once.
+#[test]
+fn huge_files_and_lines_page_within_budget_and_reach_every_hit_once() {
+    let root = tempfile::tempdir().expect("fixture");
+    let filler = "// filler line\n".repeat(300_000);
+    fs::write(
+        root.path().join("big.rs"),
+        format!("fn first() {{\n    needle();\n}}\n{filler}fn last() {{\n    needle();\n}}\n"),
+    )
+    .expect("big file");
+    let long = "x".repeat(512 * 1024);
+    fs::write(
+        root.path().join("long.txt"),
+        format!("{long} needle {long}\n"),
+    )
+    .expect("long line");
+    let window = 2_500;
+    let budget = octocode_runtime_base::response::page_windows::page_budget(Some(window));
+    let (walk, pages) = walk_search(
+        root.path(),
+        serde_json::json!({"path": root.path(), "matchString": ["needle"]}),
+        Some(window),
+    );
+    assert_eq!(walk.rows.len(), 3, "each hit once: {:?}", walk.rows);
+    let first = &crate::test_support::hit_objects(&published_files(&pages[0])[0]);
+    assert_eq!(first["path"], "big.rs", "{first}");
+    let row = &first["matches"][0];
+    assert_eq!(row["line"], 2, "{first}");
+    // A file over the outline ceiling names no declaration: the row says so.
+    assert!(row.get("enclosing").is_none(), "{first}");
+    assert!(
+        pages[0]["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|warning| warning
+                .as_str()
+                .is_some_and(|text| text.contains("over 1 MiB"))),
+        "{}",
+        pages[0]
+    );
+    for page in &pages {
+        let files = published_files(page);
+        let rows = files
+            .iter()
+            .map(|file| file["matches"].as_array().map_or(1, Vec::len))
+            .sum::<usize>();
+        let used = items(page);
+        assert!(
+            used <= budget || rows == 1,
+            "{used} > {budget} over {rows} rows"
+        );
+        for file in files.iter().filter(|file| file["path"] == "long.txt") {
+            let file = crate::test_support::hit_objects(file);
+            let hit = &file["matches"][0];
+            assert!(hit["column"].as_u64().is_some(), "{file}");
+            assert!(
+                hit["value"].as_str().expect("window").len() < long.len(),
+                "a window of the line, not the line: {} chars",
+                hit["value"].as_str().map_or(0, str::len)
+            );
+        }
+    }
 }

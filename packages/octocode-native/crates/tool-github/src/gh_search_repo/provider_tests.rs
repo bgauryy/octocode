@@ -12,7 +12,9 @@ async fn run(server: &MockServer, query: Value) -> ToolData {
     let provider = one_shot_provider(server);
     let query: GhSearchRepoQuery = serde_json::from_value(query).expect("query");
     let context = default_context();
-    execute(&provider, &query, &context).await.expect("search")
+    execute(&provider, &query, &context, None)
+        .await
+        .expect("search")
 }
 
 fn repo_item(name: &str, archived: bool) -> Value {
@@ -31,5 +33,6 @@ mod backed;
 mod language;
 mod owner_listing;
 mod owner_route;
+mod pages;
 mod rows;
 mod search;

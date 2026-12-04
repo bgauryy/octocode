@@ -28,6 +28,7 @@ fn every_keyword_line_is_numbered_case_insensitively() {
             line_count: 4,
             declared: Vec::new(),
             redacted: 0,
+            windowed: Vec::new(),
         }
     );
     assert_eq!(
@@ -225,20 +226,37 @@ fn a_complete_long_line_never_shows_a_secret() {
     }
 }
 
+/// A hit line longer than a byte page is listed as the window of it around
+/// its hit ([`MATCH_MARGIN`] bytes each side, on character boundaries),
+/// stating the UTF-16 column the window starts at; the row's read reads the
+/// line whole (`windowed`).
 #[test]
-fn complete_long_unicode_hit_values_reach_response_pagination() {
+fn a_long_unicode_hit_line_is_listed_as_its_window_with_its_column() {
+    use octocode_tools_shared::source_view::extraction::MATCH_MARGIN;
     let line = format!("{}needle{} END", "λ🦀 ".repeat(1000), " x".repeat(300));
-    let FileHits::Lines { lines, .. } = scan(
+    assert!(line.len() > octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE);
+    let FileHits::Lines {
+        lines, windowed, ..
+    } = scan(
         line.as_bytes(),
         "a.js",
         &["needle".into()],
         "",
         Window::default(),
         &Passthrough,
-    ) else {
+    )
+    else {
         panic!("hit")
     };
-    assert_eq!(lines, vec![format!("1\t{line}")]);
+    let hit = line.find("needle").expect("the hit");
+    let from = line.floor_char_boundary(hit - MATCH_MARGIN);
+    let to = line.ceil_char_boundary(hit + "needle".len() + MATCH_MARGIN);
+    let column = line[..from].encode_utf16().count() + 1;
+    assert_eq!(
+        lines,
+        vec![format!("1\t{} (col {column})", &line[from..to])]
+    );
+    assert_eq!(windowed, vec![1]);
 }
 
 #[test]

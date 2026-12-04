@@ -53,6 +53,19 @@ pub(super) async fn run(
     };
     let more = listed.has_more && page < pages;
     let shown = rows.len();
+    // A value the request's filter fixes is the same on every run: the
+    // request states it.
+    for row in &mut rows {
+        drop_filtered(row, &request);
+    }
+    // Each run names its workflow's name: stated once per workflow, and a
+    // page of one workflow names it on no run.
+    let workflows = super::lines::workflow_names(&rows);
+    let several = workflows.len() > 1;
+    let rows = rows
+        .into_iter()
+        .map(|row| super::lines::workflow_run(row, &workflows, several))
+        .collect::<Vec<_>>();
     let mut data = json!({
         "workflowRuns": rows,
         "owner": owner,
@@ -65,6 +78,9 @@ pub(super) async fn run(
         .with_total(reachable)
         .to_value(),
     });
+    if !workflows.is_empty() {
+        data["workflows"] = Value::Object(workflows);
+    }
     if more {
         let mut next = serde_json::to_value(q).unwrap_or_default();
         next["page"] = json!(page + 1);
@@ -119,6 +135,29 @@ fn request(q: &GhSearchHistoryQueryWorkflowRun, page: usize, per: usize) -> Work
             .and_then(ranges::date),
         page,
         per_page: per,
+    }
+}
+
+/// Leaves out of a run row the values the listing's filters fix: its event,
+/// branch and head commit (a `status` filter fixes no row value: it matches
+/// a status or a conclusion).
+fn drop_filtered(row: &mut Value, request: &WorkflowRunRequest) {
+    let Some(fields) = row.as_object_mut() else {
+        return;
+    };
+    for (key, fixed) in [
+        ("event", &request.event),
+        ("headRef", &request.branch),
+        ("headCommitSha", &request.head_sha),
+    ] {
+        if let Some(fixed) = fixed
+            && fields
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.eq_ignore_ascii_case(fixed))
+        {
+            fields.shift_remove(key);
+        }
     }
 }
 

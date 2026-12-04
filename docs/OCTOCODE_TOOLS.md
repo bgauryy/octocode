@@ -55,7 +55,7 @@ Read a known file. `ranges` uses inclusive line numbers starting at 1. Use `matc
 
 ### `astSearch`
 
-Find calls or declarations by syntax. A rule can use `$X` to match a single node. To try a rule on a snippet, pass `content` and `parser` together.
+Find calls or declarations by syntax. A rule can use `$X` to match a single node. To try a rule on a snippet, pass `content` and `parser` together. Page 1 reads only the files its page needs: `matchCount` arrives once the scan has read the whole scope, and until then `pagination.total` and `filesScanned` say how far it got and a related `countMatches` call counts every match. Each match row names the declaration it sits in (`enclosing`, an index into its file's `declarations`, whose line and end line read it), and `includeCaptures` adds each capture's text and line.
 
 ```json
 {"queries":[{"operation":"match","content":"retry(1); log(2)","parser":"typescript","rule":{"pattern":"retry($A)"}}]}
@@ -67,7 +67,7 @@ Build a snapshot of a directory, then query the same path for importers, cycles 
 
 ### `lspSearch`
 
-Find a symbol's definition, references or callers. Start with its file and name. Without a `line`, the name anchors at its one declaration in that file. A member anchors by its path in the file's outline, `Class/method` or `Outer/Inner/method`, and a `definition` of it shows the whole member. Add the line from a source read to anchor a use, or when the file declares the name more than once (the refusal lists each line). A `documentSymbols` outline lists declarations and their members and counts the symbols inside function and method bodies; `locals: true` lists those too. With `maxDepth: 1` its first pages list only the top-level declarations, a warning counts the members each holds, and the pages after them list those members, each naming its parent. A `references` row or `callers` call site of a method that reaches it through an interface or abstract method it implements names that declaration as `through`; a direct call has none. `octocode-mcp lsp-server status <file>` shows which language server handles the file.
+Find a symbol's definition, references or callers. Start with its file and name. Without a `line`, the name anchors at its one declaration in that file. A member anchors by its path in the file's outline, `Class/method` or `Outer/Inner/method`, and a `definition` of it shows the whole member. Add the line from a source read to anchor a use, or when the file declares the name more than once (the refusal lists each line). A `documentSymbols` outline lists declarations and their members and counts the symbols inside function and method bodies; `locals: true` lists those too. With `maxDepth: 1` its first pages list only the top-level declarations, a warning counts the members each holds, and the pages after them list those members, each naming its parent. A `references` row or `callers` call site of a method that reaches it through an interface or abstract method it implements names that declaration as `through`; a direct call has none. Each location row names the declaration around it by `enclosing`, an index into its file's `declarations` (`symbolName`, `kind`, `line`, `endLine`), and the `Self` uses of a Rust type inside one impl or type block are one `role: "self"` row whose `sites` list each use. A later page checks only the rows not yet served, so an edit to rows already served does not restart the walk. A top-level declaration that its TS/JS module does not export reaches only its own file: no importer scan runs for it. `octocode-mcp lsp-server status <file>` shows which language server handles the file.
 
 <a id="typescript-backends"></a>
 
@@ -83,7 +83,7 @@ On a type declaration, `subtypes` and `implementation` race the language server 
 
 #### First call on a cold workspace
 
-A language server loads the whole project before it answers, which can take most of a minute on a large or freshly cloned workspace. An MCP call returns by its reply budget: when the server is still loading, the row is `languageServerIndexing` and a warning names its open work, such as `Indexing (42%)`. Retry the same call: the server keeps loading in the background. Meanwhile, an outline (`documentSymbols`) of an unchanged file or a `workspaceSymbol` search of an unchanged workspace answers from the copy saved by an earlier call, with a warning that says so. With `lsp.prewarm` `targeted` (the default), a local tool row that names a project manifest such as `Cargo.toml` or `package.json` starts that project's server early.
+A language server loads the whole project before it answers, which can take most of a minute on a large or freshly cloned workspace. An MCP call returns by its reply budget: when the server is still loading, the row is `languageServerIndexing` and a warning names its open work, such as `Indexing (42%)`. Retry the same call: the server keeps loading in the background. Meanwhile, an outline (`documentSymbols`) of an unchanged file, or a `workspaceSymbol` search or a `definition` in an unchanged workspace, answers from the copy saved by an earlier call, with a warning that says so; any edit the workspace fingerprint covers misses. With `lsp.prewarm` `targeted` (the default), a local tool row that names a project manifest such as `Cargo.toml` or `package.json` starts that project's server early.
 
 #### Fetched code
 
@@ -93,7 +93,7 @@ Language servers are off by default for cloned repositories, materialized files 
 
 ### `ghSearchRepo`
 
-Find a repository by keyword or list an owner's repositories. Use the returned `owner` and `repo` for later reads. A keyword of several words is one exact phrase; when it finds nothing, the reply's `related` call asks the same words as separate keywords.
+Find a repository by keyword or list an owner's repositories. Use the returned `owner` and `repo` for later reads. A keyword of several words is one exact phrase; when it finds nothing, the reply's `related` call asks the same words as separate keywords. A `limit` sizes the first page; each later page holds as many rows as the response page does and continues from its row. An owner listing's first page counts the repositories it lists (`pagination.total`), and a `list` that names a `repo` reads that repository as `get`. A search past GitHub's 1,000-result window carries `next.split`: the same search cut by creation date into parts by match count, each within the window when one call holds them all.
 
 ### `ghSearchCode`
 
@@ -101,7 +101,7 @@ Search GitHub's default-branch index. A requested `ref` checks indexed candidate
 
 ### `ghStructure`
 
-Browse a repository tree, list refs, or see its languages. Use `ref` to select a tag, branch or commit. Set `materialize: true` to download selected files for repeated local searches. `exclude` and `testCode` filter a tree the way `structureSearch` does (the local glob rule, the test-path convention), and the first page counts what each left out (`excludedCount`, `testCodeExcluded`). A folder whose entries the page does not show states how many it holds: `src/ (120)`. A tree reads its directory's recursive git tree once; a later listing of that commit at or below a held tree sends no request.
+Browse a repository tree, list refs, or see its languages. Use `ref` to select a tag, branch or commit. Set `materialize: true` to download selected files for repeated local searches. `exclude` and `testCode` filter a tree the way `structureSearch` does (the local glob rule, the test-path convention), and the first page counts what each left out (`excludedCount`, `testCodeExcluded`). A folder whose entries the page does not show states how many it holds: `src/ (120)`. A tree reads its directory's recursive git tree once; a later listing of that commit at or below a held tree sends no request. A tree GitHub truncates (a repository the size of Linux) is listed folder by folder, read truncated once only, and a folder it leaves uncounted is said to be. Entries are named from the listed `path`, as `structureSearch` names them. Without `limit`, a tree or refs page holds as many rows as the response page does and the next page continues from its row; the first refs page counts the tags and branches (`summary`).
 
 ### `ghGetFileContent`
 

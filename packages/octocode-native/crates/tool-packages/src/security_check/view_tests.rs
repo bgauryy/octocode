@@ -301,6 +301,34 @@ async fn a_url_summary_is_the_package_summary() {
     assert_row_contract(ToolId::SecurityCheck, &summary);
 }
 
+/// A commit row's summary names where each advisory is fixed: the
+/// repository its GIT range names, as owner and repo, and the fix commits,
+/// so the fix is one history read away without the details view.
+#[tokio::test]
+async fn a_commit_summary_names_each_advisorys_repository_and_fix_commits() {
+    let mut record = fixed("OSV-2020-2", "MEDIUM", &[]);
+    record["affected"] = json!([{"ranges": [{"type": "GIT",
+        "repo": "https://github.com/o/r.git",
+        "events": [{"introduced": "0"}, {"fixed": "cc8e9a436fa408a1c63f4b9afb7643cea76a079c"}]}]}]);
+    let http = RouteHttp::new().osv_pages(vec![(200, json!({"vulns": [record]}))]);
+    let summary = answer(
+        &http,
+        json!({"operation": "commit", "ref": COMMIT, "view": "summary"}),
+    )
+    .await
+    .expect("summary");
+    assert_eq!(
+        summary["advisories"][0]["fixCommits"],
+        json!([{"owner": "o", "repo": "r", "fixed": ["cc8e9a436fa408a1c63f4b9afb7643cea76a079c"]}]),
+        "{summary}"
+    );
+    assert_eq!(
+        summary["advisories"][0]["summary"], "OSV-2020-2 in one line",
+        "{summary}"
+    );
+    assert_row_contract(ToolId::SecurityCheck, &summary);
+}
+
 #[tokio::test]
 async fn a_commit_summary_counts_and_links_and_details_lists() {
     let http = || {
@@ -319,8 +347,8 @@ async fn a_commit_summary_counts_and_links_and_details_lists() {
                 "affected": true,
                 "advisoryCount": 2,
                 "advisories": [
-                    {"id": "CVE-2023-1", "severity": "high"},
-                    {"id": "OSV-2020-1", "severity": "medium"}
+                    {"id": "CVE-2023-1", "summary": "CVE-2023-1 in one line", "severity": "high"},
+                    {"id": "OSV-2020-1", "summary": "OSV-2020-1 in one line", "severity": "medium"}
                 ],
                 "highestSeverity": "high"
             }"#

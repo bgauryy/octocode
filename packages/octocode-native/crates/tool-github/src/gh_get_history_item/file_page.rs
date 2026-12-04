@@ -145,7 +145,7 @@ pub(super) fn shape_file_page(
 fn file_rows(files: Vec<Value>, query: &HistoryItemRequest) -> (Value, Option<SpanFacts>) {
     if !query.include_diff() {
         return (
-            Value::Array(super::inventory::compact_inventory(&files)),
+            Value::Array(super::inventory::file_inventory(&files, query)),
             None,
         );
     }
@@ -230,10 +230,11 @@ pub(super) fn first_page(query: &HistoryItemRequest) -> bool {
         && gh_get_history_item_query::char_offset(query).is_none_or(|offset| offset == 0)
 }
 
-/// An `include` scope that matched none of the listed changed files:
-/// `include matched 0 of N changed files`, with up to
+/// A scope that matched none of the listed changed files, named by the
+/// filters it holds: `include matched 0 of N changed files`, with up to
 /// [`NEAREST_DIRS`] changed directories, closest to the scope first: most
-/// leading segments shared, then the longest run of its segments held.
+/// leading segments shared, then the longest run of its segments held; a
+/// `fileStatus` scope alone names the statuses the files hold instead.
 /// `complete` says whether `files` is the whole list (else N is a floor).
 pub(super) fn empty_scope_warning(
     files: &[Value],
@@ -245,6 +246,30 @@ pub(super) fn empty_scope_warning(
     if files.is_empty() || files.iter().any(|file| scope.matches(file)) {
         return None;
     }
+    let count = if complete {
+        files.len().to_string()
+    } else {
+        format!("at least {}", files.len())
+    };
+    let filters = match (scope.paths.is_some(), scope.status.is_empty()) {
+        (true, true) => "include",
+        (true, false) => "include and fileStatus",
+        (false, _) => {
+            let mut statuses: Vec<&str> = Vec::new();
+            for status in files
+                .iter()
+                .map(|file| str_at(file, "/status").unwrap_or(""))
+            {
+                if !statuses.contains(&status) {
+                    statuses.push(status);
+                }
+            }
+            return Some(format!(
+                "fileStatus matched 0 of {count} changed files; their statuses: {}.",
+                statuses.join(", ")
+            ));
+        }
+    };
     let target = gh_get_history_item_query::include_patterns(query)
         .into_iter()
         .find_map(literal_prefix)
@@ -305,13 +330,8 @@ pub(super) fn empty_scope_warning(
             }
         })
         .collect::<Vec<_>>();
-    let count = if complete {
-        files.len().to_string()
-    } else {
-        format!("at least {}", files.len())
-    };
     Some(format!(
-        "include matched 0 of {count} changed files; changed directories: {}.",
+        "{filters} matched 0 of {count} changed files; changed directories: {}.",
         nearest.join(", ")
     ))
 }

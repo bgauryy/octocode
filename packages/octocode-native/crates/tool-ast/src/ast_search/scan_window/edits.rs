@@ -62,7 +62,7 @@ fn walk(root: &Fixture, query: Value, edits_after: usize, edit: impl FnOnce()) -
         if is_stale(&out) {
             let restart = &out["related"][0]["input"]["queries"][0];
             assert!(restart.is_object(), "{out}");
-            for cursor in ["scanOffset", "snapshot", "page"] {
+            for cursor in ["scanOffset", "snapshot", "page", "rowOffset"] {
                 assert!(restart.get(cursor).is_none(), "{cursor}: {out}");
             }
             return Ended::Stale;

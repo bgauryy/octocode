@@ -1,9 +1,10 @@
-//! structureSearch and ghStructure group a listing alike: one fixture tree,
-//! as a workspace and as a repository, listed below a subdirectory by both.
-//! Each names the same row paths; a directory with several entries on the
-//! page is a `{dir, files}` group on both and a lone entry a string on both.
-//! structureSearch names its entries from the listed `path` (stated once),
-//! ghStructure from the repository root.
+//! structureSearch and ghStructure state a listing in one form: one fixture
+//! tree, as a workspace and as a repository, listed below a subdirectory by
+//! both. Each names its entries from the listed `path` (stated once, or
+//! dropped as the request's echo): the listed directory's own entries are
+//! strings, a directory below it with several entries on the page is a
+//! `{dir, files}` group whose `dir` is named from `path`, and a lone entry
+//! is a string, so both name the same row paths with the same groups.
 use crate::support::{self, Workspace, call, row_data};
 use octocode_runtime_base::response::groups::{entry_name, path_of};
 use octocode_test_support::mock_http::GitRepository;
@@ -89,36 +90,35 @@ async fn a_listing_groups_its_directories_as_github_does() {
     let (local, remote) = (row_data(&local), row_data(&remote));
     // The listed path is stated once, as the request's (or dropped as its
     // echo), and no entry repeats it.
-    let base = local["path"].as_str().unwrap_or("pkg/crates");
-    assert_eq!(base, "pkg/crates", "{local}");
-    assert!(
-        !local["files"].to_string().contains("pkg/crates"),
-        "{local}"
-    );
+    let base = "pkg/crates";
+    for data in [local, remote] {
+        assert_eq!(data["path"].as_str().unwrap_or(base), base, "{data}");
+        assert!(!data["files"].to_string().contains(base), "{data}");
+    }
     let (local_groups, local_named) = grouping(local, base);
-    let (remote_groups, remote_named) = grouping(remote, ".");
+    let (remote_groups, remote_named) = grouping(remote, base);
     assert_eq!(local_named, remote_named, "{local}\n{remote}");
-    // The listed directory's own entries are strings locally (named from
-    // `path`) and a `.`-rooted group on GitHub; every directory below it
-    // groups alike.
-    let below = |groups: BTreeSet<String>| {
-        groups
-            .into_iter()
-            .filter(|dir| dir != base)
-            .collect::<BTreeSet<_>>()
-    };
+    assert_eq!(local_groups, remote_groups, "{local}\n{remote}");
+    // The listed directory's own entries are strings named from `path`, and
+    // so is a lone entry below it, on both.
+    for data in [local, remote] {
+        let strings = data["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(entry_name)
+            .collect::<BTreeSet<_>>();
+        for own in ["top.md", "notes.md", "cli/", "io/", "lone/", "lone/only.rs"] {
+            assert!(strings.contains(own), "{own}: {data}");
+        }
+    }
+    // The repository listing names the repository it lists on its first
+    // page, not only the request.
     assert_eq!(
-        below(local_groups),
-        below(remote_groups),
-        "{local}\n{remote}"
-    );
-    assert!(
-        local_named.contains("pkg/crates/lone/only.rs")
-            && local["files"]
-                .as_array()
-                .expect("files")
-                .contains(&json!("lone/only.rs")),
-        "a lone entry is its path from the listed path: {local}"
+        (remote["owner"].as_str(), remote["repo"].as_str()),
+        (Some("a"), Some("b")),
+        "{remote}"
     );
     runtime.close().await;
 }

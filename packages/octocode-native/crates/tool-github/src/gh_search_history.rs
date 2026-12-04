@@ -3,10 +3,12 @@
 //! The transport reads current REST listings and indexed search pages.
 mod alerts;
 pub mod diff;
+mod disabled;
 mod failures;
 mod fetch;
 mod filters;
 mod leads;
+pub(crate) mod lines;
 mod pull_facts;
 mod query;
 pub(crate) mod rows;
@@ -154,6 +156,14 @@ pub async fn execute(
     } = match fetched {
         Ok(fetched) => fetched,
         Err(error) => {
+            // A pull request listing of a repository that turned them off
+            // answers 404, as a missing repository does.
+            if error.kind == ProviderErrorKind::NotFound
+                && let Some(mut empty) = disabled::turned_off(transport, &query, context).await
+            {
+                octocode_runtime_base::response::result::finish_calls(&mut empty);
+                return Ok(empty);
+            }
             let failure = missing_scope_failure(error, &query);
             let failure = at_default_branch(provider, failure, &query, context).await;
             return Err(at_missing_owner(provider, failure, &query, context).await);
@@ -179,6 +189,17 @@ pub async fn execute(
         && result.items.is_empty()
     {
         unconfirmed = confirm_commit_users(transport, &query, context).await?;
+    }
+    // A search of a repository that turned its items off finds none.
+    if result.items.is_empty()
+        && page <= 1
+        && let Some(mut empty) = disabled::turned_off(transport, &query, context).await
+    {
+        for notice in rename_warnings {
+            octocode_runtime_base::response::paging::push_notice(&mut empty, notice);
+        }
+        octocode_runtime_base::response::result::finish_calls(&mut empty);
+        return Ok(empty);
     }
     result.warnings.splice(0..0, unconfirmed);
     rows::sanitize_items(&mut result.items, security).map_err(history_failure)?;

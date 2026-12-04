@@ -1,4 +1,4 @@
-//! Saved `documentSymbols` and `workspaceSymbol` answers
+//! Saved `documentSymbols`, `workspaceSymbol` and `definition` answers
 //! (`cache/lsp-symbols` under the Octocode home), DEFLATE-framed by
 //! [`CompressedCodec`].
 //!
@@ -22,13 +22,17 @@
 //! - `documentSymbols`: the file's path and the digest of the text the
 //!   server is sent ([`outline_key`]);
 //! - `workspaceSymbol`: the query and the workspace fingerprint
-//!   ([`workspace_fingerprint`], [`workspace_key`]).
+//!   ([`workspace_fingerprint`], [`workspace_key`]);
+//! - `definition`: the anchor file and position and the workspace
+//!   fingerprint, which stamps the anchor file too ([`definition_key`]).
+//!   Only a complete answer of one hop (no failed hop, nothing withheld) is
+//!   saved.
 //!
 //! Nothing saved includes or depends on dependencies or generated files: the
 //! fingerprint walks under the scope walk's default prune, a file under a
 //! pruned directory or with a generated name is never saved
-//! ([`savable_file`]), and a workspace answer is saved only when every file it
-//! names is one the fingerprint covers. What is saved is the server's raw
+//! ([`savable_file`]), and a workspace or definition answer is saved only
+//! when every file it names is one the fingerprint covers. What is saved is the server's raw
 //! answer: a hit renders through the live answer's own path and filters, so it
 //! shows exactly what the live answer would.
 //!
@@ -57,6 +61,9 @@ pub(super) const OUTLINE_SAVED: &str = "Answered from the outline saved for this
 
 /// The warning of workspace symbols answered from the store.
 pub(super) const WORKSPACE_SAVED: &str = "Answered from the workspace symbols saved for this unchanged workspace; the language server is still loading.";
+
+/// The warning of a definition answered from the store.
+pub(super) const DEFINITION_SAVED: &str = "Answered from the definition saved for this unchanged workspace; the language server is still loading.";
 
 /// The store of saved symbol answers. The default keeps nothing.
 #[derive(Clone, Default)]
@@ -189,6 +196,7 @@ impl Lookup {
         target: &Target,
         scope: &scope::Scope,
         document: Option<&Arc<source::Source>>,
+        at: (u32, u32),
     ) -> Option<Self> {
         store.store.as_ref()?;
         let config = target.config.clone();
@@ -230,6 +238,35 @@ impl Lookup {
                     })?;
                     Some(Keyed {
                         key: workspace_key(&identity, &config, &name, &fingerprint.digest),
+                        covered: Some(fingerprint.covered),
+                    })
+                })
+            }
+            Op::Definition
+                if !target.root_only && lsp_search_query::page(query).unwrap_or(1) <= 1 =>
+            {
+                let include = scope.include.clone();
+                let path = target.path.clone();
+                Box::new(move || {
+                    let root = Path::new(&config.workspace_root);
+                    let [scope_root, _] = &roots;
+                    let roots = [scope_root.as_path(), root];
+                    if !savable_dir(root, &roots, &global)
+                        || !savable_file(Path::new(&path), &roots, &global)
+                    {
+                        return None;
+                    }
+                    let identity = server_identity(&config)?;
+                    let fingerprint = workspace_fingerprint(root, &include, global, &|| {
+                        stopped.load(Ordering::Relaxed)
+                    })?;
+                    // The anchor file's stamp is in the digest only when
+                    // the walk covered it.
+                    if !fingerprint.covered.contains(Path::new(&path)) {
+                        return None;
+                    }
+                    Some(Keyed {
+                        key: definition_key(&identity, &config, &path, at, &fingerprint.digest),
                         covered: Some(fingerprint.covered),
                     })
                 })
@@ -337,6 +374,7 @@ pub(super) struct Hit<'a, 'p> {
     pub(super) sources: &'a mut SourceCache<'p>,
     pub(super) anchor: anchor::Anchor,
     pub(super) budget: usize,
+    pub(super) security: &'a octocode_runtime_base::security::ContentSecurity,
     pub(super) started: SystemTime,
     pub(super) cancel: &'a dyn CancellationCheck,
 }
@@ -353,6 +391,7 @@ impl Hit<'_, '_> {
             sources,
             anchor,
             budget,
+            security,
             started,
             cancel,
         } = self;
@@ -360,7 +399,22 @@ impl Hit<'_, '_> {
             return Ok(locations::snapshot_changed(query));
         }
         let language_id = target.config.language_id.as_deref();
-        let (mut result, warning) = if lsp_search_query::op(query) == Op::WorkspaceSymbol {
+        let (mut result, warning) = if lsp_search_query::op(query) == Op::Definition {
+            let found =
+                serde_json::from_value::<Vec<octocode_lsp::types::LspCodeSnippet>>(saved.answer)
+                    .unwrap_or_default();
+            let row = locations::locations(
+                query,
+                sources,
+                "definition",
+                "definitionProvider",
+                found,
+                budget,
+                security,
+            )
+            .await;
+            (row, DEFINITION_SAVED)
+        } else if lsp_search_query::op(query) == Op::WorkspaceSymbol {
             let name = lsp_search_query::symbol_fuzzy(query).unwrap_or_default();
             let row = ops::WorkspaceSymbols {
                 query,
@@ -424,7 +478,7 @@ mod fingerprint;
 mod key;
 
 use fingerprint::{names_only, savable_dir, savable_file, workspace_fingerprint};
-use key::{Key, outline_key, server_identity, workspace_key};
+use key::{Key, definition_key, outline_key, server_identity, workspace_key};
 
 #[cfg(test)]
 mod tests;

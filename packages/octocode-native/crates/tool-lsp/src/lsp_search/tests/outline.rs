@@ -285,6 +285,42 @@ fn type_aliases_are_named_from_their_declaring_line() {
     );
 }
 
+/// tsgo lists a type alias as a class and each import binding as a
+/// variable: the alias is named `type` from its line, and a binding of an
+/// import statement (one line or a brace group over several) `import`.
+#[test]
+fn class_labelled_aliases_and_import_bindings_are_named_from_their_lines() {
+    let range = |line: u64| serde_json::json!({"start": {"line": line, "character": 0}, "end": {"line": line, "character": 1}});
+    let symbol = |name: &str, kind: u8, line: u64| serde_json::json!({"name": name, "kind": kind, "range": range(line), "selectionRange": range(line)});
+    let mut symbols = serde_json::json!([
+        symbol("x", 13, 0),
+        symbol("y", 13, 2),
+        symbol("z", 13, 3),
+        symbol("ToolHook", 5, 5),
+        symbol("Real", 5, 6),
+        symbol("later", 13, 7),
+    ]);
+    let content = "import { x } from './x';\nimport {\n  y,\n  z,\n} from './yz';\nexport type ToolHook = (event: string) => void;\nclass Real {}\nconst later = 1;\n";
+    super::super::render::name_type_aliases(&mut symbols, content);
+    let kinds: Vec<_> = symbols
+        .as_array()
+        .expect("symbols")
+        .iter()
+        .map(|symbol| symbol["kind"].clone())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            serde_json::json!("import"),
+            serde_json::json!("import"),
+            serde_json::json!("import"),
+            serde_json::json!("type"),
+            serde_json::json!(5),
+            serde_json::json!(13)
+        ]
+    );
+}
+
 #[test]
 fn locations_are_compact_camel_case_and_one_based() {
     let location = compact_location(json_fixture(

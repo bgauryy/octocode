@@ -59,7 +59,7 @@ fn a_fresh_page_withholds_only_the_file_written_after_its_scan() {
         &request,
         (&policy, &security),
         &NeverCancel,
-        (scan, None),
+        scan,
         &alternates,
     )
     .expect("one file changing under a fresh call does not fail the call");
@@ -117,13 +117,10 @@ fn a_continuation_whose_stored_file_changed_still_restarts() {
         None,
     );
     let first = search_in(&request, &policy, &security, Some(1500)).expect("page 1");
-    let snapshot = first
+    let continued = crate::test_support::next_page(&first).expect("a paged answer continues");
+    first
         .source_snapshot
         .expect("a paged answer stores its scan");
-    let continued = ls_query(
-        serde_json::json!({"snapshot":snapshot,"page":2}),
-        Some(&request),
-    );
     let error = stored_page_after(&continued, &policy, &security, Some(1500), || {
         for name in &names {
             let path = root.path().join(name);

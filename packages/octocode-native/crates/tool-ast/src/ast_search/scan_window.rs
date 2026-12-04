@@ -22,9 +22,8 @@ pub(super) fn expand_scan(truncated: bool, resume: Option<u32>) -> Option<ScanWi
 }
 
 /// A page whose next window reads more of the same listing
-/// (`next.expandScan`, or the `next.nextPage` of a window its page filled):
-/// its `pagination` never says the listing ended, and counts only what this
-/// window loaded.
+/// (`next.expandScan`): its `pagination` never says the listing ended, and
+/// counts only what this window loaded.
 pub(super) fn mark_resumed(out: &mut serde_json::Value) {
     if let Some(pagination) = out
         .get_mut("pagination")

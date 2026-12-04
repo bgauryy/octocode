@@ -821,14 +821,13 @@ fn a_withheld_row_that_shows_a_replaced_span_is_reported() {
     let layout = crate::local_search::layout::Layout {
         list: false,
         shown: vec![(0, 0..1)],
-        total_pages: 1,
+        more: false,
         total_items: 1,
         offset: 0,
         length: 1,
         row_unit: "lines",
         out_of_range: false,
         merge_context: None,
-        pages: None,
         walk: None,
     };
     let mut parsed = octocode_engine::types::TextSearchResult {

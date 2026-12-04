@@ -1,5 +1,5 @@
-//! A row cut at a small page loses nothing: its window plus every branch
-//! it offers (`next.patches`, `next.files`), each walked to its end, holds
+//! A row cut at a small page loses nothing: its window plus its walk
+//! (`next.nextPage`) and every branch it offers, each walked to its end, holds
 //! exactly the files and patch text the row at the default page holds,
 //! each once (docs/TOOL_DATA_CONTRACT.md#executable-continuations).
 use super::*;
@@ -37,14 +37,17 @@ async fn walk(server: &MockServer, row: Value, page_chars: Option<usize>) -> Vec
         assert!(rows.len() < 200, "the walk ends");
         let data = read_with_budget(server, query, page_chars).await;
         assert_history_page_contract(&data);
-        for section in ["files", "patches"] {
-            if let Some(next) = data.pointer(&format!("/next/{section}/input")) {
+        // The row's one walk continues every asked section; a branch
+        // (`next.files`, `next.patches`) only what the read did not ask for.
+        for walk in ["nextPage", "files", "patches"] {
+            if let Some(next) = data.pointer(&format!("/next/{walk}/input")) {
                 let saved = octocode_runtime_base::contracts::validate_saved(
                     "ghGetHistoryItem",
                     next.clone(),
                 )
-                .expect("an executable branch");
-                pending.push(saved["queries"][0].clone());
+                .expect("an executable walk");
+                let rows = saved["queries"].as_array().expect("rows");
+                pending.extend(rows.iter().rev().cloned());
             }
         }
         rows.push(data);

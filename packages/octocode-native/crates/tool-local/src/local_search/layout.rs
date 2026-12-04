@@ -23,6 +23,77 @@ use octocode_runtime_base::response::result::ToolError;
 pub(super) use stream::PageRows;
 use stream::{StreamCosts, stream_pages};
 
+/// How a list or count view groups a page's files by directory: by
+/// directory over a walk or a path sort (the order only names them), in
+/// runs over a rank; `None` for any other view.
+pub(super) fn listing_order(
+    query: &LocalSearchQuery,
+) -> Option<octocode_runtime_base::response::groups::Order> {
+    use octocode_engine::types::SearchSort;
+    use octocode_runtime_base::response::groups::Order;
+    list_view(local_search_query::view(query)).then(|| match local_search_query::sort(query) {
+        SearchSort::Traversal | SearchSort::Path => Order::Merged,
+        _ => Order::Runs,
+    })
+}
+
+/// Chars a list page's files take so far as the page publishes them: flat,
+/// or grouped by directory where that is shorter
+/// ([`octocode_runtime_base::response::groups::group_rows`]).
+pub(super) struct ListedPrice {
+    order: Option<octocode_runtime_base::response::groups::Order>,
+    flat: usize,
+    grouped: usize,
+    seen: std::collections::HashSet<String>,
+    last: Option<String>,
+}
+
+impl ListedPrice {
+    pub(super) fn new(query: &LocalSearchQuery) -> Self {
+        Self {
+            order: listing_order(query),
+            flat: 0,
+            grouped: 0,
+            seen: std::collections::HashSet::new(),
+            last: None,
+        }
+    }
+
+    /// The page's chars with `file` (as `costs` prices it in `view`) added.
+    fn add(
+        &mut self,
+        costs: &PageCosts,
+        file: &octocode_engine::types::TextSearchFile,
+        view: View,
+    ) -> usize {
+        use octocode_engine::json_size::string_body_units;
+        use octocode_runtime_base::response::groups::{Order, header_chars, split};
+        let item = costs.listed(file, view);
+        self.flat = self.flat.saturating_add(item);
+        let Some(order) = self.order else {
+            return self.flat;
+        };
+        let shown = costs.shown_path(file);
+        let (dir, name) = split(&shown);
+        // A grouped file is its name (a string), or `{name, …}` with its
+        // counts, the path's chars replaced by the name's.
+        let grouped_item = match view {
+            View::Files | View::FilesWithout => string_body_units(name) + 3,
+            _ => (item + string_body_units(name)).saturating_sub(string_body_units(&shown)),
+        };
+        let opens = match order {
+            Order::Merged => self.seen.insert(dir.to_owned()),
+            Order::Runs => self.last.as_deref() != Some(dir),
+        };
+        if opens {
+            self.grouped = self.grouped.saturating_add(header_chars(dir));
+        }
+        self.last = Some(dir.to_owned());
+        self.grouped = self.grouped.saturating_add(grouped_item);
+        self.flat.min(self.grouped)
+    }
+}
+
 /// Whether a view lists paths (with counts) instead of match rows.
 pub(super) fn list_view(view: View) -> bool {
     matches!(
@@ -31,75 +102,19 @@ pub(super) fn list_view(view: View) -> bool {
     )
 }
 
-/// The pages one scan's stream cut yields. Every call of a walk cuts the
-/// same pages from the same scan (see [`Layout::stream`]), so the stored
-/// scan keeps them once cut: a continuation takes its page instead of
-/// pricing every row of the scan again. Once the scan is stored, a cut is
-/// charged to the store ([`Billing`](super::manifest::Billing)) and kept only when the charge holds.
-#[derive(Default)]
-pub(super) struct StreamCuts(
-    std::sync::Mutex<Option<std::sync::Arc<Vec<PageRows>>>>,
-    super::manifest::Billing,
-);
-
-impl StreamCuts {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<std::sync::Arc<Vec<PageRows>>>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Bytes the cut keeps.
-    pub(super) fn weight(&self) -> usize {
-        self.lock().as_deref().map_or(0, |pages| cut_weight(pages))
-    }
-
-    /// Drop the kept cut.
-    pub(super) fn clear(&self) {
-        *self.lock() = None;
-    }
-
-    /// Where a cut made once the scan is stored is charged.
-    pub(super) fn billing(&self) -> &super::manifest::Billing {
-        &self.1
-    }
-
-    /// Keep `pages` as the scan's cut, unless one is kept already, when its
-    /// bytes are charged (or nothing bills them yet). Charged and kept under
-    /// one lock, so a cut two pages make is charged once.
-    pub(super) fn keep(&self, pages: &std::sync::Arc<Vec<PageRows>>) {
-        let mut kept = self.lock();
-        if kept.is_none() && self.1.charge(cut_weight(pages)) {
-            *kept = Some(std::sync::Arc::clone(pages));
-        }
-    }
-}
-
-/// Bytes a cut of `pages` keeps.
-fn cut_weight(pages: &[PageRows]) -> usize {
-    pages
-        .iter()
-        .map(|page| {
-            std::mem::size_of::<PageRows>()
-                + page.len() * std::mem::size_of::<(usize, std::ops::Range<usize>)>()
-        })
-        .sum()
-}
-
-impl StreamCuts {
-    #[cfg(test)]
-    pub(super) fn kept(&self) -> bool {
-        self.lock().is_some()
-    }
-}
-
-/// A page cut from the files a traversal stream read ([`super::streamed`](super::executor::streamed)):
-/// the first file's rows an earlier page showed are skipped, and nothing
-/// shows whole while the walk goes on.
+/// Where a page starts in the files it is cut from: a traversal stream's
+/// ([`super::streamed`](super::executor::streamed)), or the window of a
+/// ranked scan from the page's row offset on. The first file's rows (files,
+/// on a list page) before `start_row` were shown by an earlier page, and
+/// nothing shows whole while files lie past the window.
 pub(super) struct Walking {
     pub(super) start_row: usize,
-    /// The walk reached its end: no candidate lies past the files.
+    /// No file lies past the files cut from.
     pub(super) ended: bool,
+    /// Each file's rows in its whole file, by index, where the files cut
+    /// from hold only some of them (a stored scan's frames); empty: every
+    /// file is whole.
+    pub(super) totals: Vec<usize>,
 }
 
 /// Prices one streamed file's enclosing names as a page cut does: the
@@ -135,6 +150,7 @@ pub(super) fn page_fill(
         .unwrap_or(usize::MAX)
         .max(1);
     let (mut used, mut entries, mut first) = (0usize, 0usize, true);
+    let mut listed = ListedPrice::new(query);
     move |file| {
         let skipped = if std::mem::take(&mut first) {
             start_row.min(file.matches.len())
@@ -142,7 +158,9 @@ pub(super) fn page_fill(
             0
         };
         let (chars, count) = if list {
-            (costs.listed(file, view), 1)
+            let total = listed.add(&costs, file, view);
+            let chars = total.saturating_sub(used);
+            (chars, 1)
         } else {
             // The file whole: one that does not fit ends the page inside it,
             // where the cut charges its `pagination`.
@@ -191,6 +209,46 @@ fn streamed_names(
     chars
 }
 
+/// Whether the files given so far, each after the rows of it an earlier
+/// page showed, hold a page at `budget`: their entries and rows, priced
+/// without the names (which only add), pass the budget or reach `limit`
+/// rows, so the page's cut ends inside them. A continuation of a stored
+/// scan reads its files until they do ([`super::page_view::PageView::stored_window`]).
+pub(super) fn page_holds(
+    query: &LocalSearchQuery,
+    paths: &PathPolicy,
+    output_root: &std::path::Path,
+    budget: usize,
+) -> impl FnMut(&octocode_engine::types::TextSearchFile, usize) -> bool + use<> {
+    let costs = PageCosts::new(query, paths, output_root);
+    let limit = local_search_query::limit(query)
+        .unwrap_or(usize::MAX)
+        .max(1);
+    let (mut used, mut rows) = (0usize, 0usize);
+    move |file, shown| {
+        used = used.saturating_add(costs.file(file));
+        for row in file.matches.iter().skip(shown) {
+            used = used.saturating_add(costs.row(row));
+            rows += 1;
+            if used > budget || rows >= limit {
+                return true;
+            }
+        }
+        used > budget
+    }
+}
+
+/// A hit row's chars as a page publishes it, its enclosing name aside: what
+/// a seekable scan sizes its frames by ([`super::page_view::encode_files`]).
+pub(super) fn row_price(
+    query: &LocalSearchQuery,
+    paths: &PathPolicy,
+    output_root: &std::path::Path,
+) -> impl Fn(&octocode_engine::types::TextSearchMatch) -> usize + use<> {
+    let costs = PageCosts::new(query, paths, output_root);
+    move |row| costs.row(row)
+}
+
 /// What a streamed page says of the pages around it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WalkPage {
@@ -207,7 +265,8 @@ pub(super) struct WalkPage {
 pub(super) struct Layout {
     pub(super) list: bool,
     pub(super) shown: PageRows,
-    pub(super) total_pages: u32,
+    /// Rows (files on list pages) remain after this page.
+    pub(super) more: bool,
     /// What the pages walk: hit rows on default content pages (a file rides
     /// several), files on list pages.
     pub(super) total_items: u32,
@@ -221,9 +280,6 @@ pub(super) struct Layout {
     pub(super) out_of_range: bool,
     /// Context windows of nearby rows merge into one block.
     pub(super) merge_context: Option<SearchContext>,
-    /// Every page of a streamed cut, when this call cut it (a fresh page
-    /// stores the scan by them, see [`super::page_view::encode_pages`]).
-    pub(super) pages: Option<std::sync::Arc<Vec<PageRows>>>,
     /// The page is one of a traversal stream: its totals are floors while
     /// `more` rows remain ([`Self::walked`]).
     pub(super) walk: Option<WalkPage>,
@@ -231,28 +287,30 @@ pub(super) struct Layout {
 
 /// The unit of one hit row: an occurrence on matchOnly pages, a matched line
 /// (its occurrences on one row) otherwise.
-fn row_unit(match_only: bool) -> &'static str {
+pub(super) fn row_unit(match_only: bool) -> &'static str {
     if match_only { "matches" } else { "lines" }
 }
 
 impl Layout {
-    /// Cut the page. A result within the page budget and the default page
-    /// size of files shows every hit on one page: paging metadata and
-    /// continuations would cost more than the rows they hide. A page never
-    /// holds more files than its page size, so its enclosing names cover it.
-    /// A caller cap always wins; default pages fill their byte budget.
-    /// `pricing` prices the rows' enclosing names (see [`PageCosts::name`]),
-    /// outlining only the files the cut must charge exactly: every file of a
-    /// result that may fit whole, else those of the first page and of the
-    /// row that ends it (see [`Self::stream`]). `cuts`: the scan's stream
-    /// cut, taken when known and kept once made.
+    /// Cut the page from `parsed`, the files from the page's start on
+    /// (`walking`): as many rows as fit `page_budget` chars, the call's
+    /// share of its response window, so pages follow the caller's
+    /// `responseChars` and continue by offset whatever window the next call
+    /// has. Rows that may all fit show whole: paging metadata and
+    /// continuations would cost more than the rows they hide. A caller cap
+    /// (`limit`) always wins. `pricing` prices the rows' enclosing names
+    /// (see [`PageCosts::name`]), outlining only the files the cut must
+    /// charge exactly: every file of a result that may fit whole, else
+    /// those of the page and of the row that ends it (see [`Self::stream`]).
+    /// The page's place among the scan's rows is set by [`Self::walked`]
+    /// or [`Self::placed`].
     pub(super) fn cut(
         query: &LocalSearchQuery,
         paths: &PathPolicy,
         output_root: &std::path::Path,
         parsed: &mut octocode_engine::types::TextSearchResult,
         page_budget: usize,
-        (pricing, cuts, walking): (&mut NamePricing<'_>, Option<&StreamCuts>, Option<&Walking>),
+        (pricing, walking): (&mut NamePricing<'_>, &Walking),
     ) -> Result<Self, ToolError> {
         let view = local_search_query::view(query);
         let list = list_view(view);
@@ -273,7 +331,7 @@ impl Layout {
         let within_limit = local_search_query::limit(query).is_none_or(|limit| hits_total <= limit);
         let show_all = !list
             && within_limit
-            && walking.is_none_or(|walking| walking.ended)
+            && walking.ended
             && fits_whole(&parsed.files, page_budget, &costs, true)
             && {
                 if priced_names {
@@ -284,9 +342,8 @@ impl Layout {
                 fits_whole(&parsed.files, page_budget, &costs, false)
             };
         // A page shows rows as written, file after file.
-        let mut pages = None;
-        let (shown, total_pages, total_items, offset) = if list {
-            Self::list_stream(query, &parsed.files, page_budget, &costs)
+        let (shown, rest) = if list {
+            Self::list_stream(query, &parsed.files, page_budget, &costs, walking.start_row)
         } else {
             let pricing = priced_names.then_some(pricing);
             Self::stream(
@@ -295,15 +352,19 @@ impl Layout {
                 show_all,
                 page_budget,
                 &mut costs,
-                (pricing, cuts),
-                (walking.map_or(0, |walking| walking.start_row), &mut pages),
+                pricing,
+                (walking.start_row, &walking.totals),
             )?
         };
-        let total_files = saturating_u32(parsed.files.len());
         let length = if list {
             shown.len()
         } else {
             shown_rows(&shown, &parsed.files)
+        };
+        let window_items = if list {
+            parsed.files.len()
+        } else {
+            hits_total.saturating_sub(walking.start_row)
         };
         // Content views emit a resolved context window per match row; windows of
         // nearby rows overlap, so merge them into one block per run of lines.
@@ -312,15 +373,14 @@ impl Layout {
         let merge_context = (!list && !match_only && !context.is_empty()).then_some(context);
         Ok(Self {
             list,
-            out_of_range: total_files > 0 && local_search_query::page(query).max(1) > total_pages,
+            out_of_range: false,
             shown,
-            total_pages,
-            total_items,
-            offset,
+            more: rest || !walking.ended,
+            total_items: saturating_u32(window_items),
+            offset: 0,
             length,
             row_unit: row_unit(match_only),
             merge_context,
-            pages,
             walk: None,
         })
     }
@@ -341,69 +401,39 @@ impl Layout {
         });
         self.offset = offset;
         self.total_items = saturating_u32(offset + self.length);
-        self.total_pages = if more { 2 } else { 1 };
+        self.more = more;
         self.out_of_range = false;
     }
 
-    /// The layout of the page `query` asks for of a seekable stored scan
-    /// (always streamed), from the cut its first page stored (`index`): no
-    /// row is ranked or priced again. `shown` are the page's own rows (see
-    /// [`super::page_view::PageView`]).
-    pub(super) fn from_index(
-        query: &LocalSearchQuery,
-        index: &super::packed::PageIndex,
-        shown: PageRows,
-    ) -> Self {
-        let match_only = local_search_query::view(query) == View::MatchOnly;
-        let context = if match_only {
-            SearchContext::default()
-        } else {
-            local_search_query::context(query)
-        };
-        let total_pages = saturating_u32(index.pages.len()).max(1);
-        let page = local_search_query::page(query).max(1) as usize;
-        let offset = index
-            .starts
-            .get(page - 1)
-            .map_or(index.total_rows as usize, |start| *start as usize);
-        let length = shown.iter().map(|(_, rows)| rows.len()).sum();
-        Self {
-            list: false,
-            out_of_range: index.total_files > 0
-                && local_search_query::page(query).max(1) > total_pages,
-            shown,
-            total_pages,
-            total_items: index.total_rows,
-            offset,
-            length,
-            row_unit: row_unit(match_only),
-            merge_context: (!match_only && !context.is_empty()).then_some(context),
-            pages: None,
-            walk: None,
-        }
+    /// State that this page of a ranked scan of `total` rows (files on a
+    /// list page) starts at its row offset `offset`: rows remain past it
+    /// unless the page reaches the end. An offset at or past the end of a
+    /// scan with rows is out of range (a page past the last one).
+    pub(super) fn placed(&mut self, offset: usize, total: usize) {
+        self.offset = offset.min(total);
+        self.total_items = saturating_u32(total);
+        self.more = offset.saturating_add(self.length) < total;
+        self.out_of_range = total > 0 && offset > 0 && offset >= total;
     }
 
-    /// Default layout: pages are cut from one row stream by the response
+    /// Default layout: the page is cut from one row stream by the response
     /// budget, so a walk never pages a hot file ten rows at a time. With
-    /// `pricing`, the first page is cut with the exact names of its rows
-    /// and of the row that ends it: the files of the first page a cut with
-    /// free names reaches are outlined; rows of every other file reserve.
-    /// Which files are priced depends on the result alone, never on the
-    /// requested page or on prices already known, so every call of a walk
-    /// (fresh, rescanned, or cut from the stored scan and the prices its
-    /// first page stored) cuts the same pages and counts the same total.
+    /// `pricing`, the page is cut with the exact names of its rows and of
+    /// the row that ends it: the files a cut with free names reaches are
+    /// outlined; rows of every other file reserve. Each page prices its own
+    /// files, so a later page fills as the first does. The page and whether
+    /// rows of `files` remain past it.
     fn stream(
         query: &LocalSearchQuery,
         files: &[octocode_engine::types::TextSearchFile],
         show_all: bool,
         page_budget: usize,
         costs: &mut PageCosts,
-        (pricing, cuts): (Option<&mut NamePricing<'_>>, Option<&StreamCuts>),
-        (start, cut_pages): (usize, &mut Option<std::sync::Arc<Vec<PageRows>>>),
-    ) -> Result<(PageRows, u32, u32, usize), ToolError> {
-        // `through`: the cut stops after that page, every reserved name
-        // costing nothing (see below).
-        let cut = |costs: &PageCosts, through: Option<usize>| {
+        pricing: Option<&mut NamePricing<'_>>,
+        (start, totals): (usize, &[usize]),
+    ) -> Result<(PageRows, bool), ToolError> {
+        // `free`: every reserved name costs nothing (see below).
+        let cut = |costs: &PageCosts, free: bool| {
             stream_pages(
                 files,
                 usize::MAX,
@@ -417,22 +447,28 @@ impl Layout {
                         &files[index],
                         &files[index].matches[row],
                     ) {
-                        RowName::Reserved if through.is_some() => RowName::None,
+                        RowName::Reserved if free => RowName::None,
                         name => name,
                     },
+                    rows: &|index| {
+                        totals
+                            .get(index)
+                            .copied()
+                            .unwrap_or(files[index].matches.len())
+                    },
                 },
-                through,
+                Some(0),
                 start,
             )
         };
-        // Free reserved names make the first page reach at least as far as
-        // the exact cut, so pricing the files up to the row that ends it
-        // prices every row that decides the exact first page: the second
-        // round finds nothing left to outline.
+        // Free reserved names make the page reach at least as far as the
+        // exact cut, so pricing the files up to the row that ends it prices
+        // every row that decides the exact page: the second round finds
+        // nothing left to outline.
         if let Some(pricing) = pricing.filter(|_| !show_all) {
             loop {
-                let pages = cut(costs, Some(1));
-                // The first page's rows, and the row that opens the second:
+                let pages = cut(costs, true);
+                // The page's rows, and the row that opens the next page:
                 // the one its cut stopped before.
                 let deciding = pages
                     .iter()
@@ -450,50 +486,37 @@ impl Layout {
                 costs.owners = pricing.priced.clone();
             }
         }
-        let known = cuts.and_then(|cuts| cuts.lock().clone());
-        let pages = known.unwrap_or_else(|| {
-            let pages = std::sync::Arc::new(cut(costs, None));
-            if let Some(cuts) = cuts {
-                cuts.keep(&pages);
-            }
-            pages
-        });
-        let total_pages = saturating_u32(pages.len()).max(1);
-        let page = local_search_query::page(query).max(1) as usize;
-        let shown = pages.get(page - 1).cloned().unwrap_or_default();
-        let rows: usize = files.iter().map(|file| file.matches.len()).sum();
-        let offset = pages
-            .iter()
-            .take(page - 1)
-            .map(|before| shown_rows(before, files))
-            .sum();
-        *cut_pages = Some(pages);
-        Ok((shown, total_pages, saturating_u32(rows), offset))
+        let mut pages = cut(costs, false).into_iter();
+        let shown = pages.next().unwrap_or_default();
+        Ok((shown, pages.next().is_some()))
     }
 
+    /// A list page: the files from `start` on that fit the budget (at least
+    /// one) and `limit`, and whether files remain past them.
     fn list_stream(
         query: &LocalSearchQuery,
         files: &[octocode_engine::types::TextSearchFile],
         page_budget: usize,
         costs: &PageCosts,
-    ) -> (PageRows, u32, u32, usize) {
-        let sizes = files
-            .iter()
-            .map(|file| costs.listed(file, local_search_query::view(query)))
-            .collect::<Vec<_>>();
-        let cut = octocode_runtime_base::response::page_windows::select(
-            octocode_runtime_base::response::page_windows::Paging::of(
-                local_search_query::limit(query),
-                page_budget,
-            ),
-            &sizes,
-            local_search_query::page(query) as usize,
-        );
+        start: usize,
+    ) -> (PageRows, bool) {
+        let view = local_search_query::view(query);
+        let limit = local_search_query::limit(query)
+            .unwrap_or(usize::MAX)
+            .max(1);
+        let start = start.min(files.len());
+        let mut listed = ListedPrice::new(query);
+        let mut end = start;
+        while let Some(file) = files.get(end) {
+            let used = listed.add(costs, file, view);
+            if end > start && (used > page_budget || end - start >= limit) {
+                break;
+            }
+            end += 1;
+        }
         (
-            cut.range.clone().map(|index| (index, 0..0)).collect(),
-            saturating_u32(cut.pages),
-            saturating_u32(files.len()),
-            cut.range.start,
+            (start..end).map(|index| (index, 0..0)).collect(),
+            end < files.len(),
         )
     }
 }

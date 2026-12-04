@@ -284,7 +284,7 @@ pub(super) fn serve_window(
         if !chunked && requested_last > total && served.1 != total {
             // The in-memory read states the same clamp, and like it only on
             // a page that does not show the file's last line.
-            result.warnings.push(
+            result.warnings.extend(
                 octocode_tools_shared::source_view::extraction::clip_warning(
                     first,
                     requested_last,

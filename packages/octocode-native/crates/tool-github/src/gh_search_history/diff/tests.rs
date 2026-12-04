@@ -7,15 +7,17 @@ const B: &str = "2222222222222222222222222222222222222222";
 const C: &str = "3333333333333333333333333333333333333333";
 
 /// `git log --raw -z` in the walk's format, as git writes it: a header per
-/// commit, then each change and its path; a merge has no change.
+/// commit, then each change and its path; a merge has no change. The author
+/// is the email `filters.author` takes back (the name only without one), and
+/// a date in a local offset reads in UTC, as every history row's does.
 #[test]
 fn the_raw_listing_parses_into_commits_and_their_changes() {
     let stdout = format!(
-        "\u{1e}c2\u{1f}Ada\u{1f}2026-12-01T01:00:00+00:00\u{1f}fix: a b\0\n\
+        "\u{1e}c2\u{1f}ada@example.org\u{1f}Ada Lovelace\u{1f}2026-12-01T03:00:00+02:00\u{1f}fix: a b\0\n\
          :100644 100644 {A} {B} M\0src/a.rs\0\
          :000000 160000 {ABSENT} {C} A\0vendor/sub\0\
-         \u{1e}m1\u{1f}Bo\u{1f}2026-11-30T00:00:00+00:00\u{1f}Merge x\0\
-         \u{1e}c1\u{1f}Bo\u{1f}2026-11-29T00:00:00+00:00\u{1f}add\0\n\
+         \u{1e}m1\u{1f}bo@example.org\u{1f}Bo\u{1f}2026-11-30T00:00:00+00:00\u{1f}Merge x\0\
+         \u{1e}c1\u{1f}\u{1f}Bo\u{1f}2026-11-29T00:00:00+00:00\u{1f}add\0\n\
          :000000 100644 {ABSENT} {A} A\0src/a b.rs\0"
     );
     let listed = parse_log(&stdout);
@@ -27,7 +29,9 @@ fn the_raw_listing_parses_into_commits_and_their_changes() {
         ["c2", "m1", "c1"]
     );
     assert_eq!(listed[0].headline, "fix: a b");
-    assert_eq!(listed[0].author, "Ada");
+    assert_eq!(listed[0].author, "ada@example.org");
+    assert_eq!(listed[0].committed_at, "2026-12-01T01:00:00Z");
+    assert_eq!(listed[2].author, "Bo", "no email: the name");
     assert_eq!(
         listed[0].changes,
         [
@@ -92,5 +96,62 @@ fn an_invalid_pattern_fails_before_the_walk() {
         failure.message.contains("matchString"),
         "{}",
         failure.message
+    );
+}
+
+/// A row says whether its commit added or removed matches, per file: the
+/// searched file by its count alone, any other file by count and path; a
+/// change that leaves the count alone is no row, and a withheld file is
+/// never read.
+#[test]
+fn a_row_states_each_files_count_change_and_names_files_past_the_searched_path() {
+    let commit = |sha: &str, changes: Vec<Change>| Listed {
+        sha: sha.into(),
+        author: "ada@example.org".into(),
+        committed_at: "2026-12-01T00:00:00Z".into(),
+        headline: "x".into(),
+        changes,
+    };
+    let change = |old: &str, new: &str, path: &str| Change {
+        old: old.into(),
+        new: new.into(),
+        path: path.into(),
+        submodule: false,
+    };
+    let counts = HashMap::from([
+        (A.to_owned(), Count::Text(1)),
+        (B.to_owned(), Count::Text(3)),
+        (C.to_owned(), Count::Text(1)),
+    ]);
+    let mut walk = Walk {
+        limit: 10,
+        path: Some("src/a.rs".into()),
+        ..Walk::default()
+    };
+    walk.take(
+        vec![
+            commit(
+                "c3",
+                vec![change(A, B, "src/a.rs"), change(B, ABSENT, "src/b.rs")],
+            ),
+            commit("c2", vec![change(A, C, "src/a.rs")]),
+            commit("c1", vec![change(ABSENT, A, ".env")]),
+        ],
+        &counts,
+        &|path| path == ".env",
+    );
+    assert_eq!(walk.offset, 3);
+    assert_eq!(walk.withheld, 1);
+    let rows = walk
+        .rows
+        .into_iter()
+        .map(crate::gh_search_history::lines::commit)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [json!(
+            "c3 2026-12-01T00:00:00Z ada@example.org +2 -3=src/b.rs: x"
+        )],
+        "an unchanged count is no row"
     );
 }

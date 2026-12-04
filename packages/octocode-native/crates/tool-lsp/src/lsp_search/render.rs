@@ -160,8 +160,9 @@ pub(super) fn label_name(label: &str) -> (&str, Option<&str>) {
 }
 
 /// typescript-language-server reports a `type X = …` alias as a variable
-/// (LSP has no alias kind). Name each such symbol `type` when its declaring
-/// line says so; nested symbols are walked too.
+/// and tsgo as a class (LSP has no alias kind). Name each such symbol `type`
+/// when its declaring line says so, and an import binding listed as a
+/// variable `import`; nested symbols are walked too.
 /// [`name_type_aliases`] for a TypeScript-family document: the rung that
 /// answered (server or editor) does not change how its outline names aliases.
 pub(super) fn name_type_aliases_in(
@@ -178,28 +179,64 @@ pub(super) fn name_type_aliases_in(
 
 pub(super) fn name_type_aliases(symbols: &mut Value, content: &str) {
     let lines: Vec<&str> = content.lines().collect();
-    fn walk(symbols: &mut Value, lines: &[&str]) {
+    let imports = import_lines(&lines);
+    fn walk(symbols: &mut Value, lines: &[&str], imports: &[bool]) {
         let Some(items) = symbols.as_array_mut() else {
             return;
         };
         for symbol in items {
-            if symbol["kind"].as_u64() == Some(u64::from(symbol_kind::VARIABLE))
+            let kind = symbol["kind"].as_u64();
+            let at = symbol
+                .pointer("/selectionRange/start/line")
+                .or_else(|| symbol.pointer("/range/start/line"))
+                .and_then(Value::as_u64)
+                .and_then(|line| usize::try_from(line).ok());
+            let line = at.and_then(|at| lines.get(at));
+            let named = [symbol_kind::VARIABLE, symbol_kind::CLASS]
+                .iter()
+                .any(|named| kind == Some(u64::from(*named)));
+            if named
                 && let Some(name) = symbol["name"].as_str()
-                && let Some(line) = symbol
-                    .pointer("/selectionRange/start/line")
-                    .or_else(|| symbol.pointer("/range/start/line"))
-                    .and_then(Value::as_u64)
-                    .and_then(|line| lines.get(usize::try_from(line).ok()?))
+                && let Some(line) = line
                 && declares_type_alias(line, name)
             {
                 symbol["kind"] = json!("type");
+            } else if kind == Some(u64::from(symbol_kind::VARIABLE))
+                && at.is_some_and(|at| imports.get(at) == Some(&true))
+            {
+                symbol["kind"] = json!("import");
             }
             if let Some(children) = symbol.get_mut("children") {
-                walk(children, lines);
+                walk(children, lines, imports);
             }
         }
     }
-    walk(symbols, &lines);
+    walk(symbols, &lines, &imports);
+}
+
+/// Which of `lines` lie in an import statement: from a line opening one
+/// (`import …`, not a dynamic `import(`) through the line naming its module.
+fn import_lines(lines: &[&str]) -> Vec<bool> {
+    let mut inside = false;
+    lines
+        .iter()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if !inside
+                && trimmed
+                    .strip_prefix("import")
+                    .is_some_and(|rest| rest.starts_with([' ', '{', '\t']))
+            {
+                inside = true;
+            }
+            let here = inside;
+            if inside && (trimmed.contains('\'') || trimmed.contains('"') || trimmed.contains('`'))
+            {
+                inside = false;
+            }
+            here
+        })
+        .collect()
 }
 
 /// `[export] [declare] type <name>` at the start of a line.
@@ -288,20 +325,10 @@ pub(super) struct NextPage {
     pub(super) snapshot: String,
 }
 
-/// One page of `items`, with the cursor of the page after it when there is
-/// one. A page past the end is empty, terminal and flagged `outOfRange`,
-/// never clamped to the last page, which would repeat rows the caller has.
-pub(super) fn paginate(
-    items: &[Value],
-    page: u32,
-    pages: &Pages<'_>,
-) -> (Vec<Value>, Value, Option<NextPage>) {
-    let (range, pagination, next) = page_window(page, pages);
-    (items[range].to_vec(), pagination, next)
-}
-
 /// The item range of one page over the `pages.sizes` items, with its
-/// pagination facts (see [`paginate`]) and the cursor of the next page.
+/// pagination facts and the cursor of the next page. A page past the end is
+/// empty, terminal and flagged `outOfRange`, never clamped to the last page,
+/// which would repeat rows the caller has.
 ///
 /// The cut is a pure function of the result set and the request's own
 /// fields (the budget is pinned per tool, whatever the batch around the

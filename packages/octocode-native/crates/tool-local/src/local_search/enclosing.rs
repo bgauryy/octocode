@@ -19,8 +19,9 @@
 //!
 //! A hit whose matched bytes cover a declaration's name, or part of it,
 //! declares it, wherever the match starts (`struct Histogram {` and
-//! `Histogram` alike; a match that ends before the name, `export` alone,
-//! declares nothing): the file lists that declaration too and the hit names
+//! `Histogram` alike), and so does a match inside its head that ends before
+//! the name (`export`, `pub fn`): the file lists that declaration too and
+//! the hit names
 //! it by a `declaration` index, so its `line`–`endLine` is the range that
 //! reads it. The outline is the one source of that fact: a hit the outline
 //! cannot place (a local binding, a language without an extractor, a file
@@ -289,9 +290,10 @@ impl Outline {
 
     /// The declaration the hit declares (its index in the outline): the
     /// one whose name the matched bytes, `len` from `byte` of `line`, cover
-    /// or reach into, the first such name on the line. A match that ends
-    /// before the name (a modifier or keyword alone) declares nothing. A
-    /// hit of no known length is the byte it starts at.
+    /// or reach into, the first such name on the line; else, for a match
+    /// inside a head that ends before its name (a modifier or keyword alone),
+    /// the innermost declaration whose head holds it. A hit of no known
+    /// length is the byte it starts at.
     pub(super) fn declared(&self, line: u32, byte: u32, len: u32) -> Option<usize> {
         let (from, to) = ((line, byte), (line, byte.saturating_add(len.max(1))));
         self.declarations
@@ -299,6 +301,15 @@ impl Outline {
             .enumerate()
             .filter(|(_, d)| d.name_from < to && from < d.name_end)
             .min_by_key(|(_, d)| d.name_from)
+            .or_else(|| {
+                // A match inside a head before its name (`pub fn`,
+                // `export function`): the innermost head holding it.
+                self.declarations
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, d)| d.name_from.0 == line && d.from <= from && to <= d.name_from)
+                    .max_by_key(|(_, d)| d.from)
+            })
             .map(|(index, _)| index)
     }
 }
@@ -343,11 +354,17 @@ pub(super) fn searched_symbol(search_text: &str) -> Option<&str> {
     .then_some(name)
 }
 
-/// Serialized chars an `enclosing` field adds besides its value.
-pub(super) const ENCLOSING_FIELD_CHARS: usize = ",\"enclosing\":".len();
+/// Chars a hit string's `in` tag (its `enclosing`) adds besides its index,
+/// with the `, ` before it ([`octocode_runtime_base::response::symbol_outline::hit_text`]).
+pub(super) const ENCLOSING_FIELD_CHARS: usize = ", in ".len();
 
-/// Serialized chars a `declaration` field adds besides its value.
-pub(super) const DECLARATION_FIELD_CHARS: usize = ",\"declaration\":".len();
+/// Chars a hit string's `declares` tag (its `declaration`) adds besides its
+/// index, with the `, ` before it.
+pub(super) const DECLARATION_FIELD_CHARS: usize = ", declares ".len();
+
+/// Chars a hit string's tag group adds beyond its tags, each priced with a
+/// `, ` before it: ` (` and `)`, less the first tag's `, `.
+pub(super) const TAG_GROUP_CHARS: usize = " ()".len() - ", ".len();
 
 /// Serialized chars a file entry's `declarations` list adds besides its
 /// entries, each of which [`listed_chars`] prices with a comma: one comma
@@ -378,14 +395,17 @@ pub(super) fn listed_chars(declaration: &super::types::Enclosing) -> usize {
 
 /// What a page cut reserves per hit row of a file it has not outlined (a
 /// later page's, or one it could not read; see
-/// [`super::layout::NamePricing`]) for its `enclosing` name: the field and
-/// one listed declaration ([`listed_chars`]) of a typical size, a
+/// [`super::layout::NamePricing`]) for its `enclosing` name: its tag (a
+/// one-digit index, opening the row's tag group) and one listed declaration
+/// ([`listed_chars`]) of a typical size, a
 /// `function` with four-digit lines and a name of
 /// [`TYPICAL_NAME_CHARS`]. A longer name still goes on its row; the page
 /// runs that much over budget.
 pub(super) static ENCLOSING_RESERVE_CHARS: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(|| {
         ENCLOSING_FIELD_CHARS
+            + TAG_GROUP_CHARS
+            + 1
             + listed_chars(&super::types::Enclosing {
                 symbol_name: "n".repeat(TYPICAL_NAME_CHARS),
                 kind: "function".to_owned(),

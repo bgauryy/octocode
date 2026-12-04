@@ -95,7 +95,7 @@ pub(super) fn qualified_miss(
     (paths, row_paths): (&PathPolicy, RowPaths<'_>),
     cancel: &dyn CancellationCheck,
 ) -> Option<QualifiedMiss> {
-    if q.page() > 1 || (scan.truncated && !scan.filled) {
+    if q.continues() || (scan.truncated && !scan.filled) {
         return None;
     }
     let rule = q.rule()?;

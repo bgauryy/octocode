@@ -200,3 +200,46 @@ async fn rows_that_read_on_all_stay_on_the_first_page() {
     }
     runtime.close().await;
 }
+
+/// A localSearch page fills the caller's `responseChars`, walked or ranked:
+/// a five times wider window takes fewer calls for the same hits, each
+/// page fits its window, and either walk reads every hit once.
+#[tokio::test]
+async fn a_search_page_follows_the_callers_response_chars() {
+    let workspace = Workspace::new();
+    let (files, lines) = (8, 30);
+    for file in 0..files {
+        workspace.write(
+            &format!("src/f{file}.txt"),
+            (1..=lines)
+                .map(|line| format!("needle file {file} line {line} evidence\n"))
+                .collect::<String>(),
+        );
+    }
+    let runtime = workspace.runtime(&super::persistent());
+    for sort in ["traversal", "path"] {
+        let mut calls = Vec::new();
+        for window in [6_000usize, 30_000] {
+            let pages = walk(
+                &runtime,
+                "localSearch",
+                json!({"queries": [{"path": "src", "matchString": ["needle"],
+                    "sort": {"by": sort, "order": "asc"}}],
+                    "responseChars": window}),
+            )
+            .await;
+            let mut seen = std::collections::BTreeSet::new();
+            for (at, page) in pages.iter().enumerate() {
+                assert!(utf16(page) <= window, "{sort} {window} page {at}: {page}");
+                super::collect_hits(page, &mut seen);
+            }
+            assert_eq!(seen.len(), files * lines, "{sort} {window}");
+            calls.push(pages.len());
+        }
+        assert!(
+            calls[1] < calls[0],
+            "{sort}: calls at 6,000 and 30,000: {calls:?}"
+        );
+    }
+    runtime.close().await;
+}

@@ -82,7 +82,7 @@ fn numbered_matches(lines: &[String]) -> Vec<Value> {
 /// (`"<line>\t<kind> <symbolName> (end N)"`), the form localSearch lists
 /// its declarations in. One that starts on a line the row lists (`lines`,
 /// numbered and ascending) states only what that line does not: its kind,
-/// start and end (`"<line>\t<kind>  (end N)"`), since its name is on that
+/// start and end (`"<line>\t<kind> (end N)"`), since its name is on that
 /// line. Declarations that share a start line keep their names: which of the
 /// line's names each declares is not on the line.
 pub(super) fn declared_rows(declared: &[super::lines::Declared], lines: &[String]) -> Vec<Value> {
@@ -138,6 +138,8 @@ pub(super) fn shape_files(
     resolution: Option<Resolution>,
 ) -> PageReads {
     let mut hit_reads = Vec::new();
+    // The row each read is of, in the same order.
+    let mut read_rows = Vec::new();
     let mut redacted = 0;
     // A withheld row lists its path only, whether or not lines were resolved:
     // no lines, no index fragment, no read lead.
@@ -152,7 +154,7 @@ pub(super) fn shape_files(
         .iter()
         .map(|row| withheld_row(withholds, row))
         .collect::<Vec<_>>();
-    for (row, &unread) in items.iter_mut().zip(&unread) {
+    for (at, (row, &unread)) in items.iter_mut().zip(&unread).enumerate() {
         let Some(row) = row.as_object_mut() else {
             continue;
         };
@@ -163,6 +165,7 @@ pub(super) fn shape_files(
             row.insert("lineResolved".into(), json!(false));
             if let Some(read) = hits_read(query, row, "") {
                 hit_reads.push(read);
+                read_rows.push(at);
                 unanchored += 1;
             }
         }
@@ -187,6 +190,7 @@ pub(super) fn shape_files(
                     total,
                     declared,
                     redacted: shown_redacted,
+                    windowed,
                     ..
                 } if reads_lines => {
                     redacted += shown_redacted;
@@ -228,6 +232,13 @@ pub(super) fn shape_files(
                         .and_then(|unlisted| unlisted_read(query, row, sha, unlisted))
                     {
                         hit_reads.push(read);
+                        read_rows.push(at);
+                    }
+                    // A long line it lists windows of is read whole, in the
+                    // byte pages ghGetFileContent serves it in.
+                    for read in super::leads::lines_read(query, row, sha, windowed) {
+                        hit_reads.push(read);
+                        read_rows.push(at);
                     }
                 }
                 // A link to a withheld file: its path only, no read lead.
@@ -263,6 +274,7 @@ pub(super) fn shape_files(
                     row.insert("lineResolved".into(), json!(false));
                     if let Some(read) = hits_read(query, row, sha) {
                         hit_reads.push(read);
+                        read_rows.push(at);
                         unanchored += usize::from(sha.is_empty());
                     }
                 }
@@ -273,6 +285,7 @@ pub(super) fn shape_files(
             }
         }
     }
+    name_read_calls(items, &read_rows);
     PageReads {
         hits: hit_reads,
         redacted,
@@ -281,6 +294,29 @@ pub(super) fn shape_files(
         panicked,
         unanchored,
         unverified_at_ref,
+    }
+}
+
+/// On a page whose reads ride several `readHits` calls, each row with a
+/// read names the call that holds it (`readHits`, that call's `next` key),
+/// so one file's read is found without counting rows; one call holds every
+/// read of a page that has only it. `read_rows` is each read's row, in the
+/// order [`super::page_facts::add_reads`] fills the calls.
+fn name_read_calls(items: &mut [Value], read_rows: &[usize]) {
+    let per_call = super::page_facts::reads_per_call();
+    if read_rows.len() <= per_call {
+        return;
+    }
+    for (position, &at) in read_rows.iter().enumerate() {
+        if let Some(row) = items.get_mut(at).and_then(Value::as_object_mut) {
+            row.insert(
+                "readHits".into(),
+                json!(octocode_runtime_base::id::numbered(
+                    "readHits",
+                    position / per_call
+                )),
+            );
+        }
     }
 }
 

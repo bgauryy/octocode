@@ -367,7 +367,7 @@ async fn advisory(
                 .collect::<Vec<_>>();
             let mut rows = record::advisory_groups(&records)
                 .iter()
-                .map(|group| record::group_summary(group))
+                .map(|group| record::group_brief(group))
                 .collect::<Vec<_>>();
             record::most_severe_first(&mut rows);
             data["advisories"] = Value::Array(rows);
@@ -528,7 +528,11 @@ async fn commit(
     // The lead counts after GitHub's twins merged: a withdrawal either twin
     // states is the advisory's, on a commit row as on every other.
     let (lead, answer) = answer::commit_lead(commit, &answer::Facts::of(&results));
-    let mut data = source::into_row(lead, &results, View::of(view));
+    let rows = match View::of(view) {
+        View::Brief => View::CommitBrief,
+        whole => whole,
+    };
+    let mut data = source::into_row(lead, &results, rows);
     if let Some((owner, name, read)) = &github {
         commit::apply(&mut data, (owner, name, commit), read, view)?;
     }

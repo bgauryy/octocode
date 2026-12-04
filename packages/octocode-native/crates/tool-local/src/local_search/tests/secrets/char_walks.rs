@@ -23,7 +23,7 @@ fn walked(line: &str, pattern: &str) -> Vec<(u64, String)> {
             "path": root.path(), "matchString": [pattern], "regexEngine": "rust",
             "view": "matchOnly"
         }),
-        Some(900),
+        Some(600),
     );
     assert!(pages.len() > 1, "the spans cross page edges");
     let mut rows: Vec<(u64, String)> = pages

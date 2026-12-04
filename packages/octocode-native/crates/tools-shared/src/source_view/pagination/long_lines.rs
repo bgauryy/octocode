@@ -73,13 +73,13 @@ impl<'a> Placement<'a> {
 }
 
 /// The byte walk of one line too long for one byte page that holds matches:
-/// each match's window first, in source order, then every other byte of the
-/// line, in source order. A page states its offset: a page of the rest is one
-/// contiguous run of the line, and a page of windows is a run that may go on
-/// with the next windows whole, each behind a [`gap_marker`] naming the bytes
-/// it skips, so the pages are the line exactly once and the reader places
-/// each. Where a page starts decides what it is, so any byte of the line
-/// continues the same walk.
+/// each match's window, in source order; the rest of the line is the
+/// optional whole-line read of the page that shows the last window. A page
+/// states its offset: a page of windows is a run that may go on with the
+/// next windows whole, each behind a marker naming the bytes it skips, so
+/// each window is on one page and the reader places each. Where a page
+/// starts decides what it is: a cursor into the rest (its whole-line order:
+/// windows, then every other byte) pages it as one contiguous run.
 ///
 /// Windows closer than the row around a page
 /// ([`octocode_runtime_base::response::page_windows::ROW_SKELETON_CHARS`]) are one run: the
@@ -246,11 +246,12 @@ impl MatchFirst {
 
     /// The byte page at `at`: to the end of its run, or as far as `room`
     /// holds. A page that ends a match window goes on with the windows after
-    /// it that `room` still holds whole, each behind a [`gap_marker`] naming
-    /// the bytes it skips (they come with the rest of the line), so one page
-    /// shows as many hits as fit; its length counts the bytes it shows. After
-    /// the line's last byte, or after a first page that holds every window of
-    /// the line (the rest is the line's optional read), line paging resumes.
+    /// it that `room` still holds whole, each behind an [`unshown_marker`]
+    /// naming the bytes it skips, so one page shows as many hits as fit; its
+    /// length counts the bytes it shows. After the line's last byte, or after
+    /// the page that shows the line's last window (the rest of the line
+    /// answers nothing asked: it is the line's optional read, not pages every
+    /// reader must take before the view's next lines), line paging resumes.
     pub(super) fn page(&self, content: &str, at: usize, room: usize) -> Page {
         let (run_end, after) = self.walk.run(at);
         let end = octocode_runtime_base::response::cut::window_end(content, at, room).min(run_end);
@@ -265,9 +266,9 @@ impl MatchFirst {
         // The windows after the first one this page holds, each with the
         // bytes it skips to reach it.
         let mut joined: Vec<((usize, usize), &str)> = Vec::new();
-        let mut every_window = false;
+        let held = self.walk.window_at(at);
         if end == run_end
-            && let Some(held) = self.walk.window_at(at)
+            && let Some(held) = held
         {
             let mut left =
                 room.saturating_sub(octocode_runtime_base::response::cut::escaped_len(&text));
@@ -286,19 +287,15 @@ impl MatchFirst {
                 (last, taken) = (to, taken + 1);
             }
             next = self.walk.after_windows(taken);
-            every_window = held == 0 && taken == windows.len();
         }
-        // The first page of the walk holds every match window of the line:
-        // the rest of that line answers nothing asked, so it is an optional
-        // read of the whole line, not pages every reader must take before the
-        // view's next lines (which hold the next matches).
-        let rest_of_line = every_window && at == self.walk.first() && next.is_some();
+        // A page of the windows whose walk goes on past the line's last
+        // window: the rest of that line answers nothing asked, so it is an
+        // optional read of the whole line, never pages of this read, and the
+        // view's next lines (which hold the next matches) follow at once.
+        let rest_of_line =
+            held.is_some() && next.is_some_and(|byte| self.walk.window_at(byte).is_none());
         for ((from, to), window) in joined {
-            if rest_of_line {
-                text.push_str(&unshown_marker(from, to));
-            } else {
-                text.push_str(&gap_marker(from, to));
-            }
+            text.push_str(&unshown_marker(from, to));
             text.push_str(window);
         }
         if rest_of_line {
@@ -340,9 +337,10 @@ pub fn gap_marker(start: usize, end: usize) -> String {
     format!("\n... [bytes {start}-{end} on later pages] ...\n")
 }
 
-/// [`gap_marker`] on a page whose line's rest is an optional read: the bytes
-/// between two windows are not on a later page of this read. Never longer
-/// than the gap marker the page was sized with.
+/// The marker between two match windows a byte page shows together: the
+/// bytes between them are the line's rest, an optional read, not on a later
+/// page of this read. Never longer than the [`gap_marker`] the page was
+/// sized with.
 fn unshown_marker(start: usize, end: usize) -> String {
     format!("\n... [bytes {start}-{end} not shown] ...\n")
 }

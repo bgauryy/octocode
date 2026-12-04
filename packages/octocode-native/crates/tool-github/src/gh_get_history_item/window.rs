@@ -40,7 +40,9 @@ pub(super) const MAX_COMMIT_FILE_BATCHES: usize =
 /// call's own deadline bounds a filtered scan.
 pub(super) const MAX_COLLECTION_BATCHES: usize = usize::MAX;
 /// GitHub lists at most 250 commits for a pull request.
-pub(super) const MAX_PR_COMMIT_BATCHES: usize = 3;
+pub(super) const PR_COMMIT_LIMIT: usize = 250;
+/// The provider batches of 100 that hold [`PR_COMMIT_LIMIT`] commits.
+pub(super) const MAX_PR_COMMIT_BATCHES: usize = PR_COMMIT_LIMIT.div_ceil(MAX_PER_PAGE);
 
 /// The private `(page, pageSize)` pair whose page starts exactly at item `start`
 /// of a list GitHub pages by whole pages: the largest page size within

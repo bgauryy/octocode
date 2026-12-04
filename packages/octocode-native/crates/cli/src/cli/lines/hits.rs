@@ -2,9 +2,10 @@ use super::{one_line, words};
 use serde_json::{Map, Value, json};
 
 /// Each hit a row states as one numbered line (`"N\ttext"`, ghSearchCode's
-/// `files[].matches`) as the object every other hit is, `{line, value}`, so
-/// the text prints it as it printed the object; any other item as it is.
-pub(super) fn hit_objects(structured: &mut Value) {
+/// `files[].matches`; a localSearch hit string with its tags) as the object
+/// every other hit is, `{line, value, …}`, so the text prints it as it
+/// printed the object; any other item as it is.
+pub(super) fn hit_objects(tool: octocode_runtime_base::id::ToolId, structured: &mut Value) {
     let rows = structured.get_mut("results").and_then(Value::as_array_mut);
     for row in rows.into_iter().flatten() {
         let files = row.pointer_mut("/data/files").and_then(Value::as_array_mut);
@@ -12,6 +13,9 @@ pub(super) fn hit_objects(structured: &mut Value) {
             let hits = file.get_mut("matches").and_then(Value::as_array_mut);
             for hit in hits.into_iter().flatten() {
                 let object = hit.as_str().and_then(|item| {
+                    if tool == octocode_runtime_base::id::ToolId::LocalSearch {
+                        return octocode_runtime_base::response::symbol_outline::hit_row(item);
+                    }
                     let (line, text) = item.split_once('\t')?;
                     Some(json!({"line": line.parse::<u64>().ok()?, "value": text}))
                 });

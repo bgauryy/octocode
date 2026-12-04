@@ -27,7 +27,7 @@ A batch can contain both successful and failed rows.
 
 ## Shared facts
 
-If a row omits a repository, revision or other repeated field, look in the containing group, the row's `data`, `shared.data` and the original request. For grouped file names, join the directory and file name to get the path.
+If a row omits a repository, revision or other repeated field, look in the containing group, the row's `data`, `shared.data` and the original request. For grouped file names, join the directory and file name to get the path. A `structureSearch` or `ghStructure` tree row names every entry from its `path` (or the request's; none on GitHub: the repository root): join that path, the group's `dir` when there is one, and the entry.
 
 ## Read content
 

@@ -36,6 +36,7 @@ async fn a_missing_path_is_classified_as_missing_and_located_from_its_parent_lis
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing path");
@@ -160,6 +161,7 @@ async fn a_missing_path_at_a_ref_names_the_ref() {
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing path");
@@ -206,6 +208,7 @@ async fn a_missing_path_in_a_truncated_tree_says_it_may_be_past_the_cut() {
         )),
         Ok(&context),
         home.path(),
+        None,
         None,
     )
     .await

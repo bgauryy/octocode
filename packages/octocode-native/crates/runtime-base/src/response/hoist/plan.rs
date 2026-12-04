@@ -66,6 +66,9 @@ pub(crate) struct Plan {
     /// Declaration lists stated as line-first outline strings (Q5), formed
     /// from the sealed objects.
     pub(crate) outline: Vec<Pattern>,
+    /// Hit lists stated as line-first hit strings, formed from the sealed
+    /// objects ([`super::hits`]).
+    pub(crate) hits: Vec<Pattern>,
 }
 
 /// Items at `target` hold, at `tail` below them, items of their own shape
@@ -218,15 +221,18 @@ fn read(contract: &Value) -> Plan {
             Some(Recurse { target, tail })
         })
         .collect();
-    let outline = plan["outline"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|pointer| Pattern::parse(under_data(pointer)))
-        .collect();
+    let lists = |key: &str| {
+        plan[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|pointer| Pattern::parse(under_data(pointer)))
+            .collect()
+    };
     Plan {
         refs,
-        outline,
+        outline: lists("outline"),
+        hits: lists("hits"),
         omit: plan["omitWhen"]
             .as_array()
             .into_iter()

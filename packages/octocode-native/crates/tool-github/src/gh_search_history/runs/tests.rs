@@ -60,8 +60,19 @@ async fn a_filtered_run_listing_pages_by_the_providers_next_page() {
         "workflow": "ci.yml", "limit": 2,
         "filters": {"status": "failure", "headRef": "main"}});
     let first = search(&provider, query.clone()).await.expect("page 1");
-    let rows = first["workflowRuns"].as_array().expect("rows");
+    let rows = crate::gh_search_history::lines::parse::rows(&first, "workflowRuns");
     assert_eq!(rows[0]["runId"], 1);
+    // Each run is one line; its workflow's name is the page's, stated once.
+    assert!(first["workflowRuns"][0].is_string(), "{first}");
+    assert_eq!(
+        first["workflows"],
+        json!({".github/workflows/ci.yml": "ci"})
+    );
+    assert_eq!(rows[0]["conclusion"], "failure");
+    assert_eq!(rows[0]["status"], "completed");
+    // The filtered branch is the request's, not restated per run.
+    assert!(rows[0].get("headRef").is_none(), "{first}");
+    assert_eq!(rows[0]["event"], "push", "an unfiltered value stays");
     assert_eq!(
         rows[0]["headCommitSha"],
         "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f"
@@ -80,9 +91,7 @@ async fn a_filtered_run_listing_pages_by_the_providers_next_page() {
     }
     let second = search(&provider, next).await.expect("page 2");
     let ids = |data: &Value| {
-        data["workflowRuns"]
-            .as_array()
-            .expect("rows")
+        crate::gh_search_history::lines::parse::rows(data, "workflowRuns")
             .iter()
             .map(|row| row["runId"].as_u64().expect("id"))
             .collect::<Vec<_>>()

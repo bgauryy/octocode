@@ -260,16 +260,18 @@ async fn a_key_file_shows_one_placeholder_form_in_every_view() {
             .structured_content
             .into_value(),
     );
-    let view: Vec<String> = read["content"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no content: {read}"))
-        .lines()
-        .map(|line| {
-            line.split_once('\t')
-                .map_or(line, |(_, text)| text)
-                .to_owned()
-        })
-        .collect();
+    // The read is one window over the whole file: the numbers it skips are
+    // its empty lines.
+    let view: Vec<String> = crate::support::window_lines(
+        read["content"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no content: {read}"))
+            .lines(),
+        Some(1..=file.lines().count()),
+    )
+    .into_iter()
+    .map(|(_, text)| text)
+    .collect();
     let placeholder = "[REDACTED-PRIVATEKEYFRAGMENT]";
     for (at, line) in file.lines().enumerate() {
         let shown = &view[at];

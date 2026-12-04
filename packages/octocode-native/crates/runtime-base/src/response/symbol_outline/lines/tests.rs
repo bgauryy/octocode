@@ -104,3 +104,27 @@ fn a_row_at_the_depth_bound_counts_its_unlisted_members() {
     let strings = lines.into_iter().map(Value::from).collect::<Vec<_>>();
     assert_eq!(rows_of_lines(&strings), Some(rows));
 }
+
+/// A declaration stated without its name (a code search states one whose
+/// line is a listed hit line by kind and lines alone) leaves no empty name
+/// slot: `"17\tfunction (end 60)"`, and it reads back with its empty name.
+#[test]
+fn a_nameless_declaration_leaves_no_empty_name_slot() {
+    let rows = vec![
+        json!({"symbolName": "", "kind": "function", "line": 17, "endLine": 60}),
+        json!({"symbolName": "", "kind": "section", "line": 70}),
+        json!({"symbolName": "(anonymous)", "kind": "function", "line": 80, "endLine": 90}),
+    ];
+    let lines = outline_lines(&rows);
+    assert_eq!(lines[0], "17\tfunction (end 60)");
+    assert_eq!(lines[2], "80\tfunction (anonymous) (end 90)");
+    for (line, row) in lines.iter().zip(&rows) {
+        assert_eq!(
+            outline_row(line).map(|(_, row)| row).as_ref(),
+            Some(row),
+            "{line}"
+        );
+    }
+    let strings = lines.into_iter().map(Value::from).collect::<Vec<_>>();
+    assert_eq!(rows_of_lines(&strings), Some(rows));
+}

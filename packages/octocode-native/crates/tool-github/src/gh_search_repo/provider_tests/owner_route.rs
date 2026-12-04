@@ -51,7 +51,7 @@ async fn list_mine(provider: &GitHubProvider) {
     let query: GhSearchRepoQuery =
         serde_json::from_value(json_fixture(r#"{"owner": "me", "operation": "list"}"#))
             .expect("query");
-    let out = execute(provider, &query, &default_context())
+    let out = execute(provider, &query, &default_context(), None)
         .await
         .expect("listing");
     assert_eq!(out.data["repositories"][0]["repo"], "mine", "{}", out.data);

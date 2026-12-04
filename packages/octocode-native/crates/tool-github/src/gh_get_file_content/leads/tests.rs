@@ -90,3 +90,31 @@ fn a_whole_view_lead_keeps_full_content_and_every_row_is_rewritten() {
     let unknown = &next["unfilteredUnknown"]["input"]["queries"][0];
     assert!(unknown["owner"] == "o" && unknown["ref"] == "abc123");
 }
+
+/// A related read the row needs (the whole line a long-line match page
+/// left out) stays needed on GitHub: the response stage keeps only needed
+/// leads on an evidence row, so an unmarked one would vanish and leave the
+/// row's warning naming a read it does not carry.
+#[test]
+fn a_needed_read_stays_needed_on_github() {
+    let source: GhGetFileContentQuery = serde_json::from_value(json_fixture(
+        r#"{"owner": "o", "repo": "r", "path": "lib.min.js"}"#,
+    ))
+    .expect("query");
+    let line: LocalFetchQuery = serde_json::from_value(json_fixture(
+        r#"{"path": "lib.min.js", "ranges": [{"startLine": 6, "endLine": 6}]}"#,
+    ))
+    .expect("line read");
+    let mut result = LocalFetchResult::blank(ReadStatus::Success);
+    result.next = Some(NextCalls {
+        read: Some(FetchCall::needed(line.clone())),
+        ignore_case: Some(FetchCall::related(line)),
+        ..NextCalls::default()
+    });
+    let next = rewrite_continuations(&mut result, &source, "abc123").expect("next");
+    let marked =
+        |name: &str| next[name][octocode_runtime_base::response::result::REQUIRED_KEY] == true;
+    assert_eq!(next["read"]["tool"], "ghGetFileContent", "{next}");
+    assert!(marked("read"), "{next}");
+    assert!(!marked("ignoreCase"), "{next}");
+}

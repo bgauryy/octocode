@@ -342,11 +342,14 @@ fn a_match_first_walk_shows_every_window_then_the_next_lines() {
 }
 
 /// The byte walk of a line whose match windows one page does not hold:
-/// every window first, in source order, then the bytes between them in
-/// order, then line paging resumes. Every byte of the view is on exactly
-/// one page, and a page never crosses a window's edge.
+/// every window once, in source order, over as many pages as they take; the
+/// page that shows the last one says the rest of the line is its optional
+/// read (`rest_of_line`), and line paging resumes right after. The line's
+/// unmatched bytes are no page of the read (a minified `bootstrap.min.js`
+/// read walked 36 pages of them after its 4 pages of hits), and no byte is
+/// on two pages.
 #[test]
-fn a_match_first_walk_of_windows_over_a_page_shows_the_rest_exactly_once() {
+fn a_match_first_walk_of_windows_over_a_page_ends_at_its_last_window() {
     let line = "ab".repeat(20_000);
     let content = format!("head\n{line}\ntail\n");
     let start = "head\n".len();
@@ -356,28 +359,18 @@ fn a_match_first_walk_of_windows_over_a_page_shows_the_rest_exactly_once() {
     let runs = [
         (start, start + wide),
         (start + 15_000, start + 15_000 + wide),
-        (end - wide, end),
+        (end - wide - 100, end - 100),
     ];
-    let (pages, _, rest) = walk_spans(&content, &runs);
-    assert_eq!(rest, None, "the line is walked whole");
+    let (pages, shown, rest) = walk_spans(&content, &runs);
     assert_eq!(pages[0], (0, start), "the short line before, by lines");
-    assert_eq!(&pages[1..4], &runs, "the windows first, in order");
-    assert_eq!(pages[4].0, runs[0].1, "then the rest, from its first byte");
-    assert_eq!(pages.last(), Some(&(end, content.len())), "then the tail");
-    for &(from, to) in &pages[4..] {
-        assert!(
-            runs.iter().all(|window| to <= window.0 || from >= window.1),
-            "{from}..{to} holds no window byte"
-        );
-    }
-    let mut placed = pages.clone();
-    placed.sort_unstable();
-    let mut reached = 0;
-    for (from, to) in placed {
-        assert_eq!(from, reached, "no gap and no byte twice");
-        reached = to;
-    }
-    assert_eq!(reached, content.len());
+    assert_eq!(&pages[1..4], &runs, "the windows, in order");
+    let last_window = shown.len() - 2;
+    assert_eq!(
+        rest,
+        Some(last_window),
+        "the last window's page ends the line"
+    );
+    assert_eq!(&pages[4..], &[(end, content.len())], "then the tail");
 }
 
 /// A line one byte page holds whole is not reordered, whatever windows it

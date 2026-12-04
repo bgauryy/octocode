@@ -27,7 +27,7 @@ pub(super) async fn page_data(server: &MockServer, tool: &str, row: Value) -> Va
         }
         "ghSearchRepo" => {
             let query = serde_json::from_value(row).expect("ghSearchRepo query");
-            gh_search_repo::execute(&one_shot_provider(server), &query, &context)
+            gh_search_repo::execute(&one_shot_provider(server), &query, &context, None)
                 .await
                 .expect("ghSearchRepo page")
                 .data
@@ -87,7 +87,7 @@ async fn a_page_past_the_end_is_out_of_range_not_an_empty_search() {
         ),
         (
             "ghSearchRepo",
-            json_fixture(r#"{"operation": "search", "keywords": ["x"], "page": 9}"#),
+            json_fixture(r#"{"operation": "search", "keywords": ["x"], "rowOffset": 400}"#),
             "repositories",
             Some(12),
         ),

@@ -136,7 +136,8 @@ fn relevance_ranks_the_file_about_the_question_first() {
         let holding = lines
             .iter()
             .filter(|line| {
-                ["expired", "cache", "entries", "evicted"]
+                // A question word holds its plural and singular forms.
+                ["expired", "cache", "entr", "evicted"]
                     .iter()
                     .any(|word| line.to_lowercase().contains(word))
             })
@@ -337,4 +338,98 @@ fn a_repeated_ranking_reuses_each_files_counts_until_its_text_changes() {
         let _bypass = octocode_io::memo::enter_cache_bypass(true);
         row(&query, &policy, &security)
     });
+}
+
+/// Counts reach the saved store only for texts a read shows unredacted: a
+/// text whose secret a read masks keeps its counts in memory alone. A
+/// restarted process reads the saved counts back instead of counting again.
+#[test]
+fn only_unredacted_counts_are_saved_and_a_restart_reads_them() {
+    let dir = octocode_runtime_base::test_support::Fixture::new();
+    let root = dir.0.as_path().canonicalize().expect("root");
+    let work = root.join("work");
+    fs::create_dir_all(&work).expect("work");
+    let token = format!("ghp_Zebra{}", "a1B2c3D4".repeat(5));
+    fs::write(work.join("secret.txt"), format!("a zebra and {token}\n")).expect("fixture");
+    fs::write(work.join("zoo.txt"), "a zebra here\n").expect("fixture");
+    let store = root.join("store");
+    let (policy, security) = policy_for(&work);
+    let query = ls_query(
+        json!({"path": work.to_string_lossy(), "matchString": ["zebra"], "view": "relevance"}),
+        None,
+    );
+    let rank = || {
+        let saved = std::sync::Arc::new(crate::local_search::SavedOutlines::new(
+            store.clone(),
+            octocode_runtime_base::test_support::BUILD_IDENTITY,
+        ));
+        execute_local_search_with_index(
+            octocode_runtime_base::test_support::BUILD_IDENTITY,
+            &query,
+            &policy,
+            &security,
+            &NeverCancel,
+            None,
+            None,
+            Some(saved),
+        )
+        .expect("ranking")
+        .to_row()
+        .expect("row")
+    };
+    let entries = || {
+        fs::read_dir(&store)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "entry"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let first = rank();
+    assert_eq!(ranked_paths(&first).len(), 2, "{first}");
+    assert_eq!(entries(), 1, "only the unredacted text's counts are saved");
+    // A restarted process: no count in memory, the saved one on disk.
+    let before = super::super::executor::fresh_counts_on_this_thread();
+    super::super::executor::forget_counts_under(&work);
+    let restarted = rank();
+    assert_eq!(restarted, first);
+    assert_eq!(
+        super::super::executor::fresh_counts_on_this_thread(),
+        before + 1,
+        "the redacted text is counted again, the other read back"
+    );
+}
+
+/// A question word and its plural are one word: `cursor` ranks a file that
+/// says `cursors`, and `entries` one that says `entry`.
+#[test]
+fn a_word_ranks_the_files_holding_its_plural() {
+    let dir = octocode_runtime_base::test_support::Fixture::new();
+    let root = dir.0.as_path().canonicalize().expect("root");
+    fs::write(
+        root.join("pages.ts"),
+        "// cursors walk the pages; cursors resume\n",
+    )
+    .expect("fixture");
+    fs::write(root.join("store.ts"), "const entry = 1;\n").expect("fixture");
+    fs::write(root.join("other.ts"), "nothing here\n").expect("fixture");
+    let (policy, security) = policy_for(&root);
+    for (word, expected) in [("cursor", "pages.ts"), ("entries", "store.ts")] {
+        let query = ls_query(
+            json!({"path": root.to_string_lossy(), "matchString": [word], "view": "relevance"}),
+            None,
+        );
+        let row = row(&query, &policy, &security);
+        let paths = ranked_paths(&row);
+        assert_eq!(paths.len(), 1, "{word}: {row}");
+        assert!(paths[0].ends_with(expected), "{word}: {row}");
+        assert!(
+            row["files"][0]["score"]
+                .as_f64()
+                .is_some_and(|score| score > 0.0),
+            "{row}"
+        );
+    }
 }

@@ -3,7 +3,7 @@ use crate::local_search::local_search_query;
 
 use super::super::enclosing::{
     DECLARATION_FIELD_CHARS, DECLARATIONS_FIELD_CHARS, ENCLOSING_FIELD_CHARS,
-    ENCLOSING_RESERVE_CHARS, Outline, listed_chars, outlined_language,
+    ENCLOSING_RESERVE_CHARS, Outline, TAG_GROUP_CHARS, listed_chars, outlined_language,
 };
 use super::super::local_search_query::shows_span_columns;
 use super::entries::{FILE_ENTRY_CHARS, row_chars};
@@ -17,6 +17,9 @@ use std::sync::Arc;
 /// Serialized sizes a page is cut by. File entries include the workspace-relative prefix.
 pub(super) struct PageCosts {
     pub(super) prefix_chars: usize,
+    /// The root as a shown path names it from the workspace (empty for the
+    /// workspace itself), absolute outside it.
+    prefix: String,
     /// A file entry's time under a time order (`,"modifiedAt":"…Z"`,
     /// [`local_search_query::sort_time_key`]); 0 under any other.
     sorted_at_chars: usize,
@@ -216,8 +219,10 @@ pub(super) enum RowName<'a> {
     /// A row of a file the cut has not outlined (or could not read):
     /// [`ENCLOSING_RESERVE_CHARS`].
     Reserved,
-    /// The declarations the row names, as its file entry lists them.
-    Owned(&'a Owner),
+    /// The declarations the row names, as its file entry lists them, and
+    /// whether the row's hit string states a tag of its own (so its names
+    /// join a tag group it opens already).
+    Owned(&'a Owner, bool),
 }
 
 /// The declarations one file entry of a page lists so far, in the order it
@@ -236,15 +241,15 @@ impl Listed {
         match name {
             RowName::None => 0,
             RowName::Reserved => *ENCLOSING_RESERVE_CHARS,
-            RowName::Owned(owner) => self.priced(owner).0,
+            RowName::Owned(owner, tagged) => self.priced(owner, tagged).0,
         }
     }
 
     /// [`Self::chars`], listing what `name` lists after the entry's last.
     pub(super) fn charge(&mut self, name: RowName<'_>) -> usize {
         match name {
-            RowName::Owned(owner) => {
-                let (chars, mut added) = self.priced(owner);
+            RowName::Owned(owner, tagged) => {
+                let (chars, mut added) = self.priced(owner, tagged);
                 self.0.append(&mut added);
                 chars
             }
@@ -252,8 +257,9 @@ impl Listed {
         }
     }
 
-    /// Chars `owner` adds, and the declarations it lists after the last.
-    fn priced(&self, owner: &Owner) -> (usize, Vec<u32>) {
+    /// Chars `owner` adds to a row (`tagged`: one whose hit string has a
+    /// tag group already), and the declarations it lists after the last.
+    fn priced(&self, owner: &Owner, tagged: bool) -> (usize, Vec<u32>) {
         let mut added = Vec::new();
         let mut chars = 0usize;
         let mut positions = Vec::with_capacity(owner.listed.len());
@@ -276,8 +282,14 @@ impl Listed {
                 field + super::entries::digits(*position as u64)
             })
         };
-        chars += index_chars(owner.enclosing, ENCLOSING_FIELD_CHARS)
+        let tags = index_chars(owner.enclosing, ENCLOSING_FIELD_CHARS)
             + index_chars(owner.declared, DECLARATION_FIELD_CHARS);
+        let group = if tags > 0 && !tagged {
+            TAG_GROUP_CHARS
+        } else {
+            0
+        };
+        chars += tags + group;
         (chars, added)
     }
 }
@@ -288,15 +300,19 @@ impl PageCosts {
         paths: &PathPolicy,
         output_root: &std::path::Path,
     ) -> Self {
-        let prefix_chars = match paths.workspace_relative(output_root).as_deref() {
-            Some(".") => 0,
-            Some(relative) => octocode_engine::json_size::string_body_units(relative) + 1,
-            None => {
-                octocode_engine::json_size::string_body_units(&output_root.to_string_lossy()) + 1
-            }
+        let prefix = match paths.workspace_relative(output_root) {
+            Some(relative) if relative == "." => String::new(),
+            Some(relative) => relative,
+            None => output_root.to_string_lossy().into_owned(),
+        };
+        let prefix_chars = if prefix.is_empty() {
+            0
+        } else {
+            octocode_engine::json_size::string_body_units(&prefix) + 1
         };
         Self {
             prefix_chars,
+            prefix,
             // `,"<key>":"<time>"`, the time to the second.
             sorted_at_chars: local_search_query::sort_time_key(query)
                 .map_or(0, |key| format!(r#","{key}":"YYYY-MM-DDTHH:MM:SSZ""#).len()),
@@ -317,6 +333,21 @@ impl PageCosts {
     /// the cut agree ([`super::page_fill`]).
     pub(super) fn file(&self, file: &octocode_engine::types::TextSearchFile) -> usize {
         self.path(file) + FILE_ENTRY_CHARS + self.sorted_at_chars
+    }
+
+    /// A file's path as the page shows it: from the workspace, whether the
+    /// scan names the file under the root or from it.
+    pub(super) fn shown_path(&self, file: &octocode_engine::types::TextSearchFile) -> String {
+        let shown = std::path::Path::new(&file.path)
+            .strip_prefix(&self.root)
+            .map_or(std::borrow::Cow::Borrowed(file.path.as_str()), |relative| {
+                relative.to_string_lossy()
+            });
+        if self.prefix.is_empty() {
+            shown.into_owned()
+        } else {
+            format!("{}/{shown}", self.prefix)
+        }
     }
 
     /// The chars of a file's path as the page shows it: from the workspace,
@@ -359,7 +390,12 @@ impl PageCosts {
         match self.owners.get(&index) {
             Some(FilePrice::Owners(owners)) => owners
                 .get(&(matched.line, matched.byte_offset))
-                .map_or(RowName::None, RowName::Owned),
+                .map_or(RowName::None, |owner| {
+                    RowName::Owned(
+                        owner,
+                        super::entries::row_tagged(matched, self.span_columns),
+                    )
+                }),
             Some(FilePrice::Unread) => RowName::Reserved,
             None if outlined_language(std::path::Path::new(&file.path)) => RowName::Reserved,
             None => RowName::None,
@@ -371,7 +407,8 @@ impl PageCosts {
         PRICED.with(|priced| priced.set(priced.get() + 1));
         let chars = row_chars(matched, self.span_columns);
         match self.derived.as_deref() {
-            // The row as published: `,"value":"<term>"` left out.
+            // The row as published: the value and the space before its tag
+            // group left out.
             Some(term) if matched.deferred.is_none() && matched.value == term => chars
                 .saturating_sub(
                     VALUE_FIELD_CHARS + octocode_engine::json_size::string_body_units(term),
@@ -381,8 +418,10 @@ impl PageCosts {
     }
 }
 
-/// Serialized chars of a row's empty `value` field with its separator.
-const VALUE_FIELD_CHARS: usize = ",\"value\":\"\"".len();
+/// Chars a hit string's value takes besides its text: the space before
+/// its tag group (a span equal to the term states its tags right after the
+/// gutter).
+const VALUE_FIELD_CHARS: usize = " ".len();
 
 #[cfg(test)]
 thread_local! {

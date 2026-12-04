@@ -48,6 +48,10 @@ pub(super) struct Terms<'a> {
 
 /// One file's hits at a resolved commit.
 #[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a page's hits are built once per file and read in place; boxing the listing would add an allocation per file for 20 bytes over the threshold"
+)]
 pub(super) enum FileHits {
     /// Every keyword line in source order, preserved whole for response pagination.
     Lines {
@@ -73,6 +77,10 @@ pub(super) enum FileHits {
         /// literal placeholder of the source): the row's text is then not
         /// verbatim.
         redacted: usize,
+        /// The listed lines too long for a byte page, ascending: `lines`
+        /// lists windows of each ([`blob::line_windows`]), and the row's read
+        /// reads each whole.
+        windowed: Vec<u32>,
     },
     /// The blob was read but no line holds a keyword (index lag or
     /// tokenization differences): keep the index fragments.
@@ -371,7 +379,7 @@ pub(super) fn scan_terms(
     blob.declared = hit_declarations(declarations, &found);
     let hits = blob.hits(found, &needles, (&all, &any), goal);
     let best = blob.anchor(&hits, &all);
-    let lines = blob.listing(&hits, window);
+    let (lines, windowed) = blob.listing(&hits, window, &needles);
     let redacted = blob.redactions(&lines);
     // A Markdown file's outline is its sections, the one a block read uses.
     let declared = match octocode_tools_shared::source_view::sections::sections(&text, path) {
@@ -391,6 +399,7 @@ pub(super) fn scan_terms(
         best,
         total: hits.len(),
         line_count: blob.lowered.len(),
+        windowed,
     }
 }
 

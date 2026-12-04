@@ -3,51 +3,25 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
-/// Branches and tags page together: each page
-/// holds the same page number of both lists, and `next.nextPage` continues
-/// while either has more, so every ref is listed exactly once. Tags are
-/// names (each is a ref) from the repository's whole git tag-ref list,
-/// paged in one order. The listing resolves no ref, so it states no
-/// `commitSha`: each branch row carries its own head.
+/// Branches and tags page together, interleaved, at most `limit` of each
+/// per page, and `next.nextPage` continues while either has more, so every
+/// ref is listed exactly once. Both lists are read whole (git refs), so the
+/// first page states each one's size. Tags are names (each is a ref) paged
+/// in one order. The listing resolves no ref, so it states no `commitSha`.
 #[tokio::test]
 async fn refs_list_every_branch_and_tag_once_with_the_default_branch() {
     let server = MockServer::builder().start().await;
     mount_default_branch(&server).await;
     let sha = |n: u8| format!("{n}").repeat(40);
-    let pages = [
-        (
-            "branches",
-            "1",
-            json!([{"name":"dev","commit":{"sha":sha(1)}},{"name":"main","commit":{"sha":sha(2)}}]),
-            true,
-        ),
-        (
-            "branches",
-            "2",
-            json!([{"name":"release","commit":{"sha":sha(3)}}]),
-            false,
-        ),
-    ];
-    for (kind, page, body, more) in pages {
-        let mut response = ResponseTemplate::new(200).set_body_json(body);
-        if more {
-            response = response.insert_header(
-                "link",
-                format!(
-                    "<{}/api/v3/repos/a/b/{kind}?per_page=100&page=2>; rel=\"next\"",
-                    server.uri()
-                ),
-            );
-        }
-        Mock::given(method("GET"))
-            .and(path(format!("/api/v3/repos/a/b/{kind}")))
-            .and(query_param("per_page", "100"))
-            .and(query_param("page", page))
-            .respond_with(response)
-            .expect(1)
-            .mount(&server)
-            .await;
-    }
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/git/matching-refs/heads"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"ref":"refs/heads/dev","object":{"sha":sha(1)}},
+            {"ref":"refs/heads/main","object":{"sha":sha(2)}},
+            {"ref":"refs/heads/release","object":{"sha":sha(3)}}
+        ])))
+        .mount(&server)
+        .await;
     Mock::given(method("GET"))
         .and(path("/api/v3/repos/a/b/git/matching-refs/tags"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
@@ -65,7 +39,7 @@ async fn refs_list_every_branch_and_tag_once_with_the_default_branch() {
                 "owner": "a",
                 "repo": "b",
                 "operation": "refs",
-                "limit": 100
+                "limit": 2
             }"#,
         ),
     )
@@ -82,6 +56,11 @@ async fn refs_list_every_branch_and_tag_once_with_the_default_branch() {
     assert!(data.get("commitSha").is_none(), "{data}");
     assert_eq!(data["branches"], json!(["dev", "main"]), "{data}");
     assert_eq!(data["tags"], json!(["v1.0.0"]), "{data}");
+    assert_eq!(
+        data["summary"],
+        json!({"tagCount": 1, "branchCount": 3}),
+        "{data}"
+    );
     let next = first.structured_content["next"]["input"].clone();
     support::assert_cursor_only(&next);
     let second = call(&runtime, "ghStructure", next)
@@ -89,14 +68,23 @@ async fn refs_list_every_branch_and_tag_once_with_the_default_branch() {
         .expect("refs page 2");
     let data = row_data(&second);
     assert_eq!(data["branches"], json!(["release"]), "{data}");
-    assert_eq!(data["tags"], json!([]), "{data}");
+    // A later page states only the lists it holds refs of, and no listing fact.
+    for absent in ["tags", "summary", "defaultBranch", "defaultBranchSha"] {
+        assert!(data.get(absent).is_none(), "{absent}: {data}");
+    }
     assert!(data.get("next").is_none(), "{data}");
     assert!(second.structured_content.get("next").is_none());
-    // The fresh first response leaves out the echoes of its query; the
-    // page read through a cursor keeps them, because its request names none.
-    for echo in ["owner", "repo"] {
-        assert!(row_data(&first).get(echo).is_none(), "{echo} echoed");
-        assert!(row_data(&second).get(echo).is_some(), "{echo} dropped");
+    // Every page names the repository it lists, the first one too: the
+    // refs and SHAs stand without the request.
+    for identity in ["owner", "repo"] {
+        assert!(
+            row_data(&first).get(identity).is_some(),
+            "{identity} dropped"
+        );
+        assert!(
+            row_data(&second).get(identity).is_some(),
+            "{identity} dropped"
+        );
     }
     runtime.close().await;
 }
@@ -185,11 +173,11 @@ async fn a_context_secret_in_a_branch_name_is_never_served_in_its_name_sha_row()
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/api/v3/repos/a/b/branches"))
+        .and(path("/api/v3/repos/a/b/git/matching-refs/heads"))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("cache-control", "private, max-age=60")
-                .set_body_json(json!([{"name":name,"commit":{"sha":head}}])),
+                .set_body_json(json!([{"ref":format!("refs/heads/{name}"),"object":{"sha":head}}])),
         )
         .mount(&server)
         .await;

@@ -28,6 +28,7 @@ async fn listing_paths_are_normalized_and_escapes_rejected() {
             Ok(&context),
             home.path(),
             None,
+            None,
         )
         .await
         .unwrap_or_else(|failure| panic!("{requested}: {}", failure.message));
@@ -45,6 +46,7 @@ async fn listing_paths_are_normalized_and_escapes_rejected() {
             &query(json!({"operation":"tree","owner":"a","repo":"b","path":escape})),
             Ok(&context),
             home.path(),
+            None,
             None,
         )
         .await
@@ -82,7 +84,7 @@ async fn a_listing_row_carries_dir_entries_commit_and_resolved_ref() {
     let data = &out.data;
     assert_eq!(
         data["files"],
-        json_fixture(r#"[{"dir": ".", "files": ["lib.rs (3)", "src/"]}]"#),
+        json_fixture(r#"["lib.rs (3)", "src/"]"#),
         "{data}"
     );
     assert_eq!(data["ref"], "main", "{data}");
@@ -99,6 +101,78 @@ async fn a_listing_row_carries_dir_entries_commit_and_resolved_ref() {
         json!({"owner":data["owner"],"repo":data["repo"],"path":"lib.rs","ref":data["commitSha"]});
     octocode_runtime_base::contracts::validate_query("ghGetFileContent", read)
         .expect("listed source identity is sufficient");
+}
+
+/// A tree GitHub truncates (torvalds/linux: 17.6 MB, 71,474 of its entries,
+/// `truncated: true`, recorded 2026-12-04 and cut to its first entries here)
+/// lists one level as a plain directory listing does: the folder's own tree,
+/// every entry, each folder stated without a count and the page saying its
+/// counts are unknown, never a count from the cut tree. The truncated read
+/// is not repeated: a later listing of the same folder at that commit sends
+/// no recursive read at all.
+#[tokio::test]
+async fn a_truncated_tree_lists_plainly_once_and_states_its_counts_unknown() {
+    let server = server().await;
+    let recorded = json!({
+        "sha": SHA,
+        "url": format!("https://api.github.com/repos/a/b/git/trees/{SHA}"),
+        "tree": [
+            {"path": ".clang-format", "mode": "100644", "type": "blob",
+             "sha": "ce170c0af7179b97c325e536f17a3caa97ee7289", "size": 24301},
+            {"path": "arch", "mode": "040000", "type": "tree",
+             "sha": "1111111111111111111111111111111111111111"},
+            {"path": "arch/x86.c", "mode": "100644", "type": "blob",
+             "sha": "2222222222222222222222222222222222222222", "size": 3}
+        ],
+        "truncated": true
+    });
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v3/repos/a/b/git/trees/{SHA}")))
+        .and(wiremock::matchers::query_param("recursive", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(recorded))
+        .mount(&server)
+        .await;
+    let entries = json!([
+        {"name": ".clang-format", "path": ".clang-format", "type": "file", "size": 24301},
+        {"name": "arch", "path": "arch", "type": "dir"},
+        {"name": "kernel", "path": "kernel", "type": "dir"},
+        {"name": "Makefile", "path": "Makefile", "type": "file", "size": 9}
+    ]);
+    mount_folder_tree(&server, "/api/v3/repos/a/b", SHA, "", &entries).await;
+    let home = tempfile::tempdir().expect("home");
+    let provider = mock_provider(&server, RetryPolicy::default());
+    let context = default_context();
+    let row = json!({"operation": "tree", "owner": "a", "repo": "b", "ref": SHA});
+    for _ in 0..2 {
+        let out = execute(&provider, &query(row.clone()), &context, home.path(), None)
+            .await
+            .expect("listing");
+        let data = &out.data;
+        assert_eq!(
+            data["files"],
+            json!([".clang-format (24301)", "Makefile (9)", "arch/", "kernel/"]),
+            "{data}"
+        );
+        assert!(
+            data["warnings"]
+                .to_string()
+                .contains("2 folder(s) listed without (n)"),
+            "{data}"
+        );
+    }
+    let recursive = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|request| {
+            request
+                .url
+                .query()
+                .is_some_and(|query| query.contains("recursive"))
+        })
+        .count();
+    assert_eq!(recursive, 1, "the truncated tree is read once");
 }
 
 /// A recursive tree past GitHub's limit is read subtree by subtree:
@@ -331,7 +405,7 @@ fn a_paused_walk_page_resumes_after_its_reads() {
     assert_eq!(
         data["warnings"],
         json!([
-            "Walk paused at its time budget after 7 folder reads: nothing is listed until next ends the walk."
+            "Walk paused at its time budget after 7 folder reads: nothing is listed until next ends the walk; a narrower path lists in fewer calls."
         ]),
         "{data}"
     );
@@ -366,10 +440,7 @@ async fn a_directory_past_the_contents_cap_is_listed_whole_and_paged() {
     .await;
     let mut listed = Vec::new();
     let mut row = json_fixture(r#"{"operation": "tree", "owner": "a", "repo": "b"}"#);
-    let pages = 1200_u64.div_ceil(
-        octocode_runtime_base::contracts::query_limits::gh_structure::tree::LIMIT_DEFAULT as u64,
-    );
-    for page in 1..=pages {
+    for page in 1.. {
         let out = list(&server, row.clone()).await.expect("listing");
         let data = &out.data;
         assert!(data.get("terminalLimit").is_none(), "page {page}: {data}");
@@ -383,17 +454,13 @@ async fn a_directory_past_the_contents_cap_is_listed_whole_and_paged() {
             .is_none(),
             "page {page}: {data}"
         );
-        for name in data["files"][0]["files"].as_array().expect("files") {
-            listed.push(name.as_str().unwrap_or_default().to_owned());
-        }
+        listed.extend(listed_paths(data));
         let next = data["next"].get("nextPage");
         match next {
             Some(next) => row = next["input"]["queries"][0].clone(),
-            None => {
-                assert_eq!(page, pages, "{data}");
-                break;
-            }
+            None => break,
         }
+        assert!(page < 1200, "nonterminating walk: {data}");
     }
     let expected: Vec<String> = names(1200).map(|name| format!("{name} (1)")).collect();
     assert_eq!(listed, expected);
@@ -428,20 +495,23 @@ async fn a_directory_past_the_contents_cap_is_listed_whole_and_paged() {
                 "owner": "a",
                 "repo": "b",
                 "path": "big",
-                "page": 3
+                "rowOffset": 1100,
+                "limit": 300
             }"#,
         ),
     )
     .await
     .expect("scoped listing");
     assert!(out.data.get("providerLimit").is_none(), "{}", out.data);
-    assert_eq!(out.data["files"][0]["dir"], "big", "{}", out.data);
-    assert_eq!(
-        out.data["files"][0]["files"].as_array().map(Vec::len),
-        Some(octocode_runtime_base::contracts::query_limits::gh_structure::tree::LIMIT_DEFAULT),
-        "{}",
-        out.data
+    // Rows past the Contents API's 1,000: named from the listed `path`.
+    assert_eq!(out.data["path"], "big", "{}", out.data);
+    let listed = listed_paths(&out.data);
+    assert_eq!(listed.len(), 100, "{}", out.data);
+    assert!(
+        listed.iter().all(|path| path.starts_with("big/")),
+        "{listed:?}"
     );
+    assert_eq!(out.data["pagination"]["offset"], 1100, "{}", out.data);
 }
 
 /// A listing of a file is typed; its one repair is that file's read
@@ -480,6 +550,7 @@ async fn a_listing_of_a_file_leads_to_its_read() {
         )),
         Ok(&context),
         home.path(),
+        None,
         None,
     )
     .await
@@ -559,6 +630,7 @@ async fn a_listing_of_a_submodule_or_symlink_leads_to_its_content() {
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("a submodule is not a tree");
@@ -578,6 +650,7 @@ async fn a_listing_of_a_submodule_or_symlink_leads_to_its_content() {
         &listing("docs/link"),
         Ok(&context),
         home.path(),
+        None,
         None,
     )
     .await

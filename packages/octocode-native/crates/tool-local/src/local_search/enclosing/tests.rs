@@ -40,8 +40,10 @@ fn hits_name_their_innermost_declaration_and_definitions_the_one_around() {
 
 /// A hit declares the declaration whose name its matched bytes cover or
 /// reach into, wherever the match starts: the name alone, part of it, the
-/// head up to it, the whole line. A match that ends before the name, a
-/// local binding, a use and a line outside every name declare nothing.
+/// head up to it, the whole line; a match inside the head that ends before
+/// the name (`fn`, `pub fn`, `export function`) declares it too. A match
+/// after the name, a local binding, a use and a line outside every name
+/// declare nothing.
 #[test]
 fn a_hit_covering_a_name_declares_it() {
     let outline = Outline::of(SOURCE, "enclosing-test/a.rs").expect("rust outline");
@@ -64,10 +66,12 @@ fn a_hit_covering_a_name_declares_it() {
         "fn try_read_output",
         "fn try_read_output(&self) {",
         "fn try",
+        "fn",
+        "fn ",
     ] {
         assert_eq!(declared(3, needle), method, "{needle}");
     }
-    for needle in ["fn", "fn ", "self", "(&self)"] {
+    for needle in ["self", "(&self)"] {
         assert_eq!(declared(3, needle), None, "{needle}");
     }
     assert_eq!(
@@ -88,7 +92,14 @@ fn a_hit_covering_a_name_declares_it() {
     )
     .expect("u32");
     assert!(outline.declared(3, name, 0).is_some());
-    assert!(outline.declared(3, 0, 0).is_none());
+    // Before the head starts: no declaration's.
+    let ts = "export function make(): number {\n  return 1;\n}\n";
+    let outline = Outline::of(ts, "enclosing-test/a.ts").expect("ts outline");
+    let head = outline
+        .declared(1, 0, 6)
+        .and_then(|index| outline.label(index))
+        .map(|d| d.symbol_name);
+    assert_eq!(head.as_deref(), Some("make"), "export declares make");
 }
 
 #[test]

@@ -138,10 +138,11 @@ fn outline_line(fields: &Map<String, Value>, depth: usize) -> String {
     let kind = text("kind").unwrap_or("-");
     let name = text("symbolName").unwrap_or("");
     let indent = "  ".repeat(depth);
-    if tags.is_empty() {
-        format!("{line}\t{indent}{kind} {name}")
-    } else {
-        format!("{line}\t{indent}{kind} {name} ({})", tags.join(", "))
+    match (tags.is_empty(), name.is_empty()) {
+        (true, _) => format!("{line}\t{indent}{kind} {name}"),
+        // A nameless declaration leaves no empty name slot.
+        (false, true) => format!("{line}\t{indent}{kind} ({})", tags.join(", ")),
+        (false, false) => format!("{line}\t{indent}{kind} {name} ({})", tags.join(", ")),
     }
 }
 
@@ -245,6 +246,10 @@ fn split_tags(rest: &str) -> (&str, Vec<&str>) {
         if let (Some(name), Some(tags)) = (rest.get(..at), inner.get(at + 2..).and_then(tags_of)) {
             return (name, tags);
         }
+    }
+    // A nameless declaration: its tag group follows the kind directly.
+    if let Some(tags) = inner.strip_prefix('(').and_then(tags_of) {
+        return ("", tags);
     }
     (rest, Vec::new())
 }

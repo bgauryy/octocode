@@ -53,8 +53,11 @@ pub(super) fn flag_light_load(
 #[cfg(test)]
 mod light_load_tests;
 
-/// Incoming relation answers depend on the scope as well as the anchor.
-pub(super) const SCOPED_OPERATIONS: [Op; 3] = [Op::References, Op::Callers, Op::Callees];
+/// Call walks depend on the scope as well as the anchor: a continuation
+/// re-proves both. A references page pins the rows it has not yet served
+/// instead (`locations::snapshots`), so only the anchor's text and those
+/// rows decide whether its walk goes on.
+pub(super) const SCOPED_OPERATIONS: [Op; 2] = [Op::Callers, Op::Callees];
 
 /// Separates a scoped revision's instant (Unix nanoseconds) from its digest;
 /// an unscoped revision (the anchor digest, hex) never holds it.

@@ -127,9 +127,8 @@ pub(super) fn omit_healthy_receipt(row: &mut Value) {
 
 fn clean_analysis(context: &Value) -> bool {
     context.as_object().is_some_and(|context| {
-        context.len() == 4
+        context.len() == 3
             && context.get("diagnostics") == Some(&json!("noErrorsReported"))
-            && context.get("diagnosticsComplete") == Some(&json!(true))
             && context.get("errorCount") == Some(&json!(0))
             && context.get("anchorErrorCount") == Some(&json!(0))
     })

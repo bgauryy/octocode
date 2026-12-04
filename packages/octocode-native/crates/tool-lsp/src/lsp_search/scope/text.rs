@@ -239,11 +239,16 @@ impl Scope {
     }
 
     /// Whether the anchor's declaration of `symbol` is a local binding (a
-    /// parameter, a name bound inside a function or a block): no other file
-    /// can name it, so no importer or other file holds a use of it.
+    /// parameter, a name bound inside a function or a block) or a top-level
+    /// declaration its ES module does not export: no other file can name it,
+    /// so no importer or other file holds a use of it.
     pub(in super::super) fn confined(&self, symbol: &str) -> bool {
-        self.reach_of(symbol, &|| false)
-            .is_some_and(|reach| matches!(*reach, reach::Reach::Local { .. }))
+        self.reach_of(symbol, &|| false).is_some_and(|reach| {
+            matches!(
+                *reach,
+                reach::Reach::Local { .. } | reach::Reach::Module { .. }
+            )
+        })
     }
 
     /// Whether a file (canonical) lies in the reach of the declaration of

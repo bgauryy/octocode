@@ -32,7 +32,14 @@ async fn server() -> MockServer {
         json_fixture(r#"{"default_branch": "main", "full_name": "a/b"}"#),
     )
     .await;
-    mount_json(&server, "/api/v3/repos/a/b/branches", 200, json!([])).await;
+    // No branch: a refs listing reads the whole branch list.
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/git/matching-refs/heads",
+        200,
+        json!([]),
+    )
+    .await;
     server
 }
 

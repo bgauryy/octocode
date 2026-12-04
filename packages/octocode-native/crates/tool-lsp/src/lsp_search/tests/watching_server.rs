@@ -299,11 +299,24 @@ fn a_watched_page_reuses_its_capture_and_preserves_unchanged_continuations() {
         "unchanged scope: {second}"
     );
     assert_eq!(second["pagination"]["hasMore"], false, "{second}");
+    // Another file of the scope changed: the rows not yet served did not,
+    // so the walk goes on; an edited anchor restarts it.
     std::fs::write(&changed, "package edited\n").expect("change source");
+    let current = watching.run(next.clone());
+    assert!(
+        current.get("errorCode").is_none(),
+        "unrelated edit: {current}"
+    );
+    assert_eq!(location_rows(&current), location_rows(&second));
+    std::fs::write(
+        watching.root.join("a.go"),
+        "func helper() {}\nhelper() // edited\n",
+    )
+    .expect("edit anchor");
     let stale = watching.run(next);
     assert_eq!(
         stale["errorCode"], "staleSnapshot",
-        "changed scope: {stale}"
+        "edited anchor: {stale}"
     );
 }
 
@@ -326,9 +339,15 @@ fn late_watcher_registration_cannot_prove_a_page_after_a_cited_file_disappears()
         .pointer("/next/nextPage/input/queries/0")
         .expect("small page has executable continuation")
         .clone();
-    let stale = watching.run(next);
-    assert_eq!(
-        stale["errorCode"], "staleSnapshot",
-        "late capture cannot prove old rows: {stale}"
-    );
+    // The cited file was gone before page 1 read its rows: page 1 withheld
+    // them, and the rows it left (the anchor's) are unchanged, so the walk
+    // serves them once, as a restart would.
+    let second = watching.run(next);
+    assert!(second.get("errorCode").is_none(), "{second}");
+    let lines = location_rows(&first)
+        .iter()
+        .chain(location_rows(&second).iter())
+        .map(|row| row["line"].as_u64().expect("line"))
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [1, 2], "{first} / {second}");
 }

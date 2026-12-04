@@ -176,6 +176,18 @@ fn a_stray_control_is_text_and_a_nul_is_binary() {
         Some(ErrorCode::BinaryFileUnsupported),
         "{r:?}"
     );
+    // The metadata the refusal points at is a runnable call: the file's own
+    // entry of its directory's listing.
+    let wire = serde_json::to_value(&r).expect("row");
+    let listing = wire["related"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|call| call["tool"] == "structureSearch")
+        .unwrap_or_else(|| panic!("a metadata call: {wire}"));
+    let query = &listing["input"]["queries"][0];
+    assert_eq!(query["operation"], "files", "{listing}");
+    assert_eq!(query["nameRegex"], "^nul\\.log$", "{listing}");
 }
 
 /// Each page reads its own bytes; a walk of one version prepares it once

@@ -1,5 +1,6 @@
 //! The role of each reference site (`role`): the symbol's declaration, a
-//! call of it, an import or re-export binding, or another use. A site that
+//! call of it, an import or re-export binding, a `Self` in the type's own
+//! impl, or another use. A site that
 //! starts a declaration of the file's declarations parse is a declaration
 //! ([`binding_role`]), and one on a name its imports bind is an import
 //! ([`binding_role`], each line of a multi-line import group). JS/TS sites read one oxc parse of their file
@@ -82,6 +83,8 @@ pub(super) async fn assign_roles(
                 text()
             };
             let role = match (parsed_roles.get(position).copied().flatten(), site) {
+                // A type's own `Self` names it without its name.
+                _ if names_self(&source.content, &lines, &start, &end) => SELF_ROLE,
                 (Some(BindingRole::Declaration), _) => "declaration",
                 (Some(BindingRole::ImportedName), _) => {
                     row["importRole"] = json!("importedName");
@@ -191,6 +194,26 @@ async fn parsed_roles(
     })
     .await?;
     Ok(roles.flatten())
+}
+
+/// The role of a site that names the type as `Self` (Rust, Swift): inside
+/// the type's own impl blocks, one per use, which the page folds per block
+/// ([`super::locations::enclosing`]).
+pub(super) const SELF_ROLE: &str = "self";
+
+/// Whether the site from `start` to `end` (zero-based, UTF-16) spells `Self`.
+fn names_self(
+    content: &str,
+    lines: &LineIndex,
+    start: &GraphPosition,
+    end: &GraphPosition,
+) -> bool {
+    if start.line != end.line {
+        return false;
+    }
+    let from = lines.position_to_byte(content, start.line, start.character) as usize;
+    let to = lines.position_to_byte(content, end.line, end.character) as usize;
+    content.get(from..to) == Some("Self")
 }
 
 /// The text of 0-based `line` of `content`, without its line break.

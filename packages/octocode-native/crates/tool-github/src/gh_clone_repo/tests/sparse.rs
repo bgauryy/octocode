@@ -360,11 +360,23 @@ fn sparse_path_validation_rejects_traversal_absolute_and_backslash() {
             "{path:?} rejected by the contract"
         );
     }
-    // The pattern alone already refuses traversal, roots and backslashes.
+    // The contract takes every path of a batch: one that leaves the
+    // repository is refused on its own row, naming the path and the rule.
     for path in ["../escape", "a/../b", "./a", ".", "..", "/abs", "a\\b"] {
         assert!(
-            rejects_sparse_path(path),
-            "{path:?} admitted by the contract"
+            !rejects_sparse_path(path),
+            "{path:?} refused by the contract, so the whole batch fails"
+        );
+        let row = GhCloneRepoQuery {
+            paths: vec!["src".parse().expect("path"), path.parse().expect("path")],
+            ..query()
+        };
+        let error = super::super::validate::validate_query(&row).expect_err(path);
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{path:?}");
+        assert!(
+            error.message.contains(&format!("{path:?}")),
+            "{path:?}: {}",
+            error.message
         );
     }
 }

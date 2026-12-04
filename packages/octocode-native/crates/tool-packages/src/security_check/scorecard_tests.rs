@@ -154,32 +154,42 @@ async fn details_state_every_published_check_and_name_each_one_left_out() {
     assert!(data.get("isPartial").is_none(), "{data}");
 }
 
+/// The summary names what failed: the score, its day and each check scoring
+/// 0 to 9, by name and score. Reasons, the scan's commit and Scorecard
+/// version, inconclusive checks and those left out are the details view's.
 #[tokio::test]
-async fn the_summary_keeps_each_check_under_scorecard_s_best_without_documentation() {
+async fn the_summary_names_each_failing_check_by_score_and_leaves_reasons_to_details() {
     let answer = published();
     let http = RouteHttp::new().json(PROJECT, answer.clone());
     let read = RepoRead::Found(facts(Visibility::Public));
     let data = repository_row(&http, read, SecurityCheckView::Summary).await;
     let card = &data["scorecard"];
-    let under_best = answer["scorecard"]["checks"]
+    let failing = answer["scorecard"]["checks"]
         .as_array()
         .expect("published")
         .iter()
-        .filter(|check| check["score"].as_i64() < Some(MAX_SCORE))
+        .filter(|check| {
+            check["score"]
+                .as_i64()
+                .is_some_and(|score| (0..MAX_SCORE).contains(&score))
+        })
         .filter_map(|check| check["name"].as_str())
         .collect::<Vec<_>>();
-    assert!(!under_best.is_empty());
-    assert_eq!(names(&card["checks"]), under_best, "{data}");
-    assert!(
-        card["checks"]
-            .as_array()
-            .expect("checks")
-            .iter()
-            .all(|check| check.get("docs").is_none() && check["reason"].is_string()),
-        "{data}"
-    );
-    for field in ["score", "scoredAt", "commit", "version", "leftOut"] {
+    assert!(!failing.is_empty());
+    assert_eq!(names(&card["checks"]), failing, "{data}");
+    for check in card["checks"].as_array().expect("checks") {
+        let fields = check.as_object().expect("check");
+        assert_eq!(
+            fields.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["name", "score"],
+            "{data}"
+        );
+    }
+    for field in ["score", "scoredAt"] {
         assert!(card.get(field).is_some(), "{field}: {data}");
+    }
+    for field in ["owner", "repo", "commit", "version", "leftOut", "metadata"] {
+        assert!(card.get(field).is_none(), "{field}: {data}");
     }
 }
 
@@ -368,6 +378,13 @@ async fn a_package_row_states_the_scorecard_of_its_public_source_repository() {
             Double::repo(RepoRead::Found(facts(Visibility::Public))).page(None, Vec::new(), None);
         let data = package_row(&http, &github, view).await;
         assert_eq!(asked_deps_dev(&http), 1, "{:?}", http.targets());
+        assert_eq!(
+            data["scorecard"]["score"], answer["scorecard"]["overallScore"],
+            "{data}"
+        );
+        if view == SecurityCheckView::Summary {
+            continue;
+        }
         assert_eq!(
             data["scorecard"]["commit"], answer["scorecard"]["repository"]["commit"],
             "{data}"

@@ -2,11 +2,12 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
-/// A ref search's commit, which its hit lines are pinned to, resolves while
-/// the index search runs: one round trip, not two in series, before the
-/// file reads.
+/// A ref search's commit, which its hit lines are pinned to, resolves
+/// before the index search is sent: a ref that does not resolve fails the
+/// row with no code search spent or waited for (2026-12-04: an invalid ref
+/// waited 52 s for the code-search quota before failing).
 #[tokio::test]
-async fn the_ref_commit_resolves_while_the_search_runs() {
+async fn the_ref_commit_resolves_before_the_search_is_sent() {
     let server = MockServer::builder().start().await;
     let delay = Duration::from_millis(300);
     let search = Delayed::new(
@@ -85,15 +86,76 @@ async fn the_ref_commit_resolves_while_the_search_runs() {
     );
     let first = |slow: &Delayed| *slow.arrivals.times().first().expect("requested");
     let (searched, resolved) = (first(&search), first(&commit));
-    let gap = if resolved > searched {
-        resolved - searched
-    } else {
-        searched - resolved
-    };
     assert!(
-        gap < delay / 2,
-        "the commit lookup waited {gap:?} for the search"
+        searched >= resolved + delay,
+        "the search was sent before the ref resolved: {searched:?} < {resolved:?} + {delay:?}"
     );
+    assert_eq!(
+        commit.arrivals.times().len(),
+        1,
+        "the ref resolves once a page"
+    );
+}
+
+/// A ref that names no branch, tag or commit fails before any code search
+/// is sent, with or without a `path`; the message says what the ref was
+/// looked up as (GitHub's own says "SHA" for a branch name), and the refs
+/// listing is the lead.
+#[tokio::test]
+async fn an_invalid_ref_fails_before_any_code_search() {
+    for path_field in [None, Some("src/lib.rs")] {
+        let server = MockServer::builder().start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/search/code"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"total_count":0,"incomplete_results":false,"items":[]})),
+            )
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/a/b/commits/no-such-branch"))
+            .respond_with(
+                ResponseTemplate::new(422)
+                    .set_body_json(json!({"message":"No commit found for SHA: no-such-branch"})),
+            )
+            .mount(&server)
+            .await;
+        let provider = one_shot_provider(&server);
+        let mut row = json!({"owner":"a","repo":"b","ref":"no-such-branch","keywords":["needle"]});
+        if let Some(file) = path_field {
+            row["path"] = json!(file);
+        }
+        let query: GhSearchCodeQuery = serde_json::from_value(row).expect("query");
+        let context = default_context();
+        let Err(failure) = super::super::run(
+            &provider,
+            &query,
+            Ok(&context),
+            &Passthrough,
+            &octocode_runtime_base::policy::discovery::is_sensitive_repository_file,
+            None,
+        )
+        .await
+        else {
+            panic!("{path_field:?}: an invalid ref fails the row");
+        };
+        assert_eq!(
+            failure.message, "Branch, tag, or SHA not found for a/b: \"no-such-branch\"",
+            "{path_field:?}"
+        );
+        assert_eq!(
+            failure.error.reason,
+            Some(octocode_github::ProviderErrorReason::RefNotFound),
+            "{path_field:?}"
+        );
+        let next = failure.calls.expect("the refs lead");
+        assert_eq!(
+            next["viewRefs"]["input"]["queries"][0]["operation"], "refs",
+            "{path_field:?}: {next}"
+        );
+    }
 }
 
 /// A default-branch search reads each hit at the commit the index matched

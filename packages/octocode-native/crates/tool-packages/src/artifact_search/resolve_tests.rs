@@ -233,10 +233,18 @@ async fn a_cargo_version_listed_with_build_metadata_is_the_one_a_pin_names() {
     let error = served(crates_wasi("0.10.0"), &two, None)
         .await
         .expect_err("two listings");
-    let mut nearest = repair_versions(&error);
-    nearest.truncate(2);
-    nearest.sort();
-    assert_eq!(nearest, ["0.10.0+a", "0.10.0+b"], "{:?}", error.calls);
+    // Both listings are the nearest: the error names them, the repair
+    // resolves one.
+    let repaired = repair_versions(&error);
+    assert_eq!(repaired.len(), 1, "{:?}", error.calls);
+    assert!(
+        ["0.10.0+a", "0.10.0+b"].contains(&repaired[0].as_str()),
+        "{:?}",
+        error.calls
+    );
+    for listed in ["0.10.0+a", "0.10.0+b"] {
+        assert!(error.message.contains(listed), "{}", error.message);
+    }
 }
 
 const SHA: &str = "825555f65f6e46e06a89d7cad2bc738adaf9344a";

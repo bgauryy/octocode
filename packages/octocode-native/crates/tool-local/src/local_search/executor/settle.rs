@@ -11,7 +11,6 @@ use super::super::verify::PageScope;
 use super::projection::Annotated;
 
 use super::super::local_search_query;
-use octocode_contract_types::LocalSearchQuery;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::response::result::ToolError;
 use serde_json::{Value, json};
@@ -27,9 +26,6 @@ pub(super) struct Page<'a> {
     pub(super) alternates: &'a super::super::probes::Alternates<'a>,
     /// Files the scan collected, on every page.
     pub(super) total_files: u32,
-    /// Page 1 of a walk that goes on: the whole scope's totals, from one
-    /// count of it that read every file ([`super::scope_totals`]).
-    pub(super) scope_totals: Option<&'a octocode_engine::types::TextSearchStats>,
 }
 
 /// The row of one page: its status, coverage warnings, leads and limits.
@@ -65,16 +61,7 @@ pub(super) fn settle_row(
         total_files,
     );
     if let Some(walk) = layout.walk {
-        if let Some(totals) = page.scope_totals.filter(|_| walk.more) {
-            // The scope's totals, counted whole: the walk's own counts
-            // cover only the files it read so far.
-            let scope = search_stats(local_search_query::view(query), totals, total_files);
-            stats.total_occurrences = scope.total_occurrences;
-            stats.matched_lines = scope.matched_lines;
-            stats.matched_files = scope.matched_files;
-            stats.masked_spans = scope.masked_spans;
-            stats.files_searched = scope.files_searched;
-        } else if walk.more {
+        if walk.more {
             stats.total_occurrences = None;
             stats.matched_lines = None;
             stats.matched_files = None;
@@ -124,14 +111,8 @@ pub(super) fn settle_row(
     let in_sparse_checkout = sparse.is_some();
     warnings.extend(sparse);
     let capped = stats.capped.unwrap_or(false);
-    let (status, settled_terminal) = settle(
-        query,
-        layout,
-        empty,
-        capped,
-        coverage.gap(),
-        continuation_missing,
-    );
+    let (status, settled_terminal) =
+        settle(layout, empty, capped, coverage.gap(), continuation_missing);
     // An empty page states one recovery: the first cause that explains the
     // miss, proven causes first.
     let mut recovery = Recovery::default();
@@ -140,6 +121,24 @@ pub(super) fn settle_row(
     if empty && let Some(hint) = coverage.key_path_miss_hint() {
         let lead = restart_lead(query, json!({"keyPath": null}))?;
         recovery.offer(hint, Some(("withoutKeyPath", lead)));
+    }
+    // A key path that left out every line holding the term in the files it
+    // read: how many lines hold it outside the key path is the cause, and
+    // the same search without it the lead, before any wider walk that
+    // keeps the key path.
+    if empty
+        && stats.files_searched > 0
+        && let Some(key_path) = local_search_query::key_path(query)
+        && let Some(lines) = lines_outside_key_path(scope, query)
+    {
+        let lead = restart_lead(query, json!({"keyPath": null}))?;
+        recovery.offer(
+            format!(
+                "{} match outside keyPath `{key_path}` in the files searched; the related[] call searches without it.",
+                octocode_engine::text::counted(lines, "line", "lines")
+            ),
+            Some(("withoutKeyPath", lead)),
+        );
     }
     // A test-code scope that left code out may have left out every hit:
     // the same search over all code is offered, not run.
@@ -205,15 +204,28 @@ pub(super) fn settle_row(
     if let Some(masked) = masked {
         // The absence claim covers only what was searched: a path the walk
         // left out, whatever lifts it or nothing does, is not in it.
+        // It names them by the row fields that state them.
         let skips = page.skipped;
-        let left_out = coverage.withheld > 0
-            || coverage.gap()
-            || stats.binary_skipped.is_some_and(|count| count > 0)
+        let skipped = coverage.withheld > 0
             || !(skips.pruned.is_empty()
                 && skips.generated.is_empty()
                 && skips.hidden.is_empty()
                 && skips.ignored.is_empty());
-        recovery.offer(super::super::coverage::masked_hint(masked, left_out), None);
+        let mut left_out = Vec::new();
+        if disclosed.skipped_paths.is_some() {
+            left_out.push("skippedPaths");
+        } else if skipped {
+            left_out.push("the paths the walk skipped");
+        }
+        if stats.binary_skipped.is_some_and(|count| count > 0) {
+            left_out.push("binarySkipped");
+        }
+        if stats.file_errors.is_some() {
+            left_out.push("fileErrors");
+        } else if coverage.gap() {
+            left_out.push("partialReasons");
+        }
+        recovery.offer(super::super::coverage::masked_hint(masked, &left_out), None);
     }
     // Binaries beside hits change nothing; they qualify an empty or
     // partial answer.
@@ -232,13 +244,35 @@ pub(super) fn settle_row(
     // Any order but traversal, and every count view, ranks the whole scope
     // before page 1, which states its totals and coverage once, as it states
     // `skippedPaths`; a walk states them where it ends (above).
-    let scope_stated_on_page_one =
-        layout.walk.is_none() && local_search_query::page(query).max(1) > 1;
+    let scope_stated_on_page_one = layout.walk.is_none() && layout.offset > 0;
+    // Page 1 of a walk that goes on counts only what it read (its totals
+    // are absent, its pagination a floor): the count of the whole scope
+    // would read every file the walk has not reached, so it is offered as
+    // a call, never run here.
+    if layout.walk.is_some_and(|walk| walk.more && !walk.continued) && totals_by_count(query) {
+        let count = local_search_query::edited(
+            query,
+            &json!({
+                "view": "countMatches",
+                "contextLines": null,
+                "unique": null,
+                "limit": null,
+            }),
+        )?;
+        let calls = next.get_or_insert_with(|| json!({}));
+        calls["countAll"] = octocode_runtime_base::response::result::Continuation::related_input(
+            octocode_runtime_base::id::ToolId::LocalSearch,
+            json!({"queries": [octocode_runtime_base::response::result::query_value(&count)]}),
+        )
+        // It reaches totals the row was asked for and does not state.
+        .required()
+        .build();
+    }
     Ok(LocalSearchResult {
         status,
         stats,
         files: rows.files,
-        pagination: file_paging(query, layout, total_files),
+        pagination: file_paging(layout, total_files),
         hints,
         next,
         // The requested scope was searched whole. Skipped paths it did not
@@ -252,7 +286,50 @@ pub(super) fn settle_row(
         source_snapshot: None,
         derived_value: None,
         scope_stated_on_page_one,
+        grouped: listing_order(query, layout),
     })
+}
+
+/// Lines holding the term in `query`'s scope without its `keyPath`, counted
+/// in the engine's count mode; `None` when none does or the count failed.
+fn lines_outside_key_path(
+    scope: &PageScope<'_, impl CancellationCheck>,
+    query: &octocode_contract_types::LocalSearchQuery,
+) -> Option<u32> {
+    let without = local_search_query::edited(
+        query,
+        &json!({"keyPath": null, "view": "countLines", "contextLines": null}),
+    )
+    .ok()?;
+    let stats = super::count_scope(
+        &without,
+        (scope.paths, scope.security.limits()),
+        scope.cancel,
+        (None, 0),
+    )?;
+    stats.matched_lines.filter(|lines| *lines > 0)
+}
+
+/// Whether a count view's totals are `query`'s: its hits are lines or
+/// matches a count counts, not unique spans or files without a hit.
+fn totals_by_count(query: &octocode_contract_types::LocalSearchQuery) -> bool {
+    match local_search_query::view(query) {
+        View::Content | View::Files => true,
+        View::MatchOnly => local_search_query::unique(query) == local_search_query::Unique::Off,
+        _ => false,
+    }
+}
+
+/// How a list or count view's page groups its files by directory
+/// ([`super::super::layout::listing_order`]); `None` for a page of hits.
+fn listing_order(
+    query: &octocode_contract_types::LocalSearchQuery,
+    layout: &Layout,
+) -> Option<octocode_runtime_base::response::groups::Order> {
+    layout
+        .list
+        .then(|| super::super::layout::listing_order(query))
+        .flatten()
 }
 
 /// The empty page's note of what its test-code scope left out: hit lines
@@ -275,9 +352,8 @@ fn test_code_hint(excluded: octocode_engine::types::TestCodeExcluded) -> String 
 /// requested page past the end. It counts files on list pages and hit rows
 /// (lines, or matches on matchOnly pages) on the others; the cursor that
 /// reads on lives in `next.*`.
-fn file_paging(query: &LocalSearchQuery, layout: &Layout, total_files: u32) -> Option<Paging> {
-    let page = local_search_query::page(query).max(1);
-    let has_more = page < layout.total_pages;
+fn file_paging(layout: &Layout, total_files: u32) -> Option<Paging> {
+    let has_more = layout.more;
     if let Some(walk) = layout.walk {
         let unit = if layout.list {
             "files"
@@ -301,7 +377,7 @@ fn file_paging(query: &LocalSearchQuery, layout: &Layout, total_files: u32) -> O
     } else {
         layout.row_unit
     };
-    (total_files > 0 && (has_more || layout.total_pages > 1 || layout.out_of_range)).then(|| {
+    (total_files > 0 && (has_more || layout.offset > 0 || layout.out_of_range)).then(|| {
         Paging::of(
             unit,
             (layout.offset, layout.length, layout.total_items as usize),
@@ -313,14 +389,13 @@ fn file_paging(query: &LocalSearchQuery, layout: &Layout, total_files: u32) -> O
 
 /// The row's status, and whether it ends at a limit nothing continues.
 fn settle(
-    query: &LocalSearchQuery,
     layout: &Layout,
     empty: bool,
     capped: bool,
     coverage_gap: bool,
     next_missing: bool,
 ) -> (SearchStatus, bool) {
-    let has_more = local_search_query::page(query).max(1) < layout.total_pages;
+    let has_more = layout.more;
     classify_search(empty, capped, has_more, coverage_gap, next_missing)
 }
 

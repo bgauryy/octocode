@@ -738,3 +738,123 @@ fn a_streamed_long_line_pages_as_wide_as_the_response_window() {
         );
     }
 }
+
+/// A hit next to a line too long to show whole: its `contextLines` window
+/// stops before that line, so the hit is on page 1 (a 21-char hit arrived on
+/// page 19 after 113,636 chars of its neighbour), the warning names the
+/// line, and the needed related read returns every context line left out.
+#[test]
+fn a_long_context_line_is_left_out_of_the_window_and_read_on_request() {
+    let fixture = Fixture::new();
+    let long = positional(100_000);
+    let source = format!("head\n{long}\nfunction needleHere() {{}}\n{long}\ntail\n");
+    let path = fixture.write("bundle.js", &source);
+    let paths = Paths(fixture.0.clone());
+    let query = qj(
+        &path,
+        json_fixture(r#"{"matchString":["needleHere"],"contextLines":{"before":2,"after":2}}"#),
+    );
+    let read = fetch(&query, &paths);
+    assert_eq!(read.status, ReadStatus::Success, "{read:?}");
+    let text = read.content.as_deref().expect("content");
+    assert!(text.contains("needleHere"), "{text:.300}");
+    assert!(text.len() < 1_000, "{} bytes", text.len());
+    assert!(
+        read.warnings
+            .iter()
+            .any(|warning| warning
+                .starts_with("contextLines: line 2 (100001 bytes), 4 (100001 bytes)")),
+        "{:?}",
+        read.warnings
+    );
+    let left_out = read
+        .next
+        .as_ref()
+        .and_then(|next| next.read.as_ref())
+        .expect("the read of the left-out context");
+    assert_eq!(
+        local_fetch_query::line_ranges(&left_out.query),
+        [
+            LineRange { start: 1, end: 2 },
+            LineRange { start: 4, end: 5 }
+        ]
+    );
+}
+
+/// The standing bar's sizes: a match deep in a one-megabyte line is on
+/// page 1, inside a byte window whose place the page states, the line's rest
+/// one optional read whose walk is the line exactly once; a match deep in a
+/// 300,000-line file is on page 1 with its line number, and a whole read of
+/// that file stays one bounded page with its next.
+#[test]
+fn a_deep_hit_in_a_megabyte_line_or_a_300k_line_file_is_on_page_one() {
+    let fixture = Fixture::new();
+    let paths = Paths(fixture.0.clone());
+    let filler = positional(1 << 20);
+    let hit_at = 900_000;
+    let line = format!("{}NEEDLE_HIT{}", &filler[..hit_at], &filler[hit_at..]);
+    let path = fixture.write("huge.min.js", format!("{line}\n"));
+    let view = format!("{line}\n");
+    let read = fetch(
+        &qj(&path, json_fixture(r#"{"matchString": ["NEEDLE_HIT"]}"#)),
+        &paths,
+    );
+    let page = read.pagination.clone().expect("pagination");
+    let text = read.content.as_deref().expect("content");
+    assert!(
+        text.contains("NEEDLE_HIT") && text.len() <= WINDOW_PAGE_BYTES,
+        "{text:.200}"
+    );
+    assert_eq!(page.unit, ReadProgressUnit::Bytes, "{page:?}");
+    assert!(
+        page.offset <= hit_at && hit_at + "NEEDLE_HIT".len() <= page.offset + page.length,
+        "{page:?}"
+    );
+    assert!(!page.has_more, "{page:?}");
+    let [rest]: [serde_json::Value; 1] = related_rows(&read).try_into().expect("one optional read");
+    let rest: LocalFetchQuery = serde_json::from_value(rest).expect("a read");
+    walk_exactly_once(&rest, &paths, Some(200_000), &view);
+
+    let lines: String = (1..=300_000)
+        .map(|at| {
+            if at == 250_000 {
+                format!("line {at} NEEDLE_HIT\n")
+            } else {
+                format!("line {at}\n")
+            }
+        })
+        .collect();
+    let path = fixture.write("huge.log", &lines);
+    let read = fetch(
+        &qj(&path, json_fixture(r#"{"matchString": ["NEEDLE_HIT"]}"#)),
+        &paths,
+    );
+    assert_eq!(read.matched_lines, [250_000], "{read:?}");
+    assert!(
+        read.content
+            .as_deref()
+            .is_some_and(|text| text.contains("NEEDLE_HIT"))
+    );
+    assert!(
+        read.next
+            .as_ref()
+            .is_none_or(|next| next.continue_window.is_none()),
+        "{read:?}"
+    );
+    let whole = fetch(&q(&path), &paths);
+    let room = octocode_runtime_base::response::page_windows::page_budget(None);
+    assert!(
+        whole
+            .content
+            .as_deref()
+            .is_some_and(|text| octocode_runtime_base::response::cut::escaped_len(text) <= room),
+        "a page within the automatic page's {room} chars"
+    );
+    assert_eq!(whole.total_lines, Some(300_000));
+    assert!(
+        whole
+            .next
+            .as_ref()
+            .is_some_and(|next| next.continue_window.is_some())
+    );
+}

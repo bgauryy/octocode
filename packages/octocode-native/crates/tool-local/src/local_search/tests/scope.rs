@@ -575,6 +575,44 @@ fn a_key_path_over_files_it_cannot_read_says_why_and_leads_without_it() {
     }
 }
 
+/// A key path over documents whose lines hold the term elsewhere says how
+/// many lines match outside it and leads to the same search without it,
+/// before any lead that lifts the walk's skips (which keep the key path and
+/// would find nothing more).
+#[test]
+fn a_key_path_miss_counts_the_lines_outside_it() {
+    let root = tempfile::tempdir().expect("fixture directory");
+    fs::write(
+        root.path().join("package.json"),
+        "{\n  \"name\": \"pkg\",\n  \"description\": \"beacon here\",\n  \"keywords\": [\"beacon\"]\n}\n",
+    )
+    .expect("fixture");
+    fs::create_dir(root.path().join("node_modules")).expect("fixture");
+    fs::write(
+        root.path().join("node_modules/dep.json"),
+        "{\"version\": \"1.0.0\"}\n",
+    )
+    .expect("fixture");
+    let (policy, security) = policy_for(root.path());
+    let request = ls_query(
+        serde_json::json!({"path": root.path(), "matchString": ["beacon"], "keyPath": "name"}),
+        None,
+    );
+    let row = search_in(&request, &policy, &security, None)
+        .expect("search")
+        .to_row()
+        .expect("row");
+    assert_eq!(row["files"], serde_json::json!([]), "{row}");
+    let hints = row["hints"].to_string();
+    assert!(hints.contains("2 lines match outside keyPath"), "{row}");
+    let calls = offered(&row);
+    assert_eq!(calls.len(), 1, "{row}");
+    assert!(
+        calls[0]["input"]["queries"][0].get("keyPath").is_none(),
+        "{row}"
+    );
+}
+
 /// An empty page reads nothing its walk skipped, as ripgrep does not: its one
 /// hint says the `skippedPaths` were not searched, and its one call searches
 /// them with exactly their causes lifted. The page's own hits stay none,

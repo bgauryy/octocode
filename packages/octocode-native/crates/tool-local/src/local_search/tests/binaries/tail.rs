@@ -103,7 +103,7 @@ fn deferred_hit_before_a_large_binary_tail_remains_readable_and_binds_the_tail()
         &request,
         (&policy, &security),
         &NeverCancel,
-        (scan, None),
+        scan,
         &alternates,
     )
     .expect("unchanged binary tail is hashed without buffering it as a line");
@@ -126,7 +126,7 @@ fn deferred_hit_before_a_large_binary_tail_remains_readable_and_binds_the_tail()
         &request,
         (&policy, &security),
         &NeverCancel,
-        (owned_scan, None),
+        owned_scan,
         &alternates,
     )
     .expect("owned page preserves the existing conservative secret guard");

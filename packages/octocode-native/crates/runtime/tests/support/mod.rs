@@ -34,6 +34,31 @@ pub use workspace::Workspace;
 /// timeout so a test that reaches an endpoint it did not mock fails fast,
 /// and no client-side GitHub spacing (only the throttle tests pay
 /// production pacing, through [`PACED_LIMITS`]).
+/// `output` with every localSearch hit string (`files[].matches`, groups'
+/// `files[].files[].matches`) read back as the row object it states
+/// (`response::symbol_outline::hit_row`), for a test that reads hit fields.
+pub fn hit_objects(output: &Value) -> Value {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                if let Some(Value::Array(items)) = fields.get_mut("matches")
+                    && items.iter().any(Value::is_string)
+                    && let Some(rows) =
+                        octocode_runtime_base::response::symbol_outline::hit_rows(items)
+                {
+                    *items = rows;
+                }
+                fields.values_mut().for_each(walk);
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut output = output.clone();
+    walk(&mut output);
+    output
+}
+
 pub const FIXTURE_LIMITS: RuntimeLimits = RuntimeLimits {
     max_retries: 0,
     network_timeout: std::time::Duration::from_secs(5),

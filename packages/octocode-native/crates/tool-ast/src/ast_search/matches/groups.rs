@@ -2,6 +2,7 @@
 //! or prices whose rows are rebuilt when a page shows them), or its listed
 //! row; a page fills the slices of the files it shows ([`fill_page`]).
 use super::super::RowPaths;
+use super::enclosing::{DECLARATIONS_FIELD_CHARS, Outline, outline_of};
 use super::page_rows::PageRows;
 use super::query::MatchQuery;
 use super::rows::{MatchRow, diag};
@@ -151,9 +152,10 @@ fn matched_group(path: String, sizes: Vec<usize>, row_paths: RowPaths<'_>) -> Gr
 }
 
 /// What the header of the file shown as `path` adds to each page its
-/// matches are on: its path as delivered and its row's wrapper.
+/// matches are on: its path as delivered, its row's wrapper and its
+/// `declarations` list ([`super::enclosing`]).
 pub(super) fn header_chars(path: &str, row_paths: RowPaths<'_>) -> usize {
-    row_paths.chars(path) + 32
+    row_paths.chars(path) + 32 + DECLARATIONS_FIELD_CHARS
 }
 
 /// A priced file changed after the scan priced it: its rows can no longer
@@ -164,80 +166,92 @@ pub(super) enum RebuildError {
     Evidence(ToolError),
 }
 
-/// Show the matches `slices` names of each file a page shows (`groups`, in
-/// order): a held file's rows, or a priced file's rows rebuilt from its
-/// scanned bytes (see [`octocode_syntax::structural::file_matches`]); every
-/// rebuilt row must cost what the scan priced it at. A file whose scanned
-/// bytes did not finish matching this time (an execution limit) is shown
-/// without rows, as the scan shows a file its limit cut: each such file's
-/// diagnostics are returned. The files parse in parallel (one parse per
-/// shown file was the page's slowest serial step) and are applied in page
-/// order. A file whose matches span pages parses once for them all
-/// ([`PageRows`]). The file views (no slices) show their rows as listed.
-pub(super) fn fill_page(
+/// One file a page shows, built: its rows (each costing what the scan
+/// priced it at), or the diagnostics of a match that did not finish this
+/// time, and its outline ([`super::enclosing`]).
+pub(super) struct Built {
+    pub(super) rows: Result<std::sync::Arc<Vec<MatchRow>>, Vec<StructuralDiagnostic>>,
+    pub(super) outline: Option<Outline>,
+}
+
+/// Build the files of `groups` (a page's candidates, in order): a held
+/// file's rows, or a priced file's rows rebuilt from its scanned bytes (see
+/// [`octocode_syntax::structural::file_matches`]); every rebuilt row must
+/// cost what the scan priced it at. A file whose scanned bytes did not
+/// finish matching this time (an execution limit) is built without rows:
+/// the page shows it as the scan shows a file its limit cut. The files
+/// parse in parallel (one parse per shown file was the page's slowest
+/// serial step). A file whose matches span pages parses once for them all
+/// ([`PageRows`]).
+pub(super) fn build_files(
     q: MatchQuery<'_>,
     scope: &Scope,
     files: &[ScannedFile],
-    (groups, slices): (&mut [Group], &[std::ops::Range<usize>]),
+    groups: &mut [Group],
     row_paths: RowPaths<'_>,
     page_rows: Option<PageRows<'_>>,
     cancel: &dyn CancellationCheck,
-) -> Result<Vec<Vec<StructuralDiagnostic>>, RebuildError> {
-    for (group, slice) in groups.iter_mut().zip(slices) {
-        if let Some(held) = group.held.take() {
-            show(group, &held, slice.clone());
-        }
-    }
+) -> Result<Vec<Built>, RebuildError> {
+    let mut built = groups
+        .iter_mut()
+        .map(|group| {
+            let held = group.held.take()?;
+            let outline = group.row["path"]
+                .as_str()
+                .and_then(|shown| outline_of(scope, &row_paths.file(shown), None));
+            Some(Built {
+                rows: Ok(std::sync::Arc::new(held)),
+                outline,
+            })
+        })
+        .collect::<Vec<_>>();
     let mut priced = groups
         .iter()
-        .zip(slices)
         .enumerate()
-        .filter_map(|(slot, (group, slice))| group.priced.map(|index| (slot, index, slice.clone())))
+        .filter_map(|(slot, group)| group.priced.map(|index| (slot, index)))
         .collect::<Vec<_>>();
     // The scan priced only the matches on the scope's side of the
     // test-code line; the rebuild keeps the same ones (it counts nothing).
     let scoped = octocode_tools_shared::test_code::Scoped::of(q.test_code(), row_paths.paths);
     let workers = octocode_tools_shared::workers::workers(priced.len(), None);
-    let rebuilt = octocode_tools_shared::workers::each_parallel(
-        &mut priced,
-        workers,
-        |&mut (_, index, _)| match page_rows.and_then(|rows| rows.get(&files[index].path)) {
-            Some(rows) => Ok(RebuiltFile::Kept(rows)),
-            None => rebuild_file(q, scope, &files[index], (scoped.as_ref(), cancel)),
-        },
-    );
-    let mut incomplete = Vec::new();
-    for ((slot, index, slice), outcome) in priced.into_iter().zip(rebuilt) {
-        let group = &mut groups[slot];
-        group.priced = None;
-        match outcome? {
-            RebuiltFile::Kept(rows) => show(group, &rows, slice),
-            RebuiltFile::Rows(rows) => {
-                show(group, &rows, slice.clone());
-                // Another page shows the file's other matches.
-                if slice.len() < rows.len()
-                    && let Some(page_rows) = page_rows
-                {
-                    page_rows.keep(&files[index].path, rows);
-                }
-            }
-            // Shown with its path alone, as the scan shows a file its limit
-            // cut; its sizes stay, so the page cut does not move.
-            RebuiltFile::Incomplete(diagnostics) => incomplete.push(diagnostics),
-        }
+    let rebuilt =
+        octocode_tools_shared::workers::each_parallel(&mut priced, workers, |&mut (_, index)| {
+            let file = &files[index];
+            let rows = match page_rows.and_then(|rows| rows.get(&file.path)) {
+                Some(rows) => Ok(Ok(rows)),
+                None => rebuild_file(q, scope, file, (scoped.as_ref(), cancel)).map(|rows| {
+                    rows.map(|rows| {
+                        let rows = std::sync::Arc::new(rows);
+                        if let Some(page_rows) = page_rows {
+                            page_rows.keep(&file.path, std::sync::Arc::clone(&rows));
+                        }
+                        rows
+                    })
+                }),
+            };
+            let outline = file
+                .source
+                .as_ref()
+                .and_then(|(source, digest)| outline_of(scope, source, Some(digest.as_str())));
+            rows.map(|rows| Built { rows, outline })
+        });
+    for ((slot, _), outcome) in priced.into_iter().zip(rebuilt) {
+        groups[slot].priced = None;
+        built[slot] = Some(outcome?);
     }
-    Ok(incomplete)
+    Ok(built
+        .into_iter()
+        .map(|built| {
+            built.unwrap_or(Built {
+                rows: Err(Vec::new()),
+                outline: None,
+            })
+        })
+        .collect())
 }
 
-/// One priced file's rows rebuilt from its scanned bytes, or the
-/// diagnostics of a match that did not finish this time.
-enum RebuiltFile {
-    Kept(std::sync::Arc<Vec<MatchRow>>),
-    Rows(Vec<MatchRow>),
-    Incomplete(Vec<StructuralDiagnostic>),
-}
-
-/// The rows of one priced file, each costing what the scan priced it at.
+/// The rows of one priced file, each costing what the scan priced it at,
+/// or the diagnostics of a match that did not finish this time.
 fn rebuild_file(
     q: MatchQuery<'_>,
     scope: &Scope,
@@ -246,7 +260,7 @@ fn rebuild_file(
         Option<&octocode_tools_shared::test_code::Scoped>,
         &dyn CancellationCheck,
     ),
-) -> Result<RebuiltFile, RebuildError> {
+) -> Result<Result<Vec<MatchRow>, Vec<StructuralDiagnostic>>, RebuildError> {
     let (Some((source, digest)), FileMatches::Priced(prices)) = (&file.source, &file.matches)
     else {
         return Err(RebuildError::SourceChanged);
@@ -267,7 +281,7 @@ fn rebuild_file(
     ) {
         Ok(octocode_syntax::structural::Rebuilt::Matches(matches)) => matches,
         Ok(octocode_syntax::structural::Rebuilt::Incomplete(diagnostics)) => {
-            return Ok(RebuiltFile::Incomplete(diagnostics));
+            return Ok(Err(diagnostics));
         }
         Err(error) => {
             return Err(RebuildError::Evidence(super::super::errors::native_error(
@@ -288,16 +302,23 @@ fn rebuild_file(
     if !repriced.eq(prices.iter().copied()) {
         return Err(RebuildError::SourceChanged);
     }
-    Ok(RebuiltFile::Rows(rows))
+    Ok(Ok(rows))
 }
 
-/// `group`'s row with the matches `slice` a page shows of its file's `rows`.
-/// Positions are ordered by source. Check the neighbors in the whole file,
-/// including across page cuts, so each match on a shared line can be located.
-fn show(group: &mut Group, rows: &[MatchRow], slice: std::ops::Range<usize>) {
+/// `group`'s row with the matches `slice` a page shows of its file's `rows`,
+/// each naming the declaration it sits in from `outline`, the file's
+/// ([`Outline::annotate`]), listed before them. Positions are ordered by
+/// source. Check the neighbors in the whole file, including across page
+/// cuts, so each match on a shared line can be located.
+pub(super) fn show(
+    group: &mut Group,
+    rows: &[MatchRow],
+    slice: std::ops::Range<usize>,
+    outline: Option<&Outline>,
+) {
     let page = &rows[slice.clone()];
     group.nested = nesting(page);
-    group.row["matches"] = slice
+    let mut shown = slice
         .map(|index| {
             let row = &rows[index];
             let same_line = |other: &MatchRow| other.node.start.0 == row.node.start.0;
@@ -306,9 +327,19 @@ fn show(group: &mut Group, rows: &[MatchRow], slice: std::ops::Range<usize>) {
             if before.is_some_and(same_line) || rows.get(index + 1).is_some_and(same_line) {
                 octocode_tools_shared::same_line::mark(&mut value);
             }
-            value
+            (row.node.start, value)
         })
-        .collect();
+        .collect::<Vec<_>>();
+    if let Some(declarations) = outline.and_then(|outline| {
+        let mut placed = shown
+            .iter_mut()
+            .map(|(start, value)| (*start, value))
+            .collect::<Vec<_>>();
+        outline.annotate(&mut placed)
+    }) {
+        group.row["declarations"] = declarations;
+    }
+    group.row["matches"] = shown.into_iter().map(|(_, value)| value).collect();
     group.source_descriptors.clear();
     for descriptor in page
         .iter()

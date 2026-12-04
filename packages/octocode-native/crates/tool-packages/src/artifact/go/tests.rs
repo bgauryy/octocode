@@ -247,8 +247,16 @@ async fn go_pinned_versions_resolve_the_pinned_release() {
         .await
         .expect_err("unpublished");
     assert_eq!(missing.code, ErrorCode::NotFound);
+    // The nearest versions as the registry spells them: Go's keep their `v`.
     assert!(
-        missing.nearest.iter().any(|version| version == "0.70.0"),
+        missing.nearest.iter().any(|version| version == "v0.70.0"),
+        "{missing:?}"
+    );
+    assert!(
+        missing
+            .nearest
+            .iter()
+            .all(|version| version.starts_with('v')),
         "{missing:?}"
     );
     assert!(
@@ -264,6 +272,119 @@ async fn go_pinned_versions_resolve_the_pinned_release() {
             )
         )
         .is_err()
+    );
+}
+
+/// A pseudo-version names a commit no tag holds: pkg.go.dev indexes only
+/// some, while the module proxy serves every valid one. One the proxy serves
+/// is published, read at its commit and dated by its commit time; one it
+/// does not serve is a missing version, with the nearest published ones.
+#[tokio::test]
+async fn a_pseudo_version_the_module_proxy_serves_is_published_at_its_commit() {
+    const PSEUDO: &str = "v0.0.0-20170915032832-14c0d48ead0c";
+    let http = RouteHttp::routes(vec![
+        (
+            "/v1/module/golang.org/x/text",
+            json_fixture(
+                r#"{
+                    "path": "golang.org/x/text",
+                    "version": "v0.14.0",
+                    "repoUrl": "https://github.com/golang/text"
+                }"#,
+            ),
+        ),
+        (
+            "/golang.org/x/text/@v/v0.0.0-20170915032832-14c0d48ead0c.info",
+            json!({"Version": PSEUDO, "Time": "2017-09-15T03:28:32Z"}),
+        ),
+        (
+            "/v1/versions/golang.org/x/text",
+            json!({"items": [{"version": "v0.14.0"}, {"version": "v0.3.0"}]}),
+        ),
+    ]);
+    let b = test_budget();
+    let client = RegistryClient::new(&http, &b);
+    let lookup = |version: &str| {
+        artifact_query(
+            json!({
+                "operation": "resolve",
+                "ecosystem": "go",
+                "packageName": "golang.org/x/text",
+                "version": version
+            }),
+            None,
+        )
+    };
+    let state = ArtifactProviderState::default();
+    let page = go(&lookup(PSEUDO), &state, &client)
+        .await
+        .expect("a pseudo-version the proxy serves");
+    let item = &page.artifacts[0];
+    assert_eq!(item.version.as_deref(), Some(PSEUDO));
+    assert_eq!(item.source_ref.as_deref(), Some("14c0d48ead0c"));
+    assert_eq!(item.published_at.as_deref(), Some("2017-09-15"));
+    let unserved = go(
+        &lookup("v0.0.0-20170915032832-14c0d48ead0d"),
+        &state,
+        &client,
+    )
+    .await
+    .expect_err("a pseudo-version the proxy does not serve");
+    assert!(unserved.missing_version, "{unserved:?}");
+    assert!(
+        unserved
+            .nearest
+            .iter()
+            .all(|version| version.starts_with('v')),
+        "{unserved:?}"
+    );
+}
+
+/// pkg.go.dev names a browse page for a module off GitHub
+/// (`cs.opensource.google/go/x/text`); the module proxy names the repository
+/// the go command fetched, which git clones: the row states that one.
+#[tokio::test]
+async fn a_module_off_github_names_the_repository_the_proxy_fetched() {
+    let http = RouteHttp::routes(vec![
+        (
+            "/v1/module/golang.org/x/text",
+            json!({
+                "path": "golang.org/x/text",
+                "version": "v0.14.0",
+                "repoUrl": "https://cs.opensource.google/go/x/text"
+            }),
+        ),
+        (
+            "/golang.org/x/text/@v/v0.14.0.info",
+            json!({
+                "Version": "v0.14.0",
+                "Origin": {
+                    "VCS": "git",
+                    "URL": "https://go.googlesource.com/text",
+                    "Hash": "6c97a165dd661335ff7bce6104a008558123c353",
+                    "Ref": "refs/tags/v0.14.0"
+                }
+            }),
+        ),
+    ]);
+    let b = test_budget();
+    let client = RegistryClient::new(&http, &b);
+    let query = artifact_query(
+        json!({"operation": "resolve", "ecosystem": "go",
+            "packageName": "golang.org/x/text", "version": "v0.14.0"}),
+        None,
+    );
+    let page = go(&query, &ArtifactProviderState::default(), &client)
+        .await
+        .expect("module");
+    let item = &page.artifacts[0];
+    assert_eq!(
+        item.repository.as_deref(),
+        Some("https://go.googlesource.com/text")
+    );
+    assert_eq!(
+        item.source_ref.as_deref(),
+        Some("6c97a165dd661335ff7bce6104a008558123c353")
     );
 }
 

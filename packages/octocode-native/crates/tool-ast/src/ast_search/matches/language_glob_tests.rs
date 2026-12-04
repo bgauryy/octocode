@@ -51,7 +51,7 @@ fn parser_repair_drops_private_progress_but_preserves_match_scope() {
             "operation": "match",
             "path": "src",
             "rule": {"kind": "call_expression"},
-            "page": 3,
+            "rowOffset": 3,
             "scanOffset": 11,
             "snapshot": "saved",
             "include": ["**/*.ts"],

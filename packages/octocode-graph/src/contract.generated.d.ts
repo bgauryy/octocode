@@ -1042,6 +1042,7 @@ repo?: string
 remote?: string
 ref?: string
 commitSha?: string
+worktree?: string
 root?: string
 workspaceRoot?: string
 lsp?: {
@@ -2180,9 +2181,9 @@ operation: "pullRequest"
 number: number
 /**
  * @minItems 1
- * @maxItems 8
+ * @maxItems 9
  */
-sections?: ("body" | "comments" | "reviewComments" | "reviews" | "commits" | "files" | "patches" | "commitFiles")[]
+sections?: ("body" | "comments" | "reviewComments" | "reviews" | "commits" | "files" | "hunks" | "patches" | "commitFiles")[]
 bots?: boolean
 /**
  * @minItems 1
@@ -2201,9 +2202,9 @@ operation: "pullRequest"
 number: number
 /**
  * @minItems 1
- * @maxItems 8
+ * @maxItems 9
  */
-sections?: ("body" | "comments" | "reviewComments" | "reviews" | "commits" | "files" | "patches" | "commitFiles")[]
+sections?: ("body" | "comments" | "reviewComments" | "reviews" | "commits" | "files" | "hunks" | "patches" | "commitFiles")[]
 bots?: boolean
 /**
  * @minItems 1
@@ -2258,9 +2259,9 @@ operation: "commit"
 ref: string
 /**
  * @minItems 1
- * @maxItems 2
+ * @maxItems 3
  */
-sections?: ("files" | "patches")[]
+sections?: ("files" | "hunks" | "patches")[]
 /**
  * @minItems 1
  * @maxItems 100
@@ -2278,9 +2279,9 @@ operation: "commit"
 ref: string
 /**
  * @minItems 1
- * @maxItems 2
+ * @maxItems 3
  */
-sections?: ("files" | "patches")[]
+sections?: ("files" | "hunks" | "patches")[]
 /**
  * @minItems 1
  * @maxItems 100
@@ -2306,9 +2307,9 @@ baseRef: string
 headRef: string
 /**
  * @minItems 1
- * @maxItems 3
+ * @maxItems 4
  */
-sections?: ("commits" | "files" | "patches")[]
+sections?: ("commits" | "files" | "hunks" | "patches")[]
 /**
  * @minItems 1
  * @maxItems 100
@@ -2327,9 +2328,9 @@ baseRef: string
 headRef: string
 /**
  * @minItems 1
- * @maxItems 3
+ * @maxItems 4
  */
-sections?: ("commits" | "files" | "patches")[]
+sections?: ("commits" | "files" | "hunks" | "patches")[]
 /**
  * @minItems 1
  * @maxItems 100
@@ -3831,6 +3832,7 @@ repo?: string
 remote?: string
 ref?: string
 commitSha?: string
+worktree?: string
 root?: string
 workspaceRoot?: string
 lsp?: {

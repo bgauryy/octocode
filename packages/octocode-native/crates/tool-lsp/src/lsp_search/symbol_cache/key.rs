@@ -67,6 +67,29 @@ pub(in crate::lsp_search) fn workspace_key(
     )
 }
 
+/// The key of the definition the server `identity` names gives at the
+/// zero-based `at` of `path`, over the workspace `fingerprint` digests (the
+/// anchor file's stamp among them).
+pub(in crate::lsp_search) fn definition_key(
+    identity: &str,
+    config: &LspLanguageServerConfig,
+    path: &str,
+    at: (u32, u32),
+    fingerprint: &str,
+) -> Key {
+    keyed(
+        identity,
+        &json!([
+            Op::Definition.name(),
+            config.workspace_root,
+            path,
+            at.0,
+            at.1,
+            fingerprint
+        ]),
+    )
+}
+
 fn keyed(identity: &str, resource: &Value) -> Key {
     Key(CacheKey {
         namespace: NAMESPACE.to_owned(),

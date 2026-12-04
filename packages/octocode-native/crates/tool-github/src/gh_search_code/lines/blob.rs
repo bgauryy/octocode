@@ -2,6 +2,8 @@
 use super::scoring::{LoweredLines, covering_window, goal_terms, hit_score};
 use octocode_engine::graph::GraphFactDeclaration;
 use octocode_engine::num::saturating_u32;
+use octocode_tools_shared::source_view::extraction::MATCH_MARGIN;
+use octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE;
 use std::cell::OnceCell;
 
 /// Lazy per-line lowercase cache so non-matching lines never allocate a `String`.
@@ -331,8 +333,17 @@ impl Blob<'_> {
 
     /// Every keyword line with its `window` of context, from the sealed view
     /// before response pagination. Overlapping windows merge: a line lists once.
-    pub(super) fn listing(&self, hits: &[Hit], window: Window) -> Vec<String> {
+    /// A line too long for a byte page is listed as windows of it
+    /// ([`line_windows`]), and its number goes to the second list: its
+    /// row's read reads it whole.
+    pub(super) fn listing(
+        &self,
+        hits: &[Hit],
+        window: Window,
+        needles: &[String],
+    ) -> (Vec<String>, Vec<u32>) {
         let mut listed = Vec::with_capacity(hits.len());
+        let mut windowed = Vec::new();
         // The first line not yet listed: hits ascend, so windows only advance.
         let mut next = 0;
         for hit in hits {
@@ -342,11 +353,43 @@ impl Blob<'_> {
                 .saturating_add(window.after)
                 .min(self.raw.len().saturating_sub(1));
             for index in from..=to {
-                listed.push(self.numbered(index));
+                self.list(index, needles, &mut listed, &mut windowed);
             }
             next = next.max(to + 1);
         }
-        listed
+        (listed, windowed)
+    }
+
+    /// Line `index` as listed: one `"<number>\t<text>"` entry, or, for a line
+    /// longer than a byte page, one `"<number>\t<text> (col N)"` entry per
+    /// window of it ([`line_windows`]), N the 1-based column (UTF-16 units)
+    /// the window starts at, as localSearch states a long line's hit.
+    fn list(
+        &self,
+        index: usize,
+        needles: &[String],
+        listed: &mut Vec<String>,
+        windowed: &mut Vec<u32>,
+    ) {
+        let number = saturating_u32(index + 1);
+        let shown = self.shown(index);
+        let Some(windows) = line_windows(&shown, needles) else {
+            listed.push(format!(
+                "{number}{}{shown}",
+                octocode_runtime_base::response::numbered::SEPARATOR
+            ));
+            return;
+        };
+        windowed.push(number);
+        for range in windows {
+            let column =
+                octocode_engine::text::utf8_offsets::byte_to_utf16_offset(&shown, range.start) + 1;
+            listed.push(format!(
+                "{number}{}{} (col {column})",
+                octocode_runtime_base::response::numbered::SEPARATOR,
+                &shown[range],
+            ));
+        }
     }
 
     /// The placeholders `listed` lines show beyond the source lines they
@@ -368,19 +411,14 @@ impl Blob<'_> {
             .sum()
     }
 
-    /// One line as `"<number>\t<text>"`: hidden in a private-key block, its
-    /// sealed view otherwise.
-    fn numbered(&self, index: usize) -> String {
-        let number = saturating_u32(index + 1);
-        let shown = if self.in_key_block(number) {
-            octocode_runtime_base::security::hide_key_line(self.raw[index])
+    /// One line's text as listed: hidden in a private-key block, its sealed
+    /// view otherwise.
+    fn shown(&self, index: usize) -> std::borrow::Cow<'_, str> {
+        if self.in_key_block(saturating_u32(index + 1)) {
+            octocode_runtime_base::security::hide_key_line(self.raw[index]).into()
         } else {
-            self.clean[index].to_owned()
-        };
-        format!(
-            "{number}{}{shown}",
-            octocode_runtime_base::response::numbered::SEPARATOR
-        )
+            self.clean[index].into()
+        }
     }
 
     /// The hit line as a `matchString` when its keyword is the name of a
@@ -414,4 +452,58 @@ impl Blob<'_> {
         }
         (self.clean[hit.index] == self.raw[hit.index]).then(|| head.to_owned())
     }
+}
+
+/// The windows a line too long for one byte page is listed as: `None` for a
+/// line of at most [`MIN_BYTE_PAGE`] bytes, listed whole. Else the line's
+/// text [`MATCH_MARGIN`] bytes on each side of each keyword in it
+/// (case-insensitive), on character boundaries, overlapping and touching
+/// windows joined, as a localSearch row shows such a line
+/// (`octocode_engine::types::RowWindow`); a line with no keyword in view (a
+/// context line, or one whose keyword the sealed view hides) shows its first
+/// [`MATCH_MARGIN`] bytes. `None` too when the windows join into the whole
+/// line.
+pub(super) fn line_windows(text: &str, needles: &[String]) -> Option<Vec<std::ops::Range<usize>>> {
+    if text.len() <= MIN_BYTE_PAGE {
+        return None;
+    }
+    // Lowercase copies whose bytes are the line's place each hit; a full
+    // lowercase only for a non-ASCII keyword, and only when it keeps the
+    // line's byte places.
+    let ascii = text.to_ascii_lowercase();
+    let lower = needles
+        .iter()
+        .any(|needle| !needle.is_ascii())
+        .then(|| text.to_lowercase())
+        .filter(|lower| lower.len() == text.len());
+    let mut found = needles
+        .iter()
+        .filter(|needle| !needle.is_empty())
+        .flat_map(|needle| {
+            let haystack = if needle.is_ascii() {
+                Some(ascii.as_str())
+            } else {
+                lower.as_deref()
+            };
+            haystack
+                .into_iter()
+                .flat_map(move |haystack| haystack.match_indices(needle.as_str()))
+                .map(|(at, matched)| at..at + matched.len())
+        })
+        .collect::<Vec<_>>();
+    found.sort_by_key(|hit| (hit.start, hit.end));
+    let mut windows: Vec<std::ops::Range<usize>> = Vec::new();
+    for hit in found {
+        let from = text.floor_char_boundary(hit.start.saturating_sub(MATCH_MARGIN));
+        let to = text.ceil_char_boundary(hit.end.saturating_add(MATCH_MARGIN).min(text.len()));
+        match windows.last_mut() {
+            Some(before) if from <= before.end => before.end = before.end.max(to),
+            _ => windows.push(from..to),
+        }
+    }
+    if windows.is_empty() {
+        windows.push(0..text.ceil_char_boundary(MATCH_MARGIN));
+    }
+    let whole = matches!(windows.as_slice(), [one] if *one == (0..text.len()));
+    (!whole).then_some(windows)
 }

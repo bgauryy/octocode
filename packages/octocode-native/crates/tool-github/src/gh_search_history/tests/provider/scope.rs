@@ -133,7 +133,11 @@ async fn rename_lookup_runs_only_when_the_search_finds_nothing() {
     )
     .await
     .expect("search");
-    assert_eq!(data["pullRequests"][0]["number"], 7, "{data}");
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&data, "pullRequests", 0)["number"],
+        7,
+        "{data}"
+    );
 
     let renamed = MockServer::builder().start().await;
     for (scope, items) in [("old/r", json!([])), ("new/r", json!([row]))] {
@@ -172,7 +176,11 @@ async fn rename_lookup_runs_only_when_the_search_finds_nothing() {
     )
     .await
     .expect("renamed search");
-    assert_eq!(data["pullRequests"][0]["number"], 7, "{data}");
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&data, "pullRequests", 0)["number"],
+        7,
+        "{data}"
+    );
     // A static notice: the response says it once, not on every row.
     assert_eq!(
         data[octocode_runtime_base::contracts::envelope::NOTICES][0],
@@ -182,8 +190,8 @@ async fn rename_lookup_runs_only_when_the_search_finds_nothing() {
     // The row is read under the canonical name: it states it.
     assert_eq!(
         (
-            &data["pullRequests"][0]["owner"],
-            &data["pullRequests"][0]["repo"]
+            &crate::gh_search_history::lines::parse::row(&data, "pullRequests", 0)["owner"],
+            &crate::gh_search_history::lines::parse::row(&data, "pullRequests", 0)["repo"]
         ),
         (&json!("new"), &json!("r")),
         "{data}"
@@ -367,4 +375,65 @@ async fn a_boolean_operator_in_keywords_is_refused() {
             .is_empty(),
         "refused before any request"
     );
+}
+
+/// A repository that turned pull requests or issues off lists none: the
+/// pull request listing answers 404 and a search no rows. The answer is an
+/// empty page that says why, not a missing repository or an empty filter.
+#[tokio::test]
+async fn a_repository_with_pull_requests_or_issues_turned_off_answers_empty_saying_so() {
+    let server = wiremock::MockServer::builder().start().await;
+    mount_json(
+        &server,
+        "/api/v3/repos/o/r",
+        200,
+        json!({"full_name": "o/r", "default_branch": "main",
+            "has_pull_requests": false, "has_issues": false}),
+    )
+    .await;
+    mount_json(
+        &server,
+        "/api/v3/repos/o/r/pulls",
+        404,
+        json!({"message": "Not Found"}),
+    )
+    .await;
+    mount_json(
+        &server,
+        "/api/v3/search/issues",
+        200,
+        json!({"total_count": 0, "incomplete_results": false, "items": []}),
+    )
+    .await;
+    let provider = one_shot_provider(&server);
+    for (row, rows, what) in [
+        (
+            json!({"operation": "pullRequest", "owner": "o", "repo": "r"}),
+            "pullRequests",
+            "Pull requests",
+        ),
+        (
+            json!({"operation": "pullRequest", "owner": "o", "repo": "r", "keywords": ["fix"]}),
+            "pullRequests",
+            "Pull requests",
+        ),
+        (
+            json!({"operation": "issue", "owner": "o", "repo": "r"}),
+            "issues",
+            "Issues",
+        ),
+    ] {
+        let query = serde_json::from_value(row.clone()).expect("query");
+        let data = execute(&provider, &query, &default_context(), &Passthrough)
+            .await
+            .unwrap_or_else(|error| panic!("{row}: {error:?}"));
+        assert_eq!(data["status"], "empty", "{row}: {data}");
+        assert_eq!(data[rows], json!([]), "{row}: {data}");
+        let warnings = data["warnings"].to_string();
+        assert!(
+            warnings.contains(&format!("{what} are turned off in o/r")),
+            "{row}: {data}"
+        );
+        assert!(data.get("related").is_none(), "no broader search: {data}");
+    }
 }

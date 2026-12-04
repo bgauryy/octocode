@@ -72,8 +72,14 @@ pub struct Extraction {
 }
 
 /// The warning that names the entries of a list `matchString` that selected
-/// nothing while the others did: each as written, in order.
-pub fn unmatched_warning(q: &LocalFetchQuery, unmatched: &[String]) -> Option<String> {
+/// nothing while the others did: each as written, in order. Over a source
+/// holding `masked` masked secret values it says those were not searched
+/// ([`super::no_match::masked_unsearched`]): an entry may sit inside one.
+pub fn unmatched_warning(
+    q: &LocalFetchQuery,
+    unmatched: &[String],
+    masked: usize,
+) -> Option<String> {
     if unmatched.is_empty() {
         return None;
     }
@@ -88,8 +94,13 @@ pub fn unmatched_warning(q: &LocalFetchQuery, unmatched: &[String]) -> Option<St
     } else {
         ""
     };
+    let unsearched = if masked > 0 {
+        format!("; {}", super::no_match::masked_unsearched(masked))
+    } else {
+        String::new()
+    };
     Some(format!(
-        "{} of {total} matchString entries matched nothing{scope}: {terms}.",
+        "{} of {total} matchString entries matched nothing{scope}: {terms}{unsearched}.",
         unmatched.len()
     ))
 }
@@ -194,9 +205,11 @@ impl Extraction {
 }
 
 /// The warning of a requested range `first`-`last` cut at the last line of a
-/// file of `total` lines: the one text of every reader of a range.
-pub fn clip_warning(first: usize, last: usize, total: usize) -> String {
-    format!("Range {first}-{last} adjusted to end at {total} (file end).")
+/// file of `total` lines: the one text of every reader of a range. A range
+/// sent without `endLine` asked for the file's end: nothing was cut.
+pub fn clip_warning(first: usize, last: usize, total: usize) -> Option<String> {
+    (last != local_fetch_query::OPEN_END)
+        .then(|| format!("Range {first}-{last} adjusted to end at {total} (file end)."))
 }
 
 /// Line ranges joined into one view: sorted, overlapping or adjacent ranges
@@ -209,25 +222,31 @@ fn ranges_extract(
     requested: &[LineRange],
 ) -> Result<Extraction, ExtractionError> {
     let total = lines.len();
+    let block = local_fetch_query::block(q);
     let mut warnings = vec![];
     let mut clips = vec![];
     let mut kept: Vec<LineRange> = vec![];
     for range in requested {
         if range.start > total {
             warnings.push(format!(
-                "Range {}-{} starts past the file end ({}); skipped.",
-                range.start,
-                range.end,
+                "Range {} starts past the file end ({}); skipped.",
+                local_fetch_query::named_range(range),
                 octocode_engine::text::counted(total, "line", "lines")
             ));
             continue;
         }
         if range.end > total {
-            clips.push(clip_warning(range.start, range.end, total));
+            clips.extend(clip_warning(range.start, range.end, total));
         }
         kept.push(LineRange {
             start: range.start.max(1),
-            end: range.end.min(total),
+            // A block read widens a range sent without `endLine` to its
+            // declaration, not to the file's end ([`super::block`]).
+            end: if block && range.end == local_fetch_query::OPEN_END {
+                range.end
+            } else {
+                range.end.min(total)
+            },
         });
     }
     if kept.is_empty() {
@@ -241,7 +260,7 @@ fn ranges_extract(
     }
     let mut next = NextCalls::default();
     let mut blocks = vec![];
-    if local_fetch_query::block(q) {
+    if block {
         kept = super::block::widen_ranges(
             content,
             local_fetch_query::path(q),
@@ -250,6 +269,9 @@ fn ranges_extract(
             &mut blocks,
             &mut next,
         );
+        for range in &mut kept {
+            range.end = range.end.min(total);
+        }
     }
     let windows = merge_ranges(kept);
     let (text, selected, _) = placed_windows_text(content, lines, &windows);

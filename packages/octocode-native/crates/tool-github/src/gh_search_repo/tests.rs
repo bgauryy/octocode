@@ -20,7 +20,7 @@ fn zero_repositories_are_empty_and_only_a_complete_search_broadens() {
         &query,
         true,
         false,
-        false,
+        (false, None),
     );
     assert_eq!(complete.status, Some("empty"));
     let rows = &octocode_runtime_base::test_support::checks::related_call(
@@ -42,7 +42,7 @@ fn zero_repositories_are_empty_and_only_a_complete_search_broadens() {
         &query,
         true,
         true,
-        false,
+        (false, None),
     );
     assert_eq!(incomplete.status, Some("empty"));
     assert!(incomplete.data.get("next").is_none());
@@ -52,80 +52,135 @@ fn zero_repositories_are_empty_and_only_a_complete_search_broadens() {
         &query,
         true,
         false,
-        true,
+        (true, None),
     );
     assert_eq!(capped.status, None);
     assert!(capped.data.get("next").is_none());
 }
 
-/// A search past GitHub's 1,000-result window leads to the same search
-/// split in two by creation date: the halves are adjacent at whole seconds
-/// (disjoint, nothing between them), keep the search's own bounds, and a
-/// half still capped splits again inside its own window.
-#[test]
-fn a_capped_search_splits_by_creation_date() {
+/// A capped search's split without counts falls back to the middle of its
+/// creation range: two parts adjacent at whole seconds that keep the
+/// search's own bounds; a listing has none.
+#[tokio::test]
+async fn a_split_without_counts_cuts_the_range_in_two() {
     use serde_json::Value;
     let now = octocode_runtime_base::civil_date::unix_secs();
-    let split = |query: &GhSearchRepoQuery| {
-        let call = leads::split_by_created(query, now).expect("a split");
-        let rows = call["input"]["queries"].as_array().expect("rows").clone();
-        assert_eq!(rows.len(), 2, "{call}");
-        let bound = |row: &Value, key: &str| {
-            row["filters"]["createdAt"][key].as_str().map(|text| {
-                octocode_runtime_base::civil_date::parse_rfc3339(text)
-                    .expect("a date-time")
-                    .0
-            })
-        };
-        let (to, from) = (bound(&rows[0], "to"), bound(&rows[1], "from"));
-        assert_eq!(from, to.map(|to| to + 1), "adjacent halves: {call}");
-        for row in &rows {
-            assert_eq!(row["keywords"], json!(["http client"]), "{call}");
-        }
-        rows
+    let bound = |row: &Value, key: &str| {
+        row["filters"]["createdAt"][key].as_str().map(|text| {
+            octocode_runtime_base::civil_date::parse_rfc3339(text)
+                .expect("a date-time")
+                .0
+        })
     };
     let query: GhSearchRepoQuery = serde_json::from_value(json!({
-        "operation": "search", "keywords": ["http client"]
+        "operation": "search", "keywords": ["http client"],
+        "filters": {"createdAt": {"from": "2020-01-01T00:00:00Z"}}
     }))
     .expect("query");
-    let rows = split(&query);
-    // The first split is open at both ends: every match falls in a half.
-    assert!(
-        rows[0]["filters"]["createdAt"].get("from").is_none(),
-        "{rows:?}"
+    let call = leads::split_by_count(&query, 5_000, now, |terms: Vec<String>| async move {
+        vec![None; terms.len()]
+    })
+    .await
+    .expect("a split");
+    let rows = call["input"]["queries"].as_array().expect("rows").clone();
+    assert_eq!(rows.len(), 2, "{call}");
+    assert_eq!(bound(&rows[0], "from"), Some(1_577_836_800), "{call}");
+    assert_eq!(
+        bound(&rows[1], "from"),
+        bound(&rows[0], "to").map(|to| to + 1),
+        "{call}"
     );
     assert!(
         rows[1]["filters"]["createdAt"].get("to").is_none(),
-        "{rows:?}"
+        "{call}"
     );
-    // A half splits inside its own bounds.
-    let lower: GhSearchRepoQuery = serde_json::from_value(rows[0].clone()).expect("half");
-    let inner = split(&lower);
-    assert_eq!(
-        inner[1]["filters"]["createdAt"]["to"], rows[0]["filters"]["createdAt"]["to"],
-        "{inner:?}"
+    let listing: GhSearchRepoQuery =
+        serde_json::from_value(json!({"operation": "list", "owner": "o"})).expect("listing");
+    assert!(
+        leads::split_by_count(&listing, 5_000, now, |terms: Vec<String>| async move {
+            vec![None; terms.len()]
+        })
+        .await
+        .is_none()
     );
-    // The lead rides a capped first page only.
+    // The split rides a capped page as its own next call, and the cap
+    // warning names it.
     let capped = repository_output(
-        json!({"repositories": [{"repo": "o/r"}]}),
+        json!({"repositories": [{"repo": "o/r"}], "warnings": [
+            "GitHub matched 5000 repository results; the first 1000 are reachable."
+        ]}),
         &query,
         false,
         false,
-        true,
+        (true, Some(call)),
     );
-    octocode_runtime_base::test_support::checks::related_call(
-        &capped.data,
-        "ghSearchRepo",
-        |input| {
-            input["queries"]
-                .as_array()
-                .is_some_and(|rows| rows.len() == 2)
-        },
+    assert_eq!(
+        capped.data["next"]["split"]["input"]["queries"]
+            .as_array()
+            .map(Vec::len),
+        Some(2),
+        "{}",
+        capped.data
     );
-    octocode_runtime_base::test_support::checks::assert_leads_valid(&capped.data);
-    let listing: GhSearchRepoQuery =
-        serde_json::from_value(json!({"operation": "list", "owner": "o"})).expect("listing");
-    assert!(leads::split_by_created(&listing, now).is_none());
+    assert!(capped.data.get("related").is_none(), "{}", capped.data);
+    assert!(
+        capped.data["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.ends_with("next.split reaches the rest.")),
+        "{}",
+        capped.data
+    );
+}
+
+/// Past one batch of windows (5,077 matches, 5 searches of 1,000 each) the
+/// split cuts whole windows by count: at most 2,000 matches a part, so each
+/// part splits once more into parts that fit, and the parts hold every match
+/// once.
+#[tokio::test]
+async fn a_split_past_one_batch_cuts_whole_windows() {
+    let now: i64 = 1_800_000_000;
+    let created = (0..5_077_i64).map(|n| now - 1 - n * 60).collect::<Vec<_>>();
+    let counted = |terms: Vec<String>| {
+        let created = created.clone();
+        async move {
+            terms
+                .iter()
+                .map(|term| {
+                    let to = term
+                        .split("created:<=")
+                        .nth(1)
+                        .and_then(|rest| rest.split_whitespace().next())
+                        .and_then(octocode_runtime_base::civil_date::parse_rfc3339)?
+                        .0;
+                    Some(created.iter().filter(|at| **at <= to).count())
+                })
+                .collect::<Vec<_>>()
+        }
+    };
+    let query: GhSearchRepoQuery =
+        serde_json::from_value(json!({"operation": "search", "keywords": ["mcp"]})).expect("query");
+    let call = leads::split_by_count(&query, created.len(), now, counted)
+        .await
+        .expect("a split");
+    let parts = call["input"]["queries"].as_array().expect("parts").clone();
+    assert!((3..=5).contains(&parts.len()), "{call}");
+    let bound = |part: &serde_json::Value, key: &str| {
+        part["filters"]["createdAt"][key]
+            .as_str()
+            .and_then(octocode_runtime_base::civil_date::parse_rfc3339)
+            .map(|(secs, _)| secs)
+    };
+    let mut held = 0;
+    for part in &parts {
+        let (from, to) = (bound(part, "from"), bound(part, "to"));
+        let count = created
+            .iter()
+            .filter(|at| from.is_none_or(|from| **at >= from) && to.is_none_or(|to| **at <= to))
+            .count();
+        assert!(count <= 2_000, "{count}: {part}");
+        held += count;
+    }
+    assert_eq!(held, created.len());
 }
 
 /// An empty search inside one repository with a lone keyword broadens
@@ -146,7 +201,7 @@ fn a_lone_keyword_in_one_repository_broadens_to_its_row() {
         &query,
         true,
         false,
-        false,
+        (false, None),
     );
     let row = &octocode_runtime_base::test_support::checks::related_call(
         &empty.data,
@@ -170,7 +225,7 @@ fn a_lone_keyword_in_one_repository_broadens_to_its_row() {
         &matched,
         true,
         false,
-        false,
+        (false, None),
     );
     let row = &octocode_runtime_base::test_support::checks::related_call(
         &empty.data,

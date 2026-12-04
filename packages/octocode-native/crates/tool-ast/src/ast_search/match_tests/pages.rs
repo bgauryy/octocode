@@ -25,7 +25,12 @@ fn a_cut_scan_is_surfaced_and_resumes_after_its_window() {
         );
         assert!(out.get("terminalLimit").is_none(), "{out}");
         let expand = &out["next"]["expandScan"]["input"]["queries"][0];
-        assert!(expand.get("page").is_none(), "page 1 is the default: {out}");
+        for cursor in ["page", "rowOffset"] {
+            assert!(
+                expand.get(cursor).is_none(),
+                "the first row is the default: {out}"
+            );
+        }
         assert!(
             out["diagnostics"]
                 .to_string()
@@ -60,7 +65,7 @@ fn match_continuation_rejects_stale_snapshot() {
         "astSearch",
         |_| true,
     )["input"]["queries"][0];
-    for cursor in ["page", "snapshot", "scanOffset"] {
+    for cursor in ["page", "rowOffset", "snapshot", "scanOffset"] {
         assert!(restart.get(cursor).is_none(), "{cursor}: {page2}");
     }
     let fresh = run(&root.0, restart.clone()).expect("restart runs");
@@ -169,13 +174,13 @@ fn an_out_of_range_private_page_is_distinct_from_a_stale_snapshot() {
     let snapshot = octocode_runtime_base::test_support::pinned_snapshot(&first).clone();
     assert!(snapshot.is_string(), "{first}");
     let mut beyond = base.clone();
-    beyond["page"] = json!(99);
+    beyond["rowOffset"] = json!(99);
     beyond["snapshot"] = snapshot;
     let out = run(&root.0, beyond).expect("past end");
     assert_eq!(out["pagination"]["outOfRange"], true);
     assert_eq!(out["files"], json!([]));
     let mut wrong = base;
-    wrong["page"] = json!(2);
+    wrong["rowOffset"] = json!(1);
     wrong["snapshot"] = json!("not-the-snapshot");
     assert_eq!(
         run(&root.0, wrong).expect("stale")["errorCode"],

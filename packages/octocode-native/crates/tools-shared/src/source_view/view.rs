@@ -423,9 +423,20 @@ fn refit(result: &LocalFetchResult, counted: usize, share: usize) -> Option<usiz
     if published.row <= share {
         return None;
     }
+    // The lines' own chars: a lead the row places ahead of them (its
+    // outline) is not text this cut can shed.
+    let lines = if result.outline.is_some() {
+        let mut bare = row;
+        if let Some(fields) = bare.as_object_mut() {
+            fields.shift_remove(octocode_runtime_base::response::numbered::OUTLINE);
+        }
+        octocode_runtime_base::response::read_share::published_chars(&bare).text
+    } else {
+        published.text
+    };
     let fill = octocode_runtime_base::response::page_windows::page_chars(
         Some(share),
-        published.row - published.text,
+        published.row - lines.min(published.row),
     );
     (fill < counted).then_some(fill)
 }
@@ -505,6 +516,26 @@ pub fn refuse_binary(q: &LocalFetchQuery, display_path: &str) -> LocalFetchResul
     // instead of the generic "remove matchString" recovery.
     result.hints =
         vec!["Do not retry this path with other ranges; choose a text source file instead.".into()];
+    // The metadata the refusal points at, as a runnable call: the file's
+    // own entry of its directory's listing.
+    let path = std::path::Path::new(local_fetch_query::path(q));
+    if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+        let dir = path
+            .parent()
+            .and_then(|dir| dir.to_str())
+            .filter(|dir| !dir.is_empty())
+            .unwrap_or(".");
+        result.next.get_or_insert_with(NextCalls::default).view_tree = Some(
+            octocode_runtime_base::response::result::Continuation::related(
+                octocode_runtime_base::id::ToolId::StructureSearch,
+                serde_json::json!({
+                    "operation": "files", "path": dir, "maxDepth": 1,
+                    "nameRegex": format!("^{}$", regex::escape(name)), "view": "details"
+                }),
+            )
+            .build(),
+        );
+    }
     result
 }
 

@@ -7,8 +7,9 @@
 //!    derives (a constant, another field, a template over one);
 //! 2. holders (F1, [`holder`]): a value every item of a holder's collections
 //!    shares, stated on the holder, innermost first, out to `data`; then the
-//!    declaration lists the plan names as outline strings ([`outline`], Q5),
-//!    joined here from the sealed leaves and never by a tool;
+//!    declaration lists the plan names as outline strings ([`outline`], Q5)
+//!    and its hit lists as hit strings ([`hits`]), joined here from the
+//!    sealed leaves and never by a tool;
 //! 3. the batch (F4, [`batch`]): warnings, keyed facts, shared row fields,
 //!    hints and merged related calls, stated once in the envelope.
 //!
@@ -20,6 +21,7 @@
 //! runs unchanged; `path` and `line` are never planned. Tools that cut their
 //! own pages price a row as the stage states it ([`apply_on`]).
 mod batch;
+mod hits;
 mod holder;
 mod omit;
 mod outline;
@@ -157,6 +159,7 @@ fn state_row(tool: ToolId, plan: &plan::Plan, data: &mut Value) {
     let context = page_context_fields(tool);
     holder::apply(&plan.holders, data, &|pointer| context.at(pointer));
     outline::apply(&plan.outline, data);
+    hits::apply(&plan.hits, data);
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
-//! A stored scan is read by page: a continuation decodes the rows it
-//! shows and inflates its own page's frames, never the whole scan, so its
-//! cost stays flat as the scan grows.
+//! A stored scan is read by frame: a continuation decodes the frames its
+//! rows sit in (each about a page) and inflates their streams, never the
+//! whole scan, so its cost stays flat as the scan grows.
 use super::*;
 use octocode_test_support::json_fixture;
 
@@ -20,9 +20,9 @@ fn shown_rows(page: &LocalSearchResult) -> usize {
         .sum()
 }
 
-/// Page 1 of `fields` under `root`, then pages 2, 3 and the middle page of
-/// its snapshot: for each continuation, the rows it decoded, the rows it
-/// showed and the bytes it inflated.
+/// Page 1 of `fields` under `root`, then pages 2, 3 and the page at the
+/// middle row of its snapshot: for each continuation, the rows it decoded,
+/// the rows it showed and the bytes it inflated.
 fn continuations(
     root: &std::path::Path,
     fields: serde_json::Value,
@@ -32,35 +32,40 @@ fn continuations(
     fields["path"] = root.to_string_lossy().into_owned().into();
     let q = ls_query(fields, None);
     let first = search_in(&q, &policy, &security, Some(2500)).expect("page 1");
-    // The first page holds `length` of `total` rows: a page in the middle
-    // of the walk lies about `total / length / 2` pages in.
+    // The first page holds `length` of `total` rows: the middle row lies
+    // about `total / length / 2` pages in.
     let paging = serde_json::to_value(first.pagination.as_ref().expect("paged")).expect("facts");
     let (length, total) = (
         paging["length"].as_u64().expect("length"),
         paging["total"].as_u64().expect("total"),
     );
-    let middle = u32::try_from(total / length.max(1) / 2).expect("page");
-    assert!(middle > 3, "{paging}");
-    let snapshot = first.source_snapshot.expect("snapshot");
-    [2, 3, middle]
-        .into_iter()
-        .map(|page| {
-            let continued = ls_query(
-                serde_json::json!({"snapshot":snapshot,"page":page}),
-                Some(&q),
-            );
-            let (hits, inflated) = read_so_far();
-            let result = search_in(&continued, &policy, &security, Some(2500))
-                .unwrap_or_else(|error| panic!("page {page}: {error:?}"));
-            let (hits_after, inflated_after) = read_so_far();
-            (
-                page,
-                hits_after - hits,
-                shown_rows(&result),
-                inflated_after - inflated,
-            )
-        })
-        .collect()
+    assert!(total / length.max(1) / 2 > 3, "{paging}");
+    let mut next = crate::test_support::next_page(&first);
+    let mut out = Vec::new();
+    for page in [2, 3, 0] {
+        let continued = match page {
+            0 => ls_query(serde_json::json!({"scanOffset": total / 2}), next.as_ref()),
+            _ => next.clone().expect("a next page"),
+        };
+        let (hits, inflated) = read_so_far();
+        let result = search_in(&continued, &policy, &security, Some(2500))
+            .unwrap_or_else(|error| panic!("page {page}: {error:?}"));
+        let (hits_after, inflated_after) = read_so_far();
+        next = crate::test_support::next_page(&result).or(next);
+        out.push((
+            page,
+            hits_after - hits,
+            shown_rows(&result),
+            inflated_after - inflated,
+        ));
+    }
+    out
+}
+
+/// Rows a continuation may decode to show `shown`: the frame its offset
+/// falls in and the frames its rows reach, each about a page.
+fn decodes_about_its_page(decoded: usize, shown: usize) -> bool {
+    decoded >= shown && decoded <= 3 * shown + 2
 }
 
 #[test]
@@ -82,8 +87,8 @@ fn a_continuation_inflates_its_page_not_the_scan() {
         );
         for &(page, decoded, shown, _) in &pages {
             assert!(shown > 0, "{spans} spans, page {page} shows rows");
-            assert_eq!(
-                decoded, shown,
+            assert!(
+                decodes_about_its_page(decoded, shown),
                 "{spans} spans, page {page}: decoded {decoded} rows to show {shown}"
             );
         }
@@ -116,8 +121,8 @@ fn a_continuation_inflates_its_page_not_the_scan() {
         ),
     ) {
         assert!(shown > 0, "page {page} shows rows");
-        assert_eq!(
-            decoded, shown,
+        assert!(
+            decodes_about_its_page(decoded, shown),
             "page {page}: decoded {decoded} to show {shown}"
         );
     }
@@ -498,7 +503,7 @@ fn list_pages_from_a_whole_scan_match_their_fresh_pages() {
     assert!(pages.len() > 2);
     let listed = pages
         .iter()
-        .flat_map(|page| page["files"].as_array().into_iter().flatten())
+        .flat_map(|page| crate::test_support::flat_files(&page["files"]))
         .map(|file| file["path"].as_str().expect("path").to_owned())
         .collect::<Vec<_>>();
     let distinct = listed.iter().collect::<std::collections::BTreeSet<_>>();
@@ -536,6 +541,7 @@ fn a_scan_whose_key_read_failed_is_not_stored_by_page() {
         None,
     );
     let first = search_in(&q, &policy, &security, Some(2_500)).expect("page 1");
+    let continued = crate::test_support::next_page(&first).expect("a next page");
     let snapshot = first.source_snapshot.expect("snapshot");
     assert!(
         first.pagination.is_some_and(|paging| paging.has_more),
@@ -545,7 +551,6 @@ fn a_scan_whose_key_read_failed_is_not_stored_by_page() {
         super::super::manifest::get(&snapshot, &policy.identity()).is_none(),
         "a scan whose key read failed is stored"
     );
-    let continued = ls_query(serde_json::json!({"snapshot":snapshot,"page":2}), Some(&q));
     let page = search_in(&continued, &policy, &security, Some(2_500)).expect("page 2 walks again");
     assert!(!page.files.is_empty());
 }

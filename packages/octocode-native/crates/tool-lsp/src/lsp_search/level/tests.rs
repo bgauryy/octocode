@@ -80,7 +80,6 @@ fn a_healthy_server_receipt_is_omitted_and_a_deviation_is_kept() {
             "provider": "referencesProvider",
             "analysisContext": {
                 "diagnostics": "noErrorsReported",
-                "diagnosticsComplete": true,
                 "errorCount": 0,
                 "anchorErrorCount": 0
             }
@@ -119,21 +118,7 @@ fn a_healthy_server_receipt_is_omitted_and_a_deviation_is_kept() {
                 r#"{
                     "analysisContext": {
                         "diagnostics": "errors",
-                        "diagnosticsComplete": true,
                         "errorCount": 2,
-                        "anchorErrorCount": 0
-                    }
-                }"#,
-            ),
-        ),
-        (
-            "truncated",
-            json_fixture(
-                r#"{
-                    "analysisContext": {
-                        "diagnostics": "noErrorsReported",
-                        "diagnosticsComplete": false,
-                        "errorCount": 0,
                         "anchorErrorCount": 0
                     }
                 }"#,
@@ -173,7 +158,6 @@ fn a_compilation_context_shows_only_beside_a_gap() {
             "provider": "definitionProvider",
             "analysisContext": {
                 "diagnostics": "noErrorsReported",
-                "diagnosticsComplete": true,
                 "errorCount": 0,
                 "anchorErrorCount": 0,
                 "compilation": {

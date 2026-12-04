@@ -18,6 +18,8 @@ use std::collections::HashMap;
 use std::io::{BufRead, Read};
 use std::path::{Component, Path, PathBuf};
 
+mod objects;
+
 /// Row fields naming the evidence a row reports. `skippedPaths` names what
 /// a walk passed over, not evidence, and a call's input is a request.
 const EVIDENCE_FIELDS: [&str; 2] = ["path", "dir"];
@@ -39,12 +41,52 @@ pub struct Checkout {
     /// The `origin` remote as `<host>/<path>`; `None` when the repository
     /// has none or it names no host (a local path).
     pub remote: Option<String>,
+    /// A row whose evidence is one file: that file against the commit
+    /// ([`file_checkout`]).
+    pub file: Option<FileAtCommit>,
+}
+
+/// One file of a work tree against the commit its checkout names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileAtCommit {
+    /// The file's path in its repository (slash-separated, from the work
+    /// tree's top): what a read of it at the commit names.
+    pub repo_path: String,
+    /// How the file as read differs from its commit; `None`: it is the
+    /// commit's.
+    pub worktree: Option<Worktree>,
+}
+
+/// How a file as read differs from the commit its checkout names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Worktree {
+    /// The commit holds the path with other content.
+    Modified,
+    /// The commit does not hold the path, and no ignore rule covers it.
+    Untracked,
+    /// The commit does not hold the path, and an ignore rule covers it.
+    Ignored,
+    /// The repository's object store could not tell (a SHA-256 or alternate
+    /// store, a symlink or submodule entry, a file past the compare bound).
+    Unverified,
+}
+
+impl Worktree {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Modified => "modified",
+            Self::Untracked => "untracked",
+            Self::Ignored => "ignored",
+            Self::Unverified => "unverified",
+        }
+    }
 }
 
 impl Checkout {
     /// States this checkout on a row's `fields`. A commit the row states
-    /// itself stays, and then names the row's state: the branch and remote
-    /// are stated only beside the commit they were read with.
+    /// itself stays, and then names the row's state: the branch, remote and
+    /// file facts are stated only beside the commit they were read with.
+    /// `repoPath` is stated only when the row's `path` is not already it.
     pub fn state(self, fields: &mut Map<String, Value>) {
         let commit = Value::String(self.commit_sha);
         if *fields.entry("commitSha").or_insert_with(|| commit.clone()) != commit {
@@ -55,6 +97,19 @@ impl Checkout {
                 fields.entry(field).or_insert(Value::String(value));
             }
         }
+        let Some(file) = self.file else {
+            return;
+        };
+        if let Some(worktree) = file.worktree {
+            fields
+                .entry("worktree")
+                .or_insert(Value::String(worktree.as_str().to_owned()));
+        }
+        if fields.get("path").and_then(Value::as_str) != Some(file.repo_path.as_str()) {
+            fields
+                .entry("repoPath")
+                .or_insert(Value::String(file.repo_path));
+        }
     }
 }
 
@@ -63,6 +118,32 @@ impl Checkout {
 /// when it names none, as an error row does). `None` for paths in several
 /// work trees or in none.
 pub fn checkout(value: &Value, paths: &PathPolicy, asked: &Value) -> Option<Checkout> {
+    let (tree, _) = held_tree(value, paths, asked)?;
+    head(&tree)
+}
+
+/// [`checkout`], with the file facts of a row whose evidence is one file
+/// ([`Checkout::file`]): its path in the repository and how it differs
+/// from the commit. An error row names no evidence: it states none.
+pub fn file_checkout(value: &Value, paths: &PathPolicy, asked: &Value) -> Option<Checkout> {
+    let (tree, named) = held_tree(value, paths, asked)?;
+    let mut checkout = head(&tree)?;
+    if value.get("errorCode").is_none()
+        && let [file] = named.as_slice()
+        && file.is_file()
+        && let Ok(relative) = file.strip_prefix(&tree)
+    {
+        checkout.file = Some(FileAtCommit {
+            repo_path: octocode_engine::text::slash_path(relative),
+            worktree: worktree(&tree, file, relative, &checkout.commit_sha),
+        });
+    }
+    Some(checkout)
+}
+
+/// The one work tree holding every path `value` names (the asked path when
+/// it names none), with those paths resolved.
+fn held_tree(value: &Value, paths: &PathPolicy, asked: &Value) -> Option<(PathBuf, Vec<PathBuf>)> {
     let mut named = Vec::new();
     if value.get("errorCode").is_none() {
         evidence_paths(value, &mut named);
@@ -76,6 +157,7 @@ pub fn checkout(value: &Value, paths: &PathPolicy, asked: &Value) -> Option<Chec
         memo: HashMap::new(),
     };
     let mut held = None;
+    let mut resolved = Vec::with_capacity(named.len());
     for path in named {
         let path = lexical(&paths.expand_and_resolve(Path::new(path)));
         let tree = trees.holding(&path)?;
@@ -84,8 +166,79 @@ pub fn checkout(value: &Value, paths: &PathPolicy, asked: &Value) -> Option<Chec
             Some(_) => {}
             None => held = Some(tree),
         }
+        resolved.push(path);
     }
-    head(&held?)
+    resolved.sort_unstable();
+    resolved.dedup();
+    Some((held?, resolved))
+}
+
+/// How the file at `file` (`relative` to the work tree at `tree`) differs
+/// from commit `commit`; `None`: it is the commit's. Read from the
+/// repository's own files ([`objects`]); a `\r\n` checkout of an `\n`
+/// blob (`core.autocrlf`) is the commit's.
+fn worktree(tree: &Path, file: &Path, relative: &Path, commit: &str) -> Option<Worktree> {
+    let unverified = Some(Worktree::Unverified);
+    let Some(commit) = objects::parse_hex(commit.as_bytes()) else {
+        return unverified;
+    };
+    let Some(git_dir) = git_dir(tree) else {
+        return unverified;
+    };
+    let common = small_file(&git_dir.join("commondir"))
+        .map(|dir| lexical(&git_dir.join(dir.trim())))
+        .unwrap_or(git_dir);
+    let store = objects::Store::new(&common);
+    let entry = match store.entry(&commit, &octocode_engine::text::slash_path(relative)) {
+        Err(()) => return unverified,
+        Ok(Some(entry)) => entry,
+        Ok(None) => {
+            let rules = octocode_engine::search::walk::IgnoreRules::new(tree);
+            let ignored = file
+                .ancestors()
+                .skip(1)
+                .take_while(|dir| dir.starts_with(tree) && *dir != tree)
+                .any(|dir| rules.is_ignored(dir, true))
+                || rules.is_ignored(file, false);
+            return Some(if ignored {
+                Worktree::Ignored
+            } else {
+                Worktree::Untracked
+            });
+        }
+    };
+    match entry.mode {
+        0o100_644 | 0o100_755 => {}
+        0o040_000 => return Some(Worktree::Modified),
+        _ => return unverified,
+    }
+    // Past the longest source read whole, the file is stated unverified,
+    // never read whole for this.
+    let Ok(Some(text)) = octocode_io::read::read_file_limited(
+        file,
+        crate::security::SourceLimits::REAL.whole_source_bytes(),
+    ) else {
+        return unverified;
+    };
+    let limit = text.len().saturating_mul(2).max(1024);
+    let Some((objects::Kind::Blob, blob)) = store.object(&entry.id, limit) else {
+        return unverified;
+    };
+    let same = blob == text || (text.contains(&b'\r') && without_cr_before_lf(&text) == blob);
+    (!same).then_some(Worktree::Modified)
+}
+
+/// `bytes` with each `\r` before a `\n` removed: a `core.autocrlf`
+/// checkout's text as its blob holds it.
+fn without_cr_before_lf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for (at, &byte) in bytes.iter().enumerate() {
+        if byte == b'\r' && bytes.get(at + 1) == Some(&b'\n') {
+            continue;
+        }
+        out.push(byte);
+    }
+    out
 }
 
 /// The commit of [`checkout`] alone.
@@ -172,6 +325,7 @@ fn head(tree: &Path) -> Option<Checkout> {
         commit_sha,
         reference,
         remote: origin(&common),
+        file: None,
     })
 }
 

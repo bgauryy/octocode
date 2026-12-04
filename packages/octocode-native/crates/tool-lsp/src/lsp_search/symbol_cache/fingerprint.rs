@@ -88,6 +88,7 @@ pub(super) fn names_only(answer: &Value, covered: &rustc_hash::FxHashSet<PathBuf
     render::items(answer).iter().all(|symbol| {
         symbol
             .pointer("/location/uri")
+            .or_else(|| symbol.get("uri"))
             .and_then(Value::as_str)
             .is_some_and(|uri| covered.contains(Path::new(&render::uri_to_path(uri))))
     })

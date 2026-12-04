@@ -121,7 +121,8 @@ struct Judging<'a, 'b> {
 }
 
 /// Lean rows retain a start column when multiple matches start on their line.
-/// Expanded rows keep their ranges. The header text already marks clipping.
+/// Expanded rows keep their own range; each capture keeps its text and line
+/// ([`drop_capture_columns`]). The header text already marks clipping.
 pub(super) fn drop_judging_positions(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(drop_judging_positions),
@@ -140,10 +141,27 @@ pub(super) fn drop_judging_positions(value: &mut Value) {
                     }
                     row.remove("clipped");
                 }
+                drop_capture_columns(row);
             }
             fields.values_mut().for_each(drop_judging_positions);
         }
         _ => {}
+    }
+}
+
+/// A match row's captures without the column that placed each for judging:
+/// a capture states its text and line.
+pub(super) fn drop_capture_columns(row: &mut serde_json::Map<String, Value>) {
+    for capture in row
+        .get_mut("metavarRanges")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flat_map(|ranges| ranges.values_mut())
+        .filter_map(Value::as_array_mut)
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        capture.remove("column");
     }
 }
 
@@ -206,9 +224,7 @@ fn judge_match(row: &mut Value, source: &JudgedText, sources: &RowSources<'_>) {
             .flat_map(|rows| rows.as_array_mut())
             .flatten()
         {
-            if let Some(at) = position(capture, "column")
-                && capture.get("text").is_some()
-            {
+            if let Some(at) = position(capture, "column") {
                 sources.judge_leaf(&mut capture["text"], source, at, "");
             }
         }

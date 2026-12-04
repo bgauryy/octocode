@@ -2,8 +2,9 @@
 use super::code_output::{requested_ref, row_repo};
 use super::cut::Unlisted;
 use octocode_contract_types::{
-    CaseMode, GhCloneRepoQuery, GhGetFileContentQuery, GhSearchCodeQuery,
-    GhSearchCodeQueryMatchInItem, RegexEngine, SourceLineRange,
+    CaseMode, GhCloneRepoQuery, GhGetFileContentQuery, GhGetFileContentQueryContentRanges,
+    GhSearchCodeQuery, GhSearchCodeQueryMatchInItem, LocalFetchQueryContent0View, RegexEngine,
+    SourceLineRange,
 };
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::broaden::{Broaden, broaden};
@@ -73,6 +74,57 @@ pub(super) fn unlisted_read(
         })
         .collect::<Option<Vec<_>>>()?;
     Some(read)
+}
+
+/// The reads of the long lines a row lists windows of (`lines`, ascending):
+/// each line whole, as a plain read of its range at the commit the row was
+/// read at, which ghGetFileContent serves in byte pages, so walking its
+/// pages reaches every byte of the line once. As many reads as a read takes
+/// ranges ([`super::cut::MAX_RANGES`]); none for no line.
+pub(super) fn lines_read(
+    query: &GhSearchCodeQuery,
+    row: &serde_json::Map<String, Value>,
+    sha: &str,
+    lines: &[u32],
+) -> Vec<GhGetFileContentQuery> {
+    let (Some(path), Some((owner, repo))) = (
+        row.get("path").and_then(Value::as_str),
+        row_repo(query, row),
+    ) else {
+        return Vec::new();
+    };
+    let reference = (!sha.is_empty())
+        .then_some(sha)
+        .or_else(|| requested_ref(query));
+    lines
+        .chunks(super::cut::MAX_RANGES)
+        .filter_map(|lines| {
+            let ranges = lines
+                .iter()
+                .map(|&line| {
+                    let line = NonZeroU64::new(u64::from(line))?;
+                    Some(SourceLineRange {
+                        start_line: line,
+                        end_line: Some(line),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(
+                GhGetFileContentQueryContentRanges {
+                    block: None,
+                    owner: owner.try_into().ok()?,
+                    path: path.try_into().ok()?,
+                    ranges,
+                    read_progress: None,
+                    ref_: reference.map(TryInto::try_into).transpose().ok()?,
+                    repo: repo.try_into().ok()?,
+                    // The source's own bytes: a compact view is no line's text.
+                    view: Some(LocalFetchQueryContent0View::Content),
+                }
+                .into(),
+            )
+        })
+        .collect()
 }
 
 /// The query's keywords and `matchString` alternatives as the terms of a

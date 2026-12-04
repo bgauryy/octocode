@@ -56,9 +56,9 @@ async fn fields_project_listed_commits_end_to_end() {
     );
 }
 
-/// A default commit row names its author (the login, else the git name,
-/// never an email) from the listing that already carries it: who wrote a
-/// commit needs no second request.
+/// A default commit row names its author as `filters.author` takes it back
+/// (the login, else the git email) from the listing that already carries
+/// it: who wrote a commit needs no second request.
 #[tokio::test]
 async fn a_default_commit_row_names_its_author() {
     use wiremock::MockServer;
@@ -105,8 +105,10 @@ async fn a_default_commit_row_names_its_author() {
     .expect("commit listing");
     let author = |at: usize| octocode_test_support::commit_field(&data["commits"][at], "author");
     assert_eq!(author(0), "dev", "{data}");
-    assert_eq!(author(1), "Git Name", "{data}");
-    assert!(!data.to_string().contains("example.test"), "{data}");
+    assert!(!data.to_string().contains("dev@example.test"), "{data}");
+    // No login: the email the author filter takes back, never the name
+    // ("Git Name" is no value a filter accepts).
+    assert_eq!(author(1), "git@example.test", "{data}");
 }
 
 /// A picked key no row carries (here `committer`, omitted when it repeats
@@ -223,8 +225,6 @@ async fn picked_keys_survive_the_implied_drop() {
         data["pullRequests"][0],
         json_fixture(
             r#"{
-                "owner": "o",
-                "repo": "r",
                 "number": 7,
                 "state": "merged",
                 "createdAt": "2026-09-19T10:00:00Z"
@@ -232,6 +232,8 @@ async fn picked_keys_survive_the_implied_drop() {
         ),
         "{data}"
     );
+    // One repository is the page's, stated once.
+    assert_eq!((&data["owner"], &data["repo"]), (&json!("o"), &json!("r")));
     assert!(data.get("warnings").is_none(), "{data}");
 }
 

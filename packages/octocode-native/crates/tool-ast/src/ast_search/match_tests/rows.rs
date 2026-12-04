@@ -111,17 +111,17 @@ fn match_rows_withhold_captures_by_default_and_state_every_end_with_captures() {
         single.get("metavars").is_none(),
         "duplicate capture map: {single}"
     );
-    // The capture lies inside `value`: its range is the text, stated once.
-    let capture = &single["metavarRanges"]["A"][0];
-    assert!(capture.get("text").is_none(), "{single}");
-    let value = single["value"].as_str().expect("value");
-    let column = usize::try_from(capture["column"].as_u64().expect("column")).expect("column");
-    let end = usize::try_from(capture["endColumn"].as_u64().expect("end")).expect("end");
-    let origin = usize::try_from(single["column"].as_u64().expect("column")).expect("column");
-    assert_eq!(&value[column - origin..end - origin], "one", "{single}");
-    assert!(
-        single["metavarRanges"]["A"][0].get("endLine").is_none(),
+    // Each capture states its text and line: a reader never slices
+    // `value` by a column.
+    assert_eq!(
+        single["metavarRanges"]["A"],
+        json!([{"text": "one", "line": 1}]),
         "{single}"
+    );
+    assert_eq!(
+        span["metavarRanges"]["A"],
+        json!([{"text": "two", "line": 3}]),
+        "{span}"
     );
     assert!(out["next"].get("expandCaptures").is_none(), "{out}");
 }
@@ -218,10 +218,20 @@ fn list_captures_are_withheld_by_default_and_expand_on_request() {
     let out = run(&root.0, expanded).expect("match");
     let m = &out["files"][0]["matches"][0];
     let body = m["metavarRanges"]["B"].as_array().expect("B ranges");
-    assert_eq!(body.len(), 3, "{out}");
-    assert!(body[0].get("text").is_none(), "inside value: {out}");
-    assert_eq!(body[0]["line"], 2, "{out}");
-    assert!(m["metavarRanges"]["N"][0].get("text").is_none(), "{m}");
+    assert_eq!(
+        *body,
+        [
+            json!({"text": "let x = 1;", "line": 2}),
+            json!({"text": "let y = 2;", "line": 3}),
+            json!({"text": "x + y", "line": 4}),
+        ],
+        "{out}"
+    );
+    assert_eq!(
+        m["metavarRanges"]["N"],
+        json!([{"text": "a", "line": 1}]),
+        "{m}"
+    );
 }
 
 /// A single-file match parses the file as a directory scan does: raw.

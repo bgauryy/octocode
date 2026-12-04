@@ -33,6 +33,7 @@ mod axis;
 mod body_match;
 mod commit;
 mod compare;
+mod exit;
 mod file_page;
 mod filter;
 mod graphql;
@@ -330,7 +331,7 @@ pub async fn execute(
     {
         octocode_runtime_base::security::mark_redacted(&mut output.data);
     }
-    finish_row(&mut output.data);
+    finish_row(query, &mut output.data);
     enforce_response_limit(&output.data, context.budget.max_body_bytes)?;
     Ok(output)
 }
@@ -356,11 +357,13 @@ fn identify(query: &HistoryItemRequest, data: &mut Value, (owner, repo): (&str, 
 }
 
 /// The read's row as it leaves the tool: its section pages published, no
-/// null left, its calls finished.
-fn finish_row(data: &mut Value) {
+/// null left, its calls finished, and the walks of the sections it asked for
+/// joined into its one exit ([`exit::one_exit`]).
+fn finish_row(query: &HistoryItemRequest, data: &mut Value) {
     publish_section_pages(data);
     remove_nulls(data);
     octocode_runtime_base::response::result::finish_calls(data);
+    exit::one_exit(query, data);
 }
 
 /// Response chars `row`, an operation's shaped row of `query`, takes once
@@ -377,7 +380,7 @@ pub(crate) fn published_chars(query: &HistoryItemRequest, row: &Value) -> usize 
             gh_get_history_item_query::repo(query),
         ),
     );
-    finish_row(&mut row);
+    finish_row(query, &mut row);
     octocode_runtime_base::response::read_share::published_row_chars(
         octocode_runtime_base::id::ToolId::GhGetHistoryItem,
         &row,
@@ -386,7 +389,7 @@ pub(crate) fn published_chars(query: &HistoryItemRequest, row: &Value) -> usize 
 
 /// Every row's `sectionPagination` as the caller reads it: each block states
 /// where its section's page stands, and the call that reads on rides the
-/// row's `next.<section>`. What shaping kept in a block (its cursor, a
+/// row's `next.<section>` until [`exit::one_exit`] joins the asked ones. What shaping kept in a block (its cursor, a
 /// provider limit, a terminal mark) leaves it: a terminal mark is restated
 /// on the row ([`window::lift_page_limits`]). Rows: the commit or comparison
 /// itself, each pull request and its commits, each issue.

@@ -32,7 +32,6 @@ fn document_errors_are_not_limited_to_the_anchor_and_keep_context() {
         json_fixture(
             r#"{
                 "diagnostics": "errors",
-                "diagnosticsComplete": true,
                 "errorCount": 1,
                 "anchorErrorCount": 0
             }"#
@@ -78,7 +77,6 @@ fn unavailable_and_complete_clean_diagnostics_stay_distinct() {
         clean["lsp"]["analysisContext"]["diagnostics"],
         "noErrorsReported"
     );
-    assert_eq!(clean["lsp"]["analysisContext"]["diagnosticsComplete"], true);
     assert!(clean.get("isPartial").is_none());
 }
 

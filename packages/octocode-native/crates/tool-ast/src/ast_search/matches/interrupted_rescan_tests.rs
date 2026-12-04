@@ -14,7 +14,7 @@ fn a_deadline_cut_rescan_is_a_retryable_timeout() {
             "operation": "match",
             "path": "/repo/a.min.js",
             "rule": {"pattern": "f($A)"},
-            "page": 9,
+            "rowOffset": 9,
             "snapshot": "earlier"
         }"#,
     ))
@@ -49,7 +49,7 @@ fn a_deadline_cut_rescan_is_a_retryable_timeout() {
     let calls = error.calls.expect("retry");
     assert_eq!(calls["retry"]["kind"], "continue");
     let retry = &calls["retry"]["input"]["queries"][0];
-    assert_eq!(retry["page"], 9);
+    assert_eq!(retry["rowOffset"], 9);
     assert_eq!(retry["snapshot"], "earlier");
     let changed = Scan {
         files: vec![file(vec![], "ok")],

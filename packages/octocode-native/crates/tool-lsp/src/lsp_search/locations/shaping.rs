@@ -20,35 +20,6 @@ pub(super) fn location_payload(
     row
 }
 
-/// Characters each location costs a page in the form it prints: a compact
-/// `line:col text` row (its file's path once per run of rows), a file
-/// summary, or the full row, plus the lines `contextLines` adds around it.
-pub(super) fn location_sizes(
-    entries: &[Value],
-    grouped: bool,
-    context_lines: Option<octocode_engine::types::SearchContext>,
-) -> Vec<usize> {
-    use octocode_engine::json_size::string_body_units;
-    entries
-        .iter()
-        .map(|entry| {
-            if grouped {
-                return octocode_engine::json_size::utf16_units(entry).unwrap_or(0) + 1;
-            }
-            let line = entry
-                .get("value")
-                .and_then(Value::as_str)
-                .map_or(0, string_body_units);
-            let context = context_lines.map_or(0, |lines| {
-                (lines.before.saturating_add(lines.after)) as usize * line
-            });
-            octocode_engine::json_size::utf16_units(&public_location(entry.clone())).unwrap_or(0)
-                + context
-                + 1
-        })
-        .collect()
-}
-
 pub(super) fn reference_totals(row: &mut Value, locations: &[Value]) {
     let total_files = locations
         .iter()

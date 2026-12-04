@@ -1,21 +1,16 @@
 //! `operation:"refs"` (branches and tags) and `operation:"languages"`.
 use super::*;
-use octocode_github::MAX_PER_PAGE;
-use octocode_github::{NamedRef, RefKind, RefMatch, TagRef};
+use octocode_github::{NamedRef, RefMatch, TagRef};
 
-/// Refs per provider page are the query's `limit`; the contract's largest
-/// is GitHub's own page maximum.
-const _: () = assert!(
-    octocode_runtime_base::contracts::query_limits::gh_structure::refs::LIMIT_MAXIMUM
-        <= MAX_PER_PAGE
-);
-
-/// The default branch, one page of branches and one of tags ordered newest
-/// version first ([`super::tag_order`]), each by its name alone: every read
-/// takes a name as `ref` and returns its commit, so a listing reads no tag's
-/// commit. Saved cursor progress continues while either list has more.
-/// A listing resolves no ref, so it states no `commitSha`: one beside the
-/// tags would read as theirs. With `ref`,
+/// The default branch and one page of the repository's tags, ordered newest
+/// version first ([`super::tag_order`]), and branches, in name order, each by
+/// its name alone: every read takes a name as `ref` and returns its commit,
+/// so a listing reads no tag's commit. Both lists are read whole, so the
+/// first page states each one's size (`summary`), and a page lists them
+/// interleaved ([`merged`]) from its row offset, as many as the row's share
+/// of the response page holds ([`super::listing::fit_rows`]), at most
+/// `limit` of each. A listing resolves no ref, so it states no `commitSha`:
+/// one beside the tags would read as theirs. With `ref`,
 /// return only that ref's commit and `refKind`; with a glob `ref`
 /// ([`ref_pattern`], `"*"` for every ref), the listing of the tags and
 /// branches it matches, each `"<name> <commitSha>"` with the commit it names
@@ -24,6 +19,7 @@ pub(super) async fn refs(
     provider: &GitHubProvider,
     query: &GhStructureQueryRefs,
     context: &RequestContext,
+    window: Option<usize>,
 ) -> Result<ToolData, ProviderError> {
     let (owner, repo) = (query.owner.as_str(), query.repo.as_str());
     let pattern = query
@@ -70,7 +66,7 @@ pub(super) async fn refs(
                 .reference_kind(owner, repo, reference, &sha, context)
                 .await?
         };
-        let asked = query_row(query, &["page"]);
+        let asked = query_row(query, &["rowOffset"]);
         let wanted = RefLists::of(&asked);
         let allowed = match kind {
             RefMatch::Branch => wanted.branches,
@@ -125,13 +121,15 @@ pub(super) async fn refs(
         }
         return Ok(ToolData::from(value));
     }
-    let page = query
-        .page
-        .map_or(1, |page| octocode_engine::num::saturating_usize(page.get()));
-    let per_page = octocode_engine::num::saturating_usize(query.limit.get());
+    let start = query.row_offset.map_or(0, |offset| {
+        octocode_engine::num::saturating_usize(offset.get())
+    });
+    let limit = query.limit.map_or(usize::MAX, |limit| {
+        octocode_engine::num::saturating_usize(limit.get())
+    });
     let transport = &provider.transport;
     // Copy the semantic request before adding the next saved page position.
-    let asked = query_row(query, &["page"]);
+    let asked = query_row(query, &["rowOffset"]);
     let wanted = RefLists::of(&asked);
     // A failed whole-list read remains a typed failure: substituting
     // GitHub's page order would change the cursor's ordering. A glob's
@@ -142,18 +140,13 @@ pub(super) async fn refs(
         _ => "",
     };
     let branches = async {
-        match (wanted.branches, &pattern) {
-            (false, _) => Ok(None),
-            (true, None) => transport
-                .repository_refs(owner, repo, RefKind::Branches, page, per_page, context)
-                .await
-                .map(Some),
-            // A pattern selects from the branches under its literal start,
-            // in name order: a page of the matches is cut from them.
-            (true, Some(pattern)) => transport
+        if wanted.branches {
+            transport
                 .branch_refs(owner, repo, prefix, context)
                 .await
-                .map(|all| Some(matching_page(all, pattern, page, per_page))),
+                .map(Some)
+        } else {
+            Ok(None)
         }
     };
     let tags = async {
@@ -166,12 +159,12 @@ pub(super) async fn refs(
             Ok(None)
         }
     };
-    // The default branch's commit travels with an unfiltered listing that
-    // reads branches: the branch page may not hold it, and every
-    // default-branch read lands there. A tags-only listing spends no request
-    // on it.
+    // The default branch's commit travels with the first page of an
+    // unfiltered listing that reads branches: the branch page may not hold
+    // it, and every default-branch read lands there. A tags-only listing and
+    // a later page spend no request on it.
     let default_sha = async {
-        if pattern.is_some() || !wanted.branches {
+        if pattern.is_some() || !wanted.branches || start > 0 {
             return Ok(None);
         }
         // An empty repository has no commit: the listing stays whole.
@@ -187,18 +180,6 @@ pub(super) async fn refs(
         tags,
         default_sha,
     )?;
-    let mut value = json!({
-        "owner": owner,
-        "repo": repo,
-    });
-    // The default branch is a fact of the listing, stated on its first page:
-    // a later page lists only its own refs.
-    if page == 1 {
-        value["defaultBranch"] = Value::from(default_branch);
-    }
-    if let Some(sha) = default_sha {
-        value["defaultBranchSha"] = Value::from(sha);
-    }
     // The default-branch read named the canonical repository: leads use it,
     // and the tag order knows the repository's own tags by its name.
     let (renamed_warning, canonical) = crate::gh_shared::canonical_query(
@@ -215,93 +196,70 @@ pub(super) async fn refs(
         if let Some(pattern) = &pattern {
             refs.retain(|tag| pattern.is_match(&tag.name));
         }
-        tag_page(refs, query.repo.as_str(), page, per_page)
+        newest_tags(refs, query.repo.as_str())
     });
-    // Only a glob listing states commits: the names of a plain listing cost
-    // no read of each tag's commit.
-    let with_commits = pattern.is_some();
-    let mut listed_tags = 0;
-    if let Some(tags) = &tags {
-        let rows = if with_commits {
-            let commits = transport
-                .tag_commits(
-                    query.owner.as_str(),
-                    query.repo.as_str(),
-                    &tags.refs,
-                    context,
-                )
-                .await?;
-            // A tag deleted since the list was read is no tag of the repository.
-            tags.refs
-                .iter()
-                .zip(commits)
-                .filter_map(|(tag, sha)| Some(json!(named_ref(&tag.name, &sha?))))
-                .collect::<Vec<_>>()
-        } else {
-            tags.refs.iter().map(|tag| json!(tag.name)).collect()
-        };
-        listed_tags = rows.len();
-        value["tags"] = Value::Array(rows);
-    }
-    let tags = tags.unwrap_or_default();
-    if let Some(warning) = renamed_warning {
-        push_warning_front(&mut value, warning);
-    }
-    let continued = query_row(query, &["page"]);
-    let listed_branches = branches.as_ref().map_or(0, |branches| branches.refs.len());
-    let past_end = page > 1 && tags.refs.is_empty() && listed_branches == 0;
-    let more = tags.has_more || branches.as_ref().is_some_and(|branches| branches.has_more);
-    // Rows, never `{name: commitSha}`: a branch name is data, and in a JSON
-    // key the output secret gate reads `"…-token-x":"<sha>"` as a credential.
-    if let Some(branches) = branches {
-        value["branches"] = branches
-            .refs
-            .iter()
-            .map(|named: &NamedRef| {
-                if with_commits {
-                    json!(named_ref(&named.name, &named.sha))
-                } else {
-                    json!(named.name)
-                }
-            })
-            .collect();
-    }
-    // The refs each list shows on this page, from the start of its provider
-    // page: `limit` counts every list, so offset and length share one unit.
-    let shown = listed_tags.max(listed_branches);
-    let pages = octocode_runtime_base::response::pages::PageFacts::open(
-        octocode_runtime_base::response::pages::PageFacts::start_of(page, per_page),
-        shown,
-        more && !past_end,
-    );
-    if past_end {
-        value["pagination"] = pages.out_of_range(true).to_value();
-    } else if more {
-        value["pagination"] = pages.to_value();
-        // The central continuation store seals this private page position.
-        if let Some(call) = octocode_runtime_base::response::collection::continued_page(
-            ToolId::GhStructure,
-            continued,
-            "page",
-            page + 1,
-            &[],
-        ) {
-            octocode_runtime_base::response::collection::insert_row_walk(
-                &mut value,
-                ToolId::GhStructure,
-                call,
-            );
+    let branches = branches.map(|mut refs| {
+        if let Some(pattern) = &pattern {
+            refs.retain(|branch| pattern.is_match(&branch.name));
         }
-    } else if page > 1 {
-        // The last page of a paged listing says it is the last.
-        value["pagination"] = pages.to_value();
-    }
+        refs
+    });
+    let lists = RefRows {
+        tags: tags.as_deref(),
+        branches: branches.as_deref(),
+    };
+    let order = merged(lists.tag_count(), lists.branch_count());
+    let start = start.min(order.len());
+    let rest = &order[start..];
+    let window = octocode_runtime_base::response::page_windows::row_window(window);
+    let candidates = lists.candidates(rest, limit, window);
+    // Only a glob listing states commits: the names of a plain listing cost
+    // no read of each tag's commit. The page's tags are read together.
+    let commits = if let (Some(tags), true) = (lists.tags, pattern.is_some()) {
+        let read = rest[..candidates]
+            .iter()
+            .filter_map(|listed| match listed {
+                Listed::Tag(at) => tags.get(*at).cloned(),
+                Listed::Branch(_) => None,
+            })
+            .collect::<Vec<_>>();
+        let shas = transport
+            .tag_commits(query.owner.as_str(), query.repo.as_str(), &read, context)
+            .await?;
+        Some(
+            read.into_iter()
+                .zip(shas)
+                .map(|(tag, sha)| (tag.name, sha))
+                .collect::<std::collections::HashMap<_, _>>(),
+        )
+    } else {
+        None
+    };
+    let page = RefPage {
+        query,
+        lists,
+        order: &order,
+        start,
+        wanted,
+        commits: commits.as_ref(),
+        default_branch: &default_branch,
+        default_sha: default_sha.as_deref(),
+        renamed_warning: renamed_warning.as_deref(),
+        glob: pattern.is_some(),
+    };
+    let shown = super::listing::fit_rows(candidates, rest.len(), window, |shown| {
+        octocode_runtime_base::response::read_share::published_row_chars(
+            ToolId::GhStructure,
+            &page.build(shown),
+        )
+    });
+    let mut value = page.build(shown);
     // A glob reads every ref, so an empty first page is the answer: the
     // empty status and the lists state it, and the listing without the glob
     // is the recovery. No warning restates them.
-    let unmatched = pattern.is_some() && page == 1 && listed_tags == 0 && listed_branches == 0;
+    let unmatched = pattern.is_some() && start == 0 && order.is_empty();
     if unmatched {
-        let mut unfiltered = query_row(query, &["page"]);
+        let mut unfiltered = query_row(query, &["rowOffset"]);
         if let Some(row) = unfiltered.as_object_mut() {
             row.remove("ref");
         }
@@ -318,6 +276,201 @@ pub(super) async fn refs(
         output.status = Some("empty");
     }
     Ok(output)
+}
+
+/// One ref of a listing: its list and its place in that list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Listed {
+    Tag(usize),
+    Branch(usize),
+}
+
+/// The order a listing pages its refs in: the two lists interleaved, a tag
+/// then a branch, until the shorter ends, so every page shows both lists
+/// while both have refs left, newest tags and first branches first.
+fn merged(tags: usize, branches: usize) -> Vec<Listed> {
+    let mut order = Vec::with_capacity(tags + branches);
+    for at in 0..tags.max(branches) {
+        if at < tags {
+            order.push(Listed::Tag(at));
+        }
+        if at < branches {
+            order.push(Listed::Branch(at));
+        }
+    }
+    order
+}
+
+/// The whole lists a refs listing pages: those the request reads.
+#[derive(Clone, Copy)]
+struct RefRows<'a> {
+    tags: Option<&'a [TagRef]>,
+    branches: Option<&'a [NamedRef]>,
+}
+
+impl RefRows<'_> {
+    fn tag_count(&self) -> usize {
+        self.tags.map_or(0, <[TagRef]>::len)
+    }
+
+    fn branch_count(&self) -> usize {
+        self.branches.map_or(0, <[NamedRef]>::len)
+    }
+
+    fn name(&self, listed: Listed) -> &str {
+        match listed {
+            Listed::Tag(at) => self
+                .tags
+                .and_then(|tags| tags.get(at))
+                .map_or("", |tag| &tag.name),
+            Listed::Branch(at) => self
+                .branches
+                .and_then(|branches| branches.get(at))
+                .map_or("", |branch| &branch.name),
+        }
+    }
+
+    /// Refs from the start of `rest` a page may list: at most `limit` of
+    /// each list, and through the first past `window` when each is priced
+    /// at the least it can cost (its name as one JSON string).
+    fn candidates(&self, rest: &[Listed], limit: usize, window: usize) -> usize {
+        let (mut tags, mut branches, mut used) = (0usize, 0usize, 0usize);
+        for (at, listed) in rest.iter().enumerate() {
+            let count = match listed {
+                Listed::Tag(_) => &mut tags,
+                Listed::Branch(_) => &mut branches,
+            };
+            if *count == limit {
+                return at;
+            }
+            *count += 1;
+            used = used.saturating_add(
+                octocode_engine::json_size::utf16_units(&json!(self.name(*listed))).unwrap_or(0)
+                    + 1,
+            );
+            if used > window {
+                return at + 1;
+            }
+        }
+        rest.len()
+    }
+}
+
+/// One refs page as the listing states it, built from the lists it read
+/// with no request, so the page is fitted by building it.
+struct RefPage<'a> {
+    query: &'a GhStructureQueryRefs,
+    lists: RefRows<'a>,
+    order: &'a [Listed],
+    start: usize,
+    wanted: RefLists,
+    /// A glob listing's tag commits by tag name (`None`: deleted since the
+    /// list was read); `None` for a plain listing.
+    commits: Option<&'a std::collections::HashMap<String, Option<String>>>,
+    default_branch: &'a str,
+    default_sha: Option<&'a str>,
+    renamed_warning: Option<&'a str>,
+    glob: bool,
+}
+
+impl RefPage<'_> {
+    /// The row listing the `shown` refs from the page's start.
+    fn build(&self, shown: usize) -> Value {
+        let (owner, repo) = (self.query.owner.as_str(), self.query.repo.as_str());
+        let mut value = json!({ "owner": owner, "repo": repo });
+        let first = self.start == 0;
+        // The default branch and the size of each list are facts of the
+        // listing, stated on its first page: a later page lists only its
+        // own refs.
+        if first {
+            value["defaultBranch"] = Value::from(self.default_branch);
+            if let Some(sha) = self.default_sha {
+                value["defaultBranchSha"] = Value::from(sha);
+            }
+            let mut summary = serde_json::Map::new();
+            if self.wanted.tags {
+                summary.insert("tagCount".into(), json!(self.lists.tag_count()));
+            }
+            if self.wanted.branches {
+                summary.insert("branchCount".into(), json!(self.lists.branch_count()));
+            }
+            value["summary"] = Value::Object(summary);
+        }
+        let end = (self.start + shown).min(self.order.len());
+        let (mut tags, mut branches) = (Vec::new(), Vec::new());
+        for listed in &self.order[self.start..end] {
+            match *listed {
+                Listed::Tag(at) => {
+                    let Some(tag) = self.lists.tags.and_then(|all| all.get(at)) else {
+                        continue;
+                    };
+                    match self.commits {
+                        // A tag deleted since the list was read is no tag
+                        // of the repository.
+                        Some(commits) => {
+                            if let Some(Some(sha)) = commits.get(&tag.name) {
+                                tags.push(json!(named_ref(&tag.name, sha)));
+                            }
+                        }
+                        None => tags.push(json!(tag.name)),
+                    }
+                }
+                Listed::Branch(at) => {
+                    let Some(branch) = self.lists.branches.and_then(|all| all.get(at)) else {
+                        continue;
+                    };
+                    // Rows, never `{name: commitSha}`: a branch name is data,
+                    // and in a JSON key the output secret gate reads
+                    // `"…-token-x":"<sha>"` as a credential.
+                    branches.push(if self.glob {
+                        json!(named_ref(&branch.name, &branch.sha))
+                    } else {
+                        json!(branch.name)
+                    });
+                }
+            }
+        }
+        // The first page states each list it reads, empty or not; a later
+        // page only the lists it holds refs of.
+        if self.wanted.tags && (first || !tags.is_empty()) {
+            value["tags"] = Value::Array(tags);
+        }
+        if self.wanted.branches && (first || !branches.is_empty()) {
+            value["branches"] = Value::Array(branches);
+        }
+        if let Some(warning) = self.renamed_warning {
+            push_warning_front(&mut value, warning.to_owned());
+        }
+        let total = self.order.len();
+        let more = end < total;
+        let past_end = self.start > 0 && self.start >= total;
+        if more || !first {
+            value["pagination"] = octocode_runtime_base::response::pages::PageFacts::counted(
+                self.start,
+                end - self.start,
+                total,
+            )
+            .out_of_range(past_end)
+            .to_value();
+        }
+        // The central continuation store seals this private page position.
+        if more
+            && let Some(call) = octocode_runtime_base::response::collection::continued_page(
+                ToolId::GhStructure,
+                query_row(self.query, &["rowOffset"]),
+                "rowOffset",
+                end,
+                &[],
+            )
+        {
+            octocode_runtime_base::response::collection::insert_row_walk(
+                &mut value,
+                ToolId::GhStructure,
+                call,
+            );
+        }
+        value
+    }
 }
 
 /// A `ref` holding a glob character (`*`, `?`, `[`) names no ref (git's
@@ -347,26 +500,6 @@ fn literal_prefix(glob: &str) -> &str {
         .map_or(glob, |(prefix, _)| prefix)
 }
 
-/// Page `page` of the refs in `all` whose name `pattern` matches, in
-/// GitHub's (name) order.
-fn matching_page(
-    all: Vec<NamedRef>,
-    pattern: &globset::GlobMatcher,
-    page: usize,
-    per_page: usize,
-) -> octocode_github::RefPage {
-    let matched = all
-        .into_iter()
-        .filter(|named| pattern.is_match(&named.name))
-        .collect::<Vec<_>>();
-    let start = page.saturating_sub(1).saturating_mul(per_page);
-    let has_more = matched.len() > start.saturating_add(per_page);
-    octocode_github::RefPage {
-        refs: matched.into_iter().skip(start).take(per_page).collect(),
-        has_more,
-    }
-}
-
 /// The ref lists one read returns: the request's `refKinds` (`"tags"`,
 /// `"branches"`), else both. A list the request leaves out is neither read
 /// nor shown, so "the newest tags" costs no page of branches. Read from the
@@ -394,34 +527,19 @@ impl RefLists {
     }
 }
 
-/// One page of a repository's tags.
-#[derive(Default)]
-struct TagPage {
-    refs: Vec<TagRef>,
-    has_more: bool,
-}
-
-/// Page `page` of repository `repo`'s tags, newest version first: the
-/// whole tag list (one git-refs listing) is ordered, so every page
-/// continues one order.
-fn tag_page(refs: Vec<TagRef>, repo: &str, page: usize, per_page: usize) -> TagPage {
+/// Repository `repo`'s tags, newest version first: the whole tag list
+/// (one git-refs listing) is ordered, so every page continues one order.
+fn newest_tags(refs: Vec<TagRef>, repo: &str) -> Vec<TagRef> {
     let mut names = refs.iter().map(|tag| tag.name.clone()).collect::<Vec<_>>();
     super::tag_order::newest_first(&mut names, repo);
     let mut by_name = refs
         .into_iter()
         .map(|tag| (tag.name.clone(), tag))
         .collect::<std::collections::HashMap<_, _>>();
-    let start = page.saturating_sub(1).saturating_mul(per_page);
-    let has_more = names.len() > start.saturating_add(per_page);
-    TagPage {
-        refs: names
-            .into_iter()
-            .skip(start)
-            .take(per_page)
-            .filter_map(|name| by_name.remove(&name))
-            .collect(),
-        has_more,
-    }
+    names
+        .into_iter()
+        .filter_map(|name| by_name.remove(&name))
+        .collect()
 }
 
 /// Bytes of code per language on the default branch, largest first, with

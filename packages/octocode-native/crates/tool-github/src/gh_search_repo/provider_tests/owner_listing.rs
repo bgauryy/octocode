@@ -280,7 +280,7 @@ async fn an_owner_listing_of_the_token_user_includes_private_repositories() {
         serde_json::from_value::<GhSearchRepoQuery>(json!({"operation":"list","owner": owner}))
             .expect("query")
     };
-    let mine = execute(&provider, &listing("me"), &default_context())
+    let mine = execute(&provider, &listing("me"), &default_context(), None)
         .await
         .expect("own");
     assert_eq!(
@@ -288,7 +288,7 @@ async fn an_owner_listing_of_the_token_user_includes_private_repositories() {
         "{}",
         mine.data
     );
-    let again = execute(&provider, &listing("me"), &default_context())
+    let again = execute(&provider, &listing("me"), &default_context(), None)
         .await
         .expect("own again");
     assert_eq!(
@@ -296,7 +296,7 @@ async fn an_owner_listing_of_the_token_user_includes_private_repositories() {
         "{}",
         again.data
     );
-    let theirs = execute(&provider, &listing("other"), &default_context())
+    let theirs = execute(&provider, &listing("other"), &default_context(), None)
         .await
         .expect("other");
     assert_eq!(
@@ -344,7 +344,7 @@ async fn a_failed_viewer_lookup_is_not_remembered() {
     let query: GhSearchRepoQuery =
         serde_json::from_value(json_fixture(r#"{"owner": "me", "operation": "list"}"#))
             .expect("query");
-    let first = execute(&provider, &query, &default_context())
+    let first = execute(&provider, &query, &default_context(), None)
         .await
         .expect("first");
     assert_eq!(
@@ -352,7 +352,7 @@ async fn a_failed_viewer_lookup_is_not_remembered() {
         "{}",
         first.data
     );
-    let second = execute(&provider, &query, &default_context())
+    let second = execute(&provider, &query, &default_context(), None)
         .await
         .expect("second");
     assert_eq!(
@@ -462,7 +462,7 @@ async fn a_remembered_owner_route_that_stops_answering_is_probed_again() {
     let query: GhSearchRepoQuery =
         serde_json::from_value(json_fixture(r#"{"owner": "o", "operation": "list"}"#))
             .expect("query");
-    let first = execute(&provider, &query, &default_context())
+    let first = execute(&provider, &query, &default_context(), None)
         .await
         .expect("first");
     assert_eq!(
@@ -470,7 +470,7 @@ async fn a_remembered_owner_route_that_stops_answering_is_probed_again() {
         "{}",
         first.data
     );
-    let second = execute(&provider, &query, &default_context())
+    let second = execute(&provider, &query, &default_context(), None)
         .await
         .expect("second");
     assert_eq!(

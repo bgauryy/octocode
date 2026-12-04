@@ -140,6 +140,102 @@ pub(super) fn collect_member_functions(
     }
 }
 
+/// Statement-level calls whose last argument is a function
+/// (`describe('x', () => {…})`, `it(…)`, `app.get('/x', (req, res) => {…})`,
+/// `defineGetter(req, 'x', function x() {…})`): test suites, routes and
+/// registered accessors declare their units this way. Each spans its whole
+/// statement and is named by its first string argument, else its first
+/// identifier argument, else its callee, whose span is its selection. The
+/// declarations nested in the callback and the calls its body makes at its
+/// own statement level are its children. Only the declaration outline
+/// collects them, as it does member-assigned functions.
+pub(super) fn collect_callback_calls(
+    statements: &[Statement],
+    li: &SpanPositions,
+    out: &mut Vec<DocumentSymbol>,
+) {
+    for stmt in statements {
+        if job_cancelled() {
+            return;
+        }
+        let Statement::ExpressionStatement(statement) = stmt else {
+            continue;
+        };
+        if let Some(body) = iife_statements(&statement.expression) {
+            collect_callback_calls(body, li, out);
+            continue;
+        }
+        if let Some(symbol) = callback_call(&statement.expression, statement.span, li) {
+            out.push(symbol);
+        }
+    }
+}
+
+/// The declaration a call statement spanning `span` makes when its last
+/// argument is a function ([`collect_callback_calls`]).
+fn callback_call(
+    expression: &Expression,
+    span: oxc_span::Span,
+    li: &SpanPositions,
+) -> Option<DocumentSymbol> {
+    let Expression::CallExpression(call) = expression.without_parentheses() else {
+        return None;
+    };
+    let (last, named_by) = call.arguments.split_last()?;
+    let callback = last.as_expression()?.without_parentheses();
+    let body = match callback {
+        Expression::FunctionExpression(function) => function.body.as_ref()?.statements.as_slice(),
+        Expression::ArrowFunctionExpression(arrow) => match &arrow.body {
+            ArrowFunctionBody::FunctionBody(body) => body.statements.as_slice(),
+            _ => &[],
+        },
+        _ => return None,
+    };
+    let arguments = || {
+        named_by
+            .iter()
+            .filter_map(|argument| argument.as_expression())
+    };
+    let (name, selection) = arguments()
+        .find_map(|argument| match argument.without_parentheses() {
+            Expression::StringLiteral(literal) => Some((literal.value.to_string(), literal.span)),
+            Expression::TemplateLiteral(template) if template.expressions.is_empty() => template
+                .quasis
+                .first()
+                .and_then(|quasi| quasi.value.cooked.as_ref())
+                .map(|text| (text.to_string(), template.span)),
+            _ => None,
+        })
+        .or_else(|| {
+            arguments().find_map(|argument| match argument.without_parentheses() {
+                Expression::Identifier(identifier) => {
+                    Some((identifier.name.to_string(), identifier.span))
+                }
+                _ => None,
+            })
+        })
+        .or_else(|| match call.callee.without_parentheses() {
+            Expression::Identifier(identifier) => {
+                Some((identifier.name.to_string(), identifier.span))
+            }
+            Expression::StaticMemberExpression(member) => {
+                Some((member.property.name.to_string(), member.property.span))
+            }
+            _ => None,
+        })?;
+    let mut children = function_value_children(callback, li).unwrap_or_default();
+    collect_callback_calls(body, li, &mut children);
+    children.sort_by_key(|symbol| (symbol.range.start.line, symbol.range.start.character));
+    Some(container(
+        &name,
+        symbol_kind::FUNCTION,
+        span,
+        selection,
+        children,
+        li,
+    ))
+}
+
 /// The declarations of CommonJS exports defined in place, each named as
 /// callers write it; returns the `(local, public)` export names they add. A
 /// name the module already declares keeps that declaration's identity, so

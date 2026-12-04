@@ -203,11 +203,13 @@ fn a_page_past_the_end_or_of_another_answer_never_skips_rows() {
     changed.pop();
     let stale = items_payload(&next, "symbols", serde_json::json!(changed), 600);
     assert_eq!(stale["errorCode"], "staleSnapshot", "{stale}");
-    // A page past the end is out of range, not a clamped repeat.
+    // The page number only labels a walk pinned to the rows it has left:
+    // any number serves those rows, never a skip or a repeat.
     let past = requery(&next, json_fixture(r#"{"page": 99}"#));
     let row = items_payload(&past, "symbols", serde_json::json!(items), 600);
-    assert_eq!(row["pagination"]["outOfRange"], true, "{row}");
-    assert_eq!(row["matches"], serde_json::json!([]), "{row}");
+    let resumed = items_payload(&next, "symbols", serde_json::json!(items), 600);
+    assert_eq!(row["matches"], resumed["matches"], "{row}");
+    assert_eq!(row["pagination"], resumed["pagination"], "{row}");
 }
 
 /// A later page whose snapshot is another answer's is a stale snapshot with

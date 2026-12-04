@@ -35,7 +35,6 @@ pub(super) fn annotate_diagnostics(
     } else {
         "errors"
     });
-    assessment["diagnosticsComplete"] = json!(true);
     assessment["errorCount"] = json!(errors.len());
     assessment["anchorErrorCount"] = json!(anchor_errors);
     if errors.is_empty() {

@@ -263,7 +263,7 @@ fn stated_pages(data: &Value) -> Option<usize> {
 /// Page 1 carries the scan's census beside its rows (the skipped paths,
 /// the files no grammar reads, the narrowing note; never the skipped-grammar
 /// counts or the inferred grammar, which an answer with matches does not
-/// state, whether its window held the scope or its page filled first),
+/// state),
 /// which no later page repeats: the cut charges it to page 1, so
 /// every page of the walk, as delivered, fits the response window the
 /// response pager would otherwise split into row parts, the walk takes as
@@ -317,8 +317,7 @@ fn a_first_page_with_its_census_fits_the_window_and_states_the_walks_calls() {
             if calls == 1 {
                 assert!(data["skippedPaths"].is_object(), "the census: {data}");
                 // Both answers have matches: the grammars they did not
-                // search changed nothing. A window its page filled is
-                // pagination, not a partial answer.
+                // search changed nothing.
                 for field in ["skippedGrammars", "inferredLanguage"] {
                     assert!(data.get(field).is_none(), "{field}: {data}");
                 }

@@ -71,7 +71,7 @@ async fn walk_issue_body(server: &MockServer) -> Vec<String> {
         );
         let page = out["issues"][0]["sectionPagination"]["body"].clone();
         // The executable continuation, copied as the tool emits it.
-        let next = &out["issues"][0]["next"]["body"]["input"]["queries"][0];
+        let next = &out["issues"][0]["next"]["nextPage"]["input"]["queries"][0];
         match next["offset"].as_u64() {
             Some(next) if page["hasMore"] == true => {
                 assert!(offset.is_none_or(|before| next > before), "advances: {out}");
@@ -223,12 +223,9 @@ async fn bodies_of_one_page_rejoin_exactly_once_when_a_marker_cuts_one() {
                     .or_default()
                     .push_str(comment["body"].as_str().unwrap_or(""));
             }
-            // Body windows first, then the next comment page, as emitted.
-            let continuation = |axis: &str| issue["next"][axis]["input"]["queries"][0].clone();
-            let mut next = continuation("commentBody");
-            if next.is_null() {
-                next = continuation("comments");
-            }
+            // Body windows first, then the next comment page, as the one
+            // walk emits them.
+            let next = issue["next"]["nextPage"]["input"]["queries"][0].clone();
             if next.is_null() {
                 break;
             }
@@ -307,12 +304,8 @@ async fn pull_request_comment_and_review_bodies_rejoin_exactly_once() {
                     into.push_str(item["body"].as_str().unwrap_or(""));
                 }
             }
-            for axis in ["commentBody", "reviewBody"] {
-                let next = &pr["next"][axis]["input"]["queries"][0];
-                if !next.is_null() {
-                    pending.push(next.clone());
-                }
-            }
+            let walk = pr["next"]["nextPage"]["input"]["queries"].as_array();
+            pending.extend(walk.into_iter().flatten().rev().cloned());
         }
         let redacted = |text: &str| text.replace(&secret(), "[REDACTED-GITHUBTOKENS]");
         assert_eq!(got_comment, redacted(comment), "comment");

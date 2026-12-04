@@ -19,8 +19,8 @@ pub struct Page {
     /// positive offset into an empty one): the page is empty by construction,
     /// not because the view ended here.
     pub out_of_range: bool,
-    /// A byte page that shows every match window of a line too long for one
-    /// page ([`long_lines::MatchFirst`]): the rest of that line is an
+    /// A byte page that shows the last match window of a line too long for
+    /// one page ([`long_lines::MatchFirst`]): the rest of that line is an
     /// optional read of the whole line, not a page of this read, which goes
     /// on with the view's next line.
     pub rest_of_line: bool,

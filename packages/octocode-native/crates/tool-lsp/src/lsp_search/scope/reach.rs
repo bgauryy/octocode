@@ -13,13 +13,16 @@
 //! reaches, with what the crate places outside its directory, and every
 //! other file of the scope counts as out of reach unread. TS/JS reach
 //! is the importer pre-filter (`importers::reach`): a file whose imports
-//! name only other modules is set aside as checked there. Other languages,
+//! name only other modules is set aside as checked there, and a top-level
+//! declaration its ES module does not export reaches only its file
+//! ([`module`]). Other languages,
 //! an anchor that does not start a declaration, trait items, macros and
 //! every undecidable file keep every file in reach.
 use octocode_engine::num::saturating_u32;
 use std::path::{Path, PathBuf};
 
 mod cargo;
+mod module;
 mod rust;
 pub(in super::super) use cargo::{depends_on, local_packages, package_name, package_of};
 
@@ -60,6 +63,9 @@ pub(super) enum Reach {
         file: String,
         lines: std::ops::RangeInclusive<u32>,
     },
+    /// A top-level declaration its ES module does not export: only `file`
+    /// (canonical) can name it ([`module`]).
+    Module { file: String },
     /// An item, bounded by its written visibility.
     Item(Box<ItemReach>),
 }
@@ -89,6 +95,11 @@ impl Reach {
                 lines: line(first)..=line(last),
             });
         }
+        if module::private_to_module(&site.path, &content, symbol, site.line) {
+            return Some(Self::Module {
+                file: site.path.clone(),
+            });
+        }
         ItemReach::of(site, symbol, &content)
             .map(Box::new)
             .map(Self::Item)
@@ -98,7 +109,7 @@ impl Reach {
     /// before it decided keeps the file in reach.
     pub(super) fn reaches(&self, file: &str, stopped: &dyn Fn() -> bool) -> bool {
         match self {
-            Self::Local { file: own, .. } => own == file,
+            Self::Local { file: own, .. } | Self::Module { file: own } => own == file,
             Self::Item(item) => item.reaches(file, stopped),
         }
     }
@@ -107,6 +118,7 @@ impl Reach {
     pub(super) fn reaches_line(&self, file: &str, line: u32) -> bool {
         match self {
             Self::Local { file: own, lines } => own == file && lines.contains(&line),
+            Self::Module { file: own } => own == file,
             Self::Item(item) => item.reaches(file, &|| false),
         }
     }
@@ -116,7 +128,7 @@ impl Reach {
     /// reach spans crates and no path bounds it.
     pub(super) fn directory(&self) -> Option<PathBuf> {
         match self {
-            Self::Local { file, .. } => Some(PathBuf::from(file)),
+            Self::Local { file, .. } | Self::Module { file } => Some(PathBuf::from(file)),
             Self::Item(item) => item.directory(),
         }
     }
@@ -136,21 +148,30 @@ impl Reach {
                     files: vec![PathBuf::from(file)],
                     modules: Vec::new(),
                 }),
+            Self::Module { .. } => None,
             Self::Item(item) => item.searched(stopped),
         }
     }
 
     /// The bound as a reader checks it, paths relative to `root`.
     pub(super) fn describe(&self, root: &str) -> String {
+        let shown = |file: &str| {
+            Path::new(file)
+                .strip_prefix(root)
+                .unwrap_or(Path::new(file))
+                .to_string_lossy()
+                .into_owned()
+        };
         match self {
             Self::Local { file, lines } => format!(
                 "a local binding reaches only lines {}-{} of {}",
                 lines.start() + 1,
                 lines.end() + 1,
-                Path::new(file)
-                    .strip_prefix(root)
-                    .unwrap_or(Path::new(file))
-                    .to_string_lossy()
+                shown(file)
+            ),
+            Self::Module { file } => format!(
+                "a declaration its module does not export reaches only {}",
+                shown(file)
             ),
             Self::Item(item) => item.describe(root),
         }

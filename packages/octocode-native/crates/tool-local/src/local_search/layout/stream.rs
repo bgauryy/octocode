@@ -1,7 +1,7 @@
 //! Default-layout pages cut from one row stream.
 
 use super::costs::{Listed, RowName};
-use super::entries::pagination_chars;
+use super::entries::pagination_chars_of;
 
 /// Serialized sizes a streamed page is cut by.
 pub(super) struct StreamCosts<'a> {
@@ -11,6 +11,10 @@ pub(super) struct StreamCosts<'a> {
     pub(super) row: &'a dyn Fn(&octocode_engine::types::TextSearchMatch) -> usize,
     /// The enclosing name a row (by file index and rank) carries.
     pub(super) name: &'a dyn Fn(usize, usize) -> RowName<'a>,
+    /// A file's rows (by file index) in its whole file, which its
+    /// `pagination` counts: more than the slice holds when the files cut
+    /// from hold only some of its rows.
+    pub(super) rows: &'a dyn Fn(usize) -> usize,
 }
 
 /// Rows one page shows: (file index, rank-order row range), in page order.
@@ -84,7 +88,7 @@ pub(super) fn stream_pages(
     for (index, rows) in first.chain(rest) {
         let file = &files[index];
         let (file_chars, pagination) = *entries_chars[index]
-            .get_or_insert_with(|| ((costs.file)(file), pagination_chars(file)));
+            .get_or_insert_with(|| ((costs.file)(file), pagination_chars_of((costs.rows)(index))));
         // A row-less file still takes its place as one entry. The rows are
         // walked, not collected: a file's range can be millions of rows.
         let row_less = rows.is_empty();
@@ -106,7 +110,7 @@ pub(super) fn stream_pages(
                     slot.contains_key(&index)
                 };
                 let names = match name {
-                    RowName::Owned(_) => listed.get(&index).map_or_else(
+                    RowName::Owned(..) => listed.get(&index).map_or_else(
                         || Listed::default().chars(name),
                         |listed| listed.chars(name),
                     ),
@@ -128,9 +132,8 @@ pub(super) fn stream_pages(
                     }
                     let mut names = listed.get(&index).cloned().unwrap_or_default();
                     names.charge(name);
-                    let mut entries = entries + 1;
                     let mut used = used;
-                    for later in row + 1..file.matches.len() {
+                    for (entries, later) in (entries + 1..).zip(row + 1..file.matches.len()) {
                         if entries >= limit {
                             return false;
                         }
@@ -138,7 +141,6 @@ pub(super) fn stream_pages(
                             (costs.row)(&file.matches[later])
                                 + names.charge((costs.name)(index, later)),
                         );
-                        entries += 1;
                         if used > budget {
                             return false;
                         }
@@ -175,7 +177,9 @@ pub(super) fn stream_pages(
                 (used, entries),
             );
             let over_budget = used + added > budget || entries >= limit;
+            let mut flushed = false;
             if !page.is_empty() && over_budget {
+                flushed = true;
                 pages.push(std::mem::take(&mut page));
                 if through.is_some_and(|through| pages.len() > through) {
                     // The entry that opens the next page, alone.
@@ -193,15 +197,21 @@ pub(super) fn stream_pages(
                 used = 0;
                 entries = 0;
             }
-            used += step_cost(
-                &page,
-                current_paged,
-                &slot,
-                &paged,
-                &listed,
-                (used, entries),
-            );
-            if let RowName::Owned(_) = name {
+            // The row's cost on a new page is its cost there; otherwise the
+            // one just priced.
+            used += if flushed {
+                step_cost(
+                    &page,
+                    current_paged,
+                    &slot,
+                    &paged,
+                    &listed,
+                    (used, entries),
+                )
+            } else {
+                added
+            };
+            if let RowName::Owned(..) = name {
                 listed.entry(index).or_default().charge(name);
             }
             entries += 1;

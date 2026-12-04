@@ -236,13 +236,16 @@ async fn a_walk_reads_each_file_once_and_states_no_read_count() {
     runtime.close().await;
 }
 
-/// The index moves after the first call, so page 2 lists a page-1 file
-/// again and states a new match count: shown in parts, that page states the
-/// shift once, on its first part.
+/// The index moves after the first call, so the first page read from the
+/// next provider page (the walk's earlier pages come from the one page 1
+/// read) lists a file already shown again and states a new match count:
+/// shown in parts, that page states the shift once, on its first part.
 #[tokio::test]
 async fn a_page_shown_in_parts_states_its_shift_once() {
     let server = MockServer::builder().start().await;
-    let names = files(50, |n| format!("src/f{n:03}.rs"));
+    let names = files(octocode_github::MAX_PER_PAGE + 50, |n| {
+        format!("src/f{n:03}.rs")
+    });
     let index = Arc::new(Mutex::new(
         names
             .iter()

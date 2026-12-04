@@ -69,6 +69,20 @@ async fn go_exact(
             .as_deref()
             .is_none_or(|version| row.get("version").and_then(Value::as_str) == Some(version))
     });
+    // A pseudo-version names a commit no tag holds: pkg.go.dev indexes only
+    // some, and the module proxy serves every valid one.
+    let response = match (response, version.as_deref()) {
+        (None, Some(pinned)) if is_pseudo_version(pinned) => {
+            match pseudo_release(&path, pinned, client).await? {
+                Some((row, package)) => {
+                    is_package = package;
+                    Some(row)
+                }
+                None => None,
+            }
+        }
+        (response, _) => response,
+    };
     let Some(response) = response else {
         // A pinned version the module does not publish is not an
         // unknown module: name the nearest published versions.
@@ -78,21 +92,34 @@ async fn go_exact(
                 .json(ArtifactType::Go, versions_url, true, None, None, JSON)
                 .await?
             {
-                let published = listing
+                let listed = listing
                     .get("items")
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
                     .filter_map(|item| string(item.get("version")))
-                    .map(|published| published.trim_start_matches('v').to_owned())
+                    .collect::<Vec<_>>();
+                // Ranked as plain versions, named as Go spells them.
+                let bare = |spelled: &str| spelled.trim_start_matches('v').to_owned();
+                let published = listed
+                    .iter()
+                    .map(|spelled| bare(spelled))
                     .collect::<Vec<_>>();
                 if !published.is_empty() {
-                    return Err(super::versions::version_not_found(
+                    let mut error = super::versions::version_not_found(
                         ArtifactType::Go,
                         name,
                         artifact_search_query::version(query).unwrap_or(version),
                         &published,
-                    ));
+                    );
+                    for nearest in &mut error.nearest {
+                        if let Some(spelled) =
+                            listed.iter().find(|spelled| bare(spelled) == *nearest)
+                        {
+                            nearest.clone_from(spelled);
+                        }
+                    }
+                    return Err(error);
                 }
             }
         }
@@ -152,8 +179,16 @@ async fn go_exact(
             .as_ref()
             .and_then(|info| info.get("Origin"))
         {
-            if artifact.repository.is_none() {
-                artifact.repository = repository_url(origin.get("URL"));
+            // The URL the go command fetched the module from is the
+            // repository git clones; a page pkg.go.dev names off GitHub
+            // (`cs.opensource.google/go/x/text`) is only for browsing.
+            let fetched = repository_url(origin.get("URL"));
+            let browsed_off_github = artifact
+                .repository
+                .as_deref()
+                .is_some_and(|page| super::util::github_slug(page).is_none());
+            if artifact.repository.is_none() || (browsed_off_github && fetched.is_some()) {
+                artifact.repository = fetched;
             }
             let commit = commit_sha(origin.get("Hash"));
             let tagged = origin
@@ -446,6 +481,96 @@ fn go_proxy_escape(module: &str) -> String {
 /// The pkg.go.dev `version` of a Go lookup: `None` for the latest release
 /// (no version, or `latest`), the `v`-prefixed exact version otherwise.
 /// Ranges and other tags need a module version list: not supported.
+/// Whether `version` has a Go pseudo-version's form
+/// (`vX.0.0-yyyymmddhhmmss-abcdefabcdef`, or the same stamp after a `-pre.0.`
+/// or `-0.` base): a 14-digit UTC time and a 12-digit commit prefix.
+fn is_pseudo_version(version: &str) -> bool {
+    let version = version.strip_suffix("+incompatible").unwrap_or(version);
+    version
+        .rsplit_once('-')
+        .and_then(|(head, hash)| {
+            let stamp = head.get(head.len().checked_sub(15)?..)?;
+            Some(
+                hash.len() == 12
+                    && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                    && stamp.starts_with(['-', '.'])
+                    && stamp[1..].bytes().all(|b| b.is_ascii_digit()),
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// The row of `pinned`, a pseudo-version of the module `path` names (or the
+/// module of the package it names), when the module proxy serves it: the
+/// unpinned row with that version and its commit time. `None`: the module is
+/// unknown, or the proxy serves no such version.
+async fn pseudo_release(
+    path: &str,
+    pinned: &str,
+    client: &RegistryClient<'_>,
+) -> Result<Option<(Value, bool)>, ArtifactError> {
+    let unpinned = |kind: &str| parse_url(&format!("https://pkg.go.dev/v1/{kind}/{path}"));
+    let (mut row, is_package) = match client
+        .json(
+            ArtifactType::Go,
+            unpinned("module")?,
+            true,
+            None,
+            None,
+            JSON,
+        )
+        .await
+    {
+        Ok(Some(row)) => (row, false),
+        Ok(None) => return Ok(None),
+        Err(error) if error.status == Some(400) => {
+            match client
+                .json(
+                    ArtifactType::Go,
+                    unpinned("package")?,
+                    true,
+                    None,
+                    None,
+                    JSON,
+                )
+                .await?
+            {
+                Some(row) => (row, true),
+                None => return Ok(None),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    let module = string(row.get(if is_package { "modulePath" } else { "path" }));
+    let Some(module) = module else {
+        return Ok(None);
+    };
+    let info = parse_url(&format!(
+        "https://proxy.golang.org/{}/@v/{}.info",
+        go_proxy_escape(&module),
+        super::util::encode_component(pinned)
+    ))?;
+    let Some(info) = client
+        .json(ArtifactType::Go, info, true, None, None, JSON)
+        .await?
+    else {
+        return Ok(None);
+    };
+    if info.get("Version").and_then(Value::as_str) != Some(pinned) {
+        return Ok(None);
+    }
+    row["version"] = Value::String(pinned.to_owned());
+    match info.get("Time") {
+        Some(time) => row["commitTime"] = time.clone(),
+        None => {
+            if let Some(fields) = row.as_object_mut() {
+                fields.shift_remove("commitTime");
+            }
+        }
+    }
+    Ok(Some((row, is_package)))
+}
+
 fn go_version(requested: Option<&str>) -> Result<Option<String>, ArtifactError> {
     match requested.map(VersionSpec::parse) {
         None => Ok(None),

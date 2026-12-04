@@ -165,7 +165,7 @@ async fn an_npm_git_head_missing_upstream_is_no_release_ref() {
     assert_eq!(
         data["warnings"],
         json!([format!(
-            "typescript 7.0.2: release commit {sha} is not in microsoft/TypeScript (unpushed or rewritten); its source on the default branch may be another version."
+            "typescript 7.0.2: release commit {sha} is not in microsoft/TypeScript (unpushed or rewritten); the source on the default branch may be a newer version."
         )]),
         "{data}"
     );

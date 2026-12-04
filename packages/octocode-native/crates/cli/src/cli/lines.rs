@@ -171,7 +171,7 @@ pub(super) fn render_as(
     } else {
         rounded(display)
     };
-    hit_objects(&mut display);
+    hit_objects(tool, &mut display);
     let rows = display.get("results")?.as_array()?;
     let batch = is_batch(rows, query);
     let (mut envelope, envelope_notes) = envelope_tail(&display, cwd);

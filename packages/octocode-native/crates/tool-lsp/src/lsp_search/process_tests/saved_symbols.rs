@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::lsp_search::SavedSymbols;
-use crate::lsp_search::symbol_cache::{OUTLINE_SAVED, WORKSPACE_SAVED};
+use crate::lsp_search::symbol_cache::{DEFINITION_SAVED, OUTLINE_SAVED, WORKSPACE_SAVED};
 use octocode_runtime_base::execution::cancel::NeverCancel;
 
 /// How long the server takes to answer `initialize` once `slow` exists
@@ -55,7 +55,8 @@ function handle(msg) {
   const p = msg.params || {};
   if (msg.method === 'initialize') {
     setTimeout(() => send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: {
-      documentSymbolProvider: true, workspaceSymbolProvider: true, textDocumentSync: 1 } } }), slow);
+      documentSymbolProvider: true, workspaceSymbolProvider: true, definitionProvider: true,
+      textDocumentSync: 1 } } }), slow);
   } else if (msg.method === 'initialized') {
     if (fs.existsSync(__dirname + '/busy')) {
       send({ jsonrpc: '2.0', id: 'busy', method: 'window/workDoneProgress/create', params: { token: 'load' } });
@@ -67,6 +68,9 @@ function handle(msg) {
     texts.set(p.textDocument.uri, p.contentChanges[p.contentChanges.length - 1].text);
   } else if (msg.method === 'textDocument/documentSymbol') {
     send({ jsonrpc: '2.0', id: msg.id, result: outline(texts.get(p.textDocument.uri) || '') });
+  } else if (msg.method === 'textDocument/definition') {
+    const target = path.join(__dirname, 'src/b.ts');
+    send({ jsonrpc: '2.0', id: msg.id, result: [{ uri: pathToFileURL(target).href, range: at(0, 4) }] });
   } else if (msg.method === 'workspace/symbol') {
     send({ jsonrpc: '2.0', id: msg.id, result: workspace() });
   } else if (msg.method === 'exit') {
@@ -293,6 +297,57 @@ fn an_unchanged_outline_answers_from_disk_while_its_server_starts() {
         2,
         "the edited file's outline is saved too"
     );
+}
+
+/// A live definition is saved; on a fresh pool whose server takes seconds
+/// to start, the unchanged workspace's definition answers at once with the
+/// same rows and the saved-definition warning. An edit anywhere the
+/// workspace fingerprint covers misses and waits for the server.
+#[test]
+fn an_unchanged_definition_answers_from_disk_while_its_server_starts() {
+    if !require_node() {
+        return;
+    }
+    let workspace = Workspace::new(&[("src/a.ts", "beta\n"), ("src/b.ts", "beta\n")]);
+    let execution = workspace.execution(Some(workspace.store.clone()));
+    let query = serde_json::json!({
+        "operation": "definition",
+        "path": workspace.root.join("src/a.ts").to_string_lossy(),
+        "symbolName": "beta",
+        "line": 1,
+    });
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let live_pool = fake_server_pool();
+    let (live, _) = timed(&runtime, &live_pool, &workspace, &execution, &query);
+    runtime.block_on(live_pool.clear_all());
+    assert!(!warns(&live, DEFINITION_SAVED), "{live}");
+    assert_eq!(workspace.saved(), 1, "the live definition is saved: {live}");
+    let live_rows = location_rows(&live);
+    assert_eq!(live_rows.len(), 1, "{live}");
+
+    workspace.slow_start(true);
+    let cold = fake_server_pool();
+    let (saved, took) = timed(&runtime, &cold, &workspace, &execution, &query);
+    assert!(took < SLOW, "answered at once: {took:?} / {saved}");
+    assert!(warns(&saved, DEFINITION_SAVED), "{saved}");
+    assert_eq!(location_rows(&saved), live_rows, "the same rows");
+    wait_started(&cold);
+    runtime.block_on(cold.clear_all());
+
+    // Another file of the workspace changed: the saved answer misses.
+    workspace.write("src/c.ts", "gamma\n");
+    let edited_pool = fake_server_pool();
+    let (edited, took) = timed(&runtime, &edited_pool, &workspace, &execution, &query);
+    runtime.block_on(edited_pool.clear_all());
+    assert!(took >= SLOW, "an edit waits for the server: {took:?}");
+    assert!(!warns(&edited, DEFINITION_SAVED), "{edited}");
+
+    // Memory storage saves and reads nothing.
+    let memory = workspace.execution(None);
+    let cold = fake_server_pool();
+    let (unsaved, _) = timed(&runtime, &cold, &workspace, &memory, &query);
+    runtime.block_on(cold.clear_all());
+    assert!(!warns(&unsaved, DEFINITION_SAVED), "{unsaved}");
 }
 
 /// Several saved answers on a cold pool start its server once, as a

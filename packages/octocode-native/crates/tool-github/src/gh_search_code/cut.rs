@@ -286,6 +286,7 @@ impl Cut {
             line_count,
             declared,
             redacted,
+            windowed,
         } = hits
         else {
             return None;
@@ -308,6 +309,16 @@ impl Cut {
             .into_iter()
             .flat_map(|range| lines[range].iter().cloned())
             .collect::<Vec<_>>();
+        // The long lines it still lists windows of.
+        let windowed = windowed
+            .iter()
+            .copied()
+            .filter(|line| {
+                lines
+                    .binary_search_by_key(line, |entry| number(entry))
+                    .is_ok()
+            })
+            .collect();
         // The redactions the listed lines still show.
         let shown = lines
             .iter()
@@ -339,6 +350,7 @@ impl Cut {
                 total: *total,
                 line_count: *line_count,
                 redacted: shown,
+                windowed,
             },
             unlisted,
         ))

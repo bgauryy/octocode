@@ -1,8 +1,7 @@
 //! The response for one page: rows, pagination, leads, warnings and the
 //! partial state.
-use super::{HistoryOperation, HistorySearch, leads, rows};
+use super::{HistoryOperation, HistorySearch, leads, lines, rows};
 use crate::gh_search_history::gh_search_history_query;
-use crate::gh_shared::commit;
 use crate::gh_shared::{SearchCompleteness, SearchWindow, apply_partial, lean_rows, pick_rows};
 use crate::qualifier_keywords::{Qualifier, qualifier};
 use octocode_github::HistoryPage;
@@ -24,8 +23,9 @@ pub(super) struct Paging {
     capped: bool,
     /// The provider's own match count (a search's `total_count`).
     matched: usize,
-    /// A REST list's exact row count: a complete first page, or the size
-    /// the transport read for page 1 of several.
+    /// A REST list's exact row count: a complete first page, the size the
+    /// transport read for page 1 of several, or the last page's offset and
+    /// rows.
     exact_list_total: Option<usize>,
     /// Rows this page shows.
     shown: usize,
@@ -56,7 +56,12 @@ impl Paging {
             total: reach.total,
             capped: reach.capped,
             matched: result.total_count,
-            exact_list_total: result.list_total,
+            // The last page of a list counts every row before it: pages
+            // of `per` rows up to it.
+            exact_list_total: result.list_total.or_else(|| {
+                (result.listed && !result.has_more && !result.items.is_empty())
+                    .then(|| (page.max(1) - 1).saturating_mul(per) + result.items.len())
+            }),
             shown: result.items.len(),
             listed: result.listed,
             incomplete: result.incomplete_results,
@@ -243,14 +248,6 @@ fn only_the_path_narrows(query: &HistorySearch) -> bool {
         && gh_search_history_query::committed_at(query).is_none()
 }
 
-/// Whether pull-request rows keep `createdAt` beside `mergedAt`: when they
-/// are sorted by creation, or filtered on it (`since`/`until` set the
-/// `created:` window, or a `created:` qualifier).
-pub(super) fn keeps_created(query: &HistorySearch) -> bool {
-    gh_search_history_query::sort(query).as_deref() == Some("created")
-        || query.filters().created.is_some()
-}
-
 /// Whether rows carry `key`: the caller picked it in `fields`.
 fn carries(fields: &[String], key: &str) -> bool {
     fields.iter().any(|field| field == key)
@@ -281,18 +278,17 @@ fn item_body(item: &Value) -> Option<String> {
 }
 
 fn commit_body(item: &Value) -> Option<String> {
-    commit::message_body(item).map(str::to_owned)
+    crate::gh_shared::commit::message_body(item).map(str::to_owned)
 }
 
 fn pull_requests(query: &HistorySearch, items: &[Value], paging: &Paging, terms: String) -> Value {
     let fields = gh_search_history_query::fields(query);
     let state = query.state();
-    let keep_created = keeps_created(query);
     let rows = items
         .iter()
         .map(|item| {
             let mut row = rows::map_pr(item.clone());
-            rows::drop_implied(&mut row, state.as_deref(), keep_created, &fields);
+            rows::drop_implied(&mut row, state.as_deref(), &fields);
             rows::drop_default_base(&mut row, item, &fields);
             rows::name_repository(
                 &mut row,
@@ -322,6 +318,8 @@ fn pull_requests(query: &HistorySearch, items: &[Value], paging: &Paging, terms:
         &fields,
     );
     rows::drop_filtered_labels(&mut v, "pullRequests", &query.filters().label);
+    one_repository_once(&mut v, "pullRequests");
+    as_lines(&mut v, "pullRequests", lines::pull_request);
     // List mode runs the REST endpoint, not the search terms.
     if paging.listed
         && let Some(map) = v.as_object_mut()
@@ -341,7 +339,7 @@ fn issues(query: &HistorySearch, items: &[Value], paging: &Paging, terms: String
         .iter()
         .map(|item| {
             let mut row = rows::map_issue(item.clone());
-            rows::drop_implied(&mut row, state.as_deref(), true, &fields);
+            rows::drop_implied(&mut row, state.as_deref(), &fields);
             rows::name_repository(
                 &mut row,
                 item,
@@ -364,6 +362,8 @@ fn issues(query: &HistorySearch, items: &[Value], paging: &Paging, terms: String
     );
     pick_rows(&mut v, "issues", &["number", "owner", "repo"], &fields);
     rows::drop_filtered_labels(&mut v, "issues", &query.filters().label);
+    one_repository_once(&mut v, "issues");
+    as_lines(&mut v, "issues", lines::issue);
     // List mode runs the REST endpoint, not the search terms.
     if paging.listed
         && let Some(map) = v.as_object_mut()
@@ -407,21 +407,28 @@ fn shape_commit_rows(v: &mut Value, items: &[Value], fields: &[String]) {
     }
     lean_rows(v, "commits", COMMIT_DETAIL, fields);
     pick_rows(v, "commits", &["commitSha", "owner", "repo"], fields);
-    one_repository_once(v);
-    // A row of only a SHA, date, author and headline reads as one line, as a
-    // comparison's and a pull request's commits do.
-    if let Some(rows) = v.get_mut("commits").and_then(Value::as_array_mut) {
-        for row in rows.iter_mut() {
-            *row = commit::line(std::mem::take(row));
-        }
+    one_repository_once(v, "commits");
+    as_lines(v, "commits", lines::commit);
+}
+
+/// Each row of `value[rows]` as its one line ([`lines`]), where the line
+/// spells it whole.
+pub(super) fn as_lines(value: &mut Value, rows: &str, line: impl Fn(Value) -> Value) {
+    for row in value
+        .get_mut(rows)
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        *row = line(std::mem::take(row));
     }
 }
 
-/// A page whose commits all lie in one repository states its `owner` and
+/// A page whose rows all lie in one repository states its `owner` and
 /// `repo` once, on the page (the identity the hoist plan states once), so
-/// each row is the commit alone; rows of several repositories keep theirs.
-fn one_repository_once(v: &mut Value) {
-    let Some(rows) = v.get("commits").and_then(Value::as_array) else {
+/// each row is the item alone; rows of several repositories keep theirs.
+fn one_repository_once(v: &mut Value, key: &str) {
+    let Some(rows) = v.get(key).and_then(Value::as_array) else {
         return;
     };
     let at = |row: &Value| (row.get("owner").cloned(), row.get("repo").cloned());
@@ -434,7 +441,7 @@ fn one_repository_once(v: &mut Value) {
     {
         return;
     }
-    for row in v["commits"].as_array_mut().into_iter().flatten() {
+    for row in v[key].as_array_mut().into_iter().flatten() {
         if let Some(fields) = row.as_object_mut() {
             fields.shift_remove("owner");
             fields.shift_remove("repo");

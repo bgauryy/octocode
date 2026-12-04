@@ -41,11 +41,11 @@ fn prefilter_note(unparsed: u32, scanned: u32) -> String {
 pub(super) fn scan_diagnostics(
     scope: &Scope,
     scan: &Scan,
-    page: u32,
+    first_page: bool,
     (has_matches, scanned): (bool, u32),
 ) -> Vec<Value> {
     let mut diagnostics = vec![];
-    if scan.skipped_by_prefilter > 0 && page <= 1 && !has_matches {
+    if scan.skipped_by_prefilter > 0 && first_page && !has_matches {
         diagnostics.push(json!({
             "code":"structural.prefilter.skipped",
             "severity":"info",
@@ -106,7 +106,7 @@ pub(super) fn render_match_page(
         scan_diagnostics(
             scope,
             scan,
-            q.page(),
+            !q.continues(),
             (grouped.total_matches > 0, grouped.scanned_files),
         ),
     ));
@@ -160,9 +160,18 @@ pub(super) fn render_match_page(
         out["calls"]["narrowSearch"] = first;
         out["calls"]["narrowRest"] = rest;
     }
-    let first_page = q.page() <= 1;
+    let first_page = !q.continues();
     if first_page && let Some(paths) = &census.skipped_paths {
         out["skippedPaths"] = paths.clone();
+    }
+    // A content window its page filled read only the files its pages need:
+    // its first page says how far the scan got (`filesScanned`, beside the
+    // matches so far in `pagination`) and leads to the countMatches view of
+    // the same rule, the call that counts the whole scope; the exact total
+    // arrives on the page where the scan ends.
+    let progress = first_page && scan.filled && !super::file_list(q);
+    if progress {
+        out["filesScanned"] = json!(grouped.scanned_files);
     }
     octocode_runtime_base::response::paging::push_warnings(
         &mut out,
@@ -238,9 +247,16 @@ pub(super) fn render_match_page(
             resume: scan.scan_resume,
             pin: &pin,
         },
-        more,
+        match page.next_row {
+            Some(row) => Some(super::query::Move::Row(row)),
+            None => more.then(|| super::query::Move::Page(u64::from(q.page()) + 1)),
+        },
         snapshot,
     )?;
+    // After the page leads, which replace the calls.
+    if progress && let Some(count) = super::continuations::count_lead(q) {
+        out["calls"]["countMatches"] = count;
+    }
     // After the page leads, which replace `next`.
     if let Some(skipped) = include_skipped {
         skipped.attach(&mut out);
@@ -542,7 +558,7 @@ impl Census {
         octocode_engine::json_size::utf16_units(&census).unwrap_or(0)
     }
 
-    /// Page `q.page()` of `grouped`'s rows within `bounds`, page 1 charged
+    /// Page `q.page()` of `grouped`'s files (the file views), page 1 charged
     /// this census. A set that fills more than one page names its size on
     /// page 1 (the response window and `limit` decide, as they cut every
     /// page): that note is charged too, its page count written at its
@@ -554,20 +570,10 @@ impl Census {
         q: MatchQuery<'_>,
         scan: &Scan,
         grouped: &Grouped,
-        (bounds, budget, start): (super::stream::Bounds, usize, WindowStart),
+        (budget, start): (usize, WindowStart),
     ) -> StreamPage {
-        let cut = |census| super::stream::stream_page(q, &grouped.groups, bounds, (budget, census));
-        // A window cut at a start of its pages was cut with the reserve:
-        // show its pages as cut.
-        let paged_window = scan.truncated && scan.filled && q.scan_offset() == 0;
-        let reserved = |census: usize| {
-            if paged_window {
-                census.max(super::stream::census_reserve(budget))
-            } else {
-                census
-            }
-        };
-        let page = cut(reserved(self.chars(None)));
+        let cut = |census| super::stream::file_page(q, &grouped.groups, (budget, census));
+        let page = cut(self.chars(None));
         // A caller who set `limit` chose the page size: advice to read fewer
         // is noise; a window's pages count no final total, and the windows
         // before this one are counted, not paged here.
@@ -583,6 +589,38 @@ impl Census {
         self.narrow = (!page.oversized)
             .then(|| narrowing_notice(grouped.total_matches, files, page.pages as u64));
         page
+    }
+
+    /// The characters this census adds to a content walk's first page,
+    /// with the narrowing note when its matches, each priced as the scan
+    /// priced it (without the declaration it names, which only adds), fill
+    /// more than one page. A content walk continues by row offset, so no
+    /// page count is stated.
+    pub(super) fn content_chars(
+        &mut self,
+        q: MatchQuery<'_>,
+        scan: &Scan,
+        grouped: &Grouped,
+        (budget, start): (usize, WindowStart),
+    ) -> usize {
+        let plain = self.chars(None);
+        let narrows = q.limit().is_none() && !scan.truncated && start == WindowStart::default();
+        let rows = grouped
+            .groups
+            .iter()
+            .map(|group| group.chars + group.sizes.iter().sum::<usize>())
+            .sum::<usize>();
+        if !narrows || rows.saturating_add(plain) <= budget {
+            return plain;
+        }
+        let note = format!(
+            "{} matches in {} fill more than one page; to read fewer, narrow the rule (pattern, has, inside, not) or the scope (include, exclude, a deeper path).",
+            grouped.total_matches,
+            octocode_engine::text::counted(grouped.groups.len() as u64, "file", "files")
+        );
+        let chars = self.chars(Some(&note));
+        self.narrow = Some(note);
+        chars
     }
 
     /// Write the census on its page.

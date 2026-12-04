@@ -27,12 +27,12 @@ fn only_a_registry_naming_no_repository_warns() {
 }
 
 /// A versioned row whose source resolves to the default branch (a
-/// monorepo package without a release ref) states it as `verification`,
-/// which says the branch may hold another version: no warning repeats it.
-/// A redirect beside it still warns, and says the branch may differ; a row
-/// at a release ref, or a discovery row, does not warn.
+/// monorepo package without a release ref) says that branch may hold a newer
+/// version, and with a publish day names the history call that finds the
+/// version's commit; a redirect beside it is said too. A row at a release
+/// ref, or a discovery row, does not warn.
 #[test]
-fn a_default_branch_source_warns_only_with_a_reason_of_its_own() {
+fn a_default_branch_source_says_it_may_be_a_newer_version() {
     let mut row = item(
         ArtifactType::Npm,
         "https://github.com/DefinitelyTyped/DefinitelyTyped",
@@ -42,14 +42,31 @@ fn a_default_branch_source_warns_only_with_a_reason_of_its_own() {
     row.repository_directory = Some("types/node".into());
     label_release_source(&mut row, true);
     assert_eq!(row.verification, Some("defaultBranch"));
-    assert_eq!(source_warning(&row), None);
+    assert_eq!(
+        source_warning(&row).as_deref(),
+        Some(
+            "@types/node 20.19.43: no release ref names this version, so the source on the default branch may be a newer version."
+        )
+    );
+    let mut dated = row.clone();
+    dated.published_at = Some("2026-05-05".into());
+    let warning = source_warning(&dated).expect("warns");
+    assert!(
+        warning.contains("ghSearchHistory") && warning.contains("types/node up to 2026-05-05"),
+        "{warning}"
+    );
+    assert!(super::release_commit_lead(&dated).is_some());
+    assert!(
+        super::release_commit_lead(&row).is_none(),
+        "no day bounds it"
+    );
     let mut moved = row.clone();
     moved.repository_status = Some(crate::artifact::RepositoryStatus::Moved);
     moved.successor_repository = Some("DefinitelyTyped/types".into());
     assert_eq!(
         source_warning(&moved).as_deref(),
         Some(
-            "@types/node 20.19.43: GitHub redirects DefinitelyTyped/DefinitelyTyped to DefinitelyTyped/types; its source on the default branch may be another version."
+            "@types/node 20.19.43: GitHub redirects DefinitelyTyped/DefinitelyTyped to DefinitelyTyped/types; the source on the default branch may be a newer version."
         )
     );
     let mut pinned = row.clone();
@@ -115,7 +132,7 @@ fn an_unread_tag_list_scopes_the_no_tag_claim_and_names_its_cause() {
     assert_eq!(
         source_warning(&unpinned).as_deref(),
         Some(
-            "x 1.0.0: the registry names no release ref, and no tag of the shapes checked names this version; its tag list could not be read (GitHub's rate limit stopped it), so a tag may still name it; its source on the default branch may be another version."
+            "x 1.0.0: the registry names no release ref, and no tag of the shapes checked names this version; its tag list could not be read (GitHub's rate limit stopped it), so a tag may still name it; the source on the default branch may be a newer version."
         )
     );
     // No shape could be checked: none is claimed checked.
@@ -125,7 +142,7 @@ fn an_unread_tag_list_scopes_the_no_tag_claim_and_names_its_cause() {
     assert_eq!(
         source_warning(&unpinned).as_deref(),
         Some(
-            "x 1.0.0: the registry names no release ref, and no tag could be checked on GitHub (GitHub's rate limit stopped it), so a tag may name this version; its source on the default branch may be another version."
+            "x 1.0.0: the registry names no release ref, and no tag could be checked on GitHub (GitHub's rate limit stopped it), so a tag may name this version; the source on the default branch may be a newer version."
         )
     );
     // Only another package's tags name it.
@@ -136,7 +153,7 @@ fn an_unread_tag_list_scopes_the_no_tag_claim_and_names_its_cause() {
     assert_eq!(
         source_warning(&unpinned).as_deref(),
         Some(
-            "x 1.0.0: the registry names no release ref, and only tags of other packages (a@1.0.0, b-v1.0.0) name this version; its source on the default branch may be another version."
+            "x 1.0.0: the registry names no release ref, and only tags of other packages (a@1.0.0, b-v1.0.0) name this version; the source on the default branch may be a newer version."
         )
     );
 }

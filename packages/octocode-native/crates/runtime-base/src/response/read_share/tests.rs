@@ -136,6 +136,19 @@ fn published_chars_matches_full_materialization_across_numbering_shapes() {
             "content": "plain without ranges\n",
             "totalLines": 1
         }),
+        // The outline a whole read over its page leads with: publication
+        // places it in `content`, ahead of the lines behind one gap line.
+        {
+            let mut row = json!({
+                "path": "f.rs",
+                "content": "fn a() {\n}\n",
+                "sourceLineRanges": [{"startLine": 3, "endLine": 4}],
+                "totalLines": 4,
+                "pagination": {"unit": "lines", "offset": 0, "length": 2}
+            });
+            row[crate::response::numbered::OUTLINE] = json!("3-4\tfn a() {");
+            row
+        },
     ];
 
     for case in cases {

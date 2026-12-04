@@ -234,9 +234,11 @@ pub(super) fn fetch_matches<S: ContentScan>(
             .filter(|(hit, _)| !**hit)
             .map(|(_, term)| (*term).to_owned())
             .collect::<Vec<_>>();
-        result
-            .warnings
-            .extend(extraction::unmatched_warning(q, &unmatched));
+        result.warnings.extend(extraction::unmatched_warning(
+            q,
+            &unmatched,
+            result.masked_spans.unwrap_or(0),
+        ));
     }
     if let Some(warning) = super::edges::cut_warning(q, &found) {
         result.warnings.push(warning);

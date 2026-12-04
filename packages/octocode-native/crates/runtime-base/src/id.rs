@@ -130,11 +130,13 @@ impl ToolId {
 
     /// Query field that can supply this top-level output field as an echo.
     /// Repository search retains the owner its provider returned as identity.
+    /// A repository listing names the repository it lists on its first page
+    /// too, so its paths, refs and commit stand without the request.
     /// A file read pinned by ref can recover its matching commit from that ref.
     #[must_use]
     pub fn echo_query_field(self, output_field: &str) -> Option<&str> {
         match (self, output_field) {
-            (Self::GhSearchRepo, "owner") => None,
+            (Self::GhSearchRepo, "owner") | (Self::GhStructure, "owner" | "repo") => None,
             (Self::GhGetFileContent, "commitSha") => Some("ref"),
             _ => Some(output_field),
         }

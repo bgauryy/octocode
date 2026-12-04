@@ -126,7 +126,7 @@ fn a_field_at_another_value_stays_as_sent_and_names_the_saved_value() {
 /// validation refuses.
 #[test]
 fn a_private_field_beside_a_cursor_is_never_compared() {
-    for (tool, private) in [("ghSearchRepo", "page"), ("localSearch", "snapshot")] {
+    for (tool, private) in [("ghSearchRepo", "rowOffset"), ("localSearch", "snapshot")] {
         let id = ToolId::from_name(tool).expect("a tool");
         assert!(
             crate::contracts::state_fields(id).contains(private),

@@ -402,6 +402,20 @@ impl Operation<'_, '_> {
             self.character,
         )
         .await?;
+        // One complete answer is what the store may keep (`symbol_cache`).
+        // A build output's declaration leads to its source (`next.sourceDefinition`),
+        // which the saved answer does not carry.
+        let declaration_file = found.iter().any(|snippet| {
+            super::super::build_output::is_declaration_file(std::path::Path::new(&uri_to_path(
+                &snippet.uri,
+            )))
+        });
+        if warnings.is_empty() && withheld.is_empty() && !found.is_empty() && !declaration_file {
+            super::super::symbol_cache::received(
+                &serde_json::to_value(&found).unwrap_or_default(),
+                None,
+            );
+        }
         let source = self.source_definition(&found).await;
         let mut row = if found.is_empty() && !withheld.is_empty() {
             super::super::locations::withheld(query, &withheld, self.sources.policy())

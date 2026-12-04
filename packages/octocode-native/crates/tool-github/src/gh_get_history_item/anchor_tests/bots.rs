@@ -257,7 +257,7 @@ async fn a_reply_in_a_later_batch_keeps_its_bot_thread_on_every_page() {
     for _ in 0..=kept.len() {
         let out = read(&server, query.clone()).await;
         walked.extend(ids(&out["pullRequests"][0], "reviewComments"));
-        let Some(next) = out.pointer("/pullRequests/0/next/reviewComments/input") else {
+        let Some(next) = out.pointer("/pullRequests/0/next/nextPage/input") else {
             break;
         };
         let saved =

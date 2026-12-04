@@ -46,7 +46,10 @@ impl GitHubServices {
         let row = match tool {
             GitHubTool::GhSearchRepo => {
                 let query = typed!(GhSearchRepoQuery);
-                tool_row(gh_search_repo::run(&self.provider, &query, request).await)
+                // A page fills the row's share of the response page and
+                // continues by row offset.
+                let window = Some(context.row_page_chars(self.auto_page_chars));
+                tool_row(gh_search_repo::run(&self.provider, &query, request, window).await)
             }
             GitHubTool::GhSearchCode => {
                 let query = typed!(GhSearchCodeQuery);
@@ -78,9 +81,19 @@ impl GitHubServices {
                     ),
                     _ => None,
                 };
+                // A page fills the row's share of the response page and
+                // continues by row offset.
+                let window = Some(context.row_page_chars(self.auto_page_chars));
                 tool_row(
-                    gh_structure::run(&self.provider, &query, request, &self.home, blobs.as_ref())
-                        .await,
+                    gh_structure::run(
+                        &self.provider,
+                        &query,
+                        request,
+                        &self.home,
+                        blobs.as_ref(),
+                        window,
+                    )
+                    .await,
                 )
             }
             GitHubTool::GhGetFileContent => {

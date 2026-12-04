@@ -68,6 +68,28 @@ pub(super) async fn pull_request(
             }
         },
     )?;
+    // GraphQL counts no inline review comment: a first page that does not
+    // hold them all reads the count from the REST pull request, so page 1
+    // states how many the walk holds.
+    if loads.raw.get("review_comments").is_none()
+        && loads
+            .inline
+            .as_ref()
+            .is_some_and(|inline| !inline.state.exhausted)
+        && !gh_get_history_item_query::later_page(query)
+    {
+        let pulls = [
+            "repos",
+            gh_get_history_item_query::owner(query),
+            gh_get_history_item_query::repo(query),
+            "pulls",
+            plan.number.as_str(),
+        ];
+        let (rest, _) = super::fetch(source, &pulls, &[], context).await?;
+        if let Some(count) = rest.get("review_comments") {
+            loads.raw["review_comments"] = count.clone();
+        }
+    }
     let whole_comments = counts.as_ref().and_then(|counts| counts.whole_comments);
     if let Some(count) = whole_comments {
         loads.raw[super::pr_finish::WHOLE_COUNT_KEY] = json!(count);
@@ -89,6 +111,12 @@ pub(super) async fn pull_request(
                 ),
             ),
         ));
+    }
+    // Past GitHub's cap the PR's commit list holds 250 commits picked from
+    // the range, not its first 250: every page of the list is read from the
+    // comparison of the PR's base and head, which lists them all in order.
+    if past_commit_cap(query, &plan, &loads.raw).is_some() {
+        loads.commits = Some(compare_commit_page(source, query, &loads.raw, context).await?);
     }
     let query = &shape::widened(source, query, context, &wants, &plan, &loads).await;
     // The row's patch window fits its share as the row publishes
@@ -264,4 +292,68 @@ impl PrPlan {
             scope: self.scope.as_ref(),
         }
     }
+}
+
+/// The PR's commit count when an unfiltered commit list of `query` is past
+/// GitHub's [`super::window::PR_COMMIT_LIMIT`]: its pages are then the
+/// comparison's ([`compare_commit_page`]). A filtered list (a literal, each
+/// commit's files) pages its own way.
+pub(super) fn past_commit_cap(
+    query: &HistoryItemRequest,
+    plan: &PrPlan,
+    raw: &Value,
+) -> Option<usize> {
+    let wants = query.sections();
+    let total = raw
+        .get("commits")
+        .and_then(Value::as_u64)
+        .and_then(|total| usize::try_from(total).ok())?;
+    (wants.lists_commits()
+        && !wants.has(Section::CommitFiles)
+        && plan.needle.is_none()
+        && total > super::window::PR_COMMIT_LIMIT)
+        .then_some(total)
+}
+
+/// The commit page `query` names, read from the comparison of the PR's base
+/// and head commits (`raw`), on the same page grid.
+async fn compare_commit_page(
+    source: &Source<'_>,
+    query: &HistoryItemRequest,
+    raw: &Value,
+    context: &RequestContext,
+) -> Result<super::window::Loaded, ProviderError> {
+    let (Some(base), Some(head)) = (str_at(raw, "/base/sha"), str_at(raw, "/head/sha")) else {
+        return Err(validation("the pull request names no base or head commit"));
+    };
+    let page = gh_get_history_item_query::page(query).unwrap_or(1);
+    let per = gh_get_history_item_query::collection_page_size(query).max(1);
+    let refs = format!("{base}...{head}");
+    let (mut value, link_more) = super::fetch(
+        source,
+        &[
+            "repos",
+            gh_get_history_item_query::owner(query),
+            gh_get_history_item_query::repo(query),
+            "compare",
+            &refs,
+        ],
+        &[("page", page.to_string()), ("per_page", per.to_string())],
+        context,
+    )
+    .await?;
+    let total = super::util::usize_at(&value, "/total_commits");
+    let items = match value.get_mut("commits").map(Value::take) {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    Ok(super::window::Loaded {
+        items,
+        state: super::window::WindowState {
+            skipped: (page - 1).saturating_mul(per),
+            exhausted: !(link_more || page.saturating_mul(per) < total),
+            capped: false,
+        },
+        first: Value::Null,
+    })
 }

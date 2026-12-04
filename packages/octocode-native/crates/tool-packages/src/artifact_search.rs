@@ -239,6 +239,15 @@ fn respond(
             any_keyword_total,
         );
     }
+    let exact = artifact_search_query::package_name(query).is_some();
+    // A version no release ref names leads to the commits that may hold it.
+    for (index, lead) in artifacts
+        .iter()
+        .filter_map(leads::release_commit_lead)
+        .enumerate()
+    {
+        data["calls"][format!("releaseCommit{index}")] = lead;
+    }
     paging::push_warnings(
         &mut data,
         artifacts
@@ -247,8 +256,14 @@ fn respond(
             .chain(
                 artifacts
                     .iter()
-                    .filter(|_| artifact_search_query::package_name(query).is_some())
+                    .filter(|_| exact)
                     .filter_map(leads::unknown_source_warning),
+            )
+            .chain(
+                artifacts
+                    .iter()
+                    .filter(|_| exact)
+                    .filter_map(leads::off_github_warning),
             )
             .chain(artifacts.iter().filter_map(leads::property_warning))
             .chain(artifacts.iter().filter_map(leads::retraction_warning))
@@ -421,3 +436,6 @@ mod tag_list_tests;
 
 #[cfg(test)]
 mod resolve_tests;
+
+#[cfg(test)]
+mod source_lead_tests;

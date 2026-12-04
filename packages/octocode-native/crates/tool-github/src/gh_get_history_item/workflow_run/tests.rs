@@ -10,12 +10,23 @@ use std::time::Duration;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+mod ranged;
+
 /// A log of `lines` numbered lines, the last one GitHub's error mark.
 fn log_of(lines: usize) -> String {
     let mut log = (1..lines)
         .map(|n| format!("2026-12-01T03:26:44.{n:07}Z step output line {n}\n"))
         .collect::<String>();
     log.push_str("2026-12-01T03:26:44.9999999Z ##[error]Process completed with exit code 2.\n");
+    log
+}
+
+/// [`log_of`] as a reader is shown it: each line without its timestamp.
+fn shown_of(lines: usize) -> String {
+    let mut log = (1..lines)
+        .map(|n| format!("step output line {n}\n"))
+        .collect::<String>();
+    log.push_str("##[error]Process completed with exit code 2.\n");
     log
 }
 
@@ -88,17 +99,20 @@ fn run_row() -> Value {
 fn a_window_starts_at_a_line_inside_its_budget() {
     let log = "aaaa\nbbbb\ncccc\n";
     // [5, 15): "bbbb\ncccc\n" fits 10 chars and starts at a line.
-    assert_eq!(window_start(log, 15, 10), 5);
+    assert_eq!(window_start(log, 0, 15, 10), 5);
     // 7 chars back from the end is inside "bbbb": the next line starts it.
-    assert_eq!(window_start(log, 15, 7), 10);
+    assert_eq!(window_start(log, 0, 15, 7), 10);
     // The whole log fits.
-    assert_eq!(window_start(log, 15, 100), 0);
+    assert_eq!(window_start(log, 0, 15, 100), 0);
     // A line longer than the window: cut inside it.
-    assert_eq!(window_start("x".repeat(30).as_str(), 30, 8), 22);
+    assert_eq!(window_start("x".repeat(30).as_str(), 0, 30, 8), 22);
+    // A window never starts before its floor.
+    assert_eq!(window_start(log, 5, 15, 100), 5);
+    assert_eq!(window_start(log, 5, 15, 7), 10);
 }
 
 /// A run read names the run as a listing row does, each job with its steps,
-/// and the failed job with its log's last window, ending at GitHub's error
+/// the failed job first with its log's last window, ending at GitHub's error
 /// mark; the passing job's log is not read.
 #[tokio::test]
 async fn a_run_read_shows_jobs_steps_and_the_failed_jobs_log_tail() {
@@ -119,11 +133,11 @@ async fn a_run_read_shows_jobs_steps_and_the_failed_jobs_log_tail() {
     );
     assert_eq!(data["jobCount"], 2);
     let jobs = data["jobs"].as_array().expect("jobs");
-    assert_eq!(jobs[1]["steps"], json!(["6 failure 0s Use Cross"]));
-    assert_eq!(jobs[0]["steps"], json!(["1 success 2s Set up job"]));
-    assert!(jobs[0].get("log").is_none(), "{}", jobs[0]);
-    assert_eq!(jobs[1]["log"], log, "the whole log fits one window");
-    assert!(jobs[1].get("next").is_none(), "nothing before it");
+    assert_eq!(jobs[0]["steps"], json!(["6 failure 0s Use Cross"]));
+    assert_eq!(jobs[1]["steps"], json!(["1 success 2s Set up job"]));
+    assert!(jobs[1].get("log").is_none(), "{}", jobs[1]);
+    assert_eq!(jobs[0]["log"], shown_of(5), "the whole log fits one window");
+    assert!(jobs[0].get("next").is_none(), "nothing before it");
     let requests = server.received_requests().await.expect("recorded");
     assert!(
         !requests
@@ -133,17 +147,19 @@ async fn a_run_read_shows_jobs_steps_and_the_failed_jobs_log_tail() {
     );
 }
 
-/// A log longer than its window is walked tail-first: each `next.log` reads
-/// the window before, and the windows rebuild the log exactly once.
+/// A log longer than its window is walked tail-first: the run read's
+/// `next.log` reads the window before, each job read's own walk the one
+/// before that, and the windows rebuild the shown log exactly once.
 #[tokio::test]
 async fn a_long_log_walks_from_its_tail_to_its_start_once() {
     let server = MockServer::start().await;
     let log = log_of(400);
+    let shown = shown_of(400);
     mount_run(&server, &log).await;
     let first = read(&server, run_row(), Some(2_000), &Passthrough).await;
-    let failed = &first["jobs"][1];
+    let failed = &first["jobs"][0];
     let tail = failed["log"].as_str().expect("tail");
-    assert!(log.ends_with(tail), "the first window is the tail");
+    assert!(shown.ends_with(tail), "the first window is the tail");
     assert!(tail.contains("##[error]"), "{tail}");
     assert!(tail.len() < log.len());
     let mut windows = vec![tail.to_owned()];
@@ -160,14 +176,14 @@ async fn a_long_log_walks_from_its_tail_to_its_start_once() {
         assert!(!text.is_empty());
         assert_eq!(page["sectionPagination"]["log"]["unit"], "chars");
         windows.push(text);
-        next = page["next"]["log"].clone();
+        next = page["next"]["nextPage"].clone();
     }
     assert!(hops > 1, "a long log spans several windows");
     windows.reverse();
-    assert_eq!(windows.concat(), log, "every char once, in order");
-    // Every window but the first starts at a line.
-    for window in &windows[1..] {
-        assert!(window.starts_with("2026-"), "{window:?}");
+    assert_eq!(windows.concat(), shown, "every char once, in order");
+    // Every window starts at a line.
+    for window in &windows {
+        assert!(window.starts_with("step output line "), "{window:?}");
     }
 }
 
@@ -188,10 +204,13 @@ async fn a_log_is_redacted_before_it_is_windowed() {
         }
     }
     let server = MockServer::start().await;
-    let log = format!("{}token=ghp_SECRET0123\n", log_of(3));
+    let log = format!(
+        "2026-12-01T03:26:43.0000000Z token=ghp_SECRET0123\n{}",
+        log_of(3)
+    );
     mount_run(&server, &log).await;
     let data = read(&server, run_row(), None, &Marked).await;
-    let text = data["jobs"][1]["log"].as_str().expect("log");
+    let text = data["jobs"][0]["log"].as_str().expect("log");
     assert!(!text.contains("ghp_SECRET0123"), "{text}");
     assert!(text.contains("[REDACTED-GITHUB-TOKEN]"), "{text}");
 }

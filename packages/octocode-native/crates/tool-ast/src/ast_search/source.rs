@@ -76,6 +76,10 @@ pub(super) fn matched_text<'b>(
 /// source's whole-file judgment, by the pass kept of that text (which the
 /// rows' own judging of the same text takes again).
 fn hidden(path: &std::path::Path, text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    #[cfg(test)]
+    READ.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path.to_path_buf());
     let security = octocode_runtime_base::security::ContentSecurity::new();
     let judged = octocode_tools_shared::judged_rows::judged_text_cached_at(text, path, &security);
     judged
@@ -87,6 +91,23 @@ fn hidden(path: &std::path::Path, text: &str) -> Vec<(std::ops::Range<usize>, St
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Every source a match read as text (absolute), for the tests that count
+/// the files a page reads.
+#[cfg(test)]
+static READ: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// How many distinct files under `root` a match has read as text.
+#[cfg(test)]
+pub(super) fn files_read_under(root: &std::path::Path) -> usize {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    READ.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|path| path.starts_with(&root))
+        .count()
 }
 
 /// What astSearch parses of every source: the text a read shows, each

@@ -44,6 +44,11 @@ fn outlines_use_one_tab_gutter() {
         tab_gutter("3 import x\n4\tfn a() {\n12}\nplain\n"),
         "3\timport x\n4\tfn a() {\n12\t}\nplain\n"
     );
+    // A span gutter stays whole; a number before other text is a plain one.
+    assert_eq!(
+        tab_gutter("1-8\t# A\n5-9 fn b\n7-x\n"),
+        "1-8\t# A\n5-9\tfn b\n7\t-x\n"
+    );
 }
 
 #[test]
@@ -705,4 +710,33 @@ fn an_outline_leads_the_numbered_lines_behind_one_gap() {
     assert!(data.get(OUTLINE).is_none(), "{data}");
     let published = octocode_engine::json_size::utf16_units(&data).expect("measured");
     assert!(measured >= published, "{measured} < {published}");
+}
+
+/// A line read the reader marks CRLF ([`CRLF`]: every source line ends in
+/// `\r\n`) shows each row without its `\r`, leaves a `\r\n` line alone out
+/// inside a window as an empty one, never publishes the mark, and measures
+/// as published; a byte page and an unmarked read keep every byte.
+#[test]
+fn a_crlf_read_shows_its_rows_without_the_carriage_return() {
+    use octocode_engine::json_size::string_body_units;
+    let mut data = read_row("a\r\n\r\nb\r\n\r\n", &[(1, 4)], &[]);
+    data[CRLF] = json!(true);
+    let measured = measure_read_row(&data);
+    number_read_row(&mut data);
+    let content = data["content"].as_str().expect("numbered");
+    assert_eq!(content, "1\ta\n3\tb\n4\t\n");
+    assert_eq!(
+        measured.numbered_text_units,
+        Some(string_body_units(content))
+    );
+    assert!(data.get(CRLF).is_none(), "{data}");
+    let mut plain = read_row("a\r\nb\r\n", &[(1, 2)], &[]);
+    number_read_row(&mut plain);
+    assert_eq!(plain["content"], "1\ta\r\n2\tb\r\n");
+    let mut bytes = read_row("a\r\nb\r\n", &[(1, 2)], &[]);
+    bytes[CRLF] = json!(true);
+    bytes["pagination"] = json!({"unit": "bytes", "offset": 0, "length": 6, "hasMore": true});
+    number_read_row(&mut bytes);
+    assert_eq!(bytes["content"], "1\ta\r\n2\tb\r\n");
+    assert!(bytes.get(CRLF).is_none(), "{bytes}");
 }

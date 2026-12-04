@@ -88,7 +88,7 @@ async fn default_archived_search_exclusion_offers_no_lead() {
     // Later pages state nothing more; an explicit filter needs no lead.
     let second = run(
         &server,
-        json_fixture(r#"{"keywords": ["x"], "page": 2, "operation": "search"}"#),
+        json_fixture(r#"{"keywords": ["x"], "rowOffset": 50, "operation": "search"}"#),
     )
     .await;
     assert!(
@@ -164,7 +164,7 @@ async fn a_boolean_operator_in_keywords_is_refused() {
         let query: GhSearchRepoQuery =
             serde_json::from_value(json!({"operation":"search","keywords": keywords}))
                 .expect("query");
-        let error = execute(&provider, &query, &context)
+        let error = execute(&provider, &query, &context, None)
             .await
             .expect_err("refused");
         assert_eq!(
@@ -234,15 +234,16 @@ async fn capped_search_states_the_full_match_count() {
         "{}",
         out.data
     );
-    let split = octocode_runtime_base::test_support::checks::related_call(
-        &out.data,
-        "ghSearchRepo",
-        |input| {
-            input["queries"]
-                .as_array()
-                .is_some_and(|rows| rows.len() == 2)
-        },
+    // The row's own next call reaches the rest (here, with no GraphQL
+    // count, the range's two halves); no optional lead stands in for it.
+    let split = &out.data["next"]["split"];
+    assert_eq!(
+        split["input"]["queries"].as_array().map(Vec::len),
+        Some(2),
+        "{}",
+        out.data
     );
+    assert!(out.data.get("related").is_none(), "{}", out.data);
     assert!(
         split["input"]["queries"][1]["filters"]["createdAt"]["from"].is_string(),
         "{}",
@@ -255,7 +256,7 @@ async fn capped_search_states_the_full_match_count() {
             r#"{
                 "owner": "o",
                 "sort": {"by": "stars", "order": "desc"},
-                "page": 2,
+                "rowOffset": 1,
                 "operation": "search"
             }"#,
         ),
@@ -396,8 +397,7 @@ async fn an_ignored_language_filter_is_named() {
     assert!(out.data.get("warnings").is_none(), "{}", out.data);
 }
 
-/// A failure's one repair is a lead, not prose: a page past the search
-/// window leads to the last reachable page; an owner+repo that does not
+/// A failure's one repair is a lead, not prose: an owner+repo that does not
 /// resolve leads to a search for the repository's name.
 #[tokio::test]
 async fn search_failures_lead_to_their_repair() {
@@ -424,21 +424,11 @@ async fn search_failures_lead_to_their_repair() {
         let provider = &provider;
         let context = &context;
         async move {
-            super::super::run(provider, &query, Ok(context))
+            super::super::run(provider, &query, Ok(context), None)
                 .await
                 .expect_err("failure")
         }
     };
-    let window = fail(json_fixture(
-        r#"{"keywords": ["x"], "page": 51, "operation": "search"}"#,
-    ))
-    .await;
-    assert!(window.hints.is_empty(), "{:?}", window.hints);
-    let next = window.calls.expect("repair");
-    assert_eq!(next["repair"]["tool"], "ghSearchRepo", "{next}");
-    let repair = &next["repair"]["input"]["queries"][0];
-    assert_eq!(repair["page"], 20, "{next}");
-    assert_eq!(repair["keywords"], json_fixture(r#"["x"]"#), "{next}");
     let missing = fail(json_fixture(
         r#"{"owner": "o", "repo": "missing", "operation": "get"}"#,
     ))
@@ -615,11 +605,72 @@ async fn archive_only_rows_leave_the_filter_to_the_request() {
         "{}",
         out.data
     );
+    // A pick every row answers alike is stated once, on the page.
     let picked = search(json!(["archived"])).await;
     let rows = picked.data["repositories"].as_array().expect("rows");
+    assert_eq!(picked.data["archived"], true, "{}", picked.data);
     assert!(
-        rows.iter().all(|row| row["archived"] == true),
+        rows.iter().all(|row| row.get("archived").is_none()),
         "{}",
         picked.data
+    );
+}
+
+/// A repository search asks GitHub for the page its `limit` needs, with its
+/// terms in one order: the same search with its keywords in another order is
+/// the same request, and an identical repeat within the search window sends
+/// nothing.
+#[tokio::test]
+async fn a_repeat_in_any_term_order_sends_nothing_and_the_page_follows_the_limit() {
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/repositories"))
+        .respond_with(octocode_test_support::mock_http::SearchIndex(
+            (0..40)
+                .map(|n| repo_item(&format!("r{n}"), false))
+                .collect(),
+        ))
+        .mount(&server)
+        .await;
+    let mut transport = octocode_github::GitHubTransport::new(
+        crate::gh_shared::test_support::mock_endpoint(&server),
+        octocode_github::RetryPolicy {
+            max_attempts: 1,
+            ..Default::default()
+        },
+        octocode_github::GitHubBudget::relaxed(),
+    )
+    .expect("transport");
+    transport.set_saved_answers(Some(std::sync::Arc::new(
+        octocode_providers::saved_answers::KeptAnswers::new(None),
+    )));
+    let provider = octocode_github::GitHubProvider::new(transport);
+    let limit = 10;
+    for keywords in [["alpha", "beta"], ["beta", "alpha"], ["alpha", "beta"]] {
+        let query: GhSearchRepoQuery = serde_json::from_value(json!({
+            "operation": "search", "keywords": keywords, "limit": limit
+        }))
+        .expect("query");
+        let out = execute(&provider, &query, &default_context(), None)
+            .await
+            .expect("search");
+        assert_eq!(
+            out.data["repositories"].as_array().map(Vec::len),
+            Some(limit),
+            "{}",
+            out.data
+        );
+    }
+    let asked = server.received_requests().await.expect("recorded");
+    assert_eq!(asked.len(), 1, "one request for every order and repeat");
+    let per_page = asked[0]
+        .url
+        .query_pairs()
+        .find(|(key, _)| key == "per_page")
+        .map(|(_, value)| value.into_owned());
+    assert_eq!(
+        per_page,
+        Some(limit.to_string()),
+        "the page the limit needs"
     );
 }

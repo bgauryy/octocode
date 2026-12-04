@@ -156,10 +156,10 @@ fn every_misuse_shape_gets_a_one_line_repair() {
             "localSearch",
             json_fixture(
                 r#"{
-                    "queries": [{"path": ".", "matchString": ["x"], "page": 2}]
+                    "queries": [{"path": ".", "matchString": ["x"], "scanOffset": 2}]
                 }"#,
             ),
-            "queries.0.page: page is private progress; copy the issued cursor from next.*.",
+            "queries.0.scanOffset: scanOffset is private progress; copy the issued cursor from next.*.",
         ),
         (
             "localFetch",

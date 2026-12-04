@@ -104,8 +104,15 @@ fn a_checkout_that_is_not_removable_stays_and_the_next_oldest_goes() {
 #[test]
 fn the_commit_is_the_name_before_the_scope_key() {
     let sha = "c".repeat(40);
-    let dir = Path::new("/h/clones/o/r").join(format!("{sha}__full__sp_ab__host_cd"));
-    assert_eq!(commit_of(&dir), Some(sha.as_str()));
+    for name in [
+        format!("{sha}__sp_ab__host_cd"),
+        format!("{sha}__host_cd"),
+        // An earlier build's name.
+        format!("{sha}__full__sp_ab__host_cd"),
+    ] {
+        let dir = Path::new("/h/clones/o/r").join(name);
+        assert_eq!(commit_of(&dir), Some(sha.as_str()), "{dir:?}");
+    }
     assert_eq!(commit_of(Path::new("/h/clones/o/r/other")), None);
 }
 

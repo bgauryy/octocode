@@ -49,7 +49,7 @@ fn chars(value: &Value) -> usize {
 /// The commit's reply as one page holds it whole, and its size.
 async fn whole_reply(server: &MockServer) -> (Value, usize) {
     let whole = read_with_budget(server, patch_query(), Some(1 << 20)).await;
-    assert!(whole.pointer("/next/patches").is_none(), "{whole}");
+    assert!(whole.pointer("/next/nextPage").is_none(), "{whole}");
     let size = chars(&reply(&whole, 1 << 20));
     (whole, size)
 }
@@ -66,7 +66,7 @@ async fn a_patch_reply_that_fits_its_page_arrives_whole() {
     let share = row_window(ToolId::GhGetHistoryItem, page, 1);
     let data = read_with_budget(&server, patch_query(), Some(share)).await;
     assert!(
-        data.pointer("/next/patches").is_none(),
+        data.pointer("/next/nextPage").is_none(),
         "a {page}-char reply cut at a {page}-char page: {}",
         data["sectionPagination"]
     );
@@ -104,7 +104,7 @@ async fn every_patch_window_fits_its_page_as_published() {
                     .or_default()
                     .push_str(file["patch"].as_str().unwrap_or_default());
             }
-            let Some(next) = data.pointer("/next/patches/input") else {
+            let Some(next) = data.pointer("/next/nextPage/input") else {
                 break;
             };
             query =
@@ -156,7 +156,7 @@ async fn every_pull_request_patch_window_fits_its_page_as_published() {
     let whole = read_with_budget(&server, pull_query.clone(), Some(1 << 20)).await;
     let size = chars(&reply(&whole, 1 << 20));
     let pr = |data: &Value| data["pullRequests"][0].clone();
-    assert!(pr(&whole).pointer("/next/patches").is_none(), "{whole}");
+    assert!(pr(&whole).pointer("/next/nextPage").is_none(), "{whole}");
     for page in [size / 2, size * 3 / 4, size - 1] {
         let share = row_window(ToolId::GhGetHistoryItem, page, 1);
         let mut query = pull_query.clone();
@@ -177,7 +177,7 @@ async fn every_pull_request_patch_window_fits_its_page_as_published() {
                     .or_default()
                     .push_str(file["patch"].as_str().unwrap_or_default());
             }
-            let Some(next) = pr(&data).pointer("/next/patches/input").cloned() else {
+            let Some(next) = pr(&data).pointer("/next/nextPage/input").cloned() else {
                 break;
             };
             query = octocode_runtime_base::contracts::validate_saved("ghGetHistoryItem", next)

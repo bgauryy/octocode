@@ -306,7 +306,7 @@ async fn compare_file_filters_page_the_commits_apart() {
         Some(100),
         "{plain}"
     );
-    assert_eq!(plain["next"]["commits"]["input"]["queries"][0]["page"], 2);
+    assert_eq!(plain["next"]["nextPage"]["input"]["queries"][0]["page"], 2);
 }
 
 /// A comparison read with no `sections` (and no file filter or literal) is
@@ -426,7 +426,18 @@ async fn compare_unpatched_file_read_survives_the_comparison_pages() {
             ),
             octocode_tools_shared::test_support::default_read_view()
         );
-        assert!(out["next"]["commits"].is_object(), "{sections:?}: {out}");
+        // Asked for, the commit list continues on the one walk; else it
+        // stays a branch.
+        let walk = if sections.is_some() {
+            "nextPage"
+        } else {
+            "commits"
+        };
+        assert_eq!(
+            out["next"][walk]["input"]["queries"][0]["sections"],
+            json!(["commits"]),
+            "{sections:?}: {out}"
+        );
     }
 }
 

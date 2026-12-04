@@ -6,9 +6,14 @@ use super::*;
 use octocode_runtime_base::id::ToolId;
 use serde_json::{Value, json};
 
+/// The published reply, each hit string read back as its row.
+fn served(root: &std::path::Path, fields: Value) -> Value {
+    crate::test_support::hit_objects(&served_published(root, fields))
+}
+
 /// One localSearch call over `root` with `fields`, as an agent receives it:
 /// the row staged as the runtime stages it, held to the output contract.
-fn served(root: &std::path::Path, fields: Value) -> Value {
+fn served_published(root: &std::path::Path, fields: Value) -> Value {
     let (policy, security) = policy_for(root);
     let result = search_in(&ls_query(fields, None), &policy, &security, None).expect("search");
     stage(&result)
@@ -204,11 +209,11 @@ fn walk(root: &std::path::Path, fields: Value) -> (Vec<Value>, Value) {
     }
 }
 
-/// A walk over several pages states the search's totals on its first page
-/// (one count of the scope) and on its last (what the walk counted), the
-/// same as one page that holds the whole walk states, whether its pages end
-/// between files or inside one; the pages between state the files walked so
-/// far.
+/// A walk over several pages states the search's totals on its last page
+/// (what the walk counted), the same as one page that holds the whole walk
+/// states, whether its pages end between files or inside one; the pages
+/// before it state the files walked so far, and its first offers the count
+/// of the whole scope as a call, whose totals are the same.
 #[test]
 fn a_walk_states_files_walked_so_far_and_its_totals_on_its_last_page() {
     let dir = tempfile::tempdir().expect("fixture");
@@ -247,14 +252,42 @@ fn a_walk_states_files_walked_so_far_and_its_totals_on_its_last_page() {
         fields["limit"] = json!(limit);
         let (pages, last) = walk(&root, fields);
         assert!(pages.len() > 2, "limit {limit}: {pages:?}");
-        assert_eq!(
-            totals(&pages[0]),
-            totals(&whole[0]),
-            "limit {limit}: page 1 states the scope's totals: {}",
+        assert!(
+            pages[0].get("matchCount").is_none(),
+            "limit {limit}: {}",
             pages[0]
         );
+        let count = pages[0]["related"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(
+                pages[0]["next"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|calls| calls.values()),
+            )
+            .map(|call| call["input"]["queries"][0].clone())
+            .find(|query| query["view"] == "countMatches")
+            .expect("page 1 offers the whole-scope count");
+        let (policy, security) = policy_for(&root);
+        let counted = search_in(&ls_query(count, None), &policy, &security, None)
+            .expect("count")
+            .to_row()
+            .expect("row");
+        assert_eq!(
+            (
+                counted["matchCount"].clone(),
+                counted["matchedFiles"].clone()
+            ),
+            (
+                whole[0]["matchCount"].clone(),
+                whole[0]["matchedFiles"].clone()
+            ),
+            "limit {limit}: the offered count states the scope's totals: {counted}"
+        );
         let mut walked = 0;
-        for page in &pages[1..pages.len() - 1] {
+        for page in &pages[..pages.len() - 1] {
             let scanned = page["filesScanned"].as_u64().expect("filesScanned");
             assert!(
                 scanned >= walked,
@@ -310,7 +343,7 @@ fn a_ranked_or_count_search_states_its_scope_facts_on_page_one_only() {
     let rows = |pages: &[Value]| {
         pages
             .iter()
-            .flat_map(|page| page["files"].as_array().cloned().unwrap_or_default())
+            .flat_map(|page| crate::test_support::flat_files(&page["files"]))
             .flat_map(|file| match file["matches"].as_array() {
                 Some(matches) => matches
                     .iter()
@@ -534,7 +567,7 @@ fn a_declaration_search_names_the_declaration_it_found() {
 /// the name names the declaration the one-literal search names, with the
 /// same extent: a regex, one term of several, a case-insensitive pattern,
 /// PCRE2, the head up to its brace, part of the name, with context lines.
-/// A hit on the keyword alone ends before the name and declares nothing.
+/// A hit on the head before the name (the keyword alone) declares it too.
 #[test]
 fn any_hit_covering_a_declarations_name_states_its_extent() {
     let dir = tempfile::tempdir().expect("fixture");
@@ -576,9 +609,14 @@ fn any_hit_covering_a_declarations_name_states_its_extent() {
     let both = named(json!({"matchString": ["fn alpha() {", "fn beta"]}));
     assert_eq!(both.len(), 2, "{both:?}");
     assert_eq!(both[1], literal[0], "{both:?}");
-    // The keyword alone ends before every name.
+    // The keyword alone heads each declaration on its line: it declares it.
     let keyword = named(json!({"matchString": ["fn"], "wholeWord": true}));
-    assert_eq!(keyword, [], "{keyword:?}");
+    assert!(keyword.contains(&literal[0]), "{keyword:?}");
+    assert_eq!(
+        keyword.len(),
+        THREE_FNS.matches("fn ").count(),
+        "{keyword:?}"
+    );
 }
 
 /// A guide whose sections nest: hits in an intro, a section, a subsection,

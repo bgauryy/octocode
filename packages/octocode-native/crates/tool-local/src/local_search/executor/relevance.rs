@@ -4,8 +4,8 @@
 //! ignore rules and limits are the search's; each candidate is read as a
 //! read serves it (redacted) and scored with BM25 over the words its
 //! identifiers and comments split into, length-normalized by bytes against
-//! the scope's mean. Same files, same order: the ranking keeps no index and
-//! sorts ties by path.
+//! the scope's mean. Same files, same order: the ranking keeps no index,
+//! only each text's word counts ([`WordCounts`]), and sorts ties by path.
 
 mod words;
 
@@ -24,15 +24,13 @@ use octocode_runtime_base::id::MAX_INPUT_ARRAY_ITEMS;
 use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::security::ContentSecurity;
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Lines a ranked file shows: those holding the most of the question's
 /// weight.
 const BEST_LINES: usize = 3;
-/// Files a page ranks when the request sends no `limit`.
-const PAGE_FILES: usize = 10;
 
 /// One candidate file, read and counted.
 struct Counted {
@@ -103,10 +101,13 @@ pub(super) fn execute(
         query,
         &json!({
             "view": "files",
-            "matchString": question,
+            "matchString": question
+                .iter()
+                .map(|word| words::spelled(&words::fold(word)).to_owned())
+                .collect::<Vec<_>>(),
             "caseMode": "insensitive",
             "sort": {"by": "path"},
-            "page": null,
+            "scanOffset": null,
             "snapshot": null,
             "limit": null,
         }),
@@ -254,7 +255,7 @@ impl<'a> Question<'a> {
     }
 
     /// `kept` (sorted order) in question order.
-    fn read(&self, kept: &WordCounts) -> Option<(Vec<u32>, Vec<(u32, u128)>)> {
+    fn read(&self, kept: &WordCounts) -> Option<Tally> {
         if kept.counts.len() != self.words.len() {
             return None;
         }
@@ -287,6 +288,10 @@ impl<'a> Question<'a> {
     }
 }
 
+/// One text's counts in question order: each word's count, and each line
+/// holding a word with its words as bits.
+type Tally = (Vec<u32>, Vec<(u32, u128)>);
+
 /// What reading one candidate found.
 enum Read {
     /// It holds a question word; `fresh` when this call counted it.
@@ -311,10 +316,12 @@ fn count_candidates(
     security: &ContentSecurity,
     cancel: &impl CancellationCheck,
 ) -> Result<Vec<Counted>, ToolError> {
+    // Words are matched by their fold: a question word and its plural are
+    // one word.
     let index = question
         .iter()
         .enumerate()
-        .map(|(at, word)| (word.as_str(), at))
+        .map(|(at, word)| (words::fold(word).into_owned(), at))
         .collect::<rustc_hash::FxHashMap<_, _>>();
     let files = &scan.parsed.files;
     let asked = Question::new(question);
@@ -335,7 +342,7 @@ fn count_candidates(
         let kept = reuse
             .then(|| {
                 COUNTS
-                    .get(&key, "", |kept| Arc::clone(kept))
+                    .get(&key, "", Arc::clone)
                     .or_else(|| saved?.load_counts(&key))
             })
             .flatten()
@@ -490,7 +497,7 @@ fn for_each_word(
         };
         lower.clear();
         lower.extend(spelled.chars().flat_map(char::to_lowercase));
-        visit(word, &lower);
+        visit(word, &words::fold(&lower));
     }
 }
 
@@ -563,7 +570,7 @@ fn identity(
         .map(|file| json!([file.counted.shown, hex::encode(file.counted.digest)]))
         .collect::<Vec<_>>();
     let digest = octocode_runtime_base::digest::json_sha256(&json!([
-        super::super::cursor::query_key(query, root, 0),
+        super::super::cursor::query_key(query, root),
         stats.files_searched,
         stats.bytes_searched,
         files,
@@ -583,41 +590,58 @@ fn settle(
     joined: &LocalSearchQuery,
 ) -> Result<LocalSearchResult, ToolError> {
     let total = ranked.len();
-    let per_page = local_search_query::limit(query)
-        .unwrap_or(PAGE_FILES)
+    let limit = local_search_query::limit(query)
+        .unwrap_or(usize::MAX)
         .max(1);
-    let total_pages = total.div_ceil(per_page).max(1);
-    let page = local_search_query::page(query).max(1);
-    let offset = octocode_engine::num::saturating_usize(page - 1).saturating_mul(per_page);
-    let shown = ranked
-        .iter()
-        .skip(offset)
-        .take(per_page)
-        .collect::<Vec<_>>();
+    let offset = local_search_query::scan_offset(query).map_or(0, |offset| offset as usize);
     let weights = word_weights(&ranked, question.len());
-    let mut files = Vec::with_capacity(shown.len());
-    for file in &shown {
+    // The page holds the ranked files from its offset that fit the call's
+    // budget as published (at least one) and `limit`: each file's row is
+    // built, priced with its path as the page names it, and kept while it
+    // fits.
+    let mut files = Vec::new();
+    let mut notes = Vec::new();
+    let mut used = 0usize;
+    for file in ranked.iter().skip(offset).take(limit) {
         cancel.check().map_err(ToolError::cancelled)?;
-        files.push(row(file, question, &weights, paths, security, query)?);
+        let mut shown = row(file, question, &weights, paths, security, query)?;
+        // Each best line names the declaration around it, as a hit does.
+        notes.extend(super::super::enclosing::annotate_enclosing(
+            std::slice::from_mut(&mut shown),
+            None,
+            output_root,
+            &|_| super::super::sources::Expected::Fresh,
+            super::super::verify::Outlines::new(),
+            security,
+            None,
+        ));
+        let chars = published_chars(&shown, output_root, paths);
+        if !files.is_empty() && used.saturating_add(chars) > scan.page_budget {
+            break;
+        }
+        used = used.saturating_add(chars);
+        files.push(shown);
     }
-    let total_pages = octocode_engine::num::saturating_u32(total_pages);
-    let snapshot = (total > 0
-        && (local_search_query::snapshot(query).is_some() || page < total_pages))
-        .then_some(identity.as_str());
-    let next = build_next(query, page, total_pages, snapshot)?;
-    let layout = Layout {
+    let mut layout = Layout {
         list: true,
         shown: Vec::new(),
-        total_pages,
-        total_items: octocode_engine::num::saturating_u32(total),
-        offset: offset.min(total),
-        length: shown.len(),
+        more: false,
+        total_items: 0,
+        offset: 0,
+        length: files.len(),
         row_unit: "files",
-        out_of_range: total > 0 && offset >= total,
+        out_of_range: false,
         merge_context: None,
-        pages: None,
         walk: None,
     };
+    layout.placed(offset, total);
+    let snapshot = (total > 0 && (local_search_query::snapshot(query).is_some() || layout.more))
+        .then_some(identity.as_str());
+    let next = build_next(
+        query,
+        layout.more.then_some(offset + layout.length),
+        snapshot,
+    )?;
     let expected = |_: &Path| super::super::sources::Expected::Fresh;
     let scope = PageScope {
         query,
@@ -638,7 +662,6 @@ fn settle(
         skipped: &scan.skipped,
         alternates: &alternates,
         total_files: ranked_files,
-        scope_totals: None,
     };
     let continuation_missing = next.is_none();
     let mut result = settle_row(
@@ -647,7 +670,7 @@ fn settle(
         Annotated {
             files,
             shown_redacted: 0,
-            notes: Vec::new(),
+            notes,
         },
         next,
         continuation_missing,
@@ -671,6 +694,35 @@ fn settle(
     super::super::leads::add_window_reads(&mut result);
     result.source_snapshot = Some(identity);
     Ok(result)
+}
+
+/// Chars `file`'s row adds to its page as published: its JSON with the
+/// path the page names it by (from the workspace), its declarations as
+/// outline strings and its best lines as hit strings (as the response
+/// stage writes them), and the comma after it.
+fn published_chars(file: &SearchFile, output_root: &Path, paths: &PathPolicy) -> usize {
+    use octocode_runtime_base::response::symbol_outline::{hit_text, outline_lines};
+    let absolute = output_root.join(&file.path);
+    let shown = paths
+        .workspace_relative(&absolute)
+        .unwrap_or_else(|| absolute.to_string_lossy().into_owned());
+    let mut row = serde_json::to_value(file).unwrap_or_default();
+    if let Some(Value::Array(declarations)) = row.get_mut("declarations") {
+        *declarations = outline_lines(declarations)
+            .into_iter()
+            .map(Value::String)
+            .collect();
+    }
+    if let Some(Value::Array(hits)) = row.get_mut("matches") {
+        for hit in hits.iter_mut() {
+            if let Some(text) = hit_text(hit) {
+                *hit = Value::String(text);
+            }
+        }
+    }
+    let chars = octocode_engine::json_size::utf16_units_or(&row, 0);
+    (chars + 1 + octocode_engine::json_size::string_body_units(&shown))
+        .saturating_sub(octocode_engine::json_size::string_body_units(&file.path))
 }
 
 /// Each question word's weight in a line: its rarity among the ranked
@@ -774,7 +826,7 @@ fn shown_line(
             if first.is_none()
                 && question
                     .iter()
-                    .position(|asked| asked == word)
+                    .position(|asked| words::fold(asked) == word)
                     .is_some_and(|at| (held & (1_u128 << at)) != 0)
             {
                 first = Some(span);
@@ -836,4 +888,19 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn fresh_counts_on_this_thread() -> usize {
     FRESH_COUNTS.with(std::cell::Cell::get)
+}
+
+/// Drop the counts this process keeps in memory of the texts under
+/// `root`, as a restart would: other tests' counts stay.
+#[cfg(test)]
+pub(crate) fn forget_counts_under(root: &Path) {
+    let root = root.display().to_string();
+    for key in COUNTS.contents().0 {
+        if key
+            .split_once('\u{0}')
+            .is_some_and(|(_, path)| path.starts_with(&root))
+        {
+            COUNTS.evict(&key);
+        }
+    }
 }

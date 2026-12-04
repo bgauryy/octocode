@@ -69,9 +69,6 @@ pub(crate) fn whole_word(q: &LocalSearchQuery) -> Option<bool> {
 pub(crate) fn default_excludes(q: &LocalSearchQuery) -> &Option<DefaultExcludes> {
     common!(q, default_excludes, default_excludes)
 }
-pub(crate) fn page(q: &LocalSearchQuery) -> u32 {
-    common!(q, page, saturating_u32(page.get()))
-}
 /// Rows per page (`limit`): hit rows in content and matchOnly views, files
 /// in the others; `None` cuts pages by the budget alone.
 pub(crate) fn limit(q: &LocalSearchQuery) -> Option<usize> {
@@ -88,8 +85,8 @@ pub(crate) fn max_depth(q: &LocalSearchQuery) -> Option<u32> {
         max_depth.map(|depth| saturating_u32(depth.get()).saturating_sub(1))
     )
 }
-/// Candidates, in walk order, the paused windows of a PCRE2 search searched
-/// (see [`super::window`]).
+/// Rows (files in list views) the pages before listed: where a ranked
+/// scan's page starts, and what a streamed walk's pages showed so far.
 pub(crate) fn scan_offset(q: &LocalSearchQuery) -> Option<u32> {
     common!(
         q,
@@ -98,7 +95,8 @@ pub(crate) fn scan_offset(q: &LocalSearchQuery) -> Option<u32> {
     )
 }
 /// Candidates, in walk order, before the first file a streamed page has not
-/// shown whole (see [`super::streamed`](super::executor::streamed)).
+/// shown whole (see [`super::streamed`](super::executor::streamed)), or
+/// that the paused windows of a PCRE2 search searched (see [`super::window`]).
 pub(crate) fn walk_offset(q: &LocalSearchQuery) -> Option<u32> {
     common!(
         q,

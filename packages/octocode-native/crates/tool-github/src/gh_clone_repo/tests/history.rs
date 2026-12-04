@@ -90,6 +90,7 @@ async fn a_diff_search_finds_the_commits_that_added_or_removed_a_string() {
     let mut row = json!({"operation": "diff", "owner": "fixture-owner", "repo": "fixture-repo",
         "matchString": ["needle"], "ref": "main", "limit": 1});
     let mut found = Vec::new();
+    let mut changes = Vec::new();
     let mut warnings = Vec::new();
     let mut pages = 0;
     let last = loop {
@@ -107,9 +108,11 @@ async fn a_diff_search_finds_the_commits_that_added_or_removed_a_string() {
             page["commitSha"], head,
             "every page reads the pinned commit"
         );
-        for commit in page["commits"].as_array().expect("rows") {
+        for at in 0..page["commits"].as_array().expect("rows").len() {
+            // A row is one line: its SHA, then each file's count change.
+            let commit = crate::gh_search_history::lines::parse::row(&page, "commits", at);
             found.push(commit["commitSha"].as_str().expect("sha").to_owned());
-            assert_eq!(commit["files"], json!(["src/a.rs"]), "{commit}");
+            changes.push(commit["files"].clone());
         }
         match page["next"]["nextPage"]["input"]["queries"][0].clone() {
             Value::Object(next) => {
@@ -124,6 +127,15 @@ async fn a_diff_search_finds_the_commits_that_added_or_removed_a_string() {
         }
     };
     assert_eq!(found, [removed, doubled, added], "newest first, each once");
+    // Each row says whether it removed or added the string, and where.
+    assert_eq!(
+        changes,
+        [
+            json!(["-1=src/a.rs"]),
+            json!(["+1=src/a.rs"]),
+            json!(["+1=src/a.rs"])
+        ]
+    );
     let walked: usize = git_output(&fixture.work, &["rev-list", "--count", "HEAD"])
         .trim()
         .parse()
@@ -165,7 +177,10 @@ async fn a_path_scope_searches_only_its_files() {
             "matchString": ["needle"], "ref": "main", "path": "src"}),
     )
     .await;
-    assert_eq!(page["commits"][0]["commitSha"], inside);
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&page, "commits", 0)["commitSha"],
+        inside
+    );
     assert_eq!(page["commits"].as_array().map(Vec::len), Some(1), "{page}");
     assert_eq!(page["searched"]["path"], "src");
     assert!(

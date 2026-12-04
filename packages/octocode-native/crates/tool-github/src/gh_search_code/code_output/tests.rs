@@ -202,6 +202,7 @@ fn shaped_files_retain_repository_and_commit_identity() {
                                 line_count: 1,
                                 declared: Vec::new(),
                                 redacted: 0,
+                                windowed: Vec::new(),
                             },
                         )
                     })

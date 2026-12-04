@@ -54,6 +54,49 @@ fn a_content_page_reads_only_the_files_its_page_needs() {
     assert!(out["next"].get("expandScan").is_none(), "{out}");
 }
 
+/// Page 1 of a large scope reads only the files its page needs, never the
+/// scope, and never a file again for a count: it states what it found so
+/// far (`pagination.total`, `countScope: loaded`) and how many files it
+/// read (`filesScanned`), and leads to the countMatches view of the same
+/// rule, the one call that counts every match.
+#[test]
+fn page_one_of_a_large_scope_reads_only_the_files_its_page_needs() {
+    let files = 800;
+    let root = hits(files, 3);
+    // The automatic page window of a reply.
+    let out = run_window(&root.0, query(&root, None), 8_000).expect("page 1");
+    let read = crate::ast_search::source::files_read_under(&root.0);
+    assert!(
+        read * 4 < files,
+        "{read} of {files} files read for page 1: {out}"
+    );
+    assert!(out.get("matchCount").is_none(), "no final count: {out}");
+    assert_eq!(out["pagination"]["countScope"], "loaded", "{out}");
+    let scanned = out["filesScanned"].as_u64().expect("files scanned so far");
+    assert!(scanned > 0 && scanned * 4 < files as u64, "{out}");
+    let count =
+        octocode_runtime_base::test_support::checks::related_call(&out, "astSearch", |input| {
+            input["queries"][0]["view"] == "countMatches"
+        });
+    let counted = run(&root.0, count["input"]["queries"][0].clone()).expect("count");
+    assert_eq!(counted["matchCount"], files * 3, "{counted}");
+    // The reply as served keeps both facts beside its evidence rows.
+    let served = octocode_runtime_base::test_support::published(
+        octocode_runtime_base::id::ToolId::AstSearch,
+        &out,
+    );
+    let data = &served["results"][0]["data"];
+    assert_eq!(data["filesScanned"], scanned, "{served}");
+    assert!(
+        data["related"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|call| call["input"]["queries"][0]["view"] == "countMatches"),
+        "{served}"
+    );
+}
+
 /// The window's last page leads on through `nextPage` to the next window,
 /// and walking every page reads each match of the scope exactly once, as
 /// the whole scan would list them.
@@ -202,9 +245,9 @@ fn a_file_a_window_ended_inside_stays_pinned_for_the_next_window() {
     assert_eq!(moved["errorCode"], "staleSnapshot", "{moved}");
 }
 
-/// Every page but the walk's last fills the response window, the first one
-/// too when the scan's census rides it: a window's pages are cut where the
-/// census is charged, so no short page sits between full ones.
+/// Every page within a window fills the response window as published (its
+/// rows, the declarations they name, the census on page 1); only the page a
+/// window's end cuts, and the walk's last, may be short.
 #[test]
 fn budget_filled_pages_stay_full_across_windows_with_a_census() {
     let root = hits(60, 4);
@@ -217,11 +260,16 @@ fn budget_filled_pages_stay_full_across_windows_with_a_census() {
     loop {
         let page = run_window(&root.0, next, 3000).expect("page");
         let rows = ast_rows(std::slice::from_ref(&page));
-        shown.push(rows.len());
-        seen.extend(rows);
+        seen.extend(rows.clone());
         let Some(call) = page["next"]["nextPage"]["input"]["queries"].get(0) else {
+            shown.push(rows.len());
             break;
         };
+        // A page the window's end cut short (the declarations its rows name
+        // cost more than the scan priced) is followed by the next window's.
+        if call.get("rowOffset").is_some() {
+            shown.push(rows.len());
+        }
         next = call.clone();
     }
     assert!(shown.len() >= 4, "{shown:?}");

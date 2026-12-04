@@ -35,9 +35,9 @@ impl PageRows<'_> {
     }
 
     /// Keep `rows`, rebuilt for a page of the file with row path `path`.
-    pub(super) fn keep(&self, path: &str, rows: Vec<MatchRow>) {
+    pub(super) fn keep(&self, path: &str, rows: Arc<Vec<MatchRow>>) {
         let bytes = weight(&rows);
-        ROWS.put(self.id(path), self.key.to_owned(), bytes, Arc::new(rows));
+        ROWS.put(self.id(path), self.key.to_owned(), bytes, rows);
     }
 }
 

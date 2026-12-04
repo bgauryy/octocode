@@ -1,6 +1,7 @@
 //! The pull-request metadata row of a summary read, and the slim header of a
 //! section read.
 use crate::gh_get_history_item::HistoryItemRequest;
+use crate::gh_get_history_item::sections::Section;
 use crate::gh_get_history_item::util::{clean_char_cut, nonzero, str_at, string};
 use crate::gh_shared::dates::{utc_date, utc_value};
 use octocode_runtime_base::response::result::remove_nulls;
@@ -142,12 +143,18 @@ pub(in crate::gh_get_history_item) fn pr_metadata(
         if later {
             fields.retain(|key, _| matches!(key.as_str(), "number" | "state" | "headCommitSha"));
         } else if !query.sections().is_empty() {
-            // A file list states how many files the pull request changes:
-            // a filter or a page shows fewer.
-            let lists_files = query.sections().lists_files();
-            fields.retain(|key, _| {
-                SECTION_HEADER.contains(&key.as_str()) || (lists_files && key == "changedFileCount")
-            });
+            // Each list the read asked for states how many entries the pull
+            // request holds on its first page: a filter or a page shows fewer,
+            // and the walk's later pages restate none.
+            let read = query.sections();
+            let counted = |key: &str| match key {
+                "changedFileCount" => read.lists_files(),
+                "commentsCount" => read.has(Section::Comments),
+                "reviewCommentsCount" => read.has(Section::ReviewComments),
+                "commitCount" => read.lists_commits(),
+                _ => false,
+            };
+            fields.retain(|key, _| SECTION_HEADER.contains(&key.as_str()) || counted(key));
         }
     }
     row

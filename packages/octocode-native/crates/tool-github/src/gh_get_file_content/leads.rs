@@ -135,7 +135,15 @@ pub(super) fn rewrite_continuations(
         let call = if continuation["kind"] == "continue" {
             Continuation::continued_input(ToolId::GhGetFileContent, json!({"queries": rows}))
         } else {
-            Continuation::related_input(ToolId::GhGetFileContent, json!({"queries": rows}))
+            let related =
+                Continuation::related_input(ToolId::GhGetFileContent, json!({"queries": rows}));
+            // A read the row needs stays needed: the response stage keeps
+            // only those on an evidence row.
+            if continuation[octocode_runtime_base::response::result::REQUIRED_KEY] == true {
+                related.required()
+            } else {
+                related
+            }
         };
         *continuation = call.build();
     }

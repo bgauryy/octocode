@@ -62,9 +62,15 @@ fn concurrent_requests_replace_serially_and_validation_fails_closed() {
         serde_json::from_value::<GhCloneRepoQuery>(invalid).is_err(),
         "the contract rejects a traversal owner"
     );
+    // A traversal path fails its own row before any clone: the batch's
+    // other rows still run.
+    let escaping = GhCloneRepoQuery {
+        paths: vec!["../escape".parse().expect("path")],
+        ..query()
+    };
     assert!(
-        rejects_sparse_path("../escape"),
-        "contract must reject sparse parent traversal before clone"
+        super::super::validate::validate_query(&escaping).is_err(),
+        "a sparse parent traversal is refused before clone"
     );
 }
 

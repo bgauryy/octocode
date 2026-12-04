@@ -200,7 +200,7 @@ async fn a_filtered_comment_walk_keeps_the_filter_and_repeats_nothing() {
         assert!(pages <= 30, "the walk ends");
         let out = read_with_budget(&server, query.clone(), Some(4_000)).await;
         seen.extend(ids(&out));
-        let Some(next) = out.pointer("/issues/0/next/comments/input") else {
+        let Some(next) = out.pointer("/issues/0/next/nextPage/input") else {
             break;
         };
         let normalized =

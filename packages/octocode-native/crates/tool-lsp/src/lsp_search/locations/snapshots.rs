@@ -44,6 +44,81 @@ pub(super) fn salted_snapshot(
     )
 }
 
+/// The prefix of a location walk's snapshot: the rows its later page has
+/// left to serve, before their digest (`rest-<count>:<digest>`).
+const REST: &str = "rest-";
+
+/// The snapshot a location walk's next page pins: the rows not yet served
+/// (`rest`, the answer's tail), counted and digested. An edit that changes
+/// only rows already served leaves the tail, and so the walk, as it was.
+fn rest_snapshot(query: &LspSearchQuery, kind: &str, rest: &[Value], salt: Option<&str>) -> String {
+    format!(
+        "{REST}{}:{}",
+        rest.len(),
+        salted_snapshot(query, kind, rest, salt)
+    )
+}
+
+/// Where a location page starts in `entries` (the whole sorted answer,
+/// priced `sizes`): page 1 at the first row; a later page where the tail
+/// its snapshot pinned starts, when that tail is unchanged (`None` when it
+/// changed: a stale walk). A later page without a snapshot pages the
+/// current answer by number.
+pub(super) fn rest_start(
+    query: &LspSearchQuery,
+    kind: &str,
+    entries: &[Value],
+    salt: Option<&str>,
+    budget: usize,
+    sizes: &[usize],
+) -> Option<usize> {
+    let page = lsp_search_query::page(query).unwrap_or(1);
+    if page <= 1 {
+        return Some(0);
+    }
+    let Some(pinned) = lsp_search_query::snapshot(query) else {
+        let (range, _, _) = page_window(page, &Pages::of(query, budget, sizes, ""));
+        return Some(range.start);
+    };
+    let (count, digest) = pinned.strip_prefix(REST)?.split_once(':')?;
+    let start = entries.len().checked_sub(count.parse::<usize>().ok()?)?;
+    (salted_snapshot(query, kind, &entries[start..], salt) == digest).then_some(start)
+}
+
+/// The page of `entries` from `start`: as many rows as its budget holds,
+/// its pagination over the whole answer, and the next page pinned to the
+/// rows it leaves ([`rest_snapshot`]).
+pub(super) fn rest_window(
+    query: &LspSearchQuery,
+    (kind, salt): (&str, Option<&str>),
+    entries: &[Value],
+    budget: usize,
+    sizes: &[usize],
+    start: usize,
+) -> (std::ops::Range<usize>, Value, Option<NextPage>) {
+    let page = lsp_search_query::page(query).unwrap_or(1).max(1);
+    let total = entries.len();
+    let start = start.min(total);
+    let cut = octocode_runtime_base::response::page_windows::select(
+        octocode_runtime_base::response::page_windows::Paging::of(
+            lsp_search_query::limit(query),
+            budget,
+        ),
+        &sizes[start..],
+        1,
+    );
+    let range = start + cut.range.start..start + cut.range.end;
+    let facts =
+        octocode_runtime_base::response::pages::PageFacts::counted(range.start, range.len(), total);
+    let next = (range.end < total).then(|| NextPage {
+        page: usize::try_from(page)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1),
+        snapshot: rest_snapshot(query, kind, &entries[range.end..], salt),
+    });
+    (range, facts.to_value(), next)
+}
+
 /// A later page whose `snapshot` no longer matches the current answer; a
 /// page without one pins nothing and pages the current answer.
 pub(in super::super) fn snapshot_mismatch(query: &LspSearchQuery, actual: &str) -> bool {
@@ -86,10 +161,12 @@ pub(in super::super) fn salted_items_payload(
     if kind == "documentSymbols" {
         return document_symbols_payload(query, &raw_items, budget);
     }
-    let snapshot = salted_snapshot(query, kind, &raw_items, salt);
-    if snapshot_mismatch(query, &snapshot) {
+    let sizes = sizes(&raw_items);
+    // A later page continues from the rows it has not yet served, when
+    // they are unchanged ([`rest_start`]): an answer now empty is stale.
+    let Some(start) = rest_start(query, kind, &raw_items, salt, budget, &sizes) else {
         return snapshot_changed(query);
-    }
+    };
     if raw_items.is_empty() {
         if kind == "diagnostics" {
             return empty(query, "noDiagnostics", None, true);
@@ -100,12 +177,9 @@ pub(in super::super) fn salted_items_payload(
             &format!("{} returned no results", lsp_search_query::operation(query)),
         );
     }
-    let sizes = sizes(&raw_items);
-    let (page, pagination, next_page) = paginate(
-        &raw_items,
-        lsp_search_query::page(query).unwrap_or(1),
-        &Pages::of(query, budget, &sizes, &snapshot),
-    );
+    let (range, pagination, next_page) =
+        rest_window(query, (kind, salt), &raw_items, budget, &sizes, start);
+    let page = raw_items[range].to_vec();
     let mut row = json!({
         "operation": lsp_search_query::operation(query),
         "matches": page,

@@ -39,19 +39,65 @@ pub(super) async fn traverse(
     pace: Pace,
     context: &RequestContext,
 ) -> Result<Walked, ProviderError> {
-    if let Some(traversal) = held_tree(provider, listing, context).await {
-        return Ok(Walked::Done(traversal));
-    }
     // Every listing, one level deep too, reads its directory's recursive
     // tree: one request either way, and every folder it lists then states
     // what it holds ([`folder_counts`]). A tree too large for one read is
-    // walked folder by folder.
-    let split = match recursive_tree(provider, listing, context).await? {
-        DeepTree::Read(traversal) => return Ok(Walked::Done(traversal)),
-        DeepTree::Truncated => true,
-        DeepTree::Unavailable => false,
+    // walked folder by folder, and read so once only ([`TRUNCATED`]): a
+    // later listing of it walks at once, as fast as a plain listing.
+    let split = match held_tree(provider, listing, context).await {
+        Held::Tree(traversal) => return Ok(Walked::Done(*traversal)),
+        Held::Truncated => true,
+        Held::Absent => match recursive_tree(provider, listing, context).await? {
+            DeepTree::Read(traversal) => return Ok(Walked::Done(*traversal)),
+            DeepTree::Truncated => true,
+            DeepTree::Unavailable => false,
+        },
     };
     walk_contents(provider, listing, split, pace, context).await
+}
+
+/// Recursive git trees GitHub answered truncated (or too large for one
+/// response), by their request URL (endpoint, repository and the commit or
+/// tree they name, so the fact never changes): a later read of one is known
+/// truncated with nothing sent or loaded, and the listing walks folder by
+/// folder at once. Only the fact is kept, never an entry.
+static TRUNCATED: octocode_tools_shared::page_memo::PageMemo<()> =
+    octocode_tools_shared::page_memo::PageMemo::reusable();
+
+/// The request URL of the recursive git tree `reference` of the listed
+/// repository: what [`TRUNCATED`] keys a tree by.
+fn recursive_tree_url(provider: &GitHubProvider, listing: &Listing<'_>, reference: &str) -> String {
+    provider
+        .transport
+        .endpoint()
+        .rest(&[
+            "repos",
+            listing.owner,
+            listing.repo,
+            "git",
+            "trees",
+            reference,
+        ])
+        .map_or_else(|_| String::new(), |url| format!("{url}?recursive=1"))
+}
+
+fn known_truncated(key: &str) -> bool {
+    !key.is_empty() && TRUNCATED.get(key, "", |_| ()).is_some()
+}
+
+fn remember_truncated(key: String) {
+    if !key.is_empty() {
+        TRUNCATED.put(key, String::new(), 0, ());
+    }
+}
+
+/// What the recursive trees already held say of a listing ([`held_tree`]).
+enum Held {
+    Tree(Box<Traversal>),
+    /// The listed directory's own recursive tree is truncated: walk it.
+    Truncated,
+    /// No held tree answers it.
+    Absent,
 }
 
 /// The listing from a whole recursive tree of the commit already held for
@@ -64,11 +110,17 @@ async fn held_tree(
     provider: &GitHubProvider,
     listing: &Listing<'_>,
     context: &RequestContext,
-) -> Option<Traversal> {
+) -> Held {
     let root = listing.root;
     let mut dir = root;
     loop {
-        if let Some(mut tree) = held_recursive_tree(provider, listing, dir, context).await {
+        let held = held_recursive_tree(provider, listing, dir, context).await;
+        if let HeldRead::Truncated = held
+            && dir == root
+        {
+            return Held::Truncated;
+        }
+        if let HeldRead::Whole(mut tree) = held {
             let rest = if dir.is_empty() {
                 root
             } else {
@@ -81,7 +133,7 @@ async fn held_tree(
                     .iter()
                     .any(|entry| entry.path == rest && entry.kind == "tree");
             if !holds_root {
-                return None;
+                return Held::Absent;
             }
             if !dir.is_empty() {
                 for entry in &mut tree.tree {
@@ -90,55 +142,72 @@ async fn held_tree(
             }
             let mut traversal = traversal_from_git_tree(tree, listing);
             traversal.whole.insert(root.to_owned());
-            return Some(traversal);
+            return Held::Tree(Box::new(traversal));
         }
         if dir.is_empty() {
-            return None;
+            return Held::Absent;
         }
         dir = dir.rsplit_once('/').map_or("", |(parent, _)| parent);
     }
 }
 
+/// What a held recursive tree of one folder says ([`held_recursive_tree`]).
+enum HeldRead {
+    Whole(octocode_github::TreeResponse),
+    Truncated,
+    Absent,
+}
+
 /// The whole recursive tree of `dir` at the listed commit when an answer
-/// to that read is held and needs no asking; `None` otherwise, with nothing
-/// sent.
+/// to that read is held and needs no asking, or that it is truncated;
+/// otherwise `Absent`, with nothing sent. A tree known truncated
+/// ([`TRUNCATED`]) is not loaded again.
 async fn held_recursive_tree(
     provider: &GitHubProvider,
     listing: &Listing<'_>,
     dir: &str,
     context: &RequestContext,
-) -> Option<octocode_github::TreeResponse> {
+) -> HeldRead {
     let reference = if dir.is_empty() {
         listing.branch.to_owned()
     } else {
         format!("{}:{dir}", listing.branch)
     };
-    let mut url = provider
-        .transport
-        .endpoint()
-        .rest(&[
-            "repos",
-            listing.owner,
-            listing.repo,
-            "git",
-            "trees",
-            &reference,
-        ])
-        .ok()?;
+    let key = recursive_tree_url(provider, listing, &reference);
+    if known_truncated(&key) {
+        return HeldRead::Truncated;
+    }
+    let Ok(mut url) = provider.transport.endpoint().rest(&[
+        "repos",
+        listing.owner,
+        listing.repo,
+        "git",
+        "trees",
+        &reference,
+    ]) else {
+        return HeldRead::Absent;
+    };
     url.query_pairs_mut().append_pair("recursive", "1");
     let spec = octocode_github::RequestSpec::get(url);
     if !provider.transport.answers_unasked(&spec, context) {
-        return None;
+        return HeldRead::Absent;
     }
-    let page = provider.transport.execute(spec, context).await.ok()?;
-    serde_json::from_slice::<octocode_github::TreeResponse>(&page.body)
-        .ok()
-        .filter(|tree| !tree.truncated)
+    let Ok(page) = provider.transport.execute(spec, context).await else {
+        return HeldRead::Absent;
+    };
+    match serde_json::from_slice::<octocode_github::TreeResponse>(&page.body) {
+        Ok(tree) if tree.truncated => {
+            remember_truncated(key);
+            HeldRead::Truncated
+        }
+        Ok(tree) => HeldRead::Whole(tree),
+        Err(_) => HeldRead::Absent,
+    }
 }
 
 /// What one recursive git tree read answered.
 pub(super) enum DeepTree {
-    Read(Traversal),
+    Read(Box<Traversal>),
     /// Past GitHub's recursive-tree limit, or past what one response may
     /// hold: smaller subtrees still read whole.
     Truncated,
@@ -172,7 +241,7 @@ pub(super) async fn recursive_tree(
                 }
                 let mut traversal = traversal_from_git_tree(tree, listing);
                 traversal.whole.insert(root.to_owned());
-                DeepTree::Read(traversal)
+                DeepTree::Read(Box::new(traversal))
             }
             TreeRead::Truncated => DeepTree::Truncated,
             TreeRead::Unavailable => DeepTree::Unavailable,
@@ -228,8 +297,32 @@ enum TreeRead {
     Unavailable,
 }
 
-/// Read the git tree, preserving truncation and access failures.
+/// Read the git tree, preserving truncation and access failures. A
+/// recursive tree known truncated ([`TRUNCATED`]) is not read again, and
+/// one read truncated is remembered.
 async fn fetch_tree(
+    provider: &GitHubProvider,
+    listing: &Listing<'_>,
+    reference: &str,
+    recursive: bool,
+    context: &RequestContext,
+) -> Result<TreeRead, ProviderError> {
+    let key = if recursive {
+        recursive_tree_url(provider, listing, reference)
+    } else {
+        String::new()
+    };
+    if known_truncated(&key) {
+        return Ok(TreeRead::Truncated);
+    }
+    let read = fetch_tree_unkept(provider, listing, reference, recursive, context).await;
+    if let Ok(TreeRead::Truncated) = read {
+        remember_truncated(key);
+    }
+    read
+}
+
+async fn fetch_tree_unkept(
     provider: &GitHubProvider,
     listing: &Listing<'_>,
     reference: &str,

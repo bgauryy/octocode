@@ -92,6 +92,25 @@ fn settle() {
 }
 
 /// A continuation of `request` cut from the stored scan it took before
+/// Every page's query of `request`'s walk under `window`, page 1 first:
+/// each later one the `next.nextPage` of the page before.
+fn page_queries(
+    request: &LocalSearchQuery,
+    policy: &PathPolicy,
+    security: &ContentSecurity,
+    window: Option<usize>,
+) -> Vec<LocalSearchQuery> {
+    let mut queries = vec![request.clone()];
+    loop {
+        let last = queries.last().expect("page 1");
+        let page = search_in(last, policy, security, window).expect("a page of the walk");
+        match crate::test_support::next_page(&page) {
+            Some(next) => queries.push(next),
+            None => return queries,
+        }
+    }
+}
+
 /// `between` ran. The stored walk's proof held when the page took the scan,
 /// so `between` changes the tree in the window no stamp closes: after the
 /// proof, before the page reads or shows a file. What the page checks then
@@ -114,7 +133,7 @@ fn stored_page_after(
         request,
         (policy, security),
         &NeverCancel,
-        (scan, None),
+        scan,
         &alternates,
     )
 }
@@ -240,7 +259,8 @@ fn walk_search(
 /// rows.
 fn row_ids(body: &serde_json::Value) -> Vec<String> {
     let mut ids = Vec::new();
-    for file in body["files"].as_array().into_iter().flatten() {
+    let body = crate::test_support::hit_objects(body);
+    for file in crate::test_support::flat_files(&body["files"]) {
         let path = file["path"].as_str().expect("path");
         match file["matches"].as_array() {
             Some(rows) => ids.extend(
@@ -266,11 +286,15 @@ fn related_calls(
 }
 
 /// Guidance by row type: a row that returns evidence states no hint and
-/// offers no related call; what to read next is written from its rows.
+/// offers no related call; what to read next is written from its rows. A
+/// walk's page that does not hold its totals offers one: the count of the
+/// whole scope.
 fn assert_evidence_row_guides_nothing(row: &serde_json::Value) {
     assert!(row.get("hints").is_none(), "an evidence row hints: {row}");
     assert!(
-        related_calls(row).is_empty(),
+        related_calls(row).iter().all(|lead| {
+            lead.query["queries"][0]["view"] == "countMatches" && row.get("matchCount").is_none()
+        }),
         "an evidence row offers a related call: {row}"
     );
 }

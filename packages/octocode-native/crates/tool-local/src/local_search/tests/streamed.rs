@@ -103,17 +103,22 @@ fn page_one_reads_only_what_its_page_needs() {
         let page = first_page(root.path(), serde_json::json!({"view": view}), Some(2500));
         let searched = crate::local_search::executor::streamed::searched_on_this_thread() - before;
         assert!(searched >= 1, "{view}: {page}");
-        // 401 files hold hits; a page of this budget needs a small part.
-        assert!(searched < 100, "{view}: page one read {searched} files");
+        // 401 files hold hits; page one reads the files it lists and the
+        // one that ends it.
+        let listed = crate::test_support::flat_files(&page["files"]).len();
+        assert!(
+            searched <= listed as u64 + 1,
+            "{view}: page one read {searched} files to list {listed}"
+        );
         assert_eq!(page["pagination"]["hasMore"], true, "{view}: {page}");
     }
 }
 
-/// Page 1 of a walk that goes on states the scope's totals, as a count of
-/// the whole scope states them: the walk reads only what its page needs,
-/// and one count reads the rest.
+/// Page 1 of a walk that goes on states what it read, not the scope's
+/// totals: the walk reads only what its page needs, and the count of the
+/// whole scope is the call it offers.
 #[test]
-fn page_one_of_a_walk_states_the_scopes_totals() {
+fn page_one_of_a_walk_offers_the_scopes_count() {
     let root = fixture(400);
     let count = first_page(
         root.path(),
@@ -123,15 +128,26 @@ fn page_one_of_a_walk_states_the_scopes_totals() {
     for view in ["content", "matchOnly", "files"] {
         let page = first_page(root.path(), serde_json::json!({"view": view}), Some(2500));
         assert_eq!(page["pagination"]["hasMore"], true, "{view}: {page}");
-        for total in [
-            "matchCount",
-            "matchedLineCount",
-            "matchedFiles",
-            "filesScanned",
-        ] {
-            assert_eq!(page[total], count[total], "{view} {total}: {page}");
+        // Page 1 states what it read, never a count of the files it did
+        // not reach; the whole-scope count is the call it offers.
+        for total in ["matchCount", "matchedLineCount", "matchedFiles"] {
+            assert!(page.get(total).is_none(), "{view} {total}: {page}");
         }
-        assert!(page["matchCount"].as_u64().is_some(), "{view}: {page}");
+        let offered = page["related"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(
+                page["next"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|calls| calls.values()),
+            )
+            .map(|call| call["input"]["queries"][0].clone())
+            .find(|query| query["view"] == "countMatches")
+            .expect("the whole-scope count");
+        assert!(offered.get("snapshot").is_none(), "{view}: {offered}");
+        assert!(count["matchCount"].as_u64().is_some(), "{count}");
     }
 }
 
@@ -187,13 +203,13 @@ fn totals_are_floors_until_the_last_page() {
             // 121 files, two hit lines each.
             assert_eq!(paging["total"], 242, "{page}");
         }
-        if 0 < index && index < last {
+        if index < last {
             for name in unseen {
                 assert!(page.get(name).is_none(), "{name} on page {index}: {page}");
             }
         } else {
-            // Page 1 and the last page state the scope's totals: 121
-            // files, each with two hit lines and three occurrences.
+            // The last page states the walk's totals: 121 files, each with
+            // two hit lines and three occurrences.
             assert_eq!(page["matchCount"], 363, "{page}");
             assert_eq!(page["matchedLineCount"], 242, "{page}");
             assert_eq!(page["matchedFiles"], 121, "{page}");
@@ -569,7 +585,7 @@ fn the_last_page_counts_each_searched_file_once() {
         };
         fs::write(dir.join(format!("f{file:04}.ts")), text).expect("file");
     }
-    for window in [None, Some(4_000), Some(9_000)] {
+    for window in [Some(2_500), Some(4_000), Some(9_000)] {
         for view in ["content", "matchOnly", "files", "filesWithout"] {
             let (_, pages) = walk_search(root.path(), start(root.path(), view), window);
             if matches!(view, "content" | "matchOnly") {
@@ -615,7 +631,7 @@ fn a_walk_searches_again_only_the_file_each_cut_stands_in() {
         };
         fs::write(dir.join(format!("f{file:04}.ts")), text).expect("file");
     }
-    for window in [None, Some(4_000), Some(9_000)] {
+    for window in [Some(2_500), Some(4_000), Some(9_000)] {
         for view in ["content", "matchOnly", "files", "filesWithout"] {
             let before = crate::local_search::executor::streamed::searched_on_this_thread();
             let (_, pages) = walk_search(root.path(), start(root.path(), view), window);

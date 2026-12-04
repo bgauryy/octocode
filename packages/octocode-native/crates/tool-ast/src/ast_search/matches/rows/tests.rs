@@ -1,17 +1,5 @@
 use super::*;
 
-#[test]
-fn a_capture_is_inside_a_span_by_position_not_by_text() {
-    let call = ((1, 0), (1, 10)); // `add(1, 1)`
-    assert!(within(call, ((1, 4), (1, 5))));
-    assert!(within(call, ((1, 7), (1, 8))), "equal text, other place");
-    assert!(within(call, call));
-    assert!(!within(call, ((1, 4), (1, 11))), "ends past the span");
-    assert!(!within(call, ((2, 0), (2, 1))), "a later line");
-    assert!(within(((1, 5), (3, 2)), ((2, 0), (2, 40))), "inner lines");
-    assert!(!within(((1, 5), (3, 2)), ((1, 4), (1, 6))), "starts before");
-}
-
 fn diagnostic(code: &str) -> StructuralDiagnostic {
     StructuralDiagnostic {
         code: code.to_owned(),

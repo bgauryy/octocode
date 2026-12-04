@@ -83,6 +83,9 @@ struct Layout<'a> {
     /// Empty lines inside a window are left out ([`EMPTY_LINE`]), except the
     /// matched ones listed here (sorted); `None`: every line is shown.
     blanks: Option<&'a [u64]>,
+    /// Every line of the source ends in `\r\n` ([`CRLF`]): each row shows
+    /// its line without the `\r`, and a `\r\n` line alone is empty.
+    crlf: bool,
 }
 
 /// One published piece of a numbered read.
@@ -91,6 +94,9 @@ enum Row<'a> {
     Gap,
     /// A source line behind its gutter.
     Numbered(u64, &'a str),
+    /// A source line behind its gutter whose `\r\n` ending shows as `\n`:
+    /// the text before the ending.
+    Unreturned(u64, &'a str),
     /// The continued piece of a line that opened on an earlier page.
     Bare(&'a str),
 }
@@ -99,6 +105,11 @@ enum Row<'a> {
 /// window of a numbered read stands for. A line of whitespace, or one
 /// ending in `\r\n`, is not empty and is always shown.
 pub const EMPTY_LINE: &str = "\n";
+
+/// The key under which a reader marks a line read of a source whose every
+/// line ends in `\r\n`: numbering shows each row without its `\r` (the
+/// reader states the line ending once). The key is never published.
+pub const CRLF: &str = "crlf";
 
 /// Walk `content` as the numbered rows of `ranges`,
 /// handing each published row to `emit`. `None` when the content does not
@@ -152,13 +163,20 @@ fn walk_rows<'a>(
                 return None;
             }
             let interior = line != start && line != end;
-            let blank = layout.blanks.is_some_and(|matched| {
-                interior && record == EMPTY_LINE && matched.binary_search(&line).is_err()
-            });
+            let body = record
+                .strip_suffix("\r\n")
+                .filter(|_| layout.crlf && layout.blanks.is_some());
+            let empty = record == EMPTY_LINE || body.is_some_and(str::is_empty);
+            let blank = layout
+                .blanks
+                .is_some_and(|matched| interior && empty && matched.binary_search(&line).is_err());
             if layout.continues && index == 0 {
                 emit(Row::Bare(record));
             } else if !blank {
-                emit(Row::Numbered(line, record));
+                emit(match body {
+                    Some(body) => Row::Unreturned(line, body),
+                    None => Row::Numbered(line, record),
+                });
             }
             index += 1;
         }
@@ -175,6 +193,10 @@ fn number_lines_with_order(
     walk_rows(content, ranges, layout, |row| match row {
         Row::Gap => output.push_str(GAP),
         Row::Numbered(line, record) => push_numbered(&mut output, line, record),
+        Row::Unreturned(line, body) => {
+            push_numbered(&mut output, line, body);
+            output.push('\n');
+        }
         Row::Bare(record) => output.push_str(record),
     })?;
     Some(output)
@@ -289,6 +311,9 @@ struct FileRow {
     matched: Option<Vec<u64>>,
     reordered: bool,
     continues: bool,
+    /// The reader marked the source's lines as all ending in `\r\n`
+    /// ([`CRLF`]).
+    crlf: bool,
 }
 
 impl FileRow {
@@ -328,6 +353,7 @@ impl FileRow {
             matched,
             reordered,
             continues: continues.is_some(),
+            crlf: map.get(CRLF) == Some(&Value::Bool(true)),
         })
     }
 
@@ -336,6 +362,7 @@ impl FileRow {
             reordered: self.reordered,
             continues: self.continues,
             blanks: self.matched.as_deref(),
+            crlf: self.crlf,
         }
     }
 }
@@ -436,6 +463,9 @@ fn measure_numbered_lines(
         units = units.saturating_add(match row {
             Row::Gap => gap_units,
             Row::Numbered(line, record) => row_units(line, record),
+            Row::Unreturned(line, body) => {
+                row_units(line, body).saturating_add(string_body_units(EMPTY_LINE))
+            }
             Row::Bare(record) => string_body_units(record),
         });
     })?;
@@ -479,9 +509,11 @@ pub(crate) fn number_read_row(data: &mut Value) {
     let outline = data
         .as_object_mut()
         .and_then(|map| map.shift_remove(OUTLINE));
-    if (number_file_row(data) || gutter_numbered(data))
-        && let Some(map) = data.as_object_mut()
-    {
+    let numbered = number_file_row(data) || gutter_numbered(data);
+    if let Some(map) = data.as_object_mut() {
+        map.shift_remove(CRLF);
+    }
+    if numbered && let Some(map) = data.as_object_mut() {
         // The gutter states the first, last and every returned
         // line, so the window fields repeat it.
         for key in ["startLine", "endLine", "returnedLines"] {

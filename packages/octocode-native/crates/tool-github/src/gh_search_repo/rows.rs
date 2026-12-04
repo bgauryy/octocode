@@ -4,14 +4,9 @@ use octocode_github::{ProviderError, ProviderErrorKind};
 use octocode_runtime_base::response::result::remove_null_fields;
 use serde_json::{Value, json};
 
-/// A repository timestamp as its UTC day; text too short to name one
-/// passes through.
-pub(super) fn date(value: Option<String>) -> Option<String> {
-    value.map(|v| crate::gh_shared::dates::utc_day(&v).unwrap_or(v))
-}
-
-/// A repository timestamp whole, in UTC: rows ordered by it are told apart
-/// within a day.
+/// A repository timestamp whole, in UTC, one form for every date of a row:
+/// rows ordered by it are told apart within a day, and a `createdAt` bound
+/// copied from it splits a search at that second.
 fn instant(value: Option<String>) -> Option<String> {
     value.map(|at| crate::gh_shared::dates::utc_date(Some(&at)))
 }
@@ -60,9 +55,9 @@ fn stated_visibility(visibility: &str, private: Option<bool>) -> Option<&str> {
 /// One repository row, whole: `owner` and `repo`, `defaultBranch`, stars,
 /// language, license, dates, the description, forks, `visibility` when not
 /// public, its topics (query matches first), its homepage, open issue count
-/// and size. `pushedAt` and `updatedAt` are whole timestamps: an owner
-/// listing is in push order to the second, while a search sorted by
-/// `updatedAt` keeps GitHub's own order, which need not follow either. What
+/// and size. Every date is a whole timestamp: an owner listing is in push
+/// order to the second, while a search sorted by `updatedAt` keeps GitHub's
+/// own order, which need not follow either. What
 /// a default row keeps of it, and what a `fields` pick names back, is the
 /// caller's ([`super::LISTED_DETAIL`], [`super::EXACT_DETAIL`]).
 pub(super) fn repository_row(
@@ -94,7 +89,7 @@ pub(super) fn repository_row(
         "language": item.language,
         "license": item.license.and_then(|license| license.spdx_id),
         "pushedAt": instant(item.pushed_at),
-        "createdAt": date(item.created_at),
+        "createdAt": instant(item.created_at),
         "description": item.description,
     });
     // A mark rides a row only when set (and a visibility only when not

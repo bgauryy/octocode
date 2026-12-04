@@ -125,10 +125,8 @@ fn the_cfg_test_attribute_line_belongs_to_its_item() {
 
 /// The listed paths of a files or files-without view, sorted.
 fn listed(body: &serde_json::Value) -> Vec<String> {
-    let mut paths = body["files"]
-        .as_array()
+    let mut paths = crate::test_support::flat_files(&body["files"])
         .into_iter()
-        .flatten()
         .map(|file| file["path"].as_str().expect("path").to_owned())
         .collect::<Vec<_>>();
     paths.sort();
@@ -266,7 +264,7 @@ fn a_scoped_search_follows_a_parent_outside_its_root() {
                 "{test_code} {scope}: what the verdicts read proves them"
             );
             let next = ls_query(
-                serde_json::json!({"snapshot": snapshot, "page": 2}),
+                serde_json::json!({"snapshot": snapshot, "scanOffset": 1}),
                 Some(&request),
             );
             search_in(&next, &policy, &security, Some(6_000)).expect("page 2");
@@ -306,7 +304,7 @@ fn a_search_with_no_test_code_filter_keeps_its_scan() {
             "{test_code:?}"
         );
         let next = ls_query(
-            serde_json::json!({"snapshot": snapshot, "page": 2}),
+            serde_json::json!({"snapshot": snapshot, "scanOffset": 1}),
             Some(&request),
         );
         search_in(&next, &policy, &security, Some(6_000)).expect("page 2");
@@ -323,17 +321,11 @@ fn a_scoped_search_follows_a_file_that_appears_and_mounts_it() {
     module_beside_its_parent(root.path(), GATED);
     let (policy, security) = policy_for(root.path());
     let request = ls_query(
-        serde_json::json!({"path": root.path().join("src/sub/a.rs").to_string_lossy(), "matchString": ["needle"], "testCode": "only"}),
+        serde_json::json!({"path": root.path().join("src/sub/a.rs").to_string_lossy(), "matchString": ["needle"], "testCode": "only", "sort": {"by": "path", "order": "asc"}}),
         None,
     );
-    let snapshot = search_in(&request, &policy, &security, Some(6_000))
-        .expect("page 1")
-        .source_snapshot
-        .expect("snapshot");
-    let next = ls_query(
-        serde_json::json!({"snapshot": snapshot, "page": 2}),
-        Some(&request),
-    );
+    let first = search_in(&request, &policy, &security, Some(6_000)).expect("page 1");
+    let next = crate::test_support::next_page(&first).expect("page 2");
     search_in(&next, &policy, &security, Some(6_000)).expect("page 2");
     fs::write(
         root.path().join("src/main.rs"),
@@ -357,17 +349,11 @@ fn a_new_test_only_mount_leaves_a_production_module_current() {
     module_beside_its_parent(root.path(), OPEN);
     let (policy, security) = policy_for(root.path());
     let request = ls_query(
-        serde_json::json!({"path": root.path().join("src/sub/a.rs").to_string_lossy(), "matchString": ["needle"], "testCode": "exclude"}),
+        serde_json::json!({"path": root.path().join("src/sub/a.rs").to_string_lossy(), "matchString": ["needle"], "testCode": "exclude", "sort": {"by": "path", "order": "asc"}}),
         None,
     );
-    let snapshot = search_in(&request, &policy, &security, Some(6_000))
-        .expect("page 1")
-        .source_snapshot
-        .expect("snapshot");
-    let next = ls_query(
-        serde_json::json!({"snapshot": snapshot, "page": 2}),
-        Some(&request),
-    );
+    let first = search_in(&request, &policy, &security, Some(6_000)).expect("page 1");
+    let next = crate::test_support::next_page(&first).expect("page 2");
     search_in(&next, &policy, &security, Some(6_000)).expect("page 2");
     fs::write(
         root.path().join("src/sub/added.rs"),

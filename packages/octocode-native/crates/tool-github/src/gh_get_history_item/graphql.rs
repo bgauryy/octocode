@@ -64,7 +64,9 @@ impl GraphqlWants {
         let everyone = gh_get_history_item_query::bots(query);
         Self {
             body: wants.has(Section::Body),
+            // GraphQL file nodes carry no patch, which hunk headers are read from.
             files: wants.lists_files()
+                && !wants.has(Section::Hunks)
                 && unmatched
                 && !gh_get_history_item_query::has_file_filter(&query.query),
             discussion: wants.has(Section::Comments) && unmatched && everyone,

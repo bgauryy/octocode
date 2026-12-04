@@ -98,8 +98,12 @@ impl Found<'_> {
         })
     }
 
+    /// Whether this page opens its search: a traversal walk's every page
+    /// (each states what its own part of the walk met), a ranked scan's
+    /// page at row offset 0.
     pub(super) fn first_page(&self) -> bool {
-        local_search_query::page(self.query).max(1) == 1
+        super::executor::streamed::streams(self.query)
+            || local_search_query::scan_offset(self.query).is_none_or(|offset| offset == 0)
     }
 }
 

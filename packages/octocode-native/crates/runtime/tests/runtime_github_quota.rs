@@ -628,14 +628,10 @@ async fn file_rows_disclose_the_batch_warm_ups_cooldown_wait() {
 /// Results each extension's mock code search holds.
 const CODE_RESULTS: usize = 12;
 
-/// The `per_page` of the third page's read in a `limit: 4` walk over two
-/// extensions (two results each a page): twice a page.
-const DOUBLED_PAGE: &str = "4";
-
-/// A mock code search per extension that reports the quota GitHub would: the
-/// first pages at a small `limit` leave plenty, then on the provider page the
-/// walk doubles to (`DOUBLED_PAGE` results) `rs` leaves one search, `ts` spends
-/// the last, and the reset is an hour away.
+/// A mock code search per extension that reports the quota GitHub would:
+/// `rs` leaves one search, `ts` spends the last, and the reset is an hour
+/// away. A `limit: 4` walk's first page reads each extension's one provider
+/// page, which holds every later page of the walk.
 fn quota_spent_code_search(server_reset: u64) -> impl Fn(&str) -> Mock {
     move |extension: &str| {
         struct Quota(
@@ -645,14 +641,10 @@ fn quota_spent_code_search(server_reset: u64) -> impl Fn(&str) -> Mock {
         );
         impl wiremock::Respond for Quota {
             fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
-                let whole = request
-                    .url
-                    .query_pairs()
-                    .any(|(key, value)| key == "per_page" && value == DOUBLED_PAGE);
                 self.2
                     .respond(request)
                     .insert_header("x-ratelimit-limit", "10")
-                    .insert_header("x-ratelimit-remaining", if whole { self.0 } else { "9" })
+                    .insert_header("x-ratelimit-remaining", self.0)
                     .insert_header("x-ratelimit-reset", self.1.to_string().as_str())
                     .insert_header("x-ratelimit-resource", "code_search")
             }
@@ -677,9 +669,10 @@ fn quota_spent_code_search(server_reset: u64) -> impl Fn(&str) -> Mock {
 }
 
 /// A continuation whose searches its journal answers needs no quota: with the
-/// code-search quota spent and its reset past the request deadline, page 4 of
-/// a multi-extension walk (read from the pages page 3 recorded) is served,
-/// while a fresh search in the same state is refused before it is sent.
+/// code-search quota spent and its reset past the request deadline, the later
+/// pages of a multi-extension walk (read from the provider pages page 1
+/// recorded) are served with nothing sent, while a fresh search in the same
+/// state is refused before it is sent.
 #[tokio::test]
 async fn a_continuation_the_journal_answers_is_not_refused_for_a_spent_quota() {
     let server = MockServer::builder().start().await;
@@ -720,24 +713,25 @@ async fn a_continuation_the_journal_answers_is_not_refused_for_a_spent_quota() {
     let data = row_data(&first);
     let next = first.structured_content["next"]["input"].clone();
     assert!(next.is_object(), "page 1 offers page 2: {data}");
-    let second = call(&runtime, "ghSearchCode", next).await.expect("page 2");
-    let data = row_data(&second);
-    let next = second.structured_content["next"]["input"].clone();
-    assert!(next.is_object(), "page 2 offers page 3: {data}");
-    // Page 3 reads the provider page the walk doubles to, which holds page 4
-    // too; its answers report the quota spent.
-    let third = call(&runtime, "ghSearchCode", next).await.expect("page 3");
-    let data = row_data(&third);
-    let next = third.structured_content["next"]["input"].clone();
-    assert!(next.is_object(), "page 3 offers page 4: {data}");
+    // Page 1's answers reported the quota spent.
     let sent = server.received_requests().await.expect("recorded").len();
-    let fourth = call(&runtime, "ghSearchCode", next).await.expect("page 4");
-    let data = row_data(&fourth);
-    assert!(data["files"].is_array(), "page 4 is served: {data}");
+    let mut next = next;
+    for page in 2..=4 {
+        let later = call(&runtime, "ghSearchCode", next)
+            .await
+            .expect("later page");
+        let data = row_data(&later);
+        assert!(data["files"].is_array(), "page {page} is served: {data}");
+        next = later.structured_content["next"]["input"].clone();
+        assert!(
+            page == 4 || next.is_object(),
+            "page {page} offers more: {data}"
+        );
+    }
     assert_eq!(
         server.received_requests().await.expect("recorded").len(),
         sent,
-        "the journal answered page 4: nothing was sent"
+        "the journal answered the later pages: nothing was sent"
     );
     let fresh = call(
         &runtime,

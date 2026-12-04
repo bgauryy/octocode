@@ -112,7 +112,7 @@ pub async fn run(
             if error.reason == Some(octocode_github::ProviderErrorReason::SearchWindowExceeded) =>
         {
             let window_last = SearchWindow::PageEnd.last_page(per_search(query, limit(query)));
-            let first = search_page(provider, query, 1, limit(query), context, withholds)
+            let first = search_page(provider, query, 1, limit(query), context, withholds, None)
                 .await
                 .ok();
             let last = first
@@ -226,6 +226,19 @@ fn with_file_read(
     failure
 }
 
+/// A `ref` that did not resolve, named as what it was looked up as (GitHub
+/// answers "No commit found for SHA" for a branch name too), as
+/// ghGetFileContent and ghStructure name it.
+fn missing_ref(error: &ProviderError, owner: &str, repo: &str, reference: &str) -> ProviderError {
+    let mut missing = ProviderError::new(
+        octocode_github::ProviderErrorKind::NotFound,
+        format!("Branch, tag, or SHA not found for {owner}/{repo}: \"{reference}\""),
+    )
+    .with_reason(octocode_github::ProviderErrorReason::RefNotFound);
+    missing.status = error.status;
+    missing
+}
+
 /// Files per merged page: the query's `limit`, its contract default when
 /// omitted.
 fn limit(query: &GhSearchCodeQuery) -> usize {
@@ -287,13 +300,23 @@ async fn execute_within(
     let current = saturating_usize(query.page.get());
     let per = limit(query);
     SearchWindow::PageEnd.reject(current, per_search(query, per))?;
-    // A ref search's lines are read at the ref's commit, which does not
-    // depend on the hits: resolve it during the index search, not after.
-    let (data, commit) = futures_util::future::join(
-        search_page(provider, query, current, per, context, withholds),
-        code_output::line_commit(provider, query, context),
-    )
-    .await;
+    // A ref search's lines are read at the ref's commit. It resolves before
+    // the index search is sent: a ref that names no branch, tag or commit
+    // fails the row with no code search spent or waited for.
+    let commit = code_output::line_commit(provider, query, context).await;
+    if let (Some(Err(error)), Some(repo), Some(reference)) = (
+        commit.as_ref(),
+        query.repo.as_deref(),
+        code_output::requested_ref(query),
+    ) && error.reason == Some(octocode_github::ProviderErrorReason::RefNotFound)
+    {
+        return Err(missing_ref(error, &query.owner, repo, reference));
+    }
+    let pinned = match &commit {
+        Some(Ok(sha)) => Some(sha.as_str()),
+        _ => None,
+    };
+    let data = search_page(provider, query, current, per, context, withholds, pinned).await;
     // GitHub code search does not follow renames: a scoped search a rename
     // could explain reruns once against the canonical name. The metadata
     // that check read also answers the empty page's scope check.
@@ -473,8 +496,9 @@ async fn execute_within(
 /// What a `fields` pick always keeps of a code row: its identity (path, and
 /// repository) and the facts that qualify its lines
 /// (where else the same evidence sits, how many hits exist, whether the
-/// lines were read at the ref, the commit they were read at, and the
-/// declarations its listed lines declare, stated only beside `matches`). No
+/// lines were read at the ref, the commit they were read at, the
+/// declarations its listed lines declare, stated only beside `matches`, and
+/// the `readHits` call holding its read). No
 /// `fields` value names one but `path`: naming it would change nothing.
 const CODE_ROW_ID: &[&str] = &[
     "owner",
@@ -486,6 +510,7 @@ const CODE_ROW_ID: &[&str] = &[
     "lineResolved",
     "commitSha",
     "declarations",
+    "readHits",
 ];
 
 /// This tool's output for the shared response stages.

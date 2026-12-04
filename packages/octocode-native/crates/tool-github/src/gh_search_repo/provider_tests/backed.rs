@@ -113,7 +113,16 @@ async fn repository_rows_are_compact_and_paging_is_not_duplicated() {
         })))
         .mount(&server)
         .await;
-    let query = json_fixture(r#"{"operation": "search", "keywords": ["http client"]}"#);
+    // Past its first page the index serves nothing: the results end there,
+    // whatever GitHub's count.
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/repositories"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_count": 75, "incomplete_results": false, "items": []
+        })))
+        .mount(&server)
+        .await;
+    let query = json_fixture(r#"{"operation": "search", "keywords": ["http client"], "limit": 1}"#);
     let out = run(&server, query.clone()).await.expect("search");
     let row = &out.data["repositories"][0];
     // Topics are opt-in through `fields`: a page of rows leaves them out.
@@ -154,8 +163,8 @@ async fn repository_rows_are_compact_and_paging_is_not_duplicated() {
     }
 
     assert_eq!(
-        out.data["next"]["nextPage"]["input"]["queries"][0]["page"],
-        2
+        out.data["next"]["nextPage"]["input"]["queries"][0]["rowOffset"],
+        1
     );
 
     let facts = run(
@@ -172,7 +181,7 @@ async fn repository_rows_are_compact_and_paging_is_not_duplicated() {
     .expect("search");
     let row = &facts.data["repositories"][0];
     assert_eq!(row["forks"], 4012, "{row}");
-    assert_eq!(row["createdAt"], "2012-02-25");
+    assert_eq!(row["createdAt"], "2012-02-25T00:00:00Z");
 }
 
 /// ghSearchRepo: `qualifiers` alone is a search, not an owner

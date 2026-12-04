@@ -89,14 +89,11 @@ impl PatchStream<'_> {
                     if let Some(full) = self.narrowed[i] {
                         row["fullPatchChars"] = json!(full);
                     }
-                    // Hits this window shows of the file, so "every hit
-                    // shown" is checkable against the rows.
-                    if let Some(hits) = &self.hits[i] {
-                        let shown = hits
-                            .iter()
-                            .filter(|&&at| at >= local_start && at < local_end)
-                            .count();
-                        row["matchCount"] = json!(shown);
+                    // Every hit of the file, on the window that starts its
+                    // patch: a cut window still tells its reader how many
+                    // hits the walk holds, and a continuing one restates none.
+                    if let Some(hits) = self.hits[i].as_ref().filter(|_| local_start == 0) {
+                        row["matchCount"] = json!(hits.len());
                     }
                     if local_start == 0 && !self.clipped[i].is_empty() {
                         row["contextClipped"] = json!(true);

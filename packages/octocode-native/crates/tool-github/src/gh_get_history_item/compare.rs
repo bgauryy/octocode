@@ -109,9 +109,8 @@ pub(super) async fn compare(
         let mut out = json!({"baseCommitSha":base_sha,"headCommitSha":head_sha,
         "mergeBaseCommitSha":str_at(&raw, "/merge_base_commit/sha"),
         "aheadBy":usize_at(&raw,"/ahead_by"),"behindBy":usize_at(&raw,"/behind_by")});
-        if more {
-            octocode_runtime_base::response::paging::set_partial(&mut out, true);
-        }
+        // More commit pages are the walk's to read (`next`), not a gap: the
+        // row is partial only for a reason it names.
         // The changed files lead the row (what the comparison changed), the
         // commit page follows (why): each is paged apart by its own continuation.
         // One marker: the file list stops at GitHub's cap and the trees could

@@ -9,10 +9,12 @@ use serde_json::json;
 use std::num::NonZeroU64;
 
 /// How a continuation of a match page moves its query: to the next page of
-/// its matches, or past the files a scan window evaluated.
+/// its files (the file views), to the match row a content page continues
+/// at, or past the files a scan window evaluated.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Move {
     Page(u64),
+    Row(u64),
     ScanWindow(u64),
 }
 
@@ -213,8 +215,29 @@ impl<'a> MatchQuery<'a> {
     pub fn result_view(self) -> Option<String> {
         either_form!(self, view => Some(view.to_string()))
     }
+    /// The file views' page number; a content page continues by its row
+    /// offset ([`Self::row_offset`]) and is page 1 of nothing.
     pub fn page(self) -> u32 {
-        either_form!(self, page => saturating_u32(page.get()))
+        match self {
+            Self::Content(_) => 1,
+            Self::Summary(query) => saturating_u32(query.page.get()),
+        }
+    }
+    /// The walk's match row a content page starts at (`rowOffset`; 0: the
+    /// first); 0 in the file views.
+    pub fn row_offset(self) -> u64 {
+        match self {
+            Self::Content(query) => query.row_offset.map_or(0, std::num::NonZeroU64::get),
+            Self::Summary(_) => 0,
+        }
+    }
+    /// The query continues a page before it (a later page, not a scan
+    /// window's first): its snapshot binds the scan it reads.
+    pub fn continues(self) -> bool {
+        match self {
+            Self::Content(query) => query.row_offset.is_some(),
+            Self::Summary(query) => query.page.get() > 1,
+        }
     }
     /// Rows per page (`limit`): matches in view content, files in the
     /// file views; `None` cuts pages by the budget alone.
@@ -236,26 +259,35 @@ impl<'a> MatchQuery<'a> {
     /// for a scan window to what the windows before it listed; `None` when
     /// `snapshot` is no valid token.
     pub(super) fn moved(self, to: Move, snapshot: &str) -> Option<AstSearchQuery> {
-        macro_rules! moved {
-            ($query:expr, $variant:path) => {{
-                let mut query = $query.clone();
-                match to {
-                    Move::Page(page) => {
-                        query.page = NonZeroU64::new(page)?;
-                        query.snapshot = Some(snapshot.parse().ok()?);
-                    }
-                    Move::ScanWindow(offset) => {
-                        query.page = NonZeroU64::MIN;
-                        query.scan_offset = Some(NonZeroU64::new(offset)?);
-                        query.snapshot = Some(snapshot.parse().ok()?);
-                    }
-                }
-                Some($variant(query))
-            }};
-        }
-        match self {
-            Self::Content(query) => moved!(query, AstSearchQuery::Match0),
-            Self::Summary(query) => moved!(query, AstSearchQuery::MatchView),
+        let snapshot = Some(snapshot.parse().ok()?);
+        match (self, to) {
+            (Self::Content(query), Move::Row(row)) => {
+                let mut query = query.clone();
+                query.row_offset = Some(NonZeroU64::new(row)?);
+                query.snapshot = snapshot;
+                Some(AstSearchQuery::Match0(query))
+            }
+            (Self::Content(query), Move::ScanWindow(offset)) => {
+                let mut query = query.clone();
+                query.row_offset = None;
+                query.scan_offset = Some(NonZeroU64::new(offset)?);
+                query.snapshot = snapshot;
+                Some(AstSearchQuery::Match0(query))
+            }
+            (Self::Summary(query), Move::Page(page)) => {
+                let mut query = query.clone();
+                query.page = NonZeroU64::new(page)?;
+                query.snapshot = snapshot;
+                Some(AstSearchQuery::MatchView(query))
+            }
+            (Self::Summary(query), Move::ScanWindow(offset)) => {
+                let mut query = query.clone();
+                query.page = NonZeroU64::MIN;
+                query.scan_offset = Some(NonZeroU64::new(offset)?);
+                query.snapshot = snapshot;
+                Some(AstSearchQuery::MatchView(query))
+            }
+            (Self::Content(_), Move::Page(_)) | (Self::Summary(_), Move::Row(_)) => None,
         }
     }
 

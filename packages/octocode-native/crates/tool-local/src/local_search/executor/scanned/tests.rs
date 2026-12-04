@@ -105,7 +105,7 @@ fn replayed_walk_snapshot_preserves_ignore_watches_and_detects_gitignore_edits()
         "path": root,
         "matchString": ["pub fn f_"],
         "sort": {"by": "path", "order": "asc"},
-        "page": 2,
+        "scanOffset": 1,
         "snapshot": snapshot_id
     }))
     .expect("page 2 query");

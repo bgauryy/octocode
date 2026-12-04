@@ -253,16 +253,20 @@ async fn gh_full_content_pages_stay_under_the_configured_window_and_cover_the_fi
         })
         .await;
         assert!(walk.queries.len() > 1, "one page held the whole file");
+        // The walk is one window over the whole file: the numbers it skips
+        // are its empty lines.
+        let lines = support::window_lines(walk.rows.iter().map(String::as_str), Some(1..=total));
+        let numbers = lines.iter().map(|(number, _)| *number).collect::<Vec<_>>();
+        assert_eq!(
+            numbers,
+            (1..=total).collect::<Vec<_>>(),
+            "every line once, in order, at window {window}"
+        );
         let mut joined = String::new();
-        for (index, record) in walk.rows.iter().enumerate() {
-            let (number, line) = record
-                .split_once('\t')
-                .unwrap_or_else(|| panic!("unnumbered record {record:?}"));
-            assert_eq!(number.parse::<usize>().ok(), Some(index + 1), "{record:?}");
+        for (_, line) in &lines {
             joined.push_str(line);
             joined.push('\n');
         }
-        assert_eq!(walk.rows.len(), total, "every line once at window {window}");
         assert!(joined == text, "byte-for-byte source at window {window}");
         for continuation in &walk.queries[1..] {
             support::assert_cursor_only(continuation);

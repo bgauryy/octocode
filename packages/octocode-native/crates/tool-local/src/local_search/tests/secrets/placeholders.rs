@@ -185,7 +185,7 @@ fn a_masked_value_finds_nothing_and_the_empty_row_says_masked_secrets_are_not_se
             u32::try_from(rows["maskedSpans"].as_u64().expect("maskedSpans")).expect("span count");
         assert_eq!(
             rows["hints"],
-            json!([crate::local_search::coverage::masked_hint(masked, false)]),
+            json!([crate::local_search::coverage::masked_hint(masked, &[])]),
             "{pattern}: {rows}"
         );
         assert!(rows.get("related").is_none(), "{pattern}: {rows}");

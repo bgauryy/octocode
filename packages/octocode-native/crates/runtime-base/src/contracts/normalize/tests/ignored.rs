@@ -141,6 +141,26 @@ fn a_field_of_another_operation_is_dropped_and_said() {
     }
 }
 
+/// A ghSearchRepo listing that names one `repo` is that repository's read:
+/// the row is read as `get` (not the owner's whole listing), the listing's
+/// own fields dropped, each said.
+#[test]
+fn a_listing_that_names_its_repository_is_read_as_get() {
+    let (input, notes, refused) = run(
+        "ghSearchRepo",
+        json!({"queries": [{"operation": "list", "owner": "microsoft", "repo": "vscode",
+            "limit": 3}]}),
+    );
+    assert_eq!(refused, None, "{notes:?}");
+    assert_eq!(
+        input["queries"][0],
+        json!({"operation": "get", "owner": "microsoft", "repo": "vscode"})
+    );
+    for said in ["operation list read as get", "limit dropped"] {
+        assert!(notes.iter().any(|note| note.contains(said)), "{notes:?}");
+    }
+}
+
 /// A filter its operation's form lacks is dropped from `filters` and said,
 /// as a field of another operation is; the filters it has stay.
 #[test]

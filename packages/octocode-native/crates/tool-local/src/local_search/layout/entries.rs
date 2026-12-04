@@ -30,8 +30,11 @@ pub(crate) fn file_pagination(
 /// its list holds: the entry is charged one char less for it.
 pub(super) const FILE_ENTRY_CHARS: usize = "{\"path\":\"\",\"matches\":[]},".len() - 1;
 
-/// Serialized chars of one match row as a page shows it, with its separator.
-/// The value is priced in place, never copied.
+/// Serialized chars of one match row as a page shows it, with its separator:
+/// the line-first hit string the response stage writes it as
+/// ([`octocode_runtime_base::response::symbol_outline::hit_text`]), its
+/// enclosing names aside ([`super::costs::Listed`]). The value is priced in
+/// place, never copied.
 pub(crate) fn row_chars(
     matched: &octocode_engine::types::TextSearchMatch,
     span_columns: bool,
@@ -43,7 +46,8 @@ pub(crate) fn row_chars(
 }
 
 /// Direct serialized-char pricing of `matched` showing `value` (with its
-/// trailing separator), matching [`project_shape`](super::super::rows::project_shape)
+/// trailing separator) as the hit string the row of
+/// [`project_shape`](super::super::rows::project_shape) is published as,
 /// without constructing a `SearchMatch` or invoking `serde::Serialize`.
 pub(crate) fn row_chars_with_value(
     matched: &octocode_engine::types::TextSearchMatch,
@@ -51,23 +55,39 @@ pub(crate) fn row_chars_with_value(
     span_columns: bool,
 ) -> usize {
     let column_chars = if span_columns || matched.window_start.is_some() {
-        ",\"column\":".len() + digits(octocode_runtime_base::num::one_based_column(matched.column))
+        ", col ".len() + digits(octocode_runtime_base::num::one_based_column(matched.column))
     } else {
         0
     };
     let end_line_chars = matched
         .last_line
         .filter(|&last| last > matched.line)
-        .map_or(0, |last| ",\"endLine\":".len() + digits(last));
+        .map_or(0, |last| ", end ".len() + digits(last));
     let count_chars = matched
         .count
-        .map_or(0, |count| ",\"count\":".len() + digits(count));
-    "{\"line\":,\"value\":\"\"},".len()
-        + digits(matched.line)
-        + column_chars
-        + end_line_chars
-        + count_chars
-        + string_body_units(value)
+        .map_or(0, |count| ", count ".len() + digits(count));
+    let tags = column_chars + end_line_chars + count_chars;
+    let group = if tags > 0 {
+        super::super::enclosing::TAG_GROUP_CHARS
+    } else {
+        0
+    };
+    "\"\",".len()
+        + octocode_runtime_base::response::numbered::row_units(u64::from(matched.line), value)
+        + tags
+        + group
+}
+
+/// Whether `matched`'s hit string states a tag of its own (`col`, `end`,
+/// `count`), so its enclosing names join a tag group it opens already.
+pub(super) fn row_tagged(
+    matched: &octocode_engine::types::TextSearchMatch,
+    span_columns: bool,
+) -> bool {
+    span_columns
+        || matched.window_start.is_some()
+        || matched.count.is_some()
+        || matched.last_line.is_some_and(|last| last > matched.line)
 }
 
 /// Serialized chars of one listed file (`files` and count views): its path,
@@ -108,8 +128,7 @@ pub(super) fn digits(n: impl Into<u64>) -> usize {
 
 /// Chars a streamed file entry's `pagination` takes at most: every count at
 /// the file's row total, the longer row unit (`matches`), and the flag.
-pub(super) fn pagination_chars(file: &octocode_engine::types::TextSearchFile) -> usize {
-    let total = file.matches.len();
+pub(super) fn pagination_chars_of(total: usize) -> usize {
     let widest = Paging::of("matches", (total, total, total), true, false);
     ",\"pagination\":".len() + octocode_engine::json_size::utf16_units(&widest).unwrap_or(0)
 }

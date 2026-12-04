@@ -273,9 +273,13 @@ fn missing_branch_endpoint_git_and_portable_paths_fail_closed() {
         "https://example.test/prefix/owner%20name/repo%23name.git"
     );
     for sparse_path in [r"..\escape", r"src\portable"] {
+        let row = GhCloneRepoQuery {
+            paths: vec![sparse_path.parse().expect("path")],
+            ..query()
+        };
         assert!(
-            rejects_sparse_path(sparse_path),
-            "contract must reject portable sparse path: {sparse_path}"
+            super::super::validate::validate_query(&row).is_err(),
+            "a portable sparse path is refused on its row: {sparse_path}"
         );
     }
 }

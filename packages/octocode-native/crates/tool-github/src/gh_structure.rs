@@ -53,18 +53,22 @@ pub fn warm_target(query: &Value) -> Option<WarmTarget> {
     target.resolves().then_some(target)
 }
 
+/// Run one ghStructure row. `window`: the response chars the row's page may
+/// fill (its share of the response page), `None` for the fallback window;
+/// a page continues by its row offset, so any window reads it.
 pub async fn run(
     provider: &GitHubProvider,
     query: &GhStructureQuery,
     request: Result<&RequestContext, ProviderError>,
     home: &Path,
     blobs: Option<&BlobSource>,
+    window: Option<usize>,
 ) -> Result<ToolData, GhFailure> {
     if let GhStructureQuery::Tree(query) = query {
-        return run_tree(provider, query, request, home, blobs).await;
+        return run_tree(provider, query, request, home, blobs, window).await;
     }
     let context = request.map_err(search_failure)?;
-    let error = match execute(provider, query, context, home, blobs).await {
+    let error = match execute_within(provider, query, context, home, blobs, window).await {
         Ok(output) => return Ok(output),
         Err(error) => error,
     };
@@ -95,6 +99,8 @@ fn repository(query: &GhStructureQuery) -> (&str, &str) {
     }
 }
 
+/// [`execute_within`] the fallback window.
+#[cfg(test)]
 pub(crate) async fn execute(
     provider: &GitHubProvider,
     query: &GhStructureQuery,
@@ -102,11 +108,23 @@ pub(crate) async fn execute(
     home: &Path,
     blobs: Option<&BlobSource>,
 ) -> Result<ToolData, ProviderError> {
+    execute_within(provider, query, context, home, blobs, None).await
+}
+
+/// One row whose page fills `window` response chars ([`run`]).
+pub(crate) async fn execute_within(
+    provider: &GitHubProvider,
+    query: &GhStructureQuery,
+    context: &RequestContext,
+    home: &Path,
+    blobs: Option<&BlobSource>,
+    window: Option<usize>,
+) -> Result<ToolData, ProviderError> {
     match query {
         GhStructureQuery::Tree(query) => {
-            execute_tree(provider, query, context, home, blobs, &mut None).await
+            execute_tree(provider, query, context, home, blobs, (&mut None, window)).await
         }
-        GhStructureQuery::Refs(query) => refs::refs(provider, query, context).await,
+        GhStructureQuery::Refs(query) => refs::refs(provider, query, context, window).await,
         GhStructureQuery::Languages(query) => refs::languages(provider, query, context).await,
     }
 }
@@ -120,12 +138,21 @@ async fn run_tree(
     request: Result<&RequestContext, ProviderError>,
     home: &Path,
     blobs: Option<&BlobSource>,
+    window: Option<usize>,
 ) -> Result<ToolData, GhFailure> {
     let context = request.map_err(search_failure)?;
     let listed = listed_at(query).map_err(search_failure)?;
     let query = listed.as_ref().unwrap_or(query);
     let mut read_commit = None;
-    let error = match execute_tree(provider, query, context, home, blobs, &mut read_commit).await {
+    let read = execute_tree(
+        provider,
+        query,
+        context,
+        home,
+        blobs,
+        (&mut read_commit, window),
+    );
+    let error = match read.await {
         Ok(output) => return Ok(output),
         Err(error) => error,
     };

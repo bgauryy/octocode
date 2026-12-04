@@ -87,7 +87,7 @@ async fn history_b_large_pr_lead_walk_is_lossless_at_the_first_page_size() {
             .expect("patch window");
         let content = &outcome.structured_content;
         assert!(
-            content["next"].is_null(),
+            content["results"][0].get("rowPart").is_none(),
             "call {calls}: a patch window overflowed the page it asked for"
         );
         let data = &content["results"][0]["data"];
@@ -109,11 +109,11 @@ async fn history_b_large_pr_lead_walk_is_lossless_at_the_first_page_size() {
             );
             text.push_str(patch);
         }
-        let next = &data["pullRequests"][0]["next"];
-        let Some(lead) = ["patches", "files"].iter().find_map(|name| next.get(*name)) else {
+        // The patch walk is the reply's one exit.
+        let Some(next) = content.get("next") else {
             break;
         };
-        envelope = lead["input"].clone();
+        envelope = next["input"].clone();
     }
     for (i, patch) in patches.iter().enumerate() {
         let path = format!("src/m{i:03}.rs");

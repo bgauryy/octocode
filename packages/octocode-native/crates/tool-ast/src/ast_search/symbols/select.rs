@@ -249,7 +249,7 @@ fn place_notes(
 ) {
     let notes = file_notes.iter().flat_map(|(path, notes)| {
         notes.iter().map(move |note| {
-            let message = note.to_string();
+            let message = outline_note(note);
             if per_row_path {
                 json!({"path": path, "message": message})
             } else {
@@ -263,6 +263,34 @@ fn place_notes(
         ));
     } else {
         diagnostics.extend(notes);
+    }
+}
+
+/// A parse note in an outline's terms: what it leaves out of the listed
+/// declarations, not the graph facts the extractor shares with graph tools
+/// (module loads, linking); its line, when it has one.
+fn outline_note(note: &GraphFactDiagnostic) -> String {
+    let message = match note.code {
+        GraphFactCode::RecoveredParse => {
+            "parsed with syntax errors; declarations there may be missing".to_owned()
+        }
+        GraphFactCode::ParserFallback => {
+            // `oxc reported: <reason>. <the graph caveat>`: the reason stays.
+            let reason = note
+                .message
+                .strip_prefix("oxc reported: ")
+                .and_then(|rest| rest.split_once(". "))
+                .map(|(reason, _)| format!(" ({reason})"))
+                .unwrap_or_default();
+            format!(
+                "the JavaScript/TypeScript parser could not read it{reason}; its outline comes from tree-sitter and lists no class fields or interface members"
+            )
+        }
+        _ => return note.to_string(),
+    };
+    match note.line {
+        Some(line) => format!("{message} at line {line}"),
+        None => message,
     }
 }
 

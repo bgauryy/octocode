@@ -65,7 +65,7 @@ fn chain(
                     "a paused window lists no file: {body}"
                 );
                 let resume = &body["next"]["nextPage"]["input"]["queries"][0];
-                assert!(resume["scanOffset"].as_u64().is_some(), "{body}");
+                assert!(resume["walkOffset"].as_u64().is_some(), "{body}");
                 assert!(resume["snapshot"].is_string(), "{body}");
             } else {
                 assert!(body.get("partialReasons").is_none(), "{body}");
@@ -176,7 +176,7 @@ fn the_window_that_ends_a_paused_search_has_the_unpaused_snapshot() {
     assert_eq!(last.source_snapshot, whole.source_snapshot);
     assert_eq!(values(&last), values(&whole));
     let next = last.to_row().expect("row")["next"]["nextPage"]["input"]["queries"][0].clone();
-    assert!(next.get("scanOffset").is_none(), "{next}");
+    assert!(next.get("walkOffset").is_none(), "{next}");
 }
 
 /// A paused window names its engine as the field and value a localSearch

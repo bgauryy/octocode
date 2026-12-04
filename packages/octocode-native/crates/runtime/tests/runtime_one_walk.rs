@@ -55,6 +55,7 @@ fn the_next_calls(output: &Value) -> Vec<Value> {
 
 /// `(index, line)` of every hit on one page, each read once.
 fn collect_hits(output: &Value, seen: &mut BTreeSet<(u64, String, u64)>) {
+    let output = &crate::support::hit_objects(output);
     for row in output["results"].as_array().into_iter().flatten() {
         let index = row["index"].as_u64().expect("index");
         for file in row["data"]["files"].as_array().into_iter().flatten() {
@@ -120,6 +121,7 @@ async fn a_file_spanning_pages_is_read_once_through_the_replys_next() {
         assert!(pages.len() > 1, "the search pages: {pages:?}");
         let mut read = std::collections::BTreeMap::<String, Vec<u64>>::new();
         for page in &pages {
+            let page = crate::support::hit_objects(page);
             for file in page["results"][0]["data"]["files"]
                 .as_array()
                 .into_iter()

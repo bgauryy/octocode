@@ -6,7 +6,7 @@ mod settle;
 use super::cursor::cursor;
 use super::layout::{Layout, NamePricing, Walking};
 use super::local_search_query;
-use super::page_view::{PageView, StoredPage};
+use super::page_view::{PageView, StoredWindow};
 use super::probes::Alternates;
 use super::types::LocalSearchResult;
 use super::verify::{
@@ -23,7 +23,7 @@ use projection::annotate_rows;
 pub(super) use projection::order_files;
 pub(crate) use relevance::WordCounts;
 #[cfg(test)]
-pub(super) use relevance::fresh_counts_on_this_thread;
+pub(super) use relevance::{forget_counts_under, fresh_counts_on_this_thread};
 #[cfg(test)]
 pub(super) use scanned::scan;
 #[cfg(test)]
@@ -111,17 +111,10 @@ pub fn execute_local_search_with_index(
     if let Some(pause) = scan.paused.take() {
         return super::window::paused_row(build, query, pause, (&scan.query_key, &scan.policy_key));
     }
-    let totals = scope_totals(build, joined, (paths, security), cancel, &scan, index_store);
+
     let alternates = Alternates::new(query, &scan);
-    let mut row = page_of(
-        build,
-        joined,
-        (paths, security),
-        cancel,
-        (scan, totals.as_ref()),
-        &alternates,
-    )
-    .map_err(written)?;
+    let mut row =
+        page_of(build, joined, (paths, security), cancel, scan, &alternates).map_err(written)?;
     alternates.offer_regex_reading(&mut row);
     alternates.offer_dead_terms(&mut row);
     // Spans that are the caller's one term state only where they are.
@@ -132,70 +125,82 @@ pub fn execute_local_search_with_index(
     Ok(row)
 }
 
-/// The whole scope's totals for page 1 of a traversal walk that goes on:
-/// the walk reads only the files its page needs, so one count of the
-/// scope (the query as a `countMatches` view, which reads every file the
-/// walk would) states what the walk's later pages hold. `None` on any other
-/// page, for a view whose rows such a count does not total (unique spans,
-/// files without a hit), and when the count failed or missed content: then
-/// the page states no total it cannot prove.
-fn scope_totals(
-    build: &str,
+/// `query`'s scope counted in the engine's count mode from candidate
+/// `from` on (in walk order; the ones before are walked, never searched):
+/// over the files the walk would read, each matched as a read of it serves
+/// it, with no row kept, hashed, ranked, recorded or shaped. `None` when
+/// the count failed or missed content.
+fn count_scope(
     query: &LocalSearchQuery,
-    (paths, security): (&PathPolicy, &ContentSecurity),
+    (paths, limits): (&PathPolicy, octocode_runtime_base::security::SourceLimits),
     cancel: &impl CancellationCheck,
-    scan: &Scanned,
-    index_store: Option<Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
+    (index_store, from): (
+        Option<Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
+        u32,
+    ),
 ) -> Option<octocode_engine::types::TextSearchStats> {
-    use local_search_query::View;
-    let facts = scan.stream.as_ref()?;
-    let first_page = facts.listed == 0 && facts.start_row == 0;
-    let totaled = match local_search_query::view(query) {
-        View::Content | View::Files => true,
-        View::MatchOnly => query_unique(query).is_none(),
-        _ => false,
-    };
-    if facts.ended || !first_page || !totaled {
-        return None;
+    use octocode_runtime_base::policy::prune::DefaultsFlag;
+    let stopped = || cancel.check().is_err();
+    let validated = scanned::search_root(query, paths).ok()?;
+    let root = validated.canonical;
+    let keep = octocode_tools_shared::test_code::Keep::of(local_search_query::test_code(query));
+    let verdicts =
+        keep.map(|_| Arc::new(octocode_tools_shared::test_code::TestCodeIndex::new(paths)));
+    let mut options = scanned::search_options(query, &root);
+    options.global_ignore = paths.global_ignore();
+    options.index_store = index_store;
+    options.test_code = keep
+        .zip(verdicts.clone())
+        .map(|(keep, index)| octocode_tools_shared::test_code::text_scope(keep, index));
+    options.judge = Some(scanned::judge(limits));
+    options.row_window = None;
+    let mut options = options.probe(octocode_engine::types::SearchOutput::CountMatches);
+    // The walk's own order, so `from` names the candidates the page passed.
+    options.sort = octocode_engine::types::SearchSort::Traversal;
+    let defaults = local_search_query::default_excludes(query).defaults();
+    let include = local_search_query::include(query);
+    if root.is_dir() {
+        options.walk_snapshot = octocode_tools_shared::workspace_walk::current_snapshot(
+            &root,
+            paths,
+            options.ignore,
+            defaults,
+            include,
+        );
     }
-    let counting = local_search_query::edited(
-        query,
-        &serde_json::json!({
-            "view": "countMatches",
-            "contextLines": null,
-            "unique": null,
-            "limit": null,
-            "page": null,
-            "snapshot": null,
-        }),
-    )
-    .ok()?;
-    let counted = scan_resumed(
-        build,
-        &counting,
-        (paths, security.limits()),
-        cancel,
-        (None, None),
-        None,
-        index_store,
-        None,
-    )
-    .ok()?;
-    let stats = counted.parsed.stats;
-    (counted.paused.is_none()
-        && !stats.capped.unwrap_or(false)
-        && stats.error_count.unwrap_or(0) == 0)
+    let walk = Arc::new(
+        octocode_runtime_base::policy::discovery::WalkAdmission::search(
+            paths.clone(),
+            root,
+            defaults,
+            include,
+        ),
+    );
+    let stats = if from == 0 {
+        octocode_engine::search::text_search::search_cancellable(options, walk, &stopped)
+            .ok()?
+            .stats
+    } else {
+        let stream = octocode_engine::search::text_search::Stream {
+            bind: String::new(),
+            from,
+            pin: None,
+            anchor: octocode_engine::search::text_search::Anchor::START,
+            enough: Box::new(|_| false),
+            prepare: None,
+        };
+        match octocode_engine::search::text_search::search_stream(options, walk, &stopped, stream)
+            .ok()?
+        {
+            octocode_engine::search::text_search::Streaming::Streamed(streamed) => {
+                streamed.result.stats
+            }
+            octocode_engine::search::text_search::Streaming::Stale => return None,
+        }
+    };
+    let unread = verdicts.is_some_and(|verdicts| !verdicts.unread().is_empty());
+    (!stopped() && !unread && !stats.capped.unwrap_or(false) && stats.error_count.unwrap_or(0) == 0)
         .then_some(stats)
-}
-
-/// The `unique` mode of a matchOnly query, when it lists or counts distinct
-/// spans: a page's rows are then not the scope's occurrences.
-fn query_unique(query: &LocalSearchQuery) -> Option<String> {
-    let row = octocode_runtime_base::response::result::query_value(query);
-    row.get("unique")
-        .and_then(serde_json::Value::as_str)
-        .filter(|unique| *unique != "off")
-        .map(str::to_owned)
 }
 
 /// A bad term of a list fails naming that term: the list runs as one joined
@@ -222,7 +227,7 @@ pub(super) fn page_of(
     query: &LocalSearchQuery,
     (paths, security): (&PathPolicy, &ContentSecurity),
     cancel: &impl CancellationCheck,
-    (mut scan, scope_totals): (Scanned, Option<&octocode_engine::types::TextSearchStats>),
+    mut scan: Scanned,
     alternates: &Alternates<'_>,
 ) -> Result<LocalSearchResult, ToolError> {
     // The bytes a stored scan's secret check must read, or `None` when the
@@ -251,7 +256,7 @@ pub(super) fn page_of(
         outlines: saved.as_deref(),
     };
     let shaped = match scan.seek.take() {
-        Some(packed) => shape_stored_page(&scope, &packed)?,
+        Some(packed) => shape_stored_page(&scope, &packed, scan.page_budget, &scan.learned)?,
         None => shape_page(
             &scope,
             &mut scan.parsed,
@@ -310,7 +315,6 @@ pub(super) fn page_of(
         skipped: &scan.skipped,
         alternates,
         total_files: view.totals.files,
-        scope_totals,
     };
     let continuation_missing = next.is_none();
     let mut result = settle_row(&scope, &page, rows, next, continuation_missing)?;
@@ -375,9 +379,11 @@ pub(super) struct Shaped {
 }
 
 /// Redact the scan, order it, cut the page, and verify what it shows.
-/// A fresh scan (`fresh`) is encoded for its cursor: by page once its cut
-/// is made, or whole when its page judges rows before cutting
+/// A fresh scan (`fresh`) is encoded for its cursor: by file once its page
+/// is cut, or whole when its page judges rows before cutting
 /// (classification) or shows none (a list view); see [`super::packed`].
+/// A ranked scan's page starts at the query's row offset (`scanOffset`);
+/// a streamed page where its walk stands.
 ///
 /// Every file the page reads or shows passes the read policy first: the
 /// key-block reads inside [`redact_scan`] and each shown file here. A file
@@ -403,9 +409,10 @@ pub(super) fn shape_page(
     } = *scope;
     let cancelled = || scope.cancel.check().is_err();
     let (mut redacted, withheld, redaction) = redact_scan(scope, parsed, stored_redaction)?;
+    let offset = page_offset(query);
     // What a keyPath scope cannot separate is said once, on the first page.
     let notes = local_search_query::key_path(query)
-        .filter(|_| local_search_query::page(query).max(1) == 1)
+        .filter(|_| offset == 0 && stream.is_none_or(|facts| facts.listed == 0))
         .and_then(|key_path| {
             super::key_scope::shared_note(key_path, (paths, output_root), &parsed.files)
         })
@@ -418,9 +425,8 @@ pub(super) fn shape_page(
     let mut packed = (fresh && whole && !parsed.files.is_empty())
         .then(|| super::manifest::encode_checked(parsed, &cancelled))
         .flatten();
-    // The files with a key-block scan, by path (the frames of a seekable
-    // scan are written in page order): each page that shows one reads it
-    // again.
+    // The files with a key-block scan, by path: the page that shows one
+    // reads it again.
     let key_scans = if fresh && !whole && !redaction.key_files.is_empty() {
         redaction
             .key_files
@@ -431,75 +437,92 @@ pub(super) fn shape_page(
         std::collections::HashSet::new()
     };
     order_files(query, &mut parsed.files);
-    let mut cut = CutOutlines::default();
-    let mut outline = |files: &[(usize, &octocode_engine::types::TextSearchFile)]| {
-        outline_for_cut(scope, files, &mut cut)
+    let total_rows: usize = parsed.files.iter().map(|file| file.matches.len()).sum();
+    let total_files = parsed.files.len();
+    // The files the page is cut from: a stream's own; a ranked scan's from
+    // the file holding the page's offset on (`before` keeps the rest, for
+    // the scan's encoding).
+    let (mut window, before, walking) = match stream {
+        Some(facts) => (
+            std::mem::take(&mut parsed.files),
+            Vec::new(),
+            Walking {
+                start_row: facts.start_row,
+                ended: facts.ended,
+                totals: Vec::new(),
+            },
+        ),
+        None if whole => (
+            std::mem::take(&mut parsed.files),
+            Vec::new(),
+            Walking {
+                start_row: offset,
+                ended: true,
+                totals: Vec::new(),
+            },
+        ),
+        None => {
+            let (first, start_row) = file_at(&parsed.files, offset);
+            let window = parsed.files.split_off(first);
+            (
+                window,
+                std::mem::take(&mut parsed.files),
+                Walking {
+                    start_row,
+                    ended: true,
+                    totals: Vec::new(),
+                },
+            )
+        }
     };
-    let mut pricing = NamePricing::new(learned.prices.by_index(&parsed.files), &mut outline);
-    let cuts = stream.is_none().then_some(&learned.cuts);
-    let walking = stream.map(|facts| Walking {
-        start_row: facts.start_row,
-        ended: facts.ended,
-    });
-    let mut layout = Layout::cut(
-        query,
-        paths,
-        output_root,
-        parsed,
-        page_budget,
-        (&mut pricing, cuts, walking.as_ref()),
-    )?;
+    let mut window = TextSearchResult {
+        files: std::mem::take(&mut window),
+        stats: parsed.stats.clone(),
+    };
+    let (mut layout, outlines) = cut_window(scope, &mut window, page_budget, &walking, learned)?;
     // Where the walk goes on after this page, from the cut as made.
     let mut walk = stream.and_then(|facts| {
-        let cut = walk_cut(facts, &parsed.files, &layout.shown, layout.list);
+        let cut = walk_cut(facts, &window.files, &layout.shown, layout.list);
         layout.walked(facts.listed, cut.is_some(), facts.carried);
         cut
     });
-    learned.prices.learn(&parsed.files, pricing.priced);
+    if stream.is_none() {
+        layout.placed(offset, if whole { total_files } else { total_rows });
+    }
     // A listed page reads no file, so `verify_shown` skips the policy check
     // that every other page makes there for each shown file.
     if layout.list {
         for (index, _) in &layout.shown {
-            validate_matched(paths, &output_root.join(&parsed.files[*index].path))?;
+            validate_matched(paths, &output_root.join(&window.files[*index].path))?;
         }
     }
     // Only encode or keep `packed` when `cursor` will actually store the scan
     // (multi-page result or an explicit snapshot request).
-    let keeps_scan = !parsed.files.is_empty()
-        && (local_search_query::snapshot(query).is_some()
-            || local_search_query::page(query).max(1) < layout.total_pages);
+    let keeps_scan = total_files > 0
+        && stream.is_none()
+        && (local_search_query::snapshot(query).is_some() || layout.more);
     if !keeps_scan {
         packed = None;
     } else if fresh && !whole {
-        // A seekable scan is encoded once its cut is made and before the page
-        // verifies its own rows: a stored page holds values as the scan had
-        // them, never as one page materialized them.
-        packed = super::page_view::encode_pages(
-            parsed,
-            &layout,
+        // A seekable scan is encoded once its page is cut and before the
+        // page verifies its own rows: a stored page holds values as the scan
+        // had them, never as one page materialized them.
+        let price = super::layout::row_price(query, paths, output_root);
+        packed = super::page_view::encode_files(
+            &before.iter().chain(&window.files).collect::<Vec<_>>(),
+            &window.stats,
+            (&price, page_budget),
             (&redacted, &key_scans),
-            octocode_engine::memory::MEMORY.limit(),
-            &cancelled,
+            (octocode_engine::memory::MEMORY.limit(), &cancelled),
         );
     }
-    let whole = TextSearchResult {
-        files: std::mem::take(&mut parsed.files),
-        stats: parsed.stats.clone(),
-    };
-    let (mut view, indexes) = PageView::dense(whole, layout);
-    // The cut's outlines, by the page file each was parsed for.
-    let mut cut = indexes
-        .iter()
-        .enumerate()
-        .filter_map(|(page, index)| Some((page, cut.remove(index)?)))
-        .collect::<CutOutlines>();
-    let mut outlines = Outlines::new();
-    verify_shown(
+    drop(before);
+    let ((view, outlines), redacted) = verify_window(
         scope,
-        &mut view.parsed,
-        &view.layout,
-        (&mut redacted, &withheld),
-        (&mut cut, &mut outlines),
+        (window, &[]),
+        layout,
+        (total_files, &mut redacted, &withheld),
+        outlines,
     )?;
     // The cursor carries what the walk counted up to its cut, as verified.
     if let (Some(walk), Some(facts)) = (walk.as_mut(), stream) {
@@ -516,44 +539,151 @@ pub(super) fn shape_page(
     })
 }
 
-/// The page of a seekable stored scan, read from its own frames: no row is
-/// redacted, ordered, ranked or priced again (its first page did that once
-/// for every page). Its files' key-block scans are checked against their
-/// stored bytes, and its shown values verified, as on any page.
-fn shape_stored_page(
-    scope: &PageScope<'_, impl CancellationCheck>,
-    packed: &super::packed::Packed,
-) -> Result<Shaped, ToolError> {
-    let PageScope {
-        query,
-        paths,
-        output_root,
-        cancel,
-        ..
-    } = *scope;
-    let Some(StoredPage {
-        mut view,
-        mut redacted,
-        key_scans,
-    }) = PageView::stored(packed, query, &|| cancel.check().is_err())
-    else {
-        cancel.check().map_err(ToolError::cancelled)?;
-        return Err(super::cursor::changed_since_scan(query));
-    };
-    check_key_scans(scope, &view.parsed.files, &key_scans)?;
-    // As on a fresh page: only a listed page needs the check here.
-    if view.layout.list {
-        for (index, _) in &view.layout.shown {
-            validate_matched(paths, &output_root.join(&view.parsed.files[*index].path))?;
+/// The row offset a ranked scan's page starts at: rows (files on a list
+/// page) the pages before listed.
+fn page_offset(query: &LocalSearchQuery) -> usize {
+    local_search_query::scan_offset(query).map_or(0, |offset| offset as usize)
+}
+
+/// The file of `files` holding row `offset` (counted over every file's
+/// rows), and that row's place in it; past the last row, the last file and
+/// its end.
+fn file_at(files: &[octocode_engine::types::TextSearchFile], offset: usize) -> (usize, usize) {
+    let mut before = 0usize;
+    for (index, file) in files.iter().enumerate() {
+        let rows = file.matches.len();
+        if offset < before + rows || index + 1 == files.len() {
+            return (index, offset - before);
         }
+        before += rows;
     }
+    (0, 0)
+}
+
+/// Cut the page from `window` at `page_budget`, its names priced from the
+/// outlines the cut reads (kept for the page's shown files) and the prices
+/// earlier pages of the scan `learned`. A file the window holds only some
+/// rows of (`walking.totals`) is priced for those rows alone, so its price
+/// is not learned.
+fn cut_window(
+    scope: &PageScope<'_, impl CancellationCheck>,
+    window: &mut TextSearchResult,
+    page_budget: usize,
+    walking: &Walking,
+    learned: &super::manifest::Learned,
+) -> Result<(Layout, CutOutlines), ToolError> {
+    let mut cut = CutOutlines::default();
+    let mut outline = |files: &[(usize, &octocode_engine::types::TextSearchFile)]| {
+        outline_for_cut(scope, files, &mut cut)
+    };
+    let mut pricing = NamePricing::new(learned.prices.by_index(&window.files), &mut outline);
+    let layout = Layout::cut(
+        scope.query,
+        scope.paths,
+        scope.output_root,
+        window,
+        page_budget,
+        (&mut pricing, walking),
+    )?;
+    let mut priced = pricing.priced;
+    priced.retain(|index, _| {
+        walking.totals.get(*index).is_none_or(|total| {
+            window
+                .files
+                .get(*index)
+                .is_some_and(|file| file.matches.len() == *total)
+        })
+    });
+    learned.prices.learn(&window.files, priced);
+    Ok((layout, cut))
+}
+
+/// The page `layout` cut from `window` as its view, every shown value
+/// verified; `total_files` is the scan's, `ranks` where each window file's
+/// rows sit in their file when the window holds only some of them.
+fn verify_window(
+    scope: &PageScope<'_, impl CancellationCheck>,
+    (window, ranks): (TextSearchResult, &[(u32, u32)]),
+    layout: Layout,
+    (total_files, redacted, withheld): (usize, &mut Redacted, &super::verify::Withheld),
+    mut cut: CutOutlines,
+) -> Result<((PageView, Outlines), Redacted), ToolError> {
+    let (mut view, indexes) = PageView::dense(window, layout);
+    view.totals.files = octocode_engine::num::saturating_u32(total_files);
+    view.ranked_in_files(&indexes, ranks);
+    // The cut's outlines, by the page file each was parsed for.
+    let mut cut = indexes
+        .iter()
+        .enumerate()
+        .filter_map(|(page, index)| Some((page, cut.remove(index)?)))
+        .collect::<CutOutlines>();
     let mut outlines = Outlines::new();
     verify_shown(
         scope,
         &mut view.parsed,
         &view.layout,
-        (&mut redacted, &super::verify::Withheld::new()),
-        (&mut CutOutlines::default(), &mut outlines),
+        (redacted, withheld),
+        (&mut cut, &mut outlines),
+    )?;
+    Ok(((view, outlines), std::mem::take(redacted)))
+}
+
+/// The page of a seekable stored scan at the query's row offset, cut from
+/// the files its frames hold from there on: no row is redacted, ordered or
+/// ranked again (its first page did that once for every page), and the
+/// page is cut at this call's budget, its names priced as a first page
+/// prices its own. Its files' key-block scans are checked against their
+/// stored bytes, and its shown values verified, as on any page.
+fn shape_stored_page(
+    scope: &PageScope<'_, impl CancellationCheck>,
+    packed: &super::packed::Packed,
+    page_budget: usize,
+    learned: &super::manifest::Learned,
+) -> Result<Shaped, ToolError> {
+    let PageScope { query, cancel, .. } = *scope;
+    let offset = page_offset(query);
+    let mut holds = super::layout::page_holds(query, scope.paths, scope.output_root, page_budget);
+    let Some(StoredWindow {
+        parsed: mut window,
+        start_row,
+        ended,
+        mut redacted,
+        key_scans,
+        ranks,
+        total_files,
+        total_rows,
+    }) = PageView::stored_window(
+        packed,
+        (
+            offset,
+            local_search_query::view(query) == local_search_query::View::Content
+                && !local_search_query::context(query).is_empty(),
+        ),
+        &mut holds,
+        &|| cancel.check().is_err(),
+    )
+    else {
+        cancel.check().map_err(ToolError::cancelled)?;
+        return Err(super::cursor::changed_since_scan(query));
+    };
+    check_key_scans(scope, &window.files, &key_scans)?;
+    let walking = Walking {
+        start_row,
+        ended,
+        totals: ranks.iter().map(|(_, total)| *total as usize).collect(),
+    };
+    let (mut layout, outlines) = cut_window(scope, &mut window, page_budget, &walking, learned)?;
+    layout.placed(offset, total_rows);
+    let ((view, outlines), redacted) = verify_window(
+        scope,
+        (window, &ranks),
+        layout,
+        (
+            total_files as usize,
+            &mut redacted,
+            &super::verify::Withheld::new(),
+        ),
+        outlines,
     )?;
     Ok(Shaped {
         packed: None,

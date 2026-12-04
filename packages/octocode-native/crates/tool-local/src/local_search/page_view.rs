@@ -2,12 +2,12 @@
 //! the page shows, each holding only its shown rows, with what each needs of
 //! its rows on other pages ([`EntryFacts`]) and the scan's totals.
 //!
-//! A fresh page builds it from the whole scan once the page is cut
-//! ([`PageView::dense`]); a continuation of a seekable stored scan reads it
-//! from the page's frames alone (`super::packed::Packed::page`). Every
-//! later stage (verification, projection, cursor, settle) reads only the
-//! view, so a stored page and the fresh page of the same call are one code
-//! path and show the same row.
+//! A page builds it from the files it is cut from once the page is cut
+//! ([`PageView::dense`]): a fresh scan's, or the files a continuation of a
+//! seekable stored scan reads from its row offset on
+//! ([`PageView::stored_window`]). Every later stage (verification,
+//! projection, cursor, settle) reads only the view, so a stored page and
+//! the fresh page of the same call are one code path and show the same row.
 
 use super::layout::Layout;
 use super::rows::HitWindow;
@@ -207,79 +207,138 @@ pub(super) fn neighbours(
     out
 }
 
-/// A seekable scan's page: the view, the rows of it whose value redaction
-/// changed, and the page files whose key-block scan a page re-checks.
-pub(super) struct StoredPage {
-    pub(super) view: PageView,
+/// The files a continuation of a seekable stored scan cuts its page from:
+/// those from the one holding the page's row offset on, as far as the page
+/// needs (see [`PageView::stored_window`]).
+pub(super) struct StoredWindow {
+    pub(super) parsed: TextSearchResult,
+    /// Rows of the first file (as the window holds it) before the page's
+    /// offset.
+    pub(super) start_row: usize,
+    /// The window reaches the scan's last row.
+    pub(super) ended: bool,
+    /// Rows whose value redaction changed.
     pub(super) redacted: super::verify::Redacted,
-    /// Page files (by index) that had a key-block scan.
+    /// Window files (by index) that had a key-block scan.
     pub(super) key_scans: Vec<usize>,
+    /// Each window file's first row's rank in the file, and the file's rows:
+    /// a window may hold only some of a file's rows.
+    pub(super) ranks: Vec<(u32, u32)>,
+    /// The scan's files and rows.
+    pub(super) total_files: u32,
+    pub(super) total_rows: usize,
 }
 
 impl PageView {
-    /// The page `query` asks for of the seekable scan `packed`, read from
-    /// that page's frames alone; `None` when `packed` has no pages or a
-    /// frame is not exactly its encoding, or `cancelled`.
-    pub(super) fn stored(
+    /// State each entry's rank range and row total in its whole file, where
+    /// the window it was cut from held only some of the file's rows
+    /// (`ranks`, by window file; `indexes`, each entry's window file).
+    pub(super) fn ranked_in_files(&mut self, indexes: &[usize], ranks: &[(u32, u32)]) {
+        for (facts, index) in self.facts.iter_mut().zip(indexes) {
+            if let Some((base, total)) = ranks.get(*index) {
+                facts.start = facts.start.saturating_add(*base);
+                facts.end = facts.end.saturating_add(*base);
+                facts.total = *total;
+            }
+        }
+    }
+
+    /// The files of the seekable scan `packed` a page starting at row
+    /// `offset` is cut from: the frame holding that row, then each next one
+    /// until `holds`, shown each frame's file and the rows of it before the
+    /// page, says the frames so far hold the page. A file's consecutive
+    /// frames join into one file. With `whole_files` (context windows merge,
+    /// so a page's entry facts read every row of its files), each file in
+    /// the window is read whole. A page's view (its entry facts) is derived
+    /// from the window as on a fresh page, so a continuation cuts at its own
+    /// call's budget. `None` when `packed` is not seekable, a frame is not
+    /// exactly its encoding, or `cancelled`.
+    pub(super) fn stored_window(
         packed: &super::packed::Packed,
-        query: &octocode_contract_types::LocalSearchQuery,
+        (offset, whole_files): (usize, bool),
+        holds: &mut dyn FnMut(&TextSearchFile, usize) -> bool,
         cancelled: &dyn Fn() -> bool,
-    ) -> Option<StoredPage> {
+    ) -> Option<StoredWindow> {
         let index = packed.index()?;
-        let page = super::local_search_query::page(query).max(1) as usize;
-        let entries = index.pages.get(page - 1).cloned().unwrap_or_default();
-        let mut files = Vec::with_capacity(entries.len());
-        let mut facts = Vec::with_capacity(entries.len());
-        let mut shown = Vec::with_capacity(entries.len());
+        let frames = packed.frame_files()?;
+        let mut first = index
+            .starts
+            .partition_point(|start| *start as usize <= offset)
+            .saturating_sub(1);
+        if whole_files {
+            while first > 0 && frames.get(first - 1) == frames.get(first) {
+                first -= 1;
+            }
+        }
+        let start_row =
+            offset.saturating_sub(index.starts.get(first).map_or(0, |start| *start as usize));
+        let mut files: Vec<TextSearchFile> = Vec::new();
         let mut redacted = super::verify::Redacted::new();
         let mut key_scans = Vec::new();
-        for entry in packed.entries(entries, cancelled)? {
+        let mut ranks = Vec::new();
+        let mut at = first;
+        let mut held = false;
+        packed.entries_from(saturating_u32(first), cancelled, &mut |entry| {
+            let file_of = frames.get(at).copied();
+            at += 1;
+            let joins = at - 1 > first && frames.get(at - 2).copied() == file_of;
+            // A held window reads on only to finish the file it is in.
+            if held && !(whole_files && joins) {
+                return false;
+            }
             for row in &entry.redacted {
-                let hit = entry.file.matches.get(*row as usize)?;
-                redacted.insert((entry.file.path.clone(), hit.line, hit.column));
+                if let Some(hit) = entry.file.matches.get(*row as usize) {
+                    redacted.insert((entry.file.path.clone(), hit.line, hit.column));
+                }
             }
-            if entry.key_scan {
-                key_scans.push(files.len());
+            let skip = if at - 1 == first { start_row } else { 0 };
+            if !held {
+                held = holds(&entry.file, skip);
             }
-            shown.push((files.len(), 0..entry.file.matches.len()));
-            facts.push(entry.facts);
-            files.push(entry.file);
-        }
-        Some(StoredPage {
-            view: Self {
-                parsed: TextSearchResult {
-                    files,
-                    stats: packed.stats().clone(),
-                },
-                layout: Layout::from_index(query, index, shown),
-                facts,
-                totals: Totals {
-                    files: index.total_files,
-                },
+            match files.last_mut().filter(|_| joins) {
+                Some(last) => last.matches.extend(entry.file.matches),
+                None => {
+                    if entry.key_scan {
+                        key_scans.push(files.len());
+                    }
+                    ranks.push((entry.facts.start, entry.facts.total));
+                    files.push(entry.file);
+                }
+            }
+            true
+        })?;
+        Some(StoredWindow {
+            parsed: TextSearchResult {
+                files,
+                stats: packed.stats().clone(),
             },
+            start_row,
+            ended: at >= index.starts.len(),
             redacted,
             key_scans,
+            ranks,
+            total_files: index.total_files,
+            total_rows: index.total_rows as usize,
         })
     }
 }
 
-/// `parsed` (ordered and ranked as `layout` cut it) as a seekable scan: a
-/// frame per entry of every page of the cut, each with its facts, which
-/// rows redaction changed (`redacted`) and whether its file had a key-block
-/// scan (`key_scans`, by path). `None` for a list layout (kept
-/// whole), past `max_raw` raw bytes, or once `cancelled`.
-pub(super) fn encode_pages(
-    parsed: &TextSearchResult,
-    layout: &Layout,
+/// `files` (the scan ordered and ranked, in page order) as a seekable scan:
+/// each file's rows in rank order, in frames of about half a page each (rows
+/// priced by `price` until they pass half of `budget`, so a page reads at
+/// most a frame's rows besides its own), with which rows redaction
+/// changed (`redacted`) and whether the file had a key-block scan
+/// (`key_scans`, by path). A page at any row offset reads the frames from
+/// the one holding it on, whatever budget cut the pages before. `None` past
+/// `max_raw` raw bytes, or once `cancelled`.
+pub(super) fn encode_files(
+    files: &[&TextSearchFile],
+    stats: &octocode_engine::types::TextSearchStats,
+    (price, budget): (&dyn Fn(&TextSearchMatch) -> usize, usize),
     (redacted, key_scans): (&super::verify::Redacted, &std::collections::HashSet<String>),
-    max_raw: usize,
-    cancelled: &dyn Fn() -> bool,
+    (max_raw, cancelled): (usize, &dyn Fn() -> bool),
 ) -> Option<super::packed::Encoded> {
     use super::packed::{FrameWriter, PageIndex};
-    let files = &parsed.files;
-    // Every page's entries, in page order: only a streamed cut is stored
-    // by page (see [`PageIndex`]).
-    let pages = layout.pages.as_deref().filter(|_| !layout.list)?;
     // Pre-index redacted coordinates by borrowed path so encoding hundreds of
     // thousands of rows never clones `file.path` per row.
     let mut redacted_by_path: std::collections::HashMap<
@@ -292,69 +351,62 @@ pub(super) fn encode_pages(
             .or_default()
             .insert((*line, *column));
     }
-    // Windows (and their line order) of each file whose rows merge.
-    let mut windows = if layout.merge_context.is_some() {
-        vec![None; files.len()]
-    } else {
-        Vec::new()
-    };
-    let mut out = FrameWriter::new(files.len(), max_raw);
-    let mut ranges = Vec::with_capacity(pages.len());
-    let mut starts = Vec::with_capacity(pages.len());
+    let total_files = files.len();
+    let mut out = FrameWriter::new(total_files, max_raw);
+    let mut starts = Vec::new();
     let mut rows_before = 0usize;
     let mut flags_buf: Vec<u32> = Vec::new();
-    for page in pages {
-        let first = out.len();
-        starts.push(saturating_u32(rows_before));
-        for (index, rows) in page {
-            let file = &files[*index];
-            let end = rows.end.min(file.matches.len());
-            let start = rows.start.min(end);
-            let shown = &file.matches[start..end];
-            rows_before += shown.len();
-            let merged = layout.merge_context.map(|context| {
-                &*windows[*index].get_or_insert_with(|| {
-                    let rows = windows_of(&file.matches, context);
-                    let order = by_line(&rows);
-                    (rows, order)
-                })
-            });
+    for (index, file) in files.iter().copied().enumerate() {
+        let coords = redacted_by_path.get(file.path.as_str());
+        let has_key_scan = !key_scans.is_empty() && key_scans.contains(&file.path);
+        // Frames of about a page: a frame closes once its rows pass the
+        // budget; a row-less file is one empty frame.
+        let mut chunks = Vec::new();
+        let (mut from, mut used) = (0usize, 0usize);
+        for (at, row) in file.matches.iter().enumerate() {
+            used = used.saturating_add(price(row));
+            if used > budget / 2 {
+                chunks.push(from..at + 1);
+                (from, used) = (at + 1, 0);
+            }
+        }
+        if from < file.matches.len() || chunks.is_empty() {
+            chunks.push(from..file.matches.len());
+        }
+        for chunk in chunks {
+            starts.push(saturating_u32(rows_before + chunk.start));
             let facts = EntryFacts {
                 total: saturating_u32(file.matches.len()),
-                start: saturating_u32(start),
-                end: saturating_u32(end),
-                neighbours: merged.map_or_else(Vec::new, |(rows, order)| {
-                    neighbours(rows, order, start..end)
-                }),
+                start: saturating_u32(chunk.start),
+                end: saturating_u32(chunk.end),
+                neighbours: Vec::new(),
             };
+            let rows = &file.matches[chunk];
             flags_buf.clear();
-            if let Some(coords) = redacted_by_path.get(file.path.as_str()) {
+            if let Some(coords) = coords {
                 flags_buf.extend(
-                    shown
-                        .iter()
+                    rows.iter()
                         .enumerate()
                         .filter(|(_, hit)| coords.contains(&(hit.line, hit.column)))
                         .map(|(row, _)| saturating_u32(row)),
                 );
             }
-            let has_key_scan = !key_scans.is_empty() && key_scans.contains(&file.path);
             out.entry(
-                (*index, file),
-                shown,
+                (index, file),
+                rows,
                 &facts,
                 (&flags_buf, has_key_scan),
                 cancelled,
             )?;
         }
-        ranges.push(first..out.len());
+        rows_before += file.matches.len();
     }
     let index = PageIndex {
-        pages: ranges.into_boxed_slice(),
         starts: starts.into_boxed_slice(),
-        total_files: saturating_u32(files.len()),
-        total_rows: saturating_u32(files.iter().map(|file| file.matches.len()).sum::<usize>()),
+        total_files: saturating_u32(total_files),
+        total_rows: saturating_u32(rows_before),
     };
-    Some(out.finish(index, parsed.stats.clone()))
+    Some(out.finish(index, stats.clone()))
 }
 
 #[cfg(test)]

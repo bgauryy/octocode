@@ -7,7 +7,7 @@ pub(super) async fn execute_tree(
     context: &RequestContext,
     home: &Path,
     blobs: Option<&BlobSource>,
-    read_commit: &mut Option<String>,
+    (read_commit, window): (&mut Option<String>, Option<usize>),
 ) -> Result<ToolData, ProviderError> {
     let scope = Scope::of(query)?;
     let (resolved_branch, commit_sha) = resolve_listing_ref(provider, query, context).await?;
@@ -56,27 +56,163 @@ pub(super) async fn execute_tree(
     // Every page reads the whole tree of the pinned commit, so a rank is
     // over the whole listing before its page is cut.
     let ranked = rank(&mut traversal.entries, &query.sort);
-    let page = ListingPage::of(query, &traversal.entries);
+    // The materialize writes the whole selection whatever page is shown:
+    // once, before the page is fitted, its facts set beside every fit.
+    let mut written = json!({});
+    let materialize_resume = if query.materialize == Some(true) {
+        materialize_page(
+            provider,
+            query,
+            &scope,
+            &commit_sha,
+            &traversal.entries,
+            home,
+            blobs,
+            context,
+            &mut written,
+        )
+        .await?
+    } else {
+        None
+    };
+    // A resumed materialize is anchored by `location`: its first call already
+    // listed these entries, and its `nextPage` reads the rest of the listing.
+    let resumed = query.materialize == Some(true)
+        && query.materialize_offset.is_some()
+        && written.get("location").is_some();
+    let window = octocode_runtime_base::response::page_windows::row_window(window);
+    let start = row_offset(query).min(traversal.entries.len());
+    let rest = &traversal.entries[start..];
+    // At most `limit` rows; without one, as many as the window holds.
+    let limit = query.limit.map_or(usize::MAX, |limit| {
+        octocode_engine::num::saturating_usize(limit.get())
+    });
+    let candidates = if resumed {
+        0
+    } else {
+        fit_candidates(rest, window).min(limit)
+    };
     // A materialize lists links and reads nothing of them.
     let targets = if query.materialize == Some(true) {
         LinkTargets::new()
     } else {
-        link_targets(provider, &listing, page.entries, context).await?
+        link_targets(provider, &listing, &rest[..candidates], context).await?
     };
-    let counts = folder_counts(page.entries, &traversal);
+    let page_of = |shown: usize| {
+        let page = ListingPage::of(query, &traversal.entries, shown);
+        let value = listed_page(
+            &ListedPage {
+                query,
+                pinned: &pinned,
+                scope: &scope,
+                traversal: &traversal,
+                targets: &targets,
+                ranked,
+                resolved_branch: &resolved_branch,
+                commit_sha: &commit_sha,
+                written: &written,
+                renamed_warning: renamed_warning.as_deref(),
+                materialize_resume,
+            },
+            &page,
+        );
+        (page, value)
+    };
+    let shown = fit_rows(candidates, rest.len(), window, |shown| {
+        page_of(shown).1.map_or(0, |value| {
+            octocode_runtime_base::response::read_share::published_row_chars(
+                ToolId::GhStructure,
+                &value,
+            )
+        })
+    });
+    let (page, value) = page_of(shown);
+    let mut value = value?;
+    if resumed && let Some(map) = value.as_object_mut() {
+        map.remove("files");
+        map.remove("pagination");
+        map.remove("summary");
+    }
+    if resumed {
+        octocode_runtime_base::response::collection::remove_row_walk(&mut value);
+    }
+    let mut output = ToolData::from(Value::Null);
+    if !resumed && structure_is_empty(&value) && value.get("isPartial").is_none() {
+        // A page past the end is no empty listing: the response stage states
+        // it `outOfRange` from its page block, with no broadened lead.
+        output.status = Some("empty");
+        match broaden_listing(&pinned).filter(|_| !page.past_end()) {
+            // The globs are only mis-written: the one repaired listing and
+            // the hint that names the fix.
+            Some(Broadened::Repaired { lead, hint }) => {
+                octocode_runtime_base::response::result::attach_related(&mut value, lead);
+                octocode_runtime_base::response::result::add_hints(&mut value, [hint]);
+            }
+            Some(Broadened::Dropped(lead)) => {
+                octocode_runtime_base::response::broaden::set_broadened(
+                    &mut value,
+                    &query_row(&pinned, &[]),
+                    lead,
+                );
+            }
+            None => {}
+        }
+    }
+    octocode_runtime_base::response::result::finish_calls(&mut value);
+    output.data = value;
+    Ok(output)
+}
+
+/// What one tree page is built from besides the page itself.
+struct ListedPage<'a> {
+    query: &'a GhStructureQueryTree,
+    pinned: &'a GhStructureQueryTree,
+    scope: &'a Scope,
+    traversal: &'a Traversal,
+    targets: &'a LinkTargets,
+    ranked: bool,
+    resolved_branch: &'a str,
+    commit_sha: &'a str,
+    /// What the materialize wrote and states (`location`, its calls and
+    /// partial marks), `{}` without one.
+    written: &'a Value,
+    renamed_warning: Option<&'a str>,
+    materialize_resume: Option<MaterializeResume>,
+}
+
+/// The row of one tree page, as the listing states it: the page's entries
+/// named from the listed `path`, the whole listing's facts on its first
+/// page, the commit, the page block, the walk's limits and the calls that
+/// continue it. Built from what the walk read, with no request, so the page
+/// is fitted by building it.
+fn listed_page(listed: &ListedPage<'_>, page: &ListingPage<'_>) -> Result<Value, ProviderError> {
+    let ListedPage {
+        query,
+        pinned,
+        scope,
+        traversal,
+        targets,
+        ranked,
+        ..
+    } = *listed;
+    let counts = folder_counts(page.entries, traversal);
     let mut value = json!({
         "owner": query.owner,
         "repo": query.repo,
-        "files": if ranked {
-            ranked_structure(page.entries, &targets, &counts)
-        } else {
-            build_structure(page.entries, &targets, &counts)
-        },
+    });
+    // Entries are named from the listed directory, stated once.
+    if !scope.path.is_empty() {
+        value["path"] = json!(scope.path);
+    }
+    value["files"] = json!(if ranked {
+        ranked_structure(page.entries, targets, &counts, &scope.path)
+    } else {
+        build_structure(page.entries, targets, &counts, &scope.path)
     });
     // The whole listing's counts are one fact of the pinned commit: its
     // first page states them, and a later page repeats them only when this
     // walk missed entries (its counts are then what this call saw).
-    if page.current == 1 || traversal.contents_limit || traversal.missed() {
+    if page.first() || traversal.contents_limit || traversal.missed() {
         value["summary"] = summary(&traversal.entries);
         if traversal.excluded > 0 {
             value["excludedCount"] = json!(traversal.excluded);
@@ -88,29 +224,44 @@ pub(super) async fn execute_tree(
     // `commitSha` is the listed commit on every page; `ref` names the branch
     // or tag that resolved to it, never the commit itself, so a later page
     // (its cursor pins the commit) renames nothing.
-    if !resolved_branch.eq_ignore_ascii_case(&commit_sha) {
-        value["ref"] = json!(resolved_branch);
+    if !listed
+        .resolved_branch
+        .eq_ignore_ascii_case(listed.commit_sha)
+    {
+        value["ref"] = json!(listed.resolved_branch);
     }
-    value["commitSha"] = json!(commit_sha);
+    value["commitSha"] = json!(listed.commit_sha);
     page.paginate(&mut value);
-    let mut output = ToolData::from(Value::Null);
-    let materialize_resume = if query.materialize == Some(true) {
-        materialize_page(
-            provider,
-            query,
-            &scope,
-            &commit_sha,
-            &traversal.entries,
-            home,
-            blobs,
-            context,
+    if let Some(written) = listed.written.as_object() {
+        for (key, fact) in written {
+            if key == "warnings" {
+                let notes = fact
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned);
+                octocode_runtime_base::response::paging::push_warnings(&mut value, notes);
+            } else {
+                value[key] = fact.clone();
+            }
+        }
+    }
+    disclose_limits(traversal, page, &mut value);
+    if page.first()
+        && let Some(note) = folder_globs_note(query, traversal)
+    {
+        octocode_runtime_base::response::paging::push_warnings(&mut value, [note]);
+    }
+    let uncounted = uncounted_folders(page.entries, &counts);
+    if uncounted > 0 {
+        octocode_runtime_base::response::paging::push_warnings(
             &mut value,
-        )
-        .await?
-    } else {
-        None
-    };
-    disclose_limits(&traversal, &page, &mut value);
+            [format!(
+                "{uncounted} folder(s) listed without (n): GitHub truncated or did not answer their whole tree, so their entry counts are unknown."
+            )],
+        );
+    }
     // A rank over a walk that missed entries is a rank of what it listed.
     if ranked && (traversal.contents_limit || traversal.missed()) {
         octocode_runtime_base::response::paging::push_warnings(
@@ -133,55 +284,21 @@ pub(super) async fn execute_tree(
     // selection one call cannot finish is finished by its own continuation.
     if traversal.contents_limit {
         value["calls"]["cloneRepo"] = octocode_runtime_base::response::result::required_call(
-            clone_lead(query, &scope, &commit_sha),
+            clone_lead(query, scope, listed.commit_sha),
         );
     }
-    if let Some(warning) = renamed_warning {
-        push_warning_front(&mut value, warning);
+    if let Some(warning) = listed.renamed_warning {
+        push_warning_front(&mut value, warning.to_owned());
     }
     attach_continuations(
         &mut value,
-        &pinned,
-        &scope,
-        &page,
+        pinned,
+        scope,
+        page,
         traversal.missed(),
-        materialize_resume,
+        listed.materialize_resume,
     )?;
-    // A resumed materialize is anchored by `location`: its first call already
-    // listed these entries, and its `nextPage` reads the rest of the listing.
-    let resumed = query.materialize == Some(true)
-        && query.materialize_offset.is_some()
-        && value.get("location").is_some();
-    if resumed && let Some(map) = value.as_object_mut() {
-        map.remove("files");
-        map.remove("pagination");
-        map.remove("summary");
-    }
-    if resumed {
-        octocode_runtime_base::response::collection::remove_row_walk(&mut value);
-    }
-    if !resumed && structure_is_empty(&value) && value.get("isPartial").is_none() {
-        output.status = Some("empty");
-        match broaden_listing(&pinned) {
-            // The globs are only mis-written: the one repaired listing and
-            // the hint that names the fix.
-            Some(Broadened::Repaired { lead, hint }) => {
-                octocode_runtime_base::response::result::attach_related(&mut value, lead);
-                octocode_runtime_base::response::result::add_hints(&mut value, [hint]);
-            }
-            Some(Broadened::Dropped(lead)) => {
-                octocode_runtime_base::response::broaden::set_broadened(
-                    &mut value,
-                    &query_row(&pinned, &[]),
-                    lead,
-                );
-            }
-            None => {}
-        }
-    }
-    octocode_runtime_base::response::result::finish_calls(&mut value);
-    output.data = value;
-    Ok(output)
+    Ok(value)
 }
 
 /// The page of a walk the call's time paused ([`Walked::Paused`]): nothing
@@ -203,7 +320,7 @@ pub(super) fn paused_listing(
         &mut value,
         octocode_runtime_base::response::paging::PartialReason::WalkDeadline,
         &[format!(
-            "Walk paused at its time budget after {reads} folder reads: nothing is listed until next ends the walk."
+            "Walk paused at its time budget after {reads} folder reads: nothing is listed until next ends the walk; a narrower path lists in fewer calls."
         )],
     );
     if let Some(call) = octocode_runtime_base::response::collection::continued_page(
@@ -221,6 +338,47 @@ pub(super) fn paused_listing(
     }
     octocode_runtime_base::response::result::finish_calls(&mut value);
     value
+}
+
+/// The note of a listing whose `include` globs end in `/` and kept folders
+/// alone: such a glob matches a folder, not what it holds, so the listing
+/// names the folders and no file below them; the same glob with `**` lists
+/// their entries. `None` when a file was kept or no glob ends in `/`.
+fn folder_globs_note(query: &GhStructureQueryTree, traversal: &Traversal) -> Option<String> {
+    let folders = query
+        .include
+        .iter()
+        .map(|glob| glob.as_str())
+        .filter(|glob| glob.ends_with('/') && !glob.starts_with('!'))
+        .collect::<Vec<_>>();
+    let only_folders = !traversal.entries.is_empty()
+        && traversal
+            .entries
+            .iter()
+            .all(|entry| entry.kind == EntryKind::Dir);
+    if folders.is_empty() || !only_folders {
+        return None;
+    }
+    // A glob with no other `/` names a folder at any depth: `**/` keeps that.
+    let deep = folders
+        .iter()
+        .map(|glob| {
+            if glob.trim_end_matches('/').contains('/') {
+                format!("{glob}**")
+            } else {
+                format!("**/{glob}**")
+            }
+        })
+        .collect::<Vec<_>>();
+    let folders = folders
+        .iter()
+        .map(|glob| (*glob).to_owned())
+        .collect::<Vec<_>>();
+    Some(format!(
+        "include {} matches folders, not what they hold; {} lists their entries.",
+        quoted(&folders),
+        quoted(&deep)
+    ))
 }
 
 /// How an empty filtered listing recovers ([`broaden_listing`]).

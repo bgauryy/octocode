@@ -81,7 +81,15 @@ fn every_line_page_publishes_within_its_window() {
             let page = fetch_window(&source, &q, window);
             let lines = page.returned_lines.unwrap_or(0);
             let row = published_chars(&serde_json::to_value(&page).expect("row"));
-            let crowded = page.outline.is_some() && row.row - row.text > window / 2;
+            // Its lead (every hit) rides ahead of its lines once published.
+            let lines_text = {
+                let mut bare = serde_json::to_value(&page).expect("row");
+                bare.as_object_mut()
+                    .expect("row")
+                    .shift_remove(octocode_runtime_base::response::numbered::OUTLINE);
+                published_chars(&bare).text
+            };
+            let crowded = page.outline.is_some() && row.row - lines_text > window / 2;
             assert!(
                 row.row <= window || lines <= 1 || crowded,
                 "{window}: {} chars for {lines} lines",

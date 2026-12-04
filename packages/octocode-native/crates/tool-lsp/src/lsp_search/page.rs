@@ -250,7 +250,14 @@ pub(super) async fn run_target(
     let mut saved = lsp_search_query::snapshot(query)
         .is_none()
         .then(|| {
-            symbol_cache::Lookup::start(saved_symbols, query, target, &scope, document.as_ref())
+            symbol_cache::Lookup::start(
+                saved_symbols,
+                query,
+                target,
+                &scope,
+                document.as_ref(),
+                (anchor.line, anchor.character),
+            )
         })
         .flatten();
     if let Some(lookup) = saved.as_mut()
@@ -267,6 +274,7 @@ pub(super) async fn run_target(
             sources: &mut sources,
             anchor,
             budget: octocode_runtime_base::response::page_windows::page_budget(response_window),
+            security,
             started,
             cancel,
         }

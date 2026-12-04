@@ -27,6 +27,7 @@ fn crate_item(row: &serde_json::Map<String, Value>) -> Result<ArtifactItem, Arti
     artifact.version =
         string(row.get("max_stable_version")).or_else(|| string(row.get("max_version")));
     artifact.description = string(row.get("description"));
+    artifact.recent_downloads = row.get("recent_downloads").and_then(Value::as_u64);
     artifact.license = license(row.get("license"));
     artifact.homepage = safe_url(row.get("homepage"));
     if let Some(link) = repository_url(row.get("repository")) {

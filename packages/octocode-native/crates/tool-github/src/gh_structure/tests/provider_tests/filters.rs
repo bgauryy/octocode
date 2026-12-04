@@ -263,6 +263,7 @@ async fn a_held_tree_answers_a_listing_below_it_unasked_with_the_same_bytes() {
         Ok(&default_context()),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("a file is no directory");
@@ -272,4 +273,32 @@ async fn a_held_tree_answers_a_listing_below_it_unasked_with_the_same_bytes() {
         "{}",
         file.message
     );
+}
+
+/// Rated 2026-12-04: `include:["internal/"]` listed the folders alone and
+/// no file, with nothing saying why; `internal/**` lists what they hold. A
+/// glob ending in `/` matches a folder in the one glob dialect (as on
+/// structureSearch), so the listing keeps that meaning and its note names
+/// the glob that lists the folders' entries (`**/lib/**`: at any depth, as
+/// `lib/` matched), which the next call runs.
+#[tokio::test]
+async fn a_folder_glob_says_it_lists_folders_and_names_the_glob_for_their_entries() {
+    let server = repository().await;
+    let folders = list(&server, tree(json!({"include": ["lib/"]})))
+        .await
+        .expect("listing")
+        .data;
+    assert_eq!(names(&folders), ["src/lib/"], "{folders}");
+    let note = folders["warnings"].to_string();
+    assert!(note.contains(r#"\"**/lib/**\""#), "{folders}");
+    let entries = list(&server, tree(json!({"include": ["**/lib/**"]})))
+        .await
+        .expect("listing")
+        .data;
+    assert_eq!(
+        names(&entries),
+        ["src/lib/core.spec.ts", "src/lib/core.ts"],
+        "{entries}"
+    );
+    assert!(entries.get("warnings").is_none(), "{entries}");
 }

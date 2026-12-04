@@ -165,6 +165,10 @@ fn a_row_with_its_own_commit_takes_no_branch_or_remote_of_another() {
         commit_sha: SHA.to_owned(),
         reference: Some("main".to_owned()),
         remote: Some("github.com/o/r".to_owned()),
+        file: Some(FileAtCommit {
+            repo_path: "src/lib.rs".to_owned(),
+            worktree: Some(Worktree::Modified),
+        }),
     };
     let mut other = json!({"commitSha": OTHER});
     found.clone().state(other.as_object_mut().expect("row"));
@@ -173,7 +177,7 @@ fn a_row_with_its_own_commit_takes_no_branch_or_remote_of_another() {
     found.state(same.as_object_mut().expect("row"));
     assert_eq!(
         same,
-        json!({"commitSha":SHA,"ref":"main","remote":"github.com/o/r"})
+        json!({"commitSha":SHA,"ref":"main","remote":"github.com/o/r","worktree":"modified","repoPath":"src/lib.rs"})
     );
 }
 
@@ -283,4 +287,107 @@ fn a_head_that_climbs_out_of_refs_or_holds_no_object_id_states_nothing() {
             "{file}"
         );
     }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Octocode Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Octocode Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A row naming one file states that file against the commit it names,
+/// read from the repository's own objects, loose and then packed (deltas
+/// resolved): nothing for a committed file as read, `modified` for an edit
+/// (staged or not), `untracked` and `ignored` for a path the commit lacks,
+/// and the file's path in its repository, here a repository nested in the
+/// workspace.
+#[test]
+fn a_one_file_row_states_the_file_against_its_commit() {
+    let (_dir, root) = workspace();
+    let repo = root.join("vendor/lib");
+    fs::create_dir_all(repo.join("src")).expect("repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let base: String = (0..400).map(|at| format!("line {at}\n")).collect();
+    for name in ["clean.txt", "edited.txt", "staged.txt", "src/deep.txt"] {
+        fs::write(repo.join(name), &base).expect("file");
+    }
+    fs::write(repo.join(".gitignore"), "build/\n").expect("ignore");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    // A second commit of near content: a pack stores it as a delta.
+    fs::write(repo.join("src/deep.txt"), format!("{base}more\n")).expect("file");
+    git(&repo, &["commit", "-q", "-am", "two"]);
+    fs::write(repo.join("edited.txt"), format!("{base}edit\n")).expect("edit");
+    fs::write(repo.join("staged.txt"), format!("{base}staged\n")).expect("edit");
+    git(&repo, &["add", "staged.txt"]);
+    fs::write(repo.join("new.txt"), "new\n").expect("new");
+    fs::create_dir_all(repo.join("build")).expect("build");
+    fs::write(repo.join("build/out.txt"), "out\n").expect("out");
+    let paths = crate::test_support::workspace_policy(&root);
+    let state = |name: &str| {
+        let file = repo.join(name).to_string_lossy().into_owned();
+        let found = file_checkout(&json!({"path": file}), &paths, &Value::Null)
+            .and_then(|checkout| checkout.file)
+            .expect("file facts");
+        (found.repo_path, found.worktree)
+    };
+    for packed in [false, true] {
+        if packed {
+            git(&repo, &["gc", "-q", "--aggressive"]);
+            assert!(
+                fs::read_dir(repo.join(".git/objects/pack"))
+                    .expect("packs")
+                    .flatten()
+                    .any(|entry| entry.path().extension().is_some_and(|ext| ext == "idx")),
+                "gc packed the objects"
+            );
+        }
+        assert_eq!(
+            state("clean.txt"),
+            ("clean.txt".to_owned(), None),
+            "{packed}"
+        );
+        assert_eq!(
+            state("src/deep.txt"),
+            ("src/deep.txt".to_owned(), None),
+            "{packed}"
+        );
+        assert_eq!(state("edited.txt").1, Some(Worktree::Modified), "{packed}");
+        assert_eq!(state("staged.txt").1, Some(Worktree::Modified), "{packed}");
+        assert_eq!(state("new.txt").1, Some(Worktree::Untracked), "{packed}");
+        assert_eq!(
+            state("build/out.txt").1,
+            Some(Worktree::Ignored),
+            "{packed}"
+        );
+    }
+    // Stated on the row beside the commit: `repoPath` only where the row's
+    // path is not already it.
+    let mut fields = Map::new();
+    fields.insert("path".to_owned(), json!("vendor/lib/edited.txt"));
+    let file = repo.join("edited.txt").to_string_lossy().into_owned();
+    file_checkout(&json!({"path": file}), &paths, &Value::Null)
+        .expect("checkout")
+        .state(&mut fields);
+    assert_eq!(fields["worktree"], "modified");
+    assert_eq!(fields["repoPath"], "edited.txt");
+    // A row naming several files states no file facts.
+    let two = json!({"files": [{"path": repo.join("clean.txt")}, {"path": repo.join("new.txt")}]});
+    assert_eq!(
+        file_checkout(&two, &paths, &Value::Null).and_then(|checkout| checkout.file),
+        None
+    );
 }

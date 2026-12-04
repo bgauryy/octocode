@@ -47,7 +47,7 @@ pub(crate) fn listing(row: &Value) -> Value {
 pub(crate) async fn run_repo(server: &MockServer, query: Value) -> Result<ToolData, ProviderError> {
     let provider = one_shot_provider(server);
     let query = serde_json::from_value(query).expect("canonical repository query");
-    gh_search_repo::execute(&provider, &query, &default_context()).await
+    gh_search_repo::execute(&provider, &query, &default_context(), None).await
 }
 
 pub(crate) async fn run_tree(server: &MockServer, query: Value) -> Result<ToolData, ProviderError> {

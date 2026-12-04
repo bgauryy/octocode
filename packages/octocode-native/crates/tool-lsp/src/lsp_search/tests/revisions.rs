@@ -87,24 +87,24 @@ async fn a_continuation_preserves_a_large_source_revision_after_it_settles() {
         .expect("large")
         .set_times(std::fs::FileTimes::new().set_modified(modified))
         .expect("mtime");
-    let references = query(serde_json::json!({
-        "operation": "references", "path": root.join("a.ts").to_string_lossy(),
+    let callers = query(serde_json::json!({
+        "operation": "callers", "path": root.join("a.ts").to_string_lossy(),
         "symbolName": "f", "line": 1
     }));
-    let (fresh, first) = page(&references, &root, &paths, "").await;
+    let (fresh, first) = page(&callers, &root, &paths, "").await;
     assert!(fresh);
     let settled = modified + scope::FRESH_MTIME + Duration::from_millis(100);
     if let Ok(wait) = settled.duration_since(SystemTime::now()) {
         tokio::time::sleep(wait).await;
     }
-    let (current, second) = page(&references, &root, &paths, &first).await;
+    let (current, second) = page(&callers, &root, &paths, &first).await;
     assert!(
         current,
         "an unchanged scope stays current: {first} vs {second}"
     );
     std::fs::remove_file(&large).expect("remove");
     assert!(
-        !page(&references, &root, &paths, &first).await.0,
+        !page(&callers, &root, &paths, &first).await.0,
         "a scope that changed since the first page is stale"
     );
 }
@@ -189,8 +189,8 @@ async fn sealed_after_citing(
 async fn a_cited_file_removed_before_the_seal_stales_the_continuation() {
     let (_dir, root, paths) = temp_workspace();
     std::fs::write(root.join("a.ts"), "export function f() {}\n").expect("anchor");
-    let references = query(serde_json::json!({
-        "operation": "references", "path": root.join("a.ts").to_string_lossy(),
+    let callers = query(serde_json::json!({
+        "operation": "callers", "path": root.join("a.ts").to_string_lossy(),
         "symbolName": "f", "line": 1
     }));
     for (withheld, removal, current) in [
@@ -201,9 +201,9 @@ async fn a_cited_file_removed_before_the_seal_stales_the_continuation() {
         (true, Removal::BeforePage, true),
     ] {
         let citation = Citation { withheld, removal };
-        let sealed = sealed_after_citing(&root, &paths, &references, citation).await;
+        let sealed = sealed_after_citing(&root, &paths, &callers, citation).await;
         assert_eq!(
-            page(&references, &root, &paths, &sealed).await.0,
+            page(&callers, &root, &paths, &sealed).await.0,
             current,
             "withheld {withheld}, removed {}: {sealed}",
             match removal {
@@ -267,19 +267,19 @@ async fn an_anchor_written_just_before_its_page_keeps_the_continuation() {
     let (_dir, root, paths) = temp_workspace();
     let anchor = root.join("a.ts");
     std::fs::write(&anchor, "export function f() {}\n").expect("anchor");
-    let references = query(serde_json::json!({
-        "operation": "references", "path": anchor.to_string_lossy(),
+    let callers = query(serde_json::json!({
+        "operation": "callers", "path": anchor.to_string_lossy(),
         "symbolName": "f", "line": 1
     }));
     let started = last_write(&anchor) + Duration::from_millis(1);
-    let sealed = sealed_unwatched(&root, &paths, &references, started).await;
+    let sealed = sealed_unwatched(&root, &paths, &callers, started).await;
     assert!(
-        page(&references, &root, &paths, &sealed).await.0,
+        page(&callers, &root, &paths, &sealed).await.0,
         "an unchanged anchor continues: {sealed}"
     );
     std::fs::write(&anchor, "export function g() {}\n").expect("edit");
     assert!(
-        !page(&references, &root, &paths, &sealed).await.0,
+        !page(&callers, &root, &paths, &sealed).await.0,
         "an edited anchor is stale"
     );
 }
@@ -295,15 +295,40 @@ async fn another_file_written_just_before_its_page_stales_the_continuation() {
     std::fs::write(&anchor, "export function f() {}\n").expect("anchor");
     let other = root.join("b.ts");
     std::fs::write(&other, "f();\n").expect("other");
+    let callers = query(serde_json::json!({
+        "operation": "callers", "path": anchor.to_string_lossy(),
+        "symbolName": "f", "line": 1
+    }));
+    let started = last_write(&other) + Duration::from_millis(1);
+    let sealed = sealed_unwatched(&root, &paths, &callers, started).await;
+    assert!(!page(&callers, &root, &paths, &sealed).await.0, "{sealed}");
+}
+
+/// A references continuation pins the anchor's text, not the scope: the
+/// rows it has not yet served decide the rest (`locations::snapshots`), so
+/// another file written just before or during its page keeps it current.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_file_written_keeps_a_references_continuation() {
+    let (_dir, root, paths) = temp_workspace();
+    let anchor = root.join("a.ts");
+    std::fs::write(&anchor, "export function f() {}\n").expect("anchor");
+    let other = root.join("b.ts");
+    std::fs::write(&other, "f();\n").expect("other");
     let references = query(serde_json::json!({
         "operation": "references", "path": anchor.to_string_lossy(),
         "symbolName": "f", "line": 1
     }));
-    let started = last_write(&other) + Duration::from_millis(1);
-    let sealed = sealed_unwatched(&root, &paths, &references, started).await;
+    let (fresh, first) = page(&references, &root, &paths, "").await;
+    assert!(fresh);
+    std::fs::write(&other, "f();\nf();\n").expect("edit");
     assert!(
-        !page(&references, &root, &paths, &sealed).await.0,
-        "{sealed}"
+        page(&references, &root, &paths, &first).await.0,
+        "another file's edit keeps it: {first}"
+    );
+    std::fs::write(&anchor, "export function g() {}\n").expect("edit");
+    assert!(
+        !page(&references, &root, &paths, &first).await.0,
+        "an edited anchor is stale"
     );
 }
 

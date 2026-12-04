@@ -2,33 +2,10 @@
 //! ghSearchRepo, ghStructure) against one mock server, plus the shared
 //! paging helpers.
 use super::*;
-use octocode_contract_types::{GhSearchCodeQuery, GhSearchRepoQuery};
+use octocode_contract_types::GhSearchCodeQuery;
 use octocode_runtime_base::id::ToolId;
 use octocode_test_support::json_fixture;
 use serde_json::json;
-
-/// An owner listing pages GitHub's REST list, which has no search window:
-/// page 1,000 (the former schema ceiling) continues to page 1,001.
-#[test]
-fn owner_listing_continues_past_the_former_page_ceiling() {
-    let query: GhSearchRepoQuery = serde_json::from_value(json_fixture(
-        r#"{"operation": "list", "owner": "o", "page": 1000}"#,
-    ))
-    .expect("query");
-    let mut page = json_fixture(
-        r#"{
-            "repositories": [{"repo": "o/r"}],
-            "pagination": {"hasMore": true}
-        }"#,
-    );
-    add_next(&mut page, ToolId::GhSearchRepo, &query, 1000, true);
-    assert_eq!(page["repositories"].as_array().expect("rows").len(), 1);
-    assert_eq!(
-        page["calls"]["nextPage"]["input"]["queries"][0]["page"],
-        1001
-    );
-    assert!(page.get("terminalLimit").is_none(), "{page}");
-}
 
 #[test]
 fn search_window_is_rejected_past_the_thousandth_result() {

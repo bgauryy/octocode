@@ -181,7 +181,6 @@ pub(crate) fn streams(query: &LocalSearchQuery) -> bool {
             local_search_query::view(query),
             View::Content | View::MatchOnly | View::Files | View::FilesWithout
         )
-        && local_search_query::page(query) <= 1
 }
 
 /// The query's continuation: where its walk resumes.

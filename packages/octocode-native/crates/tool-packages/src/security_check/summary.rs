@@ -173,7 +173,7 @@ fn summary(row: Value, target: Target<'_>) -> Value {
 }
 
 /// The advisory read's summary. Its rows are already one per advisory
-/// ([`super::record::group_summary`]) and its `answer` states every range
+/// ([`super::record::group_brief`]) and its `answer` states every range
 /// and fix, so only the sources and leads are narrowed here.
 pub(super) fn advisory(row: Value) -> Value {
     let Value::Object(mut fields) = row else {

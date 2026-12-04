@@ -144,6 +144,52 @@ pub(super) fn compact_inventory(files: &[Value]) -> Vec<Value> {
     group_by_directory(&rows, inventory_row)
 }
 
+/// The private key of a metadata row's hunk headers ([`hunk_inventory`]).
+const HUNKS: &str = "hunks";
+
+/// [`compact_inventory`] for a `hunks` read: each row's later lines are its
+/// patch's hunk headers (`@@ -a,b +c,d @@ context`), in patch order, so a
+/// reader picks the patch to read without reading every patch. A file GitHub
+/// sent without a patch keeps its one line and says why.
+pub(super) fn hunk_inventory(files: &[Value]) -> Vec<Value> {
+    let rows = files
+        .iter()
+        .map(|file| {
+            let mut row = metadata_row(file);
+            let headers = str_at(file, "/patch")
+                .into_iter()
+                .flat_map(str::lines)
+                .filter(|line| line.starts_with("@@"))
+                .collect::<Vec<_>>();
+            if !headers.is_empty() {
+                row[HUNKS] = json!(headers);
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    group_by_directory(&rows, |row, name| {
+        let mut text = inventory_row(row, name);
+        for header in row[HUNKS].as_array().into_iter().flatten() {
+            text.push('\n');
+            text.push_str(header.as_str().unwrap_or_default());
+        }
+        text
+    })
+}
+
+/// The inventory of a patch-free file page `query` reads: with each file's
+/// hunk headers when it asked for `hunks` ([`hunk_inventory`]).
+pub(super) fn file_inventory(files: &[Value], query: &HistoryItemRequest) -> Vec<Value> {
+    if query
+        .sections()
+        .has(crate::gh_get_history_item::sections::Section::Hunks)
+    {
+        hunk_inventory(files)
+    } else {
+        compact_inventory(files)
+    }
+}
+
 /// A provider file's metadata row (no patch), flagged when GitHub sent no
 /// patch ([`inventory_patch_flag`]).
 pub(super) fn metadata_row(file: &Value) -> Value {
@@ -270,7 +316,7 @@ pub(super) fn shape_pr_files(
         .then_some((dropped, in_scope));
     let review = review_selection(&slice, patch_room(query));
     if !patches {
-        let rows = compact_inventory(&slice);
+        let rows = file_inventory(&slice, query);
         if !rows.is_empty() {
             row["files"] = Value::Array(rows);
         }

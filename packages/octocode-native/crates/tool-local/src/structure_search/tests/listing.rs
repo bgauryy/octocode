@@ -347,9 +347,10 @@ fn a_ranked_entry_is_named_by_the_row_path_every_local_tool_takes() {
             assert_eq!(walked, stated, "{by} {view}");
             // Every file localSearch names (the binary one holds no hit) is
             // named by the same path here.
-            let found = searched["files"].as_array().expect("search rows");
+            // A listing groups its files by directory where that is shorter.
+            let found = crate::test_support::flat_files(&searched["files"]);
             assert!(found.len() > 2, "{searched}");
-            for row in found {
+            for row in &found {
                 let path = row["path"].as_str().expect("path").to_owned();
                 assert!(walked.contains(&path), "{by} {view}: {path} in {walked:?}");
             }

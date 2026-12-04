@@ -182,8 +182,9 @@ async fn rows_carry_creation_date_as_a_detail_and_counts_as_stats() {
     )
     .await;
     let row = &out.data["repositories"][0];
-    assert_eq!(row["createdAt"], "2019-05-06", "{row}");
-    // Push and update times are whole UTC timestamps; creation is a day.
+    // Every date is one form, a whole UTC timestamp: a creation time copied
+    // into `filters.createdAt` bounds a search at that second.
+    assert_eq!(row["createdAt"], "2019-05-06T00:00:00Z", "{row}");
     assert_eq!(row["pushedAt"], "2026-01-02T00:00:00Z", "{row}");
     assert_eq!(row["updatedAt"], "2026-01-03T08:20:30Z", "{row}");
     assert_eq!(row["openIssuesCount"], 3, "{row}");
@@ -293,7 +294,7 @@ async fn a_search_row_carries_owner_and_repo() {
         "{}",
         out.data
     );
-    for echo in ["keywords", "page", "sort"] {
+    for echo in ["keywords", "rowOffset", "sort"] {
         assert!(out.data.get(echo).is_none(), "{echo}: {}", out.data);
     }
 }

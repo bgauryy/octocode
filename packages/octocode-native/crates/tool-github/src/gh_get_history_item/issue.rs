@@ -130,10 +130,14 @@ pub(super) async fn issue(
     let later_page = gh_get_history_item_query::page(query).unwrap_or(1) > 1;
     let slim = later_page || gh_get_history_item_query::has_sections(query);
     let header = issue_header(&raw);
+    // A first comment page counts every comment, across all its pages.
+    let counts_comments = want_comments && !later_page && !comment_hop;
     let header_for = || {
         let mut row = header.clone();
         if slim && let Some(fields) = row.as_object_mut() {
-            fields.retain(|key, _| key == "number" || key == "state");
+            fields.retain(|key, _| {
+                key == "number" || key == "state" || (counts_comments && key == "commentsCount")
+            });
         }
         row
     };

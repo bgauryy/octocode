@@ -387,14 +387,6 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@octocodeai/octocode-agentic-simulator@workspace:packages/octocode-agentic-simulator":
-  version: 0.0.0-use.local
-  resolution: "@octocodeai/octocode-agentic-simulator@workspace:packages/octocode-agentic-simulator"
-  dependencies:
-    esbuild: "npm:^0.28.2"
-  languageName: unknown
-  linkType: soft
-
 "@octocodeai/octocode-agents-communication@workspace:packages/octocode-agents-communication":
   version: 0.0.0-use.local
   resolution: "@octocodeai/octocode-agents-communication@workspace:packages/octocode-agents-communication"
@@ -430,10 +422,10 @@ __metadata:
 
 "@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core::locator=octocode-monorepo%40workspace%3A.":
   version: 21.5.1
-  resolution: "@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core#../octocode-mcp-host/packages/octocode-core::hash=5ecdc5&locator=octocode-monorepo%40workspace%3A."
+  resolution: "@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core#../octocode-mcp-host/packages/octocode-core::hash=99f8b6&locator=octocode-monorepo%40workspace%3A."
   dependencies:
     zod: "npm:^4.6.2"
-  checksum: 10c0/c6a978cdff48671dcaee81c101b71df0216a0fc582e209222b485ab1865c8317e7953328fdfdc940ff52c6db666ba2badff0982a02aaa63152c10d726171f212
+  checksum: 10c0/bb6f85a706fa26447a5253de07944bfc7d937cab828481dd055c3c4eaba73cff95f52b5c83dbaa1d671b1e9057f4a58c58829d76a875056a916215da2e2b6ee6
   languageName: node
   linkType: hard
 

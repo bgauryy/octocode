@@ -320,6 +320,11 @@ pub struct LocalSearchResult {
     /// leaves them out of this page, which states its own rows.
     #[serde(skip)]
     pub(crate) scope_stated_on_page_one: bool,
+    /// A list or count view's files are listed as `{dir, files}` groups
+    /// where that is shorter, in this order ([`Self::to_row`]); `None`
+    /// lists them flat.
+    #[serde(skip)]
+    pub(crate) grouped: Option<octocode_runtime_base::response::groups::Order>,
 }
 
 /// The row fields that state a whole scope's totals and coverage, not a
@@ -384,6 +389,16 @@ impl LocalSearchResult {
         }
         if let Some(term) = self.derived_value.as_deref() {
             omit_derived_values(&mut row, term);
+        }
+        // A listing names each file's directory once per group of files
+        // in it, where that is shorter than every full path.
+        if let Some(order) = self.grouped
+            && let Some(files) = row
+                .get_mut("files")
+                .and_then(serde_json::Value::as_array_mut)
+            && let Some(groups) = octocode_runtime_base::response::groups::group_rows(files, order)
+        {
+            *files = groups;
         }
         for reason in &self.stats.partial_reasons {
             octocode_runtime_base::response::paging::mark_partial(&mut row, *reason, &[]);

@@ -49,3 +49,53 @@ pub fn policy_for(root: &std::path::Path) -> (PathPolicy, ContentSecurity) {
     let policy = octocode_runtime_base::test_support::workspace_policy(root);
     (policy, ContentSecurity::new())
 }
+
+/// The query a localSearch result's `next.nextPage` continues with: the
+/// next page at its row offset under the result's snapshot; `None` on the
+/// last page.
+pub fn next_page(result: &LocalSearchResult) -> Option<LocalSearchQuery> {
+    let next = result.next.as_ref()?.get("nextPage")?;
+    let query = next["input"]["queries"][0].clone();
+    Some(serde_json::from_value(query).expect("next.nextPage is a localSearch query"))
+}
+
+/// `value` (a published reply or row) with every localSearch hit string
+/// (`matches` items, as the response stage writes them) read back as the
+/// row object it states, for a test that reads hit fields.
+pub fn hit_objects(value: &serde_json::Value) -> serde_json::Value {
+    fn walk(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                if let Some(serde_json::Value::Array(items)) = fields.get_mut("matches")
+                    && items.iter().any(serde_json::Value::is_string)
+                    && let Some(rows) =
+                        octocode_runtime_base::response::symbol_outline::hit_rows(items)
+                {
+                    *items = rows;
+                }
+                fields.values_mut().for_each(walk);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut value = value.clone();
+    walk(&mut value);
+    value
+}
+
+/// The file rows of a localSearch reply's `files`, each group
+/// (`{dir, files}`) read back as the rows it names (`dir + "/" + name`).
+pub fn flat_files(files: &serde_json::Value) -> Vec<serde_json::Value> {
+    let items = files.as_array().cloned().unwrap_or_default();
+    items
+        .into_iter()
+        .flat_map(|item| {
+            if item.get("dir").is_some() {
+                octocode_runtime_base::response::groups::rows_of(std::slice::from_ref(&item))
+            } else {
+                vec![item]
+            }
+        })
+        .collect()
+}

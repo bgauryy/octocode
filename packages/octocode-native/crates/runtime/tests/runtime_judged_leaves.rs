@@ -918,6 +918,19 @@ fn walked_lines(rows: &[Value]) -> Vec<usize> {
         .collect()
 }
 
+/// The source line numbers a walk of the one window `span` reads, in
+/// order: the lines its pages show and the empty lines they leave out.
+fn walked_window(rows: &[Value], span: std::ops::RangeInclusive<usize>) -> Vec<usize> {
+    let records = rows
+        .iter()
+        .filter_map(|row| row["content"].as_str())
+        .flat_map(str::lines);
+    crate::support::window_lines(records, Some(span))
+        .into_iter()
+        .map(|(number, _)| number)
+        .collect()
+}
+
 /// Round 13, D1: a page with a continuation whose text the detector reads
 /// as a credential's context (an assignment, then a JSON object line) had
 /// its continuation's `snapshot` hidden. Each walk reaches its end, and the
@@ -971,7 +984,7 @@ async fn real_sources_the_retest_failed_on_walk_to_their_end() {
         )
         .await;
         assert_eq!(
-            walked_lines(&rows),
+            walked_window(&rows, 1..=total),
             (1..=total).collect::<Vec<_>>(),
             "{name}"
         );
@@ -983,7 +996,7 @@ async fn real_sources_the_retest_failed_on_walk_to_their_end() {
         )
         .await;
         assert_eq!(
-            walked_lines(&ranged),
+            walked_window(&ranged, 1..=end),
             (1..=end).collect::<Vec<_>>(),
             "{name} ranges"
         );
@@ -994,9 +1007,22 @@ async fn real_sources_the_retest_failed_on_walk_to_their_end() {
         )
         .await;
         let lines = walked_lines(&matched);
+        // A read over its page leads its first page with every hit, behind
+        // one `--` line, ahead of its lines: the walk is that lead (if any),
+        // then the lines, each in order, and the lines read every hit the
+        // lead names.
+        let lead = lines
+            .windows(2)
+            .position(|pair| pair[0] >= pair[1])
+            .map_or(0, |at| at + 1);
+        let (hits, shown) = lines.split_at(lead);
         assert!(
-            !lines.is_empty() && lines.windows(2).all(|pair| pair[0] < pair[1]),
+            !shown.is_empty() && shown.windows(2).all(|pair| pair[0] < pair[1]),
             "{name} matchString: {lines:?}"
+        );
+        assert!(
+            hits.iter().all(|hit| shown.contains(hit)),
+            "{name} matchString reads every hit its lead names: {lines:?}"
         );
     }
     runtime.close().await;

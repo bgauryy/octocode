@@ -319,14 +319,13 @@ fn verify_shown_parallelizes_cold_shown_files_and_folds_errors_and_redactions_in
     let layout = crate::local_search::layout::Layout {
         list: false,
         shown,
-        total_pages: 1,
+        more: false,
         total_items: 16,
         offset: 0,
         length: 16,
         row_unit: "lines",
         out_of_range: false,
         merge_context: None,
-        pages: None,
         walk: None,
     };
     let mut parsed = octocode_engine::types::TextSearchResult {

@@ -289,27 +289,36 @@ impl Scorecard {
     }
 }
 
-/// The summary's `scorecard`: what it scored and each check scoring under
-/// Scorecard's best, without documentation; the details view lists every
-/// check.
+/// What only the details view states of a Scorecard: the scan's identity
+/// (the repository, commit and Scorecard version that scored it), the checks
+/// the result lacks and its metadata.
+const DETAIL_FIELDS: [&str; 6] = ["owner", "repo", "commit", "version", "leftOut", "metadata"];
+
+/// The summary's `scorecard`: its score, the day it scored and each check
+/// that failed (scored 0 to 9), by name and score. Reasons, documentation,
+/// inconclusive checks (-1) and [`DETAIL_FIELDS`] are the details view's,
+/// one `view` value away: the same text repeats on every row of a batch.
 pub(super) fn brief(card: &mut Value) {
-    let Some(checks) = card.get_mut("checks").and_then(Value::as_array_mut) else {
+    let Some(fields) = card.as_object_mut() else {
+        return;
+    };
+    for detail in DETAIL_FIELDS {
+        fields.shift_remove(detail);
+    }
+    let Some(checks) = fields.get_mut("checks").and_then(Value::as_array_mut) else {
         return;
     };
     checks.retain(|check| {
         check["score"]
             .as_i64()
-            .is_some_and(|score| score < MAX_SCORE)
+            .is_some_and(|score| (0..MAX_SCORE).contains(&score))
     });
     for check in checks.iter_mut() {
-        if let Some(fields) = check.as_object_mut() {
-            fields.shift_remove("docs");
-            fields.shift_remove("details");
+        if let Some(stated) = check.as_object_mut() {
+            stated.retain(|name, _| name == "name" || name == "score");
         }
     }
-    if checks.is_empty()
-        && let Some(fields) = card.as_object_mut()
-    {
+    if checks.is_empty() {
         fields.shift_remove("checks");
     }
 }

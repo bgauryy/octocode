@@ -637,3 +637,37 @@ fn a_group_of_inline_code_prints_its_hits_without_a_path() {
     let other = render(ToolId::LocalSearch, &hits, &query, None).expect("lines");
     assert!(other.out.contains("files"), "{}", other.out);
 }
+
+/// A localSearch hit list the response stage wrote as hit strings prints
+/// exactly as the same hits as objects: each string reads back as its row.
+#[test]
+fn hit_strings_print_as_their_rows() {
+    let objects = json!({"results":[{"index":0,"data":{"files":[{
+        "path":"a.rs",
+        "declarations":["992\tfunction build (end 1016)"],
+        "matches":[
+            {"line":26,"value":"use SearcherBuilder;"},
+            {"line":997,"value":"  let sb = SearcherBuilder::new(); (in 9)","enclosing":0}
+        ]
+    }]}}]});
+    let mut strings = objects.clone();
+    let hits = strings["results"][0]["data"]["files"][0]["matches"]
+        .as_array_mut()
+        .expect("hits");
+    for hit in hits.iter_mut() {
+        *hit = octocode_runtime_base::response::symbol_outline::hit_text(hit)
+            .map_or(hit.clone(), serde_json::Value::String);
+    }
+    assert!(hits.iter().all(serde_json::Value::is_string), "{strings}");
+    let query = json!({"queries":[{"path":"a.rs","matchString":["SearcherBuilder"]}]});
+    let as_objects = render(ToolId::LocalSearch, &objects, &query, None).expect("objects");
+    let as_strings = render(ToolId::LocalSearch, &strings, &query, None).expect("strings");
+    assert_eq!(as_strings.out, as_objects.out);
+    assert!(
+        as_strings
+            .out
+            .contains("997:  let sb = SearcherBuilder::new(); (in 9)"),
+        "{}",
+        as_strings.out
+    );
+}
