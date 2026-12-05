@@ -371,14 +371,22 @@ pub(super) async fn serve_on(
     idle: std::time::Duration,
     leave: impl FnOnce(),
 ) {
+    serve_on_since(listener, daemon, idle, std::time::Instant::now(), leave).await;
+}
+
+/// The idle clock's origin also anchors its checks, so tests can exercise an
+/// expired check with a request already queued, without racing a wall timer.
+pub(super) async fn serve_on_since(
+    listener: tokio::net::UnixListener,
+    daemon: &std::rc::Rc<Daemon>,
+    idle: std::time::Duration,
+    started: std::time::Instant,
+    leave: impl FnOnce(),
+) {
     use std::rc::Rc;
     use std::sync::Arc;
     // `(connected_streams, in_flight_calls, last_asked)`
-    let state = Rc::new(std::cell::Cell::new((
-        0usize,
-        0usize,
-        std::time::Instant::now(),
-    )));
+    let state = Rc::new(std::cell::Cell::new((0usize, 0usize, started)));
     let max_accepted = MAX_CONNECTIONS + MAX_QUEUED_CONNECTIONS;
     let conn_slots = Arc::new(tokio::sync::Semaphore::new(max_accepted));
     let header_window = idle.min(HEADER_READ_BOUND);
@@ -389,7 +397,7 @@ pub(super) async fn serve_on(
     // its idle expiry, renewed by calls already taken.
     let bound = socket_identity(&daemon.socket);
     // A fixed schedule: connections arriving between checks do not move it.
-    let mut check = tokio::time::interval_at(tokio::time::Instant::now() + poll, poll);
+    let mut check = tokio::time::interval_at(tokio::time::Instant::from_std(started) + poll, poll);
     let mut next_id = 0u64;
     let mut terminate = listen(tokio::signal::unix::SignalKind::terminate());
     let mut hangup = listen(tokio::signal::unix::SignalKind::hangup());

@@ -8,10 +8,6 @@ use std::{
 pub(super) struct EmbeddedFile {
     pub path: &'static str,
     pub bytes: &'static [u8],
-    #[cfg_attr(
-        not(unix),
-        expect(dead_code, reason = "only Unix applies executable permission bits")
-    )]
     pub executable: bool,
 }
 

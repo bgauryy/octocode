@@ -174,20 +174,40 @@ async fn client_streaming_request_across_idle_boundary_completes_without_mid_rea
     .line();
     tokio::task::LocalSet::new()
         .run_until(async {
-            let server_daemon = std::rc::Rc::clone(&daemon);
-            let server = tokio::task::spawn_local(async move {
-                serve_on(listener, &server_daemon, Duration::from_millis(120), || {}).await;
-            });
-            // Connect right before the 120ms idle expiry and finish writing the
-            // newline past 120ms: `connected > 0` must keep the accepted stream open.
-            tokio::time::sleep(Duration::from_millis(90)).await;
+            // Queue a partial request before polling the server. Two checks
+            // are already due: one may accept it, and the next must retain
+            // the connected stream even though no complete request arrived.
             let mut client = tokio::net::UnixStream::connect(&socket)
                 .await
                 .expect("connect");
             let bytes = req.trim_end_matches('\n').as_bytes();
             let mid = bytes.len() / 2;
             client.write_all(&bytes[..mid]).await.expect("first half");
-            tokio::time::sleep(Duration::from_millis(60)).await;
+            let server_daemon = std::rc::Rc::clone(&daemon);
+            let mut serving = Box::pin(async move {
+                serve_on_since(
+                    listener,
+                    &server_daemon,
+                    BOUND,
+                    std::time::Instant::now() - BOUND * 2,
+                    || {},
+                )
+                .await;
+            });
+            let mut leaving = std::pin::pin!(daemon.leaving());
+            std::future::poll_fn(|cx| {
+                assert!(
+                    serving.as_mut().poll(cx).is_pending(),
+                    "an accepted partial request keeps the server alive"
+                );
+                assert!(
+                    leaving.as_mut().poll(cx).is_pending(),
+                    "expired idle checks must not close the accepted stream"
+                );
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let server = tokio::task::spawn_local(serving);
             client.write_all(&bytes[mid..]).await.expect("second half");
             client.write_all(b"\n").await.expect("newline");
             let mut reader = BufReader::new(client);
@@ -200,6 +220,7 @@ async fn client_streaming_request_across_idle_boundary_completes_without_mid_rea
             let reply: Value = serde_json::from_str(&line).expect("json");
             assert_eq!(reply["exit"], 0, "{reply}");
             drop(reader);
+            daemon.stop.notify_one();
             server.await.expect("server");
         })
         .await;
