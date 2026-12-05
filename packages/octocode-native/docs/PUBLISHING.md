@@ -66,11 +66,11 @@ npm publish release-packages/octocode-mcp-<v>.tgz --tag next
 On every platform, install from the registry, not the workspace, and check:
 
 ```sh
-npx -y octocode-mcp@next --version
-npx -y octocode-mcp@next schema
+npx -y @octocodeai/octocode-mcp@next --version
+npx -y @octocodeai/octocode-mcp@next schema
 ```
 
-Also run a real stdio MCP call through `npx -y octocode-mcp@next`. Then promote the platform packages, then `octocode-mcp`.
+Also run a real stdio MCP call through `npx -y @octocodeai/octocode-mcp@next`. Then promote the platform packages, then `octocode-mcp`.
 
 ## Rollback
 

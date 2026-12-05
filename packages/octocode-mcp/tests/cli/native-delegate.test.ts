@@ -143,7 +143,7 @@ describe('delegateToNative', () => {
   });
 });
 
-describe('octocode-mcp/native re-exports', () => {
+describe('@octocodeai/octocode-mcp/native re-exports', () => {
   it('re-exports resolveNativeBin, resolveInstalledNativeBin, and delegateToNative', async () => {
     const nativeEntry = await import('../../src/native.js');
     expect(nativeEntry.resolveNativeBin).toBe(resolveNativeBin);

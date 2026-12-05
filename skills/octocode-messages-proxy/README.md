@@ -20,7 +20,7 @@ To split one task across agents and track owners, dependencies and recovery, use
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-messages-proxy --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-messages-proxy --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.

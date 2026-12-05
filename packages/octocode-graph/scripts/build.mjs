@@ -108,7 +108,7 @@ if (!check) {
           ])
         ),
       },
-      external: ['octocode-mcp', 'octocode-mcp/*'],
+      external: ['octocode-mcp', '@octocodeai/octocode-mcp/*'],
       splitting: true,
       chunkNames: 'shared/[name]-[hash]',
     });

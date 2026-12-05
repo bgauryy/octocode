@@ -78,7 +78,7 @@ test('mcp tests run in stage 2 right after config tests', () => {
   assert.equal(mcpIdx, configIdx + 1);
   assert.deepEqual(STAGES[1][mcpIdx].run, [
     'yarn',
-    ['workspace', 'octocode-mcp', 'test'],
+    ['workspace', '@octocodeai/octocode-mcp', 'test'],
   ]);
 });
 

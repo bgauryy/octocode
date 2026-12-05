@@ -96,7 +96,7 @@ describe('published package release contract', () => {
     expect(registryManifest.version).toBe(packageJson.version);
     expect(registryManifest.packages).toContainEqual(
       expect.objectContaining({
-        identifier: 'octocode-mcp',
+        identifier: packageJson.name,
         version: packageJson.version,
       })
     );
@@ -157,8 +157,7 @@ describe('published launcher package', () => {
 
   it('ships one command: the bin stub, the Node entry of the desktop extension, the native export', () => {
     const dxt = readJson<DxtManifest>('manifest.json');
-    // A string bin installs the command under the package name.
-    expect(packageJson.name).toBe('octocode-mcp');
+    // A string bin installs the command under the package name, without its scope.
     expect(packageJson.bin).toBe('./out/octocode-mcp');
     expect(packageJson.main).toBeUndefined();
     expect(packageJson.scripts.postinstall).toBe(

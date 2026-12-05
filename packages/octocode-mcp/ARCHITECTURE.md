@@ -38,7 +38,7 @@ flowchart LR
   client's first JSON-RPC request with the reason as a `-32603` error, then
   exits 1, so the client shows why instead of a closed connection. For a CLI
   command it prints the reason on stderr and exits 5.
-- The package's one export, `octocode-mcp/native` (`src/native.ts`), resolves
+- The package's one export, `@octocodeai/octocode-mcp/native` (`src/native.ts`), resolves
   the platform binary and delegates arguments and signals. The separate graph
   package uses it for its MCP server and CLI. `exports` maps nothing else, so
   no internal file (`dist/install.js`, the bundled skills) is an import path.

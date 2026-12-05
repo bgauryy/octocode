@@ -72,11 +72,11 @@ Octocode bundles no other language server. A known route does not mean the serve
 The native CLI owns a pinned managed manifest for `rust-analyzer` and `clangd`:
 
 ```bash
-npx octocode-mcp lsp-server list
-npx octocode-mcp lsp-server status path/to/file.ts
-npx octocode-mcp lsp-server install rust-analyzer clangd   # --all for every server
-npx octocode-mcp lsp-server uninstall clangd
-npx octocode-mcp lsp-server clean --yes                     # without --yes: a dry run
+npx @octocodeai/octocode-mcp lsp-server list
+npx @octocodeai/octocode-mcp lsp-server status path/to/file.ts
+npx @octocodeai/octocode-mcp lsp-server install rust-analyzer clangd   # --all for every server
+npx @octocodeai/octocode-mcp lsp-server uninstall clangd
+npx @octocodeai/octocode-mcp lsp-server clean --yes                     # without --yes: a dry run
 ```
 
 Installation is explicit: `lspSearch` never downloads an executable. `lsp.autoInstall` decides whether an install command may download without asking (`install --force` skips that policy for one run; an installed server is never re-downloaded: `uninstall` it first). Installs live in `<octocode home>/lsp`.
@@ -99,7 +99,7 @@ A configuration maps file extensions to launch specs:
 }
 ```
 
-`command` and `languageId` are required. `args` defaults to an empty array and `initializationOptions` is passed to `initialize`. `fetchedInitializationOptions` merges over `initializationOptions` when the server's workspace root lies in code Octocode fetched (clones, materialized trees, URL captures; reached only with `lsp.trustFetchedCode`): the server's light first load, as the built-in rust-analyzer gets `cargo.noDeps:true` there. Every answer from a light-loaded server warns that names defined in other packages may have no location. The example adds a route for a language with no built-in route; it does not add a grammar. A custom entry overrides built-in routing for that extension and the language's other spellings (`.c` also routes `.h` and `.cpp`, `.py` also `.pyi`, `.scala` also `.sc` and `.sbt`, within TypeScript and within JavaScript), but does not bypass executable validation. A wrong entry costs only itself: `npx octocode-mcp lsp-server status` lists each problem (invalid JSON, an unknown field, a rejected launch, a command that does not resolve, a `--compile-commands-dir` that holds no database, a project file nothing trusts) and exits 1, and `lspSearch` repeats those that change a route as row warnings. `--live` starts a server with its effective arguments and completes `initialize`, which proves the flags and options start that installed version; with no file it does so for every route that resolves, in an empty directory.
+`command` and `languageId` are required. `args` defaults to an empty array and `initializationOptions` is passed to `initialize`. `fetchedInitializationOptions` merges over `initializationOptions` when the server's workspace root lies in code Octocode fetched (clones, materialized trees, URL captures; reached only with `lsp.trustFetchedCode`): the server's light first load, as the built-in rust-analyzer gets `cargo.noDeps:true` there. Every answer from a light-loaded server warns that names defined in other packages may have no location. The example adds a route for a language with no built-in route; it does not add a grammar. A custom entry overrides built-in routing for that extension and the language's other spellings (`.c` also routes `.h` and `.cpp`, `.py` also `.pyi`, `.scala` also `.sc` and `.sbt`, within TypeScript and within JavaScript), but does not bypass executable validation. A wrong entry costs only itself: `npx @octocodeai/octocode-mcp lsp-server status` lists each problem (invalid JSON, an unknown field, a rejected launch, a command that does not resolve, a `--compile-commands-dir` that holds no database, a project file nothing trusts) and exits 1, and `lspSearch` repeats those that change a route as row warnings. `--live` starts a server with its effective arguments and completes `initialize`, which proves the flags and options start that installed version; with no file it does so for every route that resolves, in an empty directory.
 
 ## Pool ownership
 

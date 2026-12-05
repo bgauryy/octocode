@@ -41,7 +41,7 @@ known-key lists.
 
 - `src/home.ts` owns `OCTOCODE_HOME` and the platform default.
 - `src/dotenv.ts` owns `.env` parsing, precedence, propagation, protected keys, and workspace override restrictions.
-- `.octocoderc` parsing and setting resolution are native (`npx octocode-mcp config` shows the result).
+- `.octocoderc` parsing and setting resolution are native (`npx @octocodeai/octocode-mcp config` shows the result).
 - The root export exposes generated `CONFIG_FIELDS` and `DEFAULT_CONFIG` for configuration editors.
 - Native management uses the same metadata to validate edits and redact secret values.
 - The CLI transports management requests without adding a second configuration model.

@@ -1,8 +1,8 @@
 # AGENTS.md — Octocode monorepo
 
 Octocode gives AI agents evidence-first code research over local code, GitHub and package registries. One
-Rust engine runs every tool; one command, `octocode-mcp`, exposes it as the MCP server (bare) and the CLI
-(`octocode-mcp <command>`); editor and agent plugins install it.
+Rust engine runs every tool; one command, `octocode-mcp` (npm package `@octocodeai/octocode-mcp`), exposes it as
+the MCP server (bare) and the CLI (`octocode-mcp <command>`); editor and agent plugins install it.
 
 Before development work, load the [octocode-dev skill](skills-dev/octocode-dev/SKILL.md): it owns the task
 runner and the developer docs ([development](skills-dev/octocode-dev/docs/DEVELOPMENT.md),
@@ -24,7 +24,7 @@ flowchart LR
   config["@octocodeai/config: generates the tool contract"]
   native["octocode-native: embeds the contract; validates, runs, secures, shapes every tool"]
   core --> config --> native
-  launcher["octocode-mcp (npm launcher)"] -- "argv unchanged" --> native
+  launcher["@octocodeai/octocode-mcp (npm launcher)"] -- "argv unchanged" --> native
   native -- "bare, stdin a pipe" --> mcp["MCP server"]
   native -- "<command>" --> cli["CLI"]
 ```
@@ -36,8 +36,8 @@ The launcher, plugins and the VS Code extension are thin adapters with no tool l
 | Path | npm name | What it is |
 |---|---|---|
 | `packages/octocode-native` | `@octocodeai/octocode-native` (private) | Rust engine and the `octocode-mcp` binary (CLI + stdio MCP server); platform binaries ship under `npm/<platform>` |
-| `packages/octocode-graph` | `@octocodeai/octocode-graph` | Graph MCP, CLI, tool functions and graph skill to build, query and serve stitched repository graphs. Runs the shared engine through `octocode-mcp/native`. |
-| `packages/octocode-mcp` | `octocode-mcp` | The one launcher: forwards arguments and stdio to the native binary (bare on a pipe: the MCP server; `octocode-mcp <command>`: the CLI); its postinstall makes the bin the binary; bundles the public skills and docs |
+| `packages/octocode-graph` | `@octocodeai/octocode-graph` | Graph MCP, CLI, tool functions and graph skill to build, query and serve stitched repository graphs. Runs the shared engine through `@octocodeai/octocode-mcp/native`. |
+| `packages/octocode-mcp` | `@octocodeai/octocode-mcp` | The one launcher (installs the `octocode-mcp` command): forwards arguments and stdio to the native binary (bare on a pipe: the MCP server; `octocode-mcp <command>`: the CLI); its postinstall makes the bin the binary; bundles the public skills and docs |
 | `packages/octocode-config` | `@octocodeai/config` (private) | The only tool-contract generator; config loading (home, `.env`, `.octocoderc`) |
 | `../octocode-mcp-host/packages/octocode-core` | `@octocodeai/octocode-core` | Sibling repo: owns every agent-facing sentence and schema (tools, instructions, limits) |
 | `packages/octocode-vscode` | `octocode-mcp-vscode` | VS Code extension: GitHub sign-in, token sync, MCP install; runs no tools |
@@ -63,7 +63,7 @@ dev() { node skills-dev/octocode-dev/scripts/dev.mjs "$@"; }  # repo tasks: dev 
 octo() { node packages/octocode-mcp/dist/index.js "$@"; }     # local CLI (bare on a pipe: the MCP server)
 corepack enable && yarn install        # workspace packages + configured core
 dev build:dev                                        # this machine's native target only
-octo auth status                                     # GitHub tools need `npx -y octocode-mcp auth login`
+octo auth status                                     # GitHub tools need `npx -y @octocodeai/octocode-mcp auth login`
 octo schema [<tool> --view query]; octo <tool> '{"queries":[…]}'
 dev test:dev --crate <crate> [-- <filter>]           # focused Rust tests
 dev lint:rust; dev verify                            # clippy ratchet; full verify
@@ -180,6 +180,7 @@ guess as a fact. For handoffs and delegation use the
 ## Release and environment
 
 Publishing is owner-triggered, never from CI or an agent. One release line ships the native platform packages
-and `octocode-mcp` at one version; core publishes first; plugins, Homebrew and the VS Code extension
+and `@octocodeai/octocode-mcp` at one version (the launcher pins every platform package exactly, so all
+platform packages publish before it); core publishes first; plugins, Homebrew and the VS Code extension
 follow; agents-communication and Chrome DevTools have their own cadence. Use `npx -y`; bound slow calls (`gtimeout`, or
 `perl -e 'alarm N; exec @ARGV' -- cmd` on macOS).

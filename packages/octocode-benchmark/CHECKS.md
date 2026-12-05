@@ -214,7 +214,7 @@ surfaces. The per-tool sections below list the calls.
 - [ ] ghCloneRepo: other `paths` give another checkout; a refresh over a local edit
   refuses (`checkoutDirty`) and keeps the edit.
 - [ ] Every workflow below, in its number of calls.
-- [ ] The same calls on the published release (`npx -y octocode-mcp@latest`): any answer that got worse names
+- [ ] The same calls on the published release (`npx -y @octocodeai/octocode-mcp@latest`): any answer that got worse names
   its call.
 - [ ] Settings: each of `OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`, a classification
   key, `TOOLS_TO_RUN` and `DISABLE_TOOLS` changes exactly its tools in MCP `tools/list` (the CLI lists all);

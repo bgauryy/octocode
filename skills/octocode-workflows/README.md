@@ -18,7 +18,7 @@ To track and recover live workers, use `octocode-orchestrator`. For a plain task
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-workflows --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-workflows --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.

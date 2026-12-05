@@ -262,6 +262,6 @@ See the [GitHub CLI API manual](https://cli.github.com/manual/gh_api).
 ### Version against version
 
 - **Question:** is the new build at least as correct, leaner and faster than the last release?
-- **Competitor:** the previous release, through `npx -y octocode-mcp@<version>`.
+- **Competitor:** the previous release, through `npx -y @octocodeai/octocode-mcp@<version>`.
 - **Better means:** correctness, characters, and time warm (session server running) and cold
   (nothing running), on the same machine, interleaved. Time release builds only.

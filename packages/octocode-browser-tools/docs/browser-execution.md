@@ -82,8 +82,8 @@ Validate an inner plan offline without Chrome through `octocode-browser-tools /r
 Replies return inline `data` / `snapshot`, workspace-relative `files`, the `evidence` manifest, and `{tool, query}` continuations (`next.steps`, `next.artifacts`, `next.findings`). Search hidden capture folders with Octocode `localSearch` or filter structured JSON/JSONL/HAR files with `query`:
 
 ```sh
-npx -y octocode-mcp localSearch '{"queries":[{"path":"<capture-directory>","matchString":["<task anchor>"],"regexEngine":"literal","includeHidden":true,"includeIgnored":true,"defaultExcludes":false}]}'
-npx -y octocode-mcp localFetch '{"queries":[{"path":"<observed-result-file>","ranges":[{"startLine":1,"endLine":40}]}]}'
+npx -y @octocodeai/octocode-mcp localSearch '{"queries":[{"path":"<capture-directory>","matchString":["<task anchor>"],"regexEngine":"literal","includeHidden":true,"includeIgnored":true,"defaultExcludes":false}]}'
+npx -y @octocodeai/octocode-mcp localFetch '{"queries":[{"path":"<observed-result-file>","ranges":[{"startLine":1,"endLine":40}]}]}'
 ```
 
 ```bash

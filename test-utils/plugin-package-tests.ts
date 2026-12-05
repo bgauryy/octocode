@@ -54,7 +54,7 @@ export function definePluginPackageTests(plugin: PluginPackage): void {
     assert.deepEqual(server, {
       type: 'stdio',
       command: 'npx',
-      args: ['-y', `octocode-mcp@${readJson(join(repoRoot, 'packages/octocode-mcp/package.json')).version}`],
+      args: ['-y', `@octocodeai/octocode-mcp@${readJson(join(repoRoot, 'packages/octocode-mcp/package.json')).version}`],
       env: { [localTools]: 'true' },
     });
   });

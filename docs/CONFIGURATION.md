@@ -60,7 +60,7 @@ Choose the target scope based on whether the change applies to one run, one MCP 
 | Scope | How to set it |
 |---|---|
 | **One command** | `OCTOCODE_STORAGE_MODE=memory octocode-mcp config get storage.mode` |
-| **One MCP server** | Run `npx -y octocode-mcp install --ide cursor --preset full` or add `"env": {"OCTOCODE_TOOLS_PRESET": "full"}` to the server entry, then restart MCP. |
+| **One MCP server** | Run `npx -y @octocodeai/octocode-mcp install --ide cursor --preset full` or add `"env": {"OCTOCODE_TOOLS_PRESET": "full"}` to the server entry, then restart MCP. |
 | **Global (`~/.octocode/.env`)** | `octocode-mcp config set local.enabled true` (accepts setting paths or variable names). Undo with `octocode-mcp config unset local.enabled`. |
 | **Global secret (stdin)** | `octocode-mcp config set OCTOCODE_TYPESAFE_KEY --stdin` (keeps the secret out of shell history; verify with `octocode-mcp config check OCTOCODE_TYPESAFE_KEY`). |
 | **Global or workspace UI** | `octocode-mcp config view` opens a local loopback page to edit global and workspace `.env`, `.octocoderc`, and MCP client entries. |
@@ -105,10 +105,10 @@ Every `config` command accepts `--json` and masks secret values in output:
 Use `install` to register or inspect the `octocode-mcp` stdio server across supported coding agents:
 
 ```bash
-npx -y octocode-mcp install --list                                  # show all 14 clients and status
-npx -y octocode-mcp install --ide cursor --preset full              # write user entry with preset
-npx -y octocode-mcp install --ide claude-code --scope workspace     # write project .mcp.json
-npx -y octocode-mcp install --ide cursor --check                    # validate existing entry and PATH
+npx -y @octocodeai/octocode-mcp install --list                                  # show all 14 clients and status
+npx -y @octocodeai/octocode-mcp install --ide cursor --preset full              # write user entry with preset
+npx -y @octocodeai/octocode-mcp install --ide claude-code --scope workspace     # write project .mcp.json
+npx -y @octocodeai/octocode-mcp install --ide cursor --check                    # validate existing entry and PATH
 ```
 
 Key `install` flags:
@@ -162,12 +162,12 @@ Octocode manages credentials per provider without exposing secret values in `con
 
 ### GitHub authentication and token resolution
 
-Octocode resolves credentials for the host in `GITHUB_API_URL` / `github.apiUrl` (default `github.com`). Inspect the active selection with `npx -y octocode-mcp auth status --json`:
+Octocode resolves credentials for the host in `GITHUB_API_URL` / `github.apiUrl` (default `github.com`). Inspect the active selection with `npx -y @octocodeai/octocode-mcp auth status --json`:
 
 | Priority | `tokenSource` | How Octocode resolves it |
 |---:|---|---|
 | 1 | `env` | First layer with a nonblank token wins: **process env** → **global `~/.octocode/.env`** → **workspace `<launch-dir>/.octocode/.env`**. Within the winning layer, `GH_TOKEN` beats `GITHUB_TOKEN`. A rejected `env` token fails closed without falling back. |
-| 2 | `octocode-storage` | Encrypted OAuth device login in `~/.octocode/credentials.json` + `.key` from `npx -y octocode-mcp auth login` (scopes: `repo`, `read:org`, `gist`). Tool calls auto-refresh expiring tokens and can fall back to `gh-cli`. |
+| 2 | `octocode-storage` | Encrypted OAuth device login in `~/.octocode/credentials.json` + `.key` from `npx -y @octocodeai/octocode-mcp auth login` (scopes: `repo`, `read:org`, `gist`). Tool calls auto-refresh expiring tokens and can fall back to `gh-cli`. |
 | 3 | `platform` | Host entry in macOS Keychain, Windows Credential Manager, or Linux Secret Service. |
 | 4 | `gh-cli` | `gh auth token --hostname <host>` (with token environment variables cleared). |
 | 5 | `none` | Anonymous public access (60 requests/hour, public repositories only, no `ghSearchCode`). |
@@ -176,13 +176,13 @@ GitHub authentication commands:
 
 | Goal | Command |
 |---|---|
-| Sign in once for CLI and MCP (OAuth device flow) | `npx -y octocode-mcp auth login` |
-| Verify account, `tokenSource`, and rate-limit quota | `npx -y octocode-mcp auth status --json` |
-| Refresh an expiring stored OAuth token | `npx -y octocode-mcp auth login --refresh` |
-| Switch stored accounts | `npx -y octocode-mcp auth login --force` |
-| Remove stored login from `~/.octocode/` and OS store | `npx -y octocode-mcp auth logout` |
-| Save a personal access token in `~/.octocode/.env` | `npx -y octocode-mcp config set GH_TOKEN --stdin` |
-| Sign in to GitHub Enterprise | Export `GITHUB_API_URL="https://github.example.com/api/v3"` and `OCTOCODE_GITHUB_CLIENT_ID="OAUTH_CLIENT_ID"` (home/process only), then run `npx -y octocode-mcp auth login` (or supply `GH_TOKEN` / `gh auth login --hostname <host>`; `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` are ignored). |
+| Sign in once for CLI and MCP (OAuth device flow) | `npx -y @octocodeai/octocode-mcp auth login` |
+| Verify account, `tokenSource`, and rate-limit quota | `npx -y @octocodeai/octocode-mcp auth status --json` |
+| Refresh an expiring stored OAuth token | `npx -y @octocodeai/octocode-mcp auth login --refresh` |
+| Switch stored accounts | `npx -y @octocodeai/octocode-mcp auth login --force` |
+| Remove stored login from `~/.octocode/` and OS store | `npx -y @octocodeai/octocode-mcp auth logout` |
+| Save a personal access token in `~/.octocode/.env` | `npx -y @octocodeai/octocode-mcp config set GH_TOKEN --stdin` |
+| Sign in to GitHub Enterprise | Export `GITHUB_API_URL="https://github.example.com/api/v3"` and `OCTOCODE_GITHUB_CLIENT_ID="OAUTH_CLIENT_ID"` (home/process only), then run `npx -y @octocodeai/octocode-mcp auth login` (or supply `GH_TOKEN` / `gh auth login --hostname <host>`; `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` are ignored). |
 
 ### GitHub token for MCP
 
@@ -190,15 +190,15 @@ Without a GitHub token, GitHub tools run anonymously (60 requests an hour, publi
 
 Give the MCP server a token in one of three ways, then restart your MCP client:
 
-1. **OAuth sign-in (recommended):** run `npx -y octocode-mcp auth login`. Both CLI and MCP read the encrypted login from `~/.octocode/`, keeping tokens out of client JSON files.
-2. **MCP server `env`:** add `GITHUB_TOKEN` or `GH_TOKEN` to the server's `env` block (or run `GITHUB_TOKEN=YOUR_TOKEN npx -y octocode-mcp install --ide <id> --pass-env --force`), which stores the token in plain text:
+1. **OAuth sign-in (recommended):** run `npx -y @octocodeai/octocode-mcp auth login`. Both CLI and MCP read the encrypted login from `~/.octocode/`, keeping tokens out of client JSON files.
+2. **MCP server `env`:** add `GITHUB_TOKEN` or `GH_TOKEN` to the server's `env` block (or run `GITHUB_TOKEN=YOUR_TOKEN npx -y @octocodeai/octocode-mcp install --ide <id> --pass-env --force`), which stores the token in plain text:
 
 ```json
 {
   "mcpServers": {
     "octocode": {
       "command": "npx",
-      "args": ["-y", "octocode-mcp@latest"],
+      "args": ["-y", "@octocodeai/octocode-mcp@latest"],
       "env": {"GITHUB_TOKEN": "YOUR_TOKEN"}
     }
   }
@@ -319,8 +319,8 @@ Every `.octocoderc` setting and contract-declared environment variable:
 | — | `EXA_BASE_URL` | url | `https://api.exa.ai` | no | no | Exa API root; receives EXA_API_KEY. Home-only, so a repository cannot redirect your key. |
 | — | `SERPER_BASE_URL` | url | `https://google.serper.dev` | no | no | Serper API root; receives SERPER_API_KEY. Home-only, so a repository cannot redirect your key. |
 | — | `DEEPSEEK_BASE_URL` | url | `https://api.deepseek.com` | no | no | DeepSeek API root; receives DEEPSEEK_API_KEY. Home-only, so a repository cannot redirect your key. |
-| — | `GH_TOKEN` | key | `unset (npx -y octocode-mcp auth login also works)` | yes | yes | GitHub CLI token |
-| — | `GITHUB_TOKEN` | key | `unset (npx -y octocode-mcp auth login also works)` | yes | yes | GitHub Actions token |
+| — | `GH_TOKEN` | key | `unset (npx -y @octocodeai/octocode-mcp auth login also works)` | yes | yes | GitHub CLI token |
+| — | `GITHUB_TOKEN` | key | `unset (npx -y @octocodeai/octocode-mcp auth login also works)` | yes | yes | GitHub Actions token |
 | — | `SCRAPING_ANT` | key | `unset`; [get a key](https://app.scrapingant.com/) | yes | yes | ScrapingAnt API credential used by the octocode-scraping skill. |
 | — | `HTTPS_PROXY` | url | `unset` | yes | no | Proxy for HTTPS requests and clone git. Shell, CI or MCP env block only. |
 | — | `HTTP_PROXY` | url | `unset` | yes | no | Proxy for HTTP requests and clone git. Shell, CI or MCP env block only. |
@@ -356,7 +356,7 @@ Additional process variables, toolchain pass-throughs, and editor or companion p
 | Unexpected value, ignored `.env` line, or v19 key warning | Run `octocode-mcp config get <KEY> --json` and `octocode-mcp config --json` to see winning sources, `skippedProtected`, `skippedExisting`, and `diagnostics`. Remove stale v19 `.octocoderc` keys with `octocode-mcp config unset <dotted.key>`. |
 | Changed setting or token has no effect in MCP | Restart the MCP client: MCP loads tools, server instructions, and environment at startup. |
 | Missing MCP tool | Compare `tools/list` against `tools.preset`, section opt-ins (`OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`, `OCTOCODE_TYPESAFE_KEY`), `tools.enabled`, and `tools.disabled`. [Availability table](#tool-availability-cli-and-mcp) |
-| `No GitHub token found` or `401` / `verification: "invalid"` | Check `npx -y octocode-mcp auth status --json`. If `tokenSource` is `env`, replace or unset the winning variable; otherwise run `npx -y octocode-mcp auth login --force` or add a token to the MCP server's `env`. |
+| `No GitHub token found` or `401` / `verification: "invalid"` | Check `npx -y @octocodeai/octocode-mcp auth status --json`. If `tokenSource` is `env`, replace or unset the winning variable; otherwise run `npx -y @octocodeai/octocode-mcp auth login --force` or add a token to the MCP server's `env`. |
 | Language server missing or project `lsp-servers.json` ignored | Run `octocode-mcp lsp-server status <file> --live`. Enable `lsp.trustProjectConfig` in global configuration to trust `<project-root>/.octocode/lsp-servers.json`, or `lsp.trustFetchedCode` to run LSP on `ghCloneRepo` checkouts. |
 | Stale cached pages or graph checkpoints | Stop MCP processes, run `octocode-mcp cache clear --json` from the workspace, and restart MCP. [Cache lifecycle](STORAGE_AND_LIMITS.md#clear-cached-work) |
 

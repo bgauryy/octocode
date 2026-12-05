@@ -923,7 +923,7 @@ test('the graph package resolves its engine through the declared octocode-mcp de
   const root = tempDir('graph-mcp-dependency-');
   const req = createRequire(import.meta.url);
   const pkg = req('../package.json');
-  assert.ok(pkg.dependencies?.['octocode-mcp']);
+  assert.ok(pkg.dependencies?.['@octocodeai/octocode-mcp']);
   const bin = join(root, 'native');
   writeFileSync(bin, '#!/bin/sh\necho graph-package-test\n', { mode: 0o755 });
   const env = {

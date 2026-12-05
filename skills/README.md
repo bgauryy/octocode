@@ -1,6 +1,6 @@
 # Octocode skills
 
-Choose a skill by the task you want your agent to complete. Run `npx -y octocode-mcp skill list` to see the bundled skills and which are installed. Each skill folder has a `README.md` for you: when to use it, requirements, every setting and how to set it, what it produces and where, and troubleshooting. Its `SKILL.md` holds the agent's instructions.
+Choose a skill by the task you want your agent to complete. Run `npx -y @octocodeai/octocode-mcp skill list` to see the bundled skills and which are installed. Each skill folder has a `README.md` for you: when to use it, requirements, every setting and how to set it, what it produces and where, and troubleshooting. Its `SKILL.md` holds the agent's instructions.
 
 | Skill | Use it to |
 |---|---|
@@ -30,7 +30,7 @@ Choose a skill by the task you want your agent to complete. Run `npx -y octocode
 From your project directory, install the research skill for Codex. Substitute any of the 19 skills bundled in `octocode-mcp` (`octocode-graph` installs from [`@octocodeai/octocode-graph`](../packages/octocode-graph/skills/octocode-graph/README.md#install)), and use `skill install --help` to see supported platforms.
 
 ```sh
-npx -y octocode-mcp skill install octocode-research --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-research --platform codex --project-dir .
 ```
 
 Use `--global` for all projects or `--dry-run` to preview the installation. When you ask for a saved report, the usual location is `<workspace>/.octocode/<skill-name>/`. You can also name a destination.

@@ -56,9 +56,9 @@ Attach before the event being diagnosed (`MONITOR_URL`, `BODY_URL`, `SCRIPTS_URL
 ```sh
 npx -y @octocodeai/octocode-browser-tools /cli query --file '<returned-evidence-manifest>' --pointer /artifacts --where '[{"path":"/path","op":"contains","value":".har"}]' --json
 npx -y @octocodeai/octocode-browser-tools /cli query --file '<returned-har-path>' --pointer /log/entries --where '[{"path":"/response/status","op":"gte","value":400}]' --select '["/request/url","/response/status"]' --json
-npx -y octocode-mcp localSearch '{"queries":[{"path":"<returned-capture-directory>","matchString":["<task-anchor>"],"view":"files","includeHidden":true,"includeIgnored":true,"defaultExcludes":false}]}'
-npx -y octocode-mcp localSearch '{"queries":[{"path":"<observed-matching-file>","matchString":["<task-anchor>"],"contextLines":{"before":2,"after":2},"includeHidden":true,"includeIgnored":true,"defaultExcludes":false}]}'
-npx -y octocode-mcp localFetch '{"queries":[{"path":"<observed-matching-file>","ranges":[{"startLine":1,"endLine":40}]}]}'
+npx -y @octocodeai/octocode-mcp localSearch '{"queries":[{"path":"<returned-capture-directory>","matchString":["<task-anchor>"],"view":"files","includeHidden":true,"includeIgnored":true,"defaultExcludes":false}]}'
+npx -y @octocodeai/octocode-mcp localSearch '{"queries":[{"path":"<observed-matching-file>","matchString":["<task-anchor>"],"contextLines":{"before":2,"after":2},"includeHidden":true,"includeIgnored":true,"defaultExcludes":false}]}'
+npx -y @octocodeai/octocode-mcp localFetch '{"queries":[{"path":"<observed-matching-file>","ranges":[{"startLine":1,"endLine":40}]}]}'
 ```
 
 ## Semantic scouting (`clasify`)

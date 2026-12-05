@@ -1,5 +1,5 @@
 //! MCP install for all supported clients: the server runs from npm through
-//! `--method` (`npx -y octocode-mcp@latest` by default, or bunx/pnpm), never
+//! `--method` (`npx -y @octocodeai/octocode-mcp@latest` by default, or bunx/pnpm), never
 //! `octo mcp`. JSON clients use their native server map; codex writes
 //! `[mcp_servers.octocode]` TOML.
 //! `--scope` picks the config file the way the config view does

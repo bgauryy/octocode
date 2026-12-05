@@ -30,7 +30,7 @@ To change an existing app, use `octocode-engineer` when installed.
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-generate --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-generate --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.

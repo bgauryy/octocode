@@ -18,7 +18,7 @@ Use `octocode-scraping` when extracting text from static public pages, and `octo
 ## Install
 
 ```sh external=skill-install
-npx -y octocode-mcp skill install octocode-browser-tools --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-browser-tools --platform codex --project-dir .
 ```
 
 - `--platform`: `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini`, or `all` (`--global` installs user-wide; `--dry-run` previews).

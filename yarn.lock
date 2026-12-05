@@ -435,74 +435,119 @@ __metadata:
   dependencies:
     3d-force-graph: "npm:1.80.1"
     "@octocodeai/config": "workspace:*"
+    "@octocodeai/octocode-mcp": "npm:^20.0.0"
     "@types/d3": "npm:^7.4.3"
     "@types/node": "npm:^24.19.2"
     "@typescript/native-preview": "npm:7.0.0-dev.20260707.2"
     d3: "npm:7.9.0"
     esbuild: "npm:^0.28.2"
     json-schema-to-typescript: "npm:16.0.0"
-    octocode-mcp: "npm:^20.0.0"
     prettier: "npm:^3.9.10"
   bin:
     octocode-graph: bin/octocode-graph.mjs
   languageName: unknown
   linkType: soft
 
-"@octocodeai/octocode-native-darwin-arm64@portal:./packages/octocode-native/npm/darwin-arm64::locator=octocode-monorepo%40workspace%3A.":
+"@octocodeai/octocode-mcp@npm:^20.0.0, @octocodeai/octocode-mcp@workspace:packages/octocode-mcp":
   version: 0.0.0-use.local
-  resolution: "@octocodeai/octocode-native-darwin-arm64@portal:./packages/octocode-native/npm/darwin-arm64::locator=octocode-monorepo%40workspace%3A."
+  resolution: "@octocodeai/octocode-mcp@workspace:packages/octocode-mcp"
+  dependencies:
+    "@octocodeai/config": "workspace:*"
+    "@octocodeai/octocode-native-darwin-arm64": "npm:20.3.1"
+    "@octocodeai/octocode-native-darwin-x64": "npm:20.3.1"
+    "@octocodeai/octocode-native-linux-arm64-gnu": "npm:20.3.1"
+    "@octocodeai/octocode-native-linux-arm64-musl": "npm:20.3.1"
+    "@octocodeai/octocode-native-linux-x64-gnu": "npm:20.3.1"
+    "@octocodeai/octocode-native-linux-x64-musl": "npm:20.3.1"
+    "@octocodeai/octocode-native-win32-arm64-msvc": "npm:20.3.1"
+    "@octocodeai/octocode-native-win32-x64-msvc": "npm:20.3.1"
+    "@types/node": "npm:^24.19.2"
+    "@typescript/native-preview": "npm:7.0.0-dev.20260707.2"
+    "@vitest/coverage-v8": "npm:^5.1.2"
+    esbuild: "npm:^0.28.2"
+    prettier: "npm:^3.9.10"
+    typescript: "npm:^6.0.3"
+    typescript-language-server: "npm:^6.0.2"
+    vite: "npm:^8.3.4"
+    vitest: "npm:^5.1.2"
+    zod: "npm:^4.6.7"
+  dependenciesMeta:
+    "@octocodeai/octocode-native-darwin-arm64":
+      optional: true
+    "@octocodeai/octocode-native-darwin-x64":
+      optional: true
+    "@octocodeai/octocode-native-linux-arm64-gnu":
+      optional: true
+    "@octocodeai/octocode-native-linux-arm64-musl":
+      optional: true
+    "@octocodeai/octocode-native-linux-x64-gnu":
+      optional: true
+    "@octocodeai/octocode-native-linux-x64-musl":
+      optional: true
+    "@octocodeai/octocode-native-win32-arm64-msvc":
+      optional: true
+    "@octocodeai/octocode-native-win32-x64-msvc":
+      optional: true
+  bin:
+    octocode-mcp: ./out/octocode-mcp
+  languageName: unknown
+  linkType: soft
+
+"@octocodeai/octocode-native-darwin-arm64@npm:20.3.1":
+  version: 20.3.1
+  resolution: "@octocodeai/octocode-native-darwin-arm64@npm:20.3.1"
   conditions: os=darwin & cpu=arm64
   languageName: node
-  linkType: soft
+  linkType: hard
 
-"@octocodeai/octocode-native-darwin-x64@portal:./packages/octocode-native/npm/darwin-x64::locator=octocode-monorepo%40workspace%3A.":
-  version: 0.0.0-use.local
-  resolution: "@octocodeai/octocode-native-darwin-x64@portal:./packages/octocode-native/npm/darwin-x64::locator=octocode-monorepo%40workspace%3A."
+"@octocodeai/octocode-native-darwin-x64@npm:20.3.1":
+  version: 20.3.1
+  resolution: "@octocodeai/octocode-native-darwin-x64@npm:20.3.1"
   conditions: os=darwin & cpu=x64
   languageName: node
-  linkType: soft
+  linkType: hard
 
-"@octocodeai/octocode-native-linux-arm64-gnu@portal:./packages/octocode-native/npm/linux-arm64-gnu::locator=octocode-monorepo%40workspace%3A.":
-  version: 0.0.0-use.local
-  resolution: "@octocodeai/octocode-native-linux-arm64-gnu@portal:./packages/octocode-native/npm/linux-arm64-gnu::locator=octocode-monorepo%40workspace%3A."
+"@octocodeai/octocode-native-linux-arm64-gnu@npm:20.3.1":
+  version: 20.3.1
+  resolution: "@octocodeai/octocode-native-linux-arm64-gnu@npm:20.3.1"
   conditions: os=linux & cpu=arm64 & libc=glibc
   languageName: node
-  linkType: soft
+  linkType: hard
 
-"@octocodeai/octocode-native-linux-arm64-musl@portal:./packages/octocode-native/npm/linux-arm64-musl::locator=octocode-monorepo%40workspace%3A.":
-  version: 0.0.0-use.local
-  resolution: "@octocodeai/octocode-native-linux-arm64-musl@portal:./packages/octocode-native/npm/linux-arm64-musl::locator=octocode-monorepo%40workspace%3A."
+"@octocodeai/octocode-native-linux-arm64-musl@npm:20.3.1":
+  version: 20.3.1
+  resolution: "@octocodeai/octocode-native-linux-arm64-musl@npm:20.3.1"
   conditions: os=linux & cpu=arm64 & libc=musl
   languageName: node
-  linkType: soft
+  linkType: hard
 
-"@octocodeai/octocode-native-linux-x64-gnu@portal:./packages/octocode-native/npm/linux-x64-gnu::locator=octocode-monorepo%40workspace%3A.":
-  version: 0.0.0-use.local
-  resolution: "@octocodeai/octocode-native-linux-x64-gnu@portal:./packages/octocode-native/npm/linux-x64-gnu::locator=octocode-monorepo%40workspace%3A."
+"@octocodeai/octocode-native-linux-x64-gnu@npm:20.3.1":
+  version: 20.3.1
+  resolution: "@octocodeai/octocode-native-linux-x64-gnu@npm:20.3.1"
   conditions: os=linux & cpu=x64 & libc=glibc
   languageName: node
-  linkType: soft
+  linkType: hard
 
-"@octocodeai/octocode-native-linux-x64-musl@portal:./packages/octocode-native/npm/linux-x64-musl::locator=octocode-monorepo%40workspace%3A.":
-  version: 0.0.0-use.local
-  resolution: "@octocodeai/octocode-native-linux-x64-musl@portal:./packages/octocode-native/npm/linux-x64-musl::locator=octocode-monorepo%40workspace%3A."
+"@octocodeai/octocode-native-linux-x64-musl@npm:20.3.1":
+  version: 20.3.1
+  resolution: "@octocodeai/octocode-native-linux-x64-musl@npm:20.3.1"
   conditions: os=linux & cpu=x64 & libc=musl
   languageName: node
-  linkType: soft
+  linkType: hard
 
-"@octocodeai/octocode-native-win32-arm64-msvc@portal:./packages/octocode-native/npm/win32-arm64-msvc::locator=octocode-monorepo%40workspace%3A.":
-  version: 0.0.0-use.local
-  resolution: "@octocodeai/octocode-native-win32-arm64-msvc@portal:./packages/octocode-native/npm/win32-arm64-msvc::locator=octocode-monorepo%40workspace%3A."
+"@octocodeai/octocode-native-win32-arm64-msvc@npm:20.3.1":
+  version: 20.3.1
+  resolution: "@octocodeai/octocode-native-win32-arm64-msvc@npm:20.3.1"
   conditions: os=win32 & cpu=arm64
   languageName: node
-  linkType: soft
+  linkType: hard
 
-"@octocodeai/octocode-native-win32-x64-msvc@portal:./packages/octocode-native/npm/win32-x64-msvc::locator=octocode-monorepo%40workspace%3A.":
-  version: 0.0.0-use.local
-  resolution: "@octocodeai/octocode-native-win32-x64-msvc@portal:./packages/octocode-native/npm/win32-x64-msvc::locator=octocode-monorepo%40workspace%3A."
+"@octocodeai/octocode-native-win32-x64-msvc@npm:20.3.1":
+  version: 20.3.1
+  resolution: "@octocodeai/octocode-native-win32-x64-msvc@npm:20.3.1"
   conditions: os=win32 & cpu=x64
   languageName: node
-  linkType: soft
+  linkType: hard
 
 "@octocodeai/octocode-native@workspace:packages/octocode-native":
   version: 0.0.0-use.local
@@ -2413,51 +2458,6 @@ __metadata:
     prettier: "npm:^3.9.10"
     vite: "npm:^8.3.4"
     vitest: "npm:^5.1.2"
-  languageName: unknown
-  linkType: soft
-
-"octocode-mcp@npm:^20.0.0, octocode-mcp@workspace:packages/octocode-mcp":
-  version: 0.0.0-use.local
-  resolution: "octocode-mcp@workspace:packages/octocode-mcp"
-  dependencies:
-    "@octocodeai/config": "workspace:*"
-    "@octocodeai/octocode-native-darwin-arm64": "npm:20.0.0"
-    "@octocodeai/octocode-native-darwin-x64": "npm:20.0.0"
-    "@octocodeai/octocode-native-linux-arm64-gnu": "npm:20.0.0"
-    "@octocodeai/octocode-native-linux-arm64-musl": "npm:20.0.0"
-    "@octocodeai/octocode-native-linux-x64-gnu": "npm:20.0.0"
-    "@octocodeai/octocode-native-linux-x64-musl": "npm:20.0.0"
-    "@octocodeai/octocode-native-win32-arm64-msvc": "npm:20.0.0"
-    "@octocodeai/octocode-native-win32-x64-msvc": "npm:20.0.0"
-    "@types/node": "npm:^24.19.2"
-    "@typescript/native-preview": "npm:7.0.0-dev.20260707.2"
-    "@vitest/coverage-v8": "npm:^5.1.2"
-    esbuild: "npm:^0.28.2"
-    prettier: "npm:^3.9.10"
-    typescript: "npm:^6.0.3"
-    typescript-language-server: "npm:^6.0.2"
-    vite: "npm:^8.3.4"
-    vitest: "npm:^5.1.2"
-    zod: "npm:^4.6.7"
-  dependenciesMeta:
-    "@octocodeai/octocode-native-darwin-arm64":
-      optional: true
-    "@octocodeai/octocode-native-darwin-x64":
-      optional: true
-    "@octocodeai/octocode-native-linux-arm64-gnu":
-      optional: true
-    "@octocodeai/octocode-native-linux-arm64-musl":
-      optional: true
-    "@octocodeai/octocode-native-linux-x64-gnu":
-      optional: true
-    "@octocodeai/octocode-native-linux-x64-musl":
-      optional: true
-    "@octocodeai/octocode-native-win32-arm64-msvc":
-      optional: true
-    "@octocodeai/octocode-native-win32-x64-msvc":
-      optional: true
-  bin:
-    octocode-mcp: ./out/octocode-mcp
   languageName: unknown
   linkType: soft
 

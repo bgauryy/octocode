@@ -330,10 +330,9 @@ pub(in super::super) fn valid_server(client: &ClientSpec, root: &Value, keys: &[
         return false;
     };
     args.iter().all(Value::is_string)
-        && args.iter().any(|arg| {
-            arg.as_str()
-                .is_some_and(|value| value == "octocode-mcp" || value.starts_with("octocode-mcp@"))
-        })
+        && args
+            .iter()
+            .any(|arg| arg.as_str().is_some_and(mcp_manage::names_npm_package))
         && (method != Method::Pnpm || args.first().and_then(Value::as_str) == Some("dlx"))
 }
 
@@ -352,7 +351,7 @@ fn missing_native(client: &ClientSpec, command: &str) -> String {
     format!(
         "Warning: this entry starts the server with `{command}`, which is not on this shell's PATH, so {id} cannot start it. Install it with `npm install -g {package}`, or run `{launch} install --ide {id} --force` for an entry that needs only Node.js 22 or later.",
         id = client.id,
-        package = ToolPackage::Research.cli(),
+        package = ToolPackage::Research.npm_package(),
         launch = ToolPackage::Research.launch(),
     )
 }

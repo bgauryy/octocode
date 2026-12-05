@@ -1,4 +1,7 @@
-import { delegateToNative, resolveNativeBin } from 'octocode-mcp/native';
+import {
+  delegateToNative,
+  resolveNativeBin,
+} from '@octocodeai/octocode-mcp/native';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { graphCli, shellArg } from './runtime/invocation.ts';

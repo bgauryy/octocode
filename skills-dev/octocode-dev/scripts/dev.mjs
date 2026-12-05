@@ -80,7 +80,7 @@ const TASKS = {
     [
       script('prepublish.mjs'),
       yarn('workspace', '@octocodeai/octocode-native', 'build:all'),
-      yarn('workspace', 'octocode-mcp', 'build'),
+      yarn('workspace', '@octocodeai/octocode-mcp', 'build'),
     ],
   ],
   test: ['Run every workspace test script', [health('run', 'test')]],

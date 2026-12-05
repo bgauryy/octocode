@@ -65,11 +65,11 @@ test("shell calls of the octocode-mcp command count as octocode CLI use", t => {
   mkdirSync(project, { recursive: true });
   const commands = [
     "octocode-mcp localSearch '{}'",
-    "npx -y octocode-mcp auth status",
+    "npx -y @octocodeai/octocode-mcp auth status",
     "node packages/octocode-mcp/dist/index.js schema",
     "/usr/local/bin/octocode-mcp schema",
-    "npx -y octocode-mcp",
-    "npx -y octocode-mcp@latest",
+    "npx -y @octocodeai/octocode-mcp",
+    "npx -y @octocodeai/octocode-mcp@latest",
     "octocode localSearch '{}'",
     "octocode-mcp-vscode schema",
   ];

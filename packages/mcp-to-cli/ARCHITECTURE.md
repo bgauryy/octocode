@@ -1,6 +1,6 @@
 # @octocodeai/mcp-to-cli architecture
 
-`@octocodeai/mcp-to-cli` is a private workspace library. It builds a CLI from a connected MCP `Client`: `initialize` instructions, `tools/list`, and `tools/call`. The library does not import `octocode-mcp`. Octocode's own CLI is `octocode-mcp <command>`, a separate program: `npx -y octocode-mcp <tool> '<json>'`.
+`@octocodeai/mcp-to-cli` is a private workspace library. It builds a CLI from a connected MCP `Client`: `initialize` instructions, `tools/list`, and `tools/call`. The library does not import `octocode-mcp`. Octocode's own CLI is `octocode-mcp <command>`, a separate program: `npx -y @octocodeai/octocode-mcp <tool> '<json>'`.
 
 ## Ownership
 

@@ -2031,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-cli"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -2071,14 +2071,14 @@ dependencies = [
 
 [[package]]
 name = "octocode-contract-base"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "octocode-contract-types"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "octocode-contract-base",
  "regress",
@@ -2088,7 +2088,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-engine"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "aho-corasick",
  "crc32fast",
@@ -2123,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-github"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -2147,7 +2147,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-io"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "bytes",
  "flate2",
@@ -2169,7 +2169,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-lsp"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "foldhash",
  "globset",
@@ -2196,7 +2196,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-native"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -2236,7 +2236,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-providers"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "aes-gcm",
  "apple-native-keyring-store",
@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-runtime-base"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "base64 0.23.1",
  "crc32fast",
@@ -2302,7 +2302,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-security"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "aho-corasick",
  "hex",
@@ -2316,7 +2316,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-syntax"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "aho-corasick",
  "criterion",
@@ -2359,7 +2359,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-test-support"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -2377,7 +2377,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-tool-ast"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "foldhash",
  "ignore",
@@ -2398,7 +2398,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-tool-clasify"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -2432,7 +2432,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-tool-github"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -2464,7 +2464,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-tool-graph"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "flate2",
  "foldhash",
@@ -2490,7 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-tool-local"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "compact_str",
  "flate2",
@@ -2516,7 +2516,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-tool-lsp"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "foldhash",
  "futures-util",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-tool-packages"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -2575,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "octocode-tools-shared"
-version = "20.0.0"
+version = "20.3.2"
 dependencies = [
  "foldhash",
  "globset",

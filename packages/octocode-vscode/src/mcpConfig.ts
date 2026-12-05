@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto';
 import { readJsonFile } from './jsonUtils';
 
 export const MCP_COMMAND = 'npx';
-export const MCP_ARGS = ['-y', 'octocode-mcp@latest'];
+export const MCP_ARGS = ['-y', '@octocodeai/octocode-mcp@latest'];
 export type ConfigKey = 'mcpServers' | 'servers';
 type JsonObject = Record<string, unknown>;
 

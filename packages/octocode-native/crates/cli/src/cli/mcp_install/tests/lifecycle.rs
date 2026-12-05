@@ -46,7 +46,7 @@ fn checks_inspect_existing_entries_without_creating_or_repairing_files() {
                 "mcpServers": {
                     "octocode": {
                         "command": "npx",
-                        "args": ["octocode-mcp@latest"],
+                        "args": ["@octocodeai/octocode-mcp@latest"],
                         "disabled": true
                     }
                 }

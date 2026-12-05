@@ -16,7 +16,7 @@ Requirements: Node.js 24.15 or later. The runtime uses Node's built-in `node:sql
 The optional `octocode-agentic` skill ships in the `octocode-mcp` package. Its coordination setup reference covers installation and hook setup, and its coordination reference covers ongoing use:
 
 ```sh
-npx -y octocode-mcp skill install octocode-agentic --platform claude,codex --global --dry-run
+npx -y @octocodeai/octocode-mcp skill install octocode-agentic --platform claude,codex --global --dry-run
 ```
 
 Inspect the destination plan, then repeat without `--dry-run` and reload skill discovery.

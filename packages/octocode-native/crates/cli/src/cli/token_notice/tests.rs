@@ -8,7 +8,7 @@ fn the_startup_notice_gives_both_ways_and_the_guide() {
     assert!(notice.contains("anonymously"), "{notice}");
     assert_eq!(
         startup_notice()[1],
-        "  Sign in once:    npx -y octocode-mcp auth login"
+        "  Sign in once:    npx -y @octocodeai/octocode-mcp auth login"
     );
     assert!(
         notice.contains(r#""env": {"GITHUB_TOKEN": "<your token>"}"#),
@@ -26,11 +26,11 @@ fn the_install_notice_writes_the_token_in_the_client_s_format() {
     let notice = install_notice("codex").join("\n");
     assert_eq!(
         install_notice("codex")[1],
-        "  Sign in once:    npx -y octocode-mcp auth login"
+        "  Sign in once:    npx -y @octocodeai/octocode-mcp auth login"
     );
     assert!(
         notice.contains(
-            "GITHUB_TOKEN=<your token> npx -y octocode-mcp install --ide codex --pass-env --force"
+            "GITHUB_TOKEN=<your token> npx -y @octocodeai/octocode-mcp install --ide codex --pass-env --force"
         ),
         "{notice}"
     );

@@ -400,7 +400,7 @@ Example MCP configuration isolating three Octocode worker lanes side by side:
   "mcpServers": {
     "octocode-code-remote": {
       "command": "npx",
-      "args": ["-y", "octocode-mcp@latest"],
+      "args": ["-y", "@octocodeai/octocode-mcp@latest"],
       "env": {
         "OCTOCODE_TOOLS_PRESET": "github",
         "DISABLE_TOOLS": "ghSearchHistory,ghGetHistoryItem",
@@ -409,7 +409,7 @@ Example MCP configuration isolating three Octocode worker lanes side by side:
     },
     "octocode-history": {
       "command": "npx",
-      "args": ["-y", "octocode-mcp@latest"],
+      "args": ["-y", "@octocodeai/octocode-mcp@latest"],
       "env": {
         "TOOLS_TO_RUN": "ghSearchHistory,ghGetHistoryItem,ghGetFileContent",
         "OCTOCODE_STORAGE_MODE": "memory"

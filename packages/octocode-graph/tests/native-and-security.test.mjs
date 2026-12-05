@@ -104,7 +104,7 @@ test('browser worker bundle has zero node:crypto externals while Node bundle emb
     platform: 'node',
     format: 'esm',
     target: 'node24',
-    external: ['octocode-mcp', 'octocode-mcp/*'],
+    external: ['octocode-mcp', '@octocodeai/octocode-mcp/*'],
     write: false,
     logLevel: 'silent',
   });

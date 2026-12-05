@@ -296,7 +296,7 @@ fn continue_main_json_is_a_sanitized_read_only_source() {
     let dir = tempfile::tempdir().expect("dir");
     let directory = dir.path().canonicalize().expect("canonical");
     let path = directory.join("config.json");
-    std::fs::write(&path,r#"{"models":[{"apiKey":"unrelated-secret"}],"mcpServers":[{"name":"octocode","command":"npx","args":["octocode-mcp@latest","secret-argument"],"env":{"TOKEN":"secret-token"}}]}"#).expect("fixture");
+    std::fs::write(&path,r#"{"models":[{"apiKey":"unrelated-secret"}],"mcpServers":[{"name":"octocode","command":"npx","args":["@octocodeai/octocode-mcp@latest","secret-argument"],"env":{"TOKEN":"secret-token"}}]}"#).expect("fixture");
     let result = inspect_continue_main(spec("vscode-continue"), &path);
     assert_eq!(result["configured"], true);
     assert_eq!(result["writable"], false);
@@ -305,7 +305,7 @@ fn continue_main_json_is_a_sanitized_read_only_source() {
         json_fixture(r#"["TOKEN"]"#)
     );
     assert!(!result.to_string().contains("secret"));
-    std::fs::write(&path,r#"{"experimental":{"modelContextProtocolServers":[{"transport":{"command":"npx","args":["octocode-mcp@latest"],"env":{"TOKEN":"secret-token"}}}]}}"#).expect("fixture");
+    std::fs::write(&path,r#"{"experimental":{"modelContextProtocolServers":[{"transport":{"command":"npx","args":["@octocodeai/octocode-mcp@latest"],"env":{"TOKEN":"secret-token"}}}]}}"#).expect("fixture");
     let result = inspect_continue_main(spec("vscode-continue"), &path);
     assert_eq!(result["configured"], true);
     assert_eq!(result["writable"], false);
@@ -318,7 +318,7 @@ fn continue_main_json_is_a_sanitized_read_only_source() {
 }
 #[test]
 fn jsonc_updates_preserve_comments_inside_unchanged_octocode_fields() {
-    let text = "{\n \"mcpServers\": {\n \"octocode\": {\n // Keep launch explanation\n \"command\": \"npx\",\n \"args\": [\"octocode-mcp@latest\"],\n \"env\": {\n // Keep key explanation\n \"API\": \"old\",\n // Keep unrelated key\n \"OTHER\": \"keep\"\n }}}}\n";
+    let text = "{\n \"mcpServers\": {\n \"octocode\": {\n // Keep launch explanation\n \"command\": \"npx\",\n \"args\": [\"@octocodeai/octocode-mcp@latest\"],\n \"env\": {\n // Keep key explanation\n \"API\": \"old\",\n // Keep unrelated key\n \"OTHER\": \"keep\"\n }}}}\n";
     let root = parse_document(ConfigFormat::Json, text).expect("parse");
     let mut next = root["mcpServers"]["octocode"].clone();
     next["env"]["API"] = json!("new");
@@ -340,7 +340,7 @@ fn jsonc_updates_preserve_comments_inside_unchanged_octocode_fields() {
 }
 #[test]
 fn toml_inline_comment_layouts_are_explicitly_read_only() {
-    let toml = "[mcp_servers.octocode]\ncommand = \"npx\" # keep runner explanation\nargs = [\"octocode-mcp@latest\"]\n";
+    let toml = "[mcp_servers.octocode]\ncommand = \"npx\" # keep runner explanation\nargs = [\"@octocodeai/octocode-mcp@latest\"]\n";
     let error = render_toml(
         toml,
         &["mcp_servers".into(), "octocode".into()],
@@ -427,7 +427,7 @@ fn native_install_method_is_recognized_and_multiline_toml_brackets_do_not_break_
         "\n",
         "[mcp_servers.octocode]\n",
         "command = \"npx\"\n",
-        "args = [\"-y\", \"octocode-mcp@latest\"]\n",
+        "args = [\"-y\", \"@octocodeai/octocode-mcp@latest\"]\n",
         "banner = \"\"\"\n",
         "[unclosed_looking_header] # inside multiline value\n",
         "\"\"\"\n",

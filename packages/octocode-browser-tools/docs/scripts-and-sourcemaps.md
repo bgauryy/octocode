@@ -34,10 +34,10 @@ Filter `events-scripts.jsonl` with `query` (`format: "jsonl"`, `where: [{path: "
 4. Verify local file identity and callers in your checkout before editing (source maps can come from an older build):
 
 ```sh
-npx -y octocode-mcp structureSearch '{"queries":[{"operation":"files","path":"<workspace>","include":["*observed-file.ts"]}]}'
-npx -y octocode-mcp localSearch '{"queries":[{"path":"<observed-candidate-file>","matchString":["<mapped-symbol-or-source-span>"]}]}'
-npx -y octocode-mcp localFetch '{"queries":[{"path":"<observed-candidate-file>","matchString":["<observed-declaration>"],"block":true}]}'
-npx -y octocode-mcp lspSearch '{"queries":[{"operation":"callers","path":"<verified-local-file>","symbolName":"<verified-symbol>","line":12}]}'
+npx -y @octocodeai/octocode-mcp structureSearch '{"queries":[{"operation":"files","path":"<workspace>","include":["*observed-file.ts"]}]}'
+npx -y @octocodeai/octocode-mcp localSearch '{"queries":[{"path":"<observed-candidate-file>","matchString":["<mapped-symbol-or-source-span>"]}]}'
+npx -y @octocodeai/octocode-mcp localFetch '{"queries":[{"path":"<observed-candidate-file>","matchString":["<observed-declaration>"],"block":true}]}'
+npx -y @octocodeai/octocode-mcp lspSearch '{"queries":[{"operation":"callers","path":"<verified-local-file>","symbolName":"<verified-symbol>","line":12}]}'
 ```
 
 ## `script-sources`

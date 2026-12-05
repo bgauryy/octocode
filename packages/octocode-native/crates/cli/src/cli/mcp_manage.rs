@@ -4,6 +4,7 @@ mod document;
 mod update;
 use super::config::ManageError;
 use super::mcp_clients::{self, CLIENTS, ClientSpec, ConfigFormat, EnableFlag, EntryShape};
+use super::tool_package::ToolPackage;
 use continue_main::continue_main_rows;
 pub(super) use document::render_document;
 use octocode_runtime_base::config::{config_revision, read_private_config};
@@ -353,14 +354,20 @@ impl Method {
         Self::from_name(runner)
     }
 
-    /// The command and arguments that run the published server.
+    /// The command and arguments that run the published server (its npm package at `latest`).
     const fn command(self) -> (&'static str, &'static [&'static str]) {
         match self {
-            Self::Npx => ("npx", &["-y", "octocode-mcp@latest"]),
-            Self::Bunx => ("bunx", &["octocode-mcp@latest"]),
-            Self::Pnpm => ("pnpm", &["dlx", "octocode-mcp@latest"]),
+            Self::Npx => ("npx", &["-y", "@octocodeai/octocode-mcp@latest"]),
+            Self::Bunx => ("bunx", &["@octocodeai/octocode-mcp@latest"]),
+            Self::Pnpm => ("pnpm", &["dlx", "@octocodeai/octocode-mcp@latest"]),
         }
     }
+}
+
+/// True when a launch argument names the npm package, bare or with `@<version or tag>`.
+pub(super) fn names_npm_package(arg: &str) -> bool {
+    arg.strip_prefix(ToolPackage::Research.npm_package())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('@'))
 }
 
 /// Format-independent description of the octocode MCP server entry.

@@ -86,7 +86,7 @@ export function splitCliOverride(override: string): string[] {
 async function resolveCli() {
   const override = process.env.OCTOCODE_CLI;
   if (override) return splitCliOverride(override);
-  const { resolveNativeBin } = await import('octocode-mcp/native');
+  const { resolveNativeBin } = await import('@octocodeai/octocode-mcp/native');
   const result = await resolveNativeBin();
   if (result.error) throw new Error(result.error);
   return [realpathSync(result.bin)];

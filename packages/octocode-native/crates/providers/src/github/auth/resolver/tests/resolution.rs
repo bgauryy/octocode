@@ -191,8 +191,9 @@ async fn rejected_environment_token_fails_before_a_request_or_ambient_fallback()
 fn the_anonymous_notice_links_the_token_guide() {
     let notice = anonymous_notice("github.com");
     assert!(
-        notice
-            .contains("Set GITHUB_TOKEN or run npx -y octocode-mcp auth login for a higher limit."),
+        notice.contains(
+            "Set GITHUB_TOKEN or run npx -y @octocodeai/octocode-mcp auth login for a higher limit."
+        ),
         "{notice}"
     );
     assert_eq!(notice.matches("auth login").count(), 1, "{notice}");
@@ -225,7 +226,7 @@ async fn every_anonymous_call_tells_the_agent_how_to_add_a_token() {
         assert_eq!(said.len(), 1, "once per call: {said:?}");
         assert!(
             said[0].contains(
-                "Tell the user once: `npx -y octocode-mcp auth login`, or GITHUB_TOKEN in the MCP server's env, then restart."
+                "Tell the user once: `npx -y @octocodeai/octocode-mcp auth login`, or GITHUB_TOKEN in the MCP server's env, then restart."
             ),
             "{}",
             said[0]

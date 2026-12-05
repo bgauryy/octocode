@@ -127,7 +127,7 @@ the isolated browsers it launched when it shuts down. Explicit `cleanup` works i
 ## Agent skill
 
 ```sh external=skill-install
-npx -y octocode-mcp skill install octocode-browser-tools --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-browser-tools --platform codex --project-dir .
 ```
 
 Supports `codex`, `claude`, `cursor`, `copilot`, `gemini`, `opencode`, `pi`, or `all` (`--global` for user-wide install). Source: [`skills/octocode-browser-tools/SKILL.md`](skills/octocode-browser-tools/SKILL.md) · [Web research](docs/web-research.md)

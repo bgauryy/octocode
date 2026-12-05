@@ -7,10 +7,10 @@ Use it for: "brainstorm ways to cut CI time", "challenge our move to Kafka", "fo
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-brainstorming --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-brainstorming --platform codex --project-dir .
 ```
 
-`--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`. Add `--global` to install for every project. Requirements: Node.js. Optional: `pdftotext`, to check quotes in PDFs, and GitHub sign-in (`npx -y octocode-mcp auth login`).
+`--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`. Add `--global` to install for every project. Requirements: Node.js. Optional: `pdftotext`, to check quotes in PDFs, and GitHub sign-in (`npx -y @octocodeai/octocode-mcp auth login`).
 
 ## Add search keys (optional)
 
@@ -27,7 +27,7 @@ Save a key one of these ways. Humans and agents use the same commands; an agent 
 
 | Where | How | Applies to |
 |---|---|---|
-| Home `.env` (recommended) | `npx -y octocode-mcp config set TAVILY_API_KEY --stdin`, then paste the key | All projects |
+| Home `.env` (recommended) | `npx -y @octocodeai/octocode-mcp config set TAVILY_API_KEY --stdin`, then paste the key | All projects |
 | Project `.env` | Add the line `TAVILY_API_KEY=...` to `<project>/.octocode/.env` | This project, if the key is not in your home `.env` |
 | MCP client config | `"env": {"TAVILY_API_KEY": "..."}` in the Octocode server entry | That client |
 | One command | `TAVILY_API_KEY=... node <skill-folder>/scripts/search.mjs --query "..."` | That run |
@@ -42,13 +42,13 @@ Check which keys are set, and where each comes from, without showing values:
 node <skill-folder>/scripts/keys.mjs list TAVILY_API_KEY EXA_API_KEY SERPER_API_KEY DEEPSEEK_API_KEY
 ```
 
-To remove a key from the home `.env`, run `npx -y octocode-mcp config unset TAVILY_API_KEY`.
+To remove a key from the home `.env`, run `npx -y @octocodeai/octocode-mcp config unset TAVILY_API_KEY`.
 
 `<skill-folder>` is where `skill install` put the skill, for example `.agents/skills/octocode-brainstorming`.
 
 ### Proxy endpoints (advanced)
 
-To send a vendor's requests through your own gateway, set `TAVILY_BASE_URL`, `EXA_BASE_URL`, `SERPER_BASE_URL` or `DEEPSEEK_BASE_URL`. Set these only in the process environment or your home `.env`, for example with `npx -y octocode-mcp config set EXA_BASE_URL https://gateway.example.com`. A project `.env` cannot set them, so a cloned repository cannot redirect your key. Each vendor's default URL, request fields and costs: [search APIs](references/search-apis.md).
+To send a vendor's requests through your own gateway, set `TAVILY_BASE_URL`, `EXA_BASE_URL`, `SERPER_BASE_URL` or `DEEPSEEK_BASE_URL`. Set these only in the process environment or your home `.env`, for example with `npx -y @octocodeai/octocode-mcp config set EXA_BASE_URL https://gateway.example.com`. A project `.env` cannot set them, so a cloned repository cannot redirect your key. Each vendor's default URL, request fields and costs: [search APIs](references/search-apis.md).
 
 ## What you get
 

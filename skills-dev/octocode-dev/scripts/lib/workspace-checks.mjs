@@ -15,7 +15,7 @@ const CORE_LAYERING = {
   '@octocodeai/octocode-native': [],
   // It bundles native's launcher scripts and installs only the binary of its
   // platform (`optionalDependencies` on the per-platform packages).
-  'octocode-mcp': ['@octocodeai/config', '@octocodeai/octocode-native'],
+  '@octocodeai/octocode-mcp': ['@octocodeai/config', '@octocodeai/octocode-native'],
 };
 // Fields npm installs for a consumer; a private workspace never reaches npm.
 const RUNTIME_DEPENDENCY_FIELDS = ['dependencies', 'peerDependencies', 'optionalDependencies'];

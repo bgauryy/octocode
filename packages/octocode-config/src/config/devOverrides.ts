@@ -1,6 +1,6 @@
 /**
  * Development-only override gate of the launcher that starts the native binary
- * (`octocode-mcp`, and `octocode-graph` through its `./native` export).
+ * (`@octocodeai/octocode-mcp`, and `octocode-graph` through its `./native` export).
  */
 
 export interface DevOverrideOptions {

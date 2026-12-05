@@ -81,7 +81,7 @@ export const STAGES = [
     },
     {
       name: 'mcp tests',
-      run: yarn('workspace', 'octocode-mcp', 'test'),
+      run: yarn('workspace', '@octocodeai/octocode-mcp', 'test'),
       fact: last(/Tests\s+.*$/gm),
     },
     { name: 'docs:verify', run: dev('docs:verify') },

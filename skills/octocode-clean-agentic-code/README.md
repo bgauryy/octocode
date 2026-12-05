@@ -24,7 +24,7 @@ For a cleanup that changes how an agent behaves, use `octocode-agentic`. For an 
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-clean-agentic-code --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-clean-agentic-code --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.

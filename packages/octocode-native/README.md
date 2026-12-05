@@ -10,9 +10,9 @@ client starts it, or `octocode-mcp mcp`), which both protocol eras (2025-11-25 a
 reach from the same process. Bare in a terminal, it prints help.
 
 ```sh
-npx -y octocode-mcp --version
-npx -y octocode-mcp schema
-npx -y octocode-mcp schema localSearch --view variants
+npx -y @octocodeai/octocode-mcp --version
+npx -y @octocodeai/octocode-mcp schema
+npx -y @octocodeai/octocode-mcp schema localSearch --view variants
 ```
 
 Every available tool is a command under its canonical name. CLI and MCP accept the
@@ -27,8 +27,8 @@ delegates to it.
 ### npm (recommended)
 
 ```sh
-npx -y octocode-mcp --version    # the CLI
-npx -y octocode-mcp mcp          # the stdio MCP server by hand; an MCP client runs it bare
+npx -y @octocodeai/octocode-mcp --version    # the CLI
+npx -y @octocodeai/octocode-mcp mcp          # the stdio MCP server by hand; an MCP client runs it bare
 ```
 
 The `octocode-mcp` package pins one package per platform in `optionalDependencies`, and npm
@@ -139,28 +139,28 @@ publishing: [PUBLISHING.md](docs/PUBLISHING.md).
 
 ## Examples
 
-Inside this repository, `npx octocode-mcp` runs the workspace launcher and the binary
+Inside this repository, `npx @octocodeai/octocode-mcp` runs the workspace launcher and the binary
 `build:dev` staged; elsewhere it runs the published release.
 
 ```sh
 # availability and agent instructions, then one tool's query fields
-npx octocode-mcp schema
-npx octocode-mcp schema ghSearchHistory --view query --select operation=commit
+npx @octocodeai/octocode-mcp schema
+npx @octocodeai/octocode-mcp schema ghSearchHistory --view query --select operation=commit
 
 # local tools (paths relative to packages/octocode-native)
-npx octocode-mcp localFetch '{"queries":[{"path":"crates/cli/src/main.rs","ranges":[{"startLine":1,"endLine":50}]}]}'
-npx octocode-mcp localSearch '{"queries":[{"matchString":["ToolRuntime"],"path":"crates/","view":"content"}]}'
-npx octocode-mcp astSearch '{"queries":[{"operation":"match","path":"crates/","parser":"rust","rule":{"pattern":"async fn $NAME($$$ARGS) -> $T { $$$BODY }"}}]}'
-npx octocode-mcp localSearch '{"queries":[{"path":"crates/cli/src/cli.rs","matchString":["dispatch(command"]}]}'
+npx @octocodeai/octocode-mcp localFetch '{"queries":[{"path":"crates/cli/src/main.rs","ranges":[{"startLine":1,"endLine":50}]}]}'
+npx @octocodeai/octocode-mcp localSearch '{"queries":[{"matchString":["ToolRuntime"],"path":"crates/","view":"content"}]}'
+npx @octocodeai/octocode-mcp astSearch '{"queries":[{"operation":"match","path":"crates/","parser":"rust","rule":{"pattern":"async fn $NAME($$$ARGS) -> $T { $$$BODY }"}}]}'
+npx @octocodeai/octocode-mcp localSearch '{"queries":[{"path":"crates/cli/src/cli.rs","matchString":["dispatch(command"]}]}'
 # For a definition lookup, pass a returned path and line with symbolName "dispatch" to lspSearch.
 
 # GitHub and packages
-npx octocode-mcp ghGetFileContent '{"queries":[{"owner":"cli","repo":"cli","path":"README.md"}]}'
-npx octocode-mcp ghSearchHistory '{"queries":[{"operation":"pullRequest","owner":"bgauryy","repo":"octocode","keywords":["fix"]}]}'
-npx octocode-mcp artifactSearch '{"queries":[{"operation":"resolve","ecosystem":"crates","packageName":"clap"}]}'
+npx @octocodeai/octocode-mcp ghGetFileContent '{"queries":[{"owner":"cli","repo":"cli","path":"README.md"}]}'
+npx @octocodeai/octocode-mcp ghSearchHistory '{"queries":[{"operation":"pullRequest","owner":"bgauryy","repo":"octocode","keywords":["fix"]}]}'
+npx @octocodeai/octocode-mcp artifactSearch '{"queries":[{"operation":"resolve","ecosystem":"crates","packageName":"clap"}]}'
 
 # a long query from a file or stdin
-npx octocode-mcp localSearch --input query.json
+npx @octocodeai/octocode-mcp localSearch --input query.json
 ```
 
 A paged result exits `0`. Copy the `input` from its `next` call to the named tool.
@@ -304,7 +304,7 @@ The named limits are constants in
 [`crates/io/src/http.rs`](crates/io/src/http.rs); the
 [`serve.rs`](crates/cli/src/cli/serve.rs) module documentation says how the server keeps these guarantees.
 
-`npx octocode-mcp` (the Node launcher) runs this binary with unchanged arguments and
+`npx @octocodeai/octocode-mcp` (the Node launcher) runs this binary with unchanged arguments and
 inherited stdio.
 Native owns the interactive `install` picker, skill commands, and `config view`.
 

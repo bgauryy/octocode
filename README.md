@@ -17,12 +17,12 @@ Octocode helps you answer questions about code and show where the answer came fr
 
 ## Install
 
-One npm package, `octocode-mcp`, is both the MCP server and the CLI: an MCP client runs it bare, and `npx -y octocode-mcp <command>` runs a CLI command. It requires Node.js 24.15 or later. Prebuilt binaries cover macOS on Apple Silicon or Intel, Linux on x64 or ARM64 (glibc, or musl such as Alpine), and Windows on x64 or ARM64. [Native installation](packages/octocode-native/README.md#install)
+One npm package, `octocode-mcp`, is both the MCP server and the CLI: an MCP client runs it bare, and `npx -y @octocodeai/octocode-mcp <command>` runs a CLI command. It requires Node.js 24.15 or later. Prebuilt binaries cover macOS on Apple Silicon or Intel, Linux on x64 or ARM64 (glibc, or musl such as Alpine), and Windows on x64 or ARM64. [Native installation](packages/octocode-native/README.md#install)
 
 ### Connect your agent over MCP
 
-1. Add Octocode to your client: run `npx -y octocode-mcp install --enable-local true` and choose a client, or name one, as in `npx -y octocode-mcp install --ide cursor --enable-local true`. Without `--enable-local true`, the server lists only the GitHub and package tools. To pick a whole tool set instead, add `--preset full` (every tool), `--preset local` (local tools only) or `--preset github` (GitHub tools only). [Tool presets](docs/CONFIGURATION.md#tool-presets)
-2. Sign in to GitHub: `npx -y octocode-mcp auth login`. Without a token, GitHub tools run anonymously, with no code search or private repositories. [Sign-in steps](docs/AUTHENTICATION.md#oauth-device-login) · [Other ways to add a token](docs/CONFIGURATION.md#github-token-for-mcp)
+1. Add Octocode to your client: run `npx -y @octocodeai/octocode-mcp install --enable-local true` and choose a client, or name one, as in `npx -y @octocodeai/octocode-mcp install --ide cursor --enable-local true`. Without `--enable-local true`, the server lists only the GitHub and package tools. To pick a whole tool set instead, add `--preset full` (every tool), `--preset local` (local tools only) or `--preset github` (GitHub tools only). [Tool presets](docs/CONFIGURATION.md#tool-presets)
+2. Sign in to GitHub: `npx -y @octocodeai/octocode-mcp auth login`. Without a token, GitHub tools run anonymously, with no code search or private repositories. [Sign-in steps](docs/AUTHENTICATION.md#oauth-device-login) · [Other ways to add a token](docs/CONFIGURATION.md#github-token-for-mcp)
 3. Restart the client. In a project with a README, ask "Use Octocode to read the first line of README.md." The answer quotes that line.
 
 ### Run the CLI
@@ -30,23 +30,23 @@ One npm package, `octocode-mcp`, is both the MCP server and the CLI: an MCP clie
 From a project with a README, run this command. The output includes the README's first line.
 
 ```bash
-npx -y octocode-mcp localFetch '{"queries":[{"path":"README.md","ranges":[{"startLine":1,"endLine":1}]}]}'
+npx -y @octocodeai/octocode-mcp localFetch '{"queries":[{"path":"README.md","ranges":[{"startLine":1,"endLine":1}]}]}'
 ```
 
-Run `npx -y octocode-mcp --help` for every command. GitHub code search and private repositories need a sign-in: `npx -y octocode-mcp auth login`; `npx -y octocode-mcp auth status` shows the account in use. [GitHub authentication](docs/AUTHENTICATION.md)
+Run `npx -y @octocodeai/octocode-mcp --help` for every command. GitHub code search and private repositories need a sign-in: `npx -y @octocodeai/octocode-mcp auth login`; `npx -y @octocodeai/octocode-mcp auth status` shows the account in use. [GitHub authentication](docs/AUTHENTICATION.md)
 
 ### One-click installs
 
-The IDE buttons (Cursor, VS Code, VS Code Insiders, Windsurf, Kiro) add the local tools with the GitHub and package tools: their server entry sets `OCTOCODE_ENABLE_LOCAL=true`. Goose and LM Studio are chat apps that open no project, so their buttons add the GitHub and package tools only; to add the local tools there, run `npx -y octocode-mcp config set local.enabled true`. After any button, sign in with `npx -y octocode-mcp auth login` and restart the client.
+The IDE buttons (Cursor, VS Code, VS Code Insiders, Windsurf, Kiro) add the local tools with the GitHub and package tools: their server entry sets `OCTOCODE_ENABLE_LOCAL=true`. Goose and LM Studio are chat apps that open no project, so their buttons add the GitHub and package tools only; to add the local tools there, run `npx -y @octocodeai/octocode-mcp config set local.enabled true`. After any button, sign in with `npx -y @octocodeai/octocode-mcp auth login` and restart the client.
 
-[<img src="https://cursor.com/deeplink/mcp-install-dark.svg" alt="Install in Cursor" height="20">](https://cursor.com/en/install-mcp?name=octocode&config=eyJjb21tYW5kIjoibnB4IiwidHlwZSI6InN0ZGlvIiwiYXJncyI6WyIteSIsIm9jdG9jb2RlLW1jcEBsYXRlc3QiXSwiZW52Ijp7Ik9DVE9DT0RFX0VOQUJMRV9MT0NBTCI6InRydWUifX0=) [<img src="https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white" alt="Install in VS Code">](https://insiders.vscode.dev/redirect/mcp/install?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22octocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D)
+[<img src="https://cursor.com/deeplink/mcp-install-dark.svg" alt="Install in Cursor" height="20">](https://cursor.com/en/install-mcp?name=octocode&config=eyJjb21tYW5kIjoibnB4IiwidHlwZSI6InN0ZGlvIiwiYXJncyI6WyIteSIsIm9jdG9jb2RlLW1jcEBsYXRlc3QiXSwiZW52Ijp7Ik9DVE9DT0RFX0VOQUJMRV9MT0NBTCI6InRydWUifX0=) [<img src="https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white" alt="Install in VS Code">](https://insiders.vscode.dev/redirect/mcp/install?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22%40octocodeai%2Foctocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D)
 
 <details>
 <summary>More one-click installs</summary>
 
-[<img src="https://img.shields.io/badge/VS_Code_Insiders-Install_Server-24bfa5?style=flat-square&logo=visualstudiocode&logoColor=white" alt="Install in VS Code Insiders">](https://insiders.vscode.dev/redirect/mcp/install?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22octocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D&quality=insiders)
-[<img src="https://img.shields.io/badge/Windsurf-Install_Server-1a1a1a?style=flat-square&logoColor=white" alt="Install in Windsurf">](windsurf://mcp/install?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22octocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D)
-[<img src="https://kiro.dev/images/add-to-kiro.svg" alt="Install in Kiro" height="20">](https://kiro.dev/launch/mcp/add?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22octocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D)
+[<img src="https://img.shields.io/badge/VS_Code_Insiders-Install_Server-24bfa5?style=flat-square&logo=visualstudiocode&logoColor=white" alt="Install in VS Code Insiders">](https://insiders.vscode.dev/redirect/mcp/install?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22%40octocodeai%2Foctocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D&quality=insiders)
+[<img src="https://img.shields.io/badge/Windsurf-Install_Server-1a1a1a?style=flat-square&logoColor=white" alt="Install in Windsurf">](windsurf://mcp/install?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22%40octocodeai%2Foctocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D)
+[<img src="https://kiro.dev/images/add-to-kiro.svg" alt="Install in Kiro" height="20">](https://kiro.dev/launch/mcp/add?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22%40octocodeai%2Foctocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D)
 [<img src="https://goose-docs.ai/img/extension-install-dark.svg" alt="Install in Goose" height="20">](https://goose-docs.ai/extension?cmd=npx&arg=-y&arg=octocode-mcp%40latest&id=octocode&name=octocode&description=Evidence-first%20code%20research%20for%20AI%20agents)
 [<img src="https://files.lmstudio.ai/deeplink/mcp-install-light.svg" alt="Install in LM Studio" height="20">](https://lmstudio.ai/install-mcp?name=octocode&config=eyJjb21tYW5kIjoibnB4IiwidHlwZSI6InN0ZGlvIiwiYXJncyI6WyIteSIsIm9jdG9jb2RlLW1jcEBsYXRlc3QiXX0=)
 
@@ -68,7 +68,7 @@ The IDE buttons (Cursor, VS Code, VS Code Insiders, Windsurf, Kiro) add the loca
 | Check known vulnerabilities | `securityCheck` looks up advisories for a package version, repository or commit and reports affected ranges and known fixes. | CLI default · MCP opt-in |
 | Read by meaning | `clasify` answers questions about files, images and web pages, or filters search results by meaning. | Provider key on both |
 
-Run `npx -y octocode-mcp schema` to list the tools available in your CLI. For a tool's inputs and examples, try `npx -y octocode-mcp schema localFetch --view variants`. [Tool reference](docs/OCTOCODE_TOOLS.md)
+Run `npx -y @octocodeai/octocode-mcp schema` to list the tools available in your CLI. For a tool's inputs and examples, try `npx -y @octocodeai/octocode-mcp schema localFetch --view variants`. [Tool reference](docs/OCTOCODE_TOOLS.md)
 
 ## How an agent uses Octocode
 
@@ -84,15 +84,15 @@ For repeated searches across a remote repository, run `ghCloneRepo` once and giv
 
 ## Configuration
 
-Run `npx -y octocode-mcp config list` to see effective settings, defaults and sources. Octocode reads project settings from `.octocode/` in its launch directory. CLI and MCP share user settings in the Octocode home, normally `~/.octocode/`. Run `npx -y octocode-mcp config home` to see its location.
+Run `npx -y @octocodeai/octocode-mcp config list` to see effective settings, defaults and sources. Octocode reads project settings from `.octocode/` in its launch directory. CLI and MCP share user settings in the Octocode home, normally `~/.octocode/`. Run `npx -y @octocodeai/octocode-mcp config home` to see its location.
 
 | To enable | Do this once for your user |
 |---|---|
-| Local tools in MCP | `npx -y octocode-mcp config set local.enabled true` |
+| Local tools in MCP | `npx -y @octocodeai/octocode-mcp config set local.enabled true` |
 | Graph tools in MCP | Add the [Octocode Graph](packages/octocode-graph/README.md) MCP server, with local tools on |
-| Repository cloning in MCP | `npx -y octocode-mcp config set tools.enableClone true`, with local tools on |
-| Advisory lookups in MCP | `npx -y octocode-mcp config set tools.enableSecurity true` |
-| Classification in CLI and MCP | `npx -y octocode-mcp config set OCTOCODE_TYPESAFE_KEY --stdin` |
+| Repository cloning in MCP | `npx -y @octocodeai/octocode-mcp config set tools.enableClone true`, with local tools on |
+| Advisory lookups in MCP | `npx -y @octocodeai/octocode-mcp config set tools.enableSecurity true` |
+| Classification in CLI and MCP | `npx -y @octocodeai/octocode-mcp config set OCTOCODE_TYPESAFE_KEY --stdin` |
 
 Restart MCP after a settings change. [Settings, scopes and workspace permissions](docs/CONFIGURATION.md) · [Which GitHub token wins](docs/AUTHENTICATION.md#github-token-resolution)
 
@@ -102,10 +102,10 @@ Local tools enforce workspace path rules and redact recognized secrets from text
 
 ## Skills
 
-Skills give your agent a workflow for a task. Run `npx -y octocode-mcp skill list` to see the bundled skills and their installation status. To add code research to a Codex project, run this from its root.
+Skills give your agent a workflow for a task. Run `npx -y @octocodeai/octocode-mcp skill list` to see the bundled skills and their installation status. To add code research to a Codex project, run this from its root.
 
 ```bash
-npx -y octocode-mcp skill install octocode-research --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-research --platform codex --project-dir .
 ```
 
 | What you want to do | Public skills |

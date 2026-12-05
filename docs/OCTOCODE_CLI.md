@@ -1,6 +1,6 @@
 # Octocode CLI
 
-The CLI is `octocode-mcp <command>`: the same npm package and native binary as the [MCP server](OCTOCODE_MCP.md), which covers installation. Run these commands from your project directory. Without a global install, start each command with `npx -y`, as in `npx -y octocode-mcp schema`. `octocode-mcp` with no command prints help in a terminal.
+The CLI is `octocode-mcp <command>`: the same npm package and native binary as the [MCP server](OCTOCODE_MCP.md), which covers installation. Run these commands from your project directory. Without a global install, start each command with `npx -y`, as in `npx -y @octocodeai/octocode-mcp schema`. `octocode-mcp` with no command prints help in a terminal.
 
 ## Quick start
 
@@ -10,7 +10,7 @@ In a project with a README, read its first line as JSON. The result's `content` 
 octocode-mcp --json localFetch '{"queries":[{"path":"README.md","ranges":[{"startLine":1,"endLine":1}]}]}'
 ```
 
-GitHub code search and private repositories need a GitHub sign-in: `npx -y octocode-mcp auth login`. [Authentication](AUTHENTICATION.md)
+GitHub code search and private repositories need a GitHub sign-in: `npx -y @octocodeai/octocode-mcp auth login`. [Authentication](AUTHENTICATION.md)
 
 ## Commands
 

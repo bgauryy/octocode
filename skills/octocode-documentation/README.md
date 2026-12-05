@@ -23,7 +23,7 @@ For a design proposal with open decisions, use `octocode-rfc-generator`. For cod
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-documentation --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-documentation --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.

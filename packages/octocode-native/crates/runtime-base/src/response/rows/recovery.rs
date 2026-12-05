@@ -31,7 +31,7 @@ macro_rules! github_token_guide {
 #[macro_export]
 macro_rules! github_login_command {
     () => {
-        "npx -y octocode-mcp auth login"
+        "npx -y @octocodeai/octocode-mcp auth login"
     };
 }
 

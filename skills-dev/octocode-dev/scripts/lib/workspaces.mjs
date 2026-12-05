@@ -48,7 +48,7 @@ export const OWN_SCRIPTS = { lint: 'lint:own', verify: 'verify:own' };
 //   contract/, which config's build regenerates.
 const BUILD_INPUTS = {
   // Staging copies every skill, including the bundles a skill workspace builds into its scripts/.
-  'octocode-mcp': [
+  '@octocodeai/octocode-mcp': [
     '@octocodeai/skills-common',
     '@octocodeai/skill-brainstorming',
     '@octocodeai/skill-scraping',
@@ -59,8 +59,8 @@ const BUILD_INPUTS = {
     '@octocodeai/config',
     '@octocodeai/mcp-to-cli',
   ],
-  '@octocodeai/codex-plugin': ['octocode-mcp'],
-  '@octocodeai/claude-plugin': ['octocode-mcp'],
+  '@octocodeai/codex-plugin': ['@octocodeai/octocode-mcp'],
+  '@octocodeai/claude-plugin': ['@octocodeai/octocode-mcp'],
 };
 const BUILD_OUTPUTS = {
   'packages/octocode-mcp': [

@@ -23,7 +23,7 @@ For claims about code or packages, use `octocode-research`. For live browser wor
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-scraping --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-scraping --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.
@@ -89,7 +89,7 @@ node <skill-folder>/scripts/provider-usage.mjs --check                     # off
 node <skill-folder>/scripts/provider-usage.mjs                             # plan and remaining credits from ScrapingAnt
 ```
 
-The Octocode CLI does the same with `npx -y octocode-mcp config set SCRAPING_ANT --stdin`. Use `config check` to test whether a key is set and `config unset` to remove it. `keys.mjs` never prints a value.
+The Octocode CLI does the same with `npx -y @octocodeai/octocode-mcp config set SCRAPING_ANT --stdin`. Use `config check` to test whether a key is set and `config unset` to remove it. `keys.mjs` never prints a value.
 
 ### Get a key
 

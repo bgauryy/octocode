@@ -46,16 +46,19 @@ fn the_token_guide_opens_a_heading_of_the_configuration_guide() {
 /// sign-in command, word for word and no other form, and link the guide.
 #[test]
 fn the_authentication_hints_give_the_login_command_and_the_token_guide() {
-    assert_eq!(GITHUB_LOGIN_COMMAND, "npx -y octocode-mcp auth login");
+    assert_eq!(
+        GITHUB_LOGIN_COMMAND,
+        "npx -y @octocodeai/octocode-mcp auth login"
+    );
     assert!(
         GITHUB_AUTH_RECOVERY_HINT.starts_with(
-            "Run npx -y octocode-mcp auth login or set GH_TOKEN/GITHUB_TOKEN (for MCP, in the server's env);"
+            "Run npx -y @octocodeai/octocode-mcp auth login or set GH_TOKEN/GITHUB_TOKEN (for MCP, in the server's env);"
         ),
         "{GITHUB_AUTH_RECOVERY_HINT}"
     );
     assert!(
         ANONYMOUS_RATE_LIMIT_HINT.starts_with(
-            "Wait for the rate-limit reset, or run npx -y octocode-mcp auth login for a higher quota."
+            "Wait for the rate-limit reset, or run npx -y @octocodeai/octocode-mcp auth login for a higher quota."
         ),
         "{ANONYMOUS_RATE_LIMIT_HINT}"
     );

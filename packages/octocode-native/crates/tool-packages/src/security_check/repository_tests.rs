@@ -559,7 +559,7 @@ async fn repository_details_list_each_record_whole() {
 /// response, and each row's GitHub entry keeps its code and what it missed.
 #[tokio::test]
 async fn a_rate_limit_is_said_once_per_response() {
-    let cause = "GitHub rate limit reached (rateLimited); it resets at 2999-01-01T00:00:00Z. Run `npx -y octocode-mcp auth login` for a higher quota.";
+    let cause = "GitHub rate limit reached (rateLimited); it resets at 2999-01-01T00:00:00Z. Run `npx -y @octocodeai/octocode-mcp auth login` for a higher quota.";
     let limited = || {
         RepoRead::Failed(RepoFailure {
             code: ErrorCode::RateLimited,
