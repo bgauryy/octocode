@@ -90,17 +90,8 @@ pub(super) fn scout(
     }
     let text = state.get(TEXT)?.as_str()?;
     let at = file_lines(source, text)?;
-    // The provider boundary sanitizes what it sends; a secret spread over
-    // lines is screened in the whole text, by the rules the request would
-    // apply, before the text is cut, and only when the screen kept every
-    // line in place.
-    let mut screened = state.clone();
-    octocode_runtime_base::security::ContentSecurity::new().sanitize_data(&mut screened);
-    let clean = screened.get(TEXT)?.as_str()?;
-    if clean.split_inclusive('\n').count() != text.split_inclusive('\n').count() {
-        return None;
-    }
-    let gapped = without_gaps(clean, &at);
+    // The source response gate screened the whole source before this cut.
+    let gapped = without_gaps(text, &at);
     let lines: Vec<&str> = gapped.text.split_inclusive('\n').collect();
     if lines.is_empty() {
         return None;

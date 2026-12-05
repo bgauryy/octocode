@@ -64,9 +64,9 @@ fn stamped_passes_share_clean_and_redacted_judgments_across_tools_and_invalidate
     let clean_path = root.path().join("clean.rs");
     let secret = token();
     let secret_path = root.path().join("secret.rs");
-    let key_path = root.path().join("a.pem");
+    let config_path = root.path().join("a.yaml");
 
-    let clean_src = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0\nQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo1\n";
+    let clean_src = "password: hunter2x\nQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0\nQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo1\n";
     let secret_src = format!("pub const TOKEN: &str = \"{secret}\";\n");
 
     let stamp_one = octocode_engine::stamp::SourceStamp {
@@ -95,12 +95,17 @@ fn stamped_passes_share_clean_and_redacted_judgments_across_tools_and_invalidate
         "cross-tool stamped hit must scan 0 bytes"
     );
 
-    // 3. Key-named path (`id_rsa`) never reuses `clean.rs`'s pass even with identical text/stamp.
-    let key_judged = judged_text_stamped(clean_src, &key_path, Some(stamp_one), &security);
+    // 3. A config assignment never reuses a code identifier's pass, even at the same stamp.
+    let before = scanned();
+    let config_judged = judged_text_stamped(clean_src, &config_path, Some(stamp_one), &security);
+    assert_eq!(scanned() - before, clean_src.len());
     assert!(
-        key_judged.is_redacted(),
-        "key-named file must enforce its own path-sensitive redaction"
+        config_judged.is_redacted(),
+        "a config password must enforce its own value syntax"
     );
+    let config_text = config_judged.lines(1, 3).expect("config read");
+    assert!(!config_text.contains("hunter2x"));
+    assert!(config_text.contains("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0"));
 
     // 4. Redacted file also shares exact redaction across stamped callers and re-validates on stamp change.
     let secret_stamp = octocode_engine::stamp::SourceStamp {

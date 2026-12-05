@@ -10,7 +10,7 @@ use octocode_io::budget::RequestBudget;
 use octocode_providers::classification::ClassificationProvider;
 use octocode_providers::classification::gate::GateLease;
 use octocode_providers::classification::transport::{
-    ClassificationError, check_budget, check_key, endpoint, post,
+    ClassificationError, check_budget, check_key, endpoint, post, wait,
 };
 use secrecy::SecretString;
 use serde_json::Value;
@@ -28,7 +28,7 @@ const MAX_REQUEST_BYTES: usize = octocode_runtime_base::id::clasify_policy::REQU
 pub(crate) struct Connection<'a> {
     pub key: &'a SecretString,
     pub(crate) base_url: &'a str,
-    pub provider: &'static dyn ClassificationProvider,
+    pub provider: &'static ClassificationProvider,
     pub retries: u32,
     pub max_concurrency: usize,
     pub(crate) windows_store: Option<&'a std::path::Path>,
@@ -47,7 +47,7 @@ fn request_error(message: &str) -> ClassificationError {
 fn grouped(
     input: EvaluationInput<'_>,
     model: &str,
-    provider: &dyn ClassificationProvider,
+    provider: &ClassificationProvider,
 ) -> Option<(Value, bytes::Bytes)> {
     let questions: Vec<&Value> = input.questions.iter().collect();
     let request = provider.build(input.state, &questions, model, input.assets);
@@ -154,7 +154,7 @@ pub(crate) async fn answer_group(
 fn fits_long_window_bytes(
     input: EvaluationInput<'_>,
     all_bytes: usize,
-    provider: &dyn ClassificationProvider,
+    provider: &ClassificationProvider,
 ) -> bool {
     input.long_window_takes()
         && u64::try_from(all_bytes)
@@ -164,7 +164,7 @@ fn fits_long_window_bytes(
 fn fits_long_window(
     input: EvaluationInput<'_>,
     model: &str,
-    provider: &dyn ClassificationProvider,
+    provider: &ClassificationProvider,
 ) -> bool {
     if !input.long_window_takes() {
         return false;
@@ -177,7 +177,7 @@ fn fits_long_window(
 /// the agent splits the source, losslessly, instead of one oversized request.
 fn not_retried(
     mut outcomes: QuestionOutcomes,
-    provider: &dyn ClassificationProvider,
+    provider: &ClassificationProvider,
 ) -> QuestionOutcomes {
     let hint = format!(
         "Not retried in the provider's {}-token long-context window: this request cannot be shown to fit it.",
@@ -342,7 +342,7 @@ pub struct Sends {
 /// Whether a request of `all` bytes, `one` of them with only its largest
 /// question, is never refused by the `long` (or default) window.
 pub(crate) fn never_refused(
-    provider: &dyn ClassificationProvider,
+    provider: &ClassificationProvider,
     long: bool,
     all: usize,
     one: usize,
@@ -358,7 +358,7 @@ pub(crate) fn request_sizes(
     state: &Value,
     questions: &[Value],
     model: &str,
-    provider: &dyn ClassificationProvider,
+    provider: &ClassificationProvider,
 ) -> (usize, usize) {
     provider.request_sizes(state, questions, model)
 }
@@ -367,7 +367,7 @@ pub(crate) fn request_sizes(
 pub(crate) fn sends(
     input: EvaluationInput<'_>,
     model: &str,
-    provider: &dyn ClassificationProvider,
+    provider: &ClassificationProvider,
 ) -> Sends {
     let asked = u64::try_from(input.asked().len()).unwrap_or(u64::MAX);
     let (all, one) = request_sizes(input.state, input.questions, model, provider);
@@ -420,7 +420,7 @@ pub(crate) fn known_refused(
     input: EvaluationInput<'_>,
     model: &str,
     base_url: &str,
-    provider: &dyn ClassificationProvider,
+    provider: &ClassificationProvider,
     windows_store: Option<&std::path::Path>,
 ) -> bool {
     if input.assets.is_some() {
@@ -456,7 +456,11 @@ async fn send(
     // A capped row's send takes its room first, and its retries only the
     // room past the row's ceiling ([`super::cap`]).
     let grant = match input.cap {
-        Some(cap) => Some(cap.take(connection.retries).ok_or_else(super::cap::spent)?),
+        Some(cap) => Some(
+            wait(budget, cap.acquire(connection.retries))
+                .await?
+                .ok_or_else(super::cap::spent)?,
+        ),
         None => None,
     };
     let retries = grant.map_or(connection.retries, |grant| grant.retries);

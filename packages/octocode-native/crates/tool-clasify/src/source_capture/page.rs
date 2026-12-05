@@ -54,7 +54,7 @@ pub fn read_rows(
     let prepared = prepare_row(id, row, progress, dispatcher)?;
     let tool = id.as_str();
     context.check().map_err(stopped)?;
-    let result = dispatcher.execute(id, &prepared, context).map_err(|stop| {
+    let (state, source_digest) = dispatcher.execute(id, &prepared, context).map_err(|stop| {
         ClassificationError::new(
             match stop {
                 octocode_runtime_base::execution::ExecutionError::Timeout => ErrorCode::Timeout,
@@ -65,23 +65,6 @@ pub fn read_rows(
             RERUN_HINT,
         )
     })?;
-    let source_digest = result.source_digest.clone();
-    let row_value = rows::result_row(0, result.data, result.status);
-    let state = rows::envelope(id, vec![row_value]);
-    let state = dispatcher
-        .security()
-        .seal_output(
-            state,
-            dispatcher.config().resolved.output.redact_emails && id.is_github(),
-            || context.check(),
-        )
-        .map_err(|_| {
-            ClassificationError::new(
-                ErrorCode::ClassificationContextFailed,
-                "The source read's output could not be sanitized.",
-                RERUN_HINT,
-            )
-        })?;
     let failed = state["results"][0]["status"] == "error";
     let data = state["results"][0]["data"].clone();
     if failed || data.get("errorCode").is_some() {

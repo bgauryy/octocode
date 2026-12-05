@@ -160,17 +160,12 @@ pub(crate) fn view(q: &LocalSearchQuery) -> View {
 /// The value a matchOnly row leaves out of its spans: the query's one
 /// `matchString` term, so a span equal to it states only where it is and a
 /// reader takes the text from the request. `None` for another view, several
-/// terms, or a term the output gate would not serve as written (a span
-/// showing it would be redacted, never the term).
+/// terms. The shared input gate already refused credential-bearing terms.
 pub(crate) fn derived_value(q: &LocalSearchQuery) -> Option<&str> {
     let [term] = patterns(q).0.as_slice() else {
         return None;
     };
-    (view(q) == View::MatchOnly
-        && octocode_runtime_base::security::ContentSecurity::new()
-            .sanitize_leaf(term.as_str())
-            .is_none())
-    .then_some(term.as_str())
+    (view(q) == View::MatchOnly).then_some(term.as_str())
 }
 pub(crate) fn multiline(q: &LocalSearchQuery) -> Multiline {
     common!(q, multiline, *multiline)

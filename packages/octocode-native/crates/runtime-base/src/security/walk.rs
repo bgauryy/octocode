@@ -86,10 +86,9 @@ pub(crate) enum Messages {
     Judged,
     /// Never judged as text of the row's file: out of the structured pass,
     /// judged by the pathless net alone, and a value the walk hid in another
-    /// leaf is hidden where a message repeats it. A message builds the
-    /// outside text it quotes (a provider's error, a server's diagnostic, a
-    /// file's rule or path) through [`super::quoted`]; until every site
-    /// does, the pathless net stays the backstop for the rest.
+    /// leaf is hidden where a message repeats it. Tool handlers compose
+    /// messages; this response boundary screens their quoted outside text
+    /// without applying an unrelated source file's assignment rules.
     Authored,
 }
 

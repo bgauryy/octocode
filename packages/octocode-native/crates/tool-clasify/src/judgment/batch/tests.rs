@@ -2,8 +2,8 @@ use super::*;
 use octocode_test_support::json_fixture;
 use serde_json::json;
 
-fn jev() -> &'static dyn ClassificationProvider {
-    &octocode_providers::classification::jev::JEV
+fn jev() -> &'static ClassificationProvider {
+    octocode_providers::classification::provider()
 }
 
 fn text_input<'a>(state: &'a Value, questions: &'a [Value]) -> EvaluationInput<'a> {

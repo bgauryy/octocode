@@ -19,7 +19,8 @@ function tree(files) {
 }
 
 function run(args, cwd) {
-  const result = spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH } });
+  // A scratch fixture under a checkout must not inherit that checkout's ignore rules.
+  const result = spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CEILING_DIRECTORIES: dirname(cwd) } });
   return { status: result.status, json: JSON.parse(result.stdout) };
 }
 

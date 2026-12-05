@@ -78,7 +78,7 @@ impl Transient {
             )),
             self.server.uri(),
             crate::judgment::test_identity::unique("jev-test"),
-            &octocode_providers::classification::jev::JEV,
+            octocode_providers::classification::provider(),
             Some(Duration::from_secs(20)),
             retries,
             1,

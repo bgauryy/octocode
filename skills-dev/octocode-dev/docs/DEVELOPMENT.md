@@ -38,7 +38,7 @@ Where code lives and the contract pipeline. Repo rules and the package map: `<re
 
 1. Author in core (Zod schema, description, instructions, limits) and build core.
 2. `dev contracts:regen` refreshes the configured core (the sibling during local development, the npm pin after `dev setup --reset`) and runs `@octocodeai/config generate:tool-contract`, the only generator. `check:tool-contract` fails on a stale `contract/`.
-3. `dev build:dev`. Before replacing a runnable host executable, staging compares its `--version` with the package version and the first eight characters of the contract fingerprint; on a mismatch the old executable stays.
+3. `dev build:dev`. Config compares generated JSON and Rust headers without regenerating Rust (`--check=fast`); `check:tool-contract`, package verification and `dev gates` still regenerate and compare the full Rust bodies. Before replacing a runnable host executable, staging compares its `--version` with the package version and the first eight characters of the contract fingerprint; on a mismatch the old executable stays.
 
 `tool_types.rs` holds only the generated types native source names and what they reach: after a native edit that starts or stops naming one, regenerate. The binary embeds the contract it serves; there is no runtime override.
 

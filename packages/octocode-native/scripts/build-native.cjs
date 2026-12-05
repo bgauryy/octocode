@@ -222,7 +222,7 @@ function stageBinary(platform, explicitTarget, release, dir, packageDir = join(R
     verify = candidate => {
       const reported = verifyBinaryRuns(candidate, version);
       if (reported !== expected) {
-        throw new Error(`Binary contract fingerprint mismatch for ${source}: reports '${reported}', expected '${expected}' from generated provenance. Rebuild the native host against the current contract.`);
+        throw new Error(`Binary contract fingerprint mismatch for ${source}: reports '${reported}', expected '${expected}' from the generated tool contract. Rebuild the native host against the current contract.`);
       }
     };
   }

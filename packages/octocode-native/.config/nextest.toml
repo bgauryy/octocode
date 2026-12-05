@@ -31,6 +31,6 @@ priority = 100
 max-threads = 8
 
 [[profile.default.overrides]]
-filter = 'test(/lsp_search::process_tests|loading_server|gh_clone/) | test(/^warm_server::/) | test(/^mcp_server::/)'
+filter = 'test(/lsp_search::process_tests|lsp_search::tests::fetched_code|lsp_search::tests::build_scripts_gate|loading_server|gh_clone/) | test(/^warm_server::/) | test(/^mcp_server::/)'
 test-group = "process-heavy"
 threads-required = 2

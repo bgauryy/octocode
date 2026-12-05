@@ -285,10 +285,7 @@ pub(super) fn retraction_warning(artifact: &ArtifactItem) -> Option<String> {
         .reason
         .as_deref()
         .map_or(String::new(), |reason| {
-            format!(
-                ": {}",
-                octocode_runtime_base::security::quoted(reason.trim_end_matches('.'))
-            )
+            format!(": {}", reason.trim_end_matches('.'))
         });
     Some(format!(
         "{} {} is retracted by its module's latest go.mod{reason}.",
@@ -514,7 +511,7 @@ pub(super) fn lookalike(
                 data,
                 [format!(
                     "{name}: the names one edit away could not be counted ({}), so no lookalike was checked.",
-                    octocode_runtime_base::security::quoted(&error.message)
+                    error.message
                 )],
             );
             return;

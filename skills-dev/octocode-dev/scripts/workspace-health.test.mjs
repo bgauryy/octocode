@@ -149,7 +149,7 @@ test('check-outputs --all refuses a staged debug build; the host check keeps the
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }));
   fs.writeFileSync(path.join(root, 'packages/octocode-native/package.json'), JSON.stringify({ name: '@octocodeai/octocode-native', version, private: true }));
   fs.mkdirSync(path.join(root, 'packages/octocode-config/contract'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'packages/octocode-config/contract/provenance.json'), JSON.stringify({ contractFingerprint: fingerprint }));
+  fs.writeFileSync(path.join(root, 'packages/octocode-config/contract/tool-contract.json'), JSON.stringify({ fingerprint }));
   const stage = (platform, debug) => {
     const file = path.join(root, 'packages/octocode-native/npm', platform, executableName(PLATFORMS[platform].os));
     fs.mkdirSync(path.dirname(file), { recursive: true });

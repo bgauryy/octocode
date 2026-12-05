@@ -248,7 +248,7 @@ pub fn check_budget(budget: &RequestBudget) -> Result<(), ClassificationError> {
     budget.check().map_err(budget_error)
 }
 
-pub(crate) async fn wait<T>(
+pub async fn wait<T>(
     budget: &RequestBudget,
     future: impl Future<Output = T>,
 ) -> Result<T, ClassificationError> {

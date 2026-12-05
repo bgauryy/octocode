@@ -1,5 +1,4 @@
 use super::validate_wire;
-use crate::classification::ClassificationProvider;
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 
@@ -237,7 +236,7 @@ fn request_builder_preserves_structured_optional_and_null_question_fields() {
             "opaque": {"type": "image", "format": "png", "data_base64": "bytes"}
         }"#,
     );
-    let request = super::JEV.build(
+    let request = crate::classification::provider().build(
         &json_fixture(r#"["opaque"]"#),
         &questions.iter().collect::<Vec<_>>(),
         "vision",
@@ -247,11 +246,16 @@ fn request_builder_preserves_structured_optional_and_null_question_fields() {
     for (index, question) in questions.iter().enumerate() {
         assert_eq!(&request["questions"][format!("answer_{index}")], question);
     }
-    let plain = super::JEV.build(&json!("text"), &[&questions[0]], "m", None);
+    let plain =
+        crate::classification::provider().build(&json!("text"), &[&questions[0]], "m", None);
     assert_eq!(plain["questions"], json!({"answer": questions[0]}));
     assert!(plain.get("assets").is_none());
-    assert!(super::JEV.headers(false, false).is_empty());
-    let headers = super::JEV.headers(true, true);
+    assert!(
+        crate::classification::provider()
+            .headers(false, false)
+            .is_empty()
+    );
+    let headers = crate::classification::provider().headers(true, true);
     assert_eq!(headers["TypeSafe-Danger-Zone-Images"], "true");
     assert_eq!(headers["TypeSafe-Danger-Zone-Long-Context"], "true");
 }
@@ -261,7 +265,7 @@ fn request_builder_preserves_structured_optional_and_null_question_fields() {
 #[test]
 fn a_single_question_response_reads_its_answer_model_and_usage() {
     let question = json_fixture(r#"{"type": "noul", "instructions": "q"}"#);
-    let request = super::JEV.build(&json!("s"), &[&question], "m", None);
+    let request = crate::classification::provider().build(&json!("s"), &[&question], "m", None);
     let response = json_fixture(
         r#"{
             "model": "jev-1",
@@ -269,7 +273,7 @@ fn a_single_question_response_reads_its_answer_model_and_usage() {
             "answers": {"answer": {"type": "noul", "noul": 0.4}}
         }"#,
     );
-    let read = super::JEV.read(&request, &response);
+    let read = crate::classification::provider().read(&request, &response);
     assert_eq!(
         read.answers.expect("valid response"),
         vec![Ok(json_fixture(r#"{"type": "noul", "noul": 0.4}"#))]
@@ -284,11 +288,16 @@ fn a_single_question_response_reads_its_answer_model_and_usage() {
     );
     let mut invalid = response;
     invalid["answers"]["answer"]["noul"] = json!(2);
-    let read = super::JEV.read(&request, &invalid);
+    let read = crate::classification::provider().read(&request, &invalid);
     assert!(read.answers.is_err());
     assert_eq!(read.usage.map(|usage| usage.input_tokens), Some(7));
     invalid["usage"] = json_fixture(r#"{"input_tokens": 1}"#);
-    assert_eq!(super::JEV.read(&request, &invalid).usage, None);
+    assert_eq!(
+        crate::classification::provider()
+            .read(&request, &invalid)
+            .usage,
+        None
+    );
 }
 
 /// One listed model as the output contract types it (`ClasifyModelMetadata`).
@@ -334,12 +343,12 @@ fn model_listing_spells_its_fields_as_the_output_contract_types_them() {
         }"#,
     );
     assert_eq!(
-        super::JEV.models(&wire).unwrap(),
+        crate::classification::provider().models(&wire).unwrap(),
         json!({"models":[listed("m", "d", "2026-01-01")]})
     );
     let local = json_fixture(r#"{"data": [{"id": "m"}]}"#);
     assert_eq!(
-        super::JEV.models(&local).unwrap(),
+        crate::classification::provider().models(&local).unwrap(),
         json!({"models":[listed("m", "", "")]})
     );
 }
@@ -361,11 +370,11 @@ fn model_discovery_accepts_live_timestamp_strings_and_rejects_missing_fields() {
     );
     // Only the clasify output fields leave the vendor wire.
     assert_eq!(
-        super::JEV.models(&response).unwrap(),
+        crate::classification::provider().models(&response).unwrap(),
         json!({"models":[listed("jev-preview", "Preview", "2026-09-10T18:39:06.057655+00:00")]})
     );
     assert_eq!(
-        super::JEV
+        crate::classification::provider()
             .models(&json_fixture(r#"{"models": []}"#))
             .unwrap(),
         json_fixture(r#"{"models": []}"#)
@@ -381,7 +390,7 @@ fn model_discovery_accepts_live_timestamp_strings_and_rejects_missing_fields() {
         ),
         json_fixture(r#"{"data": [{"id": ""}]}"#),
     ] {
-        assert!(super::JEV.models(&invalid).is_err());
+        assert!(crate::classification::provider().models(&invalid).is_err());
     }
 }
 
@@ -402,7 +411,7 @@ fn model_discovery_reads_a_local_servers_openai_list_without_inventing_fields() 
         }"#,
     );
     assert_eq!(
-        super::JEV.models(&response).unwrap(),
+        crate::classification::provider().models(&response).unwrap(),
         json!({"models":[listed("strands-decider:2b-nvfp4", "", "")]})
     );
 }
@@ -423,12 +432,13 @@ fn an_admitted_question_is_sent_as_written_and_the_state_is_judged() {
         "Is dispatchToken: string a field?",
     ] {
         let question = json!({"type":"noul","instructions": words});
-        let request = super::JEV.build(&json!("text"), &[&question], "m", None);
+        let request =
+            crate::classification::provider().build(&json!("text"), &[&question], "m", None);
         assert_eq!(request["questions"]["answer"], question, "{words}");
     }
     let question = json!({"type":"noul","instructions": format!("Is this applied?\n{manifest}")});
     let state = json!({"text": format!("-----BEGIN RSA PRIVATE KEY-----\nconst t = \"{token}\";")});
-    let request = super::JEV
+    let request = crate::classification::provider()
         .build(&state, &[&question], "m", None)
         .to_string();
     assert!(
@@ -452,22 +462,35 @@ fn request_sizes_and_build_singles_match_wire_builds_with_redaction() {
         json!({"type": "choice", "instructions": "Pick one", "criteria": {"a": "first", "b": "second"}}),
     ];
 
-    let (all, one) = super::JEV.request_sizes(&state, &questions, "jev-latest");
+    let (all, one) =
+        crate::classification::provider().request_sizes(&state, &questions, "jev-latest");
     let refs: Vec<&Value> = questions.iter().collect();
-    let expected_all = serde_json::to_vec(&super::JEV.build(&state, &refs, "jev-latest", None))
-        .unwrap()
-        .len();
-    let expected_one =
-        serde_json::to_vec(&super::JEV.build(&state, &[&questions[1]], "jev-latest", None))
-            .unwrap()
-            .len();
+    let expected_all = serde_json::to_vec(&crate::classification::provider().build(
+        &state,
+        &refs,
+        "jev-latest",
+        None,
+    ))
+    .unwrap()
+    .len();
+    let expected_one = serde_json::to_vec(&crate::classification::provider().build(
+        &state,
+        &[&questions[1]],
+        "jev-latest",
+        None,
+    ))
+    .unwrap()
+    .len();
     assert_eq!(all, expected_all);
     assert_eq!(one, expected_one);
 
-    let singles = super::JEV.build_singles(&state, &questions, "jev-latest", &|_| None);
+    let singles =
+        crate::classification::provider()
+            .build_singles(&state, &questions, "jev-latest", &|_| None);
     assert_eq!(singles.len(), questions.len());
     for (built, question) in singles.iter().zip(&questions) {
-        let expected = super::JEV.build(&state, &[question], "jev-latest", None);
+        let expected =
+            crate::classification::provider().build(&state, &[question], "jev-latest", None);
         assert_eq!(built, &expected);
     }
 }
@@ -477,7 +500,7 @@ fn request_boundary_screens_model_and_captured_source_keys() {
     let token = format!("ghp_{}", "x".repeat(36));
     let state = json!({"source": {"path": "src/lib.rs"}, "text": "pub fn public() {}", (token.clone()): true});
     let question = json!({"type": "noul", "instructions": "Is it public?"});
-    let request = super::JEV.build(&state, &[&question], &token, None);
+    let request = crate::classification::provider().build(&state, &[&question], &token, None);
     assert!(!request.to_string().contains(&token));
 }
 
@@ -489,9 +512,65 @@ fn sizes_use_the_largest_question_after_redaction() {
         json!({"type": "noul", "instructions": "ordinary words ".repeat(45)}),
     ];
     let state = json!("evidence");
-    let (_, one) = super::JEV.request_sizes(&state, &questions, "m");
-    let largest = questions.iter().map(|q| {
-        serde_json::to_vec(&super::JEV.build(&state, &[q], "m", None)).unwrap().len()
-    }).max().unwrap();
+    let (_, one) = crate::classification::provider().request_sizes(&state, &questions, "m");
+    let largest = questions
+        .iter()
+        .map(|q| {
+            serde_json::to_vec(&crate::classification::provider().build(&state, &[q], "m", None))
+                .unwrap()
+                .len()
+        })
+        .max()
+        .unwrap();
     assert_eq!(one, largest);
+}
+
+#[test]
+fn a_detected_state_secret_is_hidden_across_the_whole_outgoing_request() {
+    let secret = "syntheticPasswordValue83";
+    let state =
+        json!({"source": {"path": "settings.yaml"}, "text": format!("password: {secret}\n")});
+    let questions = vec![
+        json!({"type": "noul", "instructions": format!("This passage includes {secret} as a sample value.")});
+        2
+    ];
+    let assets = json!({(secret): {"type": "image", "format": "png", "data_base64": "ordinary-base64-control"}});
+    let provider = crate::classification::provider();
+    for count in [1, 2] {
+        let questions = &questions[..count];
+        let refs: Vec<_> = questions.iter().collect();
+        let mut requests = vec![provider.build(&state, &refs, "model", Some(&assets))];
+        requests
+            .extend(provider.build_singles(&state, questions, "model", &|_| Some(assets.clone())));
+        for request in requests {
+            assert!(!request.to_string().contains(secret), "{request}");
+            assert!(request.to_string().contains("ordinary-base64-control"));
+            assert_eq!(request["assets"].as_object().unwrap().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn grouped_and_single_requests_screen_asset_keys_and_preserve_binary_encodings() {
+    let token = format!("ghp_{}", "x".repeat(36));
+    let encoded = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+    let assets =
+        json!({(token.clone()): {"type": "image", "format": "png", "data_base64": encoded}});
+    let questions = [
+        json!({"type": "noul"}),
+        json!({"type": "noul", "instructions": "Is it visible?"}),
+    ];
+    let state = json!(token);
+    let provider = crate::classification::provider();
+    let grouped = provider.build(
+        &state,
+        &questions.iter().collect::<Vec<_>>(),
+        "m",
+        Some(&assets),
+    );
+    let singles = provider.build_singles(&state, &questions, "m", &|_| Some(assets.clone()));
+    for request in std::iter::once(grouped).chain(singles) {
+        assert!(!request.to_string().contains(&token));
+        assert!(request.to_string().contains(encoded));
+    }
 }

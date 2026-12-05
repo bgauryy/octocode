@@ -51,3 +51,49 @@ fn credential_names_never_open() {
         assert!(policy.withheld_text("ordinary.txt", None, Some(path)));
     }
 }
+
+#[test]
+fn repository_paths_are_rooted_before_normalizing_parent_components() {
+    use crate::policy::discovery::repository_path;
+    for spelling in ["../../.env", "a/../../../.env", "..\\..\\.env"] {
+        assert_eq!(repository_path(spelling), Path::new("/.env"));
+        assert!(policy().withholds_repository_file(spelling));
+    }
+}
+
+#[test]
+fn every_literal_file_rule_agrees_for_reads_walks_and_repository_paths() {
+    use crate::policy::discovery::{CREDENTIAL_FILE_EXTENSIONS, CREDENTIAL_FILE_NAMES};
+    let root = tempfile::tempdir().unwrap();
+    let policy = PathPolicy::new(PathPolicyConfig {
+        workspace_root: Some(root.path().to_owned()),
+        ..Default::default()
+    })
+    .unwrap();
+    let walk = policy.discovery_walk();
+    assert!(walk.permits_entry(
+        root.path(),
+        Some(std::fs::metadata(root.path()).unwrap().file_type())
+    ));
+    let names = CREDENTIAL_FILE_NAMES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .chain(
+            CREDENTIAL_FILE_EXTENSIONS
+                .iter()
+                .map(|suffix| format!("file{suffix}")),
+        );
+    for name in names {
+        for name in [name.clone(), format!("{name}.bak.old")] {
+            let path = root.path().join(&name);
+            std::fs::write(&path, "synthetic fixture").unwrap();
+            assert!(policy.validate_read(&path).is_err(), "{name}");
+            assert!(
+                !walk.permits_entry(&path, Some(std::fs::metadata(&path).unwrap().file_type())),
+                "{name}"
+            );
+            assert!(policy.withholds_repository_file(&name), "{name}");
+            assert!(withheld_text_by_default(&name, None, None), "{name}");
+        }
+    }
+}

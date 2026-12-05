@@ -219,7 +219,7 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
             notes.release_named = named;
             None
         }
-        Err(error) => Some(octocode_runtime_base::security::quoted(&error.message).into_owned()),
+        Err(error) => Some(error.message),
     };
     let finished = results.iter().all(|result| result.resume.is_none());
     // The source repository's Scorecard, once the repository the row states
@@ -476,8 +476,7 @@ fn lookalike_caution(
                 data,
                 [format!(
                     "{}: the names one edit away could not be counted ({}), so no lookalike was checked.",
-                    confirmed.name,
-                    octocode_runtime_base::security::quoted(&error.message)
+                    confirmed.name, error.message
                 )],
             );
             return;

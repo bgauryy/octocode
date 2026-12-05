@@ -73,7 +73,7 @@ impl SourceReader for Keying {
         _: ToolId,
         _: &CheckedQuery,
         _: &ExecutionContext,
-    ) -> Result<DomainResult, ExecutionError> {
+    ) -> Result<(Sanitized, Option<String>), ExecutionError> {
         panic!("keying runs no row")
     }
     fn artifact_preview_destinations(

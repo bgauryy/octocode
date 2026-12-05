@@ -9,7 +9,7 @@ use octocode_runtime_base::execution::availability::ToolAvailability;
 use octocode_runtime_base::execution::{ExecutionError, RuntimeLimits};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::policy::path::PathPolicy;
-use octocode_runtime_base::response::outcome::DomainResult;
+use octocode_runtime_base::security::Sanitized;
 use octocode_runtime_base::security::{CheckedQuery, ContentSecurity};
 use std::path::{Path, PathBuf};
 
@@ -29,7 +29,7 @@ impl Identity {
                 None,
                 "http://127.0.0.1:9".into(),
                 "jev-1.13.0".into(),
-                &octocode_providers::classification::jev::JEV,
+                octocode_providers::classification::provider(),
                 Some(Duration::from_secs(5)),
                 0,
                 1,
@@ -82,7 +82,7 @@ impl SourceReader for Identity {
         _: ToolId,
         _: &CheckedQuery,
         _: &ExecutionContext,
-    ) -> Result<DomainResult, ExecutionError> {
+    ) -> Result<(Sanitized, Option<String>), ExecutionError> {
         panic!("a quiet replay runs no row")
     }
     fn artifact_preview_destinations(

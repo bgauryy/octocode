@@ -189,7 +189,7 @@ fn needs(kind: AlertKind) -> &'static str {
 /// GitHub's own words.
 fn failure(error: ProviderError, request: &AlertRequest) -> GhFailure {
     let (owner, repo, label) = (&request.owner, &request.repo, request.kind.label());
-    let said = octocode_runtime_base::security::quoted(&error.message);
+    let said = &error.message;
     let message = match error.kind {
         ProviderErrorKind::Permission | ProviderErrorKind::Authentication => Some(format!(
             "GitHub refused the {label} of {owner}/{repo} (HTTP {}: {said}). Listing them needs {}. They are unknown, not zero.",

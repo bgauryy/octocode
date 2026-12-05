@@ -238,7 +238,6 @@ pub(super) fn annotate(
         scope,
     );
     if let Some(reason) = &session.fell_back_from {
-        let reason = octocode_runtime_base::security::quoted(reason);
         octocode_runtime_base::response::paging::push_warnings(
             result,
             [format!(

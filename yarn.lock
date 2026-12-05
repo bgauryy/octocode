@@ -357,7 +357,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@octocodeai/config@workspace:packages/octocode-config"
   dependencies:
-    "@octocodeai/octocode-core": "npm:21.5.1"
+    "@octocodeai/octocode-core": "npm:^21.6.0"
     "@types/node": "npm:^24.19.2"
     "@vitest/coverage-v8": "npm:^5.1.2"
     ajv: "npm:^8.20.0"
@@ -420,12 +420,12 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core::locator=octocode-monorepo%40workspace%3A.":
-  version: 21.5.1
-  resolution: "@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core#../octocode-mcp-host/packages/octocode-core::hash=0e7be3&locator=octocode-monorepo%40workspace%3A."
+"@octocodeai/octocode-core@npm:^21.6.0":
+  version: 21.6.0
+  resolution: "@octocodeai/octocode-core@npm:21.6.0"
   dependencies:
     zod: "npm:^4.6.2"
-  checksum: 10c0/c7b3f7c0671284c7dc574426990ea48f9de7262965a712138602475a519970aca241034783c781d24a363c68d797aed6626c730ac333d15cf9fc03f6869e1b4a
+  checksum: 10c0/74e68e32be0fdfc65b83aec995c5fda54ae35e34568b96099d1d2621442b75ca6996e04f477759e58146b97b29fc1a33ebbaaa2209dbe68e16b70e202904da5f
   languageName: node
   linkType: hard
 

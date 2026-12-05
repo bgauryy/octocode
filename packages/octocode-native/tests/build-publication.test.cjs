@@ -119,6 +119,18 @@ test('the process-heavy group names only tests the nextest run holds', () => {
   for (const piece of pieces) assert.ok(PROCESS_TESTS.includes(piece), piece);
 });
 
+test('runtime trust checks that launch recording servers run in isolated processes', () => {
+  const { PROCESS_TESTS } = require('../scripts/rust-tests.cjs');
+  const nextest = readFileSync(join(__dirname, '..', '.config', 'nextest.toml'), 'utf8');
+  for (const module of [
+    'lsp_search::tests::fetched_code',
+    'lsp_search::tests::build_scripts_gate',
+  ]) {
+    assert.ok(PROCESS_TESTS.includes(module), `${module} must not share a libtest process`);
+    assert.ok(nextest.includes(module), `${module} must share the child-process concurrency budget`);
+  }
+});
+
 test('cargo dev-test is the first Rust test selection under libtest', () => {
   const { SELECTIONS } = require('../scripts/rust-tests.cjs');
   const config = readFileSync(
@@ -340,14 +352,14 @@ test(
       executableName,
       getPlatformSuffix,
     } = require('../bin/platform.cjs');
-    const { contractFingerprint } = json(
+    const { fingerprint: contractFingerprint } = json(
       join(
         __dirname,
         '..',
         '..',
         'octocode-config',
         'contract',
-        'provenance.json'
+        'tool-contract.json'
       )
     );
     const platform = getPlatformSuffix();

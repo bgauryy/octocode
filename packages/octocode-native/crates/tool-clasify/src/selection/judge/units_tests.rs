@@ -7,7 +7,6 @@ use super::*;
 use crate::judgment::Evaluator;
 use crate::judgment::shared::Evaluations;
 use octocode_contract_types::ErrorCode;
-use octocode_providers::classification::ClassificationProvider as _;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -714,7 +713,7 @@ fn a_hit_group_closes_at_the_request_window() {
     let bodies = provider.bodies();
     assert!(bodies.len() >= 2, "{} requests", bodies.len());
     let window = usize::try_from(
-        octocode_providers::classification::jev::JEV
+        octocode_providers::classification::provider()
             .defaults()
             .request_window(false),
     )

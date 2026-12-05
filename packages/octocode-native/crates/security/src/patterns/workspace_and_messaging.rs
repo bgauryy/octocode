@@ -162,7 +162,10 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "twitterBearerToken",
-        regex: r###"\bAAAAAAAAAAAAAAAAAAAAA[a-zA-Z0-9%]{50,}\b"###,
+        // X's app-only token has an internal encoded (or decoded) padding
+        // separator. A run of A's alone is ordinary base64, not this format.
+        // https://docs.x.com/fundamentals/authentication/oauth-2-0/application-only
+        regex: r###"\bA{22}(?:[a-zA-Z0-9+/]|%[0-9A-Fa-f]{2})+(?:%3[dD]|=)(?:[a-zA-Z0-9+/]|%[0-9A-Fa-f]{2})+\b"###,
     },
     SecretPattern {
         name: "facebookAccessToken",

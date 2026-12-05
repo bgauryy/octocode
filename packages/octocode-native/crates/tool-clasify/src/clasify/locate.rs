@@ -113,20 +113,9 @@ pub(super) fn locate(
         ),
         _ => return None,
     };
-    // The provider boundary sanitizes what it sends; a secret spread over
-    // lines must be found before markers come between them. The text is
-    // screened whole here, by the rules the request would apply to it, and
-    // cut only when the screen kept every line in place.
-    let mut screened = state.clone();
-    octocode_runtime_base::security::ContentSecurity::new().sanitize_data(&mut screened);
-    let clean = match &screened {
-        Value::String(clean) => clean.as_str(),
-        other => other.get("text")?.as_str()?,
-    };
-    if clean.split_inclusive('\n').count() != text.split_inclusive('\n').count() {
-        return None;
-    }
-    let gapped = without_gaps(clean, &at);
+    // Input and captured-source response gates screened this text before
+    // it reached the locator. Preserve that judgment while adding markers.
+    let gapped = without_gaps(text, &at);
     let (marked, parts) = mark_with_gaps(
         &gapped.text,
         page_chars,
@@ -134,6 +123,7 @@ pub(super) fn locate(
         serves.len(),
         &gapped.gaps,
     )?;
+    let mut screened = state.clone();
     match &mut screened {
         Value::String(text) => *text = marked,
         other => other["text"] = json!(marked),

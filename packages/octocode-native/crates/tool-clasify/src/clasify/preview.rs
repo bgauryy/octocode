@@ -143,12 +143,10 @@ pub(super) fn row(
     let mut selection = Value::Object(selection);
     // URL queries, userinfo and image encodings never appear in the preview.
     safe_display(&mut selection);
-    reader.security().sanitize_data(&mut selection);
-    let markers = octocode_runtime_base::security::placeholders_in(&selection);
     preview["selection"] = selection;
-    preview["redaction"] = json!(format!(
-        "Screened selection contains {markers} redaction markers. Source selectors without captured text are unresolved. PNG/JPEG pixels can be sent without text redaction."
-    ));
+    preview["redaction"] = json!(
+        "Known secret formats are redacted by the response gate. Source selectors without captured text are unresolved. PNG/JPEG pixels can be sent without text redaction."
+    );
     // The first round and its bound are the live row's own plan, read from
     // text captured here; a source still to be fetched has none.
     if let Some(price) = price {

@@ -130,26 +130,9 @@ fn generated_contract_is_enforcement_only() {
 
 #[test]
 fn embedded_contract_is_the_unmodified_config_output() {
-    // octocode-config records the digest of the contract it generated; a
-    // hand edit to the embedded bytes breaks the match. No native-side pin
-    // needs updating on regeneration.
-    // The embed is compact, so the digest is taken over the generated source
-    // bytes; the embedded text must be the same JSON document.
-    use sha2::{Digest, Sha256};
+    // The embed is compact; it must still be the exact generated JSON document.
     const SOURCE: &str =
         include_str!("../../../../../../octocode-config/contract/tool-contract.json");
-    let provenance: serde_json::Value =
-        serde_json::from_str(contract_provenance_json()).expect("provenance JSON");
-    assert_eq!(provenance["sourcePackage"], "@octocodeai/octocode-core");
-    assert_eq!(
-        provenance["contractFingerprint"],
-        super::super::contract_fingerprint()
-    );
-    assert_eq!(
-        provenance["contractSha256"],
-        hex::encode(Sha256::digest(SOURCE.as_bytes())),
-        "generated source differs from what octocode-config recorded"
-    );
     let source: serde_json::Value = serde_json::from_str(SOURCE).expect("source JSON");
     let embedded: serde_json::Value = serde_json::from_str(contract_json()).expect("embedded JSON");
     assert_eq!(

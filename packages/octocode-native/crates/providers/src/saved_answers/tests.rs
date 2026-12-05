@@ -624,11 +624,10 @@ fn walkdir_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     files
 }
 
-/// A listing entry's `download_url` carries a `?token=` value that no code
-/// pattern names: the gate judges every leaf as any read could, so the
-/// listing is not stored.
+/// A listing URL with a named access credential is not stored. Generic
+/// pagination tokens do not become secrets just because their key is `token`.
 #[test]
-fn a_listing_url_with_a_token_query_is_not_stored() {
+fn a_listing_url_with_an_access_token_is_not_stored() {
     let listing = |url: &str| {
         exposing(
             "GET https://x/contents/docs?ref=main",
@@ -641,13 +640,17 @@ fn a_listing_url_with_a_token_query_is_not_stored() {
     };
     let security = ContentSecurity::new();
     let held = listing(
-        "https://raw.example.com/o/r/main/docs/README.md?token=ABTH2BQWERTYUIOPASDFGHJKLZX",
+        "https://raw.example.com/o/r/main/docs/README.md?access_token=ABTH2BQWERTYUIOPASDFGHJKLZX",
     );
     assert!(!gate_verdict(&security, &held));
     assert!(!gate_keeps(&security, &held));
     assert!(gate_verdict(
         &security,
         &listing("https://raw.example.com/o/r/main/docs/README.md")
+    ));
+    assert!(gate_verdict(
+        &security,
+        &listing("https://raw.example.com/o/r/main/docs/README.md?token=ordinary-page-cursor")
     ));
 }
 

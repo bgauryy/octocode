@@ -302,12 +302,6 @@ pub fn validate_built_query(
     validate::validate_saved_query(tool_name, row)
 }
 
-/// Fingerprint of the tool contract `@octocodeai/config` generated from core.
-#[cfg(test)]
-const fn contract_fingerprint() -> &'static str {
-    generated::CONTRACT_FINGERPRINT
-}
-
 /// Canonical generated contract JSON used by adapters for registration.
 #[must_use]
 pub const fn contract_json() -> &'static str {
@@ -363,13 +357,6 @@ pub fn cli_tool_trigger(name: &str) -> Option<&'static str> {
         .iter()
         .find(|(tool, _)| *tool == name)
         .map(|(_, when)| *when)
-}
-
-/// Provenance written by `@octocodeai/config`: core package version, contract
-/// fingerprint, and the digest of the embedded contract bytes.
-#[cfg(test)]
-const fn contract_provenance_json() -> &'static str {
-    generated::CONTRACT_PROVENANCE_JSON
 }
 
 #[cfg(test)]

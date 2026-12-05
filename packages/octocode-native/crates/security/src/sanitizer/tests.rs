@@ -36,3 +36,28 @@ fn sanitize_content_warns_once_per_pattern_redacted() {
     assert!(result.has_secrets);
     assert_eq!(result.warnings, vec!["1 secret(s) redacted"]);
 }
+
+#[test]
+fn twitter_tokens_need_their_separator_not_just_a_base64_prefix() {
+    let token = format!(
+        "{}Q7wE9rT2yU4iO6pA8sD0%2Fsample%3D{}",
+        "A".repeat(22),
+        "x9Z".repeat(20)
+    );
+    for value in [token.clone(), token.replace("%2F", "/").replace("%3D", "=")] {
+        let scanned = sanitize_content(&value).unwrap();
+        assert!(scanned.has_secrets);
+        assert!(!scanned.content.contains(&value));
+        assert!(
+            scanned
+                .secrets_detected
+                .iter()
+                .any(|name| name == "twitterBearerToken")
+        );
+    }
+    for value in ["A".repeat(120 * 1024 + 1), format!("{}==", "A".repeat(120))] {
+        let scanned = sanitize_content(&value).unwrap();
+        assert!(!scanned.has_secrets);
+        assert_eq!(scanned.content, value);
+    }
+}

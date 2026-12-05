@@ -103,18 +103,29 @@ fn successful_answers_retain_their_evidence_when_diagnostics_degrade_coverage() 
     assert_eq!(error, before);
 }
 
-/// Final round, item 4: a diagnostic's message and source are the server's
-/// text, quoted in the anchor-line warning as judged: a credential the
-/// server quotes from the source shows as the placeholder a read shows, and
-/// the server's words stay.
+/// Server-authored diagnostics are composed normally, then screened by the
+/// shared response boundary before any warning reaches the agent.
 #[test]
-fn an_anchor_errors_message_is_quoted_as_judged() {
+fn an_anchor_error_is_redacted_at_the_response_boundary() {
     let token = format!("ghp_{}", "a1B2".repeat(9));
     let warning = |message: String| {
         let mut row = json_fixture(r#"{"status": "empty", "path": "/repo/src/main.rs"}"#);
         let items =
             json!([{"severity":"error", "message": message, "line": 20, "source": "rustc"}]);
         annotate_diagnostics(&mut row, &query(), Some(&items), 20);
+        let sealed = octocode_runtime_base::response::rows::seal(
+            octocode_runtime_base::id::ToolId::LspSearch,
+            vec![octocode_runtime_base::response::rows::result_row(
+                0, row, None,
+            )],
+            &octocode_runtime_base::security::JudgedLeaves::default(),
+            &octocode_runtime_base::security::Admitted::default(),
+            &octocode_runtime_base::security::ContentSecurity::new(),
+            octocode_runtime_base::security::Pii::default(),
+            || Ok::<_, std::convert::Infallible>(()),
+        )
+        .unwrap();
+        let row = &sealed["results"][0]["data"];
         row["warnings"]
             .as_array()
             .into_iter()

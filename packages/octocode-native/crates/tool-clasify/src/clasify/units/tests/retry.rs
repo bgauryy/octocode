@@ -9,7 +9,7 @@ use octocode_runtime_base::config::ConfigOutput;
 use octocode_runtime_base::execution::availability::ToolAvailability;
 use octocode_runtime_base::execution::{ExecutionError, RuntimeLimits};
 use octocode_runtime_base::policy::path::PathPolicy;
-use octocode_runtime_base::response::outcome::DomainResult;
+use octocode_runtime_base::security::Sanitized;
 use octocode_runtime_base::security::{CheckedQuery, ContentSecurity};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -79,7 +79,7 @@ impl SourceReader for Judging {
         _: ToolId,
         _: &CheckedQuery,
         _: &ExecutionContext,
-    ) -> Result<DomainResult, ExecutionError> {
+    ) -> Result<(Sanitized, Option<String>), ExecutionError> {
         panic!("a content row runs no tool")
     }
     fn artifact_preview_destinations(

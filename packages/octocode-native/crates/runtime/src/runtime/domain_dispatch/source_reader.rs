@@ -8,7 +8,7 @@ use octocode_runtime_base::{
     id::ToolId,
     policy::path::PathPolicy,
     response::outcome::DomainResult,
-    security::{CheckedQuery, ContentSecurity},
+    security::{CheckedQuery, ContentSecurity, Sanitized},
 };
 use octocode_tool_clasify::source_capture::{SourceReader, withheld_github_source};
 use serde_json::Value;
@@ -72,9 +72,22 @@ impl SourceReader for DomainDispatcher {
         tool: ToolId,
         query: &CheckedQuery,
         context: &ExecutionContext,
-    ) -> Result<DomainResult, ExecutionError> {
-        // A source reader's row goes to a classification provider.
-        self.execute_row_under(tool, query, context, true, None)
+    ) -> Result<(Sanitized, Option<String>), ExecutionError> {
+        let result = self.execute_row_under(tool, query, context, true, None)?;
+        let row = octocode_runtime_base::response::rows::result_row(0, result.data, result.status);
+        let response = octocode_runtime_base::response::rows::seal(
+            tool,
+            vec![row],
+            &result.judged.under("/results/0/data"),
+            &octocode_runtime_base::security::Admitted::of([query]),
+            &self.security,
+            octocode_runtime_base::security::Pii {
+                emails: self.config.resolved.output.redact_emails && tool.is_github(),
+                uuids: self.config.resolved.output.redact_uuid,
+            },
+            || context.check(),
+        )?;
+        Ok((response, result.source_digest))
     }
 
     fn artifact_preview_destinations(

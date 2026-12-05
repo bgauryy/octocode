@@ -12,6 +12,25 @@ pub use recovery::{
 pub use restart::require_restart;
 use serde_json::{Value, json};
 
+/// The shared response boundary for both agent replies and nested source
+/// reads. Whole-source judgments are reused; every other key and string is
+/// screened before paging, rendering, caching or provider forwarding.
+pub fn seal<E>(
+    tool: crate::id::ToolId,
+    rows: Vec<Value>,
+    judged: &crate::security::JudgedLeaves,
+    own: &crate::security::Admitted,
+    security: &crate::security::ContentSecurity,
+    pii: crate::security::Pii,
+    check: impl Fn() -> Result<(), E>,
+) -> Result<crate::security::Sanitized, E> {
+    let envelope = envelope(tool, rows);
+    let before = placeholders_per_row(&envelope);
+    let mut sealed = security.seal_judged(envelope, judged, own, pii, check)?;
+    sealed.edit(|value| warn_redacted_rows(value, &before));
+    Ok(sealed)
+}
+
 #[derive(Default)]
 pub struct RowParts {
     pub diagnostics: crate::response::result::ToolDiagnostics,

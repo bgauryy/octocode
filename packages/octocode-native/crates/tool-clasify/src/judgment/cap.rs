@@ -16,20 +16,21 @@ pub(crate) const RETRIES_SPENT: &str = "This row's shared transient retries were
 
 /// A window refusal not retried in the long window: the row's cap has no
 /// request left for it.
-pub(crate) const LONG_RETRY_UNSENT: &str = "Not retried in the provider's long-context window: this row's maxRequests has no request left for it.";
+pub(crate) const LONG_RETRY_UNSENT: &str = "Not retried in the provider's long-context window: this row's request ceiling has no request left for it.";
 
 /// A send the cap has no room for: it is not sent.
 pub(crate) fn spent() -> ClassificationError {
     ClassificationError::new(
         ErrorCode::ClassificationOverBudget,
-        "This row's maxRequests is spent; the request was not sent.",
-        "Raise maxRequests to the row's usage.requestsCeiling, or narrow the source.",
+        "This row's request ceiling is spent; the request was not sent.",
+        "Retry the unanswered work or narrow the source.",
     )
 }
 
 /// What a row may still send.
 pub struct RequestCap {
     left: Mutex<Left>,
+    settled: tokio::sync::Notify,
     /// The transient retries the row shares: what its stated ceiling counts
     /// past `at_most`.
     room: u64,
@@ -42,6 +43,8 @@ pub struct RequestCap {
 
 #[derive(Clone, Copy)]
 struct Left {
+    /// Sends holding retry reservations that may still be returned.
+    active: u64,
     /// Requests the row may still send, retries included.
     sends: u64,
     /// Of `sends`, those past the row's ceiling: the room retries take.
@@ -76,10 +79,12 @@ impl RequestCap {
         let sends = Self::ceiling(at_most, room);
         Self {
             left: Mutex::new(Left {
+                active: 0,
                 sends,
                 retries: sends.saturating_sub(at_most),
                 past: 0,
             }),
+            settled: tokio::sync::Notify::new(),
             room,
             soft,
         }
@@ -111,6 +116,24 @@ impl RequestCap {
         change(&mut self.left.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// A reservation is not spent capacity. Wait for in-flight sends to
+    /// settle before refusing another send; the caller bounds this wait by
+    /// its request deadline and cancellation.
+    pub(crate) async fn acquire(&self, retries: u32) -> Option<Grant> {
+        loop {
+            let settled = self.settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            if let Some(grant) = self.take(retries) {
+                return Some(grant);
+            }
+            if self.spent() {
+                return None;
+            }
+            settled.await;
+        }
+    }
+
     /// Takes one send and up to `retries` retries of it; `None` when the cap
     /// is spent, and the request is not sent. A send reserves only its share
     /// of the retry room left (the room over the planned sends left, rounded
@@ -123,6 +146,7 @@ impl RequestCap {
                 if !soft {
                     return None;
                 }
+                left.active = left.active.saturating_add(1);
                 left.past = left.past.saturating_add(1);
                 return Some(Grant {
                     retries: 0,
@@ -140,6 +164,7 @@ impl RequestCap {
             let granted = u64::from(retries).min(share).min(left.retries);
             left.retries -= granted;
             left.sends -= granted;
+            left.active = left.active.saturating_add(1);
             Some(Grant {
                 retries: u32::try_from(granted).unwrap_or(retries),
                 past: false,
@@ -152,6 +177,7 @@ impl RequestCap {
     pub(crate) fn settle(&self, grant: Grant, attempts: u64) {
         let unused_retries = u64::from(grant.retries).saturating_sub(attempts.saturating_sub(1));
         self.with(|left| {
+            left.active = left.active.saturating_sub(1);
             if grant.past {
                 if attempts == 0 {
                     left.past = left.past.saturating_sub(1);
@@ -164,6 +190,7 @@ impl RequestCap {
                 .saturating_add(unused_retries)
                 .saturating_add(u64::from(attempts == 0));
         });
+        self.settled.notify_waiters();
     }
 
     /// Requests the row may still send.
@@ -171,11 +198,11 @@ impl RequestCap {
         self.with(|left| left.sends)
     }
 
-    /// The row's `maxRequests` has no send left: [`Self::take`] refuses the
+    /// The row's held request ceiling has no send left: [`Self::take`] refuses the
     /// next one. A row without `maxRequests` ([`Self::soft`]) is never
     /// spent: its refusal retries pass its ceiling, counted.
     pub fn spent(&self) -> bool {
-        !self.soft && self.left() == 0
+        !self.soft && self.with(|left| left.sends == 0 && left.active == 0)
     }
 }
 

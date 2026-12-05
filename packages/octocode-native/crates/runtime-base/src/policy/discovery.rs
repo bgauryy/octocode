@@ -281,7 +281,7 @@ pub fn is_sensitive_repository_file(path: &str) -> bool {
 /// A local Unix path keeps `\` as a name byte ([`octocode_engine::text::slash_path`]).
 pub fn repository_path(path: &str) -> PathBuf {
     let separated = path.replace('\\', "/");
-    Path::new("/").join(octocode_engine::text::lexical(Path::new(&separated)))
+    octocode_engine::text::lexical(&Path::new("/").join(separated))
 }
 
 /// Whether `path` is or lies in a sensitive directory, which no setting lifts.

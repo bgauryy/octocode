@@ -718,8 +718,16 @@ fn a_secret_over_several_lines_is_screened_before_the_text_is_cut() {
         log(300),
         log(300)
     );
-    let located =
-        locate(&Target::Content(json!(text)), &json!(text), &[noul()], PAGE).expect("located");
+    let checked = octocode_runtime_base::security::ContentSecurity::new()
+        .check_input(
+            json!({"content": text}),
+            octocode_runtime_base::security::InputPolicy::ClasifyEvidence {
+                content_limit: octocode_runtime_base::id::clasify_policy::REQUEST_BYTES,
+            },
+        )
+        .expect("evidence admitted through the shared input gate");
+    let state = &checked["content"];
+    let located = locate(&Target::Content(state.clone()), state, &[noul()], PAGE).expect("located");
     let marked = located.state.as_str().unwrap();
     assert!(!marked.contains(body), "key body reached a part");
     let (restored, _) = unmarked(marked);

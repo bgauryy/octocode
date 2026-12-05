@@ -89,15 +89,13 @@ impl ChannelRun {
         judged: &JudgedLeaves,
         context: &ExecutionContext,
     ) -> Result<(Sanitized, Value), ExecutionError> {
-        let envelope = rows::envelope(self.id, rows);
-        let before = rows::placeholders_per_row(&envelope);
-        // The rows' own text: a lead or an error that repeats a request
-        // value repeats it as the caller sent it.
         let own = octocode_runtime_base::security::Admitted::of(&self.queries);
-        let mut structured = self.dispatcher.security.seal_judged(
-            envelope,
+        let structured = rows::seal(
+            self.id,
+            rows,
             judged,
             &own,
+            &self.dispatcher.security,
             octocode_runtime_base::security::Pii {
                 emails: self.output.redact_emails && self.id.is_github(),
                 uuids: self.output.redact_uuid,
@@ -105,10 +103,6 @@ impl ChannelRun {
             || context.check(),
         )?;
         let response_query = self.response_query.clone();
-        structured.edit(|structured| {
-            rows::warn_redacted_rows(structured, &before);
-            Ok::<_, ExecutionError>(())
-        })?;
         Ok((structured, response_query))
     }
 

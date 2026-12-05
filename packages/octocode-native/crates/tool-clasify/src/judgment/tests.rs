@@ -25,7 +25,7 @@ fn evaluator_with_key(server: &MockServer, key: &str) -> Evaluator {
         // A model of its own: what an endpoint's windows taught is kept per
         // endpoint and model for the process.
         crate::judgment::test_identity::unique("jev-test"),
-        &octocode_providers::classification::jev::JEV,
+        octocode_providers::classification::provider(),
         Some(Duration::from_secs(10)),
         1,
         4,

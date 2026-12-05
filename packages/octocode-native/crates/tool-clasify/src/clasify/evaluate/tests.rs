@@ -1,7 +1,6 @@
 //! Admission of a row judged whole, against a mocked provider.
 use super::*;
 use crate::clasify::units::tests::retry::Judging;
-use octocode_providers::classification::ClassificationProvider as _;
 use std::time::{Duration, Instant};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
 
@@ -48,7 +47,7 @@ fn a_row_whose_first_round_fits_max_requests_runs() {
         )),
         server.uri(),
         crate::judgment::test_identity::unique("jev-admit"),
-        &octocode_providers::classification::jev::JEV,
+        octocode_providers::classification::provider(),
         Some(Duration::from_secs(20)),
         3,
         4,
@@ -58,7 +57,7 @@ fn a_row_whose_first_round_fits_max_requests_runs() {
         handle: executor.handle().clone(),
     };
     let window = usize::try_from(
-        octocode_providers::classification::jev::JEV
+        octocode_providers::classification::provider()
             .defaults()
             .question_window(false),
     )

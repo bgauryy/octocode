@@ -90,3 +90,46 @@ fn a_send_that_never_left_gives_everything_back() {
     cap.settle(grant(1), 0);
     assert_eq!(cap.left(), 2);
 }
+
+#[tokio::test]
+async fn a_waiter_observes_settlement_before_deciding_the_cap_is_spent() {
+    for attempts in [1, 2] {
+        let cap = RequestCap::held(1, 1);
+        let first = cap.take(1).unwrap();
+        let waiting = cap.acquire(1);
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        assert!(
+            !cap.spent(),
+            "an in-flight reservation can still return capacity"
+        );
+        cap.settle(first, attempts);
+        match waiting.await {
+            Some(grant) => {
+                assert_eq!(attempts, 1);
+                assert_eq!(grant.retries, 0);
+                cap.settle(grant, 1);
+            }
+            None => assert_eq!(attempts, 2),
+        }
+        assert!(cap.spent());
+    }
+}
+
+#[tokio::test]
+async fn dropping_a_waiter_spends_no_capacity() {
+    let cap = RequestCap::held(1, 1);
+    let first = cap.take(1).unwrap();
+    {
+        let waiting = cap.acquire(1);
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+    }
+    cap.settle(first, 1);
+    let last = cap
+        .acquire(1)
+        .await
+        .expect("unused retry is still available");
+    cap.settle(last, 1);
+    assert!(cap.spent());
+}

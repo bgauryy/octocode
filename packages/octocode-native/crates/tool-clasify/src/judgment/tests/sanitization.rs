@@ -1,6 +1,21 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
+fn response_gate(value: Value) -> octocode_runtime_base::security::Sanitized {
+    use octocode_runtime_base::response::rows;
+    use octocode_runtime_base::security::{Admitted, ContentSecurity, JudgedLeaves, Pii};
+    rows::seal(
+        octocode_runtime_base::id::ToolId::Clasify,
+        vec![rows::result_row(0, value, None)],
+        &JudgedLeaves::default(),
+        &Admitted::default(),
+        &ContentSecurity::new(),
+        Pii::default(),
+        || Ok::<_, std::convert::Infallible>(()),
+    )
+    .unwrap()
+}
+
 /// The provider boundary must protect callers that do not originate at the
 /// public clasify input gate, including local/GitHub selection callers.
 #[tokio::test]
@@ -46,7 +61,7 @@ async fn sensitive_boundary_provider_egress_scrubs_state_and_questions() {
 }
 
 #[tokio::test]
-async fn sensitive_boundary_provider_ingress_scrubs_before_returning_to_tools() {
+async fn sensitive_boundary_provider_reply_is_redacted_and_disclosed_by_response_gate() {
     let token = format!("ghp_{}", "a".repeat(40));
     for count in [1, 2] {
         let server = MockServer::start().await;
@@ -90,14 +105,16 @@ async fn sensitive_boundary_provider_ingress_scrubs_before_returning_to_tools() 
             )
             .await
             .unwrap();
-        assert!(!serde_json::to_string(&result).unwrap().contains(&token));
         assert_eq!(result.input_tokens, 5);
         assert_eq!(result.answers.len(), count);
+        let response = response_gate(serde_json::to_value(&result).unwrap());
+        assert!(!response.to_string().contains(&token));
+        assert_eq!(response["results"][0]["data"]["redacted"], true);
     }
 }
 
 #[tokio::test]
-async fn sensitive_boundary_model_catalog_is_scrubbed_before_returning_to_tools() {
+async fn sensitive_boundary_model_catalog_is_redacted_and_disclosed_by_response_gate() {
     let server = MockServer::start().await;
     let token = format!("ghp_{}", "b".repeat(40));
     Mock::given(method("GET"))
@@ -111,8 +128,13 @@ async fn sensitive_boundary_model_catalog_is_scrubbed_before_returning_to_tools(
         .models(&evaluation_budget(&evaluator), &evaluator.gate())
         .await
         .unwrap();
-    assert!(!result.to_string().contains(&token), "{result}");
-    assert_eq!(result["models"][0]["name"], "jev-preview");
+    let response = response_gate(result);
+    assert!(!response.to_string().contains(&token));
+    assert_eq!(
+        response["results"][0]["data"]["models"][0]["name"],
+        "jev-preview"
+    );
+    assert_eq!(response["results"][0]["data"]["redacted"], true);
 }
 
 #[tokio::test]

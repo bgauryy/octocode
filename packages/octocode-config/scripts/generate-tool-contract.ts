@@ -19,8 +19,9 @@
 // octocode-native's build.rs embeds contract/ in place, so regenerating here
 // is the whole change. Outputs are committed and never hand-edited; `--check`
 // requires cargo-typify to compare the Rust body and fails when any output is stale.
+// Dev builds use `--check=fast`: compare the JSON and Rust headers without regenerating Rust.
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   buildEnforcementContractIr,
@@ -34,7 +35,12 @@ import { readGenerated, writeGenerated } from './generated-files.ts';
 import { isEntryPoint } from './tool-contract/entry-point.ts';
 import { buildCliPresentation } from './tool-contract/presentation.ts';
 import { toolNames } from './tool-contract/rust-dispatch.ts';
-import { renderRust, rustHeader, type Dispatch } from './tool-contract/rust.ts';
+import {
+  renderRust,
+  rustBaseHeader,
+  rustHeader,
+  type Dispatch,
+} from './tool-contract/rust.ts';
 
 export { buildToolTypesBundle } from './tool-contract/bundle.ts';
 
@@ -45,22 +51,6 @@ const basePath = contractFile('tool_types_base.rs');
 
 const sha256 = (text: string): string =>
   createHash('sha256').update(text).digest('hex');
-
-function corePackageVersion(): string {
-  // `./schema` resolves to <core>/dist/schema.js; the manifest sits one level up.
-  const manifest = new URL(
-    '../package.json',
-    import.meta.resolve('@octocodeai/octocode-core/schema')
-  );
-  const parsed: unknown = JSON.parse(readFileSync(manifest, 'utf8'));
-  const version =
-    typeof parsed === 'object' && parsed !== null && 'version' in parsed
-      ? parsed.version
-      : undefined;
-  if (typeof version !== 'string')
-    throw new TypeError(`${manifest.pathname} has no version`);
-  return version;
-}
 
 /** Every generated file except the Rust body, plus the header it must start with. */
 export function generateToolContract(
@@ -74,13 +64,6 @@ export function generateToolContract(
   const contractJson = canonicalizeNativeContractIr(ir);
   const { fingerprint, bundle } = buildToolTypesBundle(ir);
   const bundleJson = `${JSON.stringify(bundle, null, 2)}\n`;
-  const provenance = {
-    sourcePackage: '@octocodeai/octocode-core',
-    sourceVersion: corePackageVersion(),
-    contractFormatVersion: ir.contractFormatVersion,
-    contractFingerprint: fingerprint,
-    contractSha256: sha256(contractJson),
-  };
   return {
     files: new Map([
       [contractFile('tool-contract.json'), contractJson],
@@ -96,10 +79,6 @@ export function generateToolContract(
         contractFile('instruction-fixtures.json'),
         `${JSON.stringify(instructionFixtures(), null, 2)}\n`,
       ],
-      [
-        contractFile('provenance.json'),
-        `${JSON.stringify(provenance, null, 2)}\n`,
-      ],
       [contractFile('tool-types.schema.json'), bundleJson],
     ]),
     bundleJson,
@@ -113,29 +92,52 @@ export function generateToolContract(
 }
 
 function main(): void {
-  const {
-    files,
-    bundleJson,
-    rustHeader: header,
-    dispatch,
-  } = generateToolContract();
-  if (!process.argv.includes('--check')) {
+  const generated = generateToolContract();
+  if (
+    process.argv.includes('--check') ||
+    process.argv.includes('--check=fast')
+  ) {
+    checkToolContract(
+      generated,
+      process.argv.includes('--check') ? 'full' : 'fast'
+    );
+  } else {
+    const { files, bundleJson, rustHeader: header, dispatch } = generated;
     // Finish fallible generation before publishing any part of the contract.
     const rust = renderRust(header, bundleJson, undefined, dispatch);
     for (const [path, content] of files) writeGenerated(path, content);
     writeGenerated(basePath, rust.base);
     writeGenerated(rustPath, rust.types);
-    return;
+    // Package-version bookkeeping is not part of the generated contract.
+    rmSync(contractFile('provenance.json'), { force: true });
   }
+}
+
+/** Build checks stop at headers; the verification gate compares every Rust byte. */
+export function checkToolContract(
+  {
+    files,
+    bundleJson,
+    rustHeader: header,
+    dispatch,
+  }: ReturnType<typeof generateToolContract>,
+  mode: 'fast' | 'full'
+): void {
   const stale = [...files]
     .filter(([path, content]) => readGenerated(path) !== content)
     .map(([path]) => path);
-  // The whole Rust files are regenerated and compared: a matching header
-  // (fingerprint + bundle digest) does not prove the body was not edited.
-  // renderRust fails loudly when cargo-typify is missing.
-  const rust = renderRust(header, bundleJson, undefined, dispatch);
-  if (readGenerated(rustPath) !== rust.types) stale.push(rustPath);
-  if (readGenerated(basePath) !== rust.base) stale.push(basePath);
+  const rust =
+    mode === 'full'
+      ? renderRust(header, bundleJson, undefined, dispatch)
+      : { types: header, base: rustBaseHeader(header) };
+  for (const [path, expected] of [
+    [rustPath, rust.types],
+    [basePath, rust.base],
+  ] as const) {
+    const actual = readGenerated(path);
+    if (!(mode === 'full' ? actual === expected : actual?.startsWith(expected)))
+      stale.push(path);
+  }
   if (stale.length > 0) {
     throw new Error(
       `Generated tool contract is stale (${stale.join(', ')}). Run: node skills-dev/octocode-dev/scripts/dev.mjs contracts:regen`

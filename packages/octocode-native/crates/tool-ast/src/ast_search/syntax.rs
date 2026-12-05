@@ -116,7 +116,7 @@ fn one_file_error(path: &str, paths: &PathPolicy, error: ToolError) -> ToolError
         ErrorCode::NotAFile,
         format!(
             "syntaxTree reads one file, and `{}` is a directory: pass a file under it; operation:\"symbols\" outlines a directory.",
-            octocode_runtime_base::security::quoted(path)
+            path
         ),
     );
     error.calls = octocode_tools_shared::leads::files_listing::scope_listing(

@@ -1,8 +1,6 @@
 //! The unconditional denylist shared by local paths and repository file names.
 use super::PathPolicy;
-use crate::policy::discovery::{
-    EntryKind, is_sensitive_path, is_sensitive_repository_file, repository_path,
-};
+use crate::policy::discovery::{EntryKind, is_sensitive_path, is_sensitive_repository_file};
 use std::path::Path;
 
 impl PathPolicy {
@@ -25,7 +23,7 @@ impl PathPolicy {
 
     /// Apply the same denylist to a repository-rooted file, before fetching.
     pub fn withholds_repository_file(&self, path: &str) -> bool {
-        self.withholds(&repository_path(path), EntryKind::File)
+        is_sensitive_repository_file(path)
     }
 
     /// Whether this policy withholds the text of a repository file by any of

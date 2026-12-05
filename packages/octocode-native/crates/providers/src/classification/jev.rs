@@ -11,11 +11,8 @@ use super::{
     ClassificationProvider, ProviderContractError, ProviderDefaults, ProviderResponse,
     ProviderUsage,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use wire::{invalid_request, invalid_response, validate_wire};
-
-pub struct Jev;
-pub static JEV: Jev = Jev;
 
 static DEFAULTS: ProviderDefaults = ProviderDefaults {
     host: "https://api.typesafe.ai",
@@ -31,14 +28,14 @@ static DEFAULTS: ProviderDefaults = ProviderDefaults {
 };
 
 /// The question key of a single-question request and its response.
-const SINGLE_ANSWER_KEY: &str = "answer";
+pub(super) const SINGLE_ANSWER_KEY: &str = "answer";
 
-impl ClassificationProvider for Jev {
-    fn defaults(&self) -> &'static ProviderDefaults {
+impl ClassificationProvider {
+    pub fn defaults(&self) -> &'static ProviderDefaults {
         &DEFAULTS
     }
 
-    fn headers(&self, images: bool, long_context: bool) -> reqwest::header::HeaderMap {
+    pub fn headers(&self, images: bool, long_context: bool) -> reqwest::header::HeaderMap {
         let mut headers = reqwest::header::HeaderMap::new();
         for (enabled, name) in [
             (images, "typesafe-danger-zone-images"),
@@ -51,125 +48,7 @@ impl ClassificationProvider for Jev {
         headers
     }
 
-    fn build(
-        &self,
-        state: &Value,
-        questions: &[&Value],
-        model: &str,
-        assets: Option<&Value>,
-    ) -> Value {
-        let keyed: Map<String, Value> = match questions {
-            [question] => [(SINGLE_ANSWER_KEY.to_owned(), (*question).clone())]
-                .into_iter()
-                .collect(),
-            _ => questions
-                .iter()
-                .enumerate()
-                .map(|(index, question)| (batch_answer_key(index), (*question).clone()))
-                .collect(),
-        };
-        // The provider boundary protects every caller (clasify and all tool
-        // selections), including callers that already passed an input gate.
-        // The state is evidence, text of a source, judged as kept text is.
-        // A question is the caller's own words, which only an admitted row
-        // carries (a clasify row's `questions`, a tool row's
-        // `classification`, or the sealed plan either started): it is judged
-        // as the input gate left it, so the text the gate ran is the text
-        // sent, the same bytes a GitHub search sends.
-        let security = octocode_runtime_base::security::ContentSecurity::new();
-        let (mut state, mut questions) = (state.clone(), Value::Object(keyed));
-        security.sanitize_data(&mut state);
-        security.sanitize_request_data(&mut questions);
-        let mut request = json!({"model": model, "state": state, "questions": questions});
-        if let Some(assets) = assets {
-            request["assets"] = assets.clone();
-        }
-        request
-    }
-
-    fn request_sizes(&self, state: &Value, questions: &[Value], model: &str) -> (usize, usize) {
-        let security = octocode_runtime_base::security::ContentSecurity::new();
-        let mut state = state.clone();
-        security.sanitize_data(&mut state);
-        let envelope = json!({"model": model, "state": state, "questions": {}});
-        let Some(base) =
-            octocode_engine::json_size::bytes(&envelope).and_then(|bytes| bytes.checked_sub(2))
-        else {
-            return (usize::MAX, usize::MAX);
-        };
-        match questions {
-            [] => (base.saturating_add(2), base.saturating_add(2)),
-            [question] => {
-                let mut single = json!({ SINGLE_ANSWER_KEY: question.clone() });
-                security.sanitize_request_data(&mut single);
-                let size = octocode_engine::json_size::bytes(&single)
-                    .map_or(usize::MAX, |bytes| base.saturating_add(bytes));
-                (size, size)
-            }
-            _ => {
-                let largest_raw_idx = questions
-                    .iter()
-                    .enumerate()
-                    .max_by_key(|(_, question)| {
-                        octocode_engine::json_size::bytes(*question).unwrap_or(0)
-                    })
-                    .map_or(0, |(idx, _)| idx);
-                let keyed: Map<String, Value> = questions
-                    .iter()
-                    .enumerate()
-                    .map(|(index, question)| (batch_answer_key(index), question.clone()))
-                    .collect();
-                let mut all_questions = Value::Object(keyed);
-                security.sanitize_request_data(&mut all_questions);
-                let all = octocode_engine::json_size::bytes(&all_questions)
-                    .map_or(usize::MAX, |bytes| base.saturating_add(bytes));
-                let largest_key = batch_answer_key(largest_raw_idx);
-                let single_obj = json!({
-                    SINGLE_ANSWER_KEY: all_questions
-                        .get(&largest_key)
-                        .cloned()
-                        .unwrap_or(Value::Null)
-                });
-                let one = octocode_engine::json_size::bytes(&single_obj)
-                    .map_or(usize::MAX, |bytes| base.saturating_add(bytes));
-                (all, one)
-            }
-        }
-    }
-
-    fn build_singles(
-        &self,
-        state: &Value,
-        questions: &[Value],
-        model: &str,
-        assets_for: &dyn Fn(&Value) -> Option<Value>,
-    ) -> Vec<Value> {
-        let security = octocode_runtime_base::security::ContentSecurity::new();
-        let mut sanitized_state = state.clone();
-        security.sanitize_data(&mut sanitized_state);
-        let total = questions.len();
-        let mut state_slot = Some(sanitized_state);
-        questions
-            .iter()
-            .enumerate()
-            .map(|(idx, question)| {
-                let mut keyed = json!({ SINGLE_ANSWER_KEY: question.clone() });
-                security.sanitize_request_data(&mut keyed);
-                let state_val = if idx + 1 == total {
-                    state_slot.take().unwrap_or(Value::Null)
-                } else {
-                    state_slot.as_ref().cloned().unwrap_or(Value::Null)
-                };
-                let mut request = json!({"model": model, "state": state_val, "questions": keyed});
-                if let Some(assets) = assets_for(question) {
-                    request["assets"] = assets;
-                }
-                request
-            })
-            .collect()
-    }
-
-    fn read(&self, request: &Value, response: &Value) -> ProviderResponse {
+    pub fn read(&self, request: &Value, response: &Value) -> ProviderResponse {
         let usage = || {
             let tokens = |key: &str| response["usage"][key].as_u64();
             Some(ProviderUsage {
@@ -192,7 +71,7 @@ impl ClassificationProvider for Jev {
         }
     }
 
-    fn models(&self, response: &Value) -> Result<Value, ProviderContractError> {
+    pub fn models(&self, response: &Value) -> Result<Value, ProviderContractError> {
         // A local System One server (Ollama, or FreeLlama in front of it) lists models in the
         // OpenAI form, `{"data":[{"id":...}]}`, which names a model and nothing else; what it does
         // not report stays empty rather than guessed.
@@ -302,7 +181,7 @@ fn batch_answers(
 }
 
 /// The key of the question at `index` in a batch request and its response.
-fn batch_answer_key(index: usize) -> String {
+pub(super) fn batch_answer_key(index: usize) -> String {
     format!("answer_{index}")
 }
 

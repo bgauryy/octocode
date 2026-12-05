@@ -451,11 +451,7 @@ async fn follow_aliases(results: &mut Vec<source::SourceResult>, net: &Net<'_>) 
                 }
                 aliases.read.push((record, alias));
             }
-            Err(error) => aliases.unread.push((
-                record,
-                alias,
-                octocode_runtime_base::security::quoted(&error.message).into_owned(),
-            )),
+            Err(error) => aliases.unread.push((record, alias, error.message)),
         }
     }
     aliases

@@ -280,11 +280,10 @@ fn peer_dependencies_are_one_list_shape() {
     );
 }
 
-/// Final round, item 4: a module's retraction reason is the module's text,
-/// quoted as judged: a credential in it shows as the placeholder a read
-/// shows, and the reason's words stay.
+/// Module-authored retraction text reaches the same response gate as every
+/// other result: credentials are hidden and the reason's words remain.
 #[test]
-fn a_retraction_reason_is_quoted_as_judged() {
+fn a_retraction_reason_is_redacted_at_the_response_boundary() {
     let token = format!("ghp_{}", "a1B2".repeat(9));
     let mut row = item(ArtifactType::Go, "https://github.com/o/m");
     row.version = Some("v1.2.3".into());
@@ -292,6 +291,23 @@ fn a_retraction_reason_is_quoted_as_judged() {
         reason: Some(format!("leaked GITHUB_TOKEN={token}.")),
     });
     let warning = retraction_warning(&row).expect("warning");
+    let response = octocode_runtime_base::response::rows::seal(
+        octocode_runtime_base::id::ToolId::ArtifactSearch,
+        vec![octocode_runtime_base::response::rows::result_row(
+            0,
+            json!({"warnings": [warning]}),
+            None,
+        )],
+        &octocode_runtime_base::security::JudgedLeaves::default(),
+        &octocode_runtime_base::security::Admitted::default(),
+        &octocode_runtime_base::security::ContentSecurity::new(),
+        octocode_runtime_base::security::Pii::default(),
+        || Ok::<_, std::convert::Infallible>(()),
+    )
+    .unwrap();
+    let warning = response["results"][0]["data"]["warnings"][0]
+        .as_str()
+        .unwrap();
     assert!(
         !warning.contains(&token) && warning.contains("[REDACTED-"),
         "{warning}"

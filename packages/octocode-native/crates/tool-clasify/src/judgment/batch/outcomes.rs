@@ -84,7 +84,7 @@ pub(super) fn grouped_outcomes(
     request: &Value,
     response: &Value,
     calls: u64,
-    provider: &dyn ClassificationProvider,
+    provider: &ClassificationProvider,
     companions: usize,
 ) -> Result<QuestionOutcomes, ClassificationError> {
     let ProviderResponse {

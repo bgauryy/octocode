@@ -374,10 +374,6 @@ pub(in super::super) fn mark_anchor_line_errors(row: &mut Value, diagnostics: &V
         1 => ", plus 1 more error".to_owned(),
         n => format!(", plus {n} more errors"),
     };
-    let (message, source) = (
-        octocode_runtime_base::security::quoted(message),
-        octocode_runtime_base::security::quoted(&source),
-    );
     let warning = format!(
         "The language server reports an error on line {line}: {message}{source}{more}. Its analysis of this line is incomplete, so empty is not absence."
     );

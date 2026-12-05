@@ -269,7 +269,7 @@ fn the_provider_reads_a_shown_source_as_it_was_shown() {
         assert!(shown.contains("\\r\\n\";"), "{path}: {shown}");
         assert!(shown.contains("Host: example.com"), "{path}: {shown}");
         let mut state = serde_json::json!({"content": shown.clone()});
-        policy.sanitize_data(&mut state);
+        screen_provider_state(&policy, &mut state);
         assert_eq!(
             state["content"],
             shown.as_str(),
@@ -300,10 +300,22 @@ fn captured_source_keys_pass_the_same_gate_as_values() {
         "text": "const OPTIONS: &str = \"public\";",
         (token.clone()): {"next": {"tool": token.clone()}},
     });
-    ContentSecurity::new().sanitize_data(&mut state);
+    screen_provider_state(&ContentSecurity::new(), &mut state);
     assert!(!state.to_string().contains(&token));
     assert_eq!(state["text"], "const OPTIONS: &str = \"public\";");
     assert_eq!(state.as_object().unwrap().len(), 3);
+}
+
+#[test]
+fn captured_source_redaction_also_protects_repeated_values() {
+    let secret = "syntheticPasswordValue83";
+    let mut state = serde_json::json!({
+        "source": {"path": "config/settings.yaml"},
+        "text": format!("password: {secret}\n"),
+        "capture": secret,
+    });
+    screen_provider_state(&ContentSecurity::new(), &mut state);
+    assert!(!state.to_string().contains(secret));
 }
 
 /// D6 (round 13): clasify's inline content reaches the provider judged as a
@@ -331,12 +343,12 @@ fn the_provider_reads_inline_content_as_a_pathless_read_shows_it() {
         serde_json::json!({"context": "  Research context\n", "content": {"file": {"text": read.clone()}}}),
     ] {
         let before = state.clone();
-        policy.sanitize_data(&mut state);
+        screen_provider_state(&policy, &mut state);
         assert_eq!(state, before, "the provider's view is the read's");
     }
     // The raw text, never admitted, is judged the same way at the boundary.
     let mut raw = serde_json::json!({"content": content});
-    policy.sanitize_data(&mut raw);
+    screen_provider_state(&policy, &mut raw);
     assert_eq!(raw["content"], read.as_str());
 }
 
@@ -475,4 +487,10 @@ fn known_secret_policy_unverified_rows_do_not_guess_from_base64() {
         super::super::row_shown_unchecked(&security, text, Some(Path::new("data.txt"))),
         text
     );
+}
+
+fn screen_provider_state(policy: &ContentSecurity, state: &mut serde_json::Value) {
+    let mut request = serde_json::json!({"state": state.take()});
+    policy.sanitize_request_data(&mut request);
+    *state = request["state"].take();
 }

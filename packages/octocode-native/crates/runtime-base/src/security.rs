@@ -28,14 +28,9 @@ pub use limits::SourceLimits;
 pub use output::Sanitized;
 pub use walk::sanitize_json;
 
-/// Outside text a tool message quotes (a provider's error, a language
-/// server's stderr or diagnostic, a registry's or a module's reason, a
-/// file's rule or path, a parser's message), judged where the message is
-/// built, by the net every text of no known file gets: a credential in it
-/// leaves as the placeholder a read shows, the rest as written. Every
-/// message that quotes outside text quotes it through this; the output
-/// gate's pathless pass over messages ([`walk::Messages::Authored`]) is the
-/// backstop until every site does.
+/// Outside text shown by a boundary without a tool response envelope (host
+/// diagnostics and policy messages). Tool results and errors use the shared
+/// response gate instead of screening each interpolated string separately.
 pub fn quoted(text: &str) -> std::borrow::Cow<'_, str> {
     match ContentSecurity::new().sanitize_leaf(text) {
         Some(clean) => std::borrow::Cow::Owned(clean),

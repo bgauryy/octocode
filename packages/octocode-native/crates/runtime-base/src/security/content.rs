@@ -621,55 +621,34 @@ impl ContentSecurity {
         }
     }
 
-    /// [`Self::sanitize_data`] of the caller's own words
-    /// ([`Self::sanitize_request_words`]).
+    /// Screen a complete provider payload together: a secret found in state
+    /// also masks its repetitions in questions, model metadata and assets.
+    /// Captured text keeps its source reader's file rules; other strings are
+    /// the caller's words, with no guessed file class or entropy threshold.
     pub fn sanitize_request_data(&self, value: &mut serde_json::Value) {
-        let _ = super::sanitize_json(value, &mut |text: &str, _: Option<&str>| {
-            Ok::<_, std::convert::Infallible>(self.sanitize_request_words(text))
-        });
-    }
-
-    /// Text data at an external provider boundary is judged as every view
-    /// judges it, so the provider reads what a view shows, with the same
-    /// placeholders: a leaf about a file (a row naming its `path`) by that
-    /// file's leaf rules, a text of no known file (clasify's inline
-    /// `content`) as a read of such text is ([`Self::sanitize_leaf`] with no
-    /// path), never by the rules of some other file's class (a `.properties`
-    /// rule over `apiKey: null,`). Structured member context applies. Image
-    /// assets and authentication headers are handled separately by their
-    /// owner.
-    ///
-    /// A captured source's state (`{"source": {"path": …}, "text": …}`) is
-    /// the exception: its `text` is the view the source's reader showed of
-    /// that file, so it is judged by the rules of that file's path
-    /// ([`Self::sanitize_text`]), the rules the reader applied. The text then
-    /// reaches the provider as the reader showed it: the placeholders the
-    /// reader wrote stay, and no rule of another file's class re-reads it
-    /// (a `.properties` rule over a `.txt` line).
-    pub fn sanitize_data(&self, value: &mut serde_json::Value) {
-        let stored = &mut |text: &str, _: Option<&str>| {
-            Ok::<_, std::convert::Infallible>(self.sanitize_leaf(text))
-        };
-        let source_path = value
-            .pointer("/source/path")
+        let source = value
+            .pointer("/state/source/path")
             .and_then(serde_json::Value::as_str)
-            .map(str::to_owned);
-        if let (Some(path), Some(fields)) = (source_path, value.as_object_mut())
-            && let Some(serde_json::Value::String(text)) = fields.get_mut("text")
-        {
-            if let std::borrow::Cow::Owned(clean) =
-                self.sanitize_text(text, Some(Path::new(&path))).content
-            {
-                *text = clean;
-            }
-            for (name, field) in fields.iter_mut() {
-                if name != "text" {
-                    let _ = super::sanitize_json(field, stored);
+            .zip(
+                value
+                    .pointer("/state/text")
+                    .and_then(serde_json::Value::as_str),
+            )
+            .map(|(path, text)| (path.to_owned(), text.as_ptr() as usize));
+        // The walker keeps string allocations until their turn. Identify the
+        // captured text by its address, as JudgedLeaves does, without taking it
+        // out of the walk: its hidden values must propagate to repeated leaves.
+        let _ = super::sanitize_json(value, &mut |text: &str, _: Option<&str>| {
+            Ok::<_, std::convert::Infallible>(match &source {
+                Some((path, address)) if *address == text.as_ptr() as usize => {
+                    match self.sanitize_text(text, Some(Path::new(path))).content {
+                        std::borrow::Cow::Owned(clean) => Some(clean),
+                        std::borrow::Cow::Borrowed(_) => None,
+                    }
                 }
-            }
-            return;
-        }
-        let _ = super::sanitize_json(value, stored);
+                _ => self.sanitize_request_words(text),
+            })
+        });
     }
 
     /// `native`, the scan of a text of `len` bytes, with the split-key guard

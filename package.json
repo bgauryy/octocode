@@ -26,7 +26,6 @@
     "skills/octocode-scraping"
   ],
   "resolutions": {
-    "@octocodeai/octocode-core": "file:../octocode-mcp-host/packages/octocode-core",
     "@octocodeai/octocode-native-darwin-arm64": "portal:./packages/octocode-native/npm/darwin-arm64",
     "@octocodeai/octocode-native-darwin-x64": "portal:./packages/octocode-native/npm/darwin-x64",
     "@octocodeai/octocode-native-linux-arm64-gnu": "portal:./packages/octocode-native/npm/linux-arm64-gnu",

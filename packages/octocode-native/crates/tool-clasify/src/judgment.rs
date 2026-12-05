@@ -200,7 +200,7 @@ pub struct Evaluator {
     /// The configured default model (`classification.model`, else the
     /// provider's default).
     pub model: String,
-    pub provider: &'static dyn ClassificationProvider,
+    pub provider: &'static ClassificationProvider,
     /// The evaluation time bound; `None` leaves the call's own deadline.
     pub(crate) timeout: Option<Duration>,
     pub(crate) retries: u32,
@@ -214,7 +214,7 @@ impl Evaluator {
         key: Option<SecretString>,
         base_url: String,
         model: String,
-        provider: &'static dyn ClassificationProvider,
+        provider: &'static ClassificationProvider,
         timeout: Option<Duration>,
         retries: u32,
         max_concurrency: usize,
@@ -433,16 +433,7 @@ impl Evaluator {
     ) -> Result<(batch::Connection<'a>, &'a str), ClassificationError> {
         let key = self.credential()?;
         let model = model.unwrap_or(&self.model);
-        if octocode_runtime_base::security::ContentSecurity::new()
-            .sanitize_leaf(model)
-            .is_some()
-        {
-            return Err(ClassificationError::new(
-                ErrorCode::InvalidClassificationConfiguration,
-                "The classification model contains a credential; nothing was sent.",
-                "Set a model identifier without credentials.",
-            ));
-        }
+        self.provider.check_model(model)?;
         Ok((
             batch::Connection {
                 key,

@@ -22,8 +22,8 @@ use octocode_runtime_base::execution::availability::ToolAvailability;
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError, RuntimeLimits};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::policy::path::PathPolicy;
-use octocode_runtime_base::response::outcome::DomainResult;
 use octocode_runtime_base::response::page_windows::reader_context;
+use octocode_runtime_base::security::Sanitized;
 use octocode_runtime_base::security::{CheckedQuery, ContentSecurity, InputPolicy};
 use page::read_page;
 pub use page::read_rows;
@@ -59,7 +59,7 @@ pub trait SourceReader: Sync {
         tool: ToolId,
         query: &CheckedQuery,
         context: &ExecutionContext,
-    ) -> Result<DomainResult, ExecutionError>;
+    ) -> Result<(Sanitized, Option<String>), ExecutionError>;
     /// Describe a nested registry request without acquiring a source or opening a transport.
     fn artifact_preview_destinations(
         &self,

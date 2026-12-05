@@ -263,7 +263,7 @@ async fn confirm_commit_users(
             }
             Err(error) => warnings.push(format!(
                 "Could not confirm that user {login} exists ({}); GitHub does not report an unknown login for commits.",
-                octocode_runtime_base::security::quoted(&error.message)
+                error.message
             )),
         }
     }

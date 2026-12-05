@@ -1,6 +1,48 @@
 //! Usage accounting across split, failed, concurrent and replayed
 //! evaluations.
 use super::*;
+
+#[tokio::test]
+async fn a_capped_fallback_waits_for_unused_inflight_retry_allowance() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &Request| {
+            let body: Value = request.body_json().unwrap();
+            if body["questions"].as_object().unwrap().len() > 1 {
+                ResponseTemplate::new(400)
+                    .set_body_json(json!({"detail": {"error_type": "max_tokens_exceeded"}}))
+            } else {
+                response(request)
+            }
+        })
+        .mount(&server)
+        .await;
+    let evaluator = evaluator(&server);
+    let state = json!("ordinary evidence");
+    let questions = vec![json!({"type": "noul", "instructions": "Is there evidence?"}); 2];
+    let expected = 2 + questions.len(); // Two refused groups, then each single.
+    let cap = RequestCap::held(1, expected as u64 - 1);
+    let result = evaluator
+        .evaluate_prepared(
+            EvaluationInput {
+                state: &state,
+                questions: &questions,
+                assets: None,
+                long_context: LongContext::OnRefusal,
+                companions: 0,
+                cap: Some(&cap),
+            },
+            None,
+            &evaluation_budget(&evaluator),
+            &evaluator.gate(),
+        )
+        .await;
+    assert_eq!(server.received_requests().await.unwrap().len(), expected);
+    let result = result.expect("unused retry reservations must not refuse another single");
+    assert_eq!(result.answers.len(), questions.len());
+    assert_eq!(result.provider_calls, expected as u64);
+    assert!(cap.spent());
+}
 use octocode_test_support::json_fixture;
 
 #[tokio::test]

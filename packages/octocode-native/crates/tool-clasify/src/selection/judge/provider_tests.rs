@@ -17,7 +17,7 @@ pub(super) fn evaluator_of(key: &str, base_url: String, model: &str) -> Evaluato
         Some(secrecy::SecretString::from(key)),
         base_url,
         model.into(),
-        &octocode_providers::classification::jev::JEV,
+        octocode_providers::classification::provider(),
         Some(Duration::from_secs(10)),
         0,
         4,

@@ -292,12 +292,9 @@ pub(super) async fn request(
     }
     .await;
     result
-        .map(|mut body| {
-            // Successful replies and model catalogs are untrusted data before
-            // any tool reads or retains them, not just when a host renders them.
-            octocode_runtime_base::security::ContentSecurity::new().sanitize_data(&mut body);
-            (body, provider_calls)
-        })
+        // The shared response gate screens replies and records redaction.
+        // Pre-screening here loses that provenance and repeats the JSON walk.
+        .map(|body| (body, provider_calls))
         .map_err(|mut error| {
             error.provider_calls = provider_calls;
             error.message = octocode_runtime_base::security::scrub_error_text(&error.message);

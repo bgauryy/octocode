@@ -1,14 +1,14 @@
-//! Classification provider abstraction.
+//! Classification provider and its shared request boundary.
 //!
 //! `clasify` sends evidence to a classification vendor for a typed
 //! judgment. Each vendor's built-in defaults (API host, model, endpoint path,
 //! wire format) and response contract live behind [`ClassificationProvider`].
 //! One provider is built in ([`provider`]); no setting selects it.
 //!
-//! Transport, batch scheduling, context capture, and the clasify engine are
-//! vendor-agnostic: a second vendor needs only another impl and a setting to
-//! choose between them.
-pub mod jev;
+//! Request preparation owns redaction. The transport, evaluator and tool
+//! handlers use the same prepared wire format.
+mod jev;
+mod request;
 
 pub mod gate;
 pub mod transport;
@@ -127,75 +127,15 @@ pub struct ProviderResponse {
 /// A classification vendor: its built-in defaults, wire format and response
 /// contract. The generic clasify engine calls only these; request and
 /// response shapes (answer keys, usage and model fields) stay inside the impl.
-pub trait ClassificationProvider: Send + Sync {
-    /// API root, model, endpoint paths and setup docs.
-    fn defaults(&self) -> &'static ProviderDefaults;
+pub struct ClassificationProvider;
 
-    /// Provider capability opt-ins required by the prepared request.
-    fn headers(&self, images: bool, long_context: bool) -> reqwest::header::HeaderMap;
+static PROVIDER: ClassificationProvider = ClassificationProvider;
 
-    /// The JSON body asking `questions` (at least one) over one `state`, with
-    /// optional image `assets`; the shape is entirely vendor-defined.
-    fn build(
-        &self,
-        state: &Value,
-        questions: &[&Value],
-        model: &str,
-        assets: Option<&Value>,
-    ) -> Value;
-
-    /// Serialized UTF-8 byte sizes of `(all_questions, largest_single_question)`
-    /// over `state` without image assets. Vendors may override this to sanitize
-    /// and measure `state` once instead of building multiple full bodies.
-    fn request_sizes(&self, state: &Value, questions: &[Value], model: &str) -> (usize, usize) {
-        let size = |asked: &[&Value]| {
-            octocode_engine::json_size::bytes(&self.build(state, asked, model, None))
-                .unwrap_or(usize::MAX)
-        };
-        let all_refs: Vec<&Value> = questions.iter().collect();
-        let all = size(&all_refs);
-        if questions.len() <= 1 {
-            return (all, all);
-        }
-        let largest = questions
-            .iter()
-            .max_by_key(|question| octocode_engine::json_size::bytes(question).unwrap_or(0));
-        let one = largest.map_or(all, |largest| size(&[largest]));
-        (all, one)
-    }
-
-    /// Build one single-question request body per question over `state`,
-    /// selecting assets per question via `assets_for`. Vendors may override
-    /// this to sanitize `state` once across all split requests.
-    fn build_singles(
-        &self,
-        state: &Value,
-        questions: &[Value],
-        model: &str,
-        assets_for: &dyn Fn(&Value) -> Option<Value>,
-    ) -> Vec<Value> {
-        questions
-            .iter()
-            .map(|question| {
-                let assets = assets_for(question);
-                self.build(state, &[question], model, assets.as_ref())
-            })
-            .collect()
-    }
-
-    /// Validate `response` against the `request` [`Self::build`] made: each
-    /// answer against its question's rubric, plus the reported model and usage.
-    fn read(&self, request: &Value, response: &Value) -> ProviderResponse;
-
-    /// The model catalog in the clasify `models` output shape, after
-    /// validating it without interpreting model names or dates.
-    fn models(&self, response: &Value) -> Result<Value, ProviderContractError>;
-}
-
-/// The built-in classification provider.
+/// The built-in classification provider. Requests pass its shared boundary
+/// before sizing, splitting or sending; the wire adapter only decodes replies.
 #[must_use]
-pub fn provider() -> &'static dyn ClassificationProvider {
-    &jev::JEV
+pub fn provider() -> &'static ClassificationProvider {
+    &PROVIDER
 }
 
 #[cfg(test)]

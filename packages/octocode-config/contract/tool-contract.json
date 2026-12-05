@@ -445,6 +445,43 @@
     "_h100": {
       "additionalProperties": false,
       "properties": {
+        "error": {
+          "$ref": "#/$defs/_h36"
+        },
+        "errorClass": {
+          "$ref": "#/$defs/ErrorClass"
+        },
+        "errorCode": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "hints": {
+          "$ref": "#/$defs/RowHints"
+        },
+        "next": {
+          "$ref": "#/$defs/_h4"
+        },
+        "redacted": {
+          "type": "boolean"
+        },
+        "related": {
+          "$ref": "#/$defs/_h47"
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "$ref": "#/$defs/_h31"
+        }
+      },
+      "required": [
+        "errorCode",
+        "error"
+      ],
+      "type": "object"
+    },
+    "_h101": {
+      "additionalProperties": false,
+      "properties": {
         "line": {
           "$ref": "#/$defs/_h30"
         },
@@ -461,7 +498,7 @@
       ],
       "type": "object"
     },
-    "_h101": {
+    "_h102": {
       "items": {
         "anyOf": [
           {
@@ -495,40 +532,6 @@
         ]
       },
       "type": "array"
-    },
-    "_h102": {
-      "additionalProperties": false,
-      "properties": {
-        "error": {
-          "$ref": "#/$defs/_h36"
-        },
-        "errorClass": {
-          "$ref": "#/$defs/ErrorClass"
-        },
-        "errorCode": {
-          "$ref": "#/$defs/ErrorCode"
-        },
-        "hints": {
-          "$ref": "#/$defs/RowHints"
-        },
-        "next": {
-          "$ref": "#/$defs/_h4"
-        },
-        "related": {
-          "$ref": "#/$defs/_h47"
-        },
-        "retryable": {
-          "type": "boolean"
-        },
-        "warnings": {
-          "$ref": "#/$defs/_h31"
-        }
-      },
-      "required": [
-        "errorCode",
-        "error"
-      ],
-      "type": "object"
     },
     "_h103": {
       "default": 1,
@@ -1663,7 +1666,7 @@
                 "type": "string"
               },
               "declarations": {
-                "$ref": "#/$defs/_h101"
+                "$ref": "#/$defs/_h102"
               },
               "maskedSpans": {
                 "$ref": "#/$defs/_h18"
@@ -1723,7 +1726,7 @@
                         "type": "string"
                       },
                       "declarations": {
-                        "$ref": "#/$defs/_h101"
+                        "$ref": "#/$defs/_h102"
                       },
                       "maskedSpans": {
                         "$ref": "#/$defs/_h18"
@@ -2132,7 +2135,7 @@
                       "$ref": "#/$defs/_h30"
                     },
                     "through": {
-                      "$ref": "#/$defs/_h100"
+                      "$ref": "#/$defs/_h101"
                     }
                   },
                   "required": [
@@ -2150,7 +2153,7 @@
                 "type": "string"
               },
               "via": {
-                "$ref": "#/$defs/_h100"
+                "$ref": "#/$defs/_h101"
               }
             },
             "required": [
@@ -10447,7 +10450,7 @@
                     "additionalProperties": {},
                     "properties": {
                       "declarations": {
-                        "$ref": "#/$defs/_h101"
+                        "$ref": "#/$defs/_h102"
                       },
                       "matchCount": {
                         "$ref": "#/$defs/_h0"
@@ -13219,6 +13222,9 @@
           "properties": {
             "preview": {
               "$ref": "#/$defs/_h26"
+            },
+            "redacted": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -13243,6 +13249,9 @@
             },
             "questions": {
               "$ref": "#/$defs/ClasifyQuestions"
+            },
+            "redacted": {
+              "type": "boolean"
             },
             "related": {
               "$ref": "#/$defs/_h47"
@@ -13291,6 +13300,9 @@
             },
             "questions": {
               "$ref": "#/$defs/ClasifyQuestions"
+            },
+            "redacted": {
+              "type": "boolean"
             },
             "related": {
               "$ref": "#/$defs/_h47"
@@ -13341,6 +13353,9 @@
             },
             "readChars": {
               "$ref": "#/$defs/_h0"
+            },
+            "redacted": {
+              "type": "boolean"
             },
             "related": {
               "$ref": "#/$defs/_h47"
@@ -13402,6 +13417,9 @@
             "next": {
               "$ref": "#/$defs/_h4"
             },
+            "redacted": {
+              "type": "boolean"
+            },
             "related": {
               "$ref": "#/$defs/_h47"
             },
@@ -13431,6 +13449,9 @@
             },
             "next": {
               "$ref": "#/$defs/_h4"
+            },
+            "redacted": {
+              "type": "boolean"
             },
             "related": {
               "$ref": "#/$defs/_h47"
@@ -13472,6 +13493,9 @@
             "next": {
               "$ref": "#/$defs/_h4"
             },
+            "redacted": {
+              "type": "boolean"
+            },
             "related": {
               "$ref": "#/$defs/_h47"
             },
@@ -13498,6 +13522,9 @@
                       },
                       "readChars": {
                         "$ref": "#/$defs/_h0"
+                      },
+                      "redacted": {
+                        "type": "boolean"
                       },
                       "sections": {
                         "$ref": "#/$defs/_h365"
@@ -13534,6 +13561,9 @@
                       },
                       "next": {
                         "$ref": "#/$defs/_h4"
+                      },
+                      "redacted": {
+                        "type": "boolean"
                       },
                       "retryable": {
                         "type": "boolean"
@@ -14054,7 +14084,7 @@
           "additionalProperties": false,
           "properties": {
             "error": {
-              "$ref": "#/$defs/_h102"
+              "$ref": "#/$defs/_h100"
             },
             "status": {
               "const": "error"
@@ -14070,7 +14100,7 @@
           "additionalProperties": false,
           "properties": {
             "error": {
-              "$ref": "#/$defs/_h102"
+              "$ref": "#/$defs/_h100"
             },
             "status": {
               "const": "unsupported"
@@ -14168,7 +14198,7 @@
               "const": "capture"
             },
             "error": {
-              "$ref": "#/$defs/_h102"
+              "$ref": "#/$defs/_h100"
             },
             "expiresAt": {
               "$ref": "#/$defs/_h36"
@@ -14203,7 +14233,7 @@
               "const": "capture"
             },
             "error": {
-              "$ref": "#/$defs/_h102"
+              "$ref": "#/$defs/_h100"
             },
             "expiresAt": {
               "$ref": "#/$defs/_h36"
@@ -14342,6 +14372,9 @@
         },
         "owner": {
           "$ref": "#/$defs/_h36"
+        },
+        "redacted": {
+          "type": "boolean"
         },
         "related": {
           "$ref": "#/$defs/_h47"
@@ -27089,7 +27122,7 @@
       "additionalProperties": {},
       "properties": {
         "declarations": {
-          "$ref": "#/$defs/_h101"
+          "$ref": "#/$defs/_h102"
         },
         "matchCount": {
           "$ref": "#/$defs/_h0"
@@ -27255,7 +27288,7 @@
               "type": "string"
             },
             "through": {
-              "$ref": "#/$defs/_h100"
+              "$ref": "#/$defs/_h101"
             },
             "value": {
               "type": "string"
@@ -27318,7 +27351,7 @@
               "type": "string"
             },
             "through": {
-              "$ref": "#/$defs/_h100"
+              "$ref": "#/$defs/_h101"
             },
             "value": {
               "type": "string"
@@ -27381,7 +27414,7 @@
               "type": "string"
             },
             "through": {
-              "$ref": "#/$defs/_h100"
+              "$ref": "#/$defs/_h101"
             },
             "value": {
               "type": "string"
@@ -27444,7 +27477,7 @@
               "type": "string"
             },
             "through": {
-              "$ref": "#/$defs/_h100"
+              "$ref": "#/$defs/_h101"
             },
             "value": {
               "type": "string"
@@ -30576,7 +30609,7 @@
     "restart": "branch",
     "retry": "branch"
   },
-  "fingerprint": "18f7db8ad59a2cbfbbf6ede40b07192fe4779e50fdd8c8f13ef814cc71b43de7",
+  "fingerprint": "705cdbab62895765a0cf1cbf6eca6cea3dca861010caf83f7919f80f7859f1b5",
   "limits": {
     "defaultReadContextLines": 0,
     "defaultResponseChars": 8000,

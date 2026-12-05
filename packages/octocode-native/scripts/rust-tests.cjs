@@ -61,6 +61,8 @@ const SELECTIONS = [
 // runs under nextest too, at a process's cost.
 const PROCESS_TESTS = [
   'lsp_search::process_tests',
+  'lsp_search::tests::fetched_code',
+  'lsp_search::tests::build_scripts_gate',
   'loading_server',
   'gh_clone',
   'warm_server::',

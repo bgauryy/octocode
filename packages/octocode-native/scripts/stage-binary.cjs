@@ -9,7 +9,7 @@ const { join } = require('path');
 
 // Cold Darwin Mach-O validation can run for tens of seconds before user code.
 const SMOKE_TIMEOUT_MS = process.platform === 'darwin' ? 60_000 : 20_000;
-const PROVENANCE = join(__dirname, '..', '..', 'octocode-config', 'contract', 'provenance.json');
+const CONTRACT = join(__dirname, '..', '..', 'octocode-config', 'contract', 'tool-contract.json');
 
 /**
  * Prefix of Rust's `ub_checks` panic messages. Codegen keeps those checks only with
@@ -24,10 +24,10 @@ function isDebugBuild(bytes) {
   return bytes.includes(DEBUG_BUILD_MARKER);
 }
 
-/** The contract fingerprint the binary must embed, from generated provenance. */
+/** The contract fingerprint the binary must embed, from the contract itself. */
 function expectedFingerprint() {
-  const { contractFingerprint } = JSON.parse(readFileSync(PROVENANCE, 'utf8'));
-  return contractFingerprint;
+  const { fingerprint } = JSON.parse(readFileSync(CONTRACT, 'utf8'));
+  return fingerprint;
 }
 
 function sameFileBytes(left, right, size) {

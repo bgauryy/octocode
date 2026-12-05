@@ -376,7 +376,7 @@ impl ToolRuntime {
 fn evaluator(
     config: &ConfigOutput,
     limits: &RuntimeLimits,
-    provider: &'static dyn octocode_providers::classification::ClassificationProvider,
+    provider: &'static octocode_providers::classification::ClassificationProvider,
     keeps_windows: bool,
 ) -> octocode_tool_clasify::judgment::Evaluator {
     octocode_tool_clasify::judgment::Evaluator::new(
