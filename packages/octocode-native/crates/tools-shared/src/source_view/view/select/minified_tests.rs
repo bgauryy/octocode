@@ -4,6 +4,7 @@
 use super::super::*;
 use octocode_contract_types::LocalFetchQuery;
 use octocode_runtime_base::execution::cancel::NeverCancel;
+use octocode_runtime_base::response::numbered::{fixture_rows, span_row};
 use octocode_runtime_base::security::ContentSecurity;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -62,7 +63,13 @@ fn a_minified_row_says_so_and_states_no_view() {
     assert!(row.get("view").is_none(), "{row}");
     assert!(row.get("viewFallback").is_none(), "{row}");
     assert!(!content(&row).contains("TODO"), "{row}");
-    assert!(content(&row).contains("\tbuild(text,strict)"), "{row}");
+    assert!(
+        content(&row)
+            .lines()
+            .filter_map(span_row)
+            .any(|(_, _, text)| text == "build(text,strict)"),
+        "{row}"
+    );
 }
 
 #[test]
@@ -97,7 +104,11 @@ fn a_text_minifying_cannot_shrink_is_served_exact_and_unflagged() {
 fn a_minified_match_read_keeps_each_match_as_the_source_has_it() {
     let row = read(json!({"view": "compact", "matchString": ["build"]}));
     assert_eq!(row["minified"], json!(true), "{row}");
-    assert_eq!(content(&row), "6\tbuild(text,strict)\n", "{row}");
+    assert_eq!(
+        content(&row),
+        fixture_rows("6\tbuild(text,strict)\n"),
+        "{row}"
+    );
 }
 
 #[test]
@@ -150,7 +161,9 @@ fn a_minified_match_read_drops_comment_context_and_keeps_the_match_line() {
     assert_eq!(row["minified"], json!(true), "{row}");
     assert!(!content(&row).contains("Parses the config"), "{row}");
     assert!(
-        content(&row).contains("4\tpub fn parse_config(path: &str,strict: bool)"),
+        content(&row).contains(&fixture_rows(
+            "4\tpub fn parse_config(path: &str,strict: bool)"
+        )),
         "{row}"
     );
 }
@@ -163,7 +176,7 @@ fn a_minified_block_read_keeps_the_declaration_without_its_comments() {
     assert_eq!(row["minified"], json!(true), "{row}");
     assert!(!content(&row).contains("TODO"), "{row}");
     assert!(
-        content(&row).contains("11\tparse_config(\"a\",true);"),
+        content(&row).contains(&fixture_rows("11\tparse_config(\"a\",true);")),
         "{row}"
     );
 }
@@ -186,4 +199,36 @@ fn a_minified_match_read_names_the_lines_it_matched() {
     }));
     assert_eq!(row["minified"], json!(true), "{row}");
     assert_eq!(row["matchedLines"], json!([6]), "{row}");
+}
+
+/// A compact block read served exact says so in `viewFallback`: the
+/// declaration it asked for is whole, but not minified. A compact read that
+/// is no block keeps saying it by stating no `minified`.
+#[test]
+fn a_compact_block_served_exact_says_so() {
+    let path = "/fixture/data.json";
+    let source = "{\n  \"a\": 1,\n  \"b\": [1, 2]\n}\n";
+    let row = |fields: Value| {
+        let mut query = json!({"path": path, "view": "compact"});
+        query
+            .as_object_mut()
+            .expect("object")
+            .extend(fields.as_object().expect("fields").clone());
+        let query: LocalFetchQuery = serde_json::from_value(query).expect("query");
+        serde_json::to_value(process_fetched_content(
+            &query,
+            source.as_bytes(),
+            Path::new(path),
+            &SourceFacts::default(),
+            &ContentSecurity::new(),
+            &NeverCancel,
+        ))
+        .expect("serialize")
+    };
+    let block = row(json!({"ranges": [{"startLine": 2, "endLine": 2}], "block": true}));
+    assert!(block.get("minified").is_none(), "{block}");
+    assert_eq!(block["viewFallback"]["requested"], "compact", "{block}");
+    assert_eq!(block["viewFallback"]["applied"], "content", "{block}");
+    let plain = row(json!({"ranges": [{"startLine": 2, "endLine": 2}]}));
+    assert!(plain.get("viewFallback").is_none(), "{plain}");
 }

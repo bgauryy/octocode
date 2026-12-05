@@ -59,6 +59,13 @@ fn rest_snapshot(query: &LspSearchQuery, kind: &str, rest: &[Value], salt: Optio
     )
 }
 
+/// Where the rows a later page's snapshot (`pinned`) left start in an
+/// answer of `len` rows; `None` for a snapshot that pins no rest.
+pub(super) fn pinned_start(pinned: &str, len: usize) -> Option<usize> {
+    let (count, _) = pinned.strip_prefix(REST)?.split_once(':')?;
+    len.checked_sub(count.parse::<usize>().ok()?)
+}
+
 /// Where a location page starts in `entries` (the whole sorted answer,
 /// priced `sizes`): page 1 at the first row; a later page where the tail
 /// its snapshot pinned starts, when that tail is unchanged (`None` when it
@@ -80,19 +87,21 @@ pub(super) fn rest_start(
         let (range, _, _) = page_window(page, &Pages::of(query, budget, sizes, ""));
         return Some(range.start);
     };
-    let (count, digest) = pinned.strip_prefix(REST)?.split_once(':')?;
-    let start = entries.len().checked_sub(count.parse::<usize>().ok()?)?;
+    let (_, digest) = pinned.strip_prefix(REST)?.split_once(':')?;
+    let start = pinned_start(pinned, entries.len())?;
     (salted_snapshot(query, kind, &entries[start..], salt) == digest).then_some(start)
 }
 
 /// The page of `entries` from `start`: as many rows as its budget holds,
 /// its pagination over the whole answer, and the next page pinned to the
-/// rows it leaves ([`rest_snapshot`]).
+/// rows it leaves ([`rest_snapshot`]). With `matches`, the pagination
+/// counts the hits each row holds (its `sites`, a file summary's
+/// `matchCount`), as the answer's `matchCount` does.
 pub(super) fn rest_window(
     query: &LspSearchQuery,
     (kind, salt): (&str, Option<&str>),
     entries: &[Value],
-    budget: usize,
+    (budget, matches): (usize, bool),
     sizes: &[usize],
     start: usize,
 ) -> (std::ops::Range<usize>, Value, Option<NextPage>) {
@@ -108,8 +117,17 @@ pub(super) fn rest_window(
         1,
     );
     let range = start + cut.range.start..start + cut.range.end;
-    let facts =
-        octocode_runtime_base::response::pages::PageFacts::counted(range.start, range.len(), total);
+    let facts = if matches {
+        let hits = |rows: &[Value]| rows.iter().map(hits_of).sum::<usize>();
+        octocode_runtime_base::response::pages::PageFacts::counted(
+            hits(&entries[..range.start]),
+            hits(&entries[range.clone()]),
+            hits(entries),
+        )
+        .with_unit("matches")
+    } else {
+        octocode_runtime_base::response::pages::PageFacts::counted(range.start, range.len(), total)
+    };
     let next = (range.end < total).then(|| NextPage {
         page: usize::try_from(page)
             .unwrap_or(usize::MAX)
@@ -117,6 +135,20 @@ pub(super) fn rest_window(
         snapshot: rest_snapshot(query, kind, &entries[range.end..], salt),
     });
     (range, facts.to_value(), next)
+}
+
+/// The hits a row holds: its `sites`, a file summary's `matchCount`, else one.
+fn hits_of(row: &Value) -> usize {
+    row.get("sites")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .or_else(|| {
+            row.get("matchCount")
+                .and_then(Value::as_u64)
+                .map(octocode_engine::num::saturating_usize)
+        })
+        .unwrap_or(1)
+        .max(1)
 }
 
 /// A later page whose `snapshot` no longer matches the current answer; a
@@ -177,8 +209,14 @@ pub(in super::super) fn salted_items_payload(
             &format!("{} returned no results", lsp_search_query::operation(query)),
         );
     }
-    let (range, pagination, next_page) =
-        rest_window(query, (kind, salt), &raw_items, budget, &sizes, start);
+    let (range, pagination, next_page) = rest_window(
+        query,
+        (kind, salt),
+        &raw_items,
+        (budget, false),
+        &sizes,
+        start,
+    );
     let page = raw_items[range].to_vec();
     let mut row = json!({
         "operation": lsp_search_query::operation(query),
@@ -214,6 +252,13 @@ pub(super) fn document_symbols_payload(
     let mut symbols = Vec::new();
     for item in &outline {
         flatten_document_symbol(item, &mut symbols, None);
+    }
+    // The outline's kinds as the document's language names them.
+    let path = lsp_search_query::path(query).unwrap_or_default();
+    for symbol in &mut symbols {
+        if let Some(kind) = symbol.get("kind").and_then(Value::as_str) {
+            symbol["kind"] = json!(crate::lsp_search::render::kind_in(kind.to_owned(), path));
+        }
     }
     let bound = lsp_search_query::max_depth(query);
     if let Some(bound) = bound {

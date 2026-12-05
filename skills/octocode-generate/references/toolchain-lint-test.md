@@ -20,14 +20,14 @@ Resolve TypeScript and compiler-API consumers together; do not upgrade a starter
 
 | Need | Tool |
 |---|---|
-| Unit and integration (TypeScript) | Vitest 5 with `@vitest/coverage-v8`. In a Vite app put `test` options in `vite.config.*`: a `vitest.config.*` replaces it, dropping the app's plugins and aliases |
+| Unit and integration | Keep the starter's runner. Plain Node.js can use `node --test`; use Vitest when its integration is needed. In a Vite app keep `test` options in `vite.config.*` or explicitly merge that config to preserve plugins/aliases |
 | Components | Vitest + Testing Library with `happy-dom` or `jsdom`; Vitest browser mode for real browsers |
 | End to end | Playwright |
 | HTTP mocking | MSW |
 | React Native | jest-expo (Expo) or the template's Jest |
 | Other ecosystems | `cargo nextest` (+ `cargo test --doc` for libraries), pytest, `go test -race`, `flutter test`, xUnit, JUnit through Gradle, Swift Testing, Minitest or RSpec, Pest, ExUnit |
 
-Keep tests minimal and meaningful: one test per core feature through its public seam (a route handler, a hook, a service function), plus one smoke test that the main flow renders or responds. Integration tests follow the [integrations](integrations.md) test rule. Add end-to-end tests only for a critical path (sign-in, checkout) or when the user asks. A missing test gate fails verification, so the first test arrives with the first feature.
+Test observable feature outcomes and consequential failure paths through public seams. One test may cover several PRD checks; reuse it as the main-flow smoke check when it proves that path. Avoid a duplicate test merely to match a document row. Integration tests follow [integrations](integrations.md); add end-to-end tests for critical journeys or when requested. The first real tests arrive with the first feature; missing required test coverage blocks completion.
 
 ## Build, package and unused code
 

@@ -62,7 +62,7 @@ const NAMES: [&str; 7] = [
 ];
 
 /// Below this P(yes) a `noul` answer is a no, as a quiet section's is.
-const QUIET_BELOW: f64 = 0.3;
+const QUIET_BELOW: f64 = super::combined::NO;
 
 /// One unit: its key in the row, what the judge sees of it (`None`:
 /// withheld, nothing is sent), and whether that names a `target` every
@@ -120,13 +120,14 @@ fn name(row: &Value, owner: Option<&str>) -> Option<String> {
     }
 }
 
-/// The line number a text line starts with (`12\t…`, `12: …`), if any.
+/// The line number a text line starts with (a numbered row's `12:…` or
+/// `12-…`, a patch line's `12\t…`, `12 …`, `12|…`), if any.
 fn gutter(line: &str) -> Option<String> {
     let end = line
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(line.len());
     let (digits, rest) = line.split_at_checked(end)?;
-    (!digits.is_empty() && rest.starts_with(['\t', ':', ' ', '|'])).then(|| digits.to_owned())
+    (!digits.is_empty() && rest.starts_with(['\t', ':', '-', ' ', '|'])).then(|| digits.to_owned())
 }
 
 /// The path a unit names, which decides whether the judge may see it.
@@ -172,7 +173,28 @@ fn page_units(data: &Value, query: &Value) -> Vec<Unit> {
         let Some(rows) = rows.as_array().filter(|_| collection != "related") else {
             continue;
         };
-        for (at, row) in rows.iter().enumerate().filter(|(_, row)| row.is_object()) {
+        for (at, row) in rows.iter().enumerate() {
+            // A row a tool spells as one line leads with its identifier
+            // (`<repo> stars=5: …`): the line is the unit, named by it.
+            if let Some(line) = row.as_str() {
+                let key = line
+                    .split_whitespace()
+                    .next()
+                    .map(|lead| lead.trim_end_matches(':'))
+                    .filter(|lead| !lead.is_empty())
+                    .map_or_else(
+                        || format!("{collection}/{at}"),
+                        |lead| match owner {
+                            Some(owner) if !lead.contains('/') => format!("{owner}/{lead}"),
+                            _ => lead.to_owned(),
+                        },
+                    );
+                units.push(child_unit(key, None, None, row));
+                continue;
+            }
+            if !row.is_object() {
+                continue;
+            }
             let own = name(row, owner);
             let mut children = 0;
             for kind in CHILD_ROWS {
@@ -1251,7 +1273,10 @@ impl UnitsOutcome {
         let sent = self.walk_spend.map_or(calls, |spend| spend.page);
         reply::priced_with_sends(&mut output, Some(self.price), sent);
         if let Some(spend) = self.walk_spend {
-            output["usage"]["walkCalls"] = json!(spend.total);
+            // A walk that sent nothing yet states no walk total.
+            if spend.total > 0 {
+                output["usage"]["walkCalls"] = json!(spend.total);
+            }
             if spend.page != calls {
                 let sent = octocode_engine::text::counted(spend.page, "request", "requests");
                 let attributed = octocode_engine::text::counted(calls, "request", "requests");
@@ -1519,7 +1544,7 @@ fn reads(
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::clasify) mod tests;
 
 /// Offers `next.details` on a tool-rows page whose summary left something
 /// (beyond the answering `model`) out of `full`: the page as judged rides the cursor and is replayed

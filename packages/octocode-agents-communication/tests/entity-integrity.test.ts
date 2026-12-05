@@ -57,3 +57,46 @@ test('delivery recipients must share the message sender repository scope', t => 
   db.prepare('INSERT INTO sessions(id,workspace,name,vendor,expiresAt) VALUES(?,?,?,?,?)').run('outside', other, 'outsider', 'other', Date.now() + 60000);
   assert.throws(() => db.prepare('INSERT INTO deliveries(message,recipient) VALUES(?,?)').run(sent.id, 'outside'), /repository scope/i);
 });
+
+test('SQL replacement cannot change a registered workspace coordination scope', t => {
+  const { db, workspace, call, identity } = fixture(t);
+  const before = db.prepare('SELECT * FROM workspaces WHERE workspace=?').get(workspace);
+  assert.throws(() => db.prepare('INSERT OR REPLACE INTO workspaces(workspace,coordinationScope) VALUES(?,?)')
+    .run(workspace, `${workspace}/different-scope`), /immutable/i);
+  assert.deepEqual(db.prepare('SELECT * FROM workspaces WHERE workspace=?').get(workspace), before);
+  call('join', { name: 'same-scope', vendor: 'provider' });
+  assert.equal(call('binding', {}, identity.id).id, identity.id);
+});
+
+test('SQL replacement cannot change a session provider', t => {
+  const { db, workspace, identity } = fixture(t);
+  const before = db.prepare('SELECT * FROM sessions WHERE id=?').get(identity.id);
+  assert.throws(() => db.prepare('INSERT OR REPLACE INTO sessions(id,workspace,name,vendor,expiresAt) VALUES(?,?,?,?,?)')
+    .run(identity.id, workspace, 'replaced', 'different-provider', identity.expiresAt), /immutable/i);
+  assert.deepEqual(db.prepare('SELECT * FROM sessions WHERE id=?').get(identity.id), before);
+});
+
+test('SQL replacement cannot transfer a lease identity to another owner', t => {
+  const { db, workspace, identity, call } = fixture(t);
+  const peer = call('join', { name: 'other-owner', vendor: 'provider' }).id;
+  const id = db.prepare('INSERT INTO leases(workspace,path,kind,owner,expiresAt,reasoning,pathKey) VALUES(?,?,?,?,?,?,?)')
+    .run(workspace, `${workspace}/file`, 'file', identity.id, Date.now() + 60000, 'Verify retained lease identity', '/file').lastInsertRowid;
+  const before = db.prepare('SELECT * FROM leases WHERE id=?').get(id);
+  assert.throws(() => db.prepare('INSERT OR REPLACE INTO leases(id,workspace,path,kind,owner,acquiredAt,refreshedAt,expiresAt,reasoning,pathKey) SELECT id,workspace,path,kind,?,acquiredAt,refreshedAt,expiresAt,reasoning,pathKey FROM leases WHERE id=?')
+    .run(peer, id), /immutable/i);
+  assert.deepEqual(db.prepare('SELECT * FROM leases WHERE id=?').get(id), before);
+});
+
+test('document records cannot be renamed or replaced by another author', t => {
+  const { db, workspace, identity, call } = fixture(t);
+  const peer = call('join', { name: 'other-author', vendor: 'provider' }).id;
+  const id = db.prepare('INSERT INTO records(path,"from",type,timestamp,data,key) VALUES(?,?,?,?,?,?)')
+    .run(workspace, identity.id, 'document', Date.now(), '{}', 'immutable.md').lastInsertRowid;
+  const before = db.prepare("SELECT * FROM records WHERE type='document'").all();
+  assert.throws(() => db.prepare('UPDATE records SET key=? WHERE id=?').run('renamed.md', id), /append-only/i);
+  for (const [record, author, name] of [[id, identity.id, 'renamed.md'], [null, peer, 'immutable.md']] as const) {
+    assert.throws(() => db.prepare('INSERT OR REPLACE INTO records(id,path,"from",type,timestamp,data,key) VALUES(?,?,?,?,?,?,?)')
+      .run(record, workspace, author, 'document', Date.now(), '{}', name), /immutable|append-only/i);
+  }
+  assert.deepEqual(db.prepare("SELECT * FROM records WHERE type='document'").all(), before);
+});

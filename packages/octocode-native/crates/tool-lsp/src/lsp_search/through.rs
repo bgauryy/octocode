@@ -497,5 +497,8 @@ pub(super) async fn mark_call_sites(
     resolved.unresolved
 }
 
+mod implements;
+pub(super) use implements::{declares, disclose_undispatched, implemented_members};
+
 #[cfg(test)]
 mod tests;

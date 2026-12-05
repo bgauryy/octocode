@@ -103,7 +103,10 @@ fn a_split_row_delivers_its_required_free_text_once() {
             let pr = &part["data"]["pullRequests"][0];
             assert_eq!(pr["number"], 42, "budget {budget}: part {at} names the row");
             if at == 0 || state_repeats {
-                assert_eq!(pr["state"], "open", "budget {budget}: part {at} states the enum");
+                assert_eq!(
+                    pr["state"], "open",
+                    "budget {budget}: part {at} states the enum"
+                );
             } else {
                 assert!(
                     pr.get("state").is_none(),

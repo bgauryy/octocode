@@ -120,7 +120,7 @@ pub(super) fn walk(
             // reach first: its strongest kind and every occurrence.
             g.edge_fields(&mut row, g.strongest(edge, filter));
             row.insert(
-                "sites".into(),
+                "siteCount".into(),
                 json!(g.connection_sites(edge, filter, cancel)?),
             );
             rows.push(Value::Object(row));
@@ -178,9 +178,10 @@ pub(super) fn path(
     }
     hops.push(Value::Object(g.node_json(from, cancel)?));
     hops.reverse();
+    // The walk's hops, target first; their count states its length.
     Ok(GraphOutput::ok(json!({
         "graph": g.summary(), "operation": "path", "found": true, "edges": edges,
-        "length": hops.len() - 1, "path": hops,
+        "hops": hops,
     })))
 }
 
@@ -198,23 +199,56 @@ pub(super) fn cycle_preview_row(keys: &[String]) -> Value {
     row
 }
 
-/// Cycle groups as member keys, each with what its edges establish about a
-/// runtime (module-load) loop inside it. Over import edges they are the one cycle engine's
-/// groups ([`crate::ast_graph::algorithms::Cycles`], as the `cycle`
-/// detector reports them); over other edge kinds (calls),
-/// the strongly connected groups of those edges, with no runtime verdict.
-pub(super) fn cycle_groups(
-    g: &Graph,
-    filter: &EdgeFilter,
-) -> Vec<(Vec<String>, Option<crate::ast_graph::algorithms::CycleLoad>)> {
+/// One cycle group: its member keys, what its edges establish about a
+/// runtime (module-load) loop inside it, and one ring through it.
+pub(super) struct CycleGroup {
+    pub(super) keys: Vec<String>,
+    pub(super) load: Option<crate::ast_graph::algorithms::CycleLoad>,
+    /// The shortest ring through the group's first member (by key), as each
+    /// hop's file key and the line where it reaches the next hop (the last
+    /// reaches the first); no line when the snapshot recorded none.
+    pub(super) ring: Vec<(String, Option<u32>)>,
+}
+
+/// Cycle groups as [`CycleGroup`]s. Over import edges they are the one cycle
+/// engine's groups ([`crate::ast_graph::algorithms::Cycles`], as the
+/// `cycle` detector reports them), each ring on that engine's edges; over
+/// other edge kinds (calls), the strongly connected groups of those edges,
+/// with no runtime verdict.
+pub(super) fn cycle_groups(g: &Graph, filter: &EdgeFilter) -> Vec<CycleGroup> {
     if filter.kinds == [EdgeKind::Imports] {
         let graph = super::super::detect::file_graph(&g.t, &|_| true);
         let cycles = crate::ast_graph::algorithms::Cycles::of(&graph);
+        let adj = |id: u32| {
+            let fid = *graph.table_to_fid.get(id as usize).unwrap_or(&u32::MAX);
+            cycles
+                .uses
+                .get(fid as usize)
+                .into_iter()
+                .flatten()
+                .map(|&(target, _)| graph.node_id(target))
+                .collect::<Vec<_>>()
+        };
+        // An import, or a Rust `mod` declaration (the module-tree edge the
+        // engine draws), carries the line of each hop.
+        let carries = |edge: &EdgeRec| {
+            !edge.test
+                && (edge.kind == EdgeKind::Imports
+                    || (edge.kind == EdgeKind::Contains
+                        && g.t.str(edge.detail) == super::super::tables::MODULE_DETAIL))
+        };
         return cycles
             .groups()
             .map(|(_, files)| {
-                let keys = files.iter().map(|&fid| graph.key(fid).to_owned()).collect();
-                (keys, Some(cycles.load_within(files)))
+                let members = files
+                    .iter()
+                    .map(|&fid| graph.node_id(fid))
+                    .collect::<Vec<_>>();
+                CycleGroup {
+                    keys: files.iter().map(|&fid| graph.key(fid).to_owned()).collect(),
+                    load: Some(cycles.load_within(files)),
+                    ring: ring(g, &members, &adj, &carries),
+                }
             })
             .collect();
     }
@@ -231,11 +265,42 @@ pub(super) fn cycle_groups(
         component.len() > 1 || successors(component[0]).contains(&component[0])
     })
     .into_iter()
-    .map(|component| {
-        let keys = component.iter().map(|id| g.key(*id).to_owned()).collect();
-        (keys, None)
+    .map(|component| CycleGroup {
+        keys: component.iter().map(|id| g.key(*id).to_owned()).collect(),
+        load: None,
+        ring: ring(g, &component, &successors, &|edge| filter.admits(edge)),
     })
     .collect()
+}
+
+/// The shortest ring through the member of `members` with the smallest key,
+/// over `adj` inside the group, each hop with the line of the first edge
+/// `carries` admits from it to the next ([`super::super::detect::witness_cycle`]).
+fn ring(
+    g: &Graph,
+    members: &[u32],
+    adj: &dyn Fn(u32) -> Vec<u32>,
+    carries: &dyn Fn(&EdgeRec) -> bool,
+) -> Vec<(String, Option<u32>)> {
+    let Some(&start) = members.iter().min_by_key(|id| g.key(**id)) else {
+        return Vec::new();
+    };
+    let set = members
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    let walk = super::super::detect::witness_cycle(start, &set, adj);
+    walk.windows(2)
+        .map(|hop| {
+            let line =
+                g.t.out(hop[0])
+                    .iter()
+                    .filter(|edge| edge.dst == hop[1] && edge.line != NONE && carries(edge))
+                    .map(|edge| edge.line)
+                    .min();
+            (g.key(hop[0]).to_owned(), line)
+        })
+        .collect()
 }
 
 pub(super) fn cycles(
@@ -244,10 +309,10 @@ pub(super) fn cycles(
     options: &QueryOptions,
 ) -> Result<Page, GraphOutput> {
     let mut components = cycle_groups(g, filter);
-    for (component, _) in &mut components {
-        component.sort();
+    for group in &mut components {
+        group.keys.sort();
     }
-    components.sort_by(|(a, _), (b, _)| octocode_engine::graph::cycle_group_order(a, b));
+    components.sort_by(|a, b| octocode_engine::graph::cycle_group_order(&a.keys, &b.keys));
     if options.list.as_deref() == Some("cycleNodes") {
         let Some(target) = options.target.as_deref() else {
             return Err(GraphOutput::error(
@@ -255,9 +320,10 @@ pub(super) fn cycles(
                 "cycleNodes needs a cycle member",
             ));
         };
-        let Some((component, _)) = components
+        let Some(component) = components
             .iter()
-            .find(|(component, _)| component.iter().any(|key| key == target))
+            .map(|group| &group.keys)
+            .find(|component| component.iter().any(|key| key == target))
         else {
             return Err(GraphOutput::error(
                 ErrorCode::InvalidInput,
@@ -273,10 +339,27 @@ pub(super) fn cycles(
     }
     let rows = components
         .iter()
-        .map(|(keys, runtime)| {
-            let mut row = cycle_preview_row(keys);
-            if let Some(runtime) = runtime {
+        .map(|group| {
+            let mut row = cycle_preview_row(&group.keys);
+            if let Some(runtime) = &group.load {
                 row["runtime"] = runtime.as_json();
+            }
+            // Each import of one ring through the group, citable at its
+            // line: `from` imports the next hop's `from`.
+            if !group.ring.is_empty() {
+                row["witness"] = Value::Array(
+                    group
+                        .ring
+                        .iter()
+                        .map(|(from, line)| {
+                            let mut hop = json!({"from": from});
+                            if let Some(line) = line {
+                                hop["line"] = json!(line);
+                            }
+                            hop
+                        })
+                        .collect(),
+                );
             }
             row
         })
@@ -458,7 +541,7 @@ pub(super) fn hubs(
         }
         row.insert("fanIn".into(), json!(hub.fan_in));
         row.insert("fanOut".into(), json!(hub.fan_out));
-        row.insert("sites".into(), json!(hub.sites));
+        row.insert("siteCount".into(), json!(hub.sites));
         rows.push(Value::Object(row));
     }
     Ok(Page { total, rows, start })

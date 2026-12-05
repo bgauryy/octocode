@@ -85,6 +85,7 @@ async fn unreadable_in_policy_files_stay_authorized_and_keep_their_locations() {
         snippets,
         TEST_BUDGET,
         &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .await;
     assert_eq!(result["pagination"]["total"], 2, "{result}");
@@ -130,6 +131,7 @@ async fn locations_outside_the_read_roots_are_reported_withheld() {
         snippets,
         TEST_BUDGET,
         &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .await;
     assert_eq!(row["status"], "empty", "{row}");
@@ -237,15 +239,16 @@ async fn context_windows_come_from_one_cached_read_per_file() {
     )
     .await;
     assert_eq!(sources.reads(), 1);
+    // Each window states its lines and, for its marks, its own range's.
     assert_eq!(first["value"], "l1\nl2\n");
     assert_eq!(
         first["displayRange"],
-        json_fixture(r#"{"startLine": 1, "endLine": 2}"#)
+        json_fixture(r#"{"startLine": 1, "endLine": 2, "hitStartLine": 1, "hitEndLine": 1}"#)
     );
     assert_eq!(last["value"], "l4\nl5\n");
     assert_eq!(
         last["displayRange"],
-        json_fixture(r#"{"startLine": 4, "endLine": 5}"#)
+        json_fixture(r#"{"startLine": 4, "endLine": 5, "hitStartLine": 5, "hitEndLine": 5}"#)
     );
 }
 
@@ -274,7 +277,7 @@ fn symbol_anchors_resolve_on_the_synchronized_text_not_the_disk() {
     // Found on its line: the receipt adds the column, not echoes.
     assert!(resolved.get("foundAtLine").is_none(), "{resolved}");
     assert!(resolved.get("name").is_none(), "{resolved}");
-    assert_eq!(resolved["foundAtCharacter"], 16);
+    assert_eq!(resolved["foundAtColumn"], 16);
     // Found off its hint: the line and the deviation are new facts.
     let off = query(json_fixture(
         r#"{
@@ -361,6 +364,7 @@ async fn clipped_definition_rows_name_their_partial_reason() {
         })],
         500,
         &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .await;
     assert_eq!(row["isPartial"], true, "{row}");

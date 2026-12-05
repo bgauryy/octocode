@@ -110,7 +110,7 @@ impl From<String> for ReplayScope {
 
 impl PageReplayMemo {
     pub(super) fn new(config: &ConfigOutput, cwd: &std::path::Path) -> Self {
-        let persistent = config::saves_local_results(&config.resolved);
+        let persistent = config::is_persistent_storage_enabled(&config.resolved);
         let policy = replay_policy(config, cwd, BUILD_IDENTITY);
         let shared = shared_policy(config, BUILD_IDENTITY);
         Self {
@@ -316,7 +316,9 @@ pub(super) struct RefusalScope {
 /// The error for `refusal`: its cause, then the recovery every refusal
 /// shares. A handle that was never issued, or sent to the wrong tool, is the
 /// caller's input (`invalidInput`); any other cause is saved work this
-/// runtime cannot answer (`responseSnapshotExpired`).
+/// runtime cannot answer (`responseSnapshotExpired`). Both are
+/// `correctInput`: the rejected call holds no `next.restart`, so the caller
+/// reruns the original request without the cursor.
 pub(super) fn snapshot_expired(refusal: Refusal, scope: RefusalScope) -> RuntimeError {
     let lifetime = idle_lifetime(scope.tool.as_str()).as_secs();
     let cause = match refusal {
@@ -327,7 +329,7 @@ pub(super) fn snapshot_expired(refusal: Refusal, scope: RefusalScope) -> Runtime
             "Unknown or expired cursor: no saved work under it for this tool, configuration, workspace and Octocode build. Saved work expires {lifetime} seconds after its last read and may be evicted; an edited cursor, or one issued under another configuration, workspace or Octocode build (an upgrade or rebuild), names none here."
         ),
         Refusal::NotRetained => format!(
-            "Unknown or expired cursor: no saved work under it in this runtime. storage.mode is memory, or security.credentialFiles is allow, so saved work ends with the runtime that issued it (each CLI call is its own runtime); resuming across CLI calls needs storage.mode persistent with credential files withheld. Saved work also expires {lifetime} seconds after its last read and may be evicted; an edited cursor names none."
+            "Unknown or expired cursor: no saved work under it in this runtime. storage.mode is memory, so saved work ends with the runtime that issued it (each CLI call is its own runtime); resuming across CLI calls needs storage.mode persistent. Saved work also expires {lifetime} seconds after its last read and may be evicted; an edited cursor names none."
         ),
         Refusal::OtherTool => {
             "This cursor was issued to another tool; send it to the tool its emitted call names."
@@ -360,10 +362,12 @@ pub(super) fn snapshot_expired(refusal: Refusal, scope: RefusalScope) -> Runtime
 
 /// A saved page whose response was no longer retained, re-executed, and
 /// whose sources now produce different content: the page it named no longer
-/// exists, so the walk restarts.
+/// exists, so the walk restarts. A refused cursor call holds no `next`, so
+/// the caller reruns the request (`responseSnapshotExpired`,
+/// `correctInput`), never a `restart` with no `next.restart`.
 pub(super) fn source_changed() -> RuntimeError {
     RuntimeError::new(
-        ErrorCode::StaleSnapshot,
+        ErrorCode::ResponseSnapshotExpired,
         "The saved response was no longer retained, so its rows were re-executed, and their sources now produce different content than the earlier pages. Rerun the original request without cursor.",
     )
 }

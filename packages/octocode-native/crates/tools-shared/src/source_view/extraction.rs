@@ -260,6 +260,21 @@ fn ranges_extract(
     }
     let mut next = NextCalls::default();
     let mut blocks = vec![];
+    // The lines the ranges themselves name: when block widens them, the
+    // gutter marks these `:` and the lines it added `-` (a raw view only;
+    // a compact view's rows are no source lines).
+    let requested_lines: Vec<usize> = if block
+        && !matches!(
+            local_fetch_query::view(q),
+            octocode_contract_types::ReadView::Compact
+        ) {
+        merge_ranges(kept.clone())
+            .iter()
+            .flat_map(|range| range.start..=range.end.min(total))
+            .collect()
+    } else {
+        vec![]
+    };
     if block {
         kept = super::block::widen_ranges(
             content,
@@ -274,6 +289,11 @@ fn ranges_extract(
         }
     }
     let windows = merge_ranges(kept);
+    let widened = windows
+        .iter()
+        .map(|range| range.end - range.start + 1)
+        .sum::<usize>()
+        > requested_lines.len();
     let (text, selected, _) = placed_windows_text(content, lines, &windows);
     Ok(Extraction {
         text,
@@ -281,7 +301,7 @@ fn ranges_extract(
         start: windows.first().map(|r| r.start),
         end: windows.last().map(|r| r.end),
         match_ranges: vec![],
-        matched_lines: vec![],
+        matched_lines: if widened { requested_lines } else { vec![] },
         count: None,
         warnings,
         clips,

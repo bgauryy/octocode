@@ -123,15 +123,29 @@ fn compiled(cells: &'static Cells, idx: usize, source: impl FnOnce() -> String) 
         reason = "built-in patterns are valid by construction"
     )]
     // CRLF mode: a multi-line `$` also ends a line before `\r\n`, so a value
-    // in a CRLF file ends where it does in an LF one. Cap each per-thread lazy
-    // DFA at 256 KiB instead of the 2 MiB default so worker handles stay lean.
+    // in a CRLF file ends where it does in an LF one.
     cells[idx].get_or_init(|| {
-        regex::RegexBuilder::new(&source())
-            .crlf(true)
-            .dfa_size_limit(256 * 1024)
+        builder(&source(), LAZY_DFA_BYTES)
             .build()
             .expect(PATTERNS[idx].name)
     })
+}
+
+/// Each per-thread lazy DFA's cache, at most: below the 2 MiB default so
+/// worker handles stay lean, and large enough that every pattern searches
+/// with one. A cache too small for a pattern's states (the labelled
+/// assignments' did not fit 256 KiB) leaves it to the PikeVM on every text:
+/// measured on 6 MB of this repository's source, 1.85 s for the patterns'
+/// searches at 256 KiB against 0.15 s at 1 MiB, the same matches. The cache
+/// grows only as a search builds states.
+const LAZY_DFA_BYTES: usize = 1024 * 1024;
+
+/// The builder of a pattern's regex from `source`, with a lazy DFA cache of
+/// `dfa_bytes` at most.
+fn builder(source: &str, dfa_bytes: usize) -> regex::RegexBuilder {
+    let mut builder = regex::RegexBuilder::new(source);
+    builder.crlf(true).dfa_size_limit(dfa_bytes);
+    builder
 }
 
 /// The full Regex of pattern `idx`, for any text.
@@ -227,6 +241,29 @@ pub(super) struct Handles {
 }
 
 impl Handles {
+    /// Handles on every pattern in both forms whose lazy DFA may hold at most
+    /// `dfa_bytes`: a search through them runs another engine when that is too
+    /// small for a pattern.
+    #[cfg(test)]
+    pub(super) fn with_dfa_limit(dfa_bytes: usize) -> Self {
+        let compile = |source: String| {
+            builder(&source, dfa_bytes)
+                .build()
+                .unwrap_or_else(|error| panic!("{error}"))
+        };
+        Self {
+            ascii: PATTERNS
+                .iter()
+                .map(|p| Some(compile(ascii_classes(&ascii_word_boundaries(p.regex)))))
+                .collect(),
+            unicode: PATTERNS
+                .iter()
+                .zip(NEEDS_UNICODE.iter())
+                .map(|(p, &needs)| needs.then(|| compile(ascii_word_boundaries(p.regex))))
+                .collect(),
+        }
+    }
+
     /// No handle yet.
     const NONE: Self = Self {
         ascii: Vec::new(),

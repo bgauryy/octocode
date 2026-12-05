@@ -3,9 +3,9 @@
 //! about its unit alone. The units are packed as the selection judge packs
 //! its candidates ([`requests::pack`]): the hits of one file share one state
 //! and each hit is one question naming its target; whole units share a
-//! request up to [`requests::GROUP_UNITS`]. A packed request states the
-//! caller's question words once in its state, and each question names them
-//! ([`shared_questions`]). A request that holds one unit is
+//! request up to [`requests::GROUP_UNITS`]. Each question of a packed
+//! request carries the caller's own words beside the unit it names
+//! ([`aimed`]). A request that holds one unit is
 //! that unit's own request, sent as it always was ([`Unit::alone`]).
 //!
 //! The answers come back per unit, whatever request carried them:
@@ -101,9 +101,14 @@ enum Work {
     Alone { ordinals: Vec<usize> },
 }
 
-/// The caller's `question` about the target `label` names: its own words,
-/// beside the template's target slot (an instructions object gains the slot;
-/// any other instructions become its `question`).
+/// The caller's `question` about the target `label` names: its type,
+/// criteria and own words, beside the template's target slot (an
+/// instructions object gains the slot; any other instructions become its
+/// `question`). A packed request asks every question so: the words ride in
+/// each question, never named by reference to a copy stated once in the
+/// state, which the provider documents as less reliable
+/// (docs.typesafe.ai: "indirection and double negatives are less
+/// reliable").
 pub(super) fn aimed(question: &Value, label: &str) -> Option<Value> {
     let slot = template()?["targetSlot"].as_str()?;
     let mut aimed = question.clone();
@@ -126,58 +131,18 @@ pub(super) fn aimed(question: &Value, label: &str) -> Option<Value> {
     Some(aimed)
 }
 
-/// The name of the caller's question `at` in a packed request's shared
-/// question text ([`shared_questions`]).
-fn question_name(at: usize) -> String {
-    format!("Q{}", at + 1)
-}
-
-/// What names the caller's question `at` in a packed request's questions:
-/// its entry in the state's shared question text (`questions.Q1`).
-fn reference(at: usize) -> String {
-    format!("{}.{}", requests::SHARED_QUESTIONS, question_name(at))
-}
-
-/// Whether the caller's words are stated once: only when they are longer
-/// than twice the name that stands for them, so every packed request of two
-/// or more hits is smaller for it.
-fn shares(question: &Value, at: usize) -> bool {
-    let words = serde_json::to_vec(&question["instructions"]).map_or(0, |bytes| bytes.len());
-    words > 2 * (reference(at).len() + 2)
-}
-
-/// The caller's questions' own words that a packed request states once in
-/// its state, `{"Q1": <instructions>, …}` ([`requests::SHARED_QUESTIONS`]);
-/// `None` when no question's words are long enough to share ([`shares`]).
-/// Measured live on flowD1 (wave 3, 2026-11-19): 8,171 → 5,642 input tokens
-/// for the same 3 requests, and the yes set nearer each hit judged alone
-/// (Jaccard 0.923 and 0.846 against the unbatched run, against 0.750 and
-/// 0.833 with the words in every question).
-fn shared_questions(questions: &[Value]) -> Option<Value> {
-    let shared = questions
+/// The bytes the questions of one unit add to a packed request: each of
+/// `questions` aimed at the unit `state` would take, as the largest id a
+/// request holds names it ([`requests::GROUP_UNITS`]), with its key. A
+/// unit whose text is shorter costs more to ask about than to read.
+pub fn unit_ask_bytes(questions: &[Value], state: &Value) -> usize {
+    let label = requests::unit_label(requests::GROUP_UNITS, &requests::unit_identity(state));
+    questions
         .iter()
-        .enumerate()
-        .filter(|(at, question)| shares(question, *at))
-        .map(|(at, question)| (question_name(at), question["instructions"].clone()))
-        .collect::<Map<_, _>>();
-    (!shared.is_empty()).then_some(Value::Object(shared))
-}
-
-/// The caller's question `at` about the target `label` names, in a packed
-/// request: its type and criteria as asked; its words, when the state
-/// states them once ([`shares`]), named by their entry (`questions.Q1`)
-/// beside the template's target slot, else its own words ([`aimed`]).
-fn named(question: &Value, at: usize, label: &str) -> Option<Value> {
-    if !shares(question, at) {
-        return aimed(question, label);
-    }
-    let slot = template()?["targetSlot"].as_str()?;
-    let mut named = question.clone();
-    let mut instructions = Map::new();
-    instructions.insert("question".into(), Value::String(reference(at)));
-    instructions.insert(slot.to_owned(), Value::String(label.to_owned()));
-    named["instructions"] = Value::Object(instructions);
-    Some(named)
+        .map(|question| {
+            aimed(question, &label).map_or(usize::MAX, |asked| requests::question_bytes(&asked))
+        })
+        .fold(0, usize::saturating_add)
 }
 
 impl Evaluator {
@@ -375,17 +340,13 @@ impl Evaluator {
         let Some(scope) = section_question() else {
             return alone();
         };
-        // A packed request states each question's text once
-        // ([`Asking::shared`]); a question names its entry and its target.
-        let shared = shared_questions(call.questions);
         let ask = |target: Option<&str>| -> Option<Vec<Value>> {
             match target {
                 None => Some(call.questions.to_vec()),
                 Some(label) => call
                     .questions
                     .iter()
-                    .enumerate()
-                    .map(|(at, question)| named(question, at, label))
+                    .map(|question| aimed(question, label))
                     .collect(),
             }
         };
@@ -395,7 +356,6 @@ impl Evaluator {
             unit_scope: scope,
             context: call.context,
             own_windows: true,
-            shared: shared.as_ref(),
         };
         let units = ordinals
             .iter()

@@ -5,29 +5,43 @@
 //! ([`super::declaration_rows`]); [`outline_row`] and [`rows_of_lines`] read
 //! them back, so every field round-trips.
 //!
-//! One string: `"<line>\t<indent><kind> <symbolName>[ (<tags>)]"`. The
+//! One string: `"<line>:<indent><kind> <symbolName>[ (<tags>)]"`, or
+//! `"<line>-<end>:…"` for a declaration over several lines (its `endLine`),
+//! the span form every outline row states, its gutter written and read by
+//! the one outline-row writer and reader
+//! ([`crate::response::numbered::push_span`],
+//! [`crate::response::numbered::span_row`]). An `endLine` equal to the line
+//! states nothing more and is left out. The
 //! indent is two spaces per nesting depth (a member follows its parent one
 //! depth deeper); `kind` is `-` when a row has none. The tags, in this order
 //! and as they apply, joined by `, `:
-//! - `end N`, `doc N`, `start N`, `col N`: `endLine`, `docStartLine`,
-//!   `startLine`, `column`;
+//! - `end N` (only an `endLine` before the line, which no span states),
+//!   `doc N`, `start N`, `col N`: `endLine`, `docStartLine`, `startLine`,
+//!   `column`;
 //! - `members N`: `membersUnlisted`, the declarations below a row at an
 //!   outline's `maxDepth` that its page does not list;
 //! - `exported`; `as A|B`: each `exportedAs` name;
 //! - `parent NAME at N` (`parent NAME` without a `parentLine`): a member
 //!   listed outside its parent;
 //! - `path P`;
+//! - `at L:C|L:C`: `sites`, a call row's call sites (a line alone when it
+//!   states no column), and `through NAME at [PATH:]N`, the one declaration
+//!   every site dispatches through;
+//! - `via NAME at [PATH:]N`: `via`, the parent a deeper call edge hangs
+//!   from;
+//! - `source S`: `source`, how a row outside the server's answer was found;
 //! - `test F`: a `testIdentity` that states only its framework;
 //! - `more {…}`: every other field, compact JSON, always last.
 use serde_json::{Map, Value};
 
 /// The tag words, in the order a string states them.
-const TAGS: [&str; 11] = [
-    "end", "doc", "start", "col", "members", "exported", "as", "parent", "path", "test", "more",
+const TAGS: [&str; 15] = [
+    "end", "doc", "start", "col", "members", "exported", "as", "parent", "path", "at", "through",
+    "via", "source", "test", "more",
 ];
 
 /// The fields a string states outside `more`.
-const STATED: [&str; 15] = [
+const STATED: [&str; 18] = [
     "line",
     "kind",
     "symbolName",
@@ -42,6 +56,9 @@ const STATED: [&str; 15] = [
     "parent",
     "parentLine",
     "path",
+    "sites",
+    "via",
+    "source",
     "testIdentity",
 ];
 
@@ -69,8 +86,21 @@ fn outline_line(fields: &Map<String, Value>, depth: usize) -> String {
     let text = |key: &str| fields.get(key).and_then(Value::as_str);
     let mut tags = Vec::new();
     let mut more = Map::new();
+    let start = number("line");
+    // The span states an end after the line; an end on the line states
+    // nothing; an end before it (no span can state one) stays a tag.
+    let span_end = match (start, number("endLine")) {
+        (Some(start), Some(end)) if end >= start => Some(end),
+        (_, Some(end)) => {
+            tags.push(format!("end {end}"));
+            None
+        }
+        (_, None) => {
+            keep(fields, "endLine", &mut more);
+            None
+        }
+    };
     for (tag, key) in [
-        ("end", "endLine"),
         ("doc", "docStartLine"),
         ("start", "startLine"),
         ("col", "column"),
@@ -112,6 +142,23 @@ fn outline_line(fields: &Map<String, Value>, depth: usize) -> String {
         Some(path) => tags.push(format!("path {path}")),
         None => keep(fields, "path", &mut more),
     }
+    match fields.get("sites").and_then(super::tags::call_sites_text) {
+        Some((positions, through)) => {
+            tags.push(format!("at {positions}"));
+            if let Some(through) = through {
+                tags.push(format!("through {through}"));
+            }
+        }
+        None => keep(fields, "sites", &mut more),
+    }
+    match fields.get("via").and_then(super::tags::place_text) {
+        Some(via) => tags.push(format!("via {via}")),
+        None => keep(fields, "via", &mut more),
+    }
+    match text("source").filter(|source| super::tags::plain_word(source)) {
+        Some(source) => tags.push(format!("source {source}")),
+        None => keep(fields, "source", &mut more),
+    }
     match fields.get("testIdentity") {
         Some(Value::Object(test))
             if test.len() == 1
@@ -138,12 +185,22 @@ fn outline_line(fields: &Map<String, Value>, depth: usize) -> String {
     let kind = text("kind").unwrap_or("-");
     let name = text("symbolName").unwrap_or("");
     let indent = "  ".repeat(depth);
-    match (tags.is_empty(), name.is_empty()) {
-        (true, _) => format!("{line}\t{indent}{kind} {name}"),
+    let body = match (tags.is_empty(), name.is_empty()) {
+        // A nameless declaration states its kind alone.
+        (true, true) => format!("{indent}{kind}"),
+        (true, false) => format!("{indent}{kind} {name}"),
         // A nameless declaration leaves no empty name slot.
-        (false, true) => format!("{line}\t{indent}{kind} ({})", tags.join(", ")),
-        (false, false) => format!("{line}\t{indent}{kind} {name} ({})", tags.join(", ")),
+        (false, true) => format!("{indent}{kind} ({})", tags.join(", ")),
+        (false, false) => format!("{indent}{kind} {name} ({})", tags.join(", ")),
+    };
+    let mut text = String::with_capacity(line.len() + 1 + body.len());
+    match (start, span_end) {
+        (Some(start), Some(end)) => {
+            crate::response::numbered::push_span(&mut text, start, end, &body);
+        }
+        _ => crate::response::numbered::push_numbered(&mut text, line, &body),
     }
+    text
 }
 
 /// Keeps `key` of `fields` (a value its tag cannot state) for `more`.
@@ -156,26 +213,34 @@ fn keep(fields: &Map<String, Value>, key: &str, more: &mut Map<String, Value>) {
 /// The row an [`outline_lines`] string states, without members, and its
 /// nesting depth; `None` for a string that is not one.
 pub fn outline_row(text: &str) -> Option<(usize, Value)> {
-    let (line, rest) = text.split_once('\t')?;
-    let line: u64 = line.parse().ok()?;
+    let (line, end, rest) = crate::response::numbered::span_row(text)?;
     let body = rest.trim_start_matches(' ');
     let indent = rest.len() - body.len();
     if indent % 2 != 0 {
         return None;
     }
-    let (kind, rest) = body.split_once(' ')?;
+    // A nameless, untagged declaration is its kind alone.
+    let (kind, rest) = body.split_once(' ').unwrap_or((body, ""));
+    if kind.is_empty() {
+        return None;
+    }
     let (name, tags) = split_tags(rest);
+    let mut through = None;
     let mut row = Map::new();
     row.insert("symbolName".into(), Value::from(name));
     if kind != "-" {
         row.insert("kind".into(), Value::from(kind));
     }
     row.insert("line".into(), Value::from(line));
+    if let Some(end) = end {
+        row.insert("endLine".into(), Value::from(end));
+    }
     for tag in tags {
         let (word, value) = tag.split_once(' ').unwrap_or((tag, ""));
         let number = || value.parse::<u64>().ok().map(Value::from);
         match word {
-            "end" => {
+            // A span states the end; a tag states only one before the line.
+            "end" if end.is_none() => {
                 row.insert("endLine".into(), number()?);
             }
             "doc" => {
@@ -212,6 +277,16 @@ pub fn outline_row(text: &str) -> Option<(usize, Value)> {
             "path" => {
                 row.insert("path".into(), Value::from(value));
             }
+            "at" => {
+                row.insert("sites".into(), super::tags::positions_of(value)?);
+            }
+            "through" => through = Some(super::tags::place_of(value)?),
+            "via" => {
+                row.insert("via".into(), super::tags::place_of(value)?);
+            }
+            "source" => {
+                row.insert("source".into(), Value::from(value));
+            }
             "test" => {
                 row.insert(
                     "testIdentity".into(),
@@ -225,6 +300,13 @@ pub fn outline_row(text: &str) -> Option<(usize, Value)> {
                 row.extend(more);
             }
             _ => return None,
+        }
+    }
+    // A call row's shared `through` belongs to each of its sites.
+    if let Some(through) = through {
+        for site in row.get_mut("sites")?.as_array_mut()? {
+            site.as_object_mut()?
+                .insert("through".into(), through.clone());
         }
     }
     Some((indent / 2, Value::Object(row)))

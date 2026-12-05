@@ -8,7 +8,7 @@
 //! the server with the most files is warmed, families ranked by file count,
 //! at most [`prewarm_capacity`]; a workspace with no supported file starts
 //! nothing.
-use super::{LspExecutionConfig, Planned, plan, prewarm_capacity, start};
+use super::{Cause, Gate, LspExecutionConfig, Planned, plan, prewarm_capacity, start, state};
 use octocode_lsp::config::detect_language_id;
 use octocode_lsp::family::family_of;
 use octocode_lsp::pool::LspClientPool;
@@ -41,6 +41,10 @@ pub fn schedule_workspace(
     root: &Path,
     starts: usize,
 ) {
+    // A waiting or closed gate walks nothing.
+    if state(execution).gate != Gate::Open {
+        return;
+    }
     let (runner, pool, paths, execution, root) = (
         handle.clone(),
         Arc::clone(pool),
@@ -50,7 +54,7 @@ pub fn schedule_workspace(
     );
     drop(handle.spawn_blocking(move || {
         for planned in workspace_plans(&root, &paths, &execution, starts) {
-            start(&runner, pool.shared(), &execution, planned);
+            start(&runner, pool.shared(), &execution, planned, Cause::Lead);
         }
     }));
 }

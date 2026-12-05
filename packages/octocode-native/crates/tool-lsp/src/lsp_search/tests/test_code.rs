@@ -57,6 +57,7 @@ async fn reference_files(test_code: Option<&str>) -> (serde_json::Value, std::pa
         found,
         TEST_BUDGET,
         &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .await;
     octocode_runtime_base::contracts::validate_output("lspSearch", &public_row(&row))

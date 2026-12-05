@@ -240,20 +240,47 @@ fn overflows(result: &LocalFetchResult) -> bool {
 }
 
 /// What the first page of a read over its page leads with
-/// ([`octocode_runtime_base::response::numbered::OUTLINE`]): a whole read,
-/// the file's outline as `view:"symbols"` gives it; a `matchString` read,
-/// every hit. The page's lines still page as before and its continuation
-/// reads on from them, so the walk reads every line once.
+/// ([`octocode_runtime_base::response::numbered::OUTLINE`]), bounded by that
+/// page: a block that takes at most half the row's share, so the page still
+/// carries the file's lines after it (line 1 of a whole read). A whole read
+/// leads with the file's outline as `view:"symbols"` gives it, else with its
+/// top-level declarations and their member counts, else with nothing (and
+/// the row offers the symbols read); a `matchString` read whose windows are
+/// wider than its hit lines (`contextLines`, `block`) leads with every hit
+/// line number under its declaration's span. Each block opens with a marker
+/// line ([`OUTLINE_MARKER`], [`TOP_LEVEL_MARKER`], [`HITS_MARKER`]), so no row
+/// of it reads as a source row. The page's lines still page as before and
+/// its continuation reads on from them, so the walk reads every line once.
 struct Lead {
     text: String,
     /// What the page states beside it: an outline's recovered-parse note, a
     /// read of several patterns' hits per pattern.
     notes: Vec<String>,
+    /// The read the row offers when no outline fits its first page.
+    symbols: Option<LocalFetchQuery>,
+}
+
+/// The marker line of a lead that is the file's whole outline.
+pub const OUTLINE_MARKER: &str = "[outline]";
+
+/// One `[hits]` row's run: the declaration span and name holding its hits
+/// (`None` outside every declaration), and the hit lines.
+type HitRun<'a> = (Option<(usize, usize, &'a str)>, Vec<usize>);
+/// The marker line of a lead that lists the file's top-level declarations.
+pub const TOP_LEVEL_MARKER: &str = "[outline: top level]";
+/// The marker line of a lead that lists a match read's hit lines.
+pub const HITS_MARKER: &str = "[hits]";
+
+#[cfg(test)]
+thread_local! {
+    /// Outlines built for a lead on this thread: a walk builds one, on its
+    /// first page.
+    pub(super) static OUTLINE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Lead {
     /// The lead of a first page cut from a whole view (no `readProgress`, no
-    /// streamed window) of the exact text.
+    /// streamed window) of the exact text, within half the row's share.
     fn of(
         q: &LocalFetchQuery,
         view: &View,
@@ -268,87 +295,143 @@ impl Lead {
         {
             return None;
         }
+        let room = octocode_runtime_base::response::page_windows::row_window(facts.window) / 2;
         match q {
             LocalFetchQuery::Content0(asked) if asked.view.is_none() && asked.limit.is_none() => {
-                Self::overview(&view.text, local_fetch_query::path(q))
+                Self::overview(q, &view.text, room)
             }
             LocalFetchQuery::ContentMatchString(_) if ext.match_windows.is_empty() => {
-                Self::hits(q, ext, source)
+                Self::hits(q, ext, source, room)
             }
             _ => None,
         }
     }
 
     /// The outline of a whole file's declarations, or of a Markdown file's
-    /// headings, when smaller than the file: plain text and data have none.
-    fn overview(text: &str, path: &str) -> Option<Self> {
-        let symbols = super::outline::declared_outline(text, path).ok()?;
-        let outline = symbols.outline.ok()?;
-        (!outline.is_empty() && outline.len() < text.len()).then(|| Self {
-            text: outline,
-            notes: symbols.warning.into_iter().collect(),
+    /// headings, when smaller than the file and within `room`; else its
+    /// top-level declarations with their member counts within `room`; else
+    /// no block, and the symbols read the row offers. Plain text and data
+    /// have none.
+    fn overview(q: &LocalFetchQuery, text: &str, room: usize) -> Option<Self> {
+        let path = local_fetch_query::path(q);
+        let symbols_read =
+            || local_fetch_query::updated(q, serde_json::json!({"view": "symbols"})).ok();
+        let fits = |block: &str| octocode_engine::json_size::string_body_units(block) <= room;
+        let block = |marker: &str, rows: &str| {
+            let mut block = String::with_capacity(marker.len() + rows.len() + 2);
+            block.push_str(marker);
+            block.push('\n');
+            block.push_str(rows);
+            block
+        };
+        // An outline of more rows than the room holds at their shortest is
+        // not rendered: a file of many declarations (a 300,000-line one)
+        // would pay its whole outline only to leave it out.
+        let rows = outline_rows(text, path);
+        if rows.is_none_or(|rows| rows.saturating_mul(min_row_units()) <= room) {
+            #[cfg(test)]
+            OUTLINE_BUILDS.with(|builds| builds.set(builds.get() + 1));
+            let symbols = super::outline::declared_outline(text, path).ok()?;
+            let outline = symbols.outline.ok()?;
+            if outline.is_empty() || outline.len() >= text.len() {
+                return None;
+            }
+            let whole = block(OUTLINE_MARKER, &outline);
+            if fits(&whole) {
+                return Some(Self {
+                    text: whole,
+                    notes: symbols.warning.into_iter().collect(),
+                    symbols: None,
+                });
+            }
+        }
+        rows?;
+        let top = top_level_outline(text, path)
+            .map(|rows| block(TOP_LEVEL_MARKER, &rows))
+            .filter(|top| fits(top))
+            .unwrap_or_default();
+        Some(Self {
+            text: top,
+            notes: Vec::new(),
+            symbols: symbols_read(),
         })
     }
 
-    /// Every hit line of a match read, one row each (`N\t<line>`), each run
-    /// of hits inside one declaration behind its head row (`S-E\t<head>`,
-    /// as the symbols view states a declaration; a hit on that head is that
-    /// row), and, for several patterns, the hit lines of each.
+    /// Every hit line number of a match read whose windows are wider than
+    /// its hit lines, each run of hits inside one declaration behind its
+    /// span and name (`S-E name: a, b`), when the block fits `room`, and,
+    /// for several patterns, the hit lines of each. A read with no context
+    /// and no block has none: its windows are its hit lines.
     fn hits(
         q: &LocalFetchQuery,
         ext: &super::extraction::Extraction,
         source: &Source<'_>,
+        room: usize,
     ) -> Option<Self> {
         let hits = &ext.matched_lines;
-        if hits.is_empty() {
+        let context = local_fetch_query::context_lines(q);
+        if hits.is_empty()
+            || (context.before == 0 && context.after == 0 && !local_fetch_query::block(q))
+        {
             return None;
         }
         let path = local_fetch_query::path(q);
         let text: &str = &source.text;
-        let records: Vec<&str> = text.split_inclusive('\n').collect();
         // A source whose parse is estimated past the memory budget is not
         // parsed for its declarations, as its outline is not: its hits
         // stand alone.
-        let parsable = octocode_syntax::structural::parse_cost(text.as_bytes())
-            <= octocode_syntax::structural::parse_budget();
+        let parsable = !text.is_empty()
+            && octocode_syntax::structural::parse_cost(text.as_bytes())
+                <= octocode_syntax::structural::parse_budget();
         let declared = parsable
             .then(|| crate::declarations::all_declarations(text, path))
             .flatten()
             .unwrap_or_default();
-        let mut index = String::new();
-        let mut row = |gutter: String, line: usize| {
-            let record = records.get(line.wrapping_sub(1)).copied().unwrap_or("");
-            index.push_str(&gutter);
-            index.push(octocode_runtime_base::response::numbered::SEPARATOR);
-            index.push_str(record);
-            if !record.ends_with('\n') {
-                index.push('\n');
-            }
-        };
-        let mut heading: Option<(usize, usize)> = None;
+        // Each run of hits inside one declaration is a span row with its
+        // hits as the tag, `S-E:name (hits a, b)`; a run outside any is
+        // `F:(hits a, b)`: the outline rows' grammar, never a context row's.
+        let mut runs: Vec<HitRun<'_>> = Vec::new();
         for &hit in hits {
-            let declaration = crate::declarations::innermost(&declared, hit)
-                .filter(|declaration| declaration.end > declaration.line);
-            match declaration {
-                Some(declaration) => {
-                    let span = (declaration.line, declaration.end);
-                    if heading != Some(span) {
-                        heading = Some(span);
-                        row(format!("{}-{}", span.0, span.1), span.0);
-                    }
-                    if hit != span.0 {
-                        row(hit.to_string(), hit);
-                    }
+            let span = crate::declarations::innermost(&declared, hit)
+                .filter(|declaration| declaration.end > declaration.line)
+                .map(|declaration| (declaration.line, declaration.end, declaration.name.as_str()));
+            match runs.last_mut() {
+                Some((open, lines))
+                    if open.map(|(line, end, _)| (line, end))
+                        == span.map(|(line, end, _)| (line, end)) =>
+                {
+                    lines.push(hit);
                 }
-                None => {
-                    heading = None;
-                    row(hit.to_string(), hit);
-                }
+                _ => runs.push((span, vec![hit])),
             }
         }
-        Some(Self {
+        let mut index = String::from(HITS_MARKER);
+        index.push('\n');
+        for (span, lines) in &runs {
+            let listed = lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            match span {
+                Some((line, end, name)) => octocode_runtime_base::response::numbered::push_span(
+                    &mut index,
+                    *line,
+                    *end,
+                    &format!("{name} (hits {listed})"),
+                ),
+                None => octocode_runtime_base::response::numbered::push_numbered(
+                    &mut index,
+                    lines[0],
+                    &format!("(hits {listed})"),
+                ),
+            }
+            index.push('\n');
+        }
+        (octocode_engine::json_size::string_body_units(&index) <= room).then(|| Self {
             text: index,
             notes: Self::per_pattern(q, ext, source).into_iter().collect(),
+            symbols: None,
         })
     }
 
@@ -391,15 +474,113 @@ impl Lead {
         ))
     }
 
-    /// Lead `page` with this text, and state its notes.
+    /// Lead `page` with this text, and state its notes; with no text, offer
+    /// the symbols read in its place.
     fn lead(&self, page: &mut LocalFetchResult) {
-        page.outline = Some(self.text.clone());
+        if !self.text.is_empty() {
+            page.outline = Some(self.text.clone());
+        }
         for note in &self.notes {
             if !page.warnings.contains(note) {
                 page.warnings.push(note.clone());
             }
         }
+        if let Some(symbols) = &self.symbols {
+            let next = page.next.get_or_insert_with(NextCalls::default);
+            if next.read.is_none() {
+                next.read = Some(FetchCall::needed(symbols.clone()));
+            }
+        }
     }
+}
+
+/// The fewest response chars one outline row takes: a one-digit gutter
+/// ([`numbered::gutter_units`]), one character and its line break, the break
+/// escaped.
+///
+/// [`numbered::gutter_units`]: octocode_runtime_base::response::numbered::gutter_units
+fn min_row_units() -> usize {
+    octocode_runtime_base::response::numbered::gutter_units(1) + 1 + 2
+}
+
+/// The rows `text`'s outline has at least: its declarations' distinct name
+/// lines (a Markdown file: its headings); `None` when no declaration
+/// document reads it, or its parse is estimated past the memory budget.
+fn outline_rows(text: &str, path: &str) -> Option<usize> {
+    if octocode_syntax::structural::parse_cost(text.as_bytes())
+        > octocode_syntax::structural::parse_budget()
+    {
+        return None;
+    }
+    match crate::declarations::file_document(text, path) {
+        Some(document) => {
+            let mut lines: Vec<u32> = document
+                .declarations
+                .iter()
+                .map(|declaration| declaration.selection_range.start.line)
+                .collect();
+            lines.sort_unstable();
+            lines.dedup();
+            Some(lines.len())
+        }
+        None => super::sections::sections(text, path).map(|sections| sections.len()),
+    }
+}
+
+/// The top-level declarations of `text` (a Markdown file: its outermost
+/// headings), one outline row each, `S-E:<kind> <name>`
+/// ([`numbered::push_span`]), with ` (members N)` for a declaration that
+/// holds N declarations: the rows of the outline's first level. `None` when
+/// the file has no declaration document.
+///
+/// [`numbered::push_span`]: octocode_runtime_base::response::numbered::push_span
+fn top_level_outline(text: &str, path: &str) -> Option<String> {
+    use octocode_runtime_base::response::numbered::push_span;
+    use std::fmt::Write as _;
+    let mut rows = String::new();
+    if let Some(document) = crate::declarations::file_document(text, path) {
+        let mut members = std::collections::HashMap::<&str, usize>::new();
+        for declaration in &document.declarations {
+            if let Some(parent) = declaration.parent.as_deref() {
+                *members.entry(parent).or_default() += 1;
+            }
+        }
+        for declaration in document.declarations.iter().filter(|d| d.parent.is_none()) {
+            let declared = crate::declarations::Declared::of(declaration);
+            push_span(
+                &mut rows,
+                declared.line,
+                declared.end,
+                &format!("{} {}", declaration.kind, declaration.name),
+            );
+            if let Some(count) = members.get(declaration.id.as_str()) {
+                let _ = write!(rows, " (members {count})");
+            }
+            rows.push('\n');
+        }
+    } else {
+        let sections = super::sections::sections(text, path)?;
+        let top = sections.iter().map(|section| section.level).min()?;
+        for section in sections.iter().filter(|section| section.level == top) {
+            let count = sections
+                .iter()
+                .filter(|inner| {
+                    inner.level > top && section.line < inner.line && inner.line <= section.end
+                })
+                .count();
+            push_span(
+                &mut rows,
+                section.line,
+                section.end,
+                &format!("{} {}", "#".repeat(top), section.name),
+            );
+            if count > 0 {
+                let _ = write!(rows, " (members {count})");
+            }
+            rows.push('\n');
+        }
+    }
+    (!rows.is_empty()).then_some(rows)
 }
 
 /// The smaller fill a line page of several lines is cut to when its row, as

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { passPath, runPath } from './lib.mjs';
-import { plan, preflight, runAll, session } from './run.mjs';
+import { pinVersion, plan, preflight, runAll, session, timingNote } from './run.mjs';
 import { roundIn, scratch } from './testing.mjs';
 
 const twoBuilds = dir => ({
@@ -150,7 +150,7 @@ console.log(JSON.stringify({ type: 'result', result: 'follow-up', num_turns: 2, 
     fs.mkdirSync(manifest.neutralCwd, { recursive: true });
     const tasks = plan(manifest);
     const lines = [];
-    const context = { host, token: 't', ghReal: '/real/gh', jobs: 3, log: line => lines.push(line) };
+    const context = { host, token: 't', ghReal: '/real/gh', jobs: 3, profiles: { tool: 'debug' }, log: line => lines.push(line) };
     assert.equal(await runAll(manifest, tasks, context), 0);
     assert.equal(lines.length, tasks.length);
     // The test round's scratch folder is the test folder itself: only what the runs put there must be gone.
@@ -165,6 +165,8 @@ console.log(JSON.stringify({ type: 'result', result: 'follow-up', num_turns: 2, 
       assert.equal(stored.result.total_cost_usd, 0.01);
       assert.deepEqual(stored.laterResults.map(later => later.result), ['follow-up']);
       if (manifest.arms[task.arm].kind === 'mcp') assert.ok(stored.home.startsWith(manifest.scratch) && !fs.existsSync(stored.home));
+      // A debug pin's run is made and kept; its timing is marked not comparable.
+      assert.equal(stored.timingComparable, task.arm === 'tool' ? false : undefined, task.arm);
     }
     const kept = runPath(manifest, 1, 's', 'Q1', 'tool');
     fs.writeFileSync(path.join(kept, 'answer.md'), 'stored answer');
@@ -172,6 +174,28 @@ console.log(JSON.stringify({ type: 'result', result: 'follow-up', num_turns: 2, 
     assert.equal(await runAll(manifest, tasks, context), 0);
     assert.ok(lines.every(line => line.endsWith(' skip')));
     assert.equal(fs.readFileSync(path.join(kept, 'answer.md'), 'utf8'), 'stored answer');
+  } finally {
+    cleanup();
+  }
+});
+
+test('a pin names its build profile; a debug pin marks the round timing not comparable', () => {
+  const { dir, cleanup } = scratch('profile');
+  try {
+    // A pin answers `--version --json` with its profile; an older one prints its text line there too,
+    // and is told by its bytes (a debug build carries the checks only debug assertions keep).
+    const pin = (name, profile, body = '') => {
+      const file = path.join(dir, name);
+      const json = profile ? `[ "$2" = "--json" ] && echo '{"name":"octocode-mcp","version":"20.0.0+34c4043c","profile":"${profile}"}' && exit 0\n` : '';
+      fs.writeFileSync(file, `#!/bin/sh\n${json}echo "octocode-mcp 20.0.0+34c4043c"\n${body}`, { mode: 0o755 });
+      return file;
+    };
+    assert.deepEqual(pinVersion(pin('release-bin', 'release')), { text: 'octocode-mcp 20.0.0+34c4043c', profile: 'release' });
+    assert.deepEqual(pinVersion(pin('debug-bin', 'debug')), { text: 'octocode-mcp 20.0.0+34c4043c', profile: 'debug' });
+    assert.equal(pinVersion(pin('old-release-bin')).profile, 'release');
+    assert.equal(pinVersion(pin('old-debug-bin', undefined, '# unsafe precondition(s) violated\n')).profile, 'debug');
+    assert.equal(timingNote({ base: 'release', cand: 'release' }), undefined);
+    assert.match(timingNote({ base: 'release', cand: 'debug' }), /not comparable.*cand.*debug/);
   } finally {
     cleanup();
   }

@@ -22,6 +22,8 @@ pub(in crate::source_capture) struct Store<'a> {
     root: PathBuf,
     ttl: Duration,
     paths: &'a PathPolicy,
+    /// The captures' byte budget, held at each write ([`Self::save_bytes`]).
+    budget: u64,
 }
 
 impl<'a> Store<'a> {
@@ -54,6 +56,8 @@ impl<'a> Store<'a> {
             // `expiresAt`; the daily cache sweep removes captures older.
             dispatcher.limits().capture_ttl,
             dispatcher.paths(),
+            // One store's disk budget, as every cache store has.
+            octocode_runtime_base::cache::CacheConfig::derived().disk_bytes,
         )
     }
 
@@ -61,6 +65,7 @@ impl<'a> Store<'a> {
         root: PathBuf,
         ttl: Duration,
         paths: &'a PathPolicy,
+        budget: u64,
     ) -> Result<Self, ClassificationError> {
         // The policy judges the directory itself, so it must exist: an
         // allowed root's missing parents are not inside that root.
@@ -79,7 +84,12 @@ impl<'a> Store<'a> {
             )
         })?;
         paths.validate(&root).map_err(outside)?;
-        Ok(Self { root, ttl, paths })
+        Ok(Self {
+            root,
+            ttl,
+            paths,
+            budget,
+        })
     }
 
     /// Save the selection immutably and build its state, provenance and
@@ -157,6 +167,9 @@ impl<'a> Store<'a> {
         };
         octocode_io::atomic::create_private_dir_all(&directory).map_err(unsaved)?;
         octocode_io::atomic::write_atomic(&file, bytes, false).map_err(unsaved)?;
+        // The captures' byte budget holds at each write, not only at the
+        // daily sweep: the oldest captures go first, never this one.
+        octocode_runtime_base::cache::cap_entries(&self.root, self.budget, Some(&directory));
         let readable = self.paths.validate_read(&file).map_err(|_| {
             ClassificationError::new(
                 ErrorCode::ClassificationContextUnavailable,

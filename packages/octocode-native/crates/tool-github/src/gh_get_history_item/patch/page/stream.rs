@@ -131,19 +131,17 @@ impl PatchStream<'_> {
     }
 }
 
-/// A changed file shown without its patch says why (`patchUnavailable`).
-/// A patch GitHub did not send (too large, binary, omitted) leaves the row
-/// partial. The diff is gone, but a file whose source a read reaches
-/// (`source_readable_without_patch`) leads to that read, so the limit is
-/// not terminal; a binary file's is. A credential file's patch the path
-/// policy withheld is the whole served answer for it: its path, status and
-/// counts are shown and nothing is missing that a read could add.
+/// A changed file shown without its patch says why (`patchUnavailable`):
+/// that reason is the gap, and the row holding the file states it as its
+/// declared partial reason (`exit::state_patch_gaps`). The diff is gone,
+/// but a file whose source a read reaches (`source_readable_without_patch`)
+/// leads to that read, so the limit is not terminal; a binary file's is. A
+/// credential file's patch the path policy withheld is the whole served
+/// answer for it: its path, status and counts are shown and nothing is
+/// missing that a read could add.
 pub(super) fn mark_patchless(row: &mut Value, file: &Value, reason: &'static str) {
-    if reason != WITHHELD {
-        octocode_runtime_base::response::paging::set_partial(row, true);
-        if !source_readable_without_patch(file) {
-            octocode_runtime_base::response::paging::set_terminal(row);
-        }
+    if reason != WITHHELD && !source_readable_without_patch(file) {
+        octocode_runtime_base::response::paging::set_terminal(row);
     }
     row["patchUnavailable"] = json!(reason);
 }

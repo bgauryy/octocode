@@ -564,13 +564,22 @@ impl Query<'_> {
         // What the ranking counts is one static fact of the walk: stated once,
         // in `rankBy` and `testEdges`, with the first page (a fresh request's
         // `edges` and defaulted `confidence` are dropped as echoes of its
-        // query), never repeated by the pages after it.
+        // query), never repeated by the pages after it. The default ranking
+        // of the kind asked is the output description's: not restated.
         let mut extra = Map::new();
         if first_page(self.options) {
-            extra.insert(
-                "rankBy".into(),
-                json!(ranking(&filter, direction, self.flags.rank_by)),
-            );
+            let ranked = ranking(&filter, direction, self.flags.rank_by);
+            let default = if natural == EdgeKind::Calls {
+                format!(
+                    "fanIn of calls (confidence {})",
+                    super::flags::DEFAULT_CONFIDENCE.as_str()
+                )
+            } else {
+                "fanIn of imports".to_owned()
+            };
+            if ranked != default {
+                extra.insert("rankBy".into(), json!(ranked));
+            }
             extra.insert("testEdges".into(), json!("excluded"));
         }
         Ok(run_page(self.options, self.g, extra, page))

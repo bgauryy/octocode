@@ -5348,7 +5348,6 @@
     "normalized": {
       "queries": [
         {
-          "page": 1,
           "operation": "syntaxTree",
           "namedOnly": false,
           "path": "src/cache.ts"
@@ -5379,7 +5378,6 @@
       "queries": [
         {
           "path": "src",
-          "page": 1,
           "operation": "symbols",
           "symbolFilter": {
             "terms": [

@@ -33,14 +33,11 @@ async fn a_credential_named_github_image_is_withheld_before_any_fetch() {
             "query":{"owner":"octo","repo":"demo","path":file}});
         query
     };
-    for allow in ["withhold", "allow"] {
+    {
         let runtime = runtime(
             &workspace,
             &server,
-            &[
-                ("GITHUB_API_URL", format!("{}/api/v3", github.uri())),
-                ("OCTOCODE_CREDENTIAL_FILES", allow.to_owned()),
-            ],
+            &[("GITHUB_API_URL", format!("{}/api/v3", github.uri()))],
         );
         for file in [".Env.Prod", "KEY.PEM", "a/.ssh/config", "server.pem"] {
             let out = clasify(&runtime, vec![image(file), image("photo.png")]).await;

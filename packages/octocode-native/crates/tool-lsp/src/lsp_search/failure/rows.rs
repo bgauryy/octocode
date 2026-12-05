@@ -264,6 +264,11 @@ pub(in super::super) fn stamp_coverage(row: &mut Value) {
         "error"
     } else if row.get("isPartial").and_then(Value::as_bool) == Some(true)
         || row.pointer("/coverage/reason").is_some()
+        // A scan that did not complete has windows left or failed.
+        || matches!(
+            row.pointer("/coverage/importerScan").and_then(Value::as_str),
+            Some("capped" | "failed")
+        )
     {
         "partial"
     } else {

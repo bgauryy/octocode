@@ -1,54 +1,44 @@
 ---
 status: Proposed
-question: <What product and first-version outcome does the user need?>
+question: <What outcome does the user need?>
 ---
 
 # PRD: <name>
 
-<One paragraph: intended product, users, outcome and whether the direction is provisional.>
+Use concise entries for a bounded project. Add optional RFC sections only for real decisions; split detailed design/execution only when needed. Remove template instructions after filling.
 
 ## Summary
-<What the user will be able to do, why it matters, and the proposed first-version scope.>
-
-## Problem and context
-<Current behavior or workaround; source of the request; user, detected and assumed facts kept distinct.>
-
-## Goals and scope
-<Observable outcomes, constraints, exclusions, target platforms/devices, and what success does not require.>
-
-## Prerequisites
-| ID | Required condition | Check | Owner |
-|---|---|---|---|
-
-## Entities and flows
-<Actors, data, permissions and critical journeys: entry → action → result → recovery. No invented current implementation.>
+<Users, problem, outcome, target/platform, constraints and exclusions. Distinguish supplied facts from assumptions; cite the request/context.>
 
 ## Features
 | ID | Priority | Consumer | Before → After | Example input → Outcome | Accepted by |
 |---|---|---|---|---|---|
 
 ## Proposed design
-<Product behavior and boundaries per feature. Link detailed implementation design when it exists; identify unresolved technical choices rather than pretending the stack is settled.>
+<Feature-linked journeys, data/interfaces, success and recovery; relevant first-run, return, cancel and exit paths. For UI: layout, tokens and applicable states/accessibility; for services or terminals: their lifecycle/interaction contract. Preserve brand inputs. Split design only if its detail warrants it.>
 
-## Decisions and reasoning
-<For each real choice, use D IDs: choice, evidence, rationale, rejected alternative and what would reverse it. Separate owner preferences from researched facts.>
+<Chosen base/ref, feature coverage and gaps, source-backed practices and effects. Link each adopted practice to an observable check. Compare alternatives for open choices; a fixed compatible choice needs no invented runner-up.>
 
 ## Tasks and rollout
-<Initially proposed; before implementation approval, fill inspected/planned locations and dependencies. Keep executable commands in the generation plan.>
-
 | ID | What to make | Where | Serves | Depends on | Done when |
 |---|---|---|---|---|---|
 
-<State the earliest usable end-to-end slice, validation and local handoff. Deployment, migration or rollback steps apply only when in scope; generating a project does not authorize publishing it.>
+<Prerequisites, first usable slice and ordered commands: creation, resolved dependencies, setup/env, checks and local run. Add P IDs in a Prerequisites section when tasks depend on them. Keep commands here or link the separate plan; do not duplicate. No publishing unless requested.>
 
 ## Validation and success
-| ID | Accepts | Given | When | Then (observable outcome) |
-|---|---|---|---|---|
+| ID | Accepts | Given | When | Then (observable outcome) | Evidence / Status |
+|---|---|---|---|---|---|
 
-<Add meaningful quality constraints and their evidence. Keep measurements separate from targets and estimates.>
+| Quality check | Exact command / Scope | Evidence / Status |
+|---|---|---|
+
+<Include applicable lint, format, types, tests, artifact/runtime and UI checks. Explain omitted gates; do not invent a build for directly executed source. Results distinguish passed, failed and not run, with build/target identity.>
 
 ## Open questions
-<Blocking (Q1): question, consequence, deciding evidence and owner. Non-blocking (Q2): execution detail, owner and resolution trigger. Use None. only when no questions remain.>
+<Blocking (Q1): question, consequence, deciding evidence and owner. Non-blocking (Q2): detail, owner and resolution trigger. Use None. only when none remain.>
+
+## Approval
+<Record existing authorization or the user's approval of the concrete scope and effects; then set Accepted. Set Implemented only after required acceptance and quality checks pass.>
 
 ## Sources
-<Links to the recorded user request/context, inspected code/docs and measurements cited above. List each cited source once.>
+<Recorded request/context and inspected source links with relevant ref/version. Store short findings here; use context/ for attachments or substantial evidence. List each cited source once.>

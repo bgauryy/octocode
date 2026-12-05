@@ -23,7 +23,10 @@ use projection::annotate_rows;
 pub(super) use projection::order_files;
 pub(crate) use relevance::WordCounts;
 #[cfg(test)]
-pub(super) use relevance::{forget_counts_under, fresh_counts_on_this_thread};
+pub(super) use relevance::{
+    forget_counts_under, fresh_counts_on_this_thread, hashed_candidates_on_this_thread,
+    saved_counts_written,
+};
 #[cfg(test)]
 pub(super) use scanned::scan;
 #[cfg(test)]

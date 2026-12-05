@@ -3,6 +3,8 @@
 mod cut;
 mod files;
 mod fit;
+mod folder_counts;
+mod joined;
 mod listing;
 mod memo;
 mod probe;

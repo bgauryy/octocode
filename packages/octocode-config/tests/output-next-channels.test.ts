@@ -35,7 +35,8 @@ describe('output reference next channels (pkg-13)', () => {
 
   it("says what clasify's read lead reads", () => {
     const output = at(tool('clasify'), 'output');
-    expect(output['next.read']).toMatch(/deciding lines/);
+    expect(output['next.read']).toMatch(/the parts judged yes/);
+    expect(output['next.readUnsettled']).toMatch(/unsettled parts \(noul 0\.3-0\.7\)/);
     expect(output['next.confirm']).toMatch(/maxRequests raised to its requestsCeiling/);
     expect(Object.keys(output).filter(key => key.startsWith('next.'))).toEqual([
       'next.nextPage',
@@ -43,6 +44,7 @@ describe('output reference next channels (pkg-13)', () => {
       'next.details',
       'next.confirm',
       'next.read',
+      'next.readUnsettled',
       'next.retry',
       'next.restart',
     ]);

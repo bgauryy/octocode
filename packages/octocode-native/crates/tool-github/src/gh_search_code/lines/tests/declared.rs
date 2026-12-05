@@ -170,18 +170,20 @@ fn the_row_states_declarations_line_first_before_its_hits() {
     let served = data["files"][0]["declarations"][0]
         .as_str()
         .unwrap_or_else(|| panic!("an outline string: {data:?}"));
-    let (line, rest) = served
-        .split_once(octocode_runtime_base::response::numbered::SEPARATOR)
-        .expect("line first");
-    assert_eq!(line, declared[0].line.to_string());
+    // `<line>-<end>:<kind>`: the span every outline row states.
+    let (start, end, rest) =
+        octocode_runtime_base::response::numbered::span_row(served).expect("line first");
+    assert_eq!(start.to_string(), declared[0].line.to_string());
     // Its name is on the hit line the row lists: the entry states the
     // declaration's kind and lines alone.
     assert!(!rest.contains(&declared[0].name), "{served}");
     assert!(rest.starts_with(&declared[0].kind), "{served}");
-    assert!(
-        rest.ends_with(&format!("(end {})", declared[0].end_line)),
+    assert_eq!(
+        end.map(|end| end.to_string()),
+        Some(declared[0].end_line.to_string()),
         "{served}"
     );
+    assert!(!rest.contains("(end "), "{served}");
     // Declarations qualify listed lines: a pick that keeps the lines keeps
     // them, and a pick without `matches` lists none.
     assert_eq!(
@@ -324,10 +326,8 @@ fn a_declaration_never_repeats_a_line_its_row_lists() {
             .into_iter()
             .flatten()
             .filter_map(|entry| {
-                let (line, text) = entry
-                    .as_str()?
-                    .split_once(octocode_runtime_base::response::numbered::SEPARATOR)?;
-                Some((line.parse::<u64>().ok()?, text.to_owned()))
+                let row = octocode_runtime_base::response::numbered::numbered_row(entry.as_str()?)?;
+                Some((row.line, row.text.to_owned()))
             })
             .collect::<std::collections::BTreeMap<_, _>>();
         let stated = row["declarations"]
@@ -401,7 +401,9 @@ fn declarations_sharing_a_listed_line_keep_their_names() {
         kind: "macro".to_owned(),
         name: name.to_owned(),
     };
-    let lines = ["10\tmacro_rules! { a; b }".to_owned()];
+    let lines = [octocode_runtime_base::response::numbered::fixture_rows(
+        "10\tmacro_rules! { a; b }",
+    )];
     let rows = declared_rows(&[entry("a"), entry("b")], &lines);
     let names = rows
         .iter()
@@ -413,6 +415,11 @@ fn declarations_sharing_a_listed_line_keep_their_names() {
     assert_eq!(alone[0]["kind"], "macro", "{alone:?}");
     assert_eq!(alone[0]["endLine"], 40, "{alone:?}");
     // Not listed: named.
-    let unlisted = declared_rows(&[entry("a")], &["11\tother".to_owned()]);
+    let unlisted = declared_rows(
+        &[entry("a")],
+        &[octocode_runtime_base::response::numbered::fixture_rows(
+            "11\tother",
+        )],
+    );
     assert_eq!(unlisted[0]["symbolName"], "a", "{unlisted:?}");
 }

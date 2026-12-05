@@ -35,6 +35,11 @@ pub(super) struct WalkLeft<'a> {
     pub(super) root: std::path::PathBuf,
     /// Pruned directories, root-relative, in walk order, by walk position.
     pub(super) pruned: std::sync::Mutex<Vec<(u32, String)>>,
+    /// The root's own directories this walk entered, by the walk position
+    /// it entered each at: the walk is depth-first in name order, so the
+    /// entries between two of them are the first one's subtree
+    /// ([`Uncovered::subtrees`]).
+    tops: std::sync::Mutex<Vec<(u32, String)>>,
 }
 
 /// One entry the path policy withheld from a listing walk.
@@ -104,6 +109,7 @@ impl<'a> WalkLeft<'a> {
             hidden: std::sync::Mutex::default(),
             root: root.to_path_buf(),
             pruned: std::sync::Mutex::default(),
+            tops: std::sync::Mutex::default(),
         }
     }
 
@@ -200,6 +206,11 @@ impl<'a> WalkLeft<'a> {
         file_type: Option<std::fs::FileType>,
         visit: octocode_engine::search::fs_query::Visit,
     ) -> bool {
+        // The listed directory is the listing, never a path it skipped: a
+        // dot directory named as the path is listed whatever the dot rule.
+        if path == self.root {
+            return true;
+        }
         let dot = path
             .file_name()
             .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."));
@@ -222,14 +233,28 @@ impl<'a> WalkLeft<'a> {
             return false;
         }
         if dot && !policy.show_hidden {
+            // A dot file the name filters could not have listed is no path
+            // this listing skipped; a dot directory may hold matches.
             if let Some(position) = fresh
                 && !self.excludes(path, file_type)
+                && policy.probe.could_list(path)
             {
                 self.count_hidden(position, path, file_type);
             }
             return true;
         }
-        !self.prunes(path, file_type, visit)
+        let walked = !self.prunes(path, file_type, visit);
+        if walked
+            && let Some(position) = fresh
+            && path.parent() == Some(self.root.as_path())
+            && file_type.map_or_else(|| path.is_dir(), |kind| kind.is_dir())
+        {
+            self.tops
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((position, octocode_tools_shared::display_name(path)));
+        }
+        walked
     }
 
     pub(super) fn count_hidden(
@@ -329,7 +354,14 @@ impl<'a> WalkLeft<'a> {
             withheld.record(&entry.path);
             withheld_named += usize::from(entry.named);
         }
+        let subtrees = subtrees(
+            self.tops
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            through,
+        );
         Uncovered {
+            subtrees,
             ignored,
             withheld,
             withheld_named,
@@ -355,6 +387,26 @@ impl<'a> WalkLeft<'a> {
     }
 }
 
+/// The entries this walk read under each of `tops` (the root's directories,
+/// by the walk position it entered each at), through walk position
+/// `through`: up to the next one's start, the last one up to `through`.
+/// Largest first.
+fn subtrees(mut tops: Vec<(u32, String)>, through: u32) -> Vec<(String, usize)> {
+    tops.sort_by_key(|(position, _)| *position);
+    let ends = tops
+        .iter()
+        .skip(1)
+        .map(|(position, _)| *position)
+        .chain(std::iter::once(through.saturating_add(1)));
+    let mut sized = tops
+        .iter()
+        .zip(ends)
+        .map(|((start, name), end)| (name.clone(), end.saturating_sub(*start) as usize))
+        .collect::<Vec<_>>();
+    sized.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    sized
+}
+
 /// What one listing walk's policy callback ([`WalkLeft::admit`]) decides
 /// by: the filters a withheld entry is weighed against, and the hidden and
 /// filtered flags.
@@ -369,24 +421,27 @@ impl WalkMeta {
     /// out of `root`, the ignored, hidden and default-pruned entries (their
     /// names stay out of the listing, but their absence is not silent), what
     /// the path policy withheld and the entries it could not read. One
-    /// counted entry per cause and rule, its first path named; `sampled` too when the
-    /// walk stopped before its end. A resumed walk (`walkOffset`) states the
-    /// entries it read. The summary counts the rows `pagination.total` counts:
-    /// every ranked row when the count is `complete` (`whole`), else this
-    /// window's.
+    /// counted entry per cause and rule at the deepest directory holding its
+    /// paths (withheld entries too: [`grouped_by_rule`]); `sampled` too when
+    /// the walk stopped before its end. An ignored dot entry a walk without
+    /// `includeHidden` (`show_hidden`) skipped is `hidden-ignored`: lifting
+    /// either flag alone does not list it. A resumed walk (`walkOffset`)
+    /// states the entries it read. The summary counts the rows
+    /// `pagination.total` counts: every ranked row when the count is
+    /// `complete` (`whole`), else this window's.
     pub(super) fn disclose(
         &self,
         out: &mut Value,
         root: &std::path::Path,
-        whole: bool,
+        (whole, show_hidden): (bool, bool),
     ) -> Result<(), ToolError> {
-        use octocode_contract_types::SkippedPathCause::{Hidden, Ignored};
+        use octocode_contract_types::SkippedPathCause::{Hidden, HiddenIgnored, Ignored};
         use octocode_tools_shared::leads::skipped::{self, under};
         let tally = self.ranked.filter(|_| whole).unwrap_or(self.window);
         out["summary"] = json!({"fileCount": tally.files, "dirCount": tally.dirs});
-        // A walk that read no sizes (a view that shows only names) counts no
-        // bytes.
-        if !self.names_only {
+        // A walk that read no sizes (a view that shows only names), or that
+        // listed no file, knows no bytes: it states none rather than 0.
+        if !self.names_only && tally.files > 0 {
             out["summary"]["bytes"] = json!(tally.bytes);
         }
         if let Some(window) = &self.test_code {
@@ -402,7 +457,19 @@ impl WalkMeta {
             }
         }
         let left = &self.uncovered;
-        let walked = under(root, Ignored, &left.ignored)
+        let (dot_ignored, ignored): (Vec<&String>, Vec<&String>) =
+            left.ignored.iter().partition(|entry| {
+                !show_hidden
+                    && entry
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|name| {
+                            octocode_engine::search::walk::is_hidden_name(name.as_ref())
+                        })
+            });
+        let walked = under(root, Ignored, ignored)
+            .chain(under(root, HiddenIgnored, dot_ignored))
             .chain(under(root, Hidden, &left.hidden))
             .chain(skipped::default_excluded(
                 root,
@@ -416,8 +483,41 @@ impl WalkMeta {
             ));
         let incomplete = self.was_capped || self.time_cut.is_some();
         if let Some(paths) = skipped::skipped_paths(walked, false, incomplete)? {
-            out["skippedPaths"] = serde_json::to_value(paths).unwrap_or_default();
+            out["skippedPaths"] = serde_json::to_value(grouped_by_rule(paths)).unwrap_or_default();
         }
         Ok(())
     }
+}
+
+/// `paths` with the withheld entries of one rule as one counted entry at the
+/// deepest directory holding them all, as every other cause is: credential
+/// files in a hundred directories are one fact of the listing, never a
+/// hundred entries ahead of the rows it was asked for. A narrower listing
+/// names narrower directories.
+fn grouped_by_rule(
+    mut paths: octocode_contract_types::SkippedPaths,
+) -> octocode_contract_types::SkippedPaths {
+    use octocode_contract_types::{SkippedPath, SkippedPathCause::Withheld};
+    let mut grouped: Vec<SkippedPath> = Vec::with_capacity(paths.entries.len());
+    for entry in paths.entries.drain(..) {
+        let held = grouped.iter_mut().find(|group| {
+            entry.cause == Withheld && group.cause == Withheld && group.reason == entry.reason
+        });
+        let Some(group) = held else {
+            grouped.push(entry);
+            continue;
+        };
+        let shared = std::path::Path::new(group.path.as_str())
+            .components()
+            .zip(std::path::Path::new(entry.path.as_str()).components())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a)
+            .collect::<std::path::PathBuf>();
+        if let Ok(shared) = shared.to_string_lossy().into_owned().try_into() {
+            group.path = shared;
+        }
+        group.count = Some(group.count.unwrap_or(1) + entry.count.unwrap_or(1));
+    }
+    paths.entries = grouped;
+    paths
 }

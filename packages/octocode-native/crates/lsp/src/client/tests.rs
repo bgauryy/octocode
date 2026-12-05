@@ -10,6 +10,8 @@ mod memory_cap;
 mod open_document_set;
 mod open_readiness;
 mod parse_waits;
+#[cfg(unix)]
+mod prewarm_launch;
 #[cfg(any(unix, windows))]
 mod process_environment;
 mod process_lifecycle;

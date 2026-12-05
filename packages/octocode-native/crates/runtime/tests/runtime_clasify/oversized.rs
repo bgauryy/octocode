@@ -1,9 +1,11 @@
 //! A text `source` larger than the provider's windows is answered by one
-//! `evaluate` row: it is judged in sections, each question on every section,
-//! and the row holds one answer per question with the deciding section's
-//! lines, the coverage, and a read of the deciding lines.
+//! `evaluate` row: it is judged in units packed into requests that fit the
+//! windows, each question on every unit, and the row holds one answer per
+//! question with the deciding unit's lines, the coverage, and a read of the
+//! units judged yes. No request is larger than the window: a source is
+//! never uploaded whole to be refused.
 
-use super::{clasify, noul};
+use super::{clasify, noul, question_text};
 use crate::support::{Workspace, clasify_runtime};
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
@@ -24,8 +26,9 @@ fn tokens(bytes: usize) -> usize {
     (bytes * crate::support::WINDOW_TOKENS).div_ceil(WINDOW_BYTES)
 }
 
-/// Refuses a body over [`WINDOW_BYTES`] in any window; else answers from the
-/// section's own target: yes and the second label where it holds [`PLANTED`].
+/// Refuses a body over [`WINDOW_BYTES`] in any window; else answers each
+/// question from the unit it names: yes and the second label where it holds
+/// [`PLANTED`].
 async fn windowed() -> MockServer {
     let server = MockServer::builder().start().await;
     Mock::given(method("POST"))
@@ -36,13 +39,12 @@ async fn windowed() -> MockServer {
                     .set_body_json(json_fixture(r#"{"detail": {"error_type": "max_tokens_exceeded"}}"#));
             }
             let body: Value = serde_json::from_slice(&request.body).expect("provider body");
-            let target = body["state"]["target"]["text"].as_str().unwrap_or_default();
-            let hit = target.contains(PLANTED);
             let answers = body["questions"]
                 .as_object()
                 .expect("questions")
                 .iter()
                 .map(|(id, question)| {
+                    let hit = question_text(&body, question).contains(PLANTED);
                     let answer = if question["type"] == "choice" {
                         let labels: Vec<&String> =
                             question["criteria"].as_object().expect("labels").keys().collect();
@@ -82,17 +84,16 @@ fn source(lines: usize, planted: usize) -> String {
 }
 
 #[tokio::test]
-async fn an_oversized_source_is_judged_in_sections_and_answered_once_per_question() {
+async fn an_oversized_source_is_judged_in_units_and_answered_once_per_question() {
     let server = windowed().await;
     let workspace = Workspace::new();
     let (lines, planted) = (6_000, 4_321);
     let text = source(lines, planted);
-    // Past both windows: the whole source is refused, and no long-window
-    // retry can be shown to fit.
+    // Past both windows: no one request could hold it.
     assert!(text.len() > 262_000, "{}", text.len());
     workspace.write("big.txt", &text);
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    let row = json!({"operation":"evaluate","maxRequests":SECTIONS,
+    let row = json!({"operation":"evaluate","maxRequests":SECTIONS,"view":"summary",
     "source":{"tool":"localFetch","query":{"path":"big.txt"}},
     "questions":{
         "socket":noul("The text says the worker opens a socket."),
@@ -120,7 +121,7 @@ async fn an_oversized_source_is_judged_in_sections_and_answered_once_per_questio
         "{out}"
     );
 
-    // Coverage: every section answered both questions.
+    // Coverage: every unit answered both questions.
     let sections = data["coverage"]["totalSections"].as_u64().unwrap();
     assert!(sections > 1, "{out}");
     // Every part states its own answers: a choice is never quiet, so all
@@ -131,15 +132,19 @@ async fn an_oversized_source_is_judged_in_sections_and_answered_once_per_questio
         "{out}"
     );
     assert_eq!(data["coverage"]["answered"], json!(sections * 2), "{out}");
-    // Spend: the refused whole-source request and one request per section;
-    // `refused` says which of the calls was the whole source.
-    assert_eq!(data["usage"]["calls"], json!(sections + 1), "{out}");
-    assert_eq!(data["usage"]["refused"], 1, "{out}");
-    assert_eq!(
-        server.received_requests().await.unwrap().len() as u64,
-        sections + 1
+    // Spend: the units ride packed, many to a request, every request within
+    // the window; none was refused, so the source was never sent whole.
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(data["usage"]["calls"], json!(requests.len()), "{out}");
+    assert!((requests.len() as u64) < sections, "packed: {out}");
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.body.len() <= WINDOW_BYTES),
+        "{out}"
     );
-    // The read holds the deciding lines, not the source.
+    assert!(data["usage"].get("refused").is_none(), "{out}");
+    // The read holds the units judged yes, not the source.
     assert!(data["next"]["read"].is_object(), "{out}");
     crate::support::assert_cursor_only(&data["next"]["read"]["input"]);
     assert!(
@@ -149,12 +154,12 @@ async fn an_oversized_source_is_judged_in_sections_and_answered_once_per_questio
     runtime.close().await;
 }
 
-/// Sections fill the window: a source of N tokens takes about N / window
-/// requests. The first call learns what a token costs from its first
-/// section; a second call, which knows the window, sends exactly the
-/// sections that fill it. Every answer still names its deciding lines.
+/// Units fill the window: every request a source's units ride in fits the
+/// window, the first call (before any answer taught what a token costs)
+/// packs at one byte per token, and a second call, which knows the window,
+/// needs no more requests. Every answer still names its deciding lines.
 #[tokio::test]
-async fn sections_fill_the_window_the_provider_states() {
+async fn units_fill_the_window_the_provider_states() {
     let server = windowed().await;
     let workspace = Workspace::new();
     let (lines, planted) = (6_000, 4_321);
@@ -164,56 +169,28 @@ async fn sections_fill_the_window_the_provider_states() {
     let row = json!({"operation":"evaluate","maxRequests":SECTIONS,
         "source":{"tool":"localFetch","query":{"path":"big.txt"}},
         "questions":{"socket":noul("The text says the worker opens a socket.")}});
-    // The fewest requests that hold the source's tokens.
-    let fewest = tokens(text.len()).div_ceil(crate::support::WINDOW_TOKENS) as u64;
     let requests = || async { server.received_requests().await.unwrap() };
 
     let first = clasify(&runtime, vec![row.clone()]).await;
     let data = &first["results"][0]["data"];
-    let sections = data["coverage"]["totalSections"].as_u64().unwrap();
-    eprintln!(
-        "window fill: {} bytes, {fewest} windows; first call {sections} sections",
-        text.len()
-    );
-    // One small section at one byte per token, then the rest at the window.
-    assert!(
-        sections <= fewest + 2,
-        "{sections} sections for {fewest} windows: {first}"
-    );
-    // Every call is a request the provider received: the whole source, then
-    // the sections. A section is sized by the window's average bytes per
-    // character, so one denser than the average can pass the window by a few
-    // bytes; it is refused and split (`sections::whole`), and its request
-    // counts like any other.
-    assert_eq!(
-        data["usage"]["calls"],
-        json!(requests().await.len()),
-        "usage counts every request sent: {first}"
-    );
-    assert_eq!(data["usage"]["refused"], 1, "the whole source: {first}");
+    let sent_first = requests().await.len();
+    assert_eq!(data["usage"]["calls"], json!(sent_first), "{first}");
+    assert!(data["usage"].get("refused").is_none(), "{first}");
 
-    let before = requests().await.len();
     let again = clasify(&runtime, vec![row]).await;
     let data = &again["results"][0]["data"];
-    let sections = data["coverage"]["totalSections"].as_u64().unwrap();
-    eprintln!("window fill: second call {sections} sections");
-    assert!(
-        sections <= fewest + 1,
-        "{sections} sections for {fewest} windows: {again}"
-    );
-    assert_eq!(
-        data["usage"]["calls"],
-        json!(requests().await.len() - before),
-        "{again}"
-    );
-    // The learned window sent no whole source to be refused.
-    assert!(data["usage"].get("refused").is_none(), "{again}");
     let sent = requests().await;
+    let second = sent.len() - sent_first;
+    eprintln!(
+        "window fill: {} bytes; {sent_first} then {second} requests",
+        text.len()
+    );
+    assert_eq!(data["usage"]["calls"], json!(second), "{again}");
+    assert!(second <= sent_first, "{second} after {sent_first}: {again}");
     assert!(
-        sent[before..]
-            .iter()
+        sent.iter()
             .all(|request| request.body.len() <= WINDOW_BYTES),
-        "every section fits the window"
+        "every request fits the window"
     );
     let socket = &data["answers"]["socket"];
     assert_eq!(socket["noul"], 0.96, "{again}");
@@ -222,13 +199,13 @@ async fn sections_fill_the_window_the_provider_states() {
         socket["lines"]["endLine"].as_u64().unwrap() as usize,
     );
     assert!((start..=end).contains(&planted), "{again}");
-    assert!(end - start < lines, "a section, not the source: {again}");
+    assert!(end - start < lines, "a unit, not the source: {again}");
     runtime.close().await;
 }
 
-/// A source no section of which can be judged keeps the refusal as its error.
+/// A source no unit of which the window takes keeps the refusal as its error.
 #[tokio::test]
-async fn a_source_whose_sections_are_refused_too_keeps_the_refusal() {
+async fn a_source_whose_units_are_refused_too_keeps_the_refusal() {
     let server = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/v1/systemone"))
@@ -250,12 +227,11 @@ async fn a_source_whose_sections_are_refused_too_keeps_the_refusal() {
     runtime.close().await;
 }
 
-/// The provider's refusal is remembered for its model and window: a second
-/// source at least that large is not uploaded whole to be refused again, it
-/// goes straight to its sections. A source under every refused size is still
-/// asked whole.
+/// No source is uploaded whole to be refused: a source past the window is
+/// judged in units that fit it from the first call, a larger one too, and a
+/// small one in units of its own; no request is refused.
 #[tokio::test]
-async fn a_size_the_provider_refused_is_not_uploaded_whole_again() {
+async fn a_source_past_the_window_is_never_uploaded_whole() {
     let server = windowed().await;
     let workspace = Workspace::new();
     workspace.write("big.txt", source(6_000, 4_321));
@@ -268,29 +244,21 @@ async fn a_size_the_provider_refused_is_not_uploaded_whole_again() {
             "questions":{"socket":noul("The text says the worker opens a socket.")}})
     };
     let requests = || async { server.received_requests().await.unwrap().len() as u64 };
-
-    // First: the whole source is tried once and refused, then its sections.
-    let first = clasify(&runtime, vec![row("big.txt")]).await;
-    let data = &first["results"][0]["data"];
-    // The whole source once, then its sections (a section denser than the
-    // window's average may be refused and split: it counts as a request).
-    assert_eq!(data["usage"]["calls"], json!(requests().await), "{first}");
-    assert_eq!(data["usage"]["refused"], 1, "{first}");
-
-    // Again, and a larger one: sections only, the same answer.
-    for file in ["big.txt", "bigger.txt"] {
+    for file in ["big.txt", "bigger.txt", "small.txt"] {
         let before = requests().await;
-        let again = clasify(&runtime, vec![row(file)]).await;
-        let data = &again["results"][0]["data"];
-        let sections = data["coverage"]["totalSections"].as_u64().unwrap();
-        assert_eq!(data["answers"]["socket"]["noul"], 0.96, "{again}");
-        assert!(sections > 1, "{file}: {again}");
+        let out = clasify(&runtime, vec![row(file)]).await;
+        let data = &out["results"][0]["data"];
+        assert_eq!(data["answers"]["socket"]["noul"], 0.96, "{file}: {out}");
+        assert!(
+            data["coverage"]["totalSections"].as_u64().unwrap() > 1,
+            "{file}: {out}"
+        );
         assert_eq!(
             data["usage"]["calls"],
             json!(requests().await - before),
-            "{file}: {again}"
+            "{file}: {out}"
         );
-        assert!(data["usage"].get("refused").is_none(), "{file}: {again}");
+        assert!(data["usage"].get("refused").is_none(), "{file}: {out}");
         let largest = server
             .received_requests()
             .await
@@ -305,22 +273,13 @@ async fn a_size_the_provider_refused_is_not_uploaded_whole_again() {
             "{file}: no whole upload ({largest})"
         );
     }
-
-    // Under the refused size nothing is known: the provider is asked whole.
-    let before = requests().await;
-    let small = clasify(&runtime, vec![row("small.txt")]).await;
-    let data = &small["results"][0]["data"];
-    assert!(data.get("coverage").is_none(), "{small}");
-    assert!(data["answers"]["socket"].is_object(), "{small}");
-    assert_eq!(requests().await - before, 1);
     runtime.close().await;
 }
 
-/// The call's time ends while sections are being judged: the row still
-/// answers from the sections that finished, counts the rest in its coverage,
-/// and offers the `sections` call that judges them.
+/// The call's time ends while units are being judged: the row still answers
+/// from the units that finished and counts the rest in its coverage.
 #[tokio::test]
-async fn a_deadline_mid_sections_answers_from_the_judged_ones_and_counts_the_rest() {
+async fn a_deadline_mid_units_answers_from_the_judged_ones_and_counts_the_rest() {
     let server = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/v1/systemone"))
@@ -331,13 +290,16 @@ async fn a_deadline_mid_sections_answers_from_the_judged_ones_and_counts_the_res
                 ));
             }
             let body: Value = serde_json::from_slice(&request.body).expect("provider body");
-            let target = body["state"]["target"]["text"].as_str().unwrap_or_default();
             let answers = body["questions"]
                 .as_object()
                 .expect("questions")
-                .keys()
-                .map(|id| {
-                    let noul = if target.contains(PLANTED) { 0.96 } else { 0.03 };
+                .iter()
+                .map(|(id, question)| {
+                    let noul = if question_text(&body, question).contains(PLANTED) {
+                        0.96
+                    } else {
+                        0.03
+                    };
                     (id.clone(), json!({"type":"noul","noul":noul}))
                 })
                 .collect::<serde_json::Map<_, _>>();
@@ -345,8 +307,9 @@ async fn a_deadline_mid_sections_answers_from_the_judged_ones_and_counts_the_res
                 "model":"jev-test","answers":answers,
                 "usage":{"input_tokens":tokens(request.body.len()),"output_tokens":5},
             }));
-            // The sections past line 3000 answer after the call's time.
-            if target.contains("Entry 5000:") || target.contains("Entry 3500:") {
+            // The requests holding lines past 3000 answer after the call's time.
+            let judged = super::judged_text(&body);
+            if judged.contains("Entry 5000:") || judged.contains("Entry 3500:") {
                 reply.set_delay(std::time::Duration::from_secs(20))
             } else {
                 reply
@@ -556,16 +519,17 @@ async fn an_oversized_source_is_judged_part_by_part_out_of_the_box() {
         .collect::<Vec<_>>();
     assert_eq!(holding.len(), 1, "one part holds the planted line: {out}");
     assert_eq!(holding[0]["answers"]["socket"]["noul"], 0.96, "{out}");
-    // Every part is one request; the size the window refused is known by
-    // now, so the whole source is not uploaded again.
-    assert_eq!(data["usage"]["calls"], json!(total), "{out}");
-    assert_eq!(whole["usage"]["calls"], json!(total + 1), "{whole}");
+    // The parts ride packed: fewer requests than parts, every one counted.
+    let requests = server.received_requests().await.unwrap().len() as u64;
+    let calls = |data: &Value| data["usage"]["calls"].as_u64().expect("calls");
+    assert_eq!(calls(whole) + calls(data), requests, "{out}");
+    assert!(calls(data) < total, "{out}");
     runtime.close().await;
 }
 
-/// A `maxRequests` that does not hold the parts sends none of them: the row
-/// states their price and `next.confirm` runs them. C3: in the same process
-/// the refused size is known, and the same row sends nothing.
+/// A `maxRequests` that does not hold the requests a source's units ride in
+/// sends none of them: the row states their price and `next.confirm` runs
+/// them within its ceiling.
 #[tokio::test]
 async fn an_oversized_sources_parts_wait_for_a_max_requests_that_holds_them() {
     let server = windowed().await;
@@ -577,12 +541,11 @@ async fn an_oversized_sources_parts_wait_for_a_max_requests_that_holds_them() {
         "questions":{"socket":noul("The text says the worker opens a socket.")}});
     let requests = || async { server.received_requests().await.unwrap().len() as u64 };
 
-    let out = clasify(&runtime, vec![row.clone()]).await;
+    let out = clasify(&runtime, vec![row]).await;
     let data = &out["results"][0]["data"];
     assert_eq!(data["errorCode"], "classificationOverBudget", "{out}");
-    let spent = requests().await;
-    assert!(spent >= 1, "the whole source was asked: {out}");
-    assert_eq!(data["usage"]["calls"], json!(spent), "{out}");
+    assert_eq!(requests().await, 0, "nothing was sent: {out}");
+    assert_eq!(data["usage"]["calls"], 0, "{out}");
     let ceiling = data["usage"]["requestsCeiling"]
         .as_u64()
         .expect("a ceiling");
@@ -592,12 +555,6 @@ async fn an_oversized_sources_parts_wait_for_a_max_requests_that_holds_them() {
     );
     let confirm = &data["next"]["confirm"];
     assert_eq!(confirm["tool"], "clasify", "{out}");
-
-    let again = clasify(&runtime, vec![row]).await;
-    let data = &again["results"][0]["data"];
-    assert_eq!(data["errorCode"], "classificationOverBudget", "{again}");
-    assert_eq!(data["usage"]["calls"], 0, "{again}");
-    assert_eq!(requests().await, spent, "a known refusal sends nothing");
 
     let confirmed = crate::support::Run::run(
         &runtime,
@@ -618,7 +575,7 @@ async fn an_oversized_sources_parts_wait_for_a_max_requests_that_holds_them() {
     );
     let calls = data["usage"]["calls"].as_u64().expect("calls");
     assert!(calls <= ceiling, "{calls} past the confirmed {ceiling}");
-    assert_eq!(requests().await - spent, calls, "{confirmed}");
+    assert_eq!(requests().await, calls, "{confirmed}");
     runtime.close().await;
 }
 

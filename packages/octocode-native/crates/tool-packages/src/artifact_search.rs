@@ -221,6 +221,7 @@ fn respond(
     let view = artifact_search_query::view(query);
     for row in rows.as_array_mut().into_iter().flatten() {
         name_github_repository(row);
+        name_commit(row);
         if view == ArtifactSearchView::Summary {
             summary::row(row, query);
         } else if let Some(fields) = row.as_object_mut() {
@@ -305,6 +306,30 @@ fn shape_rows(query: &ArtifactSearchQuery, artifacts: &mut [ArtifactItem]) {
 /// `repo` right after it: the coordinates every GitHub tool takes. A URL
 /// that is exactly `https://github.com/{owner}/{repo}` then says nothing
 /// more and is dropped (kept with `details`).
+/// A release read at a commit states it as `commitSha`, as every tool names
+/// a commit; `ref` stays for a tag or branch name.
+fn name_commit(row: &mut Value) {
+    let Some(fields) = row.as_object_mut() else {
+        return;
+    };
+    let commit = fields
+        .get("ref")
+        .and_then(Value::as_str)
+        .is_some_and(|reference| {
+            matches!(reference.len(), 40 | 64) && reference.bytes().all(|b| b.is_ascii_hexdigit())
+        });
+    if !commit {
+        return;
+    }
+    let at = fields
+        .keys()
+        .position(|key| key == "ref")
+        .unwrap_or(fields.len());
+    if let Some(sha) = fields.shift_remove("ref") {
+        fields.shift_insert(at.min(fields.len()), "commitSha".to_owned(), sha);
+    }
+}
+
 fn name_github_repository(row: &mut Value) {
     let Some(fields) = row.as_object_mut() else {
         return;

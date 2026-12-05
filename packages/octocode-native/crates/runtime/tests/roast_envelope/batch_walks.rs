@@ -23,25 +23,13 @@ async fn run(runtime: &ToolRuntime, input: Value) -> Value {
     output
 }
 
-/// Each file a `view: "files"` row lists: a `{path}` entry, or each name of
-/// a `{dir, files}` group joined below its `dir`.
+/// Each file a `view: "files"` row lists: a flat entry, or each name of a
+/// folder group joined below its folder.
 fn listed(files: &Value) -> Vec<String> {
-    files
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|file| match file["path"].as_str() {
-            Some(path) => vec![path.to_owned()],
-            None => {
-                let dir = file["dir"].as_str().expect("a group names its dir");
-                file["files"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|name| format!("{dir}/{}", name.as_str().expect("a file name")))
-                    .collect()
-            }
-        })
+    let listed = files.as_array().map_or(&[][..], Vec::as_slice);
+    octocode_runtime_base::response::groups::rows_of_summaries(listed)
+        .iter()
+        .map(|row| row["path"].as_str().expect("a listed path").to_owned())
         .collect()
 }
 

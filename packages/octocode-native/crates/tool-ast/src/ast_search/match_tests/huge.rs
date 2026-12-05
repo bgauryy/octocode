@@ -76,7 +76,8 @@ fn a_megabyte_minified_line_pages_every_hit_once_by_column() {
     assert!(line.len() > 4_000);
     let padded = format!("{line}var pad=\"{}\";\n", "x".repeat(1024 * 1024));
     root.write("min.js", &padded);
-    let row = json!({"operation":"match","path":root.0,"parser":"javascript","rule":{"pattern":"f($X)"}});
+    let row =
+        json!({"operation":"match","path":root.0,"parser":"javascript","rule":{"pattern":"f($X)"}});
     let pages = walk(&root, row, 8_000);
     assert_eq!(pages[0]["matchCount"], calls, "{}", pages[0]);
     let rows = pages
@@ -98,4 +99,36 @@ fn a_megabyte_minified_line_pages_every_hit_once_by_column() {
         })
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(columns.len(), calls);
+}
+
+/// A lone hit on a line read in byte windows states its column: the line
+/// alone does not say where on it the hit is.
+#[test]
+fn a_lone_hit_on_a_megabyte_line_states_its_column() {
+    let root = Fixture::new();
+    let pad = "x".repeat(1024 * 1024);
+    root.write(
+        "one.js",
+        format!("var pad=\"{pad}\";g(1);\nvar short=1;g(2);\n"),
+    );
+    let out = run(
+        &root.0,
+        json!({"operation":"match","path":root.0.join("one.js"),"parser":"javascript","rule":{"pattern":"g($X)"}}),
+    )
+    .expect("match");
+    let rows = out["files"][0]["matches"].as_array().expect("rows");
+    let long = rows
+        .iter()
+        .find(|row| row["line"] == 1)
+        .expect("the long line's hit");
+    let column = long["column"].as_u64().expect("its column");
+    assert!(column as usize > pad.len(), "{long}");
+    let short = rows
+        .iter()
+        .find(|row| row["line"] == 2)
+        .expect("the short line's hit");
+    assert!(
+        short.get("column").is_none(),
+        "a short line's lone hit needs none: {short}"
+    );
 }

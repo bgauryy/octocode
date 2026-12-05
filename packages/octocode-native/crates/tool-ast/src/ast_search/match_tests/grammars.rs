@@ -374,6 +374,9 @@ fn a_single_file_match_discloses_its_recovered_parse() {
         json_fixture(r#"["parseRecovered"]"#),
         "{out}"
     );
+    // Zero matches state their status beside the partial reason.
+    assert_eq!(out["status"], "empty", "{out}");
+    assert!(out.get("matchCount").is_none(), "{out}");
     let warning = out["notices"][0].as_str().expect("notice");
     assert!(
         warning.starts_with("1 file parsed with syntax errors"),
@@ -391,7 +394,7 @@ fn a_single_file_match_discloses_its_recovered_parse() {
     );
     let lead =
         &octocode_runtime_base::test_support::checks::related_call(&out, "astSearch", |call| {
-            call["queries"][0]["operation"] == "syntaxTree"
+            call["queries"][0]["operation"] == "syntaxTree" && call["queries"][0]["line"] == at
         })["input"]["queries"][0];
     assert_eq!(lead["line"], at, "{out}");
     assert!(

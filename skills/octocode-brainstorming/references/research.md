@@ -45,4 +45,4 @@ A trend listing is weak evidence for effectiveness or adoption. Corroborate on t
 | Security (only when needed) | CISA KEV, GitHub Advisories, OSV.dev |
 | A platform already shipped it | That vendor's changelog or news page |
 
-Thin evidence: change the question or source, use `octocode-research` for code gaps, and report what stays uncovered.
+Thin evidence: change the question or source, use `octocode-research` when installed for code gaps, and report what stays uncovered.

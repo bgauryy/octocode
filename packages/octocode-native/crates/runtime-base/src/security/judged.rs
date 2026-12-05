@@ -8,9 +8,8 @@
 //! result value and never inside it, so no input, key or serialized field
 //! can set one. The gate honors a mark only where the leaf at that pointer
 //! still has that digest; a leaf changed after it was judged (a page cut, a
-//! hint, a transformed view) is judged by the full gate again. A marked leaf
-//! still passes the patterns the whole pass did not apply
-//! ([`octocode_security::sanitizer::sanitize_judged_leaf`](super::ContentSecurity::sanitize_judged_leaf)).
+//! hint, a transformed view) is judged by the full gate again. An unchanged
+//! marked leaf keeps the whole-source judgment without rescanning its cuts.
 //!
 //! A tool that shows many fragments of the sources it judged
 //! ([`JudgedText`]) marks them by text instead: the digests of the texts it

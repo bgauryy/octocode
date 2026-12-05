@@ -93,12 +93,8 @@ async fn a_user_listing_resolves_its_route_once_for_every_page() {
             .as_array()
             .into_iter()
             .flatten()
-            .flat_map(|row| {
-                row["data"]["repositories"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-            })
+            // Each repository line read back as its row.
+            .flat_map(|row| octocode_tool_github::test_support::repository_rows(&row["data"]))
             .map(|repository| repository["repo"].as_str().unwrap_or_default().to_owned())
             .collect();
         walker.accept(support::checks::Page { output, rows });

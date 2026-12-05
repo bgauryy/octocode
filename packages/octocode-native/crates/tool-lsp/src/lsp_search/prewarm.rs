@@ -1,5 +1,13 @@
 //! Language-server prewarm (`lsp.prewarm`).
 //!
+//! When prewarm may start a server ([`Gate`]): under `targeted` (the
+//! default) only once the runtime served its first `lspSearch` call, since
+//! each start indexes a whole project (measured: 1.1-1.4 GB for tsgo) for a
+//! session that may never ask; under `all` from the start; never in a
+//! runtime that ends with its call (a one-shot CLI run), whose servers stop
+//! when the process exits. A prewarm start downloads nothing
+//! ([`octocode_lsp::client::Launch::Prewarm`]).
+//!
 //! A local read or search names a source file, and a response that serves an
 //! lspSearch call names one, before the agent asks for its identity. When
 //! enabled, that file's server is started in the shared pool
@@ -101,14 +109,71 @@ pub fn lead_file(
     found
 }
 
+/// When prewarm may start a server in a runtime.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Gate {
+    /// The runtime has served no `lspSearch` call yet: a lead starts nothing.
+    #[default]
+    Waiting,
+    /// The runtime served an `lspSearch` call, or `lsp.prewarm` is `all`.
+    Open,
+    /// The runtime ends with its call: nothing starts in the background.
+    Closed,
+}
+
+/// Why a start is asked for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Cause {
+    /// A row or the workspace names a file or manifest no call asked about.
+    Lead,
+    /// An `lspSearch` call starts its own server in the background (it
+    /// answered from saved symbols): it opens a waiting gate.
+    Asked,
+}
+
 #[derive(Debug, Default)]
 pub struct WarmState {
     in_flight: HashSet<String>,
     recent: VecDeque<(String, Instant)>,
+    gate: Gate,
+    /// Starts admitted in this runtime.
+    admitted: usize,
 }
 
 impl WarmState {
-    fn begin(&mut self, key: &str) -> bool {
+    /// The state of a runtime under `lsp.prewarm` `all`: open from the start.
+    #[must_use]
+    pub fn eager() -> Self {
+        Self {
+            gate: Gate::Open,
+            ..Self::default()
+        }
+    }
+
+    /// The runtime served an `lspSearch` call: leads may start servers,
+    /// unless the runtime ends with its call.
+    pub(crate) fn open(&mut self) {
+        if self.gate == Gate::Waiting {
+            self.gate = Gate::Open;
+        }
+    }
+
+    /// The runtime ends with its call: nothing starts from now on.
+    pub(crate) fn close(&mut self) {
+        self.gate = Gate::Closed;
+    }
+
+    /// Starts admitted in this runtime.
+    pub(crate) fn admitted(&self) -> usize {
+        self.admitted
+    }
+
+    fn begin(&mut self, key: &str, cause: Cause) -> bool {
+        match (self.gate, cause) {
+            (Gate::Closed, _) | (Gate::Waiting, Cause::Lead) => return false,
+            (Gate::Waiting, Cause::Asked) => self.gate = Gate::Open,
+            (Gate::Open, _) => {}
+        }
         let cap = prewarm_capacity();
         self.recent
             .retain(|(_, warmed)| warmed.elapsed() < PREWARM_COOLDOWN);
@@ -119,6 +184,7 @@ impl WarmState {
             return false;
         }
         self.in_flight.insert(key.to_owned());
+        self.admitted += 1;
         true
     }
 
@@ -139,6 +205,32 @@ impl WarmState {
             }
         }
     }
+}
+
+/// Lock `execution`'s prewarm state.
+fn state(execution: &LspExecutionConfig) -> std::sync::MutexGuard<'_, WarmState> {
+    execution
+        .prewarm_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The runtime of `execution` served an `lspSearch` call: from now on a lead
+/// starts its server (see [`Gate`]).
+pub fn open(execution: &LspExecutionConfig) {
+    state(execution).open();
+}
+
+/// The runtime of `execution` ends with its call: no server starts in the
+/// background from now on.
+pub fn close(execution: &LspExecutionConfig) {
+    state(execution).close();
+}
+
+/// The starts the runtime of `execution` admitted.
+#[must_use]
+pub fn admitted(execution: &LspExecutionConfig) -> usize {
+    state(execution).admitted()
 }
 
 /// A start [`schedule`] makes: an authorized file, the server configuration
@@ -174,8 +266,12 @@ pub fn schedule(
     execution: &LspExecutionConfig,
     file: &Path,
 ) -> bool {
+    // A waiting or closed gate plans nothing: no workspace-root walk.
+    if state(execution).gate != Gate::Open {
+        return false;
+    }
     plan(paths, execution, file)
-        .is_some_and(|planned| start(handle, pool.shared(), execution, planned))
+        .is_some_and(|planned| start(handle, pool.shared(), execution, planned, Cause::Lead))
 }
 
 /// Start `config`'s server for `file`, already resolved by a request, under
@@ -197,25 +293,20 @@ pub(super) fn start_resolved(
         key,
         config: config.clone(),
     };
-    start(&handle, pool.shared(), execution, planned)
+    start(&handle, pool.shared(), execution, planned, Cause::Asked)
 }
 
-/// Start a planned server unless its key is warm or in flight, or the
-/// runtime already runs [`prewarm_capacity`] starts.
+/// Start a planned server unless the gate refuses `cause`, its key is warm
+/// or in flight, or the runtime already runs [`prewarm_capacity`] starts.
 fn start(
     handle: &tokio::runtime::Handle,
     pool: LspClientPool,
     execution: &LspExecutionConfig,
     Planned { file, key, config }: Planned,
+    cause: Cause,
 ) -> bool {
-    {
-        let mut state = execution
-            .prewarm_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !state.begin(&key) {
-            return false;
-        }
+    if !state(execution).begin(&key, cause) {
+        return false;
     }
     let state = execution.prewarm_state.clone();
     handle.spawn(async move {
@@ -229,15 +320,16 @@ fn start(
 }
 
 /// Start (or reuse) `config`'s pooled server and open `file` so its project
-/// load starts too. `true` only when the server is ready and the file was
-/// opened without a readiness timeout.
+/// load starts too. A server it starts downloads nothing
+/// ([`LspClientPool::prewarm`]). `true` only when the server is ready and the
+/// file was opened without a readiness timeout.
 pub(super) async fn warm(
     pool: &LspClientPool,
     config: LspLanguageServerConfig,
     file: String,
 ) -> bool {
     let warmed = async {
-        let client = pool.acquire(config).await.ok().flatten()?;
+        let client = pool.prewarm(config).await.ok().flatten()?;
         // Still indexing at its readiness budget: not warm yet. The pooled
         // server keeps indexing, and its next acquire waits again.
         if client.readiness() == Some(Readiness::Timeout) {

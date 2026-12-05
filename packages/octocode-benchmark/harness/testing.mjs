@@ -38,10 +38,14 @@ export function roundIn(dir, { ids = ['Q1', 'Q2', 'Q3'], arms, passes = 1, compa
   return checkManifest(raw);
 }
 
-/** Writes one stored run: a stream-json transcript from `steps`, result.json and answer.md. */
-export function storeRun(dir, { steps, cost = 0, answer = 'the answer', rc = 0, home } = {}) {
+/**
+ * Writes one stored run: a stream-json transcript from `steps`, result.json and answer.md. `hostVersion` is the
+ * host's `claude_code_version` on the init line (left out when undefined, as an older host wrote it); a step with
+ * `thinking: true` opens with a thinking block; `stopReason` is the result's `stop_reason`.
+ */
+export function storeRun(dir, { steps, cost = 0, answer = 'the answer', rc = 0, home, hostVersion, stopReason } = {}) {
   fs.mkdirSync(dir, { recursive: true });
-  const lines = [JSON.stringify({ type: 'system', subtype: 'init', tools: ['mcp__octocode__localFetch', 'Bash'] })];
+  const lines = [JSON.stringify({ type: 'system', subtype: 'init', tools: ['mcp__octocode__localFetch', 'Bash'], ...(hostVersion && { claude_code_version: hostVersion }) })];
   const usage = { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
   steps.forEach((step, at) => {
     const id = `msg_${at}`;
@@ -51,11 +55,12 @@ export function storeRun(dir, { steps, cost = 0, answer = 'the answer', rc = 0, 
     usage.cache_read_input_tokens += stepUsage.cache_read_input_tokens;
     usage.output_tokens += step.output ?? 0;
     const calls = step.calls ?? [];
+    if (step.thinking) lines.push(JSON.stringify({ type: 'assistant', message: { id, usage: stepUsage, content: [{ type: 'thinking', thinking: 'weighing the replies' }] } }));
     if (!calls.length) lines.push(JSON.stringify({ type: 'assistant', message: { id, usage: stepUsage, content: [{ type: 'text', text: answer }] } }));
     calls.forEach((call, i) => lines.push(JSON.stringify({ type: 'assistant', message: { id, usage: stepUsage, content: [{ type: 'tool_use', id: `use_${at}_${i}`, name: call.name, input: call.input }] } })));
     calls.forEach((call, i) => lines.push(JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `use_${at}_${i}`, is_error: Boolean(call.isError), content: [{ type: 'text', text: call.reply }] }] } })));
   });
   fs.writeFileSync(path.join(dir, 'transcript.jsonl'), `${lines.join('\n')}\n`);
   fs.writeFileSync(path.join(dir, 'answer.md'), answer);
-  fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ rc, wall_s: 1, home, result: { num_turns: steps.length, total_cost_usd: cost, usage } }));
+  fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ rc, wall_s: 1, home, result: { num_turns: steps.length, total_cost_usd: cost, usage, ...(stopReason && { stop_reason: stopReason }) } }));
 }

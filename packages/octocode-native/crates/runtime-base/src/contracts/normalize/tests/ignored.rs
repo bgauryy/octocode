@@ -216,8 +216,19 @@ fn a_leading_dot_extension_is_read_as_the_suffix_and_said() {
             "{notes:?}"
         );
     }
-    // `d.ts` and globs stay refused.
-    for bad in ["d.ts", "*.ts"] {
+    // A listing reads a `*.ts` glob as its suffix too, and says so.
+    let sent = json!({"queries": [{"operation": "files", "path": ".", "extensions": ["*.ts"]}]});
+    let (input, notes, refused) = run("structureSearch", sent);
+    assert_eq!(refused, None);
+    assert_eq!(input["queries"][0]["extensions"], json!(["ts"]));
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("extensions[0] as `ts`")),
+        "{notes:?}"
+    );
+    // `d.ts` and other globs stay refused.
+    for bad in ["d.ts", "*.d.ts", "f*.ts"] {
         let sent = json!({"queries": [{"operation": "files", "path": ".", "extensions": [bad]}]});
         let (_, _, refused) = run("structureSearch", sent);
         assert!(refused.is_some(), "{bad}");

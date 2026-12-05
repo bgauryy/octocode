@@ -6,49 +6,73 @@ import { data, errorOf, rows, warningsOf } from './harness.mjs';
 import {
   EXPECT,
   FILES,
+  GUTTER,
   bytesOf,
+  entryFacts,
   filesUnder,
+  hitsLeadRow,
   lineNumbers,
   linesOf,
+  listingEntries,
+  matchRows,
   occurrences,
+  readContent,
+  rowLine,
+  sitesOf,
   unnumbered,
 } from './fixtures.mjs';
 
 const HITS = 'local/data/hits.txt';
-const at = reply =>
+/** Every row of every match of a localSearch reply, in order, each with its file's path. */
+const matchRowsOf = reply =>
   (data(reply).files ?? []).flatMap(file =>
-    (file.matches ?? []).map(match => `${file.path}:${match.line}`)
+    (file.matches ?? []).flatMap(match =>
+      matchRows(match).map(row => ({ path: file.path, ...row }))
+    )
   );
+/** The hit rows (`N:`) of a localSearch reply. */
+const hitRowsOf = reply => matchRowsOf(reply).filter(row => row.mark === ':');
+/** `path:line` of each hit row of a localSearch reply, in order. */
+const at = reply => hitRowsOf(reply).map(row => `${row.path}:${row.line}`);
+/** Whether every hit row's text is its line of the fixture, exactly. */
+const hitTextsExact = hits =>
+  hits.length > 0 &&
+  hits.every(row => row.text === linesOf(row.path)[row.line - 1]);
 const text = value => JSON.stringify(value);
 const contentOf = pages => pages.map(page => data(page).content ?? '').join('');
-/** Paths of a structureSearch listing, whether rows are strings or `{dir, files}` groups. */
-const listed = reply =>
-  (data(reply).files ?? []).flatMap(entry =>
-    typeof entry === 'string'
-      ? [entry.split(' ')[0]]
-      : (entry.files ?? []).map(
-          name => `${entry.dir}/${String(name).split(' ')[0]}`
-        )
-  );
+/** Paths of a structureSearch listing. */
+const listed = reply => listingEntries(data(reply)).map(entry => entry.path);
 const nearMiss = (run, reply, field, label) =>
   run.check(
     `${label}: near miss names ${field}`,
     errorOf(reply) && text(reply).includes(field),
     reply
   );
-/** File names of a `view: "files"` reply, flat or grouped by folder (`{dir, files: [{name}]}`). */
+/** File names of a `view: "files"` reply, whatever its grouping. */
 const listedNames = row =>
-  (row.files ?? []).flatMap(entry =>
-    entry.files
-      ? entry.files.map(file => file.name ?? file)
-      : [path.basename(entry.path ?? String(entry))]
-  );
+  listingEntries(row).map(entry => entry.path && path.basename(entry.path));
+/** `file:line` (file by its name) of each hit row (`N:`) of an lspSearch or astSearch reply, in order. */
 const lspAt = reply =>
-  (data(reply).files ?? []).flatMap(file =>
-    (file.matches ?? []).map(
-      match => `${path.basename(file.path)}:${match.line}`
-    )
-  );
+  hitRowsOf(reply).map(row => `${path.basename(row.path)}:${row.line}`);
+/** The call rows (`A-B:kind name (tags)`) of an lspSearch callers or callees reply, each with its file's path. */
+const callRowsOf = reply =>
+  matchRowsOf(reply).filter(row => row.mark === 'span');
+/**
+ * Whether each `L:C` site of `row` (in `file`, 1-based UTF-16 columns) is a call: the text there is `name(`, or any
+ * called identifier when `name` is undefined (a call through an alias).
+ */
+const sitesName = (file, row, name) =>
+  sitesOf(row).length > 0 &&
+  sitesOf(row).every(site => {
+    const [line, column] = site.split(':').map(Number);
+    const at = (linesOf(file)[line - 1] ?? '').slice(column - 1);
+    return (
+      Number.isInteger(column) &&
+      (name === undefined
+        ? /^[A-Za-z_$][\w$]*\(/.test(at)
+        : at.startsWith(`${name}(`))
+    );
+  });
 
 export const localCases = [
   [
@@ -65,7 +89,9 @@ export const localCases = [
       });
       run.check(
         'matching lines equal the text',
-        text(at(lines)) === text(wanted),
+        text(at(lines)) === text(wanted) &&
+          matchRowsOf(lines).every(row => row.mark === ':') &&
+          hitTextsExact(hitRowsOf(lines)),
         { got: at(lines).length, want: wanted.length }
       );
       const count = await run.call('localSearch', {
@@ -143,12 +169,30 @@ export const localCases = [
           },
         ],
       });
-      const uniq = text(data(only));
+      // Each spelling once, at its first line and column, with its count: computed from the fixture's text.
+      const spellings = new Map();
+      linesOf(HITS).forEach((line, index) => {
+        for (const found of line.matchAll(/beacon(?:less)?/g)) {
+          const seen = spellings.get(found[0]) ?? {
+            value: found[0],
+            line: index + 1,
+            col: found.index + 1,
+            count: 0,
+          };
+          seen.count += 1;
+          spellings.set(found[0], seen);
+        }
+      });
+      const spelled = matchRowsOf(only).map(row => ({
+        value: row.text,
+        line: row.line,
+        col: Number(row.tags.col),
+        count: Number(row.tags.count),
+      }));
       run.check(
         'matchOnly unique counts each spelling',
-        uniq.includes('"value":"beacon","count":60') &&
-          uniq.includes('"value":"beaconless","count":30'),
-        data(only)
+        text(spelled) === text([...spellings.values()]),
+        { got: spelled, want: [...spellings.values()] }
       );
       const content = await run.call('localSearch', {
         queries: [
@@ -161,9 +205,16 @@ export const localCases = [
           },
         ],
       });
+      // A hit with context is its window alone: the line before as a context row, the hit as its own `:` row.
+      const windows = (data(content).files?.[0]?.matches ?? []).map(matchRows);
+      const firstTwo = lineNumbers(HITS, /beaconless/).slice(0, 2);
       run.check(
         'content view with context',
-        (data(content).files?.[0]?.matches ?? []).length > 0,
+        text(windows.map(rows => rows.map(row => `${row.mark}${row.line}`))) ===
+          text(firstTwo.map(line => [`-${line - 1}`, `:${line}`])) &&
+          windows.every(rows =>
+            rows.every(row => row.text === linesOf(HITS)[row.line - 1])
+          ),
         data(content)
       );
     },
@@ -184,7 +235,8 @@ export const localCases = [
       const pages = await run.pages('localSearch', input);
       run.check(
         'pages hold every hit once, in order',
-        text(pages.flatMap(at)) === text(wanted),
+        text(pages.flatMap(at)) === text(wanted) &&
+          hitTextsExact(pages.flatMap(hitRowsOf)),
         { pages: pages.length, got: pages.flatMap(at).length }
       );
       run.walkCli('localSearch', input);
@@ -300,7 +352,9 @@ export const localCases = [
         'view compact strips comments, keeps line numbers and says minified',
         data(compact).minified === true &&
           !text(data(compact)).includes('how often') &&
-          /^\d+\t/m.test(data(compact).content ?? ''),
+          (data(compact).content ?? '')
+            .split('\n')
+            .some(line => GUTTER.test(line)),
         data(compact)
       );
       const symbols = await run.call('localFetch', {
@@ -327,7 +381,7 @@ export const localCases = [
       const numbers = (data(overlap).content ?? '')
         .split('\n')
         .filter(Boolean)
-        .map(line => Number(line.split('\t')[0]));
+        .map(rowLine);
       run.check(
         'overlapping ranges merge once, in order',
         text(numbers) === text([1, 2, 3, 4, 5]),
@@ -355,6 +409,20 @@ export const localCases = [
             .slice(start - 1, end)
             .join('\n'),
         { pages: block.length }
+      );
+      // Past one page, page 1 leads with [hits]: the hit line inside its declaration's span.
+      const lead = readContent(contentOf(block)).lead;
+      const hitsLead = {
+        start,
+        end,
+        name: 'longUnicode',
+        hits: lineNumbers('local/src/long.ts', /function longUnicode/),
+      };
+      run.check(
+        'the [hits] lead names the hit inside its declaration span',
+        lead?.marker === '[hits]' &&
+          text(lead.rows.map(hitsLeadRow)) === text([hitsLead]),
+        { lead, want: hitsLead }
       );
     },
   ],
@@ -458,10 +526,25 @@ export const localCases = [
       const want = filesUnder('local/tree').sort(
         (a, b) => bytesOf(b) - bytesOf(a)
       );
+      // Each details entry states its bytes and lines (the fixture's) and its modified time, its own or the row's
+      // `modifiedAt` when every entry shares it.
+      const sized = listingEntries(data(bySize)).map(entry => ({
+        path: entry.path,
+        ...entryFacts(entry.facts),
+      }));
       run.check(
         'sort by bytes equals the file sizes',
-        text(listed(bySize)) === text(want),
-        { got: listed(bySize), want }
+        text(listed(bySize)) === text(want) &&
+          sized.every(
+            entry =>
+              entry.number === bytesOf(entry.path) &&
+              entry.lineCount === linesOf(entry.path).length &&
+              entry.other === undefined &&
+              /^\d{4}-\d\d-\d\dT/.test(
+                entry.modifiedAt ?? data(bySize).modifiedAt ?? ''
+              )
+          ),
+        { got: sized, want, modifiedAt: data(bySize).modifiedAt }
       );
       const paths = await run.call('structureSearch', {
         queries: [
@@ -477,6 +560,18 @@ export const localCases = [
         'view paths lists every file',
         text([...listed(paths)].sort()) === text(filesUnder('local/tree')),
         listed(paths)
+      );
+      // A listed path is the next call's path as it stands.
+      const next = listed(paths)[0];
+      const read = await run.call('localFetch', {
+        queries: [{ path: next }],
+      });
+      run.check(
+        "a listed path is the next call's path, unchanged",
+        typeof next === 'string' &&
+          !errorOf(read) &&
+          unnumbered(data(read).content ?? '') === FILES[next]?.trimEnd(),
+        { path: next, read: data(read) }
       );
       const dirs = await run.call('structureSearch', {
         queries: [
@@ -584,10 +679,7 @@ export const localCases = [
     'astSearch',
     'match, rules and views',
     async run => {
-      const lineSet = reply =>
-        (data(reply).files ?? []).flatMap(file =>
-          (file.matches ?? []).map(match => match.line)
-        );
+      const lineSet = reply => hitRowsOf(reply).map(row => row.line);
       const free = await run.call('astSearch', {
         queries: [
           {
@@ -723,8 +815,11 @@ export const localCases = [
         const followed = await run.call(first.tool, first.input);
         run.check(
           'the lead finds the receiver call',
-          (data(followed).files ?? []).some(file =>
-            file.matches?.some(match => match.line === EXPECT.receiverSendLine)
+          hitRowsOf(followed).some(
+            row =>
+              row.line === EXPECT.receiverSendLine &&
+              row.text.length > 0 &&
+              linesOf(row.path)[row.line - 1].includes(row.text)
           ),
           data(followed)
         );
@@ -839,12 +934,33 @@ export const localCases = [
           view: 'files',
         })
       );
+      // Each file entry states the lines its references sit on and, when more than one per line, their count:
+      // the references read's own hit rows and sites.
+      const perFile = listingEntries(data(refFiles)).map(entry => {
+        const facts = entryFacts(entry.facts);
+        return {
+          name: entry.path && path.basename(entry.path),
+          lines: facts.lines,
+          count: facts.number ?? facts.lines?.length,
+        };
+      });
+      const fromRefs = files.map(name => {
+        const hits = hitRowsOf(refs).filter(
+          row => path.basename(row.path) === name
+        );
+        return {
+          name,
+          lines: [...new Set(hits.map(row => row.line))],
+          count: hits.reduce((sum, row) => sum + sitesOf(row).length, 0),
+        };
+      });
       run.check(
         'view files lists the same files, no code',
         text([...new Set(listedNames(data(refFiles)))].sort()) ===
           text(EXPECT.coreReferenceFiles) &&
+          text(perFile) === text(fromRefs) &&
           !text(data(refFiles)).includes('"matches"'),
-        data(refFiles)
+        { got: perFile, want: fromRefs }
       );
       const callers = await run.call(
         'lspSearch',
@@ -855,12 +971,15 @@ export const localCases = [
           symbolName: 'core',
         })
       );
+      // Each caller row names its function, and each of its sites is a call in that file (service.js calls core
+      // through its import alias).
+      const callerRows = callRowsOf(callers);
       run.check(
         'callers are entry and service',
-        EXPECT.coreCallers.every(name =>
-          text(data(callers)).includes(`"${name}"`)
-        ),
-        data(callers)
+        text(callerRows.map(row => row.name).sort()) ===
+          text(EXPECT.coreCallers) &&
+          callerRows.every(row => sitesName(row.path, row, undefined)),
+        callerRows
       );
       const callees = await run.call(
         'lspSearch',
@@ -871,12 +990,18 @@ export const localCases = [
           symbolName: 'entry',
         })
       );
+      // Each callee row names the function, the file declaring it, and its call sites in entry.js.
+      const calleeRows = callRowsOf(callees);
       run.check(
         'callees are core and service',
-        EXPECT.entryCallees.every(name =>
-          text(data(callees)).includes(`"${name}"`)
-        ),
-        data(callees)
+        text(calleeRows.map(row => row.name).sort()) ===
+          text(EXPECT.entryCallees) &&
+          calleeRows.every(
+            row =>
+              row.tags.path === `sem/${row.name}.js` &&
+              sitesName('sem/entry.js', row, row.name)
+          ),
+        calleeRows
       );
       const typeDef = await run.call(
         'lspSearch',
@@ -1014,16 +1139,17 @@ export const localCases = [
           'typescript-language-server not found'
         );
       const pages = await run.pages('lspSearch', input);
+      // A reference is its file and site (`L:C`, or its line where the row states no column) and its role.
       const key = reply =>
-        (data(reply).files ?? []).flatMap(file =>
-          (file.matches ?? []).map(
-            match => `${file.path}:${match.line}:${match.column}`
-          )
+        hitRowsOf(reply).flatMap(row =>
+          sitesOf(row).map(site => `${row.path}:${site}:${row.tags.role}`)
         );
       run.check(
         'pages rebuild every reference once',
-        text(pages.flatMap(key).sort()) === text(key(whole).sort()),
-        { pages: pages.length }
+        key(whole).length > 0 &&
+          key(whole).every(site => /:\d+(?::\d+)?:\w+$/.test(site)) &&
+          text(pages.flatMap(key).sort()) === text(key(whole).sort()),
+        { pages: pages.length, whole: key(whole), walked: pages.flatMap(key) }
       );
       run.walkCli('lspSearch', input);
       const cursor = pages[0]?.next?.input;
@@ -1031,7 +1157,8 @@ export const localCases = [
         const resumed = run.cli('lspSearch', cursor).reply;
         run.check(
           'an MCP cursor resumes on the CLI',
-          text(key(resumed)) === text(key(pages[1])),
+          key(pages[1]).length > 0 &&
+            text(key(resumed)) === text(key(pages[1])),
           { cli: key(resumed), mcp: key(pages[1]) }
         );
       }
@@ -1130,11 +1257,15 @@ export const localCases = [
           },
         ],
       });
+      const callerNames = reply =>
+        callRowsOf(reply)
+          .map(row => row.name)
+          .sort();
       run.check(
         'an edit removes a caller on the next call',
-        text(data(before)).includes('"entry"') &&
-          !text(data(after)).includes('"entry"'),
-        { before: data(before).files, after: data(after).files }
+        text(callerNames(before)) === text(['entry', 'service']) &&
+          text(callerNames(after)) === text(['service']),
+        { before: callerNames(before), after: callerNames(after) }
       );
     },
   ],

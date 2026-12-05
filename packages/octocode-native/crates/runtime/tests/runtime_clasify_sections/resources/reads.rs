@@ -11,14 +11,13 @@ async fn next_read_reads_only_the_lines_of_the_yes_sections() {
         .and(path("/v1/systemone"))
         .respond_with(|request: &wiremock::Request| {
             let body: Value = serde_json::from_slice(&request.body).expect("provider body");
-            let yes = body["state"]["target"]["text"]
-                .as_str()
-                .is_some_and(|text| text.contains("restart 1"));
             let answers = body["questions"]
                 .as_object()
                 .expect("questions")
-                .keys()
-                .map(|id| {
+                .iter()
+                .map(|(id, question)| {
+                    let yes = crate::runtime_clasify::question_text(&body, question)
+                        .contains("restart 1");
                     (
                         id.clone(),
                         json!({"type":"noul","noul":if yes {0.9} else {0.1}}),

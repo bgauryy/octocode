@@ -1,28 +1,76 @@
-use super::{WarmState, anchor_file, lead_file};
+use super::{Cause, WarmState, anchor_file, lead_file};
 use octocode_test_support::json_fixture;
 use serde_json::json;
 
+/// A state whose session already called lspSearch.
+fn opened() -> WarmState {
+    let mut state = WarmState::default();
+    state.open();
+    state
+}
+
 #[test]
 fn completed_prewarms_do_not_exhaust_future_workspaces() {
-    let mut state = WarmState::default();
+    let mut state = opened();
     for i in 0..3 {
         let key = format!("workspace-{i}");
-        assert!(state.begin(&key));
+        assert!(state.begin(&key, Cause::Lead));
         state.finish(&key, true);
     }
-    assert!(state.begin("workspace-3"));
-    assert!(!state.begin("workspace-3"));
+    assert!(state.begin("workspace-3", Cause::Lead));
+    assert!(!state.begin("workspace-3", Cause::Lead));
 }
 
 #[test]
 fn a_previously_warm_server_can_be_warmed_again_after_cooldown() {
-    let mut state = WarmState::default();
-    assert!(state.begin("workspace"));
+    let mut state = opened();
+    assert!(state.begin("workspace", Cause::Lead));
     state.finish("workspace", true);
-    assert!(!state.begin("workspace"));
+    assert!(!state.begin("workspace", Cause::Lead));
     state.recent.front_mut().unwrap().1 =
         std::time::Instant::now() - super::PREWARM_COOLDOWN - std::time::Duration::from_secs(1);
-    assert!(state.begin("workspace"));
+    assert!(state.begin("workspace", Cause::Lead));
+}
+
+/// A session that has not called lspSearch starts no server for a lead (a
+/// hit, a read, a manifest, a served lspSearch call); its first lspSearch
+/// opens prewarm.
+#[test]
+fn a_lead_starts_nothing_before_the_sessions_first_lsp_search() {
+    let mut state = WarmState::default();
+    assert!(!state.begin("ts", Cause::Lead));
+    assert_eq!(state.admitted(), 0);
+    state.open();
+    assert!(state.begin("ts", Cause::Lead));
+    assert_eq!(state.admitted(), 1);
+}
+
+/// The background start an lspSearch makes for its own server (after a saved
+/// answer) is the call asking: it passes a waiting gate and opens it.
+#[test]
+fn an_lsp_search_start_opens_prewarm() {
+    let mut state = WarmState::default();
+    assert!(state.begin("ts", Cause::Asked));
+    assert!(state.begin("py", Cause::Lead));
+    assert_eq!(state.admitted(), 2);
+}
+
+/// A runtime that ends with its call starts nothing in the background, for a
+/// lead or for an lspSearch, and an lspSearch does not reopen it; `all`
+/// opens prewarm from the start.
+#[test]
+fn a_one_call_runtime_starts_nothing_and_all_starts_open() {
+    let mut state = WarmState::default();
+    state.close();
+    state.open();
+    assert!(!state.begin("ts", Cause::Lead));
+    assert!(!state.begin("ts", Cause::Asked));
+    assert_eq!(state.admitted(), 0);
+    let mut eager = WarmState::eager();
+    assert!(eager.begin("ts", Cause::Lead));
+    eager.close();
+    assert!(!eager.begin("py", Cause::Lead));
+    assert_eq!(eager.admitted(), 1);
 }
 
 /// A policy whose workspace is `dir`.

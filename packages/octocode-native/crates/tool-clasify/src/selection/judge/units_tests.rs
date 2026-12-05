@@ -303,12 +303,9 @@ fn hits_of_several_files_share_one_request_and_one_question_text_and_keep_their_
         assert!(state.get("lines").is_none(), "{state}");
         // Each label names its file; the state names none.
         assert!(state.get("path").is_none(), "{state}");
-        // The caller's words are stated once, in the state.
-        assert_eq!(
-            state["questions"],
-            json!({"Q1": "The entry is marked to keep."}),
-            "{state}"
-        );
+        // Each question carries the caller's words itself: the state states
+        // no question text for a question to point at.
+        assert!(state.get("questions").is_none(), "{state}");
         for question in body["questions"].as_object().expect("questions").values() {
             let target = question["instructions"]["target"].as_str().expect("target");
             assert!(
@@ -317,7 +314,10 @@ fn hits_of_several_files_share_one_request_and_one_question_text_and_keep_their_
                     .any(|path| target.starts_with(&format!("{path} line "))),
                 "{target}"
             );
-            assert_eq!(question["instructions"]["question"], "questions.Q1");
+            assert_eq!(
+                question["instructions"]["question"],
+                "The entry is marked to keep."
+            );
             assert_eq!(question["type"], "noul");
         }
     }
@@ -736,12 +736,13 @@ fn a_hit_group_closes_at_the_request_window() {
     );
 }
 
-/// A packed request states the caller's long words once, whatever form they
-/// take, and each question names them and its target, keeping its type and
-/// criteria; words shorter than twice their name stay in each question. The
-/// request is smaller than one whose every question carries the words.
+/// A packed request asks each question in the caller's own words, beside
+/// the target it names, whatever form the words take and however long they
+/// are: no question points at words stated elsewhere in the request
+/// (docs.typesafe.ai: indirection makes an answer less reliable). Each keeps
+/// its type and criteria.
 #[test]
-fn a_packed_question_names_the_callers_words_stated_once() {
+fn a_packed_question_carries_the_callers_words_inline() {
     let long = json!({"type":"noul","instructions":
         "Does this line show the entry marked to keep, and not a passing mention of it?"});
     let short = json!({"type":"noul","instructions":{"ask":"Kept?"}});
@@ -753,44 +754,22 @@ fn a_packed_question_names_the_callers_words_stated_once() {
     let bodies = provider.bodies();
     assert_eq!(bodies.len(), 1, "one file, one request");
     let body = &bodies[0];
-    assert_eq!(
-        body["state"]["questions"],
-        json!({"Q1": long["instructions"]}),
-        "only the long words are shared"
-    );
+    assert!(body["state"].get("questions").is_none(), "{body:#}");
     let asked = body["questions"].as_object().expect("questions");
     assert_eq!(asked.len(), 8, "every hit is asked both questions");
-    let mut repeated = body.clone();
-    for (at, (key, question)) in asked.iter().enumerate() {
+    for (at, question) in asked.values().enumerate() {
         let label = question["instructions"]["target"]
             .as_str()
             .expect("target")
             .to_owned();
         assert!(label.starts_with("a.md line "), "{question}");
         let caller = &questions[at % 2];
-        assert_eq!(question["type"], caller["type"]);
-        assert_eq!(question.get("criteria"), caller.get("criteria"));
-        if at % 2 == 0 {
-            assert_eq!(question["instructions"]["question"], "questions.Q1");
-        } else {
-            assert_eq!(
-                question["instructions"],
-                json!({"ask":"Kept?","target":label})
-            );
-        }
-        repeated["questions"][key] = units::aimed(caller, &label).expect("aimed");
+        assert_eq!(
+            *question,
+            units::aimed(caller, &label).expect("aimed"),
+            "{question}"
+        );
     }
-    repeated["state"]
-        .as_object_mut()
-        .expect("state")
-        .remove("questions");
-    let size = |body: &Value| serde_json::to_vec(body).expect("body").len();
-    assert!(
-        size(body) < size(&repeated),
-        "{} vs {}",
-        size(body),
-        size(&repeated)
-    );
     assert!(values(&judged).iter().all(Option::is_some));
 }
 

@@ -47,7 +47,7 @@ const GITHUB_CHECKS: [&str; 18] = [
 const MAX_SCORE: i64 = 10;
 
 /// What makes a Scorecard one scan's: the row states none without all three.
-const PROVENANCE: [&str; 3] = ["score", "scoredAt", "commit"];
+const PROVENANCE: [&str; 3] = ["score", "scoredAt", "commitSha"];
 
 /// The wire name of this source in `sources[]`; core's `source` enum lists it.
 const SOURCE: &str = "depsDev";
@@ -183,7 +183,7 @@ fn block(card: &Value) -> Value {
         out.insert("repo".into(), json!(repo));
     }
     for (field, value) in [
-        ("commit", card.pointer("/repository/commit")),
+        ("commitSha", card.pointer("/repository/commit")),
         ("version", card.pointer("/scorecard/version")),
     ] {
         if let Some(text) = value
@@ -198,13 +198,15 @@ fn block(card: &Value) -> Value {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let checks = listed.iter().filter_map(check).collect::<Vec<_>>();
+    // Each check keyed by its name, Scorecard's own vocabulary: the key
+    // every view reads a check by.
+    let checks = listed.iter().filter_map(check).collect::<Map<_, _>>();
     let left_out = GITHUB_CHECKS
         .iter()
-        .filter(|expected| !checks.iter().any(|check| check["name"] == **expected))
+        .filter(|expected| !checks.contains_key(**expected))
         .collect::<Vec<_>>();
     if !checks.is_empty() {
-        out.insert("checks".into(), Value::Array(checks));
+        out.insert("checks".into(), Value::Object(checks));
     }
     if !left_out.is_empty() {
         out.insert("leftOut".into(), json!(left_out));
@@ -216,12 +218,12 @@ fn block(card: &Value) -> Value {
     Value::Object(out)
 }
 
-/// One check as the row states it; a check with no name or score names
-/// nothing a caller can act on.
-fn check(listed: &Value) -> Option<Value> {
+/// One check as the row states it, by its name; a check with no name or
+/// score names nothing a caller can act on.
+fn check(listed: &Value) -> Option<(String, Value)> {
     let name = listed.get("name").and_then(Value::as_str)?;
     let score = listed.get("score").and_then(Value::as_i64)?;
-    let mut out = json!({"name": name, "score": score});
+    let mut out = json!({"score": score});
     if let Some(reason) = listed
         .get("reason")
         .and_then(Value::as_str)
@@ -240,7 +242,7 @@ fn check(listed: &Value) -> Option<Value> {
     {
         out["docs"] = json!(docs);
     }
-    Some(out)
+    Some((name.to_owned(), out))
 }
 
 /// A failure that may clear: a retry of the row may answer.
@@ -265,10 +267,10 @@ impl Scorecard {
         let entry = match self {
             Self::Found(card) => {
                 data["scorecard"] = card.clone();
-                json!({"source": SOURCE, "status": "found", "readOn": today})
+                json!({"source": SOURCE, "status": "found", "observedAt": today})
             }
             Self::NoneKnown(why) => {
-                json!({"source": SOURCE, "status": "noneKnown", "readOn": today, "why": why})
+                json!({"source": SOURCE, "status": "noneKnown", "observedAt": today, "why": why})
             }
             Self::NotAsked(why) => json!({"source": SOURCE, "status": "notCovered", "why": why}),
             Self::Failed { code, why } => {
@@ -292,10 +294,17 @@ impl Scorecard {
 /// What only the details view states of a Scorecard: the scan's identity
 /// (the repository, commit and Scorecard version that scored it), the checks
 /// the result lacks and its metadata.
-const DETAIL_FIELDS: [&str; 6] = ["owner", "repo", "commit", "version", "leftOut", "metadata"];
+const DETAIL_FIELDS: [&str; 6] = [
+    "owner",
+    "repo",
+    "commitSha",
+    "version",
+    "leftOut",
+    "metadata",
+];
 
 /// The summary's `scorecard`: its score, the day it scored and each check
-/// that failed (scored 0 to 9), by name and score. Reasons, documentation,
+/// that failed (scored 0 to 9), as `"name": score`. Reasons, documentation,
 /// inconclusive checks (-1) and [`DETAIL_FIELDS`] are the details view's,
 /// one `view` value away: the same text repeats on every row of a batch.
 pub(super) fn brief(card: &mut Value) {
@@ -305,21 +314,22 @@ pub(super) fn brief(card: &mut Value) {
     for detail in DETAIL_FIELDS {
         fields.shift_remove(detail);
     }
-    let Some(checks) = fields.get_mut("checks").and_then(Value::as_array_mut) else {
+    let Some(checks) = fields.get_mut("checks").and_then(Value::as_object_mut) else {
         return;
     };
-    checks.retain(|check| {
-        check["score"]
-            .as_i64()
-            .is_some_and(|score| (0..MAX_SCORE).contains(&score))
-    });
-    for check in checks.iter_mut() {
-        if let Some(stated) = check.as_object_mut() {
-            stated.retain(|name, _| name == "name" || name == "score");
-        }
-    }
-    if checks.is_empty() {
+    let failing = std::mem::take(checks)
+        .into_iter()
+        .filter_map(|(name, check)| {
+            let score = check["score"].as_i64()?;
+            (0..MAX_SCORE)
+                .contains(&score)
+                .then(|| (name, Value::from(score)))
+        })
+        .collect::<Map<_, _>>();
+    if failing.is_empty() {
         fields.shift_remove("checks");
+    } else {
+        *checks = failing;
     }
 }
 

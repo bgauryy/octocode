@@ -8,7 +8,7 @@ Default: `<OCTOCODE_HOME or ~/.octocode>/agents-communication/communication.sqli
 `workspaces(workspace,coordinationScope)` maps Git workspaces to the canonical common directory.
 Non-Git projects use the workspace itself as scope. Linked worktrees share coordination; independent clones remain separate. `db info` inspects without creating storage; `schema` exposes canonical SQL and fingerprints.
 
-Application ID is 1329678147; the only supported schema is version 1. Every open checks the exact schema fingerprint. Other versions and altered schemas are refused without modifying existing data. There is no migration, old-version reader or overwrite path in this runtime. Preserve an incompatible database and select a fresh explicit `--database` for new work. `schema` returns the current SQL, version, fingerprint and foreign-key relationships.
+Application ID is 1329678147; the only supported schema is version 1. Every open checks the exact schema fingerprint. Other versions and altered schemas are refused without modifying existing data. There is no migration, old-version reader or automatic overwrite path. Choose a fresh shared `--database` to keep the old history, or use an explicitly authorized [offline reset](OPERATIONS.md#reset-to-the-current-schema) to discard it and recreate the current schema at the same path. `schema` returns the current SQL, version, fingerprint and foreign-key relationships.
 
 The runtime uses Node's built-in `node:sqlite` with FTS5. New stores use WAL only on patched SQLite; the owning engine's WAL safety gate remains in effect for existing stores. Transactions use FULL synchronous durability. On Unix, SQLite's VFS accepts at most 504 bytes of resolved database path (including symlink expansion); the check runs before creating files or directories. Windows delegates path acceptance to its VFS and OS instead of applying Unix's byte limit. Shared home resolution stays in `@octocodeai/config`; this package does not introduce another OS-specific home policy.
 
@@ -16,31 +16,36 @@ The runtime uses Node's built-in `node:sqlite` with FTS5. New stores use WAL onl
 
 There is no backlog or task table. `sessions.task` is optional advertised text, paired with availability; it cannot assign work or change message state. Agents may exchange their own task data in opaque JSON parts.
 
-`messages` stores immutable payloads and correlation metadata once. `deliveries` holds the recipient snapshot and acknowledgements; `dispatches` holds transport attempts and receipts. These track communication, not execution of the payload. Append-only `records` supplies scoped history and a derived FTS index. `workspaces`, `subscriptions`, `attachments`, `peer_revisions` and `peer_views` support routing, presence and context delivery. Optional `leases`/`lease_waits` track path reservations, and `documents` indexes immutable shared evidence. None schedules agent work.
+`messages` stores immutable payloads and correlation metadata once. `deliveries` holds the recipient snapshot and acknowledgements; `dispatches` holds transport attempts and receipts. These track communication, not execution of the payload. Append-only `records` supplies scoped history, immutable document metadata and a derived FTS index. `workspaces`, `subscriptions`, `attachments`, `peer_revisions` and `peer_views` support routing, presence and context delivery. Optional `leases`/`lease_waits` track path reservations. None schedules agent work.
 
 MCP's default messaging profile selects capabilities; every profile uses this same schema. Write transactions use `BEGIN IMMEDIATE`; reads use snapshots, and inbox queries use recipient/acknowledgement indexes rather than replaying the audit stream.
 
 ## Entity integrity
 
-All thirteen operational tables use [SQLite strict types](https://sqlite.org/stricttables.html) and enable [foreign-key enforcement](https://sqlite.org/foreignkeys.html) on each runtime connection. `sessions` is the canonical agent identity: `id`, `name`, `vendor`, optional `vendorSession`, workspace and current activity. Tool-call `caller` metadata resolves from that row. Other entities reference it rather than storing competing copies of an agent's name/provider/ID. Session ID, provider and workspace are immutable; a new identity uses a new row. Name, native binding, activity and presence retain their explicit update operations.
+All twelve operational tables use [SQLite strict types](https://sqlite.org/stricttables.html) and enable [foreign-key enforcement](https://sqlite.org/foreignkeys.html) on each runtime connection. `sessions` is the canonical agent identity: `id`, `name`, `vendor`, optional `vendorSession`, workspace and current activity. Tool-call `caller` metadata resolves from that row. Other entities reference it rather than storing competing copies of an agent's name/provider/ID. Session ID, provider and workspace are immutable; a new identity uses a new row. Name, native binding, activity and presence retain their explicit update operations.
 
 | Entity | Relationship and invariant |
 | --- | --- |
 | `workspaces` | Canonical workspace → immutable repository coordination scope |
 | `sessions` | Registered workspace required; nonblank identity; immutable ID/provider/workspace |
 | `subscriptions` | Session foreign key; one row per session/topic |
-| `messages` | Sender and reply-parent foreign keys; immutable ID, payload and correlation; sender-scoped idempotency key |
-| `deliveries` | Message/recipient foreign keys; fixed recipient in the sender's repository scope; immutable routing |
-| `dispatches` | Composite foreign key to a delivery; immutable message/recipient identity; token-scoped attempt state |
-| `records` | Registered workspace and author foreign keys; path matches author workspace; append-only history |
+| `messages` | Sender and reply-parent foreign keys; immutable ID, payload and correlation; retained bodies and sender-scoped idempotency keys |
+| `deliveries` | Message/recipient foreign keys; retained recipient snapshot in the sender's repository scope; immutable routing and completed acknowledgements |
+| `dispatches` | Composite foreign key to a delivery; retained receipts; submitted attempts are immutable, and a replacement attempt requires `ready` state |
+| `records` | Registered workspace and author foreign keys; path matches author workspace; append-only history; document names required and unique per workspace |
 | `attachments` | One transport binding per session; runtime validates native endpoints and session identity |
-| `documents` | Immutable record-backed evidence index with registered workspace and unique workspace/name |
 | `leases` | Composite owner/workspace foreign key; immutable identity and path scope |
 | `lease_waits` | Composite owner/workspace foreign key; one pending path request per identity |
 | `peer_revisions` | Repository `coordinationScope` counter; derived presence invalidation |
 | `peer_views` | Session foreign key; one consumer snapshot per session; JSON object snapshot |
 
 `message_payload` is a derived view, and FTS5 tables are derived indexes, not additional agent entities. SQL clients register the workspace before inserting a session and enable foreign keys on every connection. Linked worktrees may exchange messages because their coordination scopes match; leases remain tied to the owner's actual worktree.
+
+SQLite rejects deletion of messages, deliveries and dispatches, and rejects replacement of messages, recipient snapshots and append-only records even when `recursive_triggers` is disabled. Insert guards cover [SQLite's replacement semantics](https://www.sqlite.org/lang_conflict.html), which can bypass delete triggers. An acknowledgement can transition from null to a timestamp once; an identical completion remains idempotent. A submitted receipt cannot return to staged, uncertain or ready. Explicit recovery of an unsubmitted attempt first moves it to ready, then stages a new token. These guards preserve the payloads and recipient visibility that audit records reference.
+
+Replacement also cannot change a registered workspace's repository scope or reuse a session, lease or document identity. Update mutable session fields in place; acquire a new lease or publish a new document name when its identity changes. Re-registering the same workspace and repository scope remains idempotent.
+
+Dispatch state and receipt fields agree at the SQL boundary: only `submitted` has `submittedAt`, and it has no error; `staged` has neither; `uncertain` requires an error; `ready` may retain the recovery reason. Insert and update audit events record the actual state. Delivery ownership uses the process owner lock and dispatch token.
 
 ## Active database registry
 
@@ -66,9 +71,9 @@ All retained events share this envelope:
 
 `path` is the canonical **workspace**, not a file path. `from`, `type`, `timestamp` and `data` are mandatory; `to` is always present (null for shared records). `branch` is optional. Time is integer Unix milliseconds. `recordId` (column `id`) identifies the record and orders pagination; mail handling uses **data.messageId**, leases use **data.leaseId**. File/context paths belong inside `data`. `from` is an exact DB identity, never a display name or vendor session ID.
 
-`records` is the append-only audit history. Its columns are the envelope plus internal `entityId` and retry `key`; neither internal field leaks into fetched envelopes. Triggers append operational events in the same transaction as their transition. `sessions`, `leases`, `lease_waits`, `messages`, `deliveries`, `dispatches`, `subscriptions`, `attachments`, `documents`, and peer-directory caches remain operational state/indexes: they enforce presence, uniqueness, expiry, replies and delivery tokens. They are not alternate generic APIs. Immutable `messages` owns authoritative parts; fetch resolves that reference into `data`. FTS stores derived searchable content and indexes. No event-log replay is needed for a hot inbox check.
+`records` is the append-only audit history. Its columns are the envelope plus internal `entityId` and retry `key`; neither internal field leaks into fetched envelopes. Triggers append operational events in the same transaction as their transition. `sessions`, `leases`, `lease_waits`, `messages`, `deliveries`, `dispatches`, `subscriptions`, `attachments`, and peer-directory caches remain operational state/indexes: they enforce presence, uniqueness, expiry, replies and delivery tokens. They are not alternate generic APIs. Immutable `messages` owns authoritative parts; fetch resolves that reference into `data`. Document records own publication metadata directly, with their name in `key` and their workspace in `path`. FTS stores derived searchable content and indexes. No event-log replay is needed for a hot inbox check.
 
-`assets/catalog.json` is the single owner of the 26 record types. `schema types --compact` lists every type's required and optional fields and its writer; `schema type <name>` returns its data schema, event meaning, routing, validated example and suggested fetch filter, without opening a database. Coordination events (`coordinate.in`, `.update`, `.profile`, `.out`) carry a full identity and presence snapshot (matching `coordinate.in` and `coordinate.out` records describe the same worktree agent with the same name and vendor), and lease events a full path, kind and deadline snapshot, so no second lookup is needed. Clock expiry or a crash creates no `coordinate.out`; use `peers` for current presence.
+`src/catalog/record-types.ts` defines the record types; the build emits their discovery catalog in `assets/catalog.json`. `schema types --compact` lists every type's required and optional fields and its writer; `schema type <name>` returns its data schema, event meaning, routing, validated example and suggested fetch filter, without opening a database. Coordination events (`coordinate.in`, `.update`, `.profile`, `.out`) carry a full identity and presence snapshot (matching `coordinate.in` and `coordinate.out` records describe the same worktree agent with the same name and vendor), and lease events a full path, kind and deadline snapshot, so no second lookup is needed. Clock expiry or a crash creates no `coordinate.out`; use `peers` for current presence.
 
 `record {type:"memory",data:{content:"…"}}`, `record {type:"event",data:{name:"…",...}}` or `record {type:"checkpoint",data:{goal,next,...}}` appends without messaging/waking anyone; `binding` and `resume` return the latest checkpoint (Checkpoint–resume). `to` optionally limits visibility; null shares with the repository coordination scope. Input may set optional `branch` (null suppresses the session default) and sender/type-scoped retry `key`. Generic JSON remains intact, including nulls, booleans and nested fields; data is limited to 16384 UTF-8 bytes. Operational types require their dedicated validated transitions. Custom records are append-only; expiry in memory is metadata, not automatic deletion or filtering.
 
@@ -102,7 +107,8 @@ Mail and delivery/dispatch history is visible only to the sender and the recipie
 | leases_path(workspace,pathKey), leases_owner(owner) | overlap queries and ownership cleanup |
 | lease_waits_order(workspace,id) | oldest-first lease grants |
 | sessions_scope(workspace,expiresAt), sessions_host(workspace,vendorSession) | peers and host identity |
-| subscriptions_topic(topic), documents_scan(workspace,id) | fanout and context |
+| subscriptions_topic(topic) | topic fanout |
+| records_document_name(path,type,key), restricted to document records | unique document names and selective name/prefix lookup; context uses records_type(path,type,id) |
 
 ## Connection and transactions
 
@@ -110,7 +116,7 @@ Use local storage, bound parameters, foreign keys, 5000 ms busy timeout, and FUL
 
 ## Presence
 
-Join creates a UUID and 60-second presence. It captures the current Git branch when omitted (detached/non-Git remains absent); heartbeat can explicitly update/clear branch. Hooks capture branch at registration, not on every idle check. Hosts that switch branches update heartbeat. Heartbeat maintains live presence, normally every 15s; `renewLeases:true` extends live leases without shortening longer deadlines or reviving expired ones. Resume requires an expired matching-vendor identity and discards stale leases/claims. Leave expires presence and releases leases, subscriptions, and pending claims. It does not acknowledge mail or clear uncertain dispatches. Every leave appends `coordinate.out`, also for an already-expired session or a repeated leave; it lowers `expiresAt` to min(now, expiresAt-1), so the owner-lock reclaim of the leaving process never renews that session. Normal unchanged heartbeats append no events. Expiry remains clock-based, even without a coordinate.out event after a crash.
+Join creates a UUID and 60-second presence. It captures the current Git branch when omitted (detached/non-Git remains absent); heartbeat can explicitly update/clear branch. Hooks capture branch at registration, not on every idle check. Hosts that switch branches update heartbeat. Heartbeat maintains live presence, normally every 15s; `renewLeases:true` extends live leases without shortening longer deadlines or reviving expired ones. Resume requires an expired matching-vendor identity and discards stale leases. Leave expires presence and releases leases and subscriptions. It does not acknowledge mail or clear uncertain dispatches. Every leave appends `coordinate.out`, also for an already-expired session or a repeated leave; it lowers `expiresAt` to min(now, expiresAt-1), so the owner-lock reclaim of the leaving process never renews that session. Normal unchanged heartbeats append no events. Expiry remains clock-based, even without a coordinate.out event after a crash.
 
 ## Required intent
 

@@ -95,6 +95,13 @@ function handle(msg) {
   } else if (msg.method === 'textDocument/didOpen' && scenario === 'loadOnOpenNeverEnds') {
     // tsserver starts its project load once a document opens.
     begin();
+  } else if (msg.method === 'textDocument/didOpen' && scenario === 'loadOnOpenPastTheSettle') {
+    // The same load, announced only after the client's open settle (400 ms)
+    // has ended, yet before the server reads the request the client sends
+    // next: what a starved machine does to the scenario above, in order.
+    const until = Date.now() + 1500;
+    while (Date.now() < until) {}
+    begin();
   } else if (msg.method === 'textDocument/definition') {
     asked += 1;
     if (scenario === 'healthRecovers' && asked === 2) status('ok');
@@ -510,6 +517,28 @@ fn a_load_the_open_starts_ends_its_wait_at_the_deadline() {
     assert_eq!(row["category"], "languageServerIndexing", "{row}");
     crate::lsp_search::tests::assert_still_working(&row, "fake-lsp.js is still working: Loading; ");
     assert_eq!(server.asked(), 0, "a loading server is not asked: {row}");
+}
+
+/// The same load announced after the open's settle has ended, but before
+/// the server reads the request asked next (a starved machine): the request
+/// answers inside the load, and the call still ends at the caller's deadline
+/// with the load's row, never a request timeout.
+#[test]
+fn a_load_announced_past_the_open_settle_ends_at_the_deadline_with_its_row() {
+    if !octocode_runtime_base::test_support::require_node() {
+        return;
+    }
+    let server = Loading::new("loadOnOpenPastTheSettle", "go", Duration::from_secs(1));
+    let deadline = Duration::from_secs(4);
+    let started = std::time::Instant::now();
+    let row = server.definition_within(Some(deadline));
+    let waited = started.elapsed();
+    assert!(
+        waited < deadline + crate::lsp_search::tests::DEADLINE_SLACK,
+        "the call ends by its deadline: {waited:?} / {row}"
+    );
+    assert_eq!(row["category"], "languageServerIndexing", "{row}");
+    crate::lsp_search::tests::assert_still_working(&row, "fake-lsp.js is still working: Loading; ");
 }
 
 /// With no deadline (the CLI) the call waits the whole load out, however

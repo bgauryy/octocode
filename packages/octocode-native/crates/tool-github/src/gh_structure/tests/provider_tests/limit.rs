@@ -178,7 +178,6 @@ async fn a_huge_listing_and_an_entry_wider_than_the_window_walk_once() {
         .and(wiremock::matchers::path_regex(format!(
             "/api/v3/repos/a/b/git/trees/{SHA}(:|%3A)big$"
         )))
-        .and(wiremock::matchers::query_param("recursive", "1"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(json!({"sha": SHA, "truncated": false, "tree": tree})),

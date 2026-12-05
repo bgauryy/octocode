@@ -340,8 +340,13 @@ async fn a_commit_summary_counts_and_links_and_details_lists() {
     let query = |view: &str| json!({"operation": "commit", "ref": COMMIT, "view": view});
     let summary = answer(&http(), query("summary")).await.expect("summary");
     let details = answer(&http(), query("details")).await.expect("details");
+    // Each advisory one line; read back, the rows the summary states.
+    let mut read_back = summary.clone();
+    read_back["advisories"] = Value::Array(crate::security_check::summary::advisory_rows(
+        &summary["advisories"],
+    ));
     assert_eq!(
-        summary,
+        read_back,
         json_fixture(
             r#"{
                 "affected": true,
@@ -353,6 +358,12 @@ async fn a_commit_summary_counts_and_links_and_details_lists() {
                 "highestSeverity": "high"
             }"#
         )
+    );
+    assert!(
+        summary["advisories"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(Value::is_string)),
+        "{summary}"
     );
     assert_eq!(
         details["advisories"].as_array().map(Vec::len),
@@ -437,15 +448,17 @@ async fn an_advisory_summary_is_one_row_per_advisory() {
     assert_eq!(whole.len(), 2, "a record per source: {details}");
     assert_eq!(whole[0]["details"], "Long text.", "{details}");
     assert!(whole[0]["references"].is_array(), "{details}");
+    // One line per advisory; its OSV page is its id's, so no link.
     assert_eq!(
-        summary["advisories"],
+        Value::Array(crate::security_check::summary::advisory_rows(
+            &summary["advisories"]
+        )),
         json!([{
             "id": id,
             "cves": ["CVE-2021-23337"],
             "severity": "high",
             "fixedIn": ["2.0.0"],
             "summary": "Command injection",
-            "link": format!("https://osv.dev/vulnerability/{id}"),
         }]),
         "{summary}"
     );
@@ -600,7 +613,7 @@ async fn an_advisory_of_two_packages_states_no_mixed_fixed_in() {
     )
     .await;
     assert_eq!(
-        served["advisories"][0]["fixedIn"],
+        crate::security_check::summary::advisory_rows(&served["advisories"])[0]["fixedIn"],
         json_fixture(r#"["2.15.0"]"#),
         "{served}"
     );

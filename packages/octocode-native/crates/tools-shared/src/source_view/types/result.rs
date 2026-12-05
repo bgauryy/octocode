@@ -59,6 +59,10 @@ pub struct LocalFetchResult {
     pub match_keys: Vec<(usize, String)>,
     /// The declarations a `block:true` match read widened hits to.
     pub blocks: Vec<DeclaredBlock>,
+    /// A read's first page: the `matchString` entries, as written, that
+    /// matched nothing while others matched. Not serialized: each tool
+    /// states it in its own form (a warning, or `matchNotFound`).
+    pub unmatched: Vec<String>,
     pub selected_match_count: Option<usize>,
     /// A match read: the masked secret spans of the source it searched, whatever
     /// the match strings (`maskedSpans`); absent when none.
@@ -121,6 +125,7 @@ impl LocalFetchResult {
             matched_lines: vec![],
             match_keys: vec![],
             blocks: vec![],
+            unmatched: vec![],
             selected_match_count: None,
             masked_spans: None,
             returned_bytes: None,

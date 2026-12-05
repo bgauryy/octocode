@@ -387,7 +387,8 @@ pub(super) fn find(
     range: std::ops::Range<usize>,
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 ) -> Result<Page, GraphOutput> {
-    let mut window = Window::budgeted(range, g.row_budget());
+    // A find page states once what its rows share ([`super::shape`]).
+    let mut window = Window::budgeted(range, g.row_budget().map(super::budget::RowBudget::sharing));
     for hit in ranked(g, text, kind, cancel)? {
         window.try_push(|| {
             let mut row = g.node_json(hit.id, cancel)?;

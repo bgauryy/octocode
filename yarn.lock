@@ -422,10 +422,10 @@ __metadata:
 
 "@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core::locator=octocode-monorepo%40workspace%3A.":
   version: 21.5.1
-  resolution: "@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core#../octocode-mcp-host/packages/octocode-core::hash=e5437e&locator=octocode-monorepo%40workspace%3A."
+  resolution: "@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core#../octocode-mcp-host/packages/octocode-core::hash=0e7be3&locator=octocode-monorepo%40workspace%3A."
   dependencies:
     zod: "npm:^4.6.2"
-  checksum: 10c0/f1ae00b1aaa9d922f58be2149eafd52080630ff33357355123704622d5d6188228b95a98e438fd947884f764061802cc7c63af408caeb8af4b8a07cdf619a169
+  checksum: 10c0/c7b3f7c0671284c7dc574426990ea48f9de7262965a712138602475a519970aca241034783c781d24a363c68d797aed6626c730ac333d15cf9fc03f6869e1b4a
   languageName: node
   linkType: hard
 

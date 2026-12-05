@@ -21,15 +21,33 @@ test('the build runs alone and first, and a failed build stops the rest', () => 
   );
 });
 
-test('the core gates run in the last stage, apart from the Rust suite', () => {
-  const stageOf = name =>
-    STAGES.findIndex(stage => stage.some(gate => gate.name === name));
+const stageOf = name =>
+  STAGES.findIndex(stage => stage.some(gate => gate.name === name));
+
+test('the core gates run in a stage of their own, after the Rust suite', () => {
   const core = gates.filter(gate => gate.needs);
   assert.ok(core.length > 0);
   for (const gate of core) {
-    assert.equal(stageOf(gate.name), STAGES.length - 1, gate.name);
     assert.ok(stageOf(gate.name) > stageOf('test:rust'), gate.name);
+    assert.ok(
+      STAGES[stageOf(gate.name)].every(other => other.needs),
+      `${gate.name} shares its stage only with core gates`
+    );
   }
+});
+
+test('the local e2e tier runs alone and last, on the host build of the first stage', () => {
+  const e2e = gates.find(gate => gate.name === 'e2e local');
+  assert.ok(e2e, 'the gate set runs the local e2e tier');
+  // No --bin: the run reads the staged host binary that build:dev just made; no GitHub tier.
+  assert.deepEqual(e2e.run, ['node', [DEV, 'e2e', '--tier', 'local']]);
+  assert.equal(stageOf(e2e.name), STAGES.length - 1);
+  assert.deepEqual(STAGES.at(-1), [e2e]);
+  assert.ok(stageOf(e2e.name) > stageOf('build:dev'));
+  // Its summary fact counts the failed and unverified checks of a finished run.
+  const log = 'FAIL localSearch · a · b\n     x\nUNVERIFIED clasify · c · d: no key\n\nledger: /x/ledger.json\n';
+  assert.equal(e2e.fact(log), '1 failed, 1 unverified checks');
+  assert.equal(e2e.fact('e2e: did not start'), undefined);
 });
 
 test('every gate has its own name, so each writes its own log', () => {

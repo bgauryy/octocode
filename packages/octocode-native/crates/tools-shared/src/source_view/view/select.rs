@@ -86,6 +86,12 @@ pub(super) fn minified(text: &str, path: &str) -> Option<Minified> {
     .then_some(Minified { lines, average })
 }
 
+/// Why a compact block read is served exact: minifying would change a match
+/// the read selected.
+const EXACT_MATCHES: &str = "exact-matches";
+/// Why a compact block read is served exact: the text is minified already.
+const ALREADY_MINIFIED: &str = "already-minified";
+
 /// Apply the requested `view` to the extracted text. A match read searched
 /// the exact source: it is minified only while every match stays as the
 /// source has it ([`minified_matches`]), else served exact. An outline the
@@ -106,6 +112,15 @@ pub(super) fn select_view(
 ) -> Result<View, Refused> {
     let requested = local_fetch_query::view(q);
     let selected = std::mem::take(&mut ext.text);
+    // A compact block read served exact says so: the declaration it asked
+    // for is whole, but not minified.
+    let exact_block = |reason: &str| {
+        (requested == ReadView::Compact && local_fetch_query::block(q)).then(|| ViewFallback {
+            requested,
+            applied: ReadView::Content,
+            reason: reason.to_owned(),
+        })
+    };
     // Their preparation scanned the whole source (see `prepare_source`).
     if local_fetch_query::has_matches(q) {
         let served = (requested == ReadView::Compact)
@@ -113,8 +128,11 @@ pub(super) fn select_view(
             .flatten();
         return Ok(View {
             mode: served.is_some().then_some(ReadView::Compact),
+            fallback: served
+                .is_none()
+                .then(|| exact_block(EXACT_MATCHES))
+                .flatten(),
             text: served.unwrap_or(selected),
-            fallback: None,
             note: None,
         });
     }
@@ -146,11 +164,12 @@ pub(super) fn select_view(
                 .collect::<Vec<_>>()
                 .join("; ");
             return View {
-                fallback: (requested != ReadView::Compact).then_some(ViewFallback {
-                    requested,
-                    applied: ReadView::Content,
-                    reason,
-                }),
+                fallback: (requested != ReadView::Compact || local_fetch_query::block(q))
+                    .then_some(ViewFallback {
+                        requested,
+                        applied: ReadView::Content,
+                        reason,
+                    }),
                 ..view(selected, None)
             };
         };
@@ -181,7 +200,10 @@ pub(super) fn select_view(
             // A fallback names an outline served as text; a compact read
             // served exact says so by stating no `minified`.
             fallback: reason
-                .filter(|_| applied != requested && requested != ReadView::Compact)
+                .filter(|_| {
+                    applied != requested
+                        && (requested != ReadView::Compact || local_fetch_query::block(q))
+                })
                 .map(|reason| ViewFallback {
                     requested,
                     applied,
@@ -197,7 +219,10 @@ pub(super) fn select_view(
         // read is its exact text; an outline would list minifier names, so
         // `symbols` is refused toward matchString.
         if requested == ReadView::Compact {
-            return Ok(view(selected, None));
+            return Ok(View {
+                fallback: exact_block(ALREADY_MINIFIED),
+                ..view(selected, None)
+            });
         }
         return Err(Refused::Minified(minified));
     }

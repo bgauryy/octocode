@@ -31,6 +31,25 @@ fn stale_sockets_are_pruned_and_live_ones_kept() {
     assert!(!stale.exists());
 }
 
+/// A bind probe left behind by a process that is gone (killed between its
+/// bind and its removal) is swept when a server starts; a probe of a live
+/// process stays for that process to remove.
+#[test]
+fn a_starting_server_sweeps_the_probe_sockets_of_gone_processes() {
+    let dir = tempfile::tempdir().expect("dir");
+    let own = dir.path().join("serve-own.sock");
+    let mut child = std::process::Command::new("true").spawn().expect("spawn");
+    let gone = child.id();
+    child.wait().expect("reaped");
+    let probe = |pid: u32| dir.path().join(format!(".probe-{pid}-0.sock"));
+    for pid in [gone, std::process::id()] {
+        drop(std::os::unix::net::UnixListener::bind(probe(pid)).expect("bind"));
+    }
+    remove_stale_sockets(&own);
+    assert!(!probe(gone).exists(), "a gone process's probe is swept");
+    assert!(probe(std::process::id()).exists(), "a live process's stays");
+}
+
 /// What a server listening on `listener` was sent by one connection.
 fn received(listener: &std::os::unix::net::UnixListener) -> Vec<u8> {
     use std::io::Read as _;

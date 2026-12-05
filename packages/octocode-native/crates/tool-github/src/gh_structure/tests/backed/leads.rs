@@ -144,7 +144,13 @@ async fn a_depth_bounded_materialize_names_its_unwritten_folders() {
         out.data
     );
     assert!(out.data["next"]["expandDepth"].is_object(), "{}", out.data);
-    assert!(out.data.get("warnings").is_none(), "{}", out.data);
+    // One note: the unread folders state no count.
+    assert_eq!(
+        out.data["warnings"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        out.data
+    );
 }
 
 /// One call writes the whole selection: every level, every listing page, past
@@ -398,14 +404,15 @@ async fn a_listing_exposes_the_identity_for_an_explicit_outline_read() {
     )
     .await
     .expect("listing");
-    // The listed folder's own entries are named from its `path`.
+    // The listed folder's entries are its one group, keyed by its
+    // repository path (the response states `{"pkg/": [names]}`).
     assert_eq!(out.data["path"], "pkg", "{}", out.data);
     assert!(
         out.data["files"]
             .as_array()
             .expect("files")
             .iter()
-            .all(serde_json::Value::is_string),
+            .all(|group| group["dir"] == "pkg"),
         "{}",
         out.data
     );
@@ -494,9 +501,10 @@ async fn materialize_reports_files_it_did_not_write() {
         )
         .await
         .expect("materialize");
+    // Named from the listed path, as the entries are.
     assert_eq!(
         out.data["location"]["skipped"],
-        json_fixture(r#"["src/lib.rs"]"#),
+        json_fixture(r#"["lib.rs"]"#),
         "{}",
         out.data
     );

@@ -8,10 +8,15 @@ fn missing_paths_echo_the_requested_path_not_its_basename() {
         ..Default::default()
     })
     .expect("policy");
+    // A relative path also names the base it was resolved against, so a path
+    // named from another base reads as such; an absolute one names its own.
     for input in ["packages/nope/dir", "./packages/nope/dir"] {
         let error = policy.validate(input).expect_err("missing");
         assert_eq!(error.code, PolicyErrorCode::NotFound);
-        assert_eq!(error.message, "Path does not exist: packages/nope/dir");
+        assert_eq!(
+            error.message,
+            "Path does not exist: packages/nope/dir (resolved against the workspace root)"
+        );
     }
     let absolute = root.join("gone/file.rs");
     let error = policy.validate(&absolute).expect_err("missing");

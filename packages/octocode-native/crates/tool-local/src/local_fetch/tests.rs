@@ -319,8 +319,18 @@ fn a_cold_symbols_view_seeds_the_declarations_from_its_own_parse() {
     let out = fetch(&query, &workspace_policy(dir.path()));
     assert!(out.error.is_none(), "{out:?}");
     let content = out.content.as_deref().expect("outline");
-    assert!(content.contains("1-4\tpub fn first"), "{content}");
-    assert!(content.contains("9-11\t    pub fn origin"), "{content}");
+    assert!(
+        content.contains(&octocode_runtime_base::response::numbered::fixture_rows(
+            "1-4\tpub fn first"
+        )),
+        "{content}"
+    );
+    assert!(
+        content.contains(&octocode_runtime_base::response::numbered::fixture_rows(
+            "9-11\t    pub fn origin"
+        )),
+        "{content}"
+    );
     assert!(content.contains("pub struct Point"), "{content}");
 }
 

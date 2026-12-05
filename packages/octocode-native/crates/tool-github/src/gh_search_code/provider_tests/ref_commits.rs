@@ -82,7 +82,9 @@ async fn the_ref_commit_resolves_before_the_search_is_sent() {
     assert!(out.data.get("contentReads").is_none(), "{}", out.data);
     assert_eq!(
         out.data["files"][0]["matches"],
-        json!(["1\tfn wrap_app() {}"])
+        json!([octocode_runtime_base::response::numbered::fixture_rows(
+            "1\tfn wrap_app() {}"
+        )])
     );
     let first = |slow: &Delayed| *slow.arrivals.times().first().expect("requested");
     let (searched, resolved) = (first(&search), first(&commit));

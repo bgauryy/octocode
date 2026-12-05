@@ -2,6 +2,20 @@
 
 Load when configuring identity, delivery, tool profiles, edit guards or storage. Bundle setup: [installation](INSTALLATION.md); coordination: [the operating guide](../OPERATING.md); examples: [commands](COMMANDS.md); record types: [records](RECORDS.md). Before an unfamiliar call, read `<command> --help` or `schema <command>`; don't guess JSON fields.
 
+## Choose an integration
+
+Reuse a working host binding and select the interface that fits the task. These routes share the same identities, messages and database contract.
+
+| Need | Route |
+| --- | --- |
+| An agent already has communication tools | Use its bound MCP tools or CLI identity. |
+| Mail enters context at host lifecycle events | Preview and enable the host's [messaging hooks](#install-messaging-hooks). |
+| Delivery reaches an existing native receiver | Use its verified attachment and one listener; see the [transport contract](SERVICE_PROTOCOL.md#identity-and-capabilities). |
+| A script needs a single operation | Run `/cli` with the current binding and read its result. |
+| A Node application owns the process or extension | Use the public [SDK entry points](SDK.md). |
+
+The companion skill helps an agent choose and verify a route; it installs no hooks. Add documents, records or leases when the work needs those capabilities. Storage acceptance, host submission and recipient handling remain separate observations whichever route is used.
+
 ## Setup
 
 MCP runs over stdio with one bound process per agent: JSON-RPC on stdout, diagnostics on stderr. For npm, use the [README MCP example](../README.md#connect-through-mcp). The `/cli` route needs the explicit `mcp` command:
@@ -44,11 +58,12 @@ Passive mail uses `noReply:true`; action uses `prompt_async`. Submission does no
 
 Use native delivery when an existing host binding and its installed version have been verified. Codex documents its app-server methods; Pi documents its extension API. Claude's messaging socket and Grok's leader-socket envelope are version-specific local transports. For documented local lifecycle hooks, `host-config` generates a raw messaging route for Claude, Codex, Grok, Cursor, Octocode or Antigravity. The `octocode-agentic` skill's coordination setup reference guides setup and verification; installing the skill alone installs no hooks. Hook commands name the installed entry by absolute path, so keep the installed npm package at a stable path.
 
-1. Choose the recipient’s actual worktree and one database path shared by all participants. Generate a preview from the installed CLI (replace paths and `claude` with the actual host):
+1. Choose the recipient's actual worktree and one database path shared by all participants. Generate a preview from a [stable application installation](SDK.md#install-in-the-host-application) (replace paths and `claude` with the actual host):
 
    ```sh
-   npx -y @octocodeai/octocode-agents-communication /cli host-config --vendor claude \
-     --workspace /absolute/project --database /absolute/shared/communication.sqlite \
+   node /absolute/host-app/node_modules/@octocodeai/octocode-agents-communication/bin/octocode-agents-communication.mjs \
+     /cli host-config --vendor claude \
+     --workspace /absolute/project --database /absolute/shared/communication.sqlite --json \
      > communication-hooks.preview.json
    ```
 
@@ -72,7 +87,9 @@ Octocode's native preset uses `SessionStart`, `PostToolUse` and `SessionEnd`, wi
 
 Claude/Codex child events can carry the parent's session ID. The messaging hook ignores events with `agent_id` so a child cannot consume its parent's mailbox. Give independently participating subagents their own identity and bound MCP/CLI tools. A native-bound participant keeps lifecycle updates but receives no second hook delivery, except a Claude receiver whose reported permission mode or `crossSessionInbound` setting holds or refuses socket messages: its hook delivers instead (see [Claude inbound](SERVICE_PROTOCOL.md#unified-adapter-protocol)).
 
-**When wiring a host adapter**, use the package's `dist/hosts/` modules, which the package exports as `@octocodeai/octocode-agents-communication/hosts/<name>`; the `binary` option of each is the package's `dist/communication.js` entry (a `.js` file, run with `node`):
+## Host adapter modules
+
+Use the public `@octocodeai/octocode-agents-communication/hosts/<name>` imports for adapters that expose functions; [SDK examples](SDK.md) show the entry points. For adapters configured with a `binary`, use the installed package's `dist/communication.js` entry (a `.js` file, run with `node`):
 - Context hook: run `npx -y @octocodeai/octocode-agents-communication /cli hook --session ID --workspace … --database …` from a host context event; inject stdout into agent context, empty means no new messages.
 - `pi-inbox`: Pi bridge (`registerPiInbox`); loads `pi-extension` for bound tools and adds edit guards for `editing`.
 - `pi-extension`: bound communication tools for Pi (`registerBoundTools`, or the default export reading `OCTOCODE_COMMUNICATION_BINDING`). `run --vendor pi` starts its worker with `--extension <package>/dist/hosts/pi-extension.js` (and `--no-extensions`), so the worker needs no other setup.

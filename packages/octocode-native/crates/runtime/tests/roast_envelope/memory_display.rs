@@ -75,12 +75,3 @@ async fn served_whole(extra: &[(&str, String)]) {
 async fn memory_mode_serves_display_paging_as_one_result() {
     served_whole(&[("OCTOCODE_STORAGE_MODE", "memory".to_owned())]).await;
 }
-
-#[tokio::test]
-async fn persistent_storage_with_credential_files_allowed_serves_one_result() {
-    served_whole(&[
-        ("OCTOCODE_STORAGE_MODE", "persistent".to_owned()),
-        ("OCTOCODE_CREDENTIAL_FILES", "allow".to_owned()),
-    ])
-    .await;
-}

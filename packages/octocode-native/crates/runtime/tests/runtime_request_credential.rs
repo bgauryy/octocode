@@ -131,7 +131,10 @@ async fn request_tokens_get_isolated_cache_and_rate_partitions() {
         "{}",
         first.structured_content
     );
-    assert_eq!(row_data(&first)["content"], "1\talice private body\n");
+    assert_eq!(
+        row_data(&first)["content"],
+        octocode_runtime_base::response::numbered::fixture_rows("1\talice private body\n")
+    );
     let other = read_as(&runtime, bob, "secret.txt").await;
     assert_eq!(row_status(&other), "error", "{}", other.structured_content);
     assert!(

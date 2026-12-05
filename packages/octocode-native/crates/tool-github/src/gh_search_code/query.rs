@@ -74,8 +74,9 @@ pub(super) fn scopes(query: &GhSearchCodeQuery) -> Vec<(Option<&str>, Option<&st
         .collect()
 }
 
-/// [`code`] with `alternative`, one `matchString` entry, searched beside
-/// every keyword.
+/// The search query (`extension` narrows a multi-extension query to one of
+/// them; `path_as` says what `path` names) with `alternative`, one
+/// `matchString` entry, searched beside every keyword.
 pub(super) fn scoped(
     query: &GhSearchCodeQuery,
     extension: Option<&str>,

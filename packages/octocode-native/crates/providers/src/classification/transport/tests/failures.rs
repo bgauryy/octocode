@@ -30,7 +30,8 @@ async fn html_forbidden_preserves_request_without_claiming_the_cause() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.code, ErrorCode::ClassificationProviderError);
+    // The key is the caller's to fix: refused, never retried as transient.
+    assert_eq!(error.code, ErrorCode::InvalidClassificationConfiguration);
     assert!(error.message.contains("403"));
     assert!(error.hints[0].contains("OCTOCODE_TYPESAFE_KEY"));
     assert!(!error.message.contains("firewall"));
@@ -45,7 +46,7 @@ async fn transport_rejects_redirects_and_oversized_responses() {
     for (response, expected) in [
         (
             ResponseTemplate::new(302).insert_header("location", "https://example.com"),
-            ErrorCode::ClassificationProviderError,
+            ErrorCode::InvalidClassificationConfiguration,
         ),
         (
             ResponseTemplate::new(200).set_body_string("x".repeat(65)),
@@ -134,7 +135,8 @@ fn generic_request_errors_offer_discovery_without_inventing_a_capability_cause()
                 }"#,
             )),
         );
-        assert_eq!(error.code, ErrorCode::ClassificationProviderError);
+        // A refusal of the request itself is the caller's to fix.
+        assert_eq!(error.code, ErrorCode::InvalidClassificationRequest);
         assert!(error.message.contains(&code.to_string()));
         assert!(!error.message.contains("private provider detail"));
         assert!(error.hints[0].contains(r#"clasify {"operation":"models"}"#));
@@ -245,4 +247,123 @@ fn configuration_errors_name_the_current_variables() {
         let text = format!("{} {}", error.message, error.hints.join(" "));
         assert!(text.contains(name), "{name}: {text}");
     }
+}
+
+/// Each refusal is classed by what the caller must do, never all as
+/// transient (docs.typesafe.ai errors): 400 and 422 fix the request; 401 and
+/// 403 the key; 404 the configured host; 413 shrink the request and 415
+/// re-encode it, each with a hint that says so; none is retried. The
+/// provider's request id stays in the message.
+#[tokio::test]
+async fn every_refusal_is_classed_by_what_the_caller_must_do() {
+    use octocode_runtime_base::id::error_codes::{ErrorClass, class};
+    let cases = [
+        (
+            400,
+            json!({"detail": "bad"}),
+            ErrorCode::InvalidClassificationRequest,
+            ErrorClass::CorrectInput,
+            "Check state, questions",
+        ),
+        (
+            400,
+            json!({"detail": {"error_type": "max_tokens_exceeded"}}),
+            ErrorCode::ClassificationStateTooLarge,
+            ErrorClass::CorrectInput,
+            "Split it",
+        ),
+        (
+            422,
+            json!({"detail": [{"loc": ["body"], "msg": "x", "type": "y"}]}),
+            ErrorCode::InvalidClassificationRequest,
+            ErrorClass::CorrectInput,
+            "Check state, questions",
+        ),
+        (
+            401,
+            json!({}),
+            ErrorCode::InvalidClassificationConfiguration,
+            ErrorClass::Refused,
+            "OCTOCODE_TYPESAFE_KEY",
+        ),
+        (
+            403,
+            json!({}),
+            ErrorCode::InvalidClassificationConfiguration,
+            ErrorClass::Refused,
+            "OCTOCODE_TYPESAFE_KEY",
+        ),
+        (
+            404,
+            json!({}),
+            ErrorCode::InvalidClassificationConfiguration,
+            ErrorClass::Refused,
+            "OCTOCODE_TYPESAFE_HOST",
+        ),
+        (
+            413,
+            json!({}),
+            ErrorCode::ClassificationContextTooLarge,
+            ErrorClass::CorrectInput,
+            "Shrink",
+        ),
+        (
+            415,
+            json!({}),
+            ErrorCode::InvalidClassificationRequest,
+            ErrorClass::CorrectInput,
+            "encod",
+        ),
+        (
+            418,
+            json!({}),
+            ErrorCode::InvalidClassificationRequest,
+            ErrorClass::CorrectInput,
+            "Check state, questions",
+        ),
+    ];
+    for (status, reply, code, kind, hint) in cases {
+        let server = MockServer::builder().start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("x-typesafe-request-id", "req_7f3a")
+                    .set_body_json(reply),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let error = send(&server.uri(), Duration::from_secs(10), 3, &fresh_gate(4))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, code, "{status}: {error:?}");
+        assert_eq!(class(error.code), kind, "{status}: {error:?}");
+        assert_ne!(class(error.code), ErrorClass::Transient, "{status}");
+        assert!(
+            error.hints.iter().any(|text| text.contains(hint)),
+            "{status}: {error:?}"
+        );
+        assert!(error.message.contains("req_7f3a"), "{status}: {error:?}");
+        assert_eq!(error.provider_calls, 1, "{status}: never retried");
+    }
+}
+
+/// A throttle names its request id too, and is still retried.
+#[tokio::test]
+async fn a_throttle_keeps_its_request_id() {
+    let server = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(529)
+                .insert_header("x-typesafe-request-id", "req_busy")
+                .insert_header("retry-after", "0"),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let error = send(&server.uri(), Duration::from_secs(10), 1, &fresh_gate(4))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("req_busy"), "{error:?}");
+    assert_eq!(error.provider_calls, 2);
 }

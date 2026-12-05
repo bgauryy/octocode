@@ -311,7 +311,7 @@ fn context_ranges(
 }
 
 pub(crate) mod grouped;
-pub(crate) use grouped::{Pages, visit_grouped};
+pub(crate) use grouped::visit_grouped;
 
 #[cfg(test)]
 mod tests;

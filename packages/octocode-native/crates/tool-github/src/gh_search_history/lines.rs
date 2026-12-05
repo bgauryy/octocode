@@ -1,8 +1,10 @@
 //! History rows as one line each: `"<id> <date> <author>[ <fact>...]: <title>"`.
 //! A row's identity, date and author lead; each further fact is one token
 //! (`merged@<date>`, `base=<ref>`, `+2=<path>`); the text after the first
-//! `": "` is the title, whatever it holds. A row holding a key its line has no
-//! token for (a `fields` pick, labels, a body), or a value that is no single
+//! `": "` is the title, whatever it holds. A `fields` pick keeps the line: a
+//! head slot it leaves out is `-`, a fact it leaves out has no token, and a
+//! title it leaves out ends the line without `": "`. A row holding a key its
+//! line has no token for (labels, a body), or a value that is no single
 //! token, stays the object: the line is a lossless spelling of the object.
 use serde_json::{Map, Value};
 
@@ -12,9 +14,21 @@ fn token(text: &str) -> bool {
     !text.is_empty() && !text.chars().any(char::is_whitespace) && !text.ends_with(':')
 }
 
-/// The line `"<head...>[ <fact>...]: <title>"`, or `None` when a head or
-/// fact is not one token ([`token`]).
-fn join(head: &[&str], facts: &[String], title: &str) -> Option<String> {
+/// A head slot's text: its value, or `-` for one the row does not state (a
+/// `fields` pick left it out).
+fn slot<'a>(row: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    match row.get(key) {
+        None => Some(UNSTATED),
+        Some(value) => value.as_str().filter(|text| *text != UNSTATED),
+    }
+}
+
+/// The head slot of a value the row does not state.
+const UNSTATED: &str = "-";
+
+/// The line `"<head...>[ <fact>...][: <title>]"` (no `": "` without a
+/// title), or `None` when a head or fact is not one token ([`token`]).
+fn join(head: &[&str], facts: &[String], title: Option<&str>) -> Option<String> {
     if !head
         .iter()
         .copied()
@@ -28,8 +42,10 @@ fn join(head: &[&str], facts: &[String], title: &str) -> Option<String> {
         line.push(' ');
         line.push_str(fact);
     }
-    line.push_str(": ");
-    line.push_str(title);
+    if let Some(title) = title {
+        line.push_str(": ");
+        line.push_str(title);
+    }
     Some(line)
 }
 
@@ -131,10 +147,14 @@ fn item_line(
         ] {
             facts.extend(count(fields, key).map(|n| format!("{name}={n}")));
         }
+        let title = match fields.get("title") {
+            None => None,
+            Some(title) => Some(title.as_str()?),
+        };
         join(
-            &[&id, text(fields, "createdAt")?, text(fields, "author")?],
+            &[&id, slot(fields, "createdAt")?, slot(fields, "author")?],
             &facts,
-            text(fields, "title")?,
+            title,
         )
     })();
     line.map_or(row, Value::from)
@@ -169,14 +189,18 @@ pub(super) fn commit(row: Value) -> Value {
                 facts.push(file.as_str()?.to_owned());
             }
         }
+        let headline = match fields.get("messageHeadline") {
+            None => None,
+            Some(headline) => Some(headline.as_str()?),
+        };
         join(
             &[
                 text(fields, "commitSha")?,
-                text(fields, "committedAt")?,
-                text(fields, "author")?,
+                slot(fields, "committedAt")?,
+                slot(fields, "author")?,
             ],
             &facts,
-            text(fields, "messageHeadline")?,
+            headline,
         )
     })();
     line.map_or(row, Value::from)
@@ -251,7 +275,7 @@ pub(super) fn workflow_run(row: Value, names: &Map<String, Value>, name_workflow
                 outcome,
             ],
             &facts,
-            text(fields, "title").unwrap_or(""),
+            Some(text(fields, "title").unwrap_or("")),
         )
     })();
     line.map_or(row, Value::from)
@@ -272,7 +296,7 @@ pub(super) fn workflow_names(runs: &[Value]) -> Map<String, Value> {
     names
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod parse;
 #[cfg(test)]
 mod tests;

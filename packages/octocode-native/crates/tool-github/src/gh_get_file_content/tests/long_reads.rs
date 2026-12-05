@@ -261,8 +261,9 @@ async fn a_long_line_walk_is_numbered_on_every_page_and_rebuilds_the_file() {
                 );
                 row
             } else {
-                let (number, text) = row.split_once('\t').expect("a gutter");
-                let line: u64 = number.parse().expect("a line number");
+                let numbered =
+                    octocode_runtime_base::response::numbered::numbered_row(row).expect("a gutter");
+                let (line, text) = (numbered.line, numbered.text);
                 assert_eq!(line, last_line + 1, "page {pages}: lines in order");
                 last_line = line;
                 text

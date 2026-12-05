@@ -39,6 +39,7 @@ test('no tool input names the acting session, so a bound agent cannot switch ide
 test('an ID acts only in its own workspace and only while its session is live', t => {
   const f = fixture(t);
   const elsewhere = tempWorkspace(t, 'communication-trust-other-', { real: true });
+  jsonCall(binary, elsewhere, f.database)('join', { name: 'other-workspace', vendor: 'generic' });
   assert.throws(() => jsonCall(binary, elsewhere, f.database, { stdio: 'pipe' })('heartbeat', {}, f.alice), /Unknown or expired session in this workspace/);
   f.db.prepare('UPDATE sessions SET expiresAt=0 WHERE id=?').run(f.alice);
   assert.throws(() => f.call('send_message', {parts: [{ text: 'late' }],  to: f.bob, }, f.alice), /Unknown or expired session/);

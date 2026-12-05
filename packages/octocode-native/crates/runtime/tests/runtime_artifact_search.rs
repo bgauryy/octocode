@@ -387,7 +387,7 @@ async fn a_stem_tag_is_another_packages_only_when_githubs_tree_holds_it() {
         let warnings = data["warnings"].to_string();
         if pinned {
             // Read at the commit the tag names; the tag is named apart.
-            assert_eq!(row["ref"], SHA, "{data}");
+            assert_eq!(row["commitSha"], SHA, "{data}");
             assert_eq!(row["releaseTag"], "other-v1.3.0", "{data}");
             assert_eq!(row["verification"], "tag", "{data}");
             assert!(

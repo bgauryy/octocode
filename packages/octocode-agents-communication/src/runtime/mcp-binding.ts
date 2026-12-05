@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import * as catalog from './catalog.js';
 import { databasePath } from './config.js';
 import { ValidationError } from './errors.js';
-import { claimDeliveryOwner, deliveryOwnerLive } from './owner-lock.js';
+import { claimDeliveryOwner, deliveryOwnerLive, OWNED_ELSEWHERE } from './owner-lock.js';
 import { autoInitialize, initialize } from './sessions.js';
 import { Store } from './store.js';
 import { isBlank } from './text.js';
@@ -58,9 +58,15 @@ export class McpBinding {
         const name = this.args.name && !isBlank(this.args.name) ? this.args.name : `agent-${process.ppid}`;
         const bound = autoInitialize(store, { name, vendor, vendorSession });
         this.session = bound.session;
-        const shouldOwn = bound.revivedOrCreated || !deliveryOwnerLive(store.database, bound.session);
-        this.leave = shouldOwn;
-        if (shouldOwn) await this.own();
+        if (!deliveryOwnerLive(store.database, bound.session)) {
+          this.leave = bound.created;
+          try {
+            await this.own();
+          } catch (error) {
+            // A connection that won the lock after our probe owns this identity; we only borrow it.
+            if (!(error instanceof Error) || error.message !== OWNED_ELSEWHERE) throw error;
+          }
+        }
       } catch (error) {
         await this.close();
         throw error;
@@ -110,7 +116,13 @@ export class McpBinding {
 
   private async own(): Promise<void> {
     const store = this.store!;
-    this.owner = await claimDeliveryOwner(store.database, this.session);
+    try {
+      this.owner = await claimDeliveryOwner(store.database, this.session);
+    } catch (error) {
+      // Failing to acquire ownership never authorizes ending a concurrent owner's identity.
+      this.leave = false;
+      throw error;
+    }
     this.manual();
     await store.present(this.session);
     this.leave = true;

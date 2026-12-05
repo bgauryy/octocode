@@ -46,7 +46,8 @@ pub(super) async fn run_tool(tool: commands::ToolCommand, mode: OutputMode) -> u
 /// The runtime a call runs on in this process, with `loaded` when the
 /// config files were read already. Progress (a build's stages, a
 /// rate-limit wait) goes to a terminal's stderr as notes; stdout keeps only
-/// the result.
+/// the result. It ends with the command, so it starts no language server in
+/// the background ([`ToolRuntime::for_one_call`]).
 pub(super) fn in_process_runtime(
     loaded: Option<octocode_runtime_base::config::ConfigInput>,
 ) -> Result<ToolRuntime, RuntimeError> {
@@ -57,6 +58,7 @@ pub(super) fn in_process_runtime(
         loaded,
         ..cli_host()
     })
+    .map(ToolRuntime::for_one_call)
 }
 
 /// Where a CLI call's progress lines (a build's stages, a rate-limit wait, a

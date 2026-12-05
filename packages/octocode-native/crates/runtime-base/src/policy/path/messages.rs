@@ -4,11 +4,29 @@ use super::{EntryKind, PathPolicy, projected_canonical_root};
 use crate::policy::{PolicyError, PolicyErrorCode};
 use octocode_engine::text::lexical;
 
+/// What a missing relative path's message adds: the base relative paths
+/// resolve against ([`PathPolicy::resolved_against`]).
+pub const RESOLVED_AGAINST_WORKSPACE: &str = " (resolved against the workspace root)";
+
 /// Most allowed folders of one parent a denial names one by one; more are named
 /// as their parent with a count.
 const SIBLINGS_LISTED: usize = 3;
 
 impl PathPolicy {
+    /// What a missing relative `input` was resolved against, as a message
+    /// adds it: ` (resolved against the workspace root)`, so a path named
+    /// from another base (a listed directory, a row's `root`) reads as such;
+    /// the message names no absolute path. An absolute or home path names its
+    /// own base: nothing.
+    pub fn resolved_against(&self, input: &Path) -> String {
+        let home = input.to_string_lossy().starts_with('~');
+        if self.workspace_root.is_some() && input.is_relative() && !home {
+            RESOLVED_AGAINST_WORKSPACE.to_owned()
+        } else {
+            String::new()
+        }
+    }
+
     /// A denied path for public messages: workspace-relative when the
     /// expanded path lies in the workspace, otherwise the caller's literal
     /// input. Expansion joins relative input to the workspace root, so
@@ -192,7 +210,14 @@ impl PathPolicy {
             .flatten()
             .map(|meant| repeated_folder_note(&meant))
             .unwrap_or_default();
-        PolicyError::new(code, format!("{prefix}: {shown}{cause}{meant}")).with_path(shown)
+        // A plain missing path names its base; one whose parent is a file
+        // was found up to that file, so its cause says enough.
+        let base = if code == PolicyErrorCode::NotFound && cause.is_empty() {
+            self.resolved_against(input)
+        } else {
+            String::new()
+        };
+        PolicyError::new(code, format!("{prefix}: {shown}{base}{cause}{meant}")).with_path(shown)
     }
 
     /// The existing file `resolved` means when it repeats a run of its own

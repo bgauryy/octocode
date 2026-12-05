@@ -355,8 +355,9 @@ pub(super) async fn shut_down(daemon: &Daemon) {
 }
 
 /// Accept connections until nothing has been asked for `idle`, a
-/// `{"stop": true}` request arrives, or the process gets
-/// SIGTERM or SIGHUP. Only a connection that
+/// `{"stop": true}` request arrives, the process gets SIGTERM or SIGHUP, or
+/// the socket file this server bound is gone or replaced (no client can
+/// reach it again; checked on the idle check's schedule). Only a connection that
 /// sends a request counts as asking: a probe that closes without one (a
 /// starting server looking for stale sockets), or one that stays open and
 /// silent, neither renews the server nor keeps it running. Then `leave`
@@ -383,6 +384,10 @@ pub(super) async fn serve_on(
     let header_window = idle.min(HEADER_READ_BOUND);
     let current_uid = super::sockets::current_uid();
     let poll = idle.min(SOCKET_REFRESH);
+    // The socket file as bound: a server whose file is unlinked or replaced
+    // is unreachable, and would otherwise hold its language servers until
+    // its idle expiry, renewed by calls already taken.
+    let bound = socket_identity(&daemon.socket);
     // A fixed schedule: connections arriving between checks do not move it.
     let mut check = tokio::time::interval_at(tokio::time::Instant::now() + poll, poll);
     let mut next_id = 0u64;
@@ -395,6 +400,9 @@ pub(super) async fn serve_on(
             () = signalled(&mut terminate) => break,
             () = signalled(&mut hangup) => break,
             _ = check.tick() => {
+                if bound.is_some() && socket_identity(&daemon.socket) != bound {
+                    break;
+                }
                 let (connected, calls, last) = state.get();
                 if connected != 0 || calls != 0 || last.elapsed() < idle {
                     continue;

@@ -29,7 +29,8 @@ fn document_symbols_are_compact_outline_rows() {
     };
     let mut greeter = symbol("Greeter", 5, (2, 8), (2, 7));
     greeter["children"] = serde_json::json!([symbol("greet", 6, (3, 5), (3, 5))]);
-    // Rust `impl` blocks are `object` symbols; their members are listed.
+    // Rust `impl` blocks are `object` symbols (an `impl`, as the syntax
+    // tools name it); their members are listed.
     let mut implementation = symbol("impl Greeter", 19, (16, 20), (16, 5));
     implementation["children"] = serde_json::json!([symbol("new", 12, (17, 19), (17, 7))]);
     // A function's locals are its body's, left out of the outline and
@@ -82,7 +83,7 @@ fn document_symbols_are_compact_outline_rows() {
                     },
                     {
                         "symbolName": "impl Greeter",
-                        "kind": "object",
+                        "kind": "impl",
                         "line": 17,
                         "endLine": 21,
                         "members": [
@@ -370,9 +371,32 @@ fn widened_content_reports_its_first_line_and_single_file_pages_hoist_the_path()
         }"#,
     ));
     assert_eq!(widened["line"], 6);
-    // The gutter states where widened content begins.
-    assert_eq!(widened["value"], "5\ta\n6\tb\n7\tc", "{widened}");
+    // The gutter states where widened content begins; the location's own
+    // line is selected and the lines around it are context.
+    assert_eq!(
+        widened["value"],
+        octocode_runtime_base::response::numbered::fixture_rows("5-\ta\n6\tb\n7-\tc"),
+        "{widened}"
+    );
     assert!(widened.get("contentStartLine").is_none(), "{widened}");
+    // A contextLines window marks the lines around the location's own range
+    // as context rows.
+    let marked = public_location(json_fixture(
+        r#"{
+            "uri": "file:///repo/src/lib.rs",
+            "range": {
+                "start": {"line": 5, "character": 3},
+                "end": {"line": 5, "character": 8}
+            },
+            "value": "a\nb\nc\n",
+            "displayRange": {"startLine": 5, "endLine": 7, "hitStartLine": 6, "hitEndLine": 6}
+        }"#,
+    ));
+    assert_eq!(
+        marked["value"],
+        octocode_runtime_base::response::numbered::fixture_rows("5-\ta\n6\tb\n7-\tc"),
+        "{marked}"
+    );
 }
 
 #[test]
@@ -500,33 +524,39 @@ fn capped_declaration_content_numbers_every_line() {
         .expect("read of the rest");
     let public = public_location(location);
     let content = public["value"].as_str().expect("value");
-    assert!(content.starts_with("10\tline 1\n"), "{content}");
     assert!(
-        content.lines().all(|line| line
-            .split_once('\t')
-            .is_some_and(|(number, _)| number.parse::<u32>().is_ok())),
+        content.starts_with(&octocode_runtime_base::response::numbered::fixture_rows(
+            "10\tline 1\n"
+        )),
+        "{content}"
+    );
+    // Every line of a declaration is a selected numbered row.
+    assert!(
+        content.lines().all(|line| {
+            octocode_runtime_base::response::numbered::numbered_row(line).is_some_and(|row| {
+                row.mark == octocode_runtime_base::response::numbered::Mark::Selected
+            })
+        }),
         "{content}"
     );
 }
 
-/// Every rung names kinds in the LSP `SymbolKind` vocabulary: a syntax kind
-/// the vocabulary has no name for maps onto one that has, and every mapped
-/// name is an LSP name or the documented `typeAlias` extension.
+/// Every rung names a syntax kind as the syntax tools do: each maps onto a
+/// declaration kind localSearch and astSearch state (astSearch
+/// `symbolKinds` takes it), a union onto `struct`.
 #[test]
-fn syntax_kinds_speak_the_lsp_symbol_kind_vocabulary() {
+fn syntax_kinds_speak_the_syntax_declaration_vocabulary() {
     use crate::lsp_search::render::{symbol_kind_name, wire_kind};
-    let lsp_names: Vec<&str> = (1..=26)
-        .filter_map(octocode_engine::symbol_kind::name)
-        .collect();
     for syntax in ["trait", "union", "type", "class", "enumMember", "impl"] {
         let named = symbol_kind_name(Some(&serde_json::json!(syntax)));
         assert_eq!(named, wire_kind(syntax));
         assert!(
-            lsp_names.contains(&named.as_str()) || matches!(named.as_str(), "typeAlias" | "impl"),
+            octocode_syntax::signatures::DECLARATION_KINDS.contains(&named.as_str()),
             "{syntax} -> {named}"
         );
     }
-    assert_eq!(wire_kind("trait"), "interface");
+    assert_eq!(wire_kind("trait"), "trait");
+    assert_eq!(wire_kind("union"), "struct");
 }
 
 /// An outline three declarations deep: classes `A` (a method, and a class

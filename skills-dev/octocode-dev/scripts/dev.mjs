@@ -131,11 +131,18 @@ const TASKS = {
     [script('providers/record.mjs')],
   ],
   check: [
-    'Fast local static check: oxlint baseline, rustfmt, the clippy ratchet, every other workspace lint:own and typecheck, in parallel. No build, no tests: pair it with a focused test',
+    'Fast local static check: oxlint baseline, rustfmt, the clippy ratchet, the native crates under release features (no test-support: what a release build compiles), every other workspace lint:own and typecheck, in parallel. No build, no tests: pair it with a focused test',
     [
       OXLINT_BASELINE,
       yarn('workspace', '@octocodeai/octocode-native', 'fmt:rust:check'),
       script('rust-lint.mjs'),
+      // The ratchet and build:dev compile every crate with the test-support
+      // features (`--all-features`, `dev-unify`), which hide a production
+      // path naming a test-only item; a release build has none of them.
+      slotted(
+        ['cargo', ['check', '--locked', '--workspace', '--lib', '--bins']],
+        { cwd: NATIVE }
+      ),
       health(
         'run',
         'lint:own',
@@ -181,7 +188,7 @@ const TASKS = {
   ],
   // The whole release gate set as a dependency graph with one summary table (gates.mjs).
   gates: [
-    'Release gate set in one run: build:dev, then check, deny, shear, native script tests, dev script tests, docs:rust, contract check, config tests, docs:verify, skills:check and test:rust side by side (cargo queues on the build slots), then the sibling core tests and typecheck; one summary table, exit 1 on any failure',
+    'Release gate set in one run: build:dev, then check, deny, shear, native script tests, dev script tests, docs:rust, contract check, config tests, docs:verify, skills:check and test:rust side by side (cargo queues on the build slots), then the sibling core tests and typecheck, then the local e2e tier on that build; one summary table, exit 1 on any failure',
     [script('gates.mjs')],
   ],
   'lint:rust': [

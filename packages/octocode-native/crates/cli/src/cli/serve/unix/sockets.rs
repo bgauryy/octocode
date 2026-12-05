@@ -277,12 +277,49 @@ pub(super) fn ask_to_stop(mut stream: std::os::unix::net::UnixStream) {
     let _ = stream.write_all(STOP);
 }
 
-/// When a server starts: remove the sibling sockets nobody answers on.
-/// A live sibling is only probed (the connection closes without a request,
-/// which a server does not count as being asked).
+/// When a server starts: remove the sibling sockets nobody answers on, and
+/// the bind probes (`.probe-<pid>-<seq>.sock`, [`super::startup`]) of
+/// processes that are gone: a probe removes its own file at once, so one
+/// left behind outlived its process. A live sibling is only probed (the
+/// connection closes without a request, which a server does not count as
+/// being asked).
 pub(super) fn remove_stale_sockets(own: &Path) {
     let Some(dir) = own.parent() else { return };
     drop(live_servers(dir, Some(own)));
+    remove_orphan_probes(dir);
+}
+
+/// Remove the bind probes in `dir` whose process is gone.
+fn remove_orphan_probes(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let pid = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(".probe-"))
+            .and_then(|rest| rest.strip_suffix(".sock"))
+            .and_then(|rest| rest.split_once('-'))
+            .and_then(|(pid, _)| pid.parse::<libc::pid_t>().ok());
+        if let Some(pid) = pid
+            && !process_alive(pid)
+            && is_unix_socket(&path)
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Whether a process with id `pid` exists (one of another user's counts).
+fn process_alive(pid: libc::pid_t) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 checks existence and permission and sends nothing.
+    let rc = unsafe { libc::kill(pid, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 /// Mark `socket` as just asked: its modification time says when the server

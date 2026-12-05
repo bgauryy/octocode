@@ -49,7 +49,12 @@ async fn match_string_returns_matching_hunks_and_offers_the_whole_patch() {
     .await;
     let none_row = &none["pullRequests"][0];
     assert_eq!(none_row["headCommitSha"], SHA, "{none}");
-    assert_eq!(none_row["state"], "merged", "{none}");
+    // Merged, as its `mergedAt` says (no `state` restates it).
+    assert!(
+        none_row["state"] == "merged"
+            || (none_row.get("mergedAt").is_some() && none_row.get("state").is_none()),
+        "{none}"
+    );
     assert!(none_row.get("title").is_none(), "{none}");
     assert!(none_row.get("bodyPreview").is_none(), "{none}");
     // A matchString that hits no patch line is an empty read, not a summary
@@ -229,10 +234,7 @@ async fn match_string_covers_every_file_page_in_one_call() {
     for file in &files {
         let patch = file["patch"].as_str().unwrap_or("");
         assert!(!patch.contains("\n a\n"), "context leaked: {patch}");
-        assert!(
-            file["status"] == "modified" && file["additions"] == 1 && file["deletions"] == 1,
-            "{file}"
-        );
+        assert_eq!(file["change"], "M +1 -1", "{file}");
     }
     assert!(
         data["pullRequests"][0]["next"].get("files").is_none(),
@@ -393,7 +395,11 @@ async fn match_string_held_by_a_body_line_keeps_the_body_hit_lines() {
         .expect("needle line");
     assert_eq!(
         shown["body"],
-        format!("{}\t{}", hit + 1, body.lines().nth(hit).expect("hit line")),
+        octocode_runtime_base::response::numbered::fixture_rows(&format!(
+            "{}\t{}",
+            hit + 1,
+            body.lines().nth(hit).expect("hit line")
+        )),
         "{data}"
     );
     assert_eq!(shown["fullBodyChars"], body.chars().count(), "{data}");

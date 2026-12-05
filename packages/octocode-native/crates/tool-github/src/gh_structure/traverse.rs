@@ -2,7 +2,7 @@
 use super::*;
 pub(super) mod contents;
 mod entries;
-pub(super) use contents::{Pace, Walked, walk_contents};
+pub(super) use contents::{Pace, Stream, WalkWindow, Walked, entry_cost, walk_contents};
 pub(super) use entries::{entry_kind, missing_ref, not_a_directory, traversal_from_git_tree};
 use entries::{file_oid, git_kind, note_unlisted, unlisted_kind};
 
@@ -36,24 +36,28 @@ pub(super) fn terminal_failure(error: &ProviderError) -> bool {
 pub(super) async fn traverse(
     provider: &GitHubProvider,
     listing: &Listing<'_>,
-    pace: Pace,
+    (pace, stream): (Pace, Option<Stream<'_>>),
     context: &RequestContext,
 ) -> Result<Walked, ProviderError> {
-    // Every listing, one level deep too, reads its directory's recursive
-    // tree: one request either way, and every folder it lists then states
-    // what it holds ([`folder_counts`]). A tree too large for one read is
-    // walked folder by folder, and read so once only ([`TRUNCATED`]): a
-    // later listing of it walks at once, as fast as a plain listing.
+    // A recursive tree of the commit already held answers with nothing
+    // sent, its folders counted for free ([`folder_counts`]). Otherwise no
+    // read is made for counts: one level is its folder's own tree, and a
+    // deeper listing needs every level, which its recursive tree reads in
+    // one request. A tree too large for one read is walked folder by
+    // folder, and read so once only ([`TRUNCATED`]).
     let split = match held_tree(provider, listing, context).await {
-        Held::Tree(traversal) => return Ok(Walked::Done(*traversal)),
+        Held::Tree(traversal) => return Ok(Walked::Done(traversal)),
         Held::Truncated => true,
-        Held::Absent => match recursive_tree(provider, listing, context).await? {
-            DeepTree::Read(traversal) => return Ok(Walked::Done(*traversal)),
-            DeepTree::Truncated => true,
-            DeepTree::Unavailable => false,
-        },
+        Held::Absent if listing.max_depth > 1 => {
+            match recursive_tree(provider, listing, context).await? {
+                DeepTree::Read(traversal) => return Ok(Walked::Done(traversal)),
+                DeepTree::Truncated => true,
+                DeepTree::Unavailable => false,
+            }
+        }
+        Held::Absent => false,
     };
-    walk_contents(provider, listing, split, pace, context).await
+    walk_contents(provider, listing, split, (pace, stream), context).await
 }
 
 /// Recursive git trees GitHub answered truncated (or too large for one

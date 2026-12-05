@@ -1,8 +1,9 @@
 use super::*;
 
-/// Whether `content` is in numbered form: `N\t` lines in ascending
-/// order; a [`GAP`] line stands for the lines between its neighbours'
-/// numbers, and a number skipped without one for an empty line.
+/// Whether `content` is in numbered form: rows the shared reader reads
+/// ([`numbered_row`]) in ascending order; a [`GAP`] line stands for the
+/// lines between its neighbours' numbers, and a number skipped without one
+/// for an empty line.
 fn is_numbered(content: &str) -> bool {
     let mut expected: Option<u64> = None;
     let mut gap = false;
@@ -15,15 +16,9 @@ fn is_numbered(content: &str) -> bool {
             gap = true;
             continue;
         }
-        let Some((number, _)) = record.split_once(SEPARATOR) else {
+        let Some(NumberedRow { line, .. }) = numbered_row(record) else {
             return false;
         };
-        let Ok(line) = number.parse::<u64>() else {
-            return false;
-        };
-        if line == 0 || number.starts_with('0') {
-            return false;
-        }
         match expected {
             Some(next) if gap && line <= next => return false,
             Some(next) if !gap && line < next => return false,
@@ -38,37 +33,119 @@ fn is_numbered(content: &str) -> bool {
 use octocode_test_support::json_fixture;
 use serde_json::json;
 
+/// Text lines a row must carry byte for byte: lines that open with what a
+/// gutter is made of (digits, `:`, `-`, a tab), empty and blank lines, a
+/// CRLF line, non-ASCII text and a megabyte line.
+fn hard_lines() -> Vec<String> {
+    let mut lines: Vec<String> = [
+        "",
+        "\n",
+        "\r\n",
+        "12",
+        "12:x",
+        "12-x",
+        "7-9:span-like",
+        ":",
+        "-",
+        "--",
+        ":colon\n",
+        "-dash\n",
+        "\tTab\n",
+        "\t",
+        "0",
+        "007\t",
+        "line\r\n",
+        "üñï 文字 🙂\n",
+        " lead\n",
+        "... [lines 3-8 not requested] ...\n",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    lines.push(format!("{}\n", "ü1:-\t".repeat(200_000)));
+    lines
+}
+
+/// The one row grammar round-trips: any text line written as a numbered row
+/// of either mark at any line reads back as that line, mark and text, and
+/// its published size is [`row_units`].
 #[test]
-fn outlines_use_one_tab_gutter() {
-    assert_eq!(
-        tab_gutter("3 import x\n4\tfn a() {\n12}\nplain\n"),
-        "3\timport x\n4\tfn a() {\n12\t}\nplain\n"
-    );
-    // A span gutter stays whole; a number before other text is a plain one.
-    assert_eq!(
-        tab_gutter("1-8\t# A\n5-9 fn b\n7-x\n"),
-        "1-8\t# A\n5-9\tfn b\n7\t-x\n"
-    );
+fn every_text_line_round_trips_through_its_numbered_row() {
+    for text in hard_lines() {
+        for line in [1, 9, 10, 4_096, u64::MAX] {
+            for mark in [Mark::Selected, Mark::Context] {
+                let mut row = String::new();
+                push_row(&mut row, line, mark, &text);
+                assert_eq!(
+                    numbered_row(&row),
+                    Some(NumberedRow {
+                        line,
+                        mark,
+                        text: &text
+                    }),
+                    "{line} {mark:?} {:?}",
+                    text.get(..40).unwrap_or(&text)
+                );
+                assert_eq!(
+                    row_units(line, &text),
+                    octocode_engine::json_size::string_body_units(&row),
+                    "{line} {:?}",
+                    text.get(..40).unwrap_or(&text)
+                );
+            }
+        }
+    }
+    // A record that opens with no line number is no row.
+    for record in [
+        "",
+        "x:1",
+        ":1",
+        "-1",
+        "0:a",
+        "01:a",
+        "12",
+        "12\n",
+        "12 a",
+        "99999999999999999999:a",
+    ] {
+        assert_eq!(numbered_row(record), None, "{record:?}");
+    }
 }
 
 #[test]
-fn numbers_each_line_with_a_tab_gutter_and_passes_markers_through() {
+fn outlines_use_one_gutter() {
     assert_eq!(
-        number_lines("a\nb\n", &[(4, 5)]).as_deref(),
-        Some("4\ta\n5\tb\n")
+        outline_gutter("3 import x\n4\tfn a() {\n12}\nplain\n"),
+        fixture_rows("3\timport x\n4\tfn a() {\n12\t}\nplain\n")
+    );
+    // A span gutter stays whole; a number before other text is a plain one.
+    assert_eq!(
+        outline_gutter("1-8\t# A\n5-9 fn b\n7-x\n"),
+        fixture_rows("1-8\t# A\n5-9\tfn b\n7\t-x\n")
+    );
+    // Every outline row reads back through the shared outline reader.
+    for record in outline_gutter("3 import x\n1-8\t# A\n7-x\n").lines() {
+        assert!(span_row(record).is_some(), "{record:?}");
+    }
+}
+
+#[test]
+fn numbers_each_line_with_its_gutter_and_passes_markers_through() {
+    assert_eq!(
+        number_lines("a\nb\n", &[(4, 5)]),
+        Some(fixture_rows("4\ta\n5\tb\n"))
     );
     assert_eq!(
         number_lines(
             "a\n... [lines 3-8 not requested] ...\nb\n",
             &[(2, 2), (9, 9)]
-        )
-        .as_deref(),
-        Some("2\ta\n--\n9\tb\n")
+        ),
+        Some(fixture_rows("2\ta\n--\n9\tb\n"))
     );
     // Last line without a trailing newline keeps that shape.
     assert_eq!(
-        number_lines("x\ny", &[(10, 11)]).as_deref(),
-        Some("10\tx\n11\ty")
+        number_lines("x\ny", &[(10, 11)]),
+        Some(fixture_rows("10\tx\n11\ty"))
     );
 }
 
@@ -88,32 +165,31 @@ fn rejects_content_that_does_not_map_onto_the_ranges() {
 
 #[test]
 fn recognizes_numbered_content_only() {
-    assert!(is_numbered("4\ta\n5\tb\n"));
-    assert!(is_numbered("2\ta\n--\n9\tb\n"));
-    assert!(is_numbered("7\t"));
+    assert!(is_numbered(&fixture_rows("4\ta\n5\tb\n")));
+    assert!(is_numbered(&fixture_rows("2\ta\n--\n9\tb\n")));
+    assert!(is_numbered(&fixture_rows("7\t")));
     // A number skipped inside a window is an empty line left out.
-    assert!(is_numbered("4\ta\n6\tb\n"));
-    assert!(!is_numbered("6\ta\n4\tb\n"));
+    assert!(is_numbered(&fixture_rows("4\ta\n6\tb\n")));
+    assert!(!is_numbered(&fixture_rows("6\ta\n4\tb\n")));
     assert!(!is_numbered("a\tb\n"));
-    assert!(!is_numbered("0\ta\n"));
+    assert!(!is_numbered(&fixture_rows("0\ta\n")));
     assert!(!is_numbered(""));
     // A gap must skip at least one line, and gaps never stack.
-    assert!(!is_numbered("2\ta\n--\n3\tb\n"));
+    assert!(!is_numbered(&fixture_rows("2\ta\n--\n3\tb\n")));
     // A page cut at a gap still numbers: its edge markers drop.
     assert_eq!(
-            number_lines(
-                "... [lines 1-9 not requested] ...\nten\n... [lines 11-19 not requested] ...\ntwenty\n... [lines 21-29 not requested] ...\n",
-                &[(10, 10), (20, 20)]
-            )
-            .as_deref(),
-            Some("10\tten\n--\n20\ttwenty\n")
-        );
+        number_lines(
+            "... [lines 1-9 not requested] ...\nten\n... [lines 11-19 not requested] ...\ntwenty\n... [lines 21-29 not requested] ...\n",
+            &[(10, 10), (20, 20)]
+        ),
+        Some(fixture_rows("10\tten\n--\n20\ttwenty\n"))
+    );
     // The compact view skips the lines it drops: still a source gutter.
     let compact = |content: &str| gutter_numbered(&serde_json::json!({"content": content}));
-    assert!(compact("4\ta\n9\tb\n--\n20\tc\n"));
-    assert!(!compact("4\ta\n3\tb\n"));
+    assert!(compact(&fixture_rows("4\ta\n9\tb\n--\n20\tc\n")));
+    assert!(!compact(&fixture_rows("4\ta\n3\tb\n")));
     assert!(!compact("plain\n"));
-    assert!(!is_numbered("2\ta\n--\n--\n9\tb\n"));
+    assert!(!is_numbered(&fixture_rows("2\ta\n--\n--\n9\tb\n")));
 }
 
 /// A grep map of single lines separates its windows with one `--` line
@@ -126,15 +202,14 @@ fn single_line_windows_use_one_gap_line_and_round_trip() {
     let numbered = number_lines(content, &ranges).expect("numbered");
     assert_eq!(
         numbered,
-        "3\tc\n--\n10\tj\n--\n20\tt\n21\tu\n22\tv\n23\tw\n--\n40\tN\n--\n50\tX\n"
+        fixture_rows("3\tc\n--\n10\tj\n--\n20\tt\n21\tu\n22\tv\n23\tw\n--\n40\tN\n--\n50\tX\n")
     );
     assert!(is_numbered(&numbered));
     let mut restored: Vec<(u64, u64)> = Vec::new();
     for record in numbered.lines() {
-        let Some((number, _)) = record.split_once(SEPARATOR) else {
+        let Some(NumberedRow { line, .. }) = numbered_row(record) else {
             continue;
         };
-        let line: u64 = number.parse().expect("number");
         match restored.last_mut() {
             Some((_, end)) if *end + 1 == line => *end = line,
             _ => restored.push((line, line)),
@@ -170,29 +245,61 @@ fn local_fetch_single_line_windows_share_gap_markers_and_round_trip() {
     let content = local["results"][0]["data"]["content"]
         .as_str()
         .expect("content");
-    assert_eq!(content, "3\tc\n--\n10\tj\n--\n20\tt\n");
+    assert_eq!(content, fixture_rows("3\tc\n--\n10\tj\n--\n20\tt\n"));
     assert!(is_numbered(content));
     let lines = content
         .lines()
-        .filter_map(|record| record.split_once(SEPARATOR))
-        .map(|(number, _)| number.parse::<u64>().expect("number"))
+        .filter_map(numbered_row)
+        .map(|row| row.line)
         .collect::<Vec<_>>();
     assert_eq!(lines, [3, 10, 20]);
 }
 
+/// The lines of a numbered page that its `selected` rows are, by the shared
+/// reader, and every row's text.
+fn marked_rows(content: &str) -> (Vec<u64>, Vec<&str>) {
+    let rows: Vec<NumberedRow<'_>> = content
+        .split_inclusive('\n')
+        .filter(|record| *record != GAP)
+        .map(|record| numbered_row(record).expect("a numbered row"))
+        .collect();
+    (
+        rows.iter()
+            .filter(|row| row.mark == Mark::Selected)
+            .map(|row| row.line)
+            .collect(),
+        rows.iter().map(|row| row.text).collect(),
+    )
+}
+
+/// A page's hit identity survives publication: its selected rows are
+/// exactly its `matchedLines` and every other row a context row, so the
+/// field the marks state is not repeated; text identical on a hit and a
+/// context line stays told apart.
 #[test]
 fn numbered_file_pages_preserve_match_identity() {
     for tool in [ToolId::LocalFetch, ToolId::GhGetFileContent] {
-        for matched in [json!([]), json_fixture(r#"[7]"#), json_fixture(r#"[7, 8]"#)] {
+        for matched in [vec![], vec![7u64], vec![7, 8]] {
             let mut page = json!({"results":[{"index":0,"data":{
                 "content":"same\nsame\n", "sourceLineRanges":[{"line":7,"endLine":8}],
                 "matchedLines":matched, "selectedMatchCount":2}}]});
             number_read_rows(tool, &mut page);
             let data = &page["results"][0]["data"];
-            assert_eq!(data["matchedLines"], matched, "{tool:?}: {page}");
-            assert_eq!(data["content"], "7\tsame\n8\tsame\n");
+            let (hits, texts) = marked_rows(data["content"].as_str().expect("content"));
+            assert_eq!(hits, matched, "{tool:?}: {page}");
+            assert_eq!(texts, ["same\n", "same\n"], "{tool:?}: {page}");
+            assert!(data.get("matchedLines").is_none(), "{tool:?}: {page}");
         }
     }
+    // A hit the page does not show as a row keeps the field: the marks
+    // cannot state it.
+    let mut data = read_row("a\nb\n", &[(7, 8)], &[8, 30]);
+    number_read_row(&mut data);
+    assert_eq!(data["matchedLines"], json!([8, 30]), "{data}");
+    assert_eq!(
+        marked_rows(data["content"].as_str().expect("content")).0,
+        [8]
+    );
 }
 
 #[test]
@@ -213,15 +320,10 @@ fn numbers_local_and_github_rows_and_drops_redundant_anchors() {
         }"#,
     );
     number_read_rows(ToolId::LocalFetch, &mut local);
+    // Every shown line a hit: the selected rows state `matchedLines`.
     assert_eq!(
         local["results"][0]["data"],
-        json_fixture(
-            r#"{
-                "path": "a.rs",
-                "content": "7\tx\n8\ty\n",
-                "matchedLines": [7, 8]
-            }"#
-        )
+        json!({"path": "a.rs", "content": fixture_rows("7\tx\n8\ty\n")})
     );
     let mut window = json_fixture(
         r#"{
@@ -239,8 +341,8 @@ fn numbers_local_and_github_rows_and_drops_redundant_anchors() {
     );
     number_read_rows(ToolId::LocalFetch, &mut window);
     assert_eq!(
-        window["results"][0]["data"]["matchedLines"],
-        json_fixture(r#"[8]"#)
+        window["results"][0]["data"],
+        json!({"content": fixture_rows("7-\tx\n8\ty\n")})
     );
     // Two windows: the gutter states the first, last and returned lines.
     let mut windows = json_fixture(
@@ -263,7 +365,7 @@ fn numbers_local_and_github_rows_and_drops_redundant_anchors() {
     number_read_rows(ToolId::LocalFetch, &mut windows);
     assert_eq!(
         windows["results"][0]["data"],
-        json_fixture(r#"{"content": "7\tx\n--\n10\ty\n", "totalLines": 12}"#)
+        json!({"content": fixture_rows("7\tx\n--\n10\ty\n"), "totalLines": 12})
     );
     let mut remote = json_fixture(
         r#"{
@@ -295,14 +397,7 @@ fn numbers_local_and_github_rows_and_drops_redundant_anchors() {
     number_read_rows(ToolId::GhGetFileContent, &mut remote);
     assert_eq!(
         remote["results"][0]["data"],
-        json_fixture(
-            r#"{
-                "owner": "o",
-                "repo": "r",
-                "path": "a.py",
-                "content": "3\tx\n"
-            }"#
-        ),
+        json!({"owner": "o", "repo": "r", "path": "a.py", "content": fixture_rows("3\tx\n")}),
         "the gutter states the window"
     );
     assert_eq!(
@@ -327,7 +422,7 @@ fn numbers_local_and_github_rows_and_drops_redundant_anchors() {
     );
     number_read_rows(ToolId::LocalFetch, &mut bytes);
     let data = &bytes["results"][0]["data"];
-    assert_eq!(data["content"], "1\tx\n");
+    assert_eq!(data["content"], fixture_rows("1\tx\n"));
     assert_eq!(data["pagination"]["length"], 2, "{data}");
     assert!(data.get("sourceLineRanges").is_none(), "{data}");
     // Other tools are untouched.
@@ -357,7 +452,7 @@ fn every_omission_marker_kind_keeps_the_gutter() {
     number_read_rows(ToolId::LocalFetch, &mut response);
     assert_eq!(
         response["results"][0]["data"]["content"],
-        "1152\tx\n--\n2539\ty\n"
+        fixture_rows("1152\tx\n--\n2539\ty\n")
     );
 }
 
@@ -378,7 +473,7 @@ fn ranked_read_numbers_backwards_source_windows_and_keeps_gap_markers() {
     );
     number_read_rows(ToolId::LocalFetch, &mut response);
     let data = &response["results"][0]["data"];
-    assert_eq!(data["content"], "10\tlate\n--\n3\tearlier\n");
+    assert_eq!(data["content"], fixture_rows("10\tlate\n--\n3\tearlier\n"));
 }
 
 /// A symbols outline states each declaration's span in its gutter (`N-M`),
@@ -388,8 +483,10 @@ fn ranked_read_numbers_backwards_source_windows_and_keeps_gap_markers() {
 #[test]
 fn a_symbols_outline_page_states_its_lines_in_the_gutter_on_every_page() {
     for content in [
-        "10\tuse … (lines 10-14)\n18-25\tpub struct A {\n20\t    a: u8,\n27-41\timpl A {\n27-30\t    fn a() {}\n",
-        "325\tmod tests;",
+        fixture_rows(
+            "10\tuse … (lines 10-14)\n18-25\tpub struct A {\n20\t    a: u8,\n27-41\timpl A {\n27-30\t    fn a() {}\n",
+        ),
+        fixture_rows("325\tmod tests;"),
     ] {
         let mut page = json!({"results":[{"index":0,"data":{
                 "path":"a.rs","view":"symbols","content":content,"totalLines":325,
@@ -408,7 +505,7 @@ fn a_symbols_outline_page_states_its_lines_in_the_gutter_on_every_page() {
                     "index": 0,
                     "data": {
                         "view": "symbols",
-                        "content": "9-3\tfn a() {}\n",
+                        "content": "9-3:fn a() {}\n",
                         "returnedLines": 1
                     }
                 }
@@ -423,37 +520,19 @@ fn a_symbols_outline_page_states_its_lines_in_the_gutter_on_every_page() {
 /// plain number is a malformed view, not a numbered one.
 #[test]
 fn a_repeated_plain_line_number_is_no_gutter() {
-    let mut repeated = json_fixture(
-        r#"{
-            "results": [
-                {
-                    "index": 0,
-                    "data": {
-                        "view": "compact",
-                        "content": "5\tfn a() {}\n5\tfn b() {}\n",
-                        "returnedLines": 2
-                    }
-                }
-            ]
-        }"#,
-    );
+    let mut repeated = json!({"results": [{"index": 0, "data": {
+        "view": "compact",
+        "content": fixture_rows("5\tfn a() {}\n5\tfn b() {}\n"),
+        "returnedLines": 2
+    }}]});
     number_read_rows(ToolId::LocalFetch, &mut repeated);
     assert_eq!(repeated["results"][0]["data"]["returnedLines"], 2);
     // A plain number after a span that starts on its line is no gutter either.
-    let mut after_span = json_fixture(
-        r#"{
-            "results": [
-                {
-                    "index": 0,
-                    "data": {
-                        "view": "symbols",
-                        "content": "5-9\tfn a() {}\n5\tfn b() {}\n",
-                        "returnedLines": 2
-                    }
-                }
-            ]
-        }"#,
-    );
+    let mut after_span = json!({"results": [{"index": 0, "data": {
+        "view": "symbols",
+        "content": fixture_rows("5-9\tfn a() {}\n5\tfn b() {}\n"),
+        "returnedLines": 2
+    }}]});
     number_read_rows(ToolId::LocalFetch, &mut after_span);
     assert_eq!(after_span["results"][0]["data"]["returnedLines"], 2);
 }
@@ -486,9 +565,7 @@ fn source_text(data: &Value) -> String {
             if at == 0 && continues {
                 row
             } else {
-                let (number, text) = row.split_once(SEPARATOR).expect("a gutter");
-                assert!(number.parse::<u64>().is_ok(), "{row}");
-                text
+                numbered_row(row).expect("a gutter").text
             }
         })
         .collect()
@@ -533,7 +610,7 @@ fn byte_pages_of_a_long_line_are_numbered_and_join_to_the_source() {
                 assert_eq!(*continues, Some(line));
                 assert!(text.starts_with(row), "the piece is bare: {row:?}");
             } else {
-                assert!(row.starts_with(&format!("{line}{SEPARATOR}")), "{row:?}");
+                assert_eq!(numbered_row(row).map(|row| row.line), Some(line), "{row:?}");
             }
         }
         rebuilt.push_str(&source_text(&data));
@@ -569,8 +646,7 @@ fn rebuild_windows(content: &str) -> Vec<(u64, String)> {
             last = None;
             continue;
         }
-        let (number, text) = record.split_once(SEPARATOR).expect("a gutter");
-        let line: u64 = number.parse().expect("a number");
+        let NumberedRow { line, text, .. } = numbered_row(record).expect("a gutter");
         match last {
             Some(previous) => {
                 assert!(line > previous, "rows in order: {content:?}");
@@ -587,16 +663,20 @@ fn rebuild_windows(content: &str) -> Vec<(u64, String)> {
     windows
 }
 
-/// A row as a line read states it, before numbering.
+/// A row as a line read states it, before numbering: `matched` its hit
+/// lines, none for a read that selects its lines.
 fn read_row(content: &str, ranges: &[(u64, u64)], matched: &[u64]) -> Value {
-    json!({
+    let mut row = json!({
         "content": content,
         "sourceLineRanges": ranges
             .iter()
             .map(|(line, end)| json!({"line": line, "endLine": end}))
             .collect::<Vec<_>>(),
-        "matchedLines": matched,
-    })
+    });
+    if !matched.is_empty() {
+        row["matchedLines"] = json!(matched);
+    }
+    row
 }
 
 /// Empty lines inside a window are left out: the gutter's skipped numbers
@@ -606,7 +686,7 @@ fn read_row(content: &str, ranges: &[(u64, u64)], matched: &[u64]) -> Value {
 fn empty_lines_inside_a_window_are_left_out_and_rebuilt_from_the_numbers() {
     let mut data = read_row("a\n\nb\n\n\nc\n", &[(1, 6)], &[]);
     number_read_row(&mut data);
-    assert_eq!(data["content"], "1\ta\n3\tb\n6\tc\n");
+    assert_eq!(data["content"], fixture_rows("1\ta\n3\tb\n6\tc\n"));
     // The window's edges stay, even empty: a range of one blank line too.
     for (content, range, kept) in [
         ("\na\n\n", (4, 6), "4\t\n5\ta\n6\t\n"),
@@ -615,17 +695,25 @@ fn empty_lines_inside_a_window_are_left_out_and_rebuilt_from_the_numbers() {
     ] {
         let mut data = read_row(content, &[range], &[]);
         number_read_row(&mut data);
-        assert_eq!(data["content"], kept, "{content:?}");
+        assert_eq!(data["content"], fixture_rows(kept), "{content:?}");
     }
     // Whitespace is not empty; a CRLF blank line keeps its own ending.
     let mut data = read_row("a\n \n\t\n\r\nb\n", &[(1, 5)], &[]);
     number_read_row(&mut data);
-    assert_eq!(data["content"], "1\ta\n2\t \n3\t\t\n4\t\r\n5\tb\n");
+    assert_eq!(
+        data["content"],
+        fixture_rows("1\ta\n2\t \n3\t\t\n4\t\r\n5\tb\n")
+    );
     // A matched line stays.
     let mut data = read_row("a\n\n\nb\n", &[(1, 4)], &[3]);
     number_read_row(&mut data);
-    assert_eq!(data["content"], "1\ta\n3\t\n4\tb\n");
-    assert_eq!(data["matchedLines"], json!([3]));
+    assert_eq!(data["content"], fixture_rows("1-\ta\n3\t\n4-\tb\n"));
+    // Its row states the hit: the marks carry `matchedLines`.
+    assert_eq!(
+        marked_rows(data["content"].as_str().expect("content")).0,
+        [3]
+    );
+    assert!(data.get("matchedLines").is_none(), "{data}");
     // Each window keeps its own edges; `--` still separates windows.
     let mut data = read_row(
         "a\n\nb\n... [lines 4-9 not requested] ...\n\n\nc\n\n",
@@ -633,7 +721,10 @@ fn empty_lines_inside_a_window_are_left_out_and_rebuilt_from_the_numbers() {
         &[],
     );
     number_read_row(&mut data);
-    assert_eq!(data["content"], "1\ta\n3\tb\n--\n10\t\n12\tc\n13\t\n");
+    assert_eq!(
+        data["content"],
+        fixture_rows("1\ta\n3\tb\n--\n10\t\n12\tc\n13\t\n")
+    );
 }
 
 /// The rule never touches what is not a raw line window: a byte page and
@@ -644,9 +735,9 @@ fn empty_lines_stay_in_byte_pages_and_gutter_views() {
     let mut bytes = read_row("a\n\nb\n", &[(1, 3)], &[]);
     bytes["pagination"] = json!({"unit": "bytes", "offset": 0, "length": 5, "hasMore": true});
     number_read_row(&mut bytes);
-    assert_eq!(bytes["content"], "1\ta\n2\t\n3\tb\n");
+    assert_eq!(bytes["content"], fixture_rows("1\ta\n2\t\n3\tb\n"));
     for view in ["symbols", "compact"] {
-        let content = "4\tfn a() {\n\n6\t}\n";
+        let content = fixture_rows("4\tfn a() {\n\n6\t}\n");
         let mut data = json!({"view": view, "content": content});
         number_read_row(&mut data);
         assert_eq!(data["content"], content, "{view}");
@@ -699,13 +790,13 @@ fn every_window_rebuilds_exactly_and_measures_as_published() {
 #[test]
 fn an_outline_leads_the_numbered_lines_behind_one_gap() {
     let mut data = read_row("// a\n\nfn a() {\n}\n", &[(1, 4)], &[]);
-    data[OUTLINE] = json!("3-4\tfn a() {");
+    data[OUTLINE] = json!(fixture_rows("3-4\tfn a() {"));
     data["pagination"] = json!({"unit": "lines", "offset": 0, "length": 4});
     let measured = super::super::read_share::published_chars(&data).row;
     number_read_row(&mut data);
     assert_eq!(
         data["content"],
-        "3-4\tfn a() {\n--\n1\t// a\n3\tfn a() {\n4\t}\n"
+        fixture_rows("3-4\tfn a() {\n--\n1\t// a\n3\tfn a() {\n4\t}\n")
     );
     assert!(data.get(OUTLINE).is_none(), "{data}");
     let published = octocode_engine::json_size::utf16_units(&data).expect("measured");
@@ -724,7 +815,7 @@ fn a_crlf_read_shows_its_rows_without_the_carriage_return() {
     let measured = measure_read_row(&data);
     number_read_row(&mut data);
     let content = data["content"].as_str().expect("numbered");
-    assert_eq!(content, "1\ta\n3\tb\n4\t\n");
+    assert_eq!(content, fixture_rows("1\ta\n3\tb\n4\t\n"));
     assert_eq!(
         measured.numbered_text_units,
         Some(string_body_units(content))
@@ -732,11 +823,50 @@ fn a_crlf_read_shows_its_rows_without_the_carriage_return() {
     assert!(data.get(CRLF).is_none(), "{data}");
     let mut plain = read_row("a\r\nb\r\n", &[(1, 2)], &[]);
     number_read_row(&mut plain);
-    assert_eq!(plain["content"], "1\ta\r\n2\tb\r\n");
+    assert_eq!(plain["content"], fixture_rows("1\ta\r\n2\tb\r\n"));
     let mut bytes = read_row("a\r\nb\r\n", &[(1, 2)], &[]);
     bytes[CRLF] = json!(true);
     bytes["pagination"] = json!({"unit": "bytes", "offset": 0, "length": 6, "hasMore": true});
     number_read_row(&mut bytes);
-    assert_eq!(bytes["content"], "1\ta\r\n2\tb\r\n");
+    assert_eq!(bytes["content"], fixture_rows("1\ta\r\n2\tb\r\n"));
     assert!(bytes.get(CRLF).is_none(), "{bytes}");
+}
+
+/// A view that carries its own gutter marks its rows as a raw read does:
+/// a compact read of a match with context states each hit as a selected
+/// row and each other row as a context row, and drops the `matchedLines`
+/// the marks state; the pager measures the row it publishes.
+#[test]
+fn a_gutter_view_marks_its_context_rows() {
+    let mut data = json!({
+        "view": "compact",
+        "minified": true,
+        "content": fixture_rows("4\tfn a() {\n5\tb();\n--\n9\t}\n"),
+        "matchedLines": [5],
+        "returnedLines": 3,
+    });
+    let measured = super::super::read_share::published_chars(&data).row;
+    number_read_row(&mut data);
+    assert_eq!(
+        data["content"],
+        fixture_rows("4-\tfn a() {\n5\tb();\n--\n9-\t}\n")
+    );
+    assert_eq!(
+        marked_rows(data["content"].as_str().expect("content")).0,
+        [5]
+    );
+    assert!(data.get("matchedLines").is_none(), "{data}");
+    assert_eq!(
+        measured,
+        octocode_engine::json_size::utf16_units(&data).expect("measured")
+    );
+    // A hit the view does not show keeps the field beside the marks.
+    let mut data = json!({
+        "view": "compact",
+        "content": fixture_rows("4\tfn a() {\n"),
+        "matchedLines": [7],
+    });
+    number_read_row(&mut data);
+    assert_eq!(data["content"], fixture_rows("4-\tfn a() {\n"));
+    assert_eq!(data["matchedLines"], json!([7]));
 }

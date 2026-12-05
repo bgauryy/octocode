@@ -1,4 +1,5 @@
 use super::*;
+use octocode_runtime_base::response::numbered::fixture_rows;
 
 fn reference_attach_span_declarations(
     matches: &mut [Value],
@@ -93,13 +94,13 @@ fn assert_attach_parity(
 #[test]
 fn attach_span_declarations_preserves_tie_breakers_sections_and_edge_cases() {
     let declarations = json!([
-        "1\tsection Overview (end 100)",
-        "10\tmod outer (end 60)",
-        "10\tmacro generated_first (end 40)",
-        "10\tmacro generated_second (end 40)",
-        "15\tfn span_a (end 35)",
-        "20\tfn span_b (end 40)",
-        "20\tfn span_c (end 40)",
+        fixture_rows("1-100\tsection Overview"),
+        fixture_rows("10-60\tmod outer"),
+        fixture_rows("10-40\tmacro generated_first"),
+        fixture_rows("10-40\tmacro generated_second"),
+        fixture_rows("15-35\tfn span_a"),
+        fixture_rows("20-40\tfn span_b"),
+        fixture_rows("20-40\tfn span_c"),
         {"line": 25, "endLine": 25, "kind": "const", "name": "SINGLE_LINE"},
         {"line": 30, "endLine": 30, "kind": "section", "name": "SingleLineSection"},
         {"line": 80, "endLine": 90, "kind": "fn", "name": "unclaimed"},
@@ -136,7 +137,9 @@ fn attach_span_declarations_thousand_hits_by_thousand_spans_matches_reference() 
         let width = (i * 13) % 120;
         let end = start + width;
         if i % 11 == 0 {
-            decl_items.push(json!(format!("{start}\tsection sec_{i} (end {end})")));
+            decl_items.push(json!(fixture_rows(&format!(
+                "{start}-{end}\tsection sec_{i}"
+            ))));
         } else if i % 3 == 0 {
             decl_items.push(json!({
                 "line": start,
@@ -145,7 +148,9 @@ fn attach_span_declarations_thousand_hits_by_thousand_spans_matches_reference() 
                 "name": format!("fn_{i}")
             }));
         } else {
-            decl_items.push(json!(format!("{start}\tfunction sym_{i} (end {end})")));
+            decl_items.push(json!(fixture_rows(&format!(
+                "{start}-{end}\tfunction sym_{i}"
+            ))));
         }
     }
     let declarations = Value::Array(decl_items);

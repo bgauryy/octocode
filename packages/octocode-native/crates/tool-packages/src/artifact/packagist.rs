@@ -3,8 +3,8 @@ mod exact;
 
 use super::http::{JSON, RegistryClient};
 use super::util::{
-    commit_sha, coordinate_path, date_prefix, keyword_rows, keyword_url, license, object_for,
-    parse_url, repository_url, required, safe_url, string, total,
+    commit_sha, coordinate_path, keyword_rows, keyword_url, license, object_for, parse_url,
+    release_time, repository_url, required, safe_url, string, total,
 };
 use super::{ArtifactError, ArtifactItem, ArtifactProviderPage, ArtifactProviderState};
 use crate::artifact::query::artifact_search_query;
@@ -115,7 +115,7 @@ fn composer(row: &serde_json::Map<String, Value>) -> Result<ArtifactItem, Artifa
 /// ones such as `php` included, as declared). A missing `require` declares none.
 fn composer_release(row: &serde_json::Map<String, Value>) -> Result<ArtifactItem, ArtifactError> {
     let mut artifact = composer(row)?;
-    artifact.published_at = date_prefix(row.get("time"));
+    artifact.published_at = release_time(row.get("time"));
     artifact.dependencies = Some(
         row.get("require")
             .and_then(Value::as_object)

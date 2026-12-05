@@ -2,7 +2,7 @@
 
 The agent brainstorms options for a decision or tries to refute a plan. It searches for and against each claim, checks every quote on its source page, and recommends one option. Each answer shows a confidence level, the strongest objection and the cheapest next test. The agent's instructions are in [SKILL.md](SKILL.md).
 
-Use it for: "brainstorm ways to cut CI time", "challenge our move to Kafka", "form hypotheses for this regression", "prove this claim", "which of these libraries is best supported?". For one fact, just ask. For a choice inside your own code, use `octocode-engineer`.
+Use it for: "brainstorm ways to cut CI time", "challenge our move to Kafka", "form hypotheses for this regression", "prove this claim", "which of these libraries is best supported?". For one fact, just ask. For a choice inside your own code, use `octocode-engineer` when installed.
 
 ## Install
 
@@ -78,8 +78,8 @@ Each script takes `--help`.
 | Script | What it does |
 |---|---|
 | `keys.mjs` | Lists, checks and saves the search keys. |
-| `search.mjs` | Searches every configured vendor and merges the results. |
-| `read-page.mjs` | Finds phrases on a page, so quotes are copied exactly. |
+| `search.mjs` | Searches every configured vendor and merges the results. Literal flag queries work as `--query '--no-install'` or `--query=--lang=ts`. |
+| `read-page.mjs` | Finds phrases on a page, so quotes are copied exactly. Search CLI flags with `--grep '--no-install'` or `--grep=--lang=ts`; values are literal, including `--help`. |
 | `verify-claims.mjs` | Checks that each quote is on its page. |
 | `fetch-asset.mjs` | Shows a download plan, then saves PDF or data evidence once approved. |
 | `pool-options.mjs`, `research-tree.mjs` | Count option novelty; validate hypothesis protocols/revisions/POC records and list unresolved claims with their next checks. |

@@ -79,7 +79,6 @@ impl RepoPage {
                 )
                 .build();
         }
-        state_cap_once(value);
         if self.archive_filtered > 0 {
             use octocode_contract_types::GitHubArchive;
             let archive = super::access::archive(query);
@@ -111,26 +110,5 @@ impl RepoPage {
         if let Some(warning) = octocode_github::sso_partial_warning(&self.sso_partial) {
             push_warning_front(value, warning);
         }
-    }
-}
-
-/// The provider's result cap, stated once. [`apply_partial`] writes it as a
-/// warning (the only statement carrying the full match count) and a
-/// `partialReasons` entry; the warning stays, beside the `isPartial` and
-/// `countScope: "capped"` facts. The reason name would only restate it.
-fn state_cap_once(value: &mut Value) {
-    const CAP: &str = "providerResultCap";
-    let Some(object) = value.as_object_mut() else {
-        return;
-    };
-    let emptied = object
-        .get_mut("partialReasons")
-        .and_then(Value::as_array_mut)
-        .is_some_and(|reasons| {
-            reasons.retain(|reason| reason != CAP);
-            reasons.is_empty()
-        });
-    if emptied {
-        object.remove("partialReasons");
     }
 }

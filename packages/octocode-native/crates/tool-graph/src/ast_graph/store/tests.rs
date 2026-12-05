@@ -236,10 +236,8 @@ fn assert_fresh_build(output: &GraphOutput) {
 }
 
 fn impacted(out: &GraphOutput) -> Vec<(String, u64)> {
-    out.value["rows"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    crate::ast_graph::test_support::stated_rows(&out.value)
+        .iter()
         .map(|row| {
             (
                 row["id"].as_str().unwrap_or_default().to_owned(),

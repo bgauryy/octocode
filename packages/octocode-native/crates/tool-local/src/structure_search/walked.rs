@@ -197,6 +197,12 @@ impl WalkMeta {
         self.walked_dirs.capacity() * size_of::<octocode_engine::types::WalkedDir>()
             + self.walked_dirs.iter().map(dir).sum::<usize>()
             + names(&self.uncovered.ignored)
+            + self
+                .uncovered
+                .subtrees
+                .iter()
+                .map(|(name, _)| name.capacity())
+                .sum::<usize>()
             + names(&self.uncovered.hidden)
             + names(&self.uncovered.pruned)
             + self.time_cut.as_ref().map_or(0, String::capacity)

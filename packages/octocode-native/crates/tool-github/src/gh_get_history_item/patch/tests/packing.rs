@@ -195,7 +195,7 @@ fn history_b_windows_pack_past_a_low_file_boundary_at_a_line_end() {
 
 /// A packed walk over many mid-size patches is lossless (no gap,
 /// no repeat), every window but the last is at least 3/4 full, and the
-/// call count is within one of the stream over the window.
+/// call count is within one of the stream it serves over the window.
 #[test]
 fn history_b_packed_walk_is_lossless_and_fills_its_windows() {
     let files = (0..40)
@@ -223,6 +223,7 @@ fn history_b_packed_walk_is_lossless_and_fills_its_windows() {
     let mut offset = 0usize;
     let mut read = HashMap::<String, String>::new();
     let mut calls = 0;
+    let mut served = 0;
     loop {
         calls += 1;
         assert!(calls < 100, "cursor did not advance");
@@ -238,6 +239,7 @@ fn history_b_packed_walk_is_lossless_and_fills_its_windows() {
             have.push_str(row["patch"].as_str().unwrap_or(""));
         }
         assert!(taken <= window_units, "{taken}");
+        served += taken;
         match page.cursor {
             Some(next) => {
                 assert!(taken * 4 >= window_units * 3, "{taken}");
@@ -246,7 +248,11 @@ fn history_b_packed_walk_is_lossless_and_fills_its_windows() {
             None => break,
         }
     }
-    assert!(calls <= total.div_ceil(window_units) + 1, "{calls}");
+    // Within one call of the stream the walk serves over the window: every
+    // patch's text once, and each row's header on every page it is on (a
+    // file a window cuts states its header again on the next page).
+    assert!(served >= total, "{served} < {total}");
+    assert!(calls <= served.div_ceil(window_units) + 1, "{calls}");
     for source in &files {
         let name = source["filename"].as_str().unwrap_or("");
         assert_eq!(read.get(name).map(String::as_str), source["patch"].as_str());

@@ -7,7 +7,7 @@ fn mask(text: &str, _: Option<&str>) -> Result<String, ()> {
 }
 
 #[test]
-fn redacts_content_and_query_and_location_but_preserves_tool() {
+fn redacts_content_queries_locations_and_tool_named_data() {
     let mut value = json_fixture(
         r#"{
             "title": "secret",
@@ -26,25 +26,25 @@ fn redacts_content_and_query_and_location_but_preserves_tool() {
     sanitize_json(&mut value, &mut mask).expect("sanitize");
     assert_eq!(value["title"], "[MASKED]");
     assert_eq!(value["nested"][0]["body"], "a [MASKED] value");
-    // The executable tool identifier is preserved verbatim…
-    assert_eq!(value["next"]["nextPage"]["tool"], "secret-tool");
-    // …but query, why, and location string leaves are now scanned.
+    // A field name cannot exempt content from scanning.
+    assert_eq!(value["next"]["nextPage"]["tool"], "[MASKED]-tool");
+    // Query, why and location strings are scanned too.
     assert_eq!(value["next"]["nextPage"]["query"]["path"], "[MASKED].rs");
     assert_eq!(value["next"]["nextPage"]["why"], "because [MASKED]");
     assert_eq!(value["location"]["path"], "/tmp/[MASKED]/repo");
 }
 
 #[test]
-fn flat_next_preserves_tool_but_scans_query() {
+fn flat_next_scans_every_string() {
     let mut value = json_fixture(
         r#"{
             "next": {"tool": "secret-tool", "query": {"path": "secret.rs"}}
         }"#,
     );
     sanitize_json(&mut value, &mut mask).expect("sanitize");
-    // Tool preserved so the flat continuation stays executable…
-    assert_eq!(value["next"]["tool"], "secret-tool");
-    // …while the query leaf is scanned for secrets.
+    // Both tool-named data and query fields are scanned.
+    assert_eq!(value["next"]["tool"], "[MASKED]-tool");
+    // Known tool identifiers carry no secret and survive the real scanner.
     assert_eq!(value["next"]["query"]["path"], "[MASKED].rs");
 }
 

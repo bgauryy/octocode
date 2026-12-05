@@ -1,33 +1,65 @@
 use super::{one_line, words};
 use serde_json::{Map, Value, json};
 
-/// Each hit a row states as one numbered line (`"N\ttext"`, ghSearchCode's
-/// `files[].matches`; a localSearch hit string with its tags) as the object
-/// every other hit is, `{line, value, …}`, so the text prints it as it
-/// printed the object; any other item as it is.
+/// Each hit a row states as one numbered line (`"N:text"`, ghSearchCode's
+/// `files[].matches`, `"N-text"` for a context line; a localSearch,
+/// astSearch or lspSearch hit string with its tags, an lspSearch call or
+/// symbol row's span string) as the object every other hit is, `{line,
+/// value, …}`, so the text prints it as it printed the object; any other
+/// item as it is. Where the marks set context lines apart, the file's hit
+/// lines are its `matchedLines`, as the text prints a file's hits from it.
 pub(super) fn hit_objects(tool: octocode_runtime_base::id::ToolId, structured: &mut Value) {
+    use octocode_runtime_base::id::ToolId;
+    use octocode_runtime_base::response::numbered::{Mark, numbered_row};
+    use octocode_runtime_base::response::symbol_outline::hit_row;
+    let tagged = matches!(
+        tool,
+        ToolId::LocalSearch | ToolId::AstSearch | ToolId::LspSearch
+    );
     let rows = structured.get_mut("results").and_then(Value::as_array_mut);
     for row in rows.into_iter().flatten() {
+        // A workspace symbol answer's rows, flat on the row.
+        let flat = row
+            .pointer_mut("/data/matches")
+            .and_then(Value::as_array_mut);
+        for hit in flat.into_iter().flatten().filter(|_| tagged) {
+            if let Some(object) = hit.as_str().and_then(hit_row) {
+                *hit = object;
+            }
+        }
         let files = row.pointer_mut("/data/files").and_then(Value::as_array_mut);
         for file in files.into_iter().flatten() {
+            let mut selected = Vec::new();
+            let mut context = false;
             let hits = file.get_mut("matches").and_then(Value::as_array_mut);
             for hit in hits.into_iter().flatten() {
                 let object = hit.as_str().and_then(|item| {
-                    if tool == octocode_runtime_base::id::ToolId::LocalSearch {
-                        return octocode_runtime_base::response::symbol_outline::hit_row(item);
+                    if tagged {
+                        return hit_row(item);
                     }
-                    let (line, text) = item.split_once('\t')?;
-                    Some(json!({"line": line.parse::<u64>().ok()?, "value": text}))
+                    let row = numbered_row(item)?;
+                    match row.mark {
+                        Mark::Selected => selected.push(row.line),
+                        Mark::Context => context = true,
+                    }
+                    Some(json!({"line": row.line, "value": row.text}))
                 });
                 if let Some(object) = object {
                     *hit = object;
                 }
             }
+            if context
+                && let Some(file) = file.as_object_mut()
+                && !file.contains_key("matchedLines")
+            {
+                selected.dedup();
+                file.insert("matchedLines".into(), json!(selected));
+            }
         }
     }
 }
 
-/// Span-stated file `declarations` (such as `ghSearchCode`'s `"N\tkind name (end M)"`)
+/// Span-stated file `declarations` (such as `ghSearchCode`'s `"N-M:kind name"`)
 /// attached to the hits they declare (`line == start`) or enclose
 /// (`start <= line <= end`). Any declaration no hit line claims is returned so
 /// no leaf is ever dropped.
@@ -148,15 +180,10 @@ pub(super) fn attach_span_declarations(
 fn declaration_span(item: &Value) -> Option<(u64, u64, bool)> {
     match item {
         Value::String(text) => {
-            let (start, rest) = text.split_once('\t')?;
-            let start = start.trim_start().parse::<u64>().ok()?;
-            let end = rest
-                .strip_suffix(')')
-                .and_then(|prefix| prefix.rsplit_once(" (end "))
-                .and_then(|(_, end)| end.parse::<u64>().ok())
-                .unwrap_or(start)
-                .max(start);
-            Some((start, end, rest.starts_with("section ")))
+            // `"N-M:kind name"` over several lines, `"N:kind name"` on one.
+            let (start, end, rest) =
+                octocode_runtime_base::response::numbered::span_row(text.trim_start())?;
+            Some((start, end.unwrap_or(start), rest.starts_with("section ")))
         }
         Value::Object(fields) => {
             let start = fields.get("line")?.as_u64()?;
@@ -206,10 +233,8 @@ pub(super) fn value_lines(value: &str, line: u64, numbered: bool) -> Option<Vec<
     }
     let lines = parts
         .map(|text| {
-            let (n, text) = text.split_once('\t')?;
-            (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-                .then(|| n.parse().ok().map(|n| (n, text)))
-                .flatten()
+            octocode_runtime_base::response::numbered::numbered_row(text)
+                .map(|row| (row.line, row.text))
         })
         .collect::<Option<Vec<_>>>()?;
     lines.iter().any(|(n, _)| *n == line).then_some(lines)
@@ -385,7 +410,7 @@ pub(super) fn hits(
 
 /// The declaration that encloses a hit, as its label: the declaration
 /// itself (`function build_searcher 992-1016` for `{kind, symbolName, line,
-/// endLine}`, or the line-first string the tool states, `992<TAB>function
+/// endLine}`, or the line-first string the tool states, `992:function
 /// build_searcher (end 1016)`), or `enclosing N` for an index whose
 /// declarations an earlier part of the file stated. `None` for no
 /// declaration and for any other shape, which prints as a field.
@@ -459,3 +484,88 @@ pub(super) fn match_note(
 
 #[cfg(test)]
 mod tests;
+
+/// Each published folder group of a listing (`{"<folder>/": [entries]}`,
+/// entry path = folder + name: structureSearch, ghStructure) as the
+/// `{dir, files}` group the text prints a heading and its entries from, so
+/// text lays it out as it laid out every group; any other item as it is.
+pub(super) fn folder_groups(structured: &mut Value) {
+    let rows = structured.get_mut("results").and_then(Value::as_array_mut);
+    for row in rows.into_iter().flatten() {
+        let files = row.pointer_mut("/data/files").and_then(Value::as_array_mut);
+        for item in files.into_iter().flatten() {
+            let Some(group) = item.as_object() else {
+                continue;
+            };
+            let mut members = group.iter();
+            let (Some((folder, Value::Array(entries))), None) = (members.next(), members.next())
+            else {
+                continue;
+            };
+            let Some(dir) = folder.strip_suffix('/') else {
+                continue;
+            };
+            let dir = if dir.is_empty() { "/" } else { dir };
+            *item = json!({"dir": dir, "files": entries.clone()});
+        }
+    }
+}
+
+/// Each count or files view entry string of a search (`"<path> (<count>[,
+/// terms A|B][, lines A|B])"`, flat or in a `{dir, files}` group) as the
+/// object the text prints a file from (`{path, matchCount, …}`, `{name, …}`
+/// in a group), its count named as `view` names it (`countLines`: lines).
+pub(super) fn summary_objects(
+    tool: octocode_runtime_base::id::ToolId,
+    view: Option<&str>,
+    structured: &mut Value,
+) {
+    use octocode_runtime_base::id::ToolId;
+    use octocode_runtime_base::response::groups::rows_of_summaries;
+    if !matches!(
+        tool,
+        ToolId::LocalSearch | ToolId::AstSearch | ToolId::LspSearch
+    ) {
+        return;
+    }
+    let count_key = if view == Some("countLines") {
+        "matchedLineCount"
+    } else {
+        "matchCount"
+    };
+    let object = |text: &str, named: bool| -> Option<Value> {
+        let mut row = rows_of_summaries(&[Value::from(text)]).pop()?;
+        let fields = row.as_object_mut()?;
+        if let Some(count) = fields.shift_remove("matchCount") {
+            fields.insert(count_key.into(), count);
+        }
+        if named && let Some(path) = fields.shift_remove("path") {
+            fields.insert("name".into(), path);
+        }
+        Some(row)
+    };
+    let rows = structured.get_mut("results").and_then(Value::as_array_mut);
+    for row in rows.into_iter().flatten() {
+        let files = row.pointer_mut("/data/files").and_then(Value::as_array_mut);
+        for item in files.into_iter().flatten() {
+            if let Some(text) = item.as_str() {
+                if let Some(read) = object(text, false) {
+                    *item = read;
+                }
+                continue;
+            }
+            // A group's entry with counts as its object; a bare name stays the
+            // name the text prints, as a tool's group states it.
+            let entries = item.get_mut("files").and_then(Value::as_array_mut);
+            for entry in entries.into_iter().flatten() {
+                if let Some(read) = entry
+                    .as_str()
+                    .filter(|text| text.ends_with(')'))
+                    .and_then(|text| object(text, true))
+                {
+                    *entry = read;
+                }
+            }
+        }
+    }
+}

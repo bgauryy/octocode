@@ -301,6 +301,15 @@ pub(super) fn parse(text: &str) -> Result<(String, String), ArtifactError> {
 }
 
 /// `YYYY-MM-DD` of a GitHub timestamp.
+/// A timestamp in UTC whole seconds (`YYYY-MM-DDTHH:MM:SSZ`); text that is
+/// no timestamp as it stands.
+pub(super) fn whole_seconds(timestamp: &str) -> String {
+    octocode_runtime_base::civil_date::parse_rfc3339(timestamp).map_or_else(
+        || timestamp.to_owned(),
+        |(secs, _)| octocode_runtime_base::civil_date::iso8601_secs(secs),
+    )
+}
+
 pub(super) fn day(timestamp: &str) -> String {
     timestamp.chars().take(10).collect()
 }
@@ -385,7 +394,7 @@ pub(super) fn repository_block(facts: &RepoFacts, today: &str) -> Value {
     let mut block = json!({
         "owner": facts.owner, "repo": facts.name,
         "stars": facts.stars, "forks": facts.forks, "archived": facts.archived,
-        "fork": facts.fork, "defaultBranch": facts.default_branch, "readOn": today,
+        "fork": facts.fork, "defaultBranch": facts.default_branch, "observedAt": today,
     });
     // The page address is stated only when it is not the one owner and name
     // already give.
@@ -398,8 +407,9 @@ pub(super) fn repository_block(facts: &RepoFacts, today: &str) -> Value {
     {
         block["url"] = json!(facts.url);
     }
+    // The push time GitHub states, in UTC whole seconds (concept 12).
     if let Some(pushed) = &facts.pushed_at {
-        block["pushedAt"] = json!(day(pushed));
+        block["pushedAt"] = json!(whole_seconds(pushed));
     }
     if let Some(license) = &facts.license {
         block["license"] = json!(license);
@@ -485,7 +495,7 @@ pub(super) fn advisory_status(entry: &mut Value, held: usize) {
 
 /// The `sources[]` entry for a GitHub read, with its failure's code and reason.
 pub(super) fn github_source(read: &RepoRead, status: &str, today: &str) -> Value {
-    let mut source = json!({"source": "github", "status": status, "readOn": today});
+    let mut source = json!({"source": "github", "status": status, "observedAt": today});
     if let RepoRead::Failed(failure) = read {
         source["errorCode"] = json!(failure.code);
         // A refusal the rows share is the response's to state once

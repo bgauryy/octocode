@@ -105,12 +105,6 @@ impl Case {
         self.page(true)
     }
 
-    /// The first `count` pages as the runtime serves them, each page asked
-    /// with the continuation the one before issued.
-    fn served_pages(self, count: usize) -> Vec<Value> {
-        self.pages(true, count)
-    }
-
     fn page(self, lean: bool) -> Value {
         self.pages(lean, 1).remove(0)
     }
@@ -268,6 +262,7 @@ fn definition_row(budget: usize) -> (Value, Value) {
         })],
         budget,
         &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
     ));
     (data_of(public_row(&row)), row)
 }
@@ -288,8 +283,8 @@ fn a_definition_body_the_page_holds_is_returned_whole_without_a_marker() {
     assert_eq!(lines.len(), 84, "{row}");
     assert!(
         lines.iter().all(|line| {
-            let (number, text) = line.split_once('\t').unwrap_or_default();
-            number.parse::<u32>().is_ok() && !text.is_empty()
+            octocode_runtime_base::response::numbered::numbered_row(line)
+                .is_some_and(|row| !row.text.is_empty())
         }),
         "every body line is a numbered source line: {row}"
     );
@@ -308,8 +303,8 @@ fn a_definition_body_the_page_cannot_hold_is_cut_once_and_read_from_the_cut() {
     let numbers = lines
         .iter()
         .map(|line| {
-            line.split_once('\t')
-                .and_then(|(number, _)| number.parse::<u64>().ok())
+            octocode_runtime_base::response::numbered::numbered_row(line)
+                .map(|row| row.line)
                 .unwrap_or_else(|| panic!("a numbered line, not a marker: {line:?} in {row}"))
         })
         .collect::<Vec<_>>();
@@ -575,11 +570,10 @@ fn a_complete_rust_answer_states_no_coverage_as_a_typescript_one() {
     assert!(row.get("coverage").is_none(), "{row}");
 }
 
-/// Whether a reference row states its column is read over the whole answer:
-/// a call whose twin on the same line falls on the next page keeps its
-/// column on its own served page.
+/// Two calls on one line are one row whose `sites` carry both columns, so no
+/// page boundary splits them and no reader joins twins across pages.
 #[test]
-fn a_reference_whose_twin_is_on_the_next_page_keeps_its_column() {
+fn calls_on_one_line_are_one_row_with_both_columns() {
     if !octocode_runtime_base::test_support::require_node() {
         return;
     }
@@ -591,54 +585,18 @@ fn a_reference_whose_twin_is_on_the_next_page_keeps_its_column() {
         "a.ts",
     );
     case.language = "typescript";
-    // The server lists the two calls on line 2; one page holds one row.
     case.listed = vec![("a.ts", 1, 17), ("a.ts", 1, 23)];
     case.declaration = ("a.ts", 0, 16);
     case.query =
         json_fixture(r#"{"operation": "references", "symbolName": "f", "line": 2, "limit": 1}"#);
     let page = case.served();
-    assert!(
-        page.pointer("/next/nextPage").is_some(),
-        "the twin is on the next page: {page}"
-    );
+    assert!(page.pointer("/next/nextPage").is_none(), "one row: {page}");
     let rows = page["files"][0]["matches"].as_array().expect("rows");
     assert_eq!(rows.len(), 1, "{page}");
     assert_eq!(
-        (rows[0]["line"].as_u64(), rows[0]["column"].as_u64()),
-        (Some(2), Some(18)),
+        rows[0]["sites"],
+        serde_json::json!([{"line": 2, "column": 18}, {"line": 2, "column": 24}]),
         "{page}"
-    );
-}
-
-/// A walk to the next page reads the same answer and serves the pair's
-/// other call there, with its column: the first page's continuation pins a
-/// settled scope, so the second page is no restart.
-#[test]
-fn a_reference_twin_on_the_next_page_is_served_there_with_its_column() {
-    if !octocode_runtime_base::test_support::require_node() {
-        return;
-    }
-    let mut case = Case::rust(
-        vec![(
-            "a.ts",
-            "export function f() { return 1; }\nexport const y = f() + f();\n".to_owned(),
-        )],
-        "a.ts",
-    );
-    case.language = "typescript";
-    case.listed = vec![("a.ts", 1, 17), ("a.ts", 1, 23)];
-    case.declaration = ("a.ts", 0, 16);
-    case.query =
-        json_fixture(r#"{"operation": "references", "symbolName": "f", "line": 2, "limit": 1}"#);
-    let pages = case.served_pages(2);
-    let second = &pages[1];
-    assert!(second.get("errorCode").is_none(), "{second}");
-    let rows = second["files"][0]["matches"].as_array().expect("rows");
-    assert_eq!(rows.len(), 1, "{second}");
-    assert_eq!(
-        (rows[0]["line"].as_u64(), rows[0]["column"].as_u64()),
-        (Some(2), Some(24)),
-        "{second}"
     );
 }
 

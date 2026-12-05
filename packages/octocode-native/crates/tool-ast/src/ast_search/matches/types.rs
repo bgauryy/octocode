@@ -221,17 +221,11 @@ pub(super) fn first_error_line(scope: &Scope, file: &std::path::Path) -> Option<
     let bytes = scope.parse_source(file).ok().flatten()?;
     let text = super::super::source::matched_text(file, &bytes).ok()?;
     let parser = super::scan::parser_extension(scope, file);
-    octocode_syntax::structural::search_detailed(
+    super::super::source::first_error_line(
         &text,
-        &file.to_string_lossy(),
+        file,
         (!parser.is_empty()).then_some(parser.as_str()),
-        None,
-        Some(&serde_json::json!({"kind": "ERROR"})),
     )
-    .matches
-    .iter()
-    .map(|found| found.start_line)
-    .min()
 }
 
 /// One file's row on the result page, with what its matches withheld.
@@ -251,7 +245,7 @@ pub(super) struct Group {
     /// the kinds of the innermost such rows.
     pub(super) nested: Nesting,
     /// A priced file whose rows are not built yet: its index in the scan's
-    /// files ([`super::groups::fill_page`]).
+    /// files ([`super::groups::build_files`]).
     pub(super) priced: Option<usize>,
 }
 

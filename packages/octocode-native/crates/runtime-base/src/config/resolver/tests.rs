@@ -84,7 +84,7 @@ fn https_env_api_url_is_honored() {
 fn storage_cache_gates_reuse_but_not_persistence() {
     use super::{
         ConfigInput, FileInput, RuntimeSurface, is_cache_enabled, is_persistent_storage_enabled,
-        resolve_config, saves_cached_local_results, saves_local_results,
+        resolve_config, saves_cached_local_results,
     };
     let input = |pairs: &[(&str, &str)]| ConfigInput {
         env: env(pairs),
@@ -125,7 +125,6 @@ fn storage_cache_gates_reuse_but_not_persistence() {
             persistent,
             "{pairs:?}"
         );
-        assert_eq!(saves_local_results(&resolved), persistent, "{pairs:?}");
         assert_eq!(
             saves_cached_local_results(&resolved),
             persistent && cache,

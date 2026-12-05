@@ -74,6 +74,8 @@ fn settle_value(
     // `content` itself. Numbering precedes validation so an unpaged
     // response is exactly what was checked.
     crate::response::numbered::number_read_rows(tool, structured);
+    // A listing publishes each directory's entries as one folder group.
+    super::hoist::folder_groups(tool, structured);
     // What the rows repeat is stated once, as the contract plans it, before
     // validation checks the hoisted shape and paging cuts it.
     super::hoist::apply(tool, structured);

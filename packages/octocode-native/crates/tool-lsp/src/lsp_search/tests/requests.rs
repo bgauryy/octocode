@@ -331,14 +331,15 @@ fn resolved_symbol_receipt_shows_only_a_moved_anchor() {
     let named = query(serde_json::json!({
         "operation": "references", "path": uri, "symbolName": "foo", "line": 3
     }));
-    let column = serde_json::json!({"uri": uri, "foundAtCharacter": 5, "occurrence": 1});
-    let moved = serde_json::json!({"uri": uri, "foundAtCharacter": 5, "foundAtLine": 4, "lineDeviation": 1});
+    let column = serde_json::json!({"uri": uri, "foundAtColumn": 5, "occurrence": 1});
+    let moved =
+        serde_json::json!({"uri": uri, "foundAtColumn": 5, "foundAtLine": 4, "lineDeviation": 1});
     assert_eq!(public_resolved_symbol(&named, Some(column), uri), None);
     assert_eq!(
         public_resolved_symbol(&named, Some(moved), uri),
         Some(json_fixture(
             r#"{
-                "foundAtCharacter": 5,
+                "foundAtColumn": 5,
                 "foundAtLine": 4,
                 "lineDeviation": 1
             }"#

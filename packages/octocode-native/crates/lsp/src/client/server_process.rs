@@ -23,6 +23,26 @@ pub(super) const GRACEFUL_EXIT_TIMEOUT_MS: u64 = 2_000;
 /// its own environment keeps its value.
 pub const NO_TOOLCHAIN_INSTALL: (&str, &str) = ("RUSTUP_AUTO_INSTALL", "0");
 
+/// The variable a prewarm start ([`Launch::Prewarm`]) runs with over the
+/// call's own: Go loads its workspace without downloading a module (or a
+/// toolchain, which comes through the same proxy). A prewarm runs for a call
+/// nobody made yet; on a fresh home gopls would otherwise fetch the whole
+/// module graph (measured: 1.8 GB) for a session that may never ask.
+pub const NO_MODULE_DOWNLOAD: (&str, &str) = ("GOPROXY", "off");
+
+/// Who started a server process.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Launch {
+    /// A request asked for it: it fetches what its project needs as the
+    /// toolchain would.
+    #[default]
+    Asked,
+    /// A background prewarm no request waits on: it downloads nothing
+    /// ([`NO_MODULE_DOWNLOAD`]). A request that later reuses it reuses its
+    /// environment, as it would any pooled server's.
+    Prewarm,
+}
+
 /// Minimal, secret-free environment variables forwarded to spawned language
 /// servers after `env_clear()`. Deliberately excludes everything octocode-
 /// specific or credential-bearing (OCTOCODE_*, GITHUB_TOKEN, AWS_*, …). PATH is

@@ -226,6 +226,14 @@ async fn hierarchy_node_cap_truncates_with_an_executable_continuation() {
         .expect("unexpanded parents");
     assert_eq!(parents.len(), walk.resumes.len());
     assert_eq!(parents[0]["remainingDepth"], 1);
+    // Each parent names the `next` key that resumes it, and that key's call
+    // re-anchors on it.
+    for parent in parents {
+        let key = parent["resume"].as_str().expect("resume key");
+        let resumed = &row["next"][key]["input"]["queries"][0];
+        assert_eq!(resumed["symbolName"], parent["symbolName"], "{key}");
+        assert_eq!(resumed["line"], parent["line"], "{key}");
+    }
     let resumed = (2..=walk.resumes.len())
         .map(|index| format!("continueWalk{index}"))
         .collect::<Vec<_>>();

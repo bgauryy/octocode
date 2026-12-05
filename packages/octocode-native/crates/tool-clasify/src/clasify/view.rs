@@ -118,12 +118,13 @@ fn answer(answer: &mut Value, sectioned: bool) {
                     .count()
                     > 1
             });
-        // A sectioned no names its highest section only in `details`.
+        // A sectioned answer below a yes names its highest part only in
+        // `details`: no part decided it.
         if sectioned
             && fields
                 .get("noul")
                 .and_then(Value::as_f64)
-                .is_some_and(|noul| noul < 0.5)
+                .is_some_and(|noul| noul < super::combined::YES)
         {
             fields.shift_remove("lines");
         }

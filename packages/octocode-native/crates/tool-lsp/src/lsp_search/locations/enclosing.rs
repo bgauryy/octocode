@@ -41,8 +41,10 @@ struct Declared {
     /// Its name line and the zero-based UTF-16 column the name starts at.
     line: u64,
     character: u64,
-    start: u64,
     end: u64,
+    /// Its whole extent, zero-based `(line, character)` from and to.
+    from: (u64, u64),
+    to: (u64, u64),
 }
 
 impl Declared {
@@ -55,8 +57,9 @@ impl Declared {
         })
     }
 
-    fn holds(&self, line: u64) -> bool {
-        self.start <= line && line <= self.end
+    /// Whether the declaration holds the zero-based `(line, character)`.
+    fn holds(&self, at: (u64, u64)) -> bool {
+        self.from <= at && at <= self.to
     }
 }
 
@@ -94,7 +97,11 @@ impl Outlined {
 
 /// `path`'s source and declarations; none for a file without a parse or a
 /// readable source.
-async fn outline_of(path: &str, sources: &mut SourceCache<'_>) -> Outlined {
+async fn outline_of(
+    path: &str,
+    sources: &mut SourceCache<'_>,
+    cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+) -> Outlined {
     let Some(source) = sources.get(path).await else {
         return Outlined {
             source: None,
@@ -102,54 +109,61 @@ async fn outline_of(path: &str, sources: &mut SourceCache<'_>) -> Outlined {
         };
     };
     Outlined {
-        declared: declarations_of(path, std::sync::Arc::clone(&source)).await,
+        declared: declarations_of(path, std::sync::Arc::clone(&source), cancel).await,
         source: Some(source),
     }
 }
 
-/// The declarations of `source` (of `path`) as its parse outlines them.
+/// The declarations of `source` (of `path`) as its parse outlines them; the
+/// parse stops with the call (`cancel`).
 async fn declarations_of(
     path: &str,
     source: std::sync::Arc<crate::lsp_search::source::Source>,
+    cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 ) -> Vec<Declared> {
     let path = path.to_owned();
-    let parsed = crate::lsp_search::blocking_cancellable(
-        &octocode_runtime_base::execution::cancel::NeverCancel,
-        move |_| {
-            let document =
-                octocode_tools_shared::declarations::file_document(&source.content, &path)?;
-            let line = |zero: u32| u64::from(zero) + 1;
-            Some(
-                document
-                    .declarations
-                    .iter()
-                    .filter(|declaration| !declaration.name.is_empty())
-                    .map(|declaration| Declared {
-                        name: declaration.name.clone(),
-                        kind: crate::lsp_search::render::wire_kind(&declaration.kind).to_owned(),
-                        line: line(declaration.selection_range.start.line),
-                        character: u64::from(declaration.selection_range.start.character),
-                        start: line(declaration.range.start.line),
-                        end: line(declaration.range.end.line),
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        },
-    )
+    let parsed = crate::lsp_search::blocking_cancellable(cancel, move |_| {
+        let document = octocode_tools_shared::declarations::file_document(&source.content, &path)?;
+        let line = |zero: u32| u64::from(zero) + 1;
+        Some(
+            document
+                .declarations
+                .iter()
+                .filter(|declaration| !declaration.name.is_empty())
+                .map(|declaration| Declared {
+                    name: declaration.name.clone(),
+                    kind: crate::lsp_search::render::wire_kind(&declaration.kind).to_owned(),
+                    line: line(declaration.selection_range.start.line),
+                    character: u64::from(declaration.selection_range.start.character),
+                    end: line(declaration.range.end.line),
+                    from: (
+                        u64::from(declaration.range.start.line),
+                        u64::from(declaration.range.start.character),
+                    ),
+                    to: (
+                        u64::from(declaration.range.end.line),
+                        u64::from(declaration.range.end.character),
+                    ),
+                })
+                .collect::<Vec<_>>(),
+        )
+    })
     .await;
     parsed.ok().flatten().flatten().unwrap_or_default()
 }
 
-/// The innermost of `declared` holding one-based `line` that `keep` admits.
+/// The innermost of `declared` holding the zero-based `(line, character)`
+/// `at` that `keep` admits: of the declarations around it, the one that
+/// starts last (on a minified line, the one at the hit's own offset).
 fn innermost(
     declared: &[Declared],
-    line: u64,
+    at: (u64, u64),
     keep: impl Fn(&Declared) -> bool,
 ) -> Option<&Declared> {
     declared
         .iter()
-        .filter(|declaration| declaration.holds(line) && keep(declaration))
-        .min_by_key(|declaration| declaration.end - declaration.start)
+        .filter(|declaration| declaration.holds(at) && keep(declaration))
+        .max_by_key(|declaration| declaration.from)
 }
 
 fn start_of(row: &Value) -> (u64, u64) {
@@ -160,7 +174,11 @@ fn start_of(row: &Value) -> (u64, u64) {
 /// Name each row's enclosing declaration and fold the `self` rows of one
 /// type block into one row (see the module docs). `entries` are sorted by
 /// file and place; the fold keeps that order.
-pub(super) async fn annotate(entries: Vec<Value>, sources: &mut SourceCache<'_>) -> Vec<Value> {
+pub(super) async fn annotate(
+    entries: Vec<Value>,
+    sources: &mut SourceCache<'_>,
+    cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+) -> Vec<Value> {
     let mut by_file: BTreeMap<String, Outlined> = BTreeMap::new();
     let mut out: Vec<Value> = Vec::with_capacity(entries.len());
     // The block the last folded row stands for: its file and name line.
@@ -172,7 +190,7 @@ pub(super) async fn annotate(entries: Vec<Value>, sources: &mut SourceCache<'_>)
             continue;
         };
         if !by_file.contains_key(&uri) {
-            let outlined = outline_of(&uri_to_path(&uri), sources).await;
+            let outlined = outline_of(&uri_to_path(&uri), sources, cancel).await;
             by_file.insert(uri.clone(), outlined);
         }
         let outlined = &by_file[&uri];
@@ -180,7 +198,7 @@ pub(super) async fn annotate(entries: Vec<Value>, sources: &mut SourceCache<'_>)
         let (zero_line, character) = start_of(&entry);
         let line = zero_line + 1;
         if entry.get("role").and_then(Value::as_str) == Some(SELF_ROLE)
-            && let Some(block) = innermost(declared, line, |declaration| {
+            && let Some(block) = innermost(declared, (zero_line, character), |declaration| {
                 TYPE_BLOCKS.contains(&declaration.kind.as_str())
             })
         {
@@ -212,10 +230,12 @@ pub(super) async fn annotate(entries: Vec<Value>, sources: &mut SourceCache<'_>)
         // itself.
         let word = outlined.word_at(zero_line, character);
         let own = |declaration: &Declared| declaration.line == line && declaration.name == word;
-        if let Some(around) = innermost(declared, line, |declaration| !own(declaration)) {
+        if let Some(around) = innermost(declared, (zero_line, character), |declaration| {
+            !own(declaration)
+        }) {
             entry[ENCLOSING] = around.public();
         }
-        if let Some(named) = innermost(declared, line, own) {
+        if let Some(named) = innermost(declared, (zero_line, character), own) {
             entry[DECLARATION] = named.public();
         }
         out.push(entry);
@@ -232,10 +252,68 @@ pub(super) fn is_folded(row: &Value) -> bool {
 /// told apart: no row's text, so the block shares no line.
 pub(super) const FOLDED: &str = "\u{0}self";
 
-/// A public row of a folded `self` block: its place is the block's name
-/// line to its end; the sites carry the columns.
+/// Merge the hits on one line into one row (`entries` sorted by place):
+/// rows of one file, line and text that say the same of their site (role,
+/// source, `through`, declarations) are one row whose `sites` lists every
+/// hit's line and column. A declaration or a folded `self` block stays
+/// its own row.
+pub(super) fn merge_lines(entries: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if let Some(last) = out.last_mut()
+            && same_line(last, &entry)
+        {
+            if last.get("sites").is_none() {
+                last["sites"] = json!([site_of(last)]);
+            }
+            if let Some(sites) = last.get_mut("sites").and_then(Value::as_array_mut) {
+                sites.push(site_of(&entry));
+            }
+            continue;
+        }
+        out.push(entry);
+    }
+    out
+}
+
+/// A hit's one-based line and column.
+fn site_of(entry: &Value) -> Value {
+    let (line, character) = start_of(entry);
+    json!({ "line": line + 1, "column": character + 1 })
+}
+
+/// Whether `entry` is another hit of `last`'s line that says the same of it.
+fn same_line(last: &Value, entry: &Value) -> bool {
+    let one_line = |row: &Value| {
+        row.pointer("/range/start/line").is_some()
+            && row.pointer("/range/start/line") == row.pointer("/range/end/line")
+    };
+    let mergeable = |row: &Value| {
+        one_line(row)
+            && !is_folded(row)
+            && row.get("role").and_then(Value::as_str) != Some("declaration")
+            && row.get(DECLARATION).is_none()
+    };
+    mergeable(last)
+        && mergeable(entry)
+        && last.get("uri") == entry.get("uri")
+        && last.pointer("/range/start/line") == entry.pointer("/range/start/line")
+        && [
+            "value",
+            "role",
+            "source",
+            "importRole",
+            "through",
+            ENCLOSING,
+        ]
+        .iter()
+        .all(|key| last.get(key) == entry.get(key))
+}
+
+/// A public row that lists its `sites` (a folded `self` block, the hits of
+/// one line): the sites carry the columns.
 pub(super) fn finish_folded(row: &mut Value) {
-    if is_folded(row)
+    if row.get("sites").is_some()
         && let Some(fields) = row.as_object_mut()
     {
         fields.shift_remove("column");
@@ -334,6 +412,46 @@ pub(super) fn strip(rows: &mut [Value]) {
             for (internal, _) in INDEXED {
                 fields.shift_remove(internal);
             }
+        }
+    }
+}
+
+/// State on each row of `rows` (`path`, one-based `line`, `symbolName`) that
+/// names no `endLine` the end line of the declaration its file declares by
+/// that name on that line: a server that names a symbol by its name alone
+/// leaves the read of it to a guess otherwise. The outline parses stop with
+/// the call (`cancel`).
+pub(in crate::lsp_search) async fn state_end_lines(
+    rows: &mut [Value],
+    sources: &mut SourceCache<'_>,
+    cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+) {
+    let mut by_file: BTreeMap<String, Outlined> = BTreeMap::new();
+    for row in rows.iter_mut() {
+        if row.get("endLine").is_some() {
+            continue;
+        }
+        let (Some(path), Some(line), Some(name)) = (
+            row.get("path").and_then(Value::as_str).map(str::to_owned),
+            row.get("line").and_then(Value::as_u64),
+            row.get("symbolName")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        ) else {
+            continue;
+        };
+        if !by_file.contains_key(&path) {
+            let outlined = outline_of(&path, sources, cancel).await;
+            by_file.insert(path.clone(), outlined);
+        }
+        let declared = by_file[&path]
+            .declared
+            .iter()
+            .find(|declaration| declaration.line == line && declaration.name == name);
+        if let Some(declared) = declared
+            && declared.end != line
+        {
+            row["endLine"] = json!(declared.end);
         }
     }
 }

@@ -257,7 +257,7 @@ async fn walks_keep_source_folders_and_disclose_only_credential_files() {
     .await
     .expect("structureSearch");
     let text = listed.structured_content.to_string();
-    let named = crate::support::listed_paths(row_data(&listed), ".");
+    let named = crate::support::listed_paths(row_data(&listed));
     for (relative, _, expect) in TABLE {
         let seen = named.iter().any(|path| path == relative);
         assert_eq!(

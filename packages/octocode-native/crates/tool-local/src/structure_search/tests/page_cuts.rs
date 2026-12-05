@@ -40,13 +40,14 @@ fn pages_at_two_windows_continue_at_their_row_offset() {
     tree(&root);
     let whole = paths(&run(&root.0, query(&root)).expect("whole"));
     assert_eq!(whole.len(), 21);
-    let first = run_budget(&root.0, query(&root), 300).expect("first page");
-    let (_, next) = stored(&root, query(&root), 300);
+    // A window narrower than the listing: its first page continues.
+    let first = run_budget(&root.0, query(&root), 150).expect("first page");
+    let (_, next) = stored(&root, query(&root), 150);
     let wider = run_budget(&root.0, next, 3_000).expect("a wider window");
     assert!(wider.get("errorCode").is_none(), "{wider}");
     let read = [paths(&first), paths(&wider)].concat();
     assert_eq!(read, whole, "{first} {wider}");
-    for budget in [300, 3_000] {
+    for budget in [150, 3_000] {
         let pages = walk_pages_budget(&root.0, query(&root), Some(budget));
         let read = pages.iter().flat_map(paths).collect::<Vec<_>>();
         assert_eq!(read, whole, "budget {budget}");

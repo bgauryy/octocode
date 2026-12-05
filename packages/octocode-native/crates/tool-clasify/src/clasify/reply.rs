@@ -420,6 +420,7 @@ pub(super) fn resources_answered(
     let mut out = json!({"resources":{}});
     let mut model = None;
     let mut related = Vec::new();
+    let mut hints = Vec::new();
     // The resources a transient failure left unjudged, and their price.
     let mut again = Map::new();
     let mut again_ceiling = Some(0_u64);
@@ -436,7 +437,7 @@ pub(super) fn resources_answered(
             // A resource over the window, answered from its sections: its
             // row is whole already.
             super::RowOutcome::Combined(combined) => {
-                let mut value = combined.output;
+                let mut value = combined.finish();
                 if let Some(fields) = value.as_object_mut() {
                     model.get_or_insert_with(|| {
                         fields
@@ -450,6 +451,15 @@ pub(super) fn resources_answered(
                     }
                     if let Some(Value::Array(calls)) = fields.remove("related") {
                         related.extend(calls);
+                    }
+                    // An answered resource holds no hints: the row states
+                    // them, each naming its resource.
+                    if let Some(Value::Array(said)) = fields.remove("hints") {
+                        hints.extend(
+                            said.iter()
+                                .filter_map(Value::as_str)
+                                .map(|hint| format!("{}: {hint}", resource.key)),
+                        );
                     }
                 }
                 out["resources"][resource.key] = value;
@@ -550,6 +560,9 @@ pub(super) fn resources_answered(
         out["error"] = json!("No resource was judged; each resource's error says why.");
     }
     octocode_runtime_base::response::paging::push_warnings(&mut out, notices);
+    if !hints.is_empty() {
+        octocode_runtime_base::response::result::add_hints(&mut out, hints);
+    }
     for call in related {
         octocode_runtime_base::response::result::attach_related(&mut out, call);
     }

@@ -7,7 +7,6 @@
 //! only the hits inside a range count, and each hit's context stays inside
 //! its range.
 use super::lines::{FileHits, Window};
-use octocode_runtime_base::response::numbered::SEPARATOR;
 use std::ops::Range;
 
 /// The hits of a file a cut row lists, by index into its hit lines in
@@ -261,7 +260,7 @@ impl Cut {
         ranges
     }
 
-    /// The indexes into `lines` (numbered `"<line>\t<text>"`, ascending)
+    /// The indexes into `lines` (numbered `"<line>:<text>"` rows, ascending)
     /// each of `spans` lists.
     pub(super) fn listed(lines: &[String], spans: &[(u32, u32)]) -> Vec<Range<usize>> {
         spans
@@ -313,9 +312,9 @@ impl Cut {
         let windowed = windowed
             .iter()
             .copied()
-            .filter(|line| {
+            .filter(|windowed| {
                 lines
-                    .binary_search_by_key(line, |entry| number(entry))
+                    .binary_search_by_key(&windowed.line, |entry| number(entry))
                     .is_ok()
             })
             .collect();
@@ -356,10 +355,10 @@ impl Cut {
     }
 }
 
-/// The source line a numbered entry lists.
+/// The source line a numbered entry lists, a hit's or its context's.
 pub(super) fn number(line: &str) -> u32 {
-    line.split_once(SEPARATOR)
-        .and_then(|(number, _)| number.parse().ok())
+    octocode_runtime_base::response::numbered::numbered_row(line)
+        .and_then(|row| u32::try_from(row.line).ok())
         .unwrap_or(0)
 }
 

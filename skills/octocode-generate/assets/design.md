@@ -7,7 +7,7 @@ prd: <workspace>/.octocode/octocode-generate/<slug>/PRD.md
 
 # Design: <name>
 
-How the product works and why this design fits the PRD. Link its feature and acceptance IDs instead of redefining requirements. Cite context items, answers or inspected sources; mark unsupported decisions `assumed`. Omit visual sections for projects without a visual UI and explain why.
+Use this separate document only when design detail needs it; otherwise keep the applicable decisions in PRD Proposed design. Link feature/acceptance IDs instead of redefining requirements. Cite inspected sources; mark unsupported choices `assumed`. Remove irrelevant sections and link this file from the PRD.
 
 ## Product
 Audience, primary task, content/data, platform and input methods, frequency of use, brand constraints, and what a successful first version does (one paragraph).

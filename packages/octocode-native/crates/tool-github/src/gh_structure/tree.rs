@@ -42,17 +42,39 @@ pub(super) async fn execute_tree(
         ..query.clone()
     };
     let pace = Pace::of(query.walk_offset, context);
-    let mut traversal = match traverse(provider, &listing, pace, context).await? {
-        Walked::Done(traversal) => traversal,
-        Walked::Paused { reads } => {
-            let mut value = paused_listing(&pinned, &resolved_branch, &commit_sha, reads);
-            if let Some(warning) = renamed_warning {
-                push_warning_front(&mut value, warning);
+    let row_chars = octocode_runtime_base::response::page_windows::row_window(window);
+    // A listing in path order lists each entry where its walk finds it, so a
+    // huge tree's walk is listed window by window, its first page as soon as
+    // it is full; a rank or a materialize needs the whole selection first.
+    let streamed = query.materialize != Some(true)
+        && sort_key(&query.sort) == (SortKey::Path, octocode_contract_types::SortOrder::Asc);
+    let stream = streamed.then_some(Stream {
+        scope: &scope,
+        window: row_chars,
+    });
+    let (mut traversal, mut earlier, next_walk) =
+        match traverse(provider, &listing, (pace, stream), context).await? {
+            Walked::Done(traversal) => (*traversal, Traversal::default(), None),
+            Walked::Paused { reads } => {
+                let mut value = paused_listing(&pinned, &resolved_branch, &commit_sha, reads);
+                if let Some(warning) = renamed_warning {
+                    push_warning_front(&mut value, warning);
+                }
+                return Ok(ToolData::from(value));
             }
-            return Ok(ToolData::from(value));
-        }
-    };
+            Walked::Window(walked) => {
+                let WalkWindow {
+                    own,
+                    earlier,
+                    reads,
+                    done,
+                } = *walked;
+                (own, earlier, (!done).then_some(reads))
+            }
+        };
     scope.select(&mut traversal);
+    // The windows before this one listed what their reads kept.
+    scope.select(&mut earlier);
     // Every page reads the whole tree of the pinned commit, so a rank is
     // over the whole listing before its page is cut.
     let ranked = rank(&mut traversal.entries, &query.sort);
@@ -80,7 +102,7 @@ pub(super) async fn execute_tree(
     let resumed = query.materialize == Some(true)
         && query.materialize_offset.is_some()
         && written.get("location").is_some();
-    let window = octocode_runtime_base::response::page_windows::row_window(window);
+    let window = row_chars;
     let start = row_offset(query).min(traversal.entries.len());
     let rest = &traversal.entries[start..];
     // At most `limit` rows; without one, as many as the window holds.
@@ -89,9 +111,15 @@ pub(super) async fn execute_tree(
     });
     let candidates = if resumed {
         0
+    } else if next_walk.is_some() {
+        // A window the walk goes on past lists all its walk found: the walk
+        // stopped once that filled the page.
+        rest.len()
     } else {
         fit_candidates(rest, window).min(limit)
     };
+    // The whole selection's facts: this window's and the windows' before it.
+    let listing_facts = ListingFacts::of(&earlier, &traversal);
     // A materialize lists links and reads nothing of them.
     let targets = if query.materialize == Some(true) {
         LinkTargets::new()
@@ -99,7 +127,8 @@ pub(super) async fn execute_tree(
         link_targets(provider, &listing, &rest[..candidates], context).await?
     };
     let page_of = |shown: usize| {
-        let page = ListingPage::of(query, &traversal.entries, shown);
+        let page = ListingPage::of(query, &traversal.entries, shown)
+            .in_window(earlier.entries.len(), next_walk);
         let value = listed_page(
             &ListedPage {
                 query,
@@ -113,19 +142,24 @@ pub(super) async fn execute_tree(
                 written: &written,
                 renamed_warning: renamed_warning.as_deref(),
                 materialize_resume,
+                facts: &listing_facts,
             },
             &page,
         );
         (page, value)
     };
-    let shown = fit_rows(candidates, rest.len(), window, |shown| {
-        page_of(shown).1.map_or(0, |value| {
-            octocode_runtime_base::response::read_share::published_row_chars(
-                ToolId::GhStructure,
-                &value,
-            )
+    let shown = if next_walk.is_some() {
+        candidates
+    } else {
+        fit_rows(candidates, rest.len(), window, |shown| {
+            page_of(shown).1.map_or(0, |value| {
+                octocode_runtime_base::response::read_share::published_row_chars(
+                    ToolId::GhStructure,
+                    &value,
+                )
+            })
         })
-    });
+    };
     let (page, value) = page_of(shown);
     let mut value = value?;
     if resumed && let Some(map) = value.as_object_mut() {
@@ -137,7 +171,11 @@ pub(super) async fn execute_tree(
         octocode_runtime_base::response::collection::remove_row_walk(&mut value);
     }
     let mut output = ToolData::from(Value::Null);
-    if !resumed && structure_is_empty(&value) && value.get("isPartial").is_none() {
+    if !resumed
+        && page.next_walk.is_none()
+        && structure_is_empty(&value)
+        && value.get("isPartial").is_none()
+    {
         // A page past the end is no empty listing: the response stage states
         // it `outOfRange` from its page block, with no broadened lead.
         output.status = Some("empty");
@@ -178,6 +216,30 @@ struct ListedPage<'a> {
     written: &'a Value,
     renamed_warning: Option<&'a str>,
     materialize_resume: Option<MaterializeResume>,
+    facts: &'a ListingFacts,
+}
+
+/// The whole selection's facts a page states once: its counts, and what the
+/// filters left out, over a streamed walk's earlier windows too.
+struct ListingFacts {
+    summary: Value,
+    excluded: usize,
+    test_code_excluded: usize,
+}
+
+impl ListingFacts {
+    fn of(earlier: &Traversal, own: &Traversal) -> Self {
+        let summary = if earlier.entries.is_empty() {
+            summary(&own.entries)
+        } else {
+            summary(&[earlier.entries.as_slice(), own.entries.as_slice()].concat())
+        };
+        Self {
+            summary,
+            excluded: earlier.excluded + own.excluded,
+            test_code_excluded: earlier.test_code_excluded + own.test_code_excluded,
+        }
+    }
 }
 
 /// The row of one tree page, as the listing states it: the page's entries
@@ -200,25 +262,29 @@ fn listed_page(listed: &ListedPage<'_>, page: &ListingPage<'_>) -> Result<Value,
         "owner": query.owner,
         "repo": query.repo,
     });
-    // Entries are named from the listed directory, stated once.
+    // The listed directory, stated once; each entry names its own
+    // repository path.
     if !scope.path.is_empty() {
         value["path"] = json!(scope.path);
     }
     value["files"] = json!(if ranked {
-        ranked_structure(page.entries, targets, &counts, &scope.path)
+        ranked_structure(page.entries, targets, &counts)
     } else {
-        build_structure(page.entries, targets, &counts, &scope.path)
+        build_structure(page.entries, targets, &counts)
     });
     // The whole listing's counts are one fact of the pinned commit: its
     // first page states them, and a later page repeats them only when this
     // walk missed entries (its counts are then what this call saw).
-    if page.first() || traversal.contents_limit || traversal.missed() {
-        value["summary"] = summary(&traversal.entries);
-        if traversal.excluded > 0 {
-            value["excludedCount"] = json!(traversal.excluded);
+    // A streamed walk knows them once it ends: its last window states them.
+    let walked_on = page.next_walk.is_some();
+    if page.states_listing() || ((traversal.contents_limit || traversal.missed()) && !walked_on) {
+        let facts = listed.facts;
+        value["summary"] = facts.summary.clone();
+        if facts.excluded > 0 {
+            value["excludedCount"] = json!(facts.excluded);
         }
-        if traversal.test_code_excluded > 0 {
-            value["testCodeExcluded"] = json!({"files": traversal.test_code_excluded});
+        if facts.test_code_excluded > 0 {
+            value["testCodeExcluded"] = json!({"files": facts.test_code_excluded});
         }
     }
     // `commitSha` is the listed commit on every page; `ref` names the branch
@@ -248,6 +314,16 @@ fn listed_page(listed: &ListedPage<'_>, page: &ListingPage<'_>) -> Result<Value,
         }
     }
     disclose_limits(traversal, page, &mut value);
+    // A huge tree's walk goes on past its first page: say once how to cut it.
+    if page.first() && walked_on {
+        octocode_runtime_base::response::paging::push_warnings(
+            &mut value,
+            [
+                "GitHub truncated this tree, so it is walked folder by folder: each page lists what the walk finds next; a narrower path lists in fewer calls."
+                    .to_owned(),
+            ],
+        );
+    }
     if page.first()
         && let Some(note) = folder_globs_note(query, traversal)
     {
@@ -258,7 +334,7 @@ fn listed_page(listed: &ListedPage<'_>, page: &ListingPage<'_>) -> Result<Value,
         octocode_runtime_base::response::paging::push_warnings(
             &mut value,
             [format!(
-                "{uncounted} folder(s) listed without (n): GitHub truncated or did not answer their whole tree, so their entry counts are unknown."
+                "{uncounted} folder(s) state no (n): a count is stated only where a read already covered it."
             )],
         );
     }

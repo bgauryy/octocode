@@ -123,6 +123,28 @@ pub(super) fn omit_healthy_receipt(row: &mut Value) {
     if healthy && let Some(row) = row.as_object_mut() {
         row.shift_remove("lsp");
     }
+    state_what_the_level_does_not(row);
+}
+
+/// A kept receipt states what the row's level and operation do not: never
+/// the provider (the operation names it) nor `serverAvailable` (true for
+/// `ide` and `server`, false for `syntax` and `text`), and the level only
+/// when it is not `server`. A receipt left with nothing is dropped.
+fn state_what_the_level_does_not(row: &mut Value) {
+    let Some(fields) = row.as_object_mut() else {
+        return;
+    };
+    let Some(lsp) = fields.get_mut("lsp").and_then(Value::as_object_mut) else {
+        return;
+    };
+    lsp.shift_remove("provider");
+    lsp.shift_remove("serverAvailable");
+    if lsp.get("level") == Some(&json!(Level::Server.name())) {
+        lsp.shift_remove("level");
+    }
+    if lsp.is_empty() {
+        fields.shift_remove("lsp");
+    }
 }
 
 fn clean_analysis(context: &Value) -> bool {

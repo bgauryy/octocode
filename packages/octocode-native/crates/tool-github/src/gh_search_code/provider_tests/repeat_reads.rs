@@ -84,7 +84,12 @@ async fn a_repeat_reads_no_file_and_a_new_commit_reads_it_again() {
     let provider = keeping_provider(&server);
 
     let first = search(&provider, "alpha").await;
-    assert_eq!(first["files"][0]["matches"], json!(["1\tfn alpha() {}"]));
+    assert_eq!(
+        first["files"][0]["matches"],
+        json!([octocode_runtime_base::response::numbered::fixture_rows(
+            "1\tfn alpha() {}"
+        )])
+    );
     assert_eq!(content_requests(&server).await, 1, "{first}");
 
     let repeat = search(&provider, "alpha").await;
@@ -209,9 +214,24 @@ async fn a_page_of_hits_is_read_in_one_graphql_request() {
     assert_eq!(
         lines,
         [
-            (json!("app.rs"), json!(["1\tfn alpha() {}"])),
-            (json!("src/a.rs"), json!(["1\t// alpha one"])),
-            (json!("src/b.rs"), json!(["2\tlet alpha = 1;"])),
+            (
+                json!("app.rs"),
+                json!([octocode_runtime_base::response::numbered::fixture_rows(
+                    "1\tfn alpha() {}"
+                )])
+            ),
+            (
+                json!("src/a.rs"),
+                json!([octocode_runtime_base::response::numbered::fixture_rows(
+                    "1\t// alpha one"
+                )])
+            ),
+            (
+                json!("src/b.rs"),
+                json!([octocode_runtime_base::response::numbered::fixture_rows(
+                    "2\tlet alpha = 1;"
+                )])
+            ),
         ],
         "{data}"
     );
@@ -248,7 +268,7 @@ async fn a_page_of_hits_is_read_in_one_graphql_request() {
 }
 
 /// A secret on a hit line of a file read by GraphQL is redacted in the served
-/// `"<line>\t<text>"` entry, exactly as the REST read's lines are: the
+/// `"<line>:<text>"` entry, exactly as the REST read's lines are: the
 /// GraphQL text is the file's own bytes, kept as its contents answer and
 /// sealed by the same pass. The kept scan of a repeat serves the same
 /// redacted lines.
@@ -309,7 +329,11 @@ async fn a_secret_on_a_graphql_read_hit_line_is_redacted_in_the_served_string() 
             .find(|row| row["path"] == "app.rs")
             .unwrap_or_else(|| panic!("{round}: {data}"));
         let line = app["matches"][0].as_str().expect("a numbered-line entry");
-        assert!(line.starts_with("2\t"), "{round}: {line}");
+        assert_eq!(
+            octocode_runtime_base::response::numbered::numbered_row(line).map(|row| row.line),
+            Some(2),
+            "{round}: {line}"
+        );
         assert!(
             !line.contains("ghp_"),
             "{round}: the secret is served: {line}"
@@ -328,7 +352,7 @@ async fn a_secret_on_a_graphql_read_hit_line_is_redacted_in_the_served_string() 
 
 /// A secret only the context detector finds (a `password = "…"` value, no
 /// token shape) on a hit line of a GraphQL-read file never reaches the served
-/// `"<line>\t<text>"` entry, on the first call or on the kept-scan repeat.
+/// `"<line>:<text>"` entry, on the first call or on the kept-scan repeat.
 #[tokio::test]
 async fn a_context_detected_secret_on_a_hit_line_is_redacted_in_the_served_string() {
     const VALUE: &str = "Kx9mVb2Qp7Lr4Tz8Wn3";
@@ -388,7 +412,11 @@ async fn a_context_detected_secret_on_a_hit_line_is_redacted_in_the_served_strin
         let served = data["files"][0]["matches"][0]
             .as_str()
             .unwrap_or_else(|| panic!("{round}: a numbered-line entry: {data}"));
-        assert!(served.starts_with("2\t"), "{round}: {served}");
+        assert_eq!(
+            octocode_runtime_base::response::numbered::numbered_row(served).map(|row| row.line),
+            Some(2),
+            "{round}: {served}"
+        );
         assert!(served.contains("let password = "), "{round}: {served}");
         assert!(
             !data.to_string().contains(VALUE),
@@ -463,5 +491,137 @@ async fn a_windowed_page_of_ten_hits_is_read_in_one_graphql_request() {
         (per_kind("/api/v3/search/code"), per_kind("/api/graphql")),
         (1, 1),
         "one search and one read round: {asked:?}"
+    );
+}
+
+/// The bodies of a 100-file page, `f00.rs` … `f99.rs`, each with one hit.
+static HUNDRED: std::sync::LazyLock<Vec<(String, String)>> = std::sync::LazyLock::new(|| {
+    (0..100)
+        .map(|n| (format!("f{n:02}.rs"), format!("fn alpha{n}() {{}}\n")))
+        .collect()
+});
+static HUNDRED_FILES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> =
+    std::sync::LazyLock::new(|| {
+        HUNDRED
+            .iter()
+            .map(|(name, body)| (name.as_str(), body.as_str()))
+            .collect()
+    });
+
+/// A REST contents answer of [`HUNDRED`] by path, after `delay`, recording
+/// when each request arrived.
+struct TimedContents {
+    delay: Duration,
+    arrivals: Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
+}
+
+impl wiremock::Respond for TimedContents {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        self.arrivals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(std::time::Instant::now());
+        let name = request.url.path().rsplit('/').next().unwrap_or_default();
+        let body = HUNDRED
+            .iter()
+            .find(|(file, _)| file == name)
+            .map_or("", |(_, body)| body.as_str());
+        ResponseTemplate::new(200)
+            .set_delay(self.delay)
+            .set_body_json(
+                json!({"type":"file","encoding":"base64","content":STANDARD.encode(body)}),
+            )
+    }
+}
+
+/// A 100-file page reads its bodies at once: GraphQL requests go one at a
+/// time, so one request a read round warms its first files and REST reads
+/// the rest beside it, overlapping (2026-12-04: a cold 100-file page took
+/// 34-47 s in ten serial GraphQL requests). No code search is sent beyond
+/// the page's own.
+#[tokio::test]
+async fn a_hundred_file_page_reads_its_bodies_in_parallel() {
+    let server = MockServer::builder().start().await;
+    let items = HUNDRED_FILES
+        .iter()
+        .map(|(file, text)| {
+            json!({"name": file, "path": file, "sha": oid(text),
+                   "html_url": format!("https://github.com/a/b/blob/{SHA}/{file}"),
+                   "repository": {"full_name": "a/b", "html_url": "https://x", "url": "https://x"}})
+        })
+        .collect::<Vec<_>>();
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/code"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"total_count": 100, "incomplete_results": false, "items": items}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(graphql_files(HUNDRED_FILES.as_slice()))
+        .mount(&server)
+        .await;
+    for (file, _) in HUNDRED_FILES.iter() {
+        octocode_test_support::mock_http::list_in_trees(&server, "a", "b", file).await;
+    }
+    let delay = Duration::from_millis(200);
+    let arrivals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path_regex(
+            "^/api/v3/repos/a/b/contents/",
+        ))
+        .respond_with(TimedContents {
+            delay,
+            arrivals: Arc::clone(&arrivals),
+        })
+        .mount(&server)
+        .await;
+    let provider = keeping_provider(&server);
+    let query: GhSearchCodeQuery = serde_json::from_value(
+        json!({"owner": "a", "repo": "b", "keywords": ["alpha"], "limit": 100}),
+    )
+    .expect("query");
+    let out = super::super::run(
+        &provider,
+        &query,
+        Ok(&default_context()),
+        &Passthrough,
+        &octocode_runtime_base::policy::discovery::is_sensitive_repository_file,
+        Some(400_000),
+    )
+    .await
+    .expect("a page");
+    assert_eq!(paths_of(&out).len(), 100, "{}", out.data);
+    let asked = server.received_requests().await.expect("recorded");
+    let graphql = asked
+        .iter()
+        .filter(|request| request.url.path() == "/api/graphql")
+        .count();
+    let per_request = octocode_github::FILES_PER_REQUEST;
+    assert!(
+        graphql < 100 / per_request,
+        "{graphql} GraphQL requests: not one serial request per {per_request} files"
+    );
+    let mut arrived = arrivals
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    arrived.sort();
+    assert!(
+        arrived.len() + graphql * per_request >= 100,
+        "{} REST reads and {graphql} GraphQL requests cover the page",
+        arrived.len()
+    );
+    // Reads overlap: some read starts while another is still answering.
+    let overlapping = arrived
+        .windows(2)
+        .filter(|pair| pair[1].duration_since(pair[0]) < delay)
+        .count();
+    assert!(
+        overlapping * 2 >= arrived.len(),
+        "{overlapping} of {} REST reads start while another is in flight",
+        arrived.len()
     );
 }

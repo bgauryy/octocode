@@ -26,6 +26,7 @@ import { ghHistoryCases } from './e2e/gh-history.mjs';
 import { localRankingCases } from './e2e/local-ranking.mjs';
 import { graphMapCases } from './e2e/graph-map.mjs';
 import { surfaceCases } from './e2e/surface.mjs';
+import { securityCases } from './e2e/security.mjs';
 
 const HELP = `Usage: node skills-dev/octocode-dev/scripts/e2e.mjs [--bin <binary>] [--tier local|github|all] [--only tool,...] [--keep]   (\`dev e2e\`)
 
@@ -49,6 +50,7 @@ const TIERS = {
     ...localCases,
     ...localRankingCases,
     ...surfaceCases,
+    ...securityCases,
     ...graphMapCases,
   ],
   github: [...githubCases, ...ghHistoryCases, ...scorecardCases],

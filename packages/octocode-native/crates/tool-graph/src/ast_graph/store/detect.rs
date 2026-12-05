@@ -54,8 +54,8 @@ use deps::*;
 use hubs::*;
 use mention_tokens::*;
 use mentions::*;
-pub(super) use primitives::tarjan;
 use primitives::*;
+pub(super) use primitives::{tarjan, witness_cycle};
 use reach::*;
 use view::*;
 

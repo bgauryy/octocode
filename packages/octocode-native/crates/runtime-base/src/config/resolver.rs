@@ -417,21 +417,12 @@ pub fn is_cache_enabled(resolved: &ResolvedConfig) -> bool {
     resolved.storage.cache
 }
 
-/// Whether results of local reads may be saved to disk. Under
-/// `security.credentialFiles: allow` a row can hold what redaction left of a
-/// credential file, so those results stay in memory; provider answers, clones
-/// and graph snapshots hold none and follow `storage.mode`.
-pub fn saves_local_results(resolved: &ResolvedConfig) -> bool {
-    is_persistent_storage_enabled(resolved)
-        && resolved.security.credential_files == CredentialFilesPolicy::Withhold
-}
-
 /// Whether local results may be saved to disk for a later call to reuse
 /// (saved language-server symbols, the local index, outlines): local results
-/// are saved ([`saves_local_results`]) and caching is on
+/// are saved ([`is_persistent_storage_enabled`]) and caching is on
 /// ([`is_cache_enabled`]).
 pub fn saves_cached_local_results(resolved: &ResolvedConfig) -> bool {
-    saves_local_results(resolved) && is_cache_enabled(resolved)
+    is_persistent_storage_enabled(resolved) && is_cache_enabled(resolved)
 }
 
 #[cfg(test)]

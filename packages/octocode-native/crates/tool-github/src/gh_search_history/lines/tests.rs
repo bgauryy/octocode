@@ -67,12 +67,23 @@ fn a_row_a_line_cannot_spell_stays_the_object() {
         assert_eq!(pull_request(row.clone()), row, "{key}");
         assert_eq!(issue(row.clone()), row, "{key}");
     }
+    // A row without its date (a `fields` pick left it out) keeps the line,
+    // the slot `-`; a value that is itself `-` would read as that slot, so
+    // that row stays the object.
     let mut without_date = base.clone();
     without_date
         .as_object_mut()
         .expect("row")
         .remove("createdAt");
-    assert_eq!(issue(without_date.clone()), without_date);
+    let line = issue(without_date);
+    assert!(
+        line.as_str()
+            .is_some_and(|line| line.split(' ').nth(1) == Some("-")),
+        "{line}"
+    );
+    let mut dashed = base.clone();
+    dashed["author"] = json!("-");
+    assert_eq!(issue(dashed.clone()), dashed);
 }
 
 #[test]

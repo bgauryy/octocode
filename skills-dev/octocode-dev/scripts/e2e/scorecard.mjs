@@ -27,6 +27,33 @@ export async function depsDevProject({ owner, repo }) {
 const depsDevEntry = row =>
   (row?.sources ?? []).find(entry => entry.source === 'depsDev');
 
+/**
+ * A row's `scorecard` block as `{score, scoredAt, commit, version, leftOut, checks}`, `checks` a list of `{name,
+ * score[, reason, details, docs]}` in the order stated: the block's `checks` map (`name → score`, or `name → {score,
+ * reason, details, docs}`) or an older build's list; `commitSha` (older: `commit`) as `commit`. A check states only
+ * the fields the row states.
+ */
+function scorecardOf(block) {
+  if (!block || typeof block !== 'object') return { checks: [] };
+  const stated = (name, value) =>
+    typeof value === 'number'
+      ? { name, score: value }
+      : { name, ...(value ?? {}) };
+  const checks = Array.isArray(block.checks)
+    ? block.checks.map(check => ({ ...check }))
+    : Object.entries(block.checks ?? {}).map(([name, value]) =>
+        stated(name, value)
+      );
+  return {
+    score: block.score,
+    scoredAt: block.scoredAt,
+    commit: block.commitSha ?? block.commit,
+    version: block.version,
+    leftOut: block.leftOut,
+    checks,
+  };
+}
+
 const repository = (target, extra) => ({
   queries: [{ operation: 'repository', ...target, ...extra }],
 });
@@ -45,16 +72,30 @@ export const scorecardCases = [
         );
         return;
       }
-      const details = data(
-        await run.call(
-          'securityCheck',
-          repository(SCORED, { view: 'details' }),
-          {
-            label: 'repository details',
-          }
-        )
+      // The details row can outgrow one page: it comes in `rowPart`s, each later one read with the reply's
+      // `next`. Part 1 states the Scorecard's facts; every part adds its checks in order. A later part restates
+      // `score` and empties `scoredAt` only so it validates alone: its facts are part 1's.
+      const parts = await run.pages(
+        'securityCheck',
+        repository(SCORED, { view: 'details' }),
+        { label: 'repository details' }
       );
-      const got = details.scorecard ?? {};
+      const details = data(parts[0]);
+      const of = parts[0]?.results?.[0]?.rowPart?.of ?? 1;
+      run.check(
+        'the details walk reads every part of the row, in order',
+        parts.length === of &&
+          parts.every(
+            (part, at) =>
+              (part.results?.[0]?.rowPart?.part ?? 1) === at + 1 &&
+              (at === parts.length - 1) === !part.next
+          ),
+        parts.map(part => part.results?.[0]?.rowPart)
+      );
+      const got = {
+        ...scorecardOf(details.scorecard),
+        checks: parts.flatMap(part => scorecardOf(data(part).scorecard).checks),
+      };
       run.check(
         'overall score equals deps.dev',
         got.score === card.overallScore,
@@ -99,14 +140,16 @@ export const scorecardCases = [
       );
       run.check(
         'each check keeps its score, reason and documentation',
-        (card.checks ?? []).every((check, at) => {
-          const stated = got.checks?.[at] ?? {};
-          return (
-            stated.score === check.score &&
-            (stated.reason ?? '') === (check.reason ?? '') &&
-            (stated.docs ?? '') === (check.documentation?.url ?? '')
-          );
-        }),
+        (card.checks ?? []).length > 0 &&
+          (got.checks ?? []).length === card.checks.length &&
+          card.checks.every((check, at) => {
+            const stated = got.checks?.[at] ?? {};
+            return (
+              stated.score === check.score &&
+              (stated.reason ?? '') === (check.reason ?? '') &&
+              (stated.docs ?? '') === (check.documentation?.url ?? '')
+            );
+          }),
         got.checks
       );
       run.check(
@@ -124,22 +167,29 @@ export const scorecardCases = [
           label: 'repository summary',
         })
       );
-      const brief = summary.scorecard ?? {};
+      const brief = scorecardOf(summary.scorecard);
+      // The summary lists each check that scored 0 to 9, by name and score; an inconclusive check (-1), reasons
+      // and documentation are the details view's.
       const under = (card.checks ?? [])
-        .filter(check => check.score < BEST)
-        .map(check => check.name);
+        .filter(check => check.score >= 0 && check.score < BEST)
+        .map(check => ({ name: check.name, score: check.score }));
       run.check(
-        'summary lists each check under 10, without documentation',
-        text((brief.checks ?? []).map(check => check.name)) === text(under) &&
-          (brief.checks ?? []).every(check => check.docs === undefined),
+        'summary lists each check scoring 0 to 9, by name and score only',
+        text(brief.checks ?? []) === text(under),
         { listed: brief.checks, under }
       );
+      // The scan's day and score stay in the summary; the commit and Scorecard version that produced it are the
+      // details view's (checked against deps.dev above).
       run.check(
-        'summary keeps score, day, commit and version',
-        brief.score === got.score &&
+        'summary keeps score and day; commit and version are the details view',
+        typeof got.score === 'number' &&
+          typeof got.scoredAt === 'string' &&
+          typeof got.commit === 'string' &&
+          typeof got.version === 'string' &&
+          brief.score === got.score &&
           brief.scoredAt === got.scoredAt &&
-          brief.commit === got.commit &&
-          brief.version === got.version,
+          brief.commit === undefined &&
+          brief.version === undefined,
         brief
       );
       const preview = data(
@@ -176,8 +226,11 @@ export const scorecardCases = [
         run.check(
           'a Scorecard deps.dev holds is stated',
           entry?.status === 'found' &&
-            row.scorecard?.commit ===
-              truth.project.scorecard.repository?.commit,
+            scorecardOf(row.scorecard).score ===
+              truth.project.scorecard.overallScore &&
+            truth.project.scorecard.date.startsWith(
+              scorecardOf(row.scorecard).scoredAt ?? '-'
+            ),
           { entry, scorecard: row.scorecard }
         );
         return;

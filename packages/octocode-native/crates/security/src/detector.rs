@@ -189,10 +189,19 @@ pub fn secret_spans(text: &str) -> Vec<SecretSpan> {
 /// [`secret_spans`] of a source whose values are written as `form` says.
 #[must_use]
 pub fn secret_spans_in(text: &str, form: ValueForm) -> Vec<SecretSpan> {
+    with_handles(|handles| spans_by(text, form, handles))
+}
+
+/// [`secret_spans_in`] searched through `handles`.
+fn spans_by(text: &str, form: ValueForm, handles: &mut regex_forms::Handles) -> Vec<SecretSpan> {
     let mut found: Vec<SecretSpan> = Vec::new();
+    let mut candidates = prescan_candidates(text).iter().peekable();
+    if candidates.peek().is_none() {
+        return found;
+    }
     let classes = Classes::of(text);
-    with_handles(|handles| {
-        for idx in prescan_candidates(text).iter() {
+    {
+        for idx in candidates {
             let regex = handles.regex(classes, idx);
             let Groups {
                 secret: groups,
@@ -222,7 +231,7 @@ pub fn secret_spans_in(text: &str, form: ValueForm) -> Vec<SecretSpan> {
                 }
             }
         }
-    });
+    }
     found.sort_by_key(|span| (span.range.start, span.pattern));
     let mut joined: Vec<SecretSpan> = Vec::with_capacity(found.len());
     for span in found {

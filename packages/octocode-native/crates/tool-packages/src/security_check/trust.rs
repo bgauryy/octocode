@@ -436,7 +436,7 @@ impl Trust {
             Repo::Elsewhere(_) if !whole => {}
             Repo::Elsewhere(url) => {
                 source = Some(json!({
-                    "source": "github", "status": "notCovered", "readOn": today,
+                    "source": "github", "status": "notCovered", "observedAt": today,
                     "why": format!("Repository trust was not evaluated: the registry names {url}, which is not on GitHub."),
                 }));
             }

@@ -2,6 +2,7 @@
 use super::scoring::{LoweredLines, covering_window, goal_terms, hit_score};
 use octocode_engine::graph::GraphFactDeclaration;
 use octocode_engine::num::saturating_u32;
+use octocode_runtime_base::response::numbered::{Mark, push_row};
 use octocode_tools_shared::source_view::extraction::MATCH_MARGIN;
 use octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE;
 use std::cell::OnceCell;
@@ -66,6 +67,10 @@ impl Hit {
 /// outlines on its keyword lines ([`hit_declarations`]; none for a file
 /// type without an outline), sorted by name line.
 pub(super) struct Blob<'a> {
+    /// The file byte its text starts at, when the text is the file's own
+    /// bytes: only then does a window's byte name the line's
+    /// ([`Windowed::from`](super::Windowed)).
+    pub(super) base: Option<usize>,
     pub(super) raw: &'a [&'a str],
     pub(super) lowered: Lowered<'a>,
     /// Its lines in the shared sealed view
@@ -341,7 +346,7 @@ impl Blob<'_> {
         hits: &[Hit],
         window: Window,
         needles: &[String],
-    ) -> (Vec<String>, Vec<u32>) {
+    ) -> (Vec<String>, Vec<super::Windowed>) {
         let mut listed = Vec::with_capacity(hits.len());
         let mut windowed = Vec::new();
         // The first line not yet listed: hits ascend, so windows only advance.
@@ -353,15 +358,23 @@ impl Blob<'_> {
                 .saturating_add(window.after)
                 .min(self.raw.len().saturating_sub(1));
             for index in from..=to {
-                self.list(index, needles, &mut listed, &mut windowed);
+                // A hit line is a selected row, a line its window adds a
+                // context row.
+                let mark = if hits.binary_search_by_key(&index, |hit| hit.index).is_ok() {
+                    Mark::Selected
+                } else {
+                    Mark::Context
+                };
+                self.list(index, mark, needles, &mut listed, &mut windowed);
             }
             next = next.max(to + 1);
         }
         (listed, windowed)
     }
 
-    /// Line `index` as listed: one `"<number>\t<text>"` entry, or, for a line
-    /// longer than a byte page, one `"<number>\t<text> (col N)"` entry per
+    /// Line `index` as listed: one numbered row (`"<number>:<text>"`, `-` for
+    /// a context line, [`push_row`]), or, for a line longer than a byte
+    /// page, one `"<number>:<text> (col N)"` entry per
     /// window of it ([`line_windows`]), N the 1-based column (UTF-16 units)
     /// of the window's first hit, as a localSearch hit states its own: `col`
     /// means a hit's column in every hit string. The keyword locates that
@@ -370,26 +383,31 @@ impl Blob<'_> {
     fn list(
         &self,
         index: usize,
+        mark: Mark,
         needles: &[String],
         listed: &mut Vec<String>,
-        windowed: &mut Vec<u32>,
+        windowed: &mut Vec<super::Windowed>,
     ) {
         let number = saturating_u32(index + 1);
         let shown = self.shown(index);
         let Some(windows) = line_windows(&shown, needles) else {
-            listed.push(format!(
-                "{number}{}{shown}",
-                octocode_runtime_base::response::numbered::SEPARATOR
-            ));
+            let mut entry = String::with_capacity(shown.len() + 8);
+            push_row(&mut entry, number, mark, &shown);
+            listed.push(entry);
             return;
         };
-        windowed.push(number);
+        // The byte of the line the first window starts at: exact only when
+        // the listed text is the line's own bytes, read from the file's own.
+        let from = self
+            .base
+            .filter(|_| *shown == *self.raw[index])
+            .zip(windows.first())
+            .map(|(_, (range, _))| u64::try_from(range.start).unwrap_or(u64::MAX));
+        windowed.push(super::Windowed { line: number, from });
         for (range, first_hit) in windows {
             let text = shown.get(range).unwrap_or_default();
-            let mut entry = format!(
-                "{number}{}{text}",
-                octocode_runtime_base::response::numbered::SEPARATOR
-            );
+            let mut entry = String::with_capacity(text.len() + 16);
+            push_row(&mut entry, number, mark, text);
             if let Some(hit) = first_hit {
                 let column =
                     octocode_engine::text::utf8_offsets::byte_to_utf16_offset(&shown, hit) + 1;
@@ -405,11 +423,11 @@ impl Blob<'_> {
         listed
             .iter()
             .filter_map(|line| {
-                let (number, shown) =
-                    line.split_once(octocode_runtime_base::response::numbered::SEPARATOR)?;
+                let row = octocode_runtime_base::response::numbered::numbered_row(line)?;
+                let shown = row.text;
                 let raw = self
                     .raw
-                    .get(number.parse::<usize>().ok()?.checked_sub(1)?)?;
+                    .get(usize::try_from(row.line).ok()?.checked_sub(1)?)?;
                 Some(
                     octocode_runtime_base::security::placeholders(shown)
                         .saturating_sub(octocode_runtime_base::security::placeholders(raw)),

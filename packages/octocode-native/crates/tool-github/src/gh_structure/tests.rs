@@ -109,6 +109,8 @@ fn materialization_page_boundary_and_pages_past_the_former_ceiling_continue() {
         start,
         total_entries: start + 2,
         entries: &shown,
+        before: 0,
+        next_walk: None,
     };
     let resume = Some(MaterializeResume { offset: 7 });
     attach_continuations(
@@ -281,7 +283,7 @@ fn a_git_tree_symlink_is_listed_as_a_link() {
     assert!(traversal.omitted.is_empty());
     let targets = LinkTargets::from([("docs".to_owned(), "README.md".to_owned())]);
     assert_eq!(
-        build_structure(&traversal.entries, &targets, &FolderCounts::new(), ""),
+        build_structure(&traversal.entries, &targets, &FolderCounts::new()),
         vec![json!("README.md (1)"), json!("docs (link -> README.md)")]
     );
     assert_eq!(summary(&traversal.entries)["fileCount"], 2);
@@ -327,11 +329,12 @@ fn lists_symlinks_and_skips_submodules() {
     assert_eq!(entry_kind(&entry("symlink")), Some(EntryKind::Link));
     assert!(entry_kind(&entry("submodule")).is_none());
 }
-/// Rows are named from the listed directory, as structureSearch names its
-/// rows from its `path`: its own entries are names, a directory below it a
-/// group whose `dir` is named from it, a lone entry its path from it.
+/// Rows are named by repository path, as every listing names them: an
+/// entry at the root is its name, a directory a group whose `dir` is its
+/// repository path, a lone entry its repository path; nothing is named from
+/// the row's `path`, so the rows read the same whatever directory is listed.
 #[test]
-fn structure_rows_are_named_from_the_listed_path() {
+fn structure_rows_are_named_by_repository_path() {
     let entries = [
         file("src/lib.rs", 1),
         TreeEntry {
@@ -344,33 +347,21 @@ fn structure_rows_are_named_from_the_listed_path() {
         file("src/nested/b.rs", 2),
         file("src/deep/c.rs", 3),
     ];
-    let rows = |root| {
-        json!(build_structure(
-            &entries,
-            &LinkTargets::new(),
-            &FolderCounts::new(),
-            root
-        ))
-    };
+    let rows = json!(build_structure(
+        &entries,
+        &LinkTargets::new(),
+        &FolderCounts::new(),
+    ));
     assert_eq!(
-        rows(""),
+        rows,
         json!([
             {"dir": "src", "files": ["lib.rs (1)", "nested/"]},
             "src/deep/c.rs (3)",
             {"dir": "src/nested", "files": ["a.rs (1)", "b.rs (2)"]},
         ])
     );
-    assert_eq!(
-        rows("src"),
-        json!([
-            "lib.rs (1)",
-            "nested/",
-            "deep/c.rs (3)",
-            {"dir": "nested", "files": ["a.rs (1)", "b.rs (2)"]},
-        ])
-    );
     for root in ["", "src"] {
-        let data = json!({"path": root, "files": rows(root)});
+        let data = json!({"path": root, "files": rows});
         let mut listed = listed_paths(&data);
         listed.sort();
         let mut expected = [
@@ -391,11 +382,8 @@ fn structure_rows_are_named_from_the_listed_path() {
 /// its `dir`. What a reader rebuilds from either form.
 fn listed_paths(data: &Value) -> Vec<String> {
     use octocode_runtime_base::response::groups::path_of;
-    // Rows are named from the listed `path` (absent: the root).
-    let base = data["path"]
-        .as_str()
-        .filter(|path| !path.is_empty())
-        .unwrap_or(".");
+    // Rows are named by repository path, whatever the listed `path`.
+    let base = ".";
     data["files"]
         .as_array()
         .into_iter()
@@ -439,7 +427,7 @@ fn one_entry_per_directory_lists_flat() {
         .map(|n| file(&format!("packages/p{n}/package.json"), 10 + n))
         .chain([file("package.json", 3)])
         .collect::<Vec<_>>();
-    let rows = build_structure(&entries, &LinkTargets::new(), &FolderCounts::new(), "");
+    let rows = build_structure(&entries, &LinkTargets::new(), &FolderCounts::new());
     assert_eq!(rows.len(), entries.len());
     assert!(rows.iter().all(Value::is_string), "{rows:?}");
     let mut expected = entries
@@ -490,22 +478,12 @@ fn a_directory_with_several_entries_stays_grouped_among_flat_rows() {
         "d/link (link -> a/one.rs)",
     ]);
     assert_eq!(
-        json!(build_structure(
-            &entries,
-            &targets,
-            &FolderCounts::new(),
-            ""
-        )),
+        json!(build_structure(&entries, &targets, &FolderCounts::new())),
         expected
     );
     // A rank lists runs: a run of one is flat, a longer run a group.
     assert_eq!(
-        json!(ranked_structure(
-            &entries,
-            &targets,
-            &FolderCounts::new(),
-            ""
-        )),
+        json!(ranked_structure(&entries, &targets, &FolderCounts::new())),
         expected
     );
 }

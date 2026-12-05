@@ -153,6 +153,40 @@ fn filed_call(
     Some(((key, path), call))
 }
 
+/// The node of each call edge on `row`'s page (`matches`: `from`, `to` and
+/// the `via` parent) whose hierarchy item spans only its name line (clangd's
+/// index and gopls name a caller by its name range) given the end line of
+/// the declaration its file declares by that name on that line
+/// ([`state_end_lines`](crate::lsp_search::locations::state_end_lines)),
+/// before the page is compacted to call rows.
+pub(in crate::lsp_search) async fn state_call_end_lines(
+    row: &mut Value,
+    sources: &mut crate::lsp_search::source::SourceCache<'_>,
+    cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+) {
+    let Some(items) = row.get_mut("matches").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut nodes = Vec::new();
+    for (at, item) in items.iter().enumerate() {
+        for key in ["from", "to", "via"] {
+            if let Some(node) = item.get(key).filter(|node| node.get("endLine").is_none()) {
+                nodes.push(((at, key), node.clone()));
+            }
+        }
+    }
+    if nodes.is_empty() {
+        return;
+    }
+    let (places, mut rows): (Vec<_>, Vec<_>) = nodes.into_iter().unzip();
+    crate::lsp_search::locations::state_end_lines(&mut rows, sources, cancel).await;
+    for ((at, key), node) in places.into_iter().zip(rows) {
+        if let Some(end) = node.get("endLine") {
+            items[at][key]["endLine"] = end.clone();
+        }
+    }
+}
+
 /// One page of hierarchy `items` (see [`salted_items_payload`]), call
 /// edges compacted to per-file call rows (see [`compact_calls`]). A page is
 /// cut on what its rows print as, so it fills `budget`.
@@ -292,15 +326,13 @@ fn call_row(
         row.insert("symbolName".into(), json!(name));
     }
     row.insert("kind".into(), json!(kind));
+    // Every call row states its declaration's span, one line included: the
+    // span is what names it a declaration row and not a hit, and its
+    // `endLine` is the end of the read that shows it.
     if let Some(start) = node.get("line").and_then(Value::as_u64) {
         row.insert("line".into(), json!(start));
-        if let Some(end) = node
-            .get("endLine")
-            .and_then(Value::as_u64)
-            .filter(|end| *end != start)
-        {
-            row.insert("endLine".into(), json!(end));
-        }
+        let end = node.get("endLine").and_then(Value::as_u64).unwrap_or(start);
+        row.insert("endLine".into(), json!(end.max(start)));
     }
     // A callee declared in another file names it, so its range is a
     // `line` there.

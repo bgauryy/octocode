@@ -6,9 +6,12 @@ fn every_row_receives_a_positive_share_and_numbering_counts_utf16() {
             assert!(row_window(ToolId::LocalFetch, budget, rows) > 0);
         }
     }
+    // Each line counts as the one writer publishes it, gutter and all.
+    let mut row = String::new();
+    crate::response::numbered::push_numbered(&mut row, 1, "😀\n");
     assert_eq!(
         text_chars("😀\n", 1),
-        octocode_engine::json_size::string_body_units("😀\n") + 3
+        octocode_engine::json_size::string_body_units(&row)
     );
 }
 

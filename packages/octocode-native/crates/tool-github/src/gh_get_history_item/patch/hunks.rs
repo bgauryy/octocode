@@ -170,6 +170,11 @@ pub(in crate::gh_get_history_item) fn hunk_side(
     Some((start, count))
 }
 
+/// What ends a patch line's number: a patch keeps its own gutter (its `+`,
+/// `-` or space sign follows it), apart from the `:`/`-` marks of numbered
+/// source rows.
+pub(super) const PATCH_GUTTER: char = '\t';
+
 /// Number a unified diff on the side of each line's sign, `cat -n`-like:
 /// each kept or added line opens with its new-file line number and a tab
 /// (`86\t ctx`, `87\t+added`), each removed line with its old-file line
@@ -184,7 +189,7 @@ pub(super) fn number_patch(patch: &str) -> String {
     if !patch.starts_with("@@") {
         return patch.to_owned();
     }
-    let sep = octocode_runtime_base::response::numbered::SEPARATOR;
+    let sep = PATCH_GUTTER;
     let mut out = String::with_capacity(patch.len() + patch.len() / 8);
     let (mut old, mut new) = (0usize, 0usize);
     for line in patch.split_inclusive('\n') {

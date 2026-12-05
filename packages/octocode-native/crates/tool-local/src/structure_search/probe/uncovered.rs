@@ -9,6 +9,10 @@ use octocode_tools_shared::empty_walk::{Cause, Walk};
 /// (how many, and how many of them for want of permission).
 #[derive(Clone, Debug, Default)]
 pub(in crate::structure_search) struct Uncovered {
+    /// The root's directories this walk entered and the entries it read
+    /// under each, largest first: what a walk out of time names to narrow
+    /// its scope to.
+    pub(in crate::structure_search) subtrees: Vec<(String, usize)>,
     pub(in crate::structure_search) ignored: Vec<String>,
     pub(in crate::structure_search) withheld: octocode_runtime_base::policy::discovery::Withheld,
     /// How many of the withheld entries the listing's name filters select

@@ -68,6 +68,20 @@ fn anchor_read_lead_only_when_it_finds_the_name() {
     assert!(workspace_search(&row), "{row}");
 }
 
+/// An importer scan that did not complete leaves the coverage partial,
+/// whatever order the row's partial reason was stamped in: `complete` never
+/// stands beside `importerScan: capped`.
+#[test]
+fn an_unfinished_importer_scan_is_never_complete_coverage() {
+    for scan in ["capped", "failed"] {
+        let mut row = json_fixture(&format!(
+            r#"{{"operation": "references", "coverage": {{"importerScan": "{scan}"}}}}"#
+        ));
+        stamp_coverage(&mut row);
+        assert_eq!(row["coverage"]["state"], "partial", "{row}");
+    }
+}
+
 /// A row another reason made partial states no complete importer scan and
 /// no zero count of verified importers, as a complete row does not: what
 /// stays is what a reader acts on, such as the root that bounded the scan

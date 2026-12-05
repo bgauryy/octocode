@@ -7,6 +7,7 @@ mod forms;
 mod key_armor;
 mod labelled;
 mod sampling;
+mod versions;
 
 use super::prescan::prescan_candidates;
 use super::prescan::tests::shipped_and_reference;
@@ -497,4 +498,38 @@ fn an_aws_value_touched_by_a_symbol_is_hidden_and_a_template_stays() {
             assert!(secret_spans_in(&line, form).is_empty(), "{form:?}: {line}");
         }
     }
+}
+
+/// The lazy DFA a pattern searches with (its cache sized to hold the
+/// labelled-assignment patterns' states: under a 256 KiB cap they fell back
+/// to the PikeVM on every text, measured 12x slower) finds exactly the spans
+/// an engine without one finds, on a corpus mixing samples of every pattern,
+/// ordinary code and config lines, in ASCII and with letters outside it, in
+/// both value forms: no secret is missed, moved or added.
+#[test]
+fn the_lazy_dfa_finds_exactly_the_spans_the_pikevm_finds() {
+    let mut rng = Lcg(0x0d7a);
+    let lines = [
+        "let token = read_token(&config);\n",
+        "password = hunter2-not-a-secret\n",
+        "api_key: ${API_KEY}\n",
+        "const url = \"https://example.com/path?q=1\";\n",
+    ];
+    let mut corpus = String::new();
+    for idx in 0..PATTERNS.len() {
+        for sample in matching_samples(idx, &mut rng).into_iter().take(3) {
+            corpus.push_str(&sample);
+        }
+        corpus.push_str(lines[idx % lines.len()]);
+    }
+    let mut compared = 0;
+    for text in [corpus.clone(), format!("// café ünïcode Größe\n{corpus}")] {
+        for form in [ValueForm::Code, ValueForm::Config] {
+            let found = secret_spans_in(&text, form);
+            let oracle = spans_by(&text, form, &mut regex_forms::Handles::with_dfa_limit(1));
+            assert_eq!(found, oracle, "form {form:?}");
+            compared += found.len();
+        }
+    }
+    assert!(compared >= PATTERNS.len(), "{compared} spans compared");
 }

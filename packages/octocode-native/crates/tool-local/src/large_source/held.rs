@@ -140,6 +140,7 @@ impl Held {
     /// Take one piece of `line` (up to and including its newline, if any), which
     /// starts at byte `source` of the source; `map` places a sealed offset.
     fn push(&mut self, piece: &[u8], line: usize, source: usize, map: Option<&SealMap>) {
+        visited();
         if !(self.first..=self.last).contains(&line) {
             return;
         }
@@ -240,6 +241,7 @@ impl Held {
     /// Close `line`, replacing it when it sits `inside` a private-key block, all
     /// but `lead`, its bytes before the key, and `trail`, its bytes after it.
     fn finish(&mut self, line: usize, inside: bool, lead: &[u8], trail: &[u8]) {
+        visited();
         if (self.first..=self.last).contains(&line) {
             if inside {
                 // The view counts the placeholder, not the key's bytes; a raw
@@ -289,6 +291,23 @@ impl Held {
         self.line_start = self.window.len();
         self.line_view_start = self.view_pos;
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Calls of [`Held::push`] and [`Held::finish`] on this thread.
+    static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Window visits on this thread so far.
+#[cfg(test)]
+fn visits() -> usize {
+    VISITS.with(std::cell::Cell::get)
+}
+
+fn visited() {
+    #[cfg(test)]
+    VISITS.with(|visits| visits.set(visits.get() + 1));
 }
 
 mod lines;

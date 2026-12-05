@@ -442,7 +442,7 @@
             "all",
             "off"
           ],
-          "description": "Language-server prewarm: targeted warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. Only languages with a configured server start, and each start indexes a whole project: targeted avoids unrelated server starts, but a lookup before any read or search can take seconds.",
+          "description": "Language-server prewarm: targeted, once the session made its first lspSearch call, warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all does so from the first call, also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. A one-shot CLI call never prewarms, and a prewarmed server downloads no Go module (GOPROXY=off). Only languages with a configured server start, and each start indexes a whole project: a session that never calls lspSearch starts none under targeted, and its first lspSearch call starts its server cold.",
           "env": {
             "name": "OCTOCODE_LSP_PREWARM",
             "normalize": "lower"
@@ -493,27 +493,6 @@
             "name": "OCTOCODE_MCP_RESULT",
             "normalize": "lower",
             "dotenv": "home"
-          }
-        }
-      }
-    },
-    "security": {
-      "title": "Security",
-      "fields": {
-        "credentialFiles": {
-          "type": "enum",
-          "typeName": "CredentialFilesPolicy",
-          "values": [
-            "withhold",
-            "allow"
-          ],
-          "description": "Whether local read and search tools and GitHub file and patch reads can read the known credential files (.env and .env.*, including .env.example, credentials.json, .netrc, .npmrc, id_rsa*, *.pem and the like): withhold them, or allow them in the workspace, allowed paths and GitHub repositories. Known secret formats stay redacted. Credential directories such as .ssh, .aws and .git, the Octocode home, and known credential files directly in your home or in its dot directories (~/.npmrc, ~/.codex/auth.json) stay withheld; every other file, such as ~/.zshrc or a shell history, follows the allowed roots like any file. Graph snapshots, clasify and classification never read these files, and allow keeps saved results in memory, so a cursor ends with its process.",
-          "notes": "Security-sensitive: redaction recognizes known secret formats only, so a secret in no known format can appear in results. Home-only, so a repository cannot turn it on.",
-          "env": {
-            "name": "OCTOCODE_CREDENTIAL_FILES",
-            "dotenv": "home",
-            "normalize": "lower",
-            "workspaceNarrowsTo": "withhold"
           }
         }
       }

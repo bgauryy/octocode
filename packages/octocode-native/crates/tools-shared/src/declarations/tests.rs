@@ -157,3 +157,19 @@ fn concurrent_requests_for_one_document_parse_it_once() {
     );
     assert_eq!(parses::of("declarations", &path), 1);
 }
+
+/// A parse is charged its estimated memory (by its source's tokens,
+/// [`octocode_syntax::structural::parse_cost`]) to the budget whole files
+/// share, held while it parses: the rows of a batch that each parse a large
+/// source queue for that budget instead of adding up (an outline holds about
+/// 30 times its source). A kept document read again charges nothing.
+#[test]
+fn a_parse_is_charged_its_cost_to_the_shared_whole_file_budget() {
+    let source = "export function charged(a: number): number { return a + 1; }\n".repeat(64);
+    let path = format!("/store-charged-{}/a.ts", std::process::id());
+    assert!(file_document(&source, &path).is_some());
+    assert!(file_document(&source, &path).is_some());
+    let cost = octocode_syntax::structural::parse_cost(source.as_bytes());
+    assert!(cost > source.len(), "a parse costs more than its source");
+    assert_eq!(parses::charged(&path), cost, "one parse, charged once");
+}

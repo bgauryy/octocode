@@ -44,12 +44,11 @@ async fn repository_row(
 }
 
 /// The ids of a row's advisories, in order.
-fn listed_ids(data: &Value) -> Vec<&str> {
-    data["advisories"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| row["id"].as_str())
+/// The ids a row lists, its summary lines read back.
+fn listed_ids(data: &Value) -> Vec<String> {
+    crate::security_check::summary::advisory_rows(&data["advisories"])
+        .iter()
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
         .collect()
 }
 
@@ -181,7 +180,7 @@ async fn the_repository_row_merges_github_with_osv_by_id_and_lists_each_advisory
     use octocode_contract_types::SecurityCheckView::{Details, Summary};
     let data = repository_row(Summary, &http, &github).await;
     let expected = recorded_advisories(1).len() + recorded_advisories(2).len();
-    let rows = data["advisories"].as_array().expect("advisories");
+    let rows = crate::security_check::summary::advisory_rows(&data["advisories"]);
     assert_eq!(rows.len(), expected, "{data}");
     // The details list each database's record: OSV's and GitHub's of the
     // merged advisory, side by side, told apart by database.

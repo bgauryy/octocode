@@ -270,7 +270,7 @@ async fn nuget_exact_rows_state_the_publish_day_and_dependencies() {
         ("/v3/index.json", service_index()),
     ]);
     let item = &newtonsoft_exact(&http).await.artifacts[0];
-    assert_eq!(item.published_at.as_deref(), Some("2026-07-10"));
+    assert_eq!(item.published_at.as_deref(), Some("2026-07-10T03:35:24Z"));
     assert_eq!(
         item.dependencies,
         Some(vec![

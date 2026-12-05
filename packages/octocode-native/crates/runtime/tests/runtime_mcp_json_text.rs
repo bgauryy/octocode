@@ -63,8 +63,8 @@ async fn walk_pages(runtime: &ToolRuntime, tool: &str, input: Value) -> Vec<Valu
 
 /// Every page scope answers in JSON text: a search's fresh walk pages (a
 /// localSearch page re-reads its walk from the row it stops at, so no later
-/// page is a replay) and a saved row's replayed parts (an astSearch match
-/// page split into parts).
+/// page is a replay) and a saved row's replayed parts (one read cut into
+/// display pages, [`crate::support::display`]).
 #[tokio::test]
 async fn every_page_and_its_saved_replay_is_json_text() {
     let workspace = Workspace::new();
@@ -80,19 +80,14 @@ async fn every_page_and_its_saved_replay_is_json_text() {
     for page in &walked[1..] {
         assert!(page.get("replayed").is_none(), "a fresh walk page: {page}");
     }
-    let source = workspace.write(
-        "calls.ts",
-        (0..120)
-            .map(|index| format!("export const v{index} = old({index});\n"))
-            .collect::<String>(),
-    );
+    let source = workspace.write("line.txt", crate::support::display::line());
     let replayed = walk_pages(
         &runtime,
-        "astSearch",
-        json!({"queries":[{"operation":"match","path":source,"rule":{"pattern":"old($A)"}}],"responseChars":900}),
+        crate::support::display::TOOL,
+        json!({"queries":[crate::support::display::query(&source)],"responseChars":900}),
     )
     .await;
-    assert!(replayed.len() > 1, "the match list pages");
+    assert!(replayed.len() > 1, "the read pages");
     // A later part of a split row is the saved row's replay.
     let mut parts = 0;
     for page in &replayed {

@@ -47,8 +47,8 @@ async fn repeated_clone_reuses_the_checkout_and_writes_no_cache_metadata() {
             .exists()
     );
     let row = serde_json::to_value(second).unwrap();
-    assert!(row["location"].get("cached").is_none());
-    assert!(row["location"].get("expiresAt").is_none());
+    assert!(row.get("cached").is_none());
+    assert!(row.get("expiresAt").is_none());
 }
 
 /// The pinning `commits/{ref}` answer refuses a row before git runs: a

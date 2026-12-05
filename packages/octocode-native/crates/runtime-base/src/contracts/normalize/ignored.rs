@@ -721,8 +721,9 @@ pub(super) fn drop_operation_only(tool_name: &str, request: &mut Value, said: &m
     }
 }
 
-/// Each row's `extensions` item written with one leading dot (`.ts`) read as
-/// the suffix (`ts`), said of its row; `d.ts` and globs are left to
+/// Each row's `extensions` item written with one leading dot (`.ts`), or in
+/// a listing as the glob of every name with that suffix (`*.ts`), read as the
+/// suffix (`ts`), said of its row; `d.ts` and other globs are left to
 /// validation, which refuses them.
 pub(super) fn read_extension_dots(tool_name: &str, request: &mut Value, said: &mut Vec<Note>) {
     if !matches!(tool_name, "structureSearch" | "ghSearchCode") {
@@ -738,8 +739,14 @@ pub(super) fn read_extension_dots(tool_name: &str, request: &mut Value, said: &m
         for (at, item) in items.iter_mut().enumerate() {
             let Some(bare) = item
                 .as_str()
-                .and_then(|text| text.strip_prefix('.'))
-                .filter(|bare| !bare.is_empty() && !bare.contains('.'))
+                .and_then(|text| {
+                    text.strip_prefix("*.")
+                        .filter(|_| tool_name == "structureSearch")
+                        .or_else(|| text.strip_prefix('.'))
+                })
+                .filter(|bare| {
+                    !bare.is_empty() && !bare.contains(['.', '*', '?', '[', ']', '{', '}', '/'])
+                })
             else {
                 continue;
             };

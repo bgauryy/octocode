@@ -97,16 +97,24 @@ impl FilePrice {
                                 .map(|index| listed_at(*index))
                                 .collect::<Vec<_>>();
                             let enclosing = listed.len().checked_sub(1);
-                            let declared = declared.map(|index| {
-                                let key = saturating_u32(index);
-                                listed
-                                    .iter()
-                                    .position(|(known, _)| *known == key)
-                                    .unwrap_or_else(|| {
-                                        listed.push(listed_at(index));
-                                        listed.len() - 1
-                                    })
-                            });
+                            // A hit on the line its declaration opens on
+                            // lists it but names it by no index: the stage
+                            // leaves its `declares` tag out.
+                            let opens_here = declared
+                                .and_then(|index| outline.label(index))
+                                .is_some_and(|declaration| declaration.line == matched.line);
+                            let declared = declared
+                                .map(|index| {
+                                    let key = saturating_u32(index);
+                                    listed
+                                        .iter()
+                                        .position(|(known, _)| *known == key)
+                                        .unwrap_or_else(|| {
+                                            listed.push(listed_at(index));
+                                            listed.len() - 1
+                                        })
+                                })
+                                .filter(|_| !opens_here);
                             (!listed.is_empty()).then(|| {
                                 (
                                     at,

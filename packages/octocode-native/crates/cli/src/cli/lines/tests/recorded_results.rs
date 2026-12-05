@@ -135,7 +135,7 @@ fn recorded_stdout_alone_says_whether_the_answer_is_whole() {
 
 /// Every string under a `path` key and every number under a key that names a
 /// line (`line`, `startLine`, `lines`, `matchedLines`), at any depth; and the
-/// line a line-first row string opens with (`"15\tfunction name"`).
+/// line a line-first row string opens with (`"15:function name"`).
 fn locators(value: &Value, key: &str, paths: &mut BTreeSet<String>, lines: &mut BTreeSet<u64>) {
     match value {
         Value::Object(fields) => {
@@ -150,8 +150,10 @@ fn locators(value: &Value, key: &str, paths: &mut BTreeSet<String>, lines: &mut 
             paths.insert(text.clone());
         }
         Value::String(text) => {
-            if let Some((number, _)) = text.split_once('\t') {
-                lines.extend(number.trim_start().parse::<u64>().ok());
+            if let Some(row) =
+                octocode_runtime_base::response::numbered::numbered_row(text.trim_start())
+            {
+                lines.insert(row.line);
             }
         }
         Value::Number(number) if matches!(key, "line" | "startLine" | "lines" | "matchedLines") => {

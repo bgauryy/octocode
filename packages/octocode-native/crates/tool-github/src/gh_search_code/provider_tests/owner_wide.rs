@@ -63,7 +63,9 @@ async fn owner_wide_rows_list_numbered_lines_at_the_indexed_commit() {
     for row in files {
         assert_eq!(
             row["matches"],
-            json!(["3\tclass HTTPAdapter(BaseAdapter):"]),
+            json!([octocode_runtime_base::response::numbered::fixture_rows(
+                "3\tclass HTTPAdapter(BaseAdapter):"
+            )]),
             "{}",
             out.data
         );
@@ -223,7 +225,9 @@ async fn a_repo_scoped_row_is_path_and_numbered_lines_at_one_commit() {
     assert_eq!(out.data["files"][0]["repo"], "b", "{}", out.data);
     assert_eq!(
         out.data["files"][0]["matches"],
-        json!(["2\tfn wrap_app() {}"]),
+        json!([octocode_runtime_base::response::numbered::fixture_rows(
+            "2\tfn wrap_app() {}"
+        )]),
         "{}",
         out.data
     );

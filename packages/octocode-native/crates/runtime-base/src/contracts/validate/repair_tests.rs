@@ -1562,17 +1562,32 @@ fn a_one_field_scalar_repair_does_not_offer_an_incomplete_object() {
     }
 }
 
-/// R10: a renamed field that then needs another the row lacks is still shown
-/// holding the value sent, beside a value the missing field accepts.
+/// R10: a renamed field is shown holding the value sent. When the row also
+/// lacks a field its other fields leave open (a parser for a snippet: any
+/// literal would read as the caller's choice, `typescript` beside Rust), no
+/// example picks it: the rename is still said and the field's values listed.
 #[test]
 fn a_renamed_field_keeps_its_value_when_the_row_lacks_another_field() {
     let shown = shown_example(
         "astSearch",
-        json!({"operation": "syntaxTree", "snippet": "fn a() {}"}),
+        json!({"operation": "syntaxTree", "snippet": "fn a() {}", "parser": "rust"}),
     );
     assert_eq!(shown["content"], "fn a() {}", "{shown}");
-    assert!(shown["parser"].is_string(), "{shown}");
+    assert_eq!(shown["parser"], "rust", "{shown}");
     assert!(shown.get("path").is_none(), "{shown}");
+    let (_, lines) = answered(
+        "astSearch",
+        &json!({"queries": [{"operation": "syntaxTree", "snippet": "fn a() {}"}]}),
+    );
+    assert!(lines[0].contains("'content'"), "{lines:?}");
+    assert!(
+        lines.iter().any(|line| line.starts_with("parser: one of ")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with("Example: ")),
+        "{lines:?}"
+    );
 }
 
 /// R10: an example applies the fix its cause states. A number sent for an
@@ -1663,4 +1678,17 @@ fn an_unknown_key_in_a_required_range_keeps_the_field_with_a_declared_key() {
     let range = shown["modifiedAt"].as_object().expect("modifiedAt kept");
     assert!(range.contains_key("from"), "{shown}");
     assert!(!range.contains_key("after"), "{shown}");
+}
+
+/// Inline source sent to a form that reads files (`astSearch` symbols): the
+/// example names the file it means, never the walk's default root, which
+/// would outline a whole repository.
+#[test]
+fn an_inline_source_example_names_a_file_path() {
+    let input = serde_json::json!({"queries":[{"operation":"symbols","content":"function foo() {}","parser":"typescript"}]});
+    let example = example_of("astSearch", &input);
+    let row = &example["queries"][0];
+    assert_eq!(row["operation"], "symbols", "{example}");
+    assert!(row["path"].is_string(), "{example}");
+    assert!(row.get("content").is_none(), "{example}");
 }

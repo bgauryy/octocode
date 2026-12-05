@@ -33,7 +33,8 @@ fn an_exact_row_carries_the_release_source_anchors() {
     let row = data["artifacts"][0].as_object().expect("row");
     // The request names the package: the row does not restate it.
     assert!(!row.contains_key("packageName"), "{data}");
-    for anchor in ["version", "owner", "repo", "ref", "verification"] {
+    // The release commit is `commitSha`, as every tool names a commit.
+    for anchor in ["version", "owner", "repo", "commitSha", "verification"] {
         assert!(row.contains_key(anchor), "{anchor}: {data}");
     }
     assert_eq!(row["owner"], "colinhacks");

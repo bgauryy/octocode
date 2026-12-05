@@ -173,9 +173,285 @@ export const filesUnder = dir =>
 /** Size of a fixture file in bytes. */
 export const bytesOf = file => Buffer.byteLength(FILES[file]);
 
-/** The text of `file` rebuilt from numbered read rows ("N\tline"), without the numbers. */
-export function unnumbered(content) {
+// Readers of the numbered row grammar, one per row kind: a change of a row's form is an edit here only.
+
+/**
+ * A numbered source row's gutter: its line number and the mark after it, `N:` (a selected or hit line) or `N-` (a
+ * context line); builds before the marks wrote `N<TAB>`. The rest of the row is the line's text, unchanged.
+ */
+export const GUTTER = /^(\d+)([\t:-])/;
+
+/** A numbered source row as `{line, mark, text}`, or undefined when the line is no source row. */
+export function sourceRow(row) {
+  const gutter = GUTTER.exec(row);
+  return gutter
+    ? {
+        line: Number(gutter[1]),
+        mark: gutter[2],
+        text: row.slice(gutter[0].length),
+      }
+    : undefined;
+}
+
+/** The line number a numbered read row states, or NaN. */
+export const rowLine = row => sourceRow(row)?.line ?? NaN;
+
+/** A lead block's marker line (`[outline]`, `[outline: top level]`, `[hits]`) and the line between two windows. */
+const MARKER = /^\[[^\]]+\]$/;
+const SEPARATOR = '--';
+
+/**
+ * A read's content as its lead block and its body. Only the content's first line can open a lead: a marker line,
+ * then rows that are no source rows whatever their digits, closed by the first `--`. `problem` names a lead that
+ * never closes.
+ */
+export function readContent(content) {
   const lines = content.split('\n');
   if (lines.at(-1) === '') lines.pop();
-  return lines.map(line => line.replace(/^\d+\t/, '')).join('\n');
+  if (!MARKER.test(lines[0] ?? '')) return { body: lines };
+  const close = lines.indexOf(SEPARATOR);
+  const lead = {
+    marker: lines[0],
+    rows: lines.slice(1, close < 0 ? lines.length : close),
+  };
+  return close < 0
+    ? { lead, body: [], problem: `${lines[0]} has no closing ${SEPARATOR}` }
+    : { lead, body: lines.slice(close + 1) };
+}
+
+/**
+ * The text numbered source rows state, as `file` holds it: the lead block left out, each number skipped inside a
+ * window put back as the empty line it stands for, `--` kept between windows. Undefined when the lead never closes,
+ * a body line is no source row, or a number does not increase (a line repeated or out of order), so a check that
+ * compares it fails.
+ */
+export function unnumbered(content) {
+  const { body, problem } = readContent(content);
+  if (problem) return undefined;
+  const out = [];
+  let open;
+  let last = 0;
+  for (const line of body) {
+    if (line === SEPARATOR) {
+      out.push(SEPARATOR);
+      open = undefined;
+      continue;
+    }
+    const row = sourceRow(line);
+    if (!row || row.line <= last) return undefined;
+    if (open !== undefined)
+      for (let skipped = open + 1; skipped < row.line; skipped += 1)
+        out.push('');
+    out.push(row.text);
+    open = row.line;
+    last = row.line;
+  }
+  return out.join('\n');
+}
+
+/**
+ * A `[hits]` lead row as `{start, end, name, hits}`: `S-E:name (hits a, b)` for a run of hits inside one
+ * declaration, `F:(hits a, b)` (no end, no name) for a run outside any. Undefined for any other row.
+ */
+export function hitsLeadRow(row) {
+  const parts = /^(\d+)(?:-(\d+))?:(.*?) ?\(hits (\d+(?:, \d+)*)\)$/.exec(row);
+  return parts
+    ? {
+        start: Number(parts[1]),
+        end: parts[2] === undefined ? undefined : Number(parts[2]),
+        name: parts[3] || undefined,
+        hits: parts[4].split(', ').map(Number),
+      }
+    : undefined;
+}
+
+/**
+ * The tag words a row's trailing ` (…)` group may hold, each with the grammar of its value: hit rows (`in`,
+ * `declares`, `to`, `col`, `endcol`, `count`, `lines`, `role`, `at`, `through`, `source`), declaration and call rows
+ * (`end`, `doc`, `start`, `members`, `exported`, `as`, `parent`, `path`, `via`, `test`), count entries (`terms`),
+ * and `more {json}`, always last. A value off its grammar makes the group no tag group, so the row keeps it as text
+ * and a check on that row fails.
+ */
+const NUMBERS = /^\d+(?:\|\d+)*$/;
+const WORD = /^\S+$/;
+const TAG_VALUES = {
+  in: NUMBERS,
+  declares: NUMBERS,
+  to: NUMBERS,
+  col: NUMBERS,
+  endcol: NUMBERS,
+  count: NUMBERS,
+  lines: NUMBERS,
+  terms: NUMBERS,
+  end: NUMBERS,
+  doc: NUMBERS,
+  start: NUMBERS,
+  members: NUMBERS,
+  role: WORD,
+  source: WORD,
+  test: WORD,
+  path: WORD,
+  as: WORD,
+  at: /^\d+(?::\d+)?(?:\|\d+(?::\d+)?)*$/,
+  through: /^\S+(?: at (?:\S+:)?\d+)?$/,
+  via: /^\S+(?: at (?:\S+:)?\d+)?$/,
+  parent: /^\S+(?: at \d+)?$/,
+  exported: true,
+};
+
+/** A tag group's inside (`col 5, count 60`) as `{word: value}` (a flag word: `true`), or undefined off the grammar. */
+function tagList(inside) {
+  const tags = {};
+  let rest = inside;
+  while (rest) {
+    if (rest.startsWith('more ')) {
+      try {
+        tags.more = JSON.parse(rest.slice(5));
+      } catch {
+        return undefined;
+      }
+      return tags.more && typeof tags.more === 'object' ? tags : undefined;
+    }
+    const comma = rest.indexOf(', ');
+    const part = comma < 0 ? rest : rest.slice(0, comma);
+    rest = comma < 0 ? '' : rest.slice(comma + 2);
+    const space = part.indexOf(' ');
+    const word = space < 0 ? part : part.slice(0, space);
+    const grammar = TAG_VALUES[word];
+    if (grammar === true && space < 0) tags[word] = true;
+    else if (
+      grammar instanceof RegExp &&
+      space > 0 &&
+      grammar.test(part.slice(space + 1))
+    )
+      tags[word] = part.slice(space + 1);
+    else return undefined;
+  }
+  return Object.keys(tags).length ? tags : undefined;
+}
+
+/**
+ * A row's text and its trailing tag group: `{text, tags}`, `tags` `{}` when the row has none. The group is the last
+ * ` (…)` (or a whole `(…)` text) whose inside reads as tags.
+ */
+export function splitTags(row) {
+  const value = String(row);
+  if (value.endsWith(')'))
+    for (let at = value.length; at > 0;) {
+      at = value.lastIndexOf('(', at - 1);
+      if (at < 0) break;
+      if (at > 0 && value[at - 1] !== ' ') continue;
+      const tags = tagList(value.slice(at + 1, -1));
+      if (tags) return { text: value.slice(0, Math.max(0, at - 1)), tags };
+    }
+  return { text: value, tags: {} };
+}
+
+/** The sites a hit or call row's tags state, `L:C` each (`at L:C|L:C`, else its own line and `col`). */
+export const sitesOf = row =>
+  row.tags.at
+    ? row.tags.at.split('|')
+    : [`${row.line}${row.tags.col ? `:${row.tags.col}` : ''}`];
+
+/**
+ * A declaration, call or symbol row: `N:<indent><kind> <name>[ (tags)]` or `A-B:…` for a span, as `{line, end,
+ * depth, kind, name, tags}` (`kind` `-` when it has none); undefined for any other string. The object form of older
+ * builds (`{symbolName, kind, line, endLine}`) reads alike.
+ */
+export function declarationRow(row) {
+  if (row && typeof row === 'object')
+    return {
+      line: row.line,
+      end: row.endLine ?? row.line,
+      depth: 0,
+      kind: row.kind,
+      name: row.symbolName,
+      tags: { ...(row.path ? { path: row.path } : {}) },
+    };
+  const gutter = /^(\d+)(?:-(\d+))?:( *)(\S+)(?: (.*))?$/.exec(String(row));
+  if (!gutter) return undefined;
+  const { text, tags } = splitTags(gutter[5] ?? '');
+  return {
+    line: Number(gutter[1]),
+    end: Number(gutter[2] ?? gutter[1]),
+    depth: gutter[3].length / 2,
+    kind: gutter[4],
+    name: text || undefined,
+    tags,
+  };
+}
+
+/**
+ * A match of a hit list (localSearch, astSearch, lspSearch) as its rows `{line, mark, text, tags}`. A hit alone is
+ * `N:text[ (tags)]`; a hit with context is its numbered window alone (`N-text` context rows, the hit's own `N:` row
+ * carrying its tags). A one-line `A-B:kind name (tags)` string is a call or symbol row (`mark: 'span'`, with
+ * `end`, `kind` and `name`). An object (a diagnostic, or an older build's row) is one `:` row of its `line` and
+ * `value`. A line that is no row has no `line`, so a check on it fails.
+ */
+export function matchRows(match) {
+  if (match && typeof match === 'object')
+    return [
+      {
+        line: match.line,
+        mark: ':',
+        text: match.value ?? match.text ?? match.message,
+        tags: {},
+      },
+    ];
+  const value = String(match);
+  if (!value.includes('\n') && /^\d+-\d+:/.test(value)) {
+    const call = declarationRow(value);
+    return [{ ...call, mark: 'span', text: call?.name }];
+  }
+  return value.split('\n').map(line => {
+    const row = sourceRow(line);
+    if (!row) return { line: undefined, mark: undefined, text: line, tags: {} };
+    return row.mark === ':'
+      ? { ...row, ...splitTags(row.text) }
+      : { ...row, tags: {} };
+  });
+}
+
+/**
+ * A listing entry's facts as `{number, lineCount, terms, lines, modifiedAt}`: the leading bare number is a count
+ * entry's count (`name (<count>[, terms A|B][, lines A|B])`) or a details entry's bytes (`name (<bytes>, <N>
+ * line[s][, <modifiedAt>])`); a fact off these forms lands in `other`. Values the entry does not state stay
+ * undefined.
+ */
+export function entryFacts(facts = []) {
+  const out = {};
+  for (const [index, fact] of facts.entries()) {
+    const lines = /^(\d+) lines?$/.exec(fact);
+    const tagged = /^(terms|lines) (\d+(?:\|\d+)*)$/.exec(fact);
+    if (lines) out.lineCount = Number(lines[1]);
+    else if (tagged) out[tagged[1]] = tagged[2].split('|').map(Number);
+    else if (index === 0 && /^\d+$/.test(fact)) out.number = Number(fact);
+    else if (/^\d{4}-\d\d-\d\dT/.test(fact)) out.modifiedAt = fact;
+    else out.other = [...(out.other ?? []), fact];
+  }
+  return out;
+}
+
+/**
+ * A listing (structureSearch, ghStructure, a search's count or files view) as `{path, facts}` entries. A string entry
+ * is a path the next call takes unchanged, its facts in a trailing ` (…)`; a `{"<folder>/": [names]}` group names
+ * each entry as folder + name, a name or a `{name, …}` row; the `{dir, files}` group of older builds' search views as
+ * `dir/name`.
+ */
+export function listingEntries(listing) {
+  const entry = (name, folder = '') => {
+    const parts = /^(.+?)(?: \(([^()]*)\))?$/.exec(String(name?.name ?? name));
+    return { path: `${folder}${parts?.[1]}`, facts: parts?.[2]?.split(', ') };
+  };
+  return (listing?.files ?? []).flatMap(item => {
+    if (typeof item === 'string') return [entry(item)];
+    if (item && Array.isArray(item.files) && typeof item.dir === 'string')
+      return item.files.map(name => entry(name, `${item.dir}/`));
+    const groups = Object.entries(item ?? {});
+    return groups.length === 1 &&
+      groups[0][0].endsWith('/') &&
+      Array.isArray(groups[0][1])
+      ? groups[0][1].map(name => entry(name, groups[0][0]))
+      : [{ path: undefined, facts: undefined }];
+  });
 }

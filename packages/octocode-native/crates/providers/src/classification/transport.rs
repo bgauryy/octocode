@@ -7,7 +7,7 @@ use crate::RuntimeClients;
 use crate::classification::gate::GateLease;
 use errors::{
     BAD_REQUEST_HINT, budget_error, denied, is_overloaded, overloaded_error, rate_limited,
-    send_error, stall_of, stalled, status_error, transport_error,
+    request_id, send_error, stall_of, stalled, status_error, transport_error, with_request_id,
 };
 use octocode_contract_types::ErrorCode;
 use octocode_io::budget::RequestBudget;
@@ -153,14 +153,15 @@ impl ClassificationError {
         }
     }
 
-    /// A provider refusal of the request itself (HTTP 400 or 422) names the
+    /// A provider refusal of the request itself (HTTP 400, 422 or another
+    /// refusal with no cause of its own) names the
     /// model the request asked for: the provider's body is never kept, and an
     /// unknown model is one of its causes. No local models list exists to
     /// refuse it before the call.
     #[cold]
     #[inline(never)]
     pub fn naming_model(mut self, model: &str) -> Self {
-        if self.code == ErrorCode::ClassificationProviderError
+        if self.code == ErrorCode::InvalidClassificationRequest
             && self.hints.first().map(String::as_str) == Some(BAD_REQUEST_HINT)
         {
             self.message
@@ -254,12 +255,50 @@ pub(crate) async fn wait<T>(
     budget.wait(future).await.map_err(budget_error)
 }
 
-/// POST the serialized request `body` unchanged through the process-wide
-/// provider gate. The caller measured these bytes against its size limit;
-/// every retry of a transient HTTP/transport failure within the deadline
-/// sends them again without re-serializing. Content rejection is terminal:
-/// rewriting evidence or instructions would classify a different request
-/// without the caller's knowledge.
+/// Request bodies from this size up are sent gzip-compressed to a remote
+/// host: one TCP initial congestion window (10 segments of 1,460 bytes,
+/// RFC 6928). A smaller body arrives in one round trip either way, so
+/// compressing it saves no wait.
+const COMPRESS_FROM: usize = 14_600;
+
+/// `body` as it is sent to `endpoint`, and its `headers`: gzip-compressed,
+/// one layer as the provider takes it (`Content-Encoding: gzip`,
+/// docs.typesafe.ai), when it is past [`COMPRESS_FROM`] bytes to a remote
+/// host and compressing shrinks it; else unchanged. A loopback host is this
+/// machine: no network to save.
+fn compressed(
+    body: bytes::Bytes,
+    mut headers: reqwest::header::HeaderMap,
+    endpoint: &Url,
+) -> (bytes::Bytes, reqwest::header::HeaderMap) {
+    use std::io::Write as _;
+    if body.len() < COMPRESS_FROM || octocode_github::is_loopback(endpoint) {
+        return (body, headers);
+    }
+    let mut encoder = flate2::write::GzEncoder::new(
+        Vec::with_capacity(body.len() / 4),
+        flate2::Compression::default(),
+    );
+    let Ok(gzipped) = encoder.write_all(&body).and_then(|()| encoder.finish()) else {
+        return (body, headers);
+    };
+    if gzipped.len() >= body.len() {
+        return (body, headers);
+    }
+    headers.insert(
+        reqwest::header::CONTENT_ENCODING,
+        reqwest::header::HeaderValue::from_static("gzip"),
+    );
+    (gzipped.into(), headers)
+}
+
+/// POST the serialized request `body` through the process-wide provider
+/// gate, compressed when that saves network ([`compressed`]). The caller
+/// measured these bytes against its size limit; every retry of a transient
+/// HTTP/transport failure within the deadline sends them again without
+/// re-serializing. Content rejection is terminal: rewriting evidence or
+/// instructions would classify a different request without the caller's
+/// knowledge.
 pub async fn post(
     body: bytes::Bytes,
     headers: reqwest::header::HeaderMap,
@@ -269,6 +308,7 @@ pub async fn post(
     retries: u32,
     gate: &GateLease,
 ) -> Result<(Value, u64), ClassificationError> {
+    let (body, headers) = compressed(body, headers, &endpoint);
     request(
         Request {
             body: Some(body),

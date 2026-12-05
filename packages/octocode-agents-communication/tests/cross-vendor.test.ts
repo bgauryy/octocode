@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import type { JsonRecord } from './json-record.ts';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { binary, jsonCall, tempWorkspace, withReasoning, messageText } from './helpers.ts';
+import { binary, execFileSync, jsonCall, tempWorkspace, withReasoning, messageText } from './helpers.ts';
 
 test('Claude, Grok, Codex and Pi share typed requests, topics, documents and queued lease handoffs through the real CLI', t => {
   const workspace = tempWorkspace(t, 'communication-cross-vendor-');
+  execFileSync('git', ['init', '--quiet', workspace], { stdio: 'pipe' });
   const cli = jsonCall(binary, workspace, join(workspace, 'shared.sqlite'));
   const call = (command: string, input: Record<string, unknown> = {}, session?: string) => cli(command, withReasoning(command, input), session);
   const vendors = ['claude', 'grok', 'codex', 'pi'];

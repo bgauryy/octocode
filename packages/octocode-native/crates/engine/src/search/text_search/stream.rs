@@ -398,6 +398,42 @@ struct Commit {
     utf8_bom: Vec<String>,
     enough: Box<dyn FnMut(&TextSearchFile) -> bool + Send>,
     full: bool,
+    /// Times the lock over this commit was taken ([`lock`]).
+    #[cfg(test)]
+    locks: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The lock acquisitions and committed candidates of this thread's last
+    /// stream.
+    static LAST_LOCKS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The lock acquisitions and committed candidates of this thread's last
+/// stream.
+#[cfg(test)]
+pub(super) fn last_locks() -> (usize, usize) {
+    LAST_LOCKS.with(std::cell::Cell::get)
+}
+
+/// Take the lock over `commit`, counted.
+fn lock(commit: &Mutex<Commit>) -> std::sync::MutexGuard<'_, Commit> {
+    let mut guard = commit
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    counted(&mut guard);
+    guard
+}
+
+/// Count one acquisition of the lock over `commit` (a test reads the count).
+fn counted(commit: &mut Commit) {
+    #[cfg(test)]
+    {
+        commit.locks += 1;
+    }
+    #[cfg(not(test))]
+    let _ = commit;
 }
 
 /// Run one traversal stream of the linear engine.
@@ -515,6 +551,8 @@ pub(super) fn run<M: Matcher + Clone + Sync>(
         utf8_bom: Vec::new(),
         enough,
         full: false,
+        #[cfg(test)]
+        locks: 0,
     });
     let (scope_ref, commit_ref, held_ref, state_ref) = (&scope, &commit, &held, &state);
     let (committed_ref, work_ref) = (&committed, &work);
@@ -528,9 +566,8 @@ pub(super) fn run<M: Matcher + Clone + Sync>(
             threads_scope.spawn(move || {
                 let mut searcher =
                     file_searcher(scope_ref, mode, matchers, (&state_ref.stop, held_ref));
-                while let Some((index, path, stamp)) =
-                    take_candidate((commit_ref, committed_ref, work_ref), state_ref)
-                {
+                let mut next = take_candidate((commit_ref, committed_ref, work_ref), state_ref);
+                while let Some((index, path, stamp)) = next {
                     let one = CollectState::new();
                     let searched_stamp = {
                         let mut recs = WorkerRecs {
@@ -547,7 +584,8 @@ pub(super) fn run<M: Matcher + Clone + Sync>(
                         }
                     }
                     let finished = Finished::new(path, stamp, found);
-                    commit_files(
+                    // The commit and the next candidate under one lock.
+                    next = commit_and_take(
                         opts,
                         mode,
                         (state_ref, commit_ref, (committed_ref, work_ref)),
@@ -564,6 +602,8 @@ pub(super) fn run<M: Matcher + Clone + Sync>(
     let commit = commit
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    #[cfg(test)]
+    LAST_LOCKS.with(|last| last.set((commit.locks, commit.next - from)));
     let mut feeder = feeder;
     let ended = feeder.walk.ended() && commit.next == feeder.next && !state.stopped();
     // A walk that ran to its end reports every entry it left out. Otherwise
@@ -766,29 +806,55 @@ fn walk_candidates<'a>(
     state: &CollectState,
 ) -> Feeder<'a> {
     let _end = WalkEnd(commit, committed, work);
+    // Candidates walked since the lock was last taken: handed out together
+    // at the next acquisition, which also waits for room for more.
+    let mut batch: Vec<Candidate> = Vec::new();
     loop {
-        let stopped = {
-            let ahead = commit
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _ahead = committed
+        let room = {
+            let mut ahead = lock(commit);
+            hand_out(&mut ahead, &mut batch, work);
+            let ahead = committed
                 .wait_while(ahead, |commit| {
                     !state.stopped() && commit.handed >= commit.next + commit.window
                 })
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.stopped()
+            if state.stopped() {
+                return feeder;
+            }
+            // While workers wait for candidates, one goes out at once; while
+            // the queue holds some, a few walk before the next hand-out.
+            let room = ahead.next + ahead.window - ahead.handed;
+            if ahead.queue.is_empty() {
+                1
+            } else {
+                room.min(HAND_OUT)
+            }
         };
-        if stopped {
-            return feeder;
+        for _ in 0..room {
+            match feeder.candidate() {
+                Some((index, dent)) => batch.push((index, dent, None)),
+                None => {
+                    hand_out(&mut lock(commit), &mut batch, work);
+                    return feeder;
+                }
+            }
         }
-        let Some((index, dent)) = feeder.candidate() else {
-            return feeder;
-        };
-        commit
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push_candidate((index, dent, None));
-        work.notify_one();
+    }
+}
+
+/// Candidates the walker hands out under one lock at most: sizes the lock's
+/// traffic, never what is walked.
+const HAND_OUT: usize = 8;
+
+/// Hand `batch` out to the workers waiting on `work`.
+fn hand_out(ahead: &mut Commit, batch: &mut Vec<Candidate>, work: &Condvar) {
+    match batch.len() {
+        0 => return,
+        1 => work.notify_one(),
+        _ => work.notify_all(),
+    }
+    for candidate in batch.drain(..) {
+        ahead.push_candidate(candidate);
     }
 }
 
@@ -812,6 +878,8 @@ impl Commit {
             utf8_bom: Vec::new(),
             enough: Box::new(|_| false),
             full: false,
+            #[cfg(test)]
+            locks: 0,
         }
     }
 
@@ -845,9 +913,15 @@ fn take_candidate(
     (commit, committed, work): (&Mutex<Commit>, &Condvar, &Condvar),
     state: &CollectState,
 ) -> Option<Candidate> {
-    let mut ahead = commit
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    next_candidate(lock(commit), (committed, work), state)
+}
+
+/// [`take_candidate`] under the lock `ahead` holds.
+fn next_candidate(
+    mut ahead: std::sync::MutexGuard<'_, Commit>,
+    (committed, work): (&Condvar, &Condvar),
+    state: &CollectState,
+) -> Option<Candidate> {
     loop {
         if state.stopped() {
             return None;
@@ -870,19 +944,29 @@ fn take_candidate(
     }
 }
 
-/// Commit `finished`, the candidate at `index`, and every later candidate
-/// that waited on it; once a file overflows the page, nothing after it is.
-fn commit_files(
+/// Commit `finished` ([`commit_files`]) and take the worker's next candidate
+/// ([`take_candidate`]) under one acquisition of the lock.
+fn commit_and_take(
     opts: &TextSearchOptions,
     mode: Mode,
     (state, commit, wake): (&CollectState, &Mutex<Commit>, (&Condvar, &Condvar)),
     index: usize,
     finished: Finished,
+) -> Option<Candidate> {
+    let mut guard = lock(commit);
+    commit_files(opts, mode, (state, &mut guard, wake), index, finished);
+    next_candidate(guard, wake, state)
+}
+
+/// Commit `finished`, the candidate at `index`, and every later candidate
+/// that waited on it; once a file overflows the page, nothing after it is.
+fn commit_files(
+    opts: &TextSearchOptions,
+    mode: Mode,
+    (state, commit, wake): (&CollectState, &mut Commit, (&Condvar, &Condvar)),
+    index: usize,
+    finished: Finished,
 ) {
-    let mut guard = commit
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let commit = &mut *guard;
     // The walker waiting for room wakes whatever this commit does; the
     // workers wait for candidates, which only the walker hands out.
     let _wake = Wake(wake.0);

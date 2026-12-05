@@ -195,8 +195,15 @@ export async function main(argv = process.argv.slice(2)) {
     );
   }
   const usage =
-    'Usage: octocode-browser-tools --mcp (all tools enabled; start from the workspace cwd)';
-  if (argv.length > 1) throw Error(usage);
+    'Usage: octocode-browser-tools --mcp [--browser-lifetime=server|host] (all tools enabled; start from the workspace cwd)';
+  const lifetime = argv[1] ?? '--browser-lifetime=server';
+  if (
+    argv.length > 2 ||
+    !['--browser-lifetime=server', '--browser-lifetime=host'].includes(lifetime)
+  )
+    throw Error(usage);
+  const browserLifetime =
+    lifetime === '--browser-lifetime=host' ? 'host' : 'server';
   // Stdio MCP speaks JSON-RPC on process.stdout; route console.log/info/debug/warn to stderr so no stray log can corrupt framing.
   const writeStderr = (...items: unknown[]) => {
     try {
@@ -221,7 +228,7 @@ export async function main(argv = process.argv.slice(2)) {
   let stopping: Promise<void> | undefined;
   const stop = () => {
     stopping ??= (async () => {
-      await closeChromeSession();
+      await closeChromeSession(browserLifetime);
       await server.close().catch(() => {});
       process.exit(0);
     })();

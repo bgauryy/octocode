@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { data, errorOf, rows } from './harness.mjs';
+import { matchRows } from './fixtures.mjs';
 
 /** The files these cases read, by path under the work folder. */
 export const FILES = {
@@ -80,11 +81,18 @@ function writeFiles(run) {
 }
 
 const text = value => JSON.stringify(value);
-/** `file:line` of every hit of a reply's first row. */
+/** `file:line` of every hit row (`N:`) of a reply's first row; a row without a line reads `file:undefined`. */
 const hits = reply =>
   (data(reply).files ?? []).flatMap(file =>
-    (file.matches ?? []).map(match => `${file.path}:${match.line}`)
+    (file.matches ?? []).flatMap(match =>
+      matchRows(match)
+        .filter(row => row.mark === ':')
+        .map(row => `${file.path}:${row.line}`)
+    )
   );
+/** Whether a reply has hits and every one names its line. */
+const located = reply =>
+  hits(reply).length > 0 && hits(reply).every(hit => /:\d+$/.test(hit));
 /** The ranked paths of a relevance row, in rank order. */
 const ranked = reply => (data(reply).files ?? []).map(file => file.path);
 
@@ -161,7 +169,7 @@ export const localRankingCases = [
         });
         run.check(
           `the candidate at line ${lead.input?.queries?.[0]?.line} runs`,
-          !errorOf(chosen) && hits(chosen).length > 0,
+          !errorOf(chosen) && located(chosen),
           data(chosen)
         );
       }

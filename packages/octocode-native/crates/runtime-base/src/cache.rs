@@ -9,10 +9,12 @@
 //! fresh request may reuse.
 pub(crate) mod compressed;
 mod disk;
+mod entry_budget;
 pub mod local_index;
 pub mod rows;
 pub use compressed::CompressedCodec;
 pub use disk::{Disk, NotStored};
+pub use entry_budget::cap_entries;
 pub use local_index::{
     CACHE_EPOCH_FILE, LocalIndexStore, bump_cache_epoch, cache_epoch_path, read_cache_epoch,
 };

@@ -313,3 +313,34 @@ fn a_window_offers_at_most_one_walk_continuation() {
     }
     assert_eq!(seen.len(), 2, "both continuations are reached: {seen:?}");
 }
+
+/// A walk its window clipped knows only a floor of the listing: no page of
+/// that window states an exact `pagination.total` (the window's own rows),
+/// its first pages included; `atLeast` states the floor (audit A4: a files
+/// listing of 37,106 entries stated `total: 10000` on page 1).
+#[test]
+fn no_page_of_a_clipped_window_states_its_rows_as_the_total() {
+    let root = Fixture::new();
+    for at in 0..12 {
+        root.write(&format!("f{at:02}.rs"), "pub fn item() {}\n");
+    }
+    let query = json!({"operation": "files", "path": root.0});
+    let pages = with_window(8, || walk_pages_budget(&root.0, query, Some(120)));
+    let clipped = pages
+        .iter()
+        .filter(|page| page.get("clipped").is_some())
+        .collect::<Vec<_>>();
+    assert!(clipped.len() > 1, "the window spans pages: {pages:?}");
+    for page in clipped {
+        let published = octocode_runtime_base::test_support::published(
+            octocode_runtime_base::id::ToolId::StructureSearch,
+            page,
+        );
+        let data = &published["results"][0]["data"];
+        assert!(
+            data["pagination"].get("total").is_none(),
+            "a clipped window states no exact total: {data}"
+        );
+        assert!(data["atLeast"].as_u64().is_some(), "{data}");
+    }
+}

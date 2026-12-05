@@ -368,6 +368,28 @@ fn directory_tree(path: &str) -> Option<serde_json::Value> {
 }
 
 /// The row for a path the policy refused or could not resolve.
+/// The base a missing relative `display` was resolved against, as the path
+/// policy words it ([`PathPolicy::resolved_against`]): a path the policy
+/// joined to the workspace root (`resolved`, that root then `display`), so a
+/// path named from another base (a listed directory, a row's `root`) reads
+/// as such; nothing for an absolute or home path, which names its own base.
+///
+/// [`PathPolicy::resolved_against`]: octocode_runtime_base::policy::path::PathPolicy::resolved_against
+fn resolved_against(display: &str, resolved: Option<&Path>) -> &'static str {
+    let joined = !Path::new(display).is_absolute()
+        && !display.starts_with('~')
+        && resolved.is_some_and(|resolved| {
+            resolved
+                .to_string_lossy()
+                .ends_with(display.trim_start_matches("./"))
+        });
+    if joined {
+        octocode_runtime_base::policy::path::RESOLVED_AGAINST_WORKSPACE
+    } else {
+        ""
+    }
+}
+
 fn path_failure(q: &LocalFetchQuery, failure: PathFailure) -> LocalFetchResult {
     if let Some(kind) = failure.not_a_file {
         return not_a_file(q, kind);
@@ -404,7 +426,8 @@ fn path_failure(q: &LocalFetchQuery, failure: PathFailure) -> LocalFetchResult {
             .as_deref()
             .map(octocode_runtime_base::policy::path::repeated_folder_note);
         format!(
-            "Path does not exist: {display}{}",
+            "Path does not exist: {display}{}{}",
+            resolved_against(display, failure.resolved.as_deref()),
             meant.unwrap_or_default()
         )
     } else {

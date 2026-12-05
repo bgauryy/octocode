@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 fn assert_ide(row: &Value) {
     assert_eq!(row["lsp"]["level"], "ide", "{row}");
     assert_eq!(row["lsp"]["ide"]["name"], "Visual Studio Code", "{row}");
-    assert_eq!(row["lsp"]["serverAvailable"], true, "{row}");
+    // The level says the editor's server answered: no flag repeats it.
+    assert!(row["lsp"].get("serverAvailable").is_none(), "{row}");
     assert!(row["lsp"]["fellBackFrom"].is_null(), "{row}");
 }
 

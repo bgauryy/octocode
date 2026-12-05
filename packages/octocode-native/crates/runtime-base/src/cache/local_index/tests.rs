@@ -759,3 +759,99 @@ fn a_file_whose_read_redacts_a_secret_is_indexed_in_memory_only() {
         "no filter of the secret's text is kept on disk"
     );
 }
+
+/// Bytes of the `.pack` shards under `root`.
+fn pack_bytes(root: &Path) -> u64 {
+    let mut total = 0;
+    for workspace in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(workspace.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if file.path().extension().is_some_and(|ext| ext == "pack") {
+                total += file.metadata().map_or(0, |meta| meta.len());
+            }
+        }
+    }
+    total
+}
+
+/// The byte budget holds at write time, not only at the daily sweep: a
+/// flush that takes the index past it evicts the oldest packs, by bytes, and
+/// keeps the pack it just wrote.
+#[test]
+fn a_flush_past_the_byte_budget_evicts_the_oldest_packs() {
+    let temp = tempfile::tempdir().expect("temp");
+    let index_root = temp.path().join("home/cache/local-index");
+    let workspace = |idx: usize| {
+        let ws = temp.path().join(format!("ws{idx}"));
+        std::fs::create_dir_all(ws.join(".git")).expect("git");
+        std::fs::create_dir_all(ws.join("src")).expect("src");
+        let file = ws.join("src/lib.rs");
+        std::fs::write(&file, "pub fn budget_target() {}\n").expect("write");
+        (ws, file)
+    };
+    // One pack's bytes, from a store with room for everything.
+    let probe = LocalIndexStore::new(temp.path().join("probe-index"));
+    let (_, file) = workspace(0);
+    probe.record_file(&file, entry("lib.rs", 1, 101));
+    probe.flush();
+    let one_pack = pack_bytes(&temp.path().join("probe-index"));
+    assert!(one_pack > 0);
+
+    let budget = 2 * one_pack + one_pack / 2;
+    let store = LocalIndexStore::with_max_bytes(index_root.clone(), budget);
+    let base = SystemTime::now();
+    let mut packs = Vec::new();
+    for idx in 0..6 {
+        let (ws, file) = workspace(idx);
+        let seed = u64::try_from(idx + 1).expect("seed");
+        store.record_file(&file, entry("lib.rs", seed, 101));
+        store.flush();
+        let pack = store.pack_path(&store.coord_for_dir(&ws.join("src")));
+        assert!(pack.is_file(), "the pack just written stays");
+        // Each pack older than the next one written.
+        std::fs::File::options()
+            .write(true)
+            .open(&pack)
+            .expect("open pack")
+            .set_modified(base - Duration::from_secs(u64::try_from(600 - idx * 60).expect("secs")))
+            .expect("set mtime");
+        packs.push(pack);
+        let total = pack_bytes(&index_root);
+        assert!(total <= budget, "after write {idx}: {total} > {budget}");
+    }
+    assert!(packs[5].is_file());
+    assert!(!packs[0].is_file(), "the oldest pack went first");
+}
+
+/// After a restart a pack is read from disk once per process: later
+/// searches of its subtree, and a flush of entries they recorded in between,
+/// reuse what the first read hydrated.
+#[test]
+fn a_pack_is_read_once_per_process_across_searches_and_flushes() {
+    let home = tempfile::tempdir().expect("home");
+    let ws = tempfile::tempdir().expect("workspace");
+    std::fs::create_dir_all(ws.path().join(".git")).expect(".git");
+    let dir = ws.path().join("src");
+    std::fs::create_dir_all(&dir).expect("src");
+    let (first, second) = (dir.join("a.rs"), dir.join("b.rs"));
+    let index = home.path().join("cache/local-index");
+    let writer = LocalIndexStore::new(index.clone());
+    writer.record_file(&first, entry("a.rs", 1, 101));
+    writer.flush();
+    evict_path(&first);
+
+    let restarted = LocalIndexStore::new(index);
+    for search in 0..3u64 {
+        restarted.ensure_directory_loaded(&dir);
+        assert_eq!(
+            known_line_count(&first, stamp(1), Some(&restarted)),
+            Some(101)
+        );
+        restarted.record_file(&second, entry("b.rs", 2 + search, 202));
+        restarted.flush();
+    }
+    assert_eq!(restarted.pack_disk_reads(), 1, "one read of the pack");
+}

@@ -1,9 +1,26 @@
 use super::*;
+use octocode_runtime_base::response::numbered::fixture_rows;
 use octocode_test_support::json_fixture;
 use serde_json::json;
 
+/// `fixture` as the tools publish it: each string's tab-gutter rows written
+/// by the one row writer ([`fixture_rows`]: `N\t` a selected row, `N-\t` a
+/// context row, `N-M\t` an outline span).
+fn published(mut fixture: Value) -> Value {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::String(text) => *text = fixture_rows(text),
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            Value::Object(fields) => fields.values_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&mut fixture);
+    fixture
+}
+
 fn sample() -> Value {
-    json_fixture(
+    published(json_fixture(
         r#"{
             "results": [
                 {
@@ -24,11 +41,11 @@ fn sample() -> Value {
                                 "matches": [
                                     {
                                         "line": 26,
-                                        "value": "25\tuse a;\n26\tuse SearcherBuilder;\n27\tuse b;"
+                                        "value": "25-\tuse a;\n26\tuse SearcherBuilder;\n27-\tuse b;"
                                     },
                                     {
                                         "line": 997,
-                                        "value": "996\t) {\n997\t  let sb = SearcherBuilder::new();",
+                                        "value": "996-\t) {\n997\t  let sb = SearcherBuilder::new();",
                                         "enclosing": {
                                             "symbolName": "build",
                                             "kind": "function",
@@ -49,7 +66,7 @@ fn sample() -> Value {
             },
             "root": "/nowhere"
         }"#,
-    )
+    ))
 }
 
 fn context() -> Value {

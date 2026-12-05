@@ -21,6 +21,7 @@ mod missing_repository;
 pub mod paths;
 mod redaction;
 mod renamed;
+mod reply_keys;
 mod rows;
 mod windows;
 mod worker;
@@ -97,4 +98,44 @@ async fn run_default(
     )
     .await
     .map(|read| read.expect("no target is withheld"))
+}
+
+/// A file larger than one GitHub response is no caller mistake: no range or
+/// pattern shrinks what GitHub serves whole. The row says the tool cannot
+/// serve it (`unservable`), names the limit, and offers the clone that can,
+/// pinned at the commit the read resolved.
+#[test]
+fn a_file_past_the_response_limit_is_unservable_and_offers_a_clone() {
+    let query: octocode_contract_types::GhGetFileContentQuery = serde_json::from_value(json!({
+        "owner": "o", "repo": "r", "path": "data/huge.json",
+        "ranges": [{"startLine": 1, "endLine": 20}]
+    }))
+    .expect("query");
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let failed = errors::failure(
+        octocode_github::ProviderError::new(
+            octocode_github::ProviderErrorKind::ResponseTooLarge,
+            "GitHub response exceeded configured byte limit",
+        ),
+        &query,
+        Some(sha),
+        None,
+    );
+    assert_eq!(failed.error.code(), ErrorCode::Unavailable);
+    assert!(
+        failed
+            .message
+            .contains(&octocode_io::budget::PROVIDER_BODY_BYTES.to_string()),
+        "{}",
+        failed.message
+    );
+    let calls = failed.calls.as_deref().expect("a route");
+    let clone = &calls["clone"];
+    assert_eq!(clone["tool"], "ghCloneRepo", "{calls}");
+    assert_eq!(
+        clone["input"]["queries"][0]["paths"],
+        json!(["data/huge.json"]),
+        "{calls}"
+    );
+    assert_eq!(clone["input"]["queries"][0]["ref"], sha, "{calls}");
 }

@@ -8,7 +8,8 @@ Before development work, load the [octocode-dev skill](skills-dev/octocode-dev/S
 runner and the developer docs ([development](skills-dev/octocode-dev/docs/DEVELOPMENT.md),
 [tool quality](skills-dev/octocode-dev/docs/TOOL_QUALITY.md),
 [config changes](skills-dev/octocode-dev/docs/ADDING_CONFIG.md),
-[scraping scripts](skills-dev/octocode-dev/docs/SCRAPING_MAINTENANCE.md)). Load any other local skill that fits
+[scraping scripts](skills-dev/octocode-dev/docs/SCRAPING_MAINTENANCE.md),
+[open follow-ups](skills-dev/octocode-dev/docs/FOLLOW_UP.md)). Load any other local skill that fits
 (e.g. `rust-best-practices`). Each package's `README.md`, `ARCHITECTURE.md` and `docs/` own its details;
 [docs/README.md](docs/README.md) indexes the user docs. Edit sources, never build copies or generated files.
 
@@ -120,7 +121,9 @@ Native change → rebuild native and the affected interface → restart MCP → 
   that lists the files still held.
 - Gates are one command, run by the owner while nobody edits: `dev gates` (`build:dev`, then `check`, `deny`, `shear`,
   `native scripts`, `dev scripts`, `docs:rust`, `check:tool-contract`, `config tests`, `docs:verify`, `skills:check` and `test:rust`
-  side by side, then `core tests` and `core typecheck`; one summary table). Then `dev prune:rust` and `df -h .`.
+  side by side, then `core tests` and `core typecheck`, then `e2e local` (`dev e2e --tier local` on that build); one
+  summary table). Then `dev prune:rust` and `df -h .`. A change to a reply's shape updates the end-to-end readers
+  (`skills-dev/octocode-dev/scripts/e2e/`) in the same step; run `dev e2e --tier all` before a release.
 - `dev contracts:regen` runs one at a time machine-wide and refuses when core does not typecheck. Still say
   "regenerating now" and "regenerate done", so the others hold core edits meanwhile. A change that removes or
   renames a contract field lands as one step: core edit, regeneration, and the native change that satisfies it.

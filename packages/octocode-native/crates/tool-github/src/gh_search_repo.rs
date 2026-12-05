@@ -3,6 +3,7 @@ mod access;
 mod counts;
 mod language;
 mod leads;
+pub(crate) mod lines;
 pub mod owner_listing;
 mod page;
 #[cfg(test)]
@@ -275,12 +276,23 @@ impl Shape {
         repository_row(item, &self.wanted, &self.fields)
     }
 
-    /// `rows` as a page lists them: lean, or the `fields` pick, each mark
-    /// every row shares stated once ([`hoist_marks`]).
+    /// `rows` as a page lists them: lean, or the `fields` pick, each value
+    /// every row shares stated once ([`hoist_marks`]), the owner they share
+    /// once, then one line each ([`lines`]).
     fn publish(&self, value: &mut Value) {
         lean_rows(value, "repositories", &self.detail, &self.fields);
         pick_rows(value, "repositories", REPO_ID, &self.fields);
         hoist_marks(value);
+        lines::as_lines(value);
+    }
+
+    /// One row as a page of rows of several owners lists it: its line
+    /// names its owner, so a price never counts on a shared one.
+    fn priced_row(&self, row: Value) -> Value {
+        let mut page = json!({ "repositories": [row] });
+        lean_rows(&mut page, "repositories", &self.detail, &self.fields);
+        pick_rows(&mut page, "repositories", REPO_ID, &self.fields);
+        lines::repository_line(page["repositories"][0].take(), None)
     }
 
     /// Response chars a typical row of this shape takes, its `owner` with
@@ -304,25 +316,28 @@ impl Shape {
         else {
             return 1;
         };
-        let mut page = json!({ "repositories": [row] });
-        self.publish(&mut page);
-        octocode_engine::json_size::utf16_units(&page["repositories"][0]).unwrap_or(0) + 1
+        octocode_engine::json_size::utf16_units(&self.priced_row(row)).unwrap_or(0) + 1
     }
 
     fn price(&self, item: &RepositorySearchItem) -> usize {
         let Ok(row) = self.row(item.clone()) else {
             return 0;
         };
-        let mut page = json!({ "repositories": [row] });
-        self.publish(&mut page);
-        walk::row_chars(page["repositories"][0].take())
+        walk::row_chars(self.priced_row(row))
     }
 }
 
-/// The marks a row carries when set or picked: one every listed row of a
-/// page states alike (a pick's `archived: false` on every row) is stated
-/// once, on the page, and those rows omit it.
-const MARKS: [&str; 3] = ["archived", "fork", "visibility"];
+/// The values a row carries that every listed row of a page (two or more)
+/// may state alike: its marks when set or picked (a pick's `archived: false`
+/// on every row), its default branch and its language. One every row states
+/// alike is stated once, on the page, and those rows omit it.
+const MARKS: [&str; 5] = [
+    "archived",
+    "fork",
+    "visibility",
+    "defaultBranch",
+    "language",
+];
 
 /// Each of [`MARKS`] every one of the page's rows (two or more) states
 /// alike, moved onto the page.
@@ -609,6 +624,7 @@ async fn exact_repository(
     let mut value = json!({ "repositories": [row] });
     lean_rows(&mut value, "repositories", EXACT_DETAIL, &fields);
     pick_rows(&mut value, "repositories", REPO_ID, &fields);
+    lines::as_lines(&mut value);
     // The row is the answer: no lead (the tool description routes to
     // ghStructure), and a renamed repository's warning names it as it is now.
     if let Some(to) = renamed {

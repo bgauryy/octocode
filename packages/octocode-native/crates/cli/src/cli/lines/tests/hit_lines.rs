@@ -52,8 +52,8 @@ fn hits_print_like_rg_and_lose_no_field() {
 
 #[test]
 fn numbering_follows_the_query_and_matched_lines() {
-    // Without context, a `N\t` prefix is the line's own text.
-    let tsv = json_fixture(
+    // Without context, a `N:` prefix is the line's own text.
+    let tsv = published(json_fixture(
         r#"{
             "results": [
                 {
@@ -64,15 +64,15 @@ fn numbering_follows_the_query_and_matched_lines() {
                 }
             ]
         }"#,
-    );
+    ));
     assert_eq!(
         render(ToolId::LocalSearch, &tsv, &json!({}), None)
             .expect("lines")
             .out,
-        "t:3:3\tfoo"
+        format!("t:3:{}", fixture_rows("3\tfoo"))
     );
     // With context, `matchedLines` marks every hit.
-    let merged = json_fixture(
+    let merged = published(json_fixture(
         r#"{
             "results": [
                 {
@@ -85,7 +85,7 @@ fn numbering_follows_the_query_and_matched_lines() {
                                     {
                                         "line": 2,
                                         "matchedLines": [2, 3],
-                                        "value": "1\tx\n2\tfoo\n3\tfoo"
+                                        "value": "1-\tx\n2\tfoo\n3\tfoo"
                                     }
                                 ]
                             }
@@ -94,7 +94,7 @@ fn numbering_follows_the_query_and_matched_lines() {
                 }
             ]
         }"#,
-    );
+    ));
     assert_eq!(
         render(ToolId::LocalSearch, &merged, &context(), None)
             .expect("lines")
@@ -304,7 +304,7 @@ fn a_single_multiline_hit_prints_its_file_once_and_keeps_every_line() {
 /// A location answer groups its rows by file; each still prints as a hit.
 #[test]
 fn grouped_location_rows_print_as_hits() {
-    let result = json_fixture(
+    let result = published(json_fixture(
         r#"{
             "results": [
                 {
@@ -324,7 +324,7 @@ fn grouped_location_rows_print_as_hits() {
                 }
             ]
         }"#,
-    );
+    ));
     let lines = render(ToolId::LspSearch, &result, &json!({}), None).expect("lines");
     assert!(lines.out.starts_with("a.rs\n2:needle();"), "{}", lines.out);
     assert!(lines.out.contains("\n6:needle();"), "{}", lines.out);
@@ -337,7 +337,7 @@ fn grouped_location_rows_print_as_hits() {
 fn location_labels_state_once_per_run_and_columns_only_where_needed() {
     let hit = |line: u64, text: &str, column: u64, role: &str| {
         json!({"line":line,"column":column,
-            "value":format!("{line}\t{text}\n"),"role":role})
+            "value":fixture_rows(&format!("{line}\t{text}\n")),"role":role})
     };
     let result = json!({"results":[{"index":0,"data":{"operation":"references","files":[{
         "path":"a.ts",
@@ -413,7 +413,7 @@ fn alias_token_columns_survive_text_rendering_and_lone_hits_use_utf16() {
 /// A request shape the runtime repairs before the call runs (a scalar where
 /// a list is declared, a bare row) prints exactly as its contract form
 /// does: one file line number on each line (`N:` a hit, `N-` context),
-/// never the value's own `N\t` prefix printed after the hit's line.
+/// never the value's own `N:` prefix printed after the hit's line.
 #[test]
 fn a_repaired_request_shape_prints_as_its_contract_form() {
     let object = render(ToolId::LocalSearch, &sample(), &context(), None)
@@ -442,9 +442,9 @@ fn a_repaired_request_shape_prints_as_its_contract_form() {
             .strip_prefix(':')
             .or_else(|| text.strip_prefix('-'))
             .expect("N: or N- before the text");
-        let second = text.trim_start_matches(char::is_numeric);
+        // The text reads as no further numbered row.
         assert!(
-            second.len() == text.len() || !second.starts_with(['\t', ':']),
+            octocode_runtime_base::response::numbered::numbered_row(text).is_none(),
             "a second line number: {line}"
         );
     }
@@ -486,7 +486,7 @@ fn count_views_print_one_table_whatever_their_count() {
     }
 }
 
-/// TC7: ghSearchCode states each hit as one numbered line (`"N\ttext"`);
+/// TC7: ghSearchCode states each hit as one numbered line (`"N:text"`);
 /// the text view prints it as the `{line, value}` hit it stands for.
 #[test]
 fn a_line_first_hit_prints_as_the_hit_it_stands_for() {
@@ -504,7 +504,7 @@ fn a_line_first_hit_prints_as_the_hit_it_stands_for() {
     .expect("lines");
     let strings = render(
         ToolId::GhSearchCode,
-        &row(json!(["3\tfn a()", "9\tfn b(x)\tok"])),
+        &row(published(json!(["3\tfn a()", "9\tfn b(x)\tok"]))),
         &query,
         None,
     )
@@ -520,30 +520,31 @@ fn a_line_first_hit_prints_as_the_hit_it_stands_for() {
 #[test]
 fn gh_search_code_prints_rg_lines_with_declarations_context_and_unresolved_files() {
     let query = json!({"queries": [{"owner": "dtolnay", "repo": "itoa", "keywords": ["Buffer"]}]});
-    let output = json!({
+    // The listed lines' marks state which are hits (`N:`) and which their
+    // context (`N-`): the text prints them as rg does.
+    let output = published(json!({
         "results": [{
             "index": 0,
             "data": {
                 "files": [
                     {
                         "path": "README.md",
-                        "declarations": ["26\tsection Example (end 37)"],
+                        "declarations": ["26-37\tsection Example"],
                         "matches": ["30\t    let mut buffer = itoa::Buffer::new();"]
                     },
                     {
                         "path": "src/lib.rs",
                         "declarations": [
-                            "72\tstruct Buffer (end 74)",
-                            "93\timpl Buffer (end 114)"
+                            "72-74\tstruct Buffer",
+                            "93-114\timpl Buffer"
                         ],
                         "matches": [
-                            "21\t//! ```",
+                            "21-\t//! ```",
                             "22\t//! let mut buffer = itoa::Buffer::new();",
-                            "23\t//! let printed = buffer.format(128u64);",
+                            "23-\t//! let printed = buffer.format(128u64);",
                             "72\tpub struct Buffer {",
                             "98\t    pub fn new() -> Buffer {"
-                        ],
-                        "matchedLines": [22, 72, 98]
+                        ]
                     },
                     {
                         "path": "vendor/huge.min.js",
@@ -553,25 +554,43 @@ fn gh_search_code_prints_rg_lines_with_declarations_context_and_unresolved_files
                 "commitSha": "9339ca99a43c550b5ee36e2afe524d1c90413461"
             }
         }]
-    });
+    }));
     let lines = render(ToolId::GhSearchCode, &output, &query, None).expect("lines");
     assert_eq!(
         lines.out,
         [
-            "README.md:30:    let mut buffer = itoa::Buffer::new();  [26\tsection Example (end 37)]",
-            "",
-            "src/lib.rs",
-            "21-//! ```",
-            "22://! let mut buffer = itoa::Buffer::new();",
-            "23-//! let printed = buffer.format(128u64);",
-            "--",
-            "72:pub struct Buffer {  [declares 72\tstruct Buffer (end 74)]",
-            "--",
-            "98:    pub fn new() -> Buffer {  [93\timpl Buffer (end 114)]",
-            "vendor/huge.min.js  [lineResolved false]",
-            "# commitSha: 9339ca99a43c550b5ee36e2afe524d1c90413461",
+            format!(
+                "README.md:30:    let mut buffer = itoa::Buffer::new();  [{}]",
+                fixture_rows("26-37\tsection Example")
+            ),
+            String::new(),
+            "src/lib.rs".into(),
+            "21-//! ```".into(),
+            "22://! let mut buffer = itoa::Buffer::new();".into(),
+            "23-//! let printed = buffer.format(128u64);".into(),
+            "--".into(),
+            format!(
+                "72:pub struct Buffer {{  [declares {}]",
+                fixture_rows("72-74\tstruct Buffer")
+            ),
+            "--".into(),
+            format!(
+                "98:    pub fn new() -> Buffer {{  [{}]",
+                fixture_rows("93-114\timpl Buffer")
+            ),
+            "vendor/huge.min.js  [lineResolved false]".into(),
+            "# commitSha: 9339ca99a43c550b5ee36e2afe524d1c90413461".into(),
         ]
         .join("\n")
+    );
+    // A `matchedLines` the row states (a pick) prints alike.
+    let mut stated = output.clone();
+    stated["results"][0]["data"]["files"][1]["matchedLines"] = json!([22, 72, 98]);
+    assert_eq!(
+        render(ToolId::GhSearchCode, &stated, &query, None)
+            .expect("lines")
+            .out,
+        lines.out
     );
 }
 
@@ -644,7 +663,7 @@ fn a_group_of_inline_code_prints_its_hits_without_a_path() {
 fn hit_strings_print_as_their_rows() {
     let objects = json!({"results":[{"index":0,"data":{"files":[{
         "path":"a.rs",
-        "declarations":["992\tfunction build (end 1016)"],
+        "declarations":[fixture_rows("992-1016\tfunction build")],
         "matches":[
             {"line":26,"value":"use SearcherBuilder;"},
             {"line":997,"value":"  let sb = SearcherBuilder::new(); (in 9)","enclosing":0}

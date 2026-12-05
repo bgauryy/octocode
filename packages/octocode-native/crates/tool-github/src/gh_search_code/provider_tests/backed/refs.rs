@@ -46,7 +46,9 @@ async fn branch_hits_are_verified_at_the_ref_and_labeled() {
         .expect("handler");
     assert_eq!(
         listing(handler),
-        json_fixture(r#"["1\tdef wrap_app(app):"]"#),
+        json!([octocode_runtime_base::response::numbered::fixture_rows(
+            "1\tdef wrap_app(app):"
+        )]),
         "{data}"
     );
     let routing = files
@@ -286,7 +288,9 @@ async fn every_row_of_a_default_branch_page_has_numbered_lines() {
     for (row, name) in files.iter().zip(names) {
         assert_eq!(
             listing(row),
-            json!([format!("1\tfn wrap_app() {{}} // {name}")]),
+            json!([octocode_runtime_base::response::numbered::fixture_rows(
+                &format!("1\tfn wrap_app() {{}} // {name}")
+            )]),
             "{row}"
         );
         assert!(row.get("fragments").is_none(), "{row}");
@@ -340,7 +344,9 @@ async fn every_row_of_a_ref_page_is_read_at_the_ref() {
     for (row, name) in files[..6].iter().zip(names) {
         assert_eq!(
             listing(row),
-            json!([format!("2\tfn wrap_app() {{}} // {name}")]),
+            json!([octocode_runtime_base::response::numbered::fixture_rows(
+                &format!("2\tfn wrap_app() {{}} // {name}")
+            )]),
             "{row}"
         );
     }

@@ -1,8 +1,8 @@
 //! Files grouped for the match stream: each file's match sizes (held rows,
 //! or prices whose rows are rebuilt when a page shows them), or its listed
-//! row; a page fills the slices of the files it shows ([`fill_page`]).
+//! row; a page fills the slices of the files it shows ([`build_files`]).
 use super::super::RowPaths;
-use super::enclosing::{DECLARATIONS_FIELD_CHARS, Outline, outline_of};
+use super::enclosing::{DECLARATIONS_FIELD_CHARS, FileView, view_of};
 use super::page_rows::PageRows;
 use super::query::MatchQuery;
 use super::rows::{MatchRow, diag};
@@ -171,7 +171,7 @@ pub(super) enum RebuildError {
 /// time, and its outline ([`super::enclosing`]).
 pub(super) struct Built {
     pub(super) rows: Result<std::sync::Arc<Vec<MatchRow>>, Vec<StructuralDiagnostic>>,
-    pub(super) outline: Option<Outline>,
+    pub(super) view: FileView,
 }
 
 /// Build the files of `groups` (a page's candidates, in order): a held
@@ -196,12 +196,13 @@ pub(super) fn build_files(
         .iter_mut()
         .map(|group| {
             let held = group.held.take()?;
-            let outline = group.row["path"]
+            let view = group.row["path"]
                 .as_str()
-                .and_then(|shown| outline_of(scope, &row_paths.file(shown), None));
+                .map(|shown| view_of(scope, &row_paths.file(shown), None))
+                .unwrap_or_default();
             Some(Built {
                 rows: Ok(std::sync::Arc::new(held)),
-                outline,
+                view,
             })
         })
         .collect::<Vec<_>>();
@@ -229,11 +230,12 @@ pub(super) fn build_files(
                     })
                 }),
             };
-            let outline = file
+            let view = file
                 .source
                 .as_ref()
-                .and_then(|(source, digest)| outline_of(scope, source, Some(digest.as_str())));
-            rows.map(|rows| Built { rows, outline })
+                .map(|(source, digest)| view_of(scope, source, Some(digest.as_str())))
+                .unwrap_or_default();
+            rows.map(|rows| Built { rows, view })
         });
     for ((slot, _), outcome) in priced.into_iter().zip(rebuilt) {
         groups[slot].priced = None;
@@ -244,7 +246,7 @@ pub(super) fn build_files(
         .map(|built| {
             built.unwrap_or(Built {
                 rows: Err(Vec::new()),
-                outline: None,
+                view: FileView::default(),
             })
         })
         .collect())
@@ -307,15 +309,16 @@ fn rebuild_file(
 
 /// `group`'s row with the matches `slice` a page shows of its file's `rows`,
 /// each naming the declaration it sits in from `outline`, the file's
-/// ([`Outline::annotate`]), listed before them. Positions are ordered by
+/// ([`Outline::annotate`](super::enclosing::Outline::annotate)), listed before them. Positions are ordered by
 /// source. Check the neighbors in the whole file, including across page
 /// cuts, so each match on a shared line can be located.
 pub(super) fn show(
     group: &mut Group,
     rows: &[MatchRow],
     slice: std::ops::Range<usize>,
-    outline: Option<&Outline>,
+    view: &FileView,
 ) {
+    let outline = view.outline.as_ref();
     let page = &rows[slice.clone()];
     group.nested = nesting(page);
     let mut shown = slice
@@ -324,7 +327,12 @@ pub(super) fn show(
             let same_line = |other: &MatchRow| other.node.start.0 == row.node.start.0;
             let before = index.checked_sub(1).and_then(|i| rows.get(i));
             let mut value = row.value.clone();
-            if before.is_some_and(same_line) || rows.get(index + 1).is_some_and(same_line) {
+            // A row on a line another starts on, or on a line read in byte
+            // windows, keeps its column: it says where on the line it is.
+            if before.is_some_and(same_line)
+                || rows.get(index + 1).is_some_and(same_line)
+                || view.long_lines.contains(&row.node.start.0)
+            {
                 octocode_tools_shared::same_line::mark(&mut value);
             }
             (row.node.start, value)

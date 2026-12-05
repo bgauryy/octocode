@@ -27,7 +27,7 @@ async fn an_exact_lookup_of_a_renamed_repository_warns() {
         json_fixture(r#"{"owner": "o", "repo": "old", "operation": "get"}"#),
     )
     .await;
-    assert_eq!(out.data["repositories"][0]["repo"], "new", "{}", out.data);
+    assert_eq!(listed(&out.data)[0]["repo"], "new", "{}", out.data);
     // The row and the warning name the repository as it is now; no lead.
     assert!(out.data.get("related").is_none(), "{}", out.data);
     assert_eq!(
@@ -113,7 +113,7 @@ async fn a_filtered_search_of_a_renamed_repository_reruns_under_its_new_name() {
         ),
     )
     .await;
-    assert_eq!(out.data["repositories"][0]["repo"], "new", "{}", out.data);
+    assert_eq!(listed(&out.data)[0]["repo"], "new", "{}", out.data);
     assert_eq!(
         out.data["warnings"][0],
         crate::gh_shared::renamed_warning("o", "old", &("o".into(), "new".into())),
@@ -157,7 +157,7 @@ async fn rows_carry_creation_date_as_a_detail_and_counts_as_stats() {
     )
     .await;
     assert_eq!(
-        lean.data["repositories"][0],
+        listed(&lean.data)[0],
         json_fixture(r#"{"owner": "o", "repo": "r", "stars": 5}"#),
         "{}",
         lean.data
@@ -181,7 +181,8 @@ async fn rows_carry_creation_date_as_a_detail_and_counts_as_stats() {
         ),
     )
     .await;
-    let row = &out.data["repositories"][0];
+    let row_listed = listed(&out.data);
+    let row = &row_listed[0];
     // Every date is one form, a whole UTC timestamp: a creation time copied
     // into `filters.createdAt` bounds a search at that second.
     assert_eq!(row["createdAt"], "2019-05-06T00:00:00Z", "{row}");
@@ -203,7 +204,7 @@ async fn rows_carry_creation_date_as_a_detail_and_counts_as_stats() {
     )
     .await;
     assert!(
-        homepage.data["repositories"][0].get("homepage").is_none(),
+        listed(&homepage.data)[0].get("homepage").is_none(),
         "{}",
         homepage.data
     );
@@ -245,7 +246,7 @@ async fn owner_and_repo_return_that_repository_without_searching() {
     )
     .await;
     assert_eq!(
-        out.data["repositories"],
+        listed(&out.data),
         json_fixture(
             r#"[
                 {
@@ -287,7 +288,8 @@ async fn a_search_row_carries_owner_and_repo() {
         json_fixture(r#"{"keywords": ["x"], "operation": "search"}"#),
     )
     .await;
-    let row = &out.data["repositories"][0];
+    let row_listed = listed(&out.data);
+    let row = &row_listed[0];
     assert_eq!(
         row,
         &json_fixture(r#"{"owner": "o", "repo": "r", "stars": 0}"#),

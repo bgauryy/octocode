@@ -128,14 +128,10 @@ fn emits(source: &str, reason: &str) -> bool {
 }
 
 /// Reasons a shared tree writes that a tool's own code removes from every
-/// row it serves, with that tool's own tree: ghSearchRepo states the
-/// provider cap once, as a warning (`state_cap_once`), so its rows never
-/// carry `providerResultCap`.
-const STRIPPED: &[(ToolId, &str, &str)] = &[(
-    GhSearchRepo,
-    "providerResultCap",
-    "tool-github/src/gh_search_repo",
-)];
+/// row it serves, with that tool's own tree. None today: ghSearchRepo states
+/// its provider cap as `partialReasons: ["providerResultCap"]`, as every
+/// provider search does.
+const STRIPPED: &[(ToolId, &str, &str)] = &[];
 
 /// Whether `tool` serves `reason`: its code names it and its own code does
 /// not strip it ([`STRIPPED`]).
@@ -216,6 +212,6 @@ fn a_tool_is_served_only_the_reasons_it_emits() {
     let lsp = emitted_by(LspSearch, &all);
     assert!(lsp.contains_key("serverUnhealthy") && !lsp.contains_key("providerResultCap"));
     assert!(code.len() < all.len() / 4 && lsp.len() < all.len());
-    // ghSearchRepo states its provider cap as a warning, never as a reason.
-    assert!(!emitted_by(GhSearchRepo, &all).contains_key("providerResultCap"));
+    // ghSearchRepo states its provider cap as every provider search does.
+    assert!(emitted_by(GhSearchRepo, &all).contains_key("providerResultCap"));
 }

@@ -28,8 +28,8 @@ async fn matching_and_context_have_the_same_meaning_in_search_and_reads() {
             };
             let numbered = content
                 .lines()
-                .filter_map(|line| line.split_once('\t'))
-                .filter_map(|(number, text)| Some((number.parse::<u64>().ok()?, text)))
+                .filter_map(octocode_runtime_base::response::numbered::numbered_row)
+                .map(|row| (row.line, row.text))
                 .collect::<std::collections::BTreeMap<_, _>>();
             let wanted = expected
                 .iter()
@@ -90,30 +90,27 @@ async fn shared_walk_filters_select_the_same_files_in_text_structure_and_ast() {
         let result = call(&runtime, tool, query).await.expect("filtered walk");
         let data = row_data(&result);
         let paths = if tool == "structureSearch" {
-            // A listing names its entries from its path.
-            crate::support::listed_paths(data, ".")
+            // A listing names its entries as row paths.
+            crate::support::listed_paths(data)
         } else {
             data["files"]
                 .as_array()
                 .expect("files")
                 .iter()
                 .flat_map(|row| {
-                    if let Some(path) = row["path"].as_str() {
+                    // A files view's entry string: its path, then its fields.
+                    if let Some(entry) = row.as_str() {
+                        vec![octocode_runtime_base::response::groups::entry_name(entry).to_owned()]
+                    } else if let Some(path) = row["path"].as_str() {
                         vec![path.to_owned()]
                     } else {
-                        row["files"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|entry| {
-                                let entry = entry.as_str().expect("entry");
-                                let name = entry
-                                    .strip_suffix(')')
-                                    .and_then(|value| value.rsplit_once(" ("))
-                                    .map_or(entry, |(name, _)| name);
-                                format!("{}/{name}", row["dir"].as_str().expect("dir"))
-                            })
-                            .collect()
+                        // A folder group: each entry's path is folder + name.
+                        octocode_runtime_base::response::groups::rows_of_summaries(
+                            std::slice::from_ref(row),
+                        )
+                        .iter()
+                        .map(|entry| entry["path"].as_str().expect("entry path").to_owned())
+                        .collect()
                     }
                 })
                 .collect::<Vec<_>>()

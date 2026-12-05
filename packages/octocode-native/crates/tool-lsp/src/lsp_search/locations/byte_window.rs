@@ -19,6 +19,7 @@ use coordinates::{line_span, raw_byte_of_column, view_offset};
 /// The calls a windowed location's row carries: the read of the rest of its
 /// declaration's lines (none when the window reached their end) and the
 /// read of its first line from byte 0 (none when the window starts there).
+#[derive(Clone)]
 pub(super) struct Windowed {
     pub(super) read: Option<Continuation>,
     pub(super) related: Option<Value>,
@@ -180,19 +181,22 @@ impl Target {
             Some(last) => last.max(first),
             None => first + u64::try_from(lines.len()).ok()? - 1,
         };
-        // A link names its declaration's start on the first line; otherwise
-        // the window starts at the range (a contextLines row's anchor) when
-        // the row shows its line, else at the first line's start.
-        let (anchor, column) = entry
-            .pointer("/displayRange/startCharacter")
-            .and_then(Value::as_u64)
-            .map(|character| (first, character.saturating_sub(1)))
-            .or_else(|| {
-                let line = entry.pointer("/range/start/line")?.as_u64()? + 1;
-                (first..=last).contains(&line).then_some(())?;
-                Some((line, entry.pointer("/range/start/character")?.as_u64()?))
-            })
-            .unwrap_or((first, 0));
+        // The window starts at the hit (the range) when the row shows its
+        // line: on a long line the reader's text is there, whatever byte its
+        // declaration starts at. Otherwise a link starts at its declaration's
+        // start on the first line, else at the first line's start.
+        let (anchor, column) = (|| {
+            let line = entry.pointer("/range/start/line")?.as_u64()? + 1;
+            (first..=last).contains(&line).then_some(())?;
+            Some((line, entry.pointer("/range/start/character")?.as_u64()?))
+        })()
+        .or_else(|| {
+            entry
+                .pointer("/displayRange/startCharacter")
+                .and_then(Value::as_u64)
+                .map(|character| (first, character.saturating_sub(1)))
+        })
+        .unwrap_or((first, 0));
         Some(Self {
             path: uri_to_path(entry.get("uri").and_then(Value::as_str)?),
             first,

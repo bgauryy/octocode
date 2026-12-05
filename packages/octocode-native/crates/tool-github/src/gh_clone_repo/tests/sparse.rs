@@ -145,10 +145,7 @@ fn multiple_sparse_paths_check_out_every_path() {
     assert!(local.join("src/nested/data.txt").is_file());
     assert!(local.join("other/skip.txt").is_file());
     let row = serde_json::to_value(&both).expect("serialize");
-    assert_eq!(
-        Path::new(row["location"]["path"].as_str().expect("path")),
-        local
-    );
+    assert_eq!(Path::new(row["path"].as_str().expect("path")), local);
     assert!(row.get("related").is_none(), "{row}");
 
     let reordered = clone_pinned(
@@ -196,11 +193,7 @@ fn multiple_sparse_paths_check_out_every_path() {
     let local = Path::new(&partial.location.path);
     assert!(local.join("src/lib.rs").is_file());
     let row = serde_json::to_value(&partial).expect("serialize");
-    assert_eq!(
-        row["location"]["paths"],
-        json_fixture(r#"["src"]"#),
-        "{row}"
-    );
+    assert_eq!(row["paths"], json_fixture(r#"["src"]"#), "{row}");
     let named = |path: &str| {
         partial
             .warnings
@@ -473,27 +466,27 @@ fn a_sparse_location_states_its_scope() {
     let first = clone_pinned(&bench.fixture, &request, &context).expect("sparse clone");
     let second = clone_pinned(&bench.fixture, &request, &context).expect("same scope again");
     let served = serde_json::to_value(&first).expect("serialized clone");
-    let location = &served["location"];
-    for kept in ["path", "commitSha"] {
-        assert!(location.get(kept).is_some(), "{kept}: {served}");
+    for kept in ["path", "commitSha", "bytes"] {
+        assert!(served.get(kept).is_some(), "{kept}: {served}");
     }
-    assert!(served.get("bytes").is_some(), "{served}");
-    for echo in ["requestedPaths", "kind"] {
-        assert!(location.get(echo).is_none(), "{echo}: {served}");
+    for echo in ["requestedPaths", "kind", "location"] {
+        assert!(served.get(echo).is_none(), "{echo}: {served}");
     }
     assert!(second.location.reused);
+    // Every requested path is held: the request states the scope, and the
+    // row does not repeat it.
     for clone in [&first, &second] {
         let served = serde_json::to_value(clone).expect("serialized clone");
+        assert!(served.get("paths").is_none(), "{served}");
         assert_eq!(
-            served["location"]["paths"],
-            json_fixture(r#"["src/nested", "other"]"#),
-            "{served}"
+            clone.location.paths, None,
+            "the scope is the request's: {served}"
         );
     }
     // A full checkout has no scope to state.
     let full = clone_pinned(&bench.fixture, &query(), &context).expect("full clone");
     let served = serde_json::to_value(&full).expect("serialized clone");
-    assert!(served["location"].get("paths").is_none(), "{served}");
+    assert!(served.get("paths").is_none(), "{served}");
 }
 
 /// A scope's checkout is keyed by the paths it holds: a requested path the
@@ -530,7 +523,9 @@ fn a_missing_sparse_path_shares_the_checkout_of_the_paths_that_exist() {
         assert_eq!(checkouts, 1, "one checkout for one held scope");
         for row in &rows {
             let served = serde_json::to_value(row).expect("serialize");
-            let held = served["location"]["paths"].as_array().expect("scope");
+            // The scope is stated where it holds fewer paths than asked;
+            // either way it never names the missing one.
+            let held = served["paths"].as_array().cloned().unwrap_or_default();
             assert!(!held.contains(&json_fixture(r#""nope""#)), "{served}");
             let named = row
                 .warnings
@@ -553,8 +548,8 @@ fn a_missing_sparse_path_shares_the_checkout_of_the_paths_that_exist() {
 /// A sparse checkout records its scope for the local tools, which state
 /// its coverage where they search: a missing path outside the scope is
 /// named as such, with the clone that checks it out. The clone row searches
-/// nothing, so it carries no coverage warning (`location.paths` states the
-/// scope); a full checkout records no scope.
+/// nothing, so it carries no coverage warning (the request, or `paths` when
+/// it holds fewer, states the scope); a full checkout records no scope.
 #[test]
 fn a_sparse_checkout_records_its_scope_for_the_local_tools() {
     use octocode_tools_shared::clone_scope::clone_scope;

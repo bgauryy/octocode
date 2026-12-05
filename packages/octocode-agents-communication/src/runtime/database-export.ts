@@ -34,8 +34,11 @@ export async function exportDatabase(source: string, destination: string): Promi
   const temp = join(parent, `.communication-export-${randomBytes(6).toString('hex')}`);
   checkPathLength(temp);
   const db = openDatabase(source, true, false);
-  closeSync(openSync(temp, 'wx', 0o600));
+  let reserved = false;
   try {
+    const reservation = openSync(temp, 'wx', 0o600);
+    reserved = true;
+    closeSync(reservation);
     await backup(db.raw, temp);
     const target = new DatabaseSync(temp);
     try {
@@ -92,7 +95,7 @@ export async function exportDatabase(source: string, destination: string): Promi
     };
   } finally {
     db.close();
-    for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    for (const suffix of reserved ? ['', '-wal', '-shm', '-journal'] : []) {
       try {
         unlinkSync(temp + suffix);
       } catch {

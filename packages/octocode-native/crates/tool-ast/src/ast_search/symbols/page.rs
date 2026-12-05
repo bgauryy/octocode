@@ -23,7 +23,7 @@ pub(crate) fn render_page(
     // A page without a snapshot pins nothing: it pages the current outline,
     // as `match` and structureSearch do; only a snapshot that no longer
     // matches is stale.
-    if ast_search_query_symbols::page(q) > 1
+    if ast_search_query_symbols::continues(q)
         && ast_search_query_symbols::snapshot(q).is_some_and(|given| given != set.snapshot)
     {
         return Ok((
@@ -37,7 +37,7 @@ pub(crate) fn render_page(
         ));
     }
     let (skipped, truncated) = (set.skipped, set.truncated);
-    let page = ast_search_query_symbols::page(q).max(1) as usize;
+    let first_page = !ast_search_query_symbols::continues(q);
     let cut = SymbolPage::of(q, set, response_window);
     let unreadable = set.walk_errors.0 > 0;
     let unproven = octocode_tools_shared::test_code::unread_note(&set.test_code_unread);
@@ -57,7 +57,7 @@ pub(crate) fn render_page(
     // What the pass scanned and what its testCode scope left out are facts
     // of the whole pass, stated once, on page 1, as its `skippedPaths` are
     // (below); a later page states its own declarations.
-    if page == 1 {
+    if first_page {
         if let Some(fields) = out.as_object_mut() {
             fields.shift_insert(1, "filesScanned".to_owned(), json!(set.files_scanned));
         }
@@ -93,7 +93,7 @@ pub(crate) fn render_page(
     // page 1; an empty outline leads over it in `note_skipped`. What the
     // exact entries left out is a fact of the whole result, so page 1
     // states it once with its lead.
-    if page == 1
+    if first_page
         && let Some(shown) = set.skipped_paths.as_ref().and_then(|paths| {
             skipped::grouped(
                 paths.entries.iter().cloned(),
@@ -108,15 +108,21 @@ pub(crate) fn render_page(
         &mut out,
         set.kinds_left_out
             .as_ref()
-            .filter(|_| page == 1)
+            .filter(|_| first_page)
             .map(|left_out| left_out.notice(q))
             .into_iter()
             .chain(
                 set.suppressed
                     .as_ref()
-                    .filter(|_| page == 1)
+                    .filter(|_| first_page)
                     .map(Suppressed::notice),
             )
+            .chain((first_page && !set.unmatched_terms.is_empty()).then(|| {
+                format!(
+                    "symbolFilter matched no declaration for: {}.",
+                    set.unmatched_terms.join(", ")
+                )
+            }))
             .chain(octocode_runtime_base::policy::include::parent_glob_warning(
                 &ast_search_query_symbols::include(q),
                 &ast_search_query_symbols::exclude(q).unwrap_or_default(),
@@ -169,8 +175,10 @@ pub(crate) fn render_page(
     // A scan cut resumes once the rows the outline lists first are served:
     // with a depth bound, before the rows below it.
     let expand_scan = expand_scan.filter(|_| cut.ends_listing);
-    attach_symbol_leads(q, set, &mut out, cut.more, expand_scan);
-    if set.declarations.is_empty() && !incomplete {
+    attach_symbol_leads(q, set, &mut out, cut.next, expand_scan);
+    // No declaration and nothing left to outline: empty, a partial outline
+    // too (its reasons say what it missed); a scan its time cut reads on.
+    if set.declarations.is_empty() && !truncated {
         out["status"] = json!("empty");
         octocode_runtime_base::response::result::add_hints(
             &mut out,
@@ -187,8 +195,8 @@ struct SymbolPage {
     range: std::ops::Range<usize>,
     /// Top-level rows the page holds (`limit` counts these).
     top_level: usize,
-    /// Top-level rows are left after the page.
-    more: bool,
+    /// The outline row the next page starts at, while rows are left.
+    next: Option<usize>,
     /// The page ends the rows the outline lists first: all of them, or with
     /// a depth bound, the rows within it.
     ends_listing: bool,
@@ -197,105 +205,78 @@ struct SymbolPage {
 }
 
 impl SymbolPage {
-    /// Top-level rows fitting the response budget, at most `limit`; a page
-    /// past the end is empty.
+    /// The top-level rows from `q`'s row offset that fill the response
+    /// budget, at most `limit` on page 1; each with its members, and with a
+    /// depth bound the rows within it and the rows below it on pages of
+    /// their own. A page past the end is empty.
     fn of(q: &AstSearchQuerySymbols, set: &SymbolSet, response_window: Option<usize>) -> Self {
+        use octocode_runtime_base::response::pages::PageFacts;
         let declarations = &set.declarations;
-        let page = ast_search_query_symbols::page(q).max(1) as usize;
         let budget = octocode_runtime_base::response::page_windows::page_budget(response_window);
-        let paging = octocode_runtime_base::response::page_windows::Paging::of(
-            q.limit
-                .map(|limit| octocode_engine::num::saturating_usize(limit.get())),
-            budget,
-        );
-        // Pages count top-level rows; each carries its members.
-        let (cut, ends_listing) = match set.below {
-            Some(below) => layered(paging, &set.sizes, &set.spans, below, page),
-            None => {
-                let cut =
-                    octocode_runtime_base::response::page_windows::select(paging, &set.sizes, page);
-                let ends = !cut.more;
-                (cut, ends)
-            }
+        let limit = q
+            .limit
+            .map_or(usize::MAX, |limit| {
+                octocode_engine::num::saturating_usize(limit.get())
+            })
+            .max(1);
+        let offset = ast_search_query_symbols::row_offset(q);
+        // The rows within a depth bound end where the rows below it start.
+        let listed = set.below.map_or(set.spans.len(), |below| {
+            set.spans
+                .iter()
+                .take_while(|span| span.start < below.start)
+                .count()
+        });
+        let first = set
+            .spans
+            .iter()
+            .position(|span| span.start >= offset)
+            .filter(|_| offset < declarations.len());
+        let Some(first) = first else {
+            let end = declarations.len();
+            return Self {
+                range: end..end,
+                top_level: 0,
+                next: None,
+                ends_listing: true,
+                pagination: PageFacts::open(end, 0, false)
+                    .with_total(end)
+                    .out_of_range(offset > 0 && offset >= end)
+                    .to_value(),
+            };
         };
-        let range = if cut.range.is_empty() {
-            declarations.len()..declarations.len()
+        let stop = if first < listed {
+            listed
         } else {
-            set.spans[cut.range.start].start..set.spans[cut.range.end - 1].end
+            set.spans.len()
         };
-        // The page's facts count the rows it serves, members included (a
-        // page cuts between top-level rows, never inside one): a stated
-        // total is then the number of rows the walk delivers.
-        let facts = if cut.range.is_empty() {
-            cut.facts
-        } else {
-            let served = octocode_runtime_base::response::pages::PageFacts::open(
-                range.start,
-                range.len(),
-                cut.more,
-            );
-            if cut.facts.to_value().get("total").is_some() {
-                served.with_total(declarations.len())
-            } else {
-                served
+        let mut used = 0usize;
+        let mut last = first;
+        while last < stop {
+            let size = set.sizes[last];
+            if last > first && (last - first >= limit || used.saturating_add(size) > budget) {
+                break;
             }
-        };
+            used = used.saturating_add(size);
+            last += 1;
+        }
+        let range = set.spans[first].start..set.spans[last - 1].end;
+        let more = range.end < declarations.len();
         Self {
+            top_level: last - first,
+            next: more.then_some(range.end),
+            // The rows listed first end with the last row within a depth
+            // bound (the rows below it follow), else with the outline.
+            ends_listing: match set.below {
+                Some(_) => first < listed && last == listed,
+                None => !more,
+            },
+            pagination: PageFacts::open(range.start, range.len(), more)
+                .with_total(declarations.len())
+                .to_value(),
             range,
-            top_level: cut.range.len(),
-            more: cut.more,
-            ends_listing,
-            pagination: facts.to_value(),
         }
     }
-}
-
-/// Page `page` of the top-level rows `sizes` prices, the rows `below` a
-/// depth bound after the rows within it: the rows within it fill their own
-/// pages, then the rows below it fill theirs, so no page holds both; with
-/// whether the page is the last of the rows within it.
-fn layered(
-    paging: octocode_runtime_base::response::page_windows::Paging,
-    sizes: &[usize],
-    spans: &[std::ops::Range<usize>],
-    below: super::depth::Below,
-    page: usize,
-) -> (octocode_runtime_base::response::page_windows::PageCut, bool) {
-    use octocode_runtime_base::response::page_windows::{PageCut, select};
-    use octocode_runtime_base::response::pages::PageFacts;
-    // The spans within the bound: those that start before its first row below.
-    let listed = spans
-        .iter()
-        .take_while(|span| span.start < below.start)
-        .count()
-        .min(sizes.len());
-    let (within, under) = sizes.split_at(listed);
-    let page = page.max(1);
-    let first = select(paging, within, page);
-    let pages = first.pages + select(paging, under, 1).pages;
-    if page <= first.pages {
-        let facts =
-            PageFacts::open(first.range.start, first.range.len(), true).with_total(sizes.len());
-        let cut = PageCut {
-            range: first.range,
-            pages,
-            more: true,
-            facts,
-        };
-        return (cut, page == first.pages);
-    }
-    let rest = select(paging, under, page - first.pages);
-    let range = rest.range.start + listed..rest.range.end + listed;
-    let facts = PageFacts::open(range.start, range.len(), rest.more)
-        .with_total(sizes.len())
-        .out_of_range(page > pages);
-    let cut = PageCut {
-        range,
-        pages,
-        more: rest.more,
-        facts,
-    };
-    (cut, false)
 }
 
 /// The outline's diagnostics plus what its scan cut: a truncated candidate
@@ -345,16 +326,17 @@ fn attach_symbol_leads(
     q: &AstSearchQuerySymbols,
     set: &SymbolSet,
     out: &mut Value,
-    more: bool,
+    next: Option<usize>,
     expand_scan: Option<crate::ast_search::scan_window::ScanWindow>,
 ) {
-    let page = ast_search_query_symbols::page(q).max(1) as usize;
-    if more
+    let first_page = !ast_search_query_symbols::continues(q);
+    // A later page fills the budget: `limit` sized page 1 only.
+    if let Some(next) = next
         && let Some(lead) = octocode_runtime_base::response::collection::continued_page(
             ToolId::AstSearch,
-            octocode_runtime_base::response::result::query_row(q, &[]),
-            "page",
-            page + 1,
+            octocode_runtime_base::response::result::query_row(q, &["limit"]),
+            "rowOffset",
+            next,
             &[("snapshot", json!(set.snapshot))],
         )
     {
@@ -364,7 +346,8 @@ fn attach_symbol_leads(
     if let Some(window) = expand_scan {
         if let Some(scan_offset) = std::num::NonZeroU64::new(u64::from(window.scan_offset)) {
             let expand = AstSearchQuerySymbols {
-                page: std::num::NonZeroU64::MIN,
+                row_offset: None,
+                limit: None,
                 scan_offset: Some(scan_offset),
                 snapshot: set.scan_pin.as_deref().and_then(|pin| pin.parse().ok()),
                 ..q.clone()
@@ -380,7 +363,7 @@ fn attach_symbol_leads(
     // The kinds that declare an exact name lead first; the names an exact
     // entry cut follow, a list past the schema's item bound in
     // `broadenSearch2`, ….
-    if page == 1 {
+    if first_page {
         let broaden = set
             .kinds_left_out
             .iter()
@@ -390,7 +373,7 @@ fn attach_symbol_leads(
             octocode_runtime_base::response::result::place_numbered(out, "broadenSearch", lead);
         }
     }
-    if let Some(lead) = set.text_search.as_ref().filter(|_| page == 1) {
+    if let Some(lead) = set.text_search.as_ref().filter(|_| first_page) {
         out["calls"]["findText"] = lead.clone();
     }
 }

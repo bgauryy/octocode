@@ -186,16 +186,21 @@ pub(super) fn release_commit_lead(artifact: &ArtifactItem) -> Option<Value> {
     )
 }
 
-/// The row's publish day when it is a calendar day (`YYYY-MM-DD`), the
-/// form a history date bound extends to the day's end.
+/// The row's publish day (`YYYY-MM-DD`, of its publish time or the day a
+/// registry states alone), the form a history date bound extends to the
+/// day's end: a commit dated a little past the publish instant still falls
+/// inside it.
 fn publish_day(artifact: &ArtifactItem) -> Option<&str> {
-    artifact.published_at.as_deref().filter(|day| {
-        day.len() == 10
-            && day.bytes().enumerate().all(|(at, byte)| match at {
+    artifact
+        .published_at
+        .as_deref()
+        .and_then(|at| at.get(..10))
+        .filter(|day| {
+            day.bytes().enumerate().all(|(at, byte)| match at {
                 4 | 7 => byte == b'-',
                 _ => byte.is_ascii_digit(),
             })
-    })
+        })
 }
 
 /// What a row whose source is read on the default branch says of it: that

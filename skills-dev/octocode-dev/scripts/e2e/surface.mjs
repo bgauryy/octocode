@@ -205,14 +205,9 @@ export const surfaceCases = [
           'missingConfiguration',
         refused
       );
-      // The key as the repository's scripts read it: process, then the home .env.
-      const { getKey } = await import('@octocodeai/config');
-      const key = getKey('OCTOCODE_TYPESAFE_KEY').value;
-      if (!key)
-        return run.unverified(
-          'clasify preview',
-          'no OCTOCODE_TYPESAFE_KEY in the process or the home .env'
-        );
+      // Preview is local: a synthetic key exercises configuration without
+      // loading the user's home .env or contacting a billing provider.
+      const key = 'synthetic-preview-key';
       const preview = run.cli('clasify', query, {
         env: { ...run.env, OCTOCODE_TYPESAFE_KEY: key },
       }).reply;

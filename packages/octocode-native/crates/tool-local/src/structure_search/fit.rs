@@ -21,34 +21,38 @@ struct Dir {
     first: (usize, usize),
 }
 
-/// Response chars the entries of a page add as the response names them from
-/// the listed path ([`super::publish::named_from_path`]), entry by entry: a
-/// root entry or a directory's lone entry is one string (`dir/entry`), a
-/// directory with several entries one `{dir, files}` group, opened once per
-/// page; a flat listing lists every entry as a string. Exact up to a
+/// Response chars the entries of a page add as the response names them, row
+/// paths ([`super::publish::named_rows`]), entry by entry: a root entry or a
+/// directory's lone entry is one string (`dir/entry`, `dir` its row path), a
+/// directory with several entries one folder group `{"<dir>/": […]}`,
+/// opened once per page; a flat listing lists every entry as a string. Exact up to a
 /// constant, which the measured skeleton carries.
 #[derive(Default)]
-struct Priced<'a> {
+struct Priced {
     flat: bool,
+    /// The listed path as rows name it: what each entry's directory is below.
+    prefix: String,
     total: usize,
-    dirs: HashMap<&'a str, Dir>,
+    dirs: HashMap<String, Dir>,
 }
 
-impl<'a> Priced<'a> {
-    fn add(&mut self, dir: &'a str, entry: &str) {
+impl Priced {
+    fn add(&mut self, dir: &str, entry: &str) {
+        let dir = super::group_dir(&self.prefix, dir);
+        let root = matches!(dir.as_str(), "" | ".");
         let lone = || {
-            if dir.is_empty() {
+            if root {
                 item(entry)
             } else {
                 item(&format!("{dir}/{entry}"))
             }
         };
-        if self.flat || dir.is_empty() {
+        if self.flat || root {
             self.total += lone();
             return;
         }
         let member = item(entry);
-        match self.dirs.get_mut(dir) {
+        match self.dirs.get_mut(&dir) {
             None => {
                 let lone = lone();
                 self.total += lone;
@@ -65,7 +69,7 @@ impl<'a> Priced<'a> {
                     // The lone string becomes a group of two: its header
                     // (whose comma the members' carry) and both members.
                     self.total = self.total - group.first.1
-                        + octocode_runtime_base::response::groups::header_chars(dir)
+                        + octocode_runtime_base::response::groups::folder_header_chars(&dir)
                         - 1
                         + group.first.0;
                 }
@@ -77,10 +81,12 @@ impl<'a> Priced<'a> {
 }
 
 /// The entries' cost of each page length: `costs[n]` for the first `n`,
-/// one less than the `files` array the response names them in.
-pub(super) fn costs(entries: &[(String, String)], flat: bool) -> Vec<usize> {
+/// one less than the `files` array the response names them in. `prefix` is
+/// the listed path as rows name it.
+pub(super) fn costs(entries: &[(String, String)], prefix: &str, flat: bool) -> Vec<usize> {
     let mut priced = Priced {
         flat,
+        prefix: prefix.to_owned(),
         ..Priced::default()
     };
     let mut costs = Vec::with_capacity(entries.len() + 1);
@@ -94,12 +100,15 @@ pub(super) fn costs(entries: &[(String, String)], flat: bool) -> Vec<usize> {
 
 /// Rows from the page's start that may fit `window`: through the first one
 /// past it when each is priced at the least its entry can cost (its text
-/// before the details a page reads, one string). The page lists fewer; one
-/// more than it can hold lets the fit see that the next does not fit.
+/// before the details a page reads, one string, without the time a page
+/// states once when its rows share it, `rows::shared_time`). The page lists
+/// fewer; one more than it can hold lets the fit see that the next does not
+/// fit.
 pub(super) fn candidates(rows: &[Row], view: StructureSearchView, window: usize) -> usize {
     let mut used = 0usize;
     for (at, row) in rows.iter().enumerate() {
-        used = used.saturating_add(item(row.shown_as(view)));
+        let least = super::rows::without_time(row.shown_as(view), &row.time());
+        used = used.saturating_add(item(&least));
         if used > window {
             return at + 1;
         }
@@ -117,7 +126,7 @@ pub(super) fn candidates(rows: &[Row], view: StructureSearchView, window: usize)
 /// even where a shorter page, which continues, would not fit.
 pub(super) fn rows_within(
     entries: &[(String, String)],
-    (flat, rest): (bool, bool),
+    (prefix, flat, rest): (&str, bool, bool),
     window: usize,
     mut measure: impl FnMut(usize) -> Result<usize, ToolError>,
 ) -> Result<usize, ToolError> {
@@ -127,7 +136,7 @@ pub(super) fn rows_within(
     if rest && measure(entries.len())? <= window {
         return Ok(entries.len());
     }
-    let costs = costs(entries, flat);
+    let costs = costs(entries, prefix, flat);
     // The most rows whose entries fit beside a skeleton of `skeleton` chars.
     let most = |skeleton: usize, below: usize| {
         (1..=below)

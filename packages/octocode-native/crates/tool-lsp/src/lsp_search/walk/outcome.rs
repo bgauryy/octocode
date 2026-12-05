@@ -156,6 +156,21 @@ pub(in crate::lsp_search) fn mark_truncation(
         .iter()
         .map(|resume| resume_query(query, resume, &mut sources))
         .collect::<Vec<Option<LspSearchQuery>>>();
+    // The `next` key that resumes each parent: `continueWalk`,
+    // `continueWalk2`, … over the parents that can be resumed, in order.
+    let mut resumable = 0;
+    let keys = queries
+        .iter()
+        .map(|query| {
+            query.as_ref().map(|_| {
+                resumable += 1;
+                match resumable {
+                    1 => "continueWalk".to_owned(),
+                    n => format!("continueWalk{n}"),
+                }
+            })
+        })
+        .collect::<Vec<_>>();
     let unanchored = queries.iter().filter(|query| query.is_none()).count();
     let queries =
         (unanchored < queries.len()).then(|| queries.into_iter().flatten().collect::<Vec<_>>());
@@ -173,15 +188,26 @@ pub(in crate::lsp_search) fn mark_truncation(
             )],
         );
     }
-    let limits = limit_warnings(walks, resumes.len(), listed);
+    // The walk's limits are its own: said on its first page; a later page
+    // keeps their reasons.
+    let first_page = lsp_search_query::page(query).unwrap_or(1) <= 1;
+    let limits = limit_warnings(walks, resumes.len(), listed)
+        .into_iter()
+        .map(|(reason, warning)| (reason, first_page.then_some(warning)))
+        .collect::<Vec<_>>();
     if last_page {
-        // Every unexpanded or capped parent is listed and resumable.
+        // Every unexpanded or capped parent is listed, each with the `next`
+        // key that resumes it.
         row["unexpandedParents"] = json!(
             resumes
                 .iter()
-                .map(|resume| {
+                .zip(&keys)
+                .map(|(resume, key)| {
                     let mut parent = public_via(&resume.node);
                     parent["remainingDepth"] = json!(resume.depth);
+                    if let Some(key) = key {
+                        parent["resume"] = json!(key);
+                    }
                     parent
                 })
                 .collect::<Vec<_>>()
@@ -190,7 +216,11 @@ pub(in crate::lsp_search) fn mark_truncation(
     match queries {
         Some(queries) => {
             for (reason, warning) in limits {
-                octocode_runtime_base::response::paging::mark_partial(row, reason, &[warning]);
+                octocode_runtime_base::response::paging::mark_partial(
+                    row,
+                    reason,
+                    &warning.into_iter().collect::<Vec<_>>(),
+                );
             }
             if !last_page {
                 return;
@@ -217,7 +247,11 @@ pub(in crate::lsp_search) fn mark_truncation(
         }
         None => {
             for (reason, warning) in limits {
-                octocode_runtime_base::response::paging::terminal_limit(row, reason, &[warning]);
+                octocode_runtime_base::response::paging::terminal_limit(
+                    row,
+                    reason,
+                    &warning.into_iter().collect::<Vec<_>>(),
+                );
             }
         }
     }

@@ -14,6 +14,7 @@ use serde_json::Value;
 
 mod hits;
 mod lines;
+mod tags;
 pub use hits::{hit_row, hit_rows, hit_text, tag_group_units};
 pub use lines::{outline_lines, outline_row, rows_of_lines};
 

@@ -16,20 +16,9 @@ pub(crate) const GROUP_KIND: &str = "declarations";
 /// page, which no answer could narrow.
 const PAGE_SHARE: usize = 4;
 
-/// How large a merged page grows.
-#[derive(Clone, Copy)]
-pub(crate) enum Pages {
-    /// A share of the grain ([`PAGE_SHARE`]): a plan read one page at a
-    /// time, whose answers point into the file.
-    Share,
-    /// The whole grain: every page is judged at once and the grain is what
-    /// one request holds, so a smaller page is only another request.
-    Grain,
-}
-
 /// [`visit`], with consecutive byte-contiguous sections merged while their
-/// combined target stays within the `pages` size (a section already larger
-/// stays alone). A merged page keeps the first member's supporting context
+/// combined target stays within a page, [`PAGE_SHARE`] of the grain (a
+/// section already larger stays alone). A merged page keeps the first member's supporting context
 /// and covers exactly its members' bytes, so every selected byte still
 /// belongs to exactly one target.
 pub(crate) fn visit_grouped<E>(
@@ -37,14 +26,10 @@ pub(crate) fn visit_grouped<E>(
     path: &Path,
     selected: &[Range<usize>],
     target_chars: usize,
-    pages: Pages,
     mut emit: impl FnMut(Section) -> Result<bool, E>,
 ) -> Result<bool, E> {
     let mut pending: Option<Group> = None;
-    let page_chars = match pages {
-        Pages::Share => target_chars / PAGE_SHARE,
-        Pages::Grain => target_chars,
-    };
+    let page_chars = target_chars / PAGE_SHARE;
     let complete = visit(source, path, selected, target_chars, |section| {
         let chars = source
             .get(section.target.clone())

@@ -6,7 +6,9 @@
 //!
 //! A pattern names a format, never a guess: no rule judges a value by its
 //! length, entropy or look. The one name-led slice is `labelled_values`: a
-//! key that says it holds a password, secret or token, assigned a literal.
+//! key that says it holds a password, secret or token, assigned a literal
+//! that is no version or dependency specifier (a package name may end in a
+//! label: `"jsonwebtoken": "^9.0.2"` holds no token).
 //! A match redacts its `secret` capture group (or `secret_…`, one per branch
 //! of an alternation) when it has one, else the whole match: an assignment
 //! keeps its name, quotes and operator. A match whose `template` group took
@@ -110,6 +112,12 @@ pub(crate) struct SecretPattern {
     pub name: &'static str,
     pub regex: &'static str,
 }
+
+/// The grammar of versions and dependency specifiers a labelled rule takes
+/// as a value that hides nothing, for the tests that compare the rules with
+/// and without it.
+#[cfg(test)]
+pub(crate) const VERSION_OR_SPECIFIER: &str = labelled_values::VERSION_OR_SPECIFIER;
 
 /// Secret patterns in evaluation order; a pattern's index is its identity.
 pub(crate) static PATTERNS: &[SecretPattern] = &join::<PATTERN_COUNT>(&SLICES);

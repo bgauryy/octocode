@@ -231,12 +231,26 @@ fn names_are_charged_as_the_declarations_the_reply_delivers() {
         "{delivered}"
     );
     let rows = octocode_runtime_base::response::symbol_outline::hit_rows(sent_rows).expect("hits");
+    // A row names a declaration by index, or (a hit on the line its
+    // declaration opens on) by that line, which the declaration row states.
+    let opening = listed
+        .iter()
+        .filter_map(|entry| {
+            octocode_runtime_base::response::numbered::span_row(entry.as_str()?)
+                .map(|(line, _, _)| line)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
     let keys = rows
         .iter()
         .flat_map(|row| {
+            let opens = row.get("declaration").is_none()
+                && row["line"]
+                    .as_u64()
+                    .is_some_and(|line| opening.contains(&line));
             ["enclosing", "declaration"]
                 .into_iter()
                 .filter(|key| row.get(*key).is_some())
+                .chain(opens.then_some("declaration"))
         })
         .collect::<Vec<_>>();
     assert_eq!(keys.len(), names.len(), "{delivered}");

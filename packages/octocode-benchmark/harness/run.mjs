@@ -2,11 +2,15 @@
 // Runs a round: one fresh host session per pass, question and arm, as the round manifest describes.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
   HarnessError, checkPins, cli, fill, isMain, loadManifest, parseArgs, passPath, pool, questionText, questions, realGh, removeTree,
   removeTreeAndEmptyParents, runChild, runName, runPath, sessionEnv, stopSessionProcesses, wrapperBin,
 } from './lib.mjs';
+
+// The one test of a dev-profile build's bytes, shared with binary staging.
+const { isDebugBuild } = createRequire(import.meta.url)('../../octocode-native/scripts/stage-binary.cjs');
 
 const HELP = `Usage: node packages/octocode-benchmark/harness/run.mjs <round manifest> [options]
 
@@ -131,9 +135,42 @@ async function runOne(manifest, task, context, { out = runPath(manifest, task.pa
   const { result: answer = '', ...rest } = result ?? {};
   fs.writeFileSync(path.join(out, 'answer.md'), answer ?? '');
   const arm = manifest.arms[task.arm];
-  const record = { rc: ran.code, wall_s: wall, started: started / 1000, pass: task.pass, arm: task.arm, pin: arm.pin === undefined ? undefined : manifest.pins[arm.pin], home, result: rest, ...(later.length ? { laterResults: later } : {}) };
+  // A debug pin's wall time is pessimistic: the record says so beside it.
+  const profile = context.profiles?.[task.arm];
+  const timing = profile ? { profile, ...(profile === 'debug' ? { timingComparable: false } : {}) } : {};
+  const record = { rc: ran.code, wall_s: wall, ...timing, started: started / 1000, pass: task.pass, arm: task.arm, pin: arm.pin === undefined ? undefined : manifest.pins[arm.pin], home, result: rest, ...(later.length ? { laterResults: later } : {}) };
   fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(record));
   return { task, ok: ran.code === 0 && Boolean(result), status: `rc=${ran.code} wall=${wall}s turns=${result?.num_turns} cost=${result?.total_cost_usd}` };
+}
+
+/**
+ * A pinned binary's `--version` line and its build profile: `--version --json` names it
+ * (`"profile": "debug"` for a `build:dev` build). A pin from before that prints its text line there
+ * too, and is told by its bytes, as staging tells a dev build (`isDebugBuild`).
+ */
+export function pinVersion(pin) {
+  const ran = spawnSync(pin, ['--version'], { encoding: 'utf8' });
+  if (ran.error || ran.status !== 0) throw new HarnessError(`${pin} --version failed: ${ran.error?.message ?? ran.stderr}`);
+  const text = ran.stdout.trim();
+  let profile;
+  try {
+    profile = JSON.parse(spawnSync(pin, ['--version', '--json'], { encoding: 'utf8' }).stdout).profile;
+  } catch {
+    profile = undefined;
+  }
+  if (profile !== 'debug' && profile !== 'release') profile = isDebugBuild(fs.readFileSync(pin)) ? 'debug' : 'release';
+  return { text, profile };
+}
+
+/**
+ * The line a round prints when an arm's pin is a debug build: its wall times are pessimistic
+ * (unoptimized code), so timing columns are not comparable to a release arm's; tokens and
+ * answers are unaffected. `undefined` when every pin is a release build.
+ */
+export function timingNote(profiles) {
+  const debug = Object.entries(profiles).filter(([, profile]) => profile === 'debug').map(([arm]) => arm);
+  if (!debug.length) return undefined;
+  return `timing not comparable: ${debug.join(', ')} ${debug.length > 1 ? 'run debug builds' : 'runs a debug build'} (wall times pessimistic; tokens and answers unaffected)`;
 }
 
 /** Checks everything a round depends on before the first session; throws on the first failure. */
@@ -156,6 +193,7 @@ export function preflight(manifest, tasks, host) {
   const token = spawnSync(ghReal, ['auth', 'token'], { encoding: 'utf8' });
   if (token.status !== 0 || !token.stdout.trim()) throw new HarnessError(`"${ghReal} auth token" returned no token: run gh auth login`);
   const versions = { host: version.stdout.trim(), gh: spawnSync(ghReal, ['--version'], { encoding: 'utf8' }).stdout.split('\n')[0] };
+  const profiles = {};
   for (const arm of arms) {
     if (arm.kind !== 'mcp') continue;
     const pin = arm.pin === undefined ? undefined : manifest.pins[arm.pin].path;
@@ -164,12 +202,17 @@ export function preflight(manifest, tasks, host) {
       if (path.isAbsolute(arg) && !fs.existsSync(arg)) throw new HarnessError(`arm "${arm.name}": ${arg} does not exist (build or install it first)`);
     }
     if (pin) {
-      const ran = spawnSync(pin, ['--version'], { encoding: 'utf8' });
-      if (ran.status !== 0) throw new HarnessError(`arm "${arm.name}": ${pin} --version failed: ${ran.error?.message ?? ran.stderr}`);
-      versions[arm.name] = `${ran.stdout.trim()} sha256 ${manifest.pins[arm.pin].sha256}`;
+      let ran;
+      try {
+        ran = pinVersion(pin);
+      } catch (error) {
+        throw new HarnessError(`arm "${arm.name}": ${error.message}`);
+      }
+      versions[arm.name] = `${ran.text} (${ran.profile}) sha256 ${manifest.pins[arm.pin].sha256}`;
+      profiles[arm.name] = ran.profile;
     }
   }
-  return { ghReal, token: token.stdout.trim(), versions };
+  return { ghReal, token: token.stdout.trim(), versions, profiles };
 }
 
 export async function main(argv) {
@@ -183,23 +226,26 @@ export async function main(argv) {
   const tasks = plan(manifest, { pass, only: options.only && new Set(options.only.split(',')), arms: options.arms && new Set(options.arms.split(',')) });
   if (!tasks.length) throw new HarnessError('the selection matches no run');
   const host = manifest.host;
-  const { ghReal, token, versions } = preflight(manifest, tasks, host);
+  const { ghReal, token, versions, profiles } = preflight(manifest, tasks, host);
   console.log(`preflight ok: ${JSON.stringify(versions)}`);
+  // A debug pin's run is still made: its tokens and answers stand; only its timing is marked.
+  const note = timingNote(profiles);
+  if (note) console.log(note);
   if (options['dry-run']) {
     for (const task of tasks) console.log(`pass ${task.pass} ${task.name}`);
     console.log(`${tasks.length} runs, ${jobs} at a time; no session started`);
     return 0;
   }
-  return (await runAll(manifest, tasks, { host, token, ghReal, jobs })) ? 1 : 0;
+  return (await runAll(manifest, tasks, { host, token, ghReal, jobs, profiles })) ? 1 : 0;
 }
 
 /** Runs `tasks` in order, `jobs` at a time; returns how many produced no result. */
-export async function runAll(manifest, tasks, { host, token, ghReal, jobs, log = console.log }) {
+export async function runAll(manifest, tasks, { host, token, ghReal, jobs, profiles = {}, log = console.log }) {
   const ghBin = wrapperBin(manifest);
   let failed = 0;
   try {
-    if (manifest.warmup) await warmUp(manifest, tasks, { host, token, ghReal, ghBin }, log);
-    await pool(tasks, jobs, task => runOne(manifest, task, { host, token, ghReal, ghBin }), ({ task, status, ok }) => {
+    if (manifest.warmup) await warmUp(manifest, tasks, { host, token, ghReal, ghBin, profiles }, log);
+    await pool(tasks, jobs, task => runOne(manifest, task, { host, token, ghReal, ghBin, profiles }), ({ task, status, ok }) => {
       if (!ok) failed += 1;
       const line = `pass ${task.pass} ${task.name} ${status}`;
       log(line);

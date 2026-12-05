@@ -579,7 +579,6 @@ SubscriptionRemovedData: SubscriptionRemovedData
 AttachmentCreatedData: AttachmentUpdatedData
 AttachmentUpdatedData: AttachmentUpdatedData
 DeliveryCreatedData: DeliveryAcknowledgedData
-DeliveryClaimedData: DeliveryClaimedData
 DeliveryAcknowledgedData: DeliveryAcknowledgedData
 DispatchStagedData: DispatchReadyData
 DispatchSubmittedData: DispatchReadyData
@@ -603,7 +602,7 @@ export interface JoinInput {
  */
 name: string
 /**
- * Your provider/host label; preserve it in caller metadata on each tool call.
+ * Your provider/host label; any supplied caller metadata must match this binding.
  */
 vendor: string
 /**
@@ -2377,14 +2376,6 @@ messageId: number
 }
 /**
  * This interface was referenced by `CatalogTypes`'s JSON-Schema
- * via the `definition` "DeliveryClaimedData".
- */
-export interface DeliveryClaimedData {
-messageId: number
-owner: string
-}
-/**
- * This interface was referenced by `CatalogTypes`'s JSON-Schema
  * via the `definition` "dispatchData".
  *
  * This interface was referenced by `CatalogTypes`'s JSON-Schema
@@ -2669,7 +2660,6 @@ export interface RecordData {
   'attachment.created': CatalogTypes['AttachmentCreatedData'];
   'attachment.updated': CatalogTypes['AttachmentUpdatedData'];
   'delivery.created': CatalogTypes['DeliveryCreatedData'];
-  'delivery.claimed': CatalogTypes['DeliveryClaimedData'];
   'delivery.acknowledged': CatalogTypes['DeliveryAcknowledgedData'];
   'dispatch.staged': CatalogTypes['DispatchStagedData'];
   'dispatch.submitted': CatalogTypes['DispatchSubmittedData'];

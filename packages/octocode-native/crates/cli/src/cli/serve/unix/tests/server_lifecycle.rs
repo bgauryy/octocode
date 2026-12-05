@@ -280,6 +280,54 @@ async fn a_stopped_server_finishes_the_calls_it_took() {
     shut_down(&daemon).await;
 }
 
+/// A server whose socket file is gone, or replaced by another file, can
+/// never be asked again: no client reaches it. It leaves at its next check,
+/// as on a stop request, even with a call in flight (which finishes), and
+/// does not live out its idle expiry holding its language servers. A
+/// replacing file is not removed on the way out.
+#[tokio::test]
+async fn a_server_whose_socket_is_gone_or_replaced_leaves() {
+    for replaced in [false, true] {
+        let fixture = Fixture::new();
+        let slow = fixture.slow_dir();
+        let socket = fixture.home.path().join("serve-lost.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        let daemon = std::rc::Rc::new(Daemon::with_build(socket.clone(), slow_build));
+        let left = std::rc::Rc::new(std::cell::Cell::new(false));
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (server_daemon, server_left) =
+                    (std::rc::Rc::clone(&daemon), std::rc::Rc::clone(&left));
+                let server = tokio::task::spawn_local(async move {
+                    serve_on(listener, &server_daemon, Duration::from_millis(300), || {
+                        server_left.set(true);
+                    })
+                    .await;
+                });
+                let input =
+                    json_fixture(r#"{"queries": [{"matchString": ["alpha"], "path": "."}]}"#);
+                let (taken, ()) = tokio::join!(
+                    fixture.ask(&socket, &slow, "localSearch", &input, true),
+                    async {
+                        // A call in flight keeps an idle server running.
+                        until("started the slow build", || slow_builds(&slow) == 1).await;
+                        std::fs::remove_file(&socket).expect("unlink the socket");
+                        if replaced {
+                            std::fs::write(&socket, "another file\n").expect("replace");
+                        }
+                        until("left once its socket was gone", || left.get()).await;
+                        finish_slow_builds(&slow);
+                    },
+                );
+                assert_eq!(taken.expect("taken call").printed.exit, 0);
+                server.await.expect("server");
+            })
+            .await;
+        shut_down(&daemon).await;
+        assert_eq!(socket.exists(), replaced, "replaced: {replaced}");
+    }
+}
+
 #[tokio::test]
 async fn drain_acknowledgement_is_sent_only_after_shutdown() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

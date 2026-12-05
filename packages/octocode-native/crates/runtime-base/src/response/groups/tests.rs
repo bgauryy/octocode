@@ -132,3 +132,38 @@ fn a_path_splits_into_its_directory_and_name_and_back() {
     }
     assert_eq!(split("README.md"), (".", "README.md"));
 }
+
+/// A files or count view's rows state each file as one entry string,
+/// `"<path> (<count>[, terms A|B][, lines A|B])"`, a group's entries named
+/// in it: one shape for every count view, flat or grouped. A row with a
+/// field the string cannot state stays an object; every string reads back.
+#[test]
+fn count_view_rows_are_entry_strings() {
+    let rows = json!([
+        {"dir": "src/core", "files": [{"name": "a.rs", "matchCount": 4}, {"name": "b.rs", "matchCount": 2, "termCounts": [1, 1]}]},
+        {"path": "src/main.rs", "matchedLines": [3, 9]},
+        {"path": "docs/x.md"},
+        {"path": "a.rs", "score": 1.5}
+    ]);
+    let mut data = json!({"files": rows});
+    summary_strings(data["files"].as_array_mut().expect("files"));
+    assert_eq!(
+        data["files"],
+        json!([
+            {"dir": "src/core", "files": ["a.rs (4)", "b.rs (2, terms 1|1)"]},
+            "src/main.rs (lines 3|9)",
+            "docs/x.md",
+            {"path": "a.rs", "score": 1.5}
+        ])
+    );
+    let read = rows_of_summaries(&data["files"].as_array().expect("files")[..3]);
+    assert_eq!(
+        read,
+        vec![
+            json!({"path": "src/core/a.rs", "matchCount": 4}),
+            json!({"path": "src/core/b.rs", "matchCount": 2, "termCounts": [1, 1]}),
+            json!({"path": "src/main.rs", "matchedLines": [3, 9]}),
+            json!({"path": "docs/x.md"}),
+        ]
+    );
+}

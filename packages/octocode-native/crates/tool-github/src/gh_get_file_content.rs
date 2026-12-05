@@ -57,8 +57,11 @@ pub struct GhGetFileContentFile {
     /// are that file's, judged by its name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub symlink_target: Option<String>,
+    /// The `matchString` entries, as written, that matched nothing while
+    /// others matched (first page only). A read no entry matched states it
+    /// by its `empty` status alone.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub match_not_found: Option<bool>,
+    pub match_not_found: Option<Vec<String>>,
     #[serde(
         flatten,
         serialize_with = "octocode_runtime_base::response::result::serialize_calls"

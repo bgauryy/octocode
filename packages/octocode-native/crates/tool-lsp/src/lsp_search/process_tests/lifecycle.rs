@@ -98,7 +98,9 @@ fn initial_indexing_returns_partial_then_retries_on_the_same_server() {
             .is_some_and(|reason| reason.contains("still indexing")),
         "{first}"
     );
-    assert_eq!(first["lsp"]["serverAvailable"], true, "{first}");
+    // A server answered (level server, not stated): no flag repeats it.
+    assert!(first["lsp"].get("serverAvailable").is_none(), "{first}");
+    assert!(first["lsp"].get("level").is_none(), "{first}");
     // The server is not ready: the row names the one still indexing.
     assert_eq!(
         first["lsp"]["receipt"],
@@ -294,6 +296,16 @@ fn prewarm_frees_its_key_when_the_file_is_not_opened() {
             crate::lsp_search::prewarm::warm(&pool, config.clone(), file(root.join("a.ts"))).await
         );
         assert_eq!(pool.len(), 1, "every warm reused one pooled server");
+        let warmed = pool
+            .started(&config)
+            .await
+            .expect("pool key")
+            .expect("the warmed server");
+        assert_eq!(
+            warmed.launch(),
+            octocode_lsp::client::Launch::Prewarm,
+            "a prewarm start downloads nothing"
+        );
         pool.clear_all().await;
     });
 }

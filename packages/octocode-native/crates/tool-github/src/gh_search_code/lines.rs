@@ -1,7 +1,7 @@
 //! Line-anchored hits for repo-scoped code searches. GitHub's code index
 //! returns at most a few unnumbered fragments per file, so every file of the
 //! page is read (core API quota) and its keyword
-//! lines are listed as `"<line>\t<text>"` (the numbered-line form), the way
+//! lines are listed as numbered rows (`"<line>:<text>"`), the way
 //! `grep -n` would: every line holding any requested keyword.
 use crate::gh_search_code::Withholds;
 use crate::gh_shared::text::file_text;
@@ -56,8 +56,21 @@ pub(super) struct Subsets {
     /// of these ([`super::cut::Ranked`]).
     pub(super) partial: Vec<u32>,
     /// The listed lines too long for a byte page: `lines` lists windows of
-    /// each ([`blob::line_windows`]), and the row's read reads each whole.
-    pub(super) windowed: Vec<u32>,
+    /// each ([`blob::line_windows`]), and the row's read reads each on from
+    /// its first window.
+    pub(super) windowed: Vec<Windowed>,
+}
+
+/// A listed line too long for a byte page ([`Subsets::windowed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Windowed {
+    /// Its 1-based number.
+    pub(super) line: u32,
+    /// The byte of the line its first window starts at, when the listed
+    /// text is the file's own bytes (no redaction, a UTF-8 body): the read of
+    /// the line starts there (a read of one line's range counts its bytes
+    /// from the line's start). `None`: it starts at the line.
+    pub(super) from: Option<u64>,
 }
 
 /// One file's hits at a resolved commit.
@@ -211,7 +224,7 @@ pub(super) fn read_bound(context: &RequestContext) -> RequestContext {
     bounded
 }
 
-/// [`scan`] of each `(bytes, path)`, in order, on scoped threads within the
+/// [`scan_terms`] of each `(bytes, path)`, in order, on scoped threads within the
 /// process's scan budget ([`SCANS`]). A scan that panics leaves its file
 /// `Unavailable` (its index fragments stay) rather than failing the row.
 fn scan_all(
@@ -354,7 +367,16 @@ pub(super) fn scan_terms(
     else {
         return FileHits::Unavailable;
     };
+    // Where the text's bytes sit in the file: its own bytes when it borrows
+    // them (a BOM aside), else unknown (a decoded body).
+    let base = match &text {
+        std::borrow::Cow::Borrowed(own) => {
+            (own.as_ptr() as usize).checked_sub(bytes.as_ptr() as usize)
+        }
+        std::borrow::Cow::Owned(_) => None,
+    };
     let mut blob = Blob {
+        base,
         raw: &raw,
         lowered,
         clean: sealed.text.lines().collect(),

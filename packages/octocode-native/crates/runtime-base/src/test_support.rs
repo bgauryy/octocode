@@ -194,6 +194,10 @@ fn validate_test_input(
 fn publish_for_assertion(tool: &str, output: &Value) -> Value {
     let mut output = output.clone();
     crate::response::workflow_lead::drop_marks(&mut output);
+    // A listing's groups as the response stage publishes them.
+    if let Some(tool) = ToolId::from_name(tool) {
+        crate::response::hoist::folder_groups(tool, &mut output);
+    }
     crate::response::pages::publish_rows(&mut output);
     if checks::leads(&output)
         .iter()

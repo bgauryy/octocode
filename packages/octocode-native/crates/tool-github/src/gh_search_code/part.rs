@@ -7,7 +7,7 @@ use super::cut::{Cut, MAX_RANGES, Ranked, Unlisted, holds_every};
 use super::leads::unlisted_read;
 use super::lines::{FileHits, Window};
 use super::page_facts::reads_per_call;
-use super::{CODE_ROW_ID, GhSearchCodeQuery, Withholds};
+use super::{GhSearchCodeQuery, Withholds};
 use crate::gh_shared::{field_names, pick_rows};
 use octocode_engine::json_size::utf16_units;
 use octocode_github::{FILES_PER_REQUEST, GitHubProvider, ProviderError, RequestContext};
@@ -258,15 +258,21 @@ fn share(measured: &[(Measured, Runs)], rows: usize, room: Room, total: usize) -
 
 /// What a page with a cut row states besides its rows: that it is partial
 /// for the hit lines it leaves to reads (`hitLinesNotListed`), the most
-/// [`super::page_facts::disclose_completeness`] adds for them.
+/// [`super::page_facts::disclose_completeness`] adds for them, as the
+/// response stage publishes it (its `partialReasons` say the page is
+/// partial, so no `isPartial` stands beside them): the page's own fields
+/// measured with the mark and without it.
 fn cut_page_chars() -> usize {
-    let mut page = json!({});
+    let published =
+        |page: &Value| octocode_runtime_base::response::read_share::published_chars(page).row;
+    let bare = json!({"files": []});
+    let mut page = bare.clone();
     octocode_runtime_base::response::paging::mark_partial(
         &mut page,
         octocode_runtime_base::response::paging::PartialReason::HitLinesNotListed,
         &[],
     );
-    utf16_units(&page).unwrap_or(0)
+    published(&page).saturating_sub(published(&bare))
 }
 
 /// What listing a measured row cut to `count` of its hits saves, for each
@@ -295,7 +301,6 @@ impl Runs {
             matched,
             subsets,
             best,
-            total,
             line_count,
             declared,
             ..
@@ -316,11 +321,10 @@ impl Runs {
         if unlisted_read(query, row, sha, &Unlisted::widest(count)).is_none() {
             return none;
         }
-        // Each listed entry; and every hit's number, which a whole row
-        // states in `matchedLines` only beside context, and a cut row always
-        // ([`shape_files`]).
+        // Each listed entry; and the number of each hit a cut leaves out,
+        // which a cut row states in `matchedLines` ([`shape_files`]): a
+        // listed hit states its number by its `:` mark, as a whole row's do.
         let entries = prefix(lines.iter().map(|line| utf16_units(line).unwrap_or(0) + 1));
-        let numbered_hits = lines.len() > matched.len();
         let numbers = matched
             .iter()
             .map(|hit| {
@@ -328,17 +332,9 @@ impl Runs {
                     usize::try_from(*hit).unwrap_or(usize::MAX),
                 ) + 1
             })
-            .sum::<usize>();
-        let (whole_numbers, cut_numbers) = if numbered_hits {
-            (numbers, numbers)
-        } else {
-            // The last number has no comma after it.
-            (0, numbers.saturating_sub(1) + MATCHED_LINES_CHARS)
-        };
-        // Its read rides a `readHits` call the page prices once for every
-        // cut row it holds ([`share`], [`Used::fitted`]).
-        let added =
-            MATCH_COUNT_CHARS + octocode_engine::json_size::decimal_digits(*total) + cut_numbers;
+            .collect::<Vec<_>>();
+        let all_numbers = numbers.iter().sum::<usize>();
+        let whole_numbers = 0;
         // What a cut keeps of the row's `declarations` ([`Cut::apply`]):
         // each entry one of its hits states, once. One several hits state (a
         // section) leaves with the last of them, so every cut is priced by
@@ -416,6 +412,18 @@ impl Runs {
                         }
                     })
                     .sum::<usize>();
+                // The numbers of the hits the cut leaves out (the last has
+                // no comma after it). Its read rides a `readHits` call the
+                // page prices once for every cut row it holds ([`share`],
+                // [`Used::fitted`]).
+                let listed_numbers = segments
+                    .iter()
+                    .flat_map(|run| numbers[run.clone()].iter())
+                    .sum::<usize>();
+                let added = match all_numbers.saturating_sub(listed_numbers) {
+                    0 => 0,
+                    left => left - 1 + MATCHED_LINES_CHARS,
+                };
                 let kept = kept_lines + kept_declarations;
                 let saved = (all_entries + whole_numbers + all_declarations)
                     .saturating_sub(kept)
@@ -459,12 +467,8 @@ fn declaration_chars(declared: &super::lines::Declared, named: bool) -> usize {
         .map_or(0, |line| utf16_units(line).unwrap_or(0) + 1)
 }
 
-/// `"matchCount":` and the comma before it: what a cut row adds besides its
-/// count's digits.
-const MATCH_COUNT_CHARS: usize = r#","matchCount":"#.len();
-
-/// `"matchedLines":[]` and the comma before it: what a cut row without
-/// context adds besides its hits' numbers.
+/// `"matchedLines":[]` and the comma before it: what a cut row adds besides
+/// the numbers of the hits it leaves out.
 const MATCHED_LINES_CHARS: usize = r#","matchedLines":[]"#.len();
 
 /// Every executable source or hit read is published as a handle of this
@@ -658,7 +662,8 @@ fn row_chars(
     };
     let reads = shape_files(&mut rows, query, withholds, Some(resolution));
     let mut page = json!({ "files": rows });
-    pick_rows(&mut page, "files", CODE_ROW_ID, &field_names(&query.fields));
+    let fields = field_names(&query.fields);
+    pick_rows(&mut page, "files", &super::row_id(&fields), &fields);
     let leads = read_sizes.add(reads.hits.len());
     let full = utf16_units(&page["files"][0]).unwrap_or(0) + 1 + leads;
     let mut data = Map::new();

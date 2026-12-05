@@ -376,7 +376,7 @@ test('folded edges keep every witness line, the strongest confidence and test-on
       to: 'b#g',
       line: 3,
       confidence: 'high',
-      detail: 'import',
+      via: 'import',
       test: false,
     },
     {

@@ -392,10 +392,8 @@ async fn an_unpublished_version_a_record_lists_is_affected() {
         assert_eq!(row["versionListed"], false, "{row}");
         // OSV's match at the version, not every record of the name.
         let ids = json!(
-            row["advisories"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            crate::security_check::summary::advisory_rows(&row["advisories"])
+                .iter()
                 .map(|advisory| advisory["id"].clone())
                 .collect::<Vec<_>>()
         );
@@ -515,7 +513,8 @@ async fn a_go_rows_fixes_are_spelled_with_the_v_of_its_version() {
     )
     .await
     .expect("row");
-    let fixed = &data["advisories"][0]["fixedIn"];
+    let listed = crate::security_check::summary::advisory_rows(&data["advisories"]);
+    let fixed = &listed[0]["fixedIn"];
     assert_eq!(fixed, &json!([data["upgradeTo"].clone()]), "{data}");
     assert!(
         data["upgradeTo"]
@@ -712,10 +711,16 @@ async fn the_answer_takes_no_free_text_from_a_source() {
     // CVEs are stated once in structure, on each advisory (check C R4).
     assert!(data.get("cves").is_none(), "{data}");
     // A record's own text stays in its own fields, data and never the answer.
-    let record = &data["advisories"][0];
+    let listed = crate::security_check::summary::advisory_rows(&data["advisories"]);
+    let record = &listed[0];
     assert_eq!(record["summary"], injected, "{data}");
+    // A CVE id is named once, under `cves`; `aliases` keeps the other ids.
     assert!(
-        record["aliases"].to_string().contains("CVE-2020-0001"),
+        record["cves"].to_string().contains("CVE-2020-0001"),
+        "{data}"
+    );
+    assert!(
+        !record["aliases"].to_string().contains("CVE-2020-0001"),
         "{data}"
     );
 }
@@ -850,9 +855,11 @@ async fn twin_records_of_one_advisory_are_counted_and_listed_once() {
         [json!("GHSA-aaaa"), json!("GHSA-bbbb"), json!("PYSEC-1")],
         "{data}"
     );
+    // Its CVE id under `cves`, its other ids under `aliases`.
+    assert_eq!(rows[0]["aliases"], json_fixture(r#"["PYSEC-1"]"#), "{data}");
     assert_eq!(
-        rows[0]["aliases"],
-        json_fixture(r#"["CVE-2020-28500", "PYSEC-1"]"#),
+        rows[0]["cves"],
+        json_fixture(r#"["CVE-2020-28500"]"#),
         "{data}"
     );
     assert!(!rows[0].to_string().contains("4.17.21"), "{data}");
@@ -888,7 +895,7 @@ async fn an_advisorys_one_fix_is_the_one_every_record_of_it_clears() {
     .await
     .expect("row");
     assert_eq!(data["upgradeTo"], "4.18.1", "{data}");
-    let rows = data["advisories"].as_array().expect("advisories");
+    let rows = crate::security_check::summary::advisory_rows(&data["advisories"]);
     assert_eq!(rows.len(), 1, "{data}");
     assert_eq!(rows[0]["fixedIn"], json!(["4.18.1"]), "{data}");
 }
@@ -3369,10 +3376,11 @@ async fn a_yanked_fix_steps_to_the_next_published_crate_release() {
 }
 
 /// A repository block names the repository as `repo` beside `owner`, states
-/// no URL its owner and name derive, and dates its read as `readOn`:
-/// `observedAt` stays the time a saved answer was reused.
+/// no URL its owner and name derive, and dates when GitHub answered as
+/// `observedAt`, the one name for it (concept 12); the row itself states no
+/// `observedAt`, which would say a saved answer was reused.
 #[tokio::test]
-async fn the_repository_block_names_repo_and_dates_its_read_as_read_on() {
+async fn the_repository_block_names_repo_and_dates_its_read_as_observed_at() {
     let http = monorepo_registry().osv_pages(vec![(200, json!({}))]);
     let data = monorepo_page(&http, &monorepo_github("GHSA-mono-twin-aaaa"), None).await;
     let repository = &data["repository"];
@@ -3380,12 +3388,13 @@ async fn the_repository_block_names_repo_and_dates_its_read_as_read_on() {
     assert_eq!(repository["repo"], "mono", "{data}");
     assert!(repository.get("name").is_none(), "{data}");
     assert!(repository.get("url").is_none(), "{data}");
-    assert!(repository["readOn"].is_string(), "{data}");
-    assert!(github_entry(&data)["readOn"].is_string(), "{data}");
+    assert!(repository["observedAt"].is_string(), "{data}");
+    assert!(github_entry(&data)["observedAt"].is_string(), "{data}");
     assert!(
-        !data.to_string().contains("observedAt"),
+        data.get("observedAt").is_none(),
         "no saved answer was reused: {data}"
     );
+    assert!(!data.to_string().contains("readOn"), "{data}");
 }
 
 /// Every record GitHub withdrew is named in one sentence, in both views: it

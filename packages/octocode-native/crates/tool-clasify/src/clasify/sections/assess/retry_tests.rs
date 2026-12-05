@@ -1,7 +1,7 @@
 //! A sections batch whose evaluation the default window refused and the
 //! long-context window answered says so in its row warnings.
 use super::*;
-use crate::judgment::LongContext;
+use crate::judgment::{EvaluationInput, LongContext};
 use crate::selection::long_window_fake::{self, BILLED, LongWindow};
 use octocode_test_support::json_fixture;
 use std::time::{Duration, Instant};

@@ -79,11 +79,8 @@ impl Query<'_> {
             rows.push(Value::Object(row));
         }
         let mut extra = Map::new();
+        // The one ranking a map has is its description's: never restated.
         if first_page(self.options) {
-            extra.insert(
-                "rankBy".into(),
-                json!("pageRank of production imports, calls, uses and inherits between files, weighted by sites; an import cycle ranks as one node, split by its files' pageRank"),
-            );
             extra.extend(edges_extra(&filter, false));
             if !seeds.is_empty() {
                 let mut around = seeds

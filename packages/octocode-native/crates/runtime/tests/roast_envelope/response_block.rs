@@ -1,9 +1,9 @@
 //! The `responsePagination` block states more by `next` alone and the replay
 //! fact only when it is true: a localSearch walk reads each page live (no
-//! page says `replayed`), an astSearch result cut into display pages replays
-//! its saved later pages.
+//! page says `replayed`), one read cut into display pages
+//! ([`crate::support::display`]) replays its saved later pages.
 
-use crate::support::{Run as _, Workspace};
+use crate::support::{Run as _, Workspace, display};
 use serde_json::{Value, json};
 
 /// Every page of the walk from `input` to `tool`, each checked against the
@@ -57,12 +57,7 @@ async fn a_walk_states_no_hasmore_and_replayed_only_when_true() {
         .map(|line| format!("needle line {line} {}\n", "padding ".repeat(6)))
         .collect::<String>();
     let text = workspace.write("long.txt", text);
-    // As many calls as one astSearch result holds whole (a match renders
-    // in under 128 chars), so its later pages are display pages of it.
-    let code = (1..=crate::support::hits_in_one_window(128))
-        .map(|line| format!("needle(\"line {line} {}\");\n", "padding ".repeat(6)))
-        .collect::<String>();
-    let code = workspace.write("long.ts", code);
+    let line = workspace.write("line.txt", display::line());
     // A live walk: no page replays a saved one.
     let live = pages(
         &workspace,
@@ -73,14 +68,14 @@ async fn a_walk_states_no_hasmore_and_replayed_only_when_true() {
     for page in &live {
         assert!(page.get("replayed").is_none(), "{page}");
     }
-    // One result cut into display pages: every later page replays it.
-    let display = pages(
+    // One read cut into display pages: every later page replays it.
+    let saved = pages(
         &workspace,
-        "astSearch",
-        json!({"queries":[{"operation":"match","path":code,"rule":{"pattern":"needle($A)"}}],"responseChars":1500}),
+        display::TOOL,
+        json!({"queries":[display::query(&line)],"responseChars":900}),
     )
     .await;
-    for page in &display[1..] {
+    for page in &saved[1..] {
         assert_eq!(page["replayed"], true, "{page}");
     }
 }

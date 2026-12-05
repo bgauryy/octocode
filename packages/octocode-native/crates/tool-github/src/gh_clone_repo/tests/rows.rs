@@ -38,9 +38,10 @@ fn missing_repository_names_the_repository_with_a_recovery_hint() {
     );
 }
 
-/// A clone row names its checkout (and a sparse checkout's `paths` scope)
-/// and the time of every fetch; it adds no related request: its path is the
-/// next step the description names.
+/// A clone row names its checkout and the files it holds (a sparse
+/// checkout's scope is the request's when every requested path is held);
+/// it adds no related request: its path is the next step the description
+/// names. When it was fetched stays internal: `commitSha` pins the content.
 #[test]
 fn clone_rows_name_their_checkout_scope_and_time() {
     let fixture = Fixture::shared();
@@ -60,14 +61,14 @@ fn clone_rows_name_their_checkout_scope_and_time() {
         data
     };
     let fresh = row(&clone_pinned(&fixture, &query(), &context).expect("fresh clone"));
-    assert!(fresh["location"].get("paths").is_none(), "{fresh}");
+    assert!(fresh.get("paths").is_none(), "{fresh}");
     assert!(fresh.get("related").is_none(), "{fresh}");
-    assert!(Path::new(fresh["location"]["path"].as_str().expect("path")).is_dir());
-    assert!(fresh["location"]["clonedAt"].is_string(), "{fresh}");
+    assert!(Path::new(fresh["path"].as_str().expect("path")).is_dir());
+    assert!(fresh.get("clonedAt").is_none(), "{fresh}");
     let files_in = |row: &serde_json::Value| {
         let mut count = 0_u64;
         let mut pending = vec![std::path::PathBuf::from(
-            row["location"]["path"].as_str().expect("path"),
+            row["path"].as_str().expect("path"),
         )];
         while let Some(dir) = pending.pop() {
             for entry in std::fs::read_dir(dir).expect("dir").flatten() {
@@ -85,22 +86,16 @@ fn clone_rows_name_their_checkout_scope_and_time() {
         count
     };
     assert!(files_in(&fresh) > 1, "{fresh}");
-    assert_eq!(fresh["files"], files_in(&fresh), "{fresh}");
+    assert_eq!(fresh["fileCount"], files_in(&fresh), "{fresh}");
     for absent in ["owner", "repo"] {
         assert!(fresh.get(absent).is_none(), "{fresh}");
     }
     for absent in ["source", "verified", "complete", "cached", "expiresAt"] {
-        assert!(fresh["location"].get(absent).is_none(), "{fresh}");
+        assert!(fresh.get(absent).is_none(), "{fresh}");
     }
 
     let replaced = row(&clone_pinned(&fixture, &query(), &context).expect("fresh replacement"));
-    assert!(
-        replaced["location"]["clonedAt"]
-            .as_str()
-            .unwrap()
-            .ends_with('Z')
-    );
-    assert_eq!(replaced["location"]["path"], fresh["location"]["path"]);
+    assert_eq!(replaced["path"], fresh["path"]);
 
     let sparse = row(&clone_pinned(
         &fixture,
@@ -111,17 +106,15 @@ fn clone_rows_name_their_checkout_scope_and_time() {
         &context,
     )
     .expect("sparse clone"));
-    let local = sparse["location"]["path"].as_str().expect("path");
-    assert!(
-        sparse["location"].get("requestedPaths").is_none(),
-        "{sparse}"
-    );
+    let local = sparse["path"].as_str().expect("path");
+    assert!(sparse.get("requestedPaths").is_none(), "{sparse}");
     assert!(Path::new(local).join("src").is_dir(), "{sparse}");
-    assert_eq!(sparse["location"]["paths"], json_fixture(r#"["src"]"#));
+    // Every requested path is held: the request states the scope.
+    assert!(sparse.get("paths").is_none(), "{sparse}");
     assert!(sparse.get("related").is_none(), "{sparse}");
-    assert_eq!(sparse["files"], files_in(&sparse), "{sparse}");
+    assert_eq!(sparse["fileCount"], files_in(&sparse), "{sparse}");
     assert!(
-        sparse["files"].as_u64() < fresh["files"].as_u64(),
+        sparse["fileCount"].as_u64() < fresh["fileCount"].as_u64(),
         "{sparse}"
     );
 
@@ -135,12 +128,12 @@ fn clone_rows_name_their_checkout_scope_and_time() {
         &context,
     )
     .expect("sparse file clone"));
-    let local = file["location"]["path"].as_str().expect("path");
-    assert!(file["location"].get("requestedPaths").is_none(), "{file}");
+    let local = file["path"].as_str().expect("path");
+    assert!(file.get("requestedPaths").is_none(), "{file}");
     assert!(Path::new(local).join("src/lib.rs").is_file(), "{file}");
-    assert_eq!(file["location"]["paths"], json_fixture(r#"["src/lib.rs"]"#));
+    assert!(file.get("paths").is_none(), "{file}");
     assert!(file.get("related").is_none(), "{file}");
-    assert_eq!(file["files"], files_in(&file), "{file}");
+    assert_eq!(file["fileCount"], files_in(&file), "{file}");
 }
 
 /// Reusing a checkout probes Git, fetches nothing and reports its size.
@@ -193,9 +186,10 @@ fn clone_timeout_defaults_to_the_runtime_network_limit() {
     );
 }
 
-/// `clonedAt` is the completion time of the fetch that made the checkout:
-/// a reuse reports the very time the fresh clone did, never the time the
-/// stage directory was created while the fetch was still running.
+/// The clone time is the completion of the fetch that made the checkout:
+/// a reuse records the very time the fresh clone did, never the time the
+/// stage directory was created while the fetch was still running. Neither
+/// it nor the reuse is served: `commitSha` pins what the checkout holds.
 #[test]
 fn reuse_reports_the_fresh_clones_completion_time() {
     let fixture = Fixture::shared();
@@ -210,20 +204,13 @@ fn reuse_reports_the_fresh_clones_completion_time() {
     let reused = clone_pinned(&fixture, &query(), &context).expect("reuse");
     assert!(fresh.location.cloned_at.is_some());
     assert_eq!(fresh.location.cloned_at, reused.location.cloned_at);
-    // Both receipts state whether the checkout was reused.
+    assert!(!fresh.location.reused && reused.location.reused);
     let receipt = |result: &CloneResult| serde_json::to_value(result).expect("receipt");
-    assert_eq!(
-        receipt(&fresh)["location"]["reused"],
-        false,
-        "{}",
-        receipt(&fresh)
-    );
-    assert_eq!(
-        receipt(&reused)["location"]["reused"],
-        true,
-        "{}",
-        receipt(&reused)
-    );
+    for row in [receipt(&fresh), receipt(&reused)] {
+        for internal in ["reused", "clonedAt"] {
+            assert!(row.get(internal).is_none(), "{internal}: {row}");
+        }
+    }
 }
 
 fn at(commit: &str) -> GhCloneRepoQuery {
@@ -332,5 +319,58 @@ fn every_checkout_holds_the_whole_ancestry() {
         let clone = clone_pinned(&bench.fixture, &query(), &context).expect("clone");
         assert_eq!(clone.location.reused, reused, "{clone:?}");
         assert_eq!(history(&clone.location.path), origin, "{clone:?}");
+    }
+}
+
+/// A clone row is flat, as every tool's row: the checkout `path` the local
+/// tools take and its `commitSha`, beside `bytes` and `fileCount`. It
+/// states no field a next step does not use: when the checkout was cloned,
+/// whether it was reused (`commitSha` pins its content either way), the
+/// requested paths when every one exists, or a policy that refuses LSP
+/// (stated only when it permits).
+#[test]
+fn a_clone_row_is_flat_and_states_only_what_a_next_step_uses() {
+    let fixture = Fixture::shared();
+    let (root, home) = home_root();
+    let policy = test_support::workspace_policy(&root.0);
+    let endpoint = api_github_endpoint();
+    let runner = fixture_runner(&fixture);
+    let config = GitConfig::persistent(&home);
+    let context = setup(&runner, &config, &endpoint, &policy, &NeverCancel, None);
+    let row = |result: &CloneResult| {
+        let data = serde_json::to_value(result).expect("serialize");
+        octocode_runtime_base::test_support::validate_sealed(
+            "ghCloneRepo",
+            &serde_json::json!({"results":[{"index":0,"data":data.clone()}]}),
+        )
+        .expect("clone row satisfies the output contract");
+        data
+    };
+    for asked in [
+        query(),
+        GhCloneRepoQuery {
+            paths: one("src"),
+            ..query()
+        },
+    ] {
+        let out = row(&clone_pinned(&fixture, &asked, &context).expect("clone"));
+        assert!(out.get("location").is_none(), "{out}");
+        assert!(
+            Path::new(out["path"].as_str().expect("path")).is_dir(),
+            "{out}"
+        );
+        assert!(
+            out["commitSha"]
+                .as_str()
+                .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())),
+            "{out}"
+        );
+        assert!(out["fileCount"].as_u64().is_some_and(|n| n > 0), "{out}");
+        for absent in ["files", "clonedAt", "reused", "paths"] {
+            assert!(out.get(absent).is_none(), "{absent}: {out}");
+        }
+        if let Some(trust) = out.get("lspTrustFetchedCode") {
+            assert_eq!(trust, true, "{out}");
+        }
     }
 }

@@ -1,6 +1,6 @@
 //! MCP response pages are reached by copying one opaque cursor input.
 
-use crate::support::{self, Run as _, Workspace};
+use crate::support::{self, Run as _, Workspace, display};
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 
@@ -10,33 +10,6 @@ fn source() -> String {
     (0..LINES)
         .map(|index| format!("needle captured {index:03}\n"))
         .collect()
-}
-
-/// Rendered characters a match of [`calls`] takes at most.
-const CALL_HIT_CHARS: usize = 80;
-
-/// The texts [`calls`] captures, one a call: as many as one astSearch
-/// result holds whole.
-fn captured_texts() -> Vec<String> {
-    (0..support::hits_in_one_window(CALL_HIT_CHARS))
-        .map(|index| format!("needle captured {index:03}"))
-        .collect()
-}
-
-/// [`captured_texts`] as calls, `capture("needle captured <n>");`: one
-/// astSearch result holds them whole and is cut into display pages, which a
-/// persistent store keeps. (A localSearch walk reads each page live from
-/// its source and saves no display page.)
-fn calls() -> String {
-    captured_texts()
-        .iter()
-        .map(|text| format!("capture(\"{text}\");\n"))
-        .collect()
-}
-
-/// The astSearch query matching every call of a [`calls`] file at `path`.
-fn display_query(path: &std::path::Path) -> Value {
-    json!({"operation":"match","path":path,"rule":{"pattern":"capture($A)"}})
 }
 
 /// The MCP pages of `input`, each requested with only the previous page's
@@ -123,23 +96,22 @@ async fn mcp_walks_every_captured_line_following_only_the_cursor() {
 #[tokio::test]
 async fn the_cursor_walks_saved_pages_across_persistent_restarts() {
     let workspace = Workspace::new();
-    let file = workspace.write("cursor.ts", calls());
+    let file = workspace.write("cursor.txt", display::line());
     let env = [("OCTOCODE_STORAGE_MODE", "persistent".into())];
-    let queries = json!([display_query(&file)]);
+    let queries = json!([display::query(&file)]);
     let runtime = workspace.runtime(&env);
     let first = runtime
         .run_mcp(
             "first".into(),
-            "astSearch".into(),
+            display::TOOL.into(),
             json!({"queries": queries, "responseChars": 900}),
         )
         .await
         .expect("first page");
     runtime.close().await;
     std::fs::remove_file(&file).expect("remove the live source");
-    let mut seen = Vec::new();
     let first_payload = support::mcp_payload(&first);
-    captured(&first_payload["results"], &mut seen);
+    let mut seen = vec![first_payload.clone()];
     let mut pagination = first_payload.clone();
     let mut pages = 1;
     while pagination["next"].is_object() {
@@ -150,22 +122,22 @@ async fn the_cursor_walks_saved_pages_across_persistent_restarts() {
         let page = runtime
             .run_mcp(
                 "later".into(),
-                "astSearch".into(),
+                display::TOOL.into(),
                 pagination["next"]["input"].clone(),
             )
             .await
             .expect("saved page");
         runtime.close().await;
-        captured(&support::mcp_payload(&page)["results"], &mut seen);
         pagination = support::mcp_payload(&page).clone();
         assert_eq!(pagination["replayed"], true, "{pagination}");
+        seen.push(pagination.clone());
     }
-    seen.sort();
-    let expected = captured_texts();
-    assert_eq!(seen.len(), expected.len(), "{seen:?}");
-    for (seen, line) in seen.iter().zip(&expected) {
-        assert!(seen.contains(line.as_str()), "{seen} / {line}");
-    }
+    assert!(pages > 2, "the fixture spans saved pages");
+    assert_eq!(
+        display::tokens_in(&display::joined_content(&seen, 0)),
+        display::every_token(),
+        "every token exactly once, in order"
+    );
 }
 
 /// The `nextPage` lead of `result`'s first row.
@@ -287,13 +259,13 @@ async fn later_pages(
 #[tokio::test]
 async fn a_page_size_beside_a_cursor_reads_the_same_pages_and_says_so() {
     let workspace = Workspace::new();
-    let file = workspace.write("captured.ts", calls());
+    let file = workspace.write("captured.txt", display::line());
     let issued = 1200;
-    let start = json!({"queries":[display_query(&file)],"responseChars":issued});
+    let start = json!({"queries":[display::query(&file)],"responseChars":issued});
     for evicted in [false, true] {
         let alone = later_pages(
             &workspace,
-            "astSearch",
+            display::TOOL,
             &start,
             &json!({}),
             evicted.then_some(0),
@@ -307,7 +279,7 @@ async fn a_page_size_beside_a_cursor_reads_the_same_pages_and_says_so() {
         for size in [60_000, issued, 300] {
             let sized = later_pages(
                 &workspace,
-                "astSearch",
+                display::TOOL,
                 &start,
                 &json!({"responseChars": size}),
                 evicted.then_some(0),
@@ -348,22 +320,23 @@ async fn a_page_size_beside_a_cursor_reads_the_same_pages_and_says_so() {
 /// including the original repair notes and space reserved for rejected rows.
 async fn repaired_pages_after_eviction(repair: bool, rejected: bool) {
     let workspace = Workspace::new();
-    let file = workspace.write("captured.ts", calls());
-    let mut row = display_query(&file);
+    let file = workspace.write("captured.txt", display::line());
+    let mut row = display::query(&file);
     if repair {
-        row["limit"] = json!(captured_texts().len().to_string());
+        // The file's one line, as a text: read as the number, and said.
+        row["limit"] = json!("1");
     }
     let mut queries = vec![row];
     if rejected {
-        let mut bogus = display_query(&file);
+        let mut bogus = display::query(&file);
         bogus["offset"] = json!(1);
         queries.insert(0, bogus);
     }
     let start = json!({"queries":queries,"responseChars":1200});
-    let retained = later_pages(&workspace, "astSearch", &start, &json!({}), None).await;
+    let retained = later_pages(&workspace, display::TOOL, &start, &json!({}), None).await;
     assert!(retained.len() > 1, "the fixture spans response pages");
     for after in [0, 1] {
-        let rerun = later_pages(&workspace, "astSearch", &start, &json!({}), Some(after)).await;
+        let rerun = later_pages(&workspace, display::TOOL, &start, &json!({}), Some(after)).await;
         assert_eq!(
             rerun, retained,
             "eviction preserves complete result rows and warnings on the same page"
@@ -372,7 +345,7 @@ async fn repaired_pages_after_eviction(repair: bool, rejected: bool) {
     if repair {
         let sized = later_pages(
             &workspace,
-            "astSearch",
+            display::TOOL,
             &start,
             &json_fixture(r#"{"responseChars": 60000}"#),
             Some(1),
@@ -462,15 +435,15 @@ async fn mixed_read_response_pages_survive_eviction() {
 #[tokio::test]
 async fn a_repaired_response_still_refuses_changed_source_after_eviction() {
     let workspace = Workspace::new();
-    let file = workspace.write("captured.ts", calls());
+    let file = workspace.write("captured.txt", display::line());
     let env = [("OCTOCODE_STORAGE_MODE", "persistent".into())];
     let runtime = workspace.runtime(&env);
-    let mut row = display_query(&file);
-    row["limit"] = json!(captured_texts().len().to_string());
+    let mut row = display::query(&file);
+    row["limit"] = json!("1");
     let first = runtime
         .run(
             "first".into(),
-            "astSearch".into(),
+            display::TOOL.into(),
             json!({
                 "queries":[row],
                 "responseChars":1200
@@ -488,15 +461,17 @@ async fn a_repaired_response_still_refuses_changed_source_after_eviction() {
     {
         std::fs::remove_file(entry.path()).unwrap();
     }
-    std::fs::write(file, calls().replace("captured 007", "changed 007")).unwrap();
+    std::fs::write(file, display::line().replace("ünï 007", "üNï 007")).unwrap();
     let runtime = workspace.runtime(&env);
     let error = runtime
-        .run("changed".into(), "astSearch".into(), next)
+        .run("changed".into(), display::TOOL.into(), next)
         .await
         .expect_err("changed evidence is not replayed");
+    // A refused cursor call holds no row to carry a `next.restart`: it is
+    // `correctInput` (decision 4), and the agent sends its request again.
     assert_eq!(
         error.code,
-        octocode_contract_types::ErrorCode::StaleSnapshot
+        octocode_contract_types::ErrorCode::ResponseSnapshotExpired
     );
     runtime.close().await;
 }

@@ -53,6 +53,7 @@ fn asked(query: &HistoryItemRequest, name: &str) -> bool {
 /// or run itself, each pull request, each issue.
 pub(super) fn one_exit(query: &HistoryItemRequest, data: &mut Value) {
     join_walks(query, data);
+    state_patch_gaps(data);
     for collection in ["pullRequests", "issues"] {
         for row in data
             .get_mut(collection)
@@ -61,7 +62,29 @@ pub(super) fn one_exit(query: &HistoryItemRequest, data: &mut Value) {
             .flatten()
         {
             join_walks(query, row);
+            state_patch_gaps(row);
         }
+    }
+}
+
+/// A row listing a changed file GitHub sent no patch for (each file row
+/// says why: `patchUnavailable`) lacks that diff: the row states the gap as
+/// its declared reason. A credential file withheld by the path policy is
+/// the whole served answer for it, no gap.
+fn state_patch_gaps(row: &mut Value) {
+    let gap = row
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file.get("patchUnavailable").and_then(Value::as_str))
+        .any(|reason| reason != super::inventory::WITHHELD);
+    if gap {
+        octocode_runtime_base::response::paging::mark_partial(
+            row,
+            octocode_runtime_base::response::paging::PartialReason::PatchUnavailable,
+            &[],
+        );
     }
 }
 

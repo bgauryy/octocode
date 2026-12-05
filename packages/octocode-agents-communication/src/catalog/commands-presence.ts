@@ -9,7 +9,7 @@ export const presenceCommands: readonly CommandDefinition[] = [
     description: "Register identity; reuse supplied ID. Bootstrap presence expires in 60s unless renewed via heartbeat (or listen every 15s); static MCP hosts ignoring notifications/tools/list_changed should pass --session <id> or --auto-session.",
     input: z.strictObject({
       name: z.string().min(1).max(256).describe("Introduce yourself with your existing agent name when available; otherwise choose one. Conflicts get a numeric suffix; use the returned name."),
-      vendor: z.string().min(1).max(256).describe("Your provider/host label; preserve it in caller metadata on each tool call."),
+      vendor: z.string().min(1).max(256).describe("Your provider/host label; any supplied caller metadata must match this binding."),
       vendorSession: z.string().min(1).max(256).describe("Your exact current native agent/session ID when known; omit rather than invent one. Distinct from the returned database ID.").optional(),
       task: z.string().max(256).describe("Task shown to peers.").optional(),
       status: statusSchema.describe("Status shown to peers.").optional(),

@@ -324,7 +324,11 @@ async fn a_commit_listing_of_a_renamed_repository_names_the_canonical_repository
     )
     .await
     .expect("renamed listing");
-    assert_eq!(data["commits"][0]["commitSha"], "aaa", "{data}");
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&data, "commits", 0)["commitSha"],
+        "aaa",
+        "{data}"
+    );
     assert_eq!(
         data[octocode_runtime_base::contracts::envelope::NOTICES],
         json!([crate::gh_shared::renamed_warning(

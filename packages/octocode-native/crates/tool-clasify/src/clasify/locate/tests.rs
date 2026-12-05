@@ -401,8 +401,7 @@ fn every_line_is_owned_by_its_own_part_from_either_side() {
 
 /// Each part is named by the lines it holds: its opening and closing
 /// markers state its first and last line exactly, the text between them is
-/// those lines of the source, and the companion lists exactly those labels
-/// (and `unknown`).
+/// those lines of the source, and the companion lists exactly those labels.
 #[test]
 fn each_marker_names_exactly_the_lines_it_holds() {
     let (blocky, _) = blocks(40, 400);
@@ -440,7 +439,6 @@ fn each_marker_names_exactly_the_lines_it_holds() {
             .collect();
         criteria.sort();
         let mut expected: Vec<String> = parts.iter().map(|&span| label(span)).collect();
-        expected.push(NO_PART.into());
         expected.sort();
         assert_eq!(criteria, expected);
     }
@@ -480,17 +478,17 @@ fn parts_cover_every_line_once_at_most_one_read_page_each() {
         assert_eq!(restored, text, "{lines} lines");
         let pages = rendered_chars(&text)
             .div_ceil(page)
-            .clamp(2, LABELS - 1)
+            .clamp(2, LABELS)
             .min(lines);
         assert!(
-            (pages..LABELS).contains(&parts.len()),
+            (pages..=LABELS).contains(&parts.len()),
             "{lines} lines at {page}: {} parts",
             parts.len()
         );
         assert_eq!(labels.len(), parts.len());
         assert_covers(&parts, lines);
         let (size, share) = sizes(&text, page, 1);
-        let bounded = if parts.len() == LABELS - 1 {
+        let bounded = if parts.len() == LABELS {
             &parts[..parts.len() - 1]
         } else {
             &parts[..]
@@ -590,7 +588,7 @@ fn a_deciding_line_in_the_second_of_two_ranges_is_named_in_file_lines() {
         source: None,
         pin: None,
     };
-    narrow_read(&mut captured, &source, &state, &answers, true, PAGE);
+    narrow_read(&mut captured, &source, &state, &answers, &[], true, PAGE);
     assert_eq!(
         captured.read["input"]["queries"][0]["ranges"],
         json!([{"startLine":205,"endLine":205}])
@@ -662,7 +660,7 @@ fn only_a_text_of_lines_with_a_question_lines_can_answer_is_located() {
 }
 
 /// One companion per question that can name lines: a choice of every part
-/// plus `unknown`, naming the question it serves; the state keeps its
+/// and nothing else, naming the question it serves; the state keeps its
 /// source and carries the marked text.
 #[test]
 fn each_line_question_gets_one_companion_over_every_part() {
@@ -694,10 +692,13 @@ fn each_line_question_gets_one_companion_over_every_part() {
     for companion in &located.companions {
         assert_eq!(companion["type"], "choice");
         let criteria = companion["criteria"].as_object().unwrap();
-        assert_eq!(criteria.len(), labels.len() + 1);
+        // The parts and nothing else: a choice always picks one of its
+        // labels, so no "none" label is invented beside them.
+        assert_eq!(criteria.len(), labels.len());
         assert!(criteria.len() <= LABELS);
-        assert!(criteria.contains_key(NO_PART));
         assert!(labels.iter().all(|label| criteria.contains_key(label)));
+        let instructions = companion["instructions"].as_str().unwrap();
+        assert!(!instructions.contains("unknown"), "{instructions}");
     }
     assert!(
         located.companions[0]["instructions"]
@@ -818,16 +819,17 @@ fn an_answer_names_its_part_by_the_sectioned_rule() {
     assert!(kept[0].get("lines").is_none());
 }
 
-/// An answer that rests on text in more than one part cites every part its
-/// companion rates above an even share of its labels, the chosen one
-/// included: the cited lines run from the first such part to the last, so
-/// the deciding line is never left out of them. Parts rated at or below an
-/// even share, and `unknown`, widen nothing.
+/// An answer that rests on text in more than one part names the part its
+/// companion chose, and cites for the read every part the companion rates
+/// at or above an even share of its labels, the chosen one included, each
+/// as its own span: the deciding line is never left out, and the parts
+/// between them are not read. Parts rated below an even share, and
+/// `unknown`, add nothing.
 #[test]
 fn an_answer_cites_every_part_its_companion_rates_likely() {
     let state = json!({"source":{"path":"out.log"},"text":log(10)});
     let located = locate(&source(), &state, &[noul()], 1).expect("located");
-    let labels = located.parts.len() + 1;
+    let labels = located.parts.len();
     let even = 1.0 / f64::from(u32::try_from(labels).expect("few labels"));
     let spread = |rated: &[(usize, f64)]| {
         let mut probabilities = serde_json::Map::new();
@@ -838,24 +840,130 @@ fn an_answer_cites_every_part_its_companion_rates_likely() {
         json!({"type":"choice","choice":label((rated[0].0, rated[0].0)),"probabilities":probabilities})
     };
     let cite = |companion: Value| {
-        let mut answers = vec![json_fixture(r#"{"type": "noul", "noul": 0.9}"#)];
-        located.attach(&mut answers, &[companion]);
-        answers[0]["lines"].clone()
+        let mut answers = vec![json_fixture(r#"{"type": "noul", "noul": 0.9}"#), companion];
+        let likely = located.settle(&mut answers, 1);
+        (answers[0]["lines"].clone(), likely[0].clone())
     };
     // The chosen part holds a reference, a later part the value it names.
     assert_eq!(
         cite(spread(&[(3, 0.55), (8, 0.4), (5, 0.05)])),
-        json!({"startLine": 3, "endLine": 8})
+        (json!({"startLine": 3, "endLine": 3}), vec![(3, 3), (8, 8)])
     );
-    // A part at an even share or below widens nothing.
+    // A part below an even share adds nothing.
     assert_eq!(
-        cite(spread(&[(6, 1.0 - even), (2, even)])),
-        json!({"startLine": 6, "endLine": 6})
+        cite(spread(&[(6, 1.0 - even), (2, even / 2.0)])),
+        (json!({"startLine": 6, "endLine": 6}), vec![(6, 6)])
     );
     // Without probabilities, the chosen part alone.
     assert_eq!(
         cite(json!({"type":"choice","choice":label((4, 4))})),
-        json!({"startLine": 4, "endLine": 4})
+        (json!({"startLine": 4, "endLine": 4}), vec![(4, 4)])
+    );
+}
+
+/// The review's Q4a shape: a long file whose companion rates two distant
+/// parts likely. The read opens those parts and nothing between them: every
+/// part rated at or above an even share is inside the read, every part
+/// between them that is rated below it is not, and the read's characters
+/// are the likely parts' alone, never the hull from the first to the last.
+#[test]
+fn the_read_opens_the_union_of_the_likely_parts_never_their_hull() {
+    let lines = 1749;
+    let text = log(lines);
+    let state = json!({"source":{"path":"out.log"},"text":text});
+    let located = locate(&source(), &state, &[noul()], PAGE).expect("located");
+    let parts = located.parts.clone();
+    assert!(parts.len() > 4, "{parts:?}");
+    let labels = parts.len();
+    let even = 1.0 / f64::from(u32::try_from(labels).expect("few labels"));
+    // The chosen part near the start, a second likely part near the end;
+    // every part between them rated below an even share.
+    let (first, last) = (parts[1], parts[parts.len() - 2]);
+    let mut probabilities = serde_json::Map::new();
+    for &part in &parts {
+        let rated = if part == first {
+            0.5
+        } else if part == last {
+            even
+        } else {
+            even / 4.0
+        };
+        probabilities.insert(label(part), json!(rated));
+    }
+    probabilities.insert("unknown".into(), json!(0.0));
+    let companion = json!({"type":"choice","choice":label(first),"probabilities":probabilities});
+    let mut answers = vec![json_fixture(r#"{"type": "noul", "noul": 0.9}"#), companion];
+    let likely = located.settle(&mut answers, 1);
+    assert_eq!(
+        answers[0]["lines"],
+        json!({"startLine": first.0, "endLine": first.1}),
+        "the answer names the part its judge chose"
+    );
+    let whole = source_capture::read_lead(
+        octocode_runtime_base::id::ToolId::LocalFetch,
+        &json!({"path":"out.log","ranges":[{"startLine":1,"endLine":lines}]}),
+        Some(&"a1".repeat(32)),
+    );
+    let mut captured = Captured {
+        state: Value::Null,
+        read: whole,
+        read_chars: text.chars().count(),
+        read_pages: false,
+        source: None,
+        pin: None,
+    };
+    let source = json!({"tool":"localFetch","query":{"path":"out.log"}});
+    narrow_read(
+        &mut captured,
+        &source,
+        &state,
+        &answers,
+        &likely,
+        true,
+        PAGE,
+    );
+    let ranges = captured.read["input"]["queries"][0]["ranges"]
+        .as_array()
+        .expect("ranges")
+        .iter()
+        .map(|range| {
+            let line =
+                |key: &str| usize::try_from(range[key].as_u64().expect("line")).expect("small");
+            (line("startLine"), line("endLine"))
+        })
+        .collect::<Vec<_>>();
+    let inside =
+        |(start, end): (usize, usize)| ranges.iter().any(|&(from, to)| from <= start && end <= to);
+    for &part in &parts {
+        let rated = probabilities[&label(part)].as_f64().expect("rated");
+        if rated >= even {
+            assert!(inside(part), "{part:?} rated {rated} is outside {ranges:?}");
+        } else {
+            assert!(
+                ranges
+                    .iter()
+                    .all(|&(from, to)| to < part.0 || part.1 < from),
+                "{part:?} rated {rated} is inside {ranges:?}"
+            );
+        }
+    }
+    let read: usize = text
+        .lines()
+        .enumerate()
+        .filter(|(index, _)| inside((index + 1, index + 1)))
+        .map(|(_, line)| line.chars().count() + 1)
+        .sum();
+    assert_eq!(captured.read_chars, read);
+    let hull: usize = text
+        .lines()
+        .enumerate()
+        .filter(|(index, _)| (first.0..=last.1).contains(&(index + 1)))
+        .map(|(_, line)| line.chars().count() + 1)
+        .sum();
+    assert!(
+        captured.read_chars < hull,
+        "{} of hull {hull}",
+        captured.read_chars
     );
 }
 
@@ -954,7 +1062,7 @@ fn a_url_capture_reads_only_its_deciding_lines() {
     let source = json!({"url":"https://example.test/a"});
     let state = json!({"source":{"url":"https://example.test/a"},"text":text});
     let answers = [json!({"type":"noul","noul":0.9,"lines":{"startLine":3,"endLine":4}})];
-    narrow_read(&mut captured, &source, &state, &answers, true, PAGE);
+    narrow_read(&mut captured, &source, &state, &answers, &[], true, PAGE);
     let (row, saved) = (
         &captured.read["input"]["queries"][0],
         &whole["input"]["queries"][0],
@@ -991,7 +1099,7 @@ fn with_no_yes_the_read_cites_the_nearest_miss() {
     let no = |start: u64, end: u64| json!({"type":"noul","noul":0.2,"lines":{"startLine":start,"endLine":end}});
     let ranges = |answers: &[Value]| {
         let mut read = captured();
-        narrow_read(&mut read, &source, &state, answers, true, PAGE);
+        narrow_read(&mut read, &source, &state, answers, &[], true, PAGE);
         read.read["input"]["queries"][0]["ranges"].clone()
     };
     assert_eq!(

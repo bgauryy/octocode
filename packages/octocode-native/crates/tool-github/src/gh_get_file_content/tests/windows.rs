@@ -92,17 +92,20 @@ async fn the_content_view_is_line_faithful_and_the_compact_view_keeps_source_lin
         Some(octocode_contract_types::ReadView::Compact),
         "{file:?}"
     );
-    let kept: Vec<(&str, &str)> = file
+    let kept: Vec<(u64, &str)> = file
         .content
         .as_deref()
         .unwrap_or_default()
         .lines()
-        .filter_map(|line| line.split_once('\t'))
+        .filter_map(|line| {
+            let (number, end, text) = octocode_runtime_base::response::numbered::span_row(line)?;
+            end.is_none().then_some((number, text))
+        })
         .collect();
     let source: Vec<&str> = body.lines().collect();
     assert!(!kept.is_empty(), "{file:?}");
     for (number, text) in kept {
-        let at: usize = number.parse().expect("source line number");
+        let at = usize::try_from(number).expect("source line number");
         // Compaction drops whitespace, never a token.
         let tokens = |line: &str| line.split_whitespace().collect::<String>();
         assert_eq!(tokens(source[at - 1]), tokens(text), "{file:?}");

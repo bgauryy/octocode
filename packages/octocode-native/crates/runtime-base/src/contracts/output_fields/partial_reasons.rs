@@ -44,6 +44,7 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
             LocalFetch,
             AstSearch,
             LspSearch,
+            GhSearchCode,
             GhSearchHistory,
             GhGetHistoryItem,
         ],
@@ -84,11 +85,9 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
             SecurityCheck,
         ],
     ),
-    // ghSearchRepo states its cap once, as a warning: its rows never carry
-    // this reason (the registry test's `STRIPPED`).
     (
         "providerResultCap",
-        &[GhSearchCode, GhSearchHistory, ArtifactSearch],
+        &[GhSearchCode, GhSearchRepo, GhSearchHistory, ArtifactSearch],
     ),
     ("providerResultsShifted", &[GhSearchCode]),
     ("regexMatchLimit", &[LocalSearch, GhSearchHistory]),
@@ -103,6 +102,7 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
         ],
     ),
     ("scanOnlyImplementations", &[LspSearch]),
+    ("sectionUnreachable", &[GhGetHistoryItem]),
     (
         "securitySelectedViewSizeLimit",
         &[LocalSearch, LocalFetch, GhGetFileContent, LspSearch],

@@ -1,7 +1,7 @@
 //! Saved response pages preserve evidence across source removal and process
-//! restarts: one astSearch result cut into display pages.
-use super::{calls, display_query, line_count, lines};
-use crate::support::{self, Run as _, Workspace};
+//! restarts: one read cut into display pages ([`crate::support::display`]).
+use super::lines;
+use crate::support::{self, Run as _, Workspace, display};
 use octocode_contract_types::ErrorCode;
 use serde_json::json;
 
@@ -9,14 +9,14 @@ use serde_json::json;
 async fn immutable_pages_survive_source_removal_and_persistent_restart() {
     for restart in [false, true] {
         let workspace = Workspace::new();
-        let file = workspace.write("saved.ts", calls("captured"));
+        let file = workspace.write("saved.txt", display::line());
         let env = [("OCTOCODE_STORAGE_MODE", "persistent".into())];
         let mut runtime = workspace.runtime(&env);
         let first = runtime
             .run(
                 "first".into(),
-                "astSearch".into(),
-                json!({"queries":[display_query(&file)],"responseChars":800}),
+                display::TOOL.into(),
+                json!({"queries":[display::query(&file)],"responseChars":800}),
             )
             .await
             .expect("capture");
@@ -27,37 +27,27 @@ async fn immutable_pages_survive_source_removal_and_persistent_restart() {
             runtime.close().await;
             runtime = workspace.runtime(&env);
         }
-        let mut lines = Vec::new();
-        let collect = |output: &serde_json::Value, lines: &mut Vec<u64>| {
-            for row in output["results"].as_array().into_iter().flatten() {
-                for file in row["data"]["files"].as_array().into_iter().flatten() {
-                    for hit in file["matches"].as_array().into_iter().flatten() {
-                        lines.push(hit["line"].as_u64().expect("line"));
-                    }
-                }
-            }
-        };
-        collect(&first.structured_content, &mut lines);
+        let mut pages = vec![first.structured_content.clone().into_value()];
         for page in 2..=250 {
             let output = runtime
-                .run(format!("page-{page}"), "astSearch".into(), next)
+                .run(format!("page-{page}"), display::TOOL.into(), next)
                 .await
                 .expect("immutable page")
-                .structured_content;
-            assert_eq!(output["replayed"], true);
-            assert!(output.to_string().contains("captured"));
-            collect(&output, &mut lines);
-            if let Some(input) = output.pointer("/next/input") {
-                next = input.clone();
-            } else {
-                break;
+                .structured_content
+                .into_value();
+            assert_eq!(output["replayed"], true, "{output}");
+            let more = output.pointer("/next/input").cloned();
+            pages.push(output);
+            match more {
+                Some(input) => next = input,
+                None => break,
             }
         }
-        lines.sort_unstable();
+        assert!(pages.len() > 2, "the read spans saved pages");
         assert_eq!(
-            lines,
-            (1..=u64::try_from(line_count()).expect("lines")).collect::<Vec<_>>(),
-            "all captured lines exactly once"
+            display::tokens_in(&display::joined_content(&pages, 0)),
+            display::every_token(),
+            "every token exactly once, in order"
         );
         runtime.close().await;
     }

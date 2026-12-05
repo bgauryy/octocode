@@ -1,7 +1,7 @@
 //! rubygems.org: exact gems and offset-paged discovery.
 use super::http::{JSON, RegistryClient};
 use super::util::{
-    date_prefix, endpoint, license, object_for, parse_url, required, rows, safe_url, string,
+    endpoint, license, object_for, parse_url, release_time, required, rows, safe_url, string,
 };
 use super::{ArtifactError, ArtifactItem, ArtifactProviderPage, ArtifactProviderState};
 use crate::artifact::query::artifact_search_query;
@@ -39,7 +39,7 @@ fn gem(row: &serde_json::Map<String, Value>) -> Result<ArtifactItem, ArtifactErr
             .as_deref()
             .and_then(|version| super::util::release_ref_in(&link, version));
     }
-    artifact.published_at = date_prefix(row.get("version_created_at"));
+    artifact.published_at = release_time(row.get("version_created_at"));
     artifact.dependencies = row
         .get("dependencies")
         .and_then(|dependencies| dependencies.get("runtime"))

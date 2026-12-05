@@ -1,9 +1,10 @@
 //! A saved page whose response is no longer retained re-executes its rows
 //! and answers only when the sources reproduce the content its earlier pages
 //! were cut from; a lost handle never executes. The local responses are one
-//! astSearch result cut into display pages (a localSearch walk reads each
-//! page live and saves none).
+//! read cut into display pages ([`crate::support::display`]): searches and
+//! listings walk their own pages, which read the source each time.
 
+use crate::support::display;
 use crate::support::{Run as _, Workspace};
 use octocode_contract_types::ErrorCode;
 use serde_json::{Value, json};
@@ -18,41 +19,10 @@ fn env() -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// Rendered characters a match of [`source`] takes at most.
-const HIT_CHARS: usize = 160;
-
-/// The lines [`source`] writes: one search result holds them whole, so a
-/// later page replays or re-executes that one result.
-fn line_count() -> usize {
-    crate::support::hits_in_one_window(HIT_CHARS)
-}
-
 /// The page sizes each walk runs at: a tiny one and one a few times larger,
-/// both well under the fixture's one result.
+/// both well under the fixture's one read.
 fn page_sizes() -> [usize; 2] {
     [600, crate::support::FIXTURE_LIMITS.auto_page_chars / 8]
-}
-
-/// Every line number of [`source`], in order.
-fn every_line() -> Vec<u64> {
-    (1..=u64::try_from(line_count()).expect("lines")).collect()
-}
-
-/// Calls with multi-byte text, so every page boundary is Unicode-checked.
-fn source() -> String {
-    (0..line_count())
-        .map(|index| {
-            format!(
-                "needle(\"ünïcødé 😀 {index} {}\");\n",
-                "long value ".repeat(index % 7)
-            )
-        })
-        .collect()
-}
-
-/// The astSearch query matching every call of [`source`] at `path`.
-fn query(path: &Path) -> Value {
-    json!({"operation":"match","path":path,"rule":{"pattern":"needle($A)"}})
 }
 
 /// Make every entry under `dir` look unused for longer than any lifetime.
@@ -81,21 +51,19 @@ fn evict(dir: &Path) {
     }
 }
 
-/// Every hit (line and value) of a page, in order.
-fn hits(output: &Value) -> Vec<(u64, String)> {
-    let output = crate::support::hit_objects(output);
-    let mut hits = Vec::new();
-    for row in output["results"].as_array().into_iter().flatten() {
-        for file in row["data"]["files"].as_array().into_iter().flatten() {
-            for hit in file["matches"].as_array().into_iter().flatten() {
-                hits.push((
-                    hit["line"].as_u64().expect("line"),
-                    hit["value"].as_str().unwrap_or_default().to_owned(),
-                ));
-            }
-        }
-    }
-    hits
+/// The text each admitted row of a page delivers, in order.
+fn hits(output: &Value) -> Vec<String> {
+    output["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["data"]["content"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The token numbers the texts of a walk deliver, joined in order.
+fn tokens(texts: &[String]) -> Vec<usize> {
+    display::tokens_in(&texts.concat())
 }
 
 /// Rows of `output` a batch rejected before execution.
@@ -108,16 +76,16 @@ fn rejected(output: &Value) -> usize {
         .count()
 }
 
-/// One walk: its first page, every hit in order, and the rejected rows
+/// One walk: its first page, every text in order, and the rejected rows
 /// over every page.
-type Walked = (Value, Vec<(u64, String)>, usize);
+type Walked = (Value, Vec<String>, usize);
 
 /// Walk every response page from `start`; before each later page, `before`
 /// runs (it may age the stores or restart the runtime).
 async fn walk(workspace: &Workspace, start: Value, mut before: impl FnMut()) -> Walked {
     let mut runtime = workspace.runtime(&env());
     let first = runtime
-        .run("first".into(), "astSearch".into(), start)
+        .run("first".into(), display::TOOL.into(), start)
         .await
         .expect("first page")
         .structured_content
@@ -132,7 +100,7 @@ async fn walk(workspace: &Workspace, start: Value, mut before: impl FnMut()) -> 
         runtime = workspace.runtime(&env());
         pages += 1;
         let output = runtime
-            .run(format!("page-{pages}"), "astSearch".into(), input)
+            .run(format!("page-{pages}"), display::TOOL.into(), input)
             .await
             .unwrap_or_else(|error| panic!("page {pages}: {error:?}"))
             .structured_content;
@@ -149,15 +117,18 @@ async fn walk(workspace: &Workspace, start: Value, mut before: impl FnMut()) -> 
 #[tokio::test]
 async fn an_unretained_replay_reexecutes_and_every_page_is_read_exactly_once() {
     let workspace = Workspace::new();
-    let file = workspace.write("saved.ts", source());
+    let file = workspace.write("saved.txt", display::line());
     let pages = workspace.home.join("tmp/response-pages");
-    let start = |chars: usize| json!({"queries":[query(&file)],"responseChars":chars});
+    let start = |chars: usize| json!({"queries":[display::query(&file)],"responseChars":chars});
     for chars in page_sizes() {
         let (_, retained, _) = walk(&workspace, start(chars), || {}).await;
         assert!(pages.is_dir(), "the display pages are saved at {chars}");
         let (_, reexecuted, _) = walk(&workspace, start(chars), || evict(&pages)).await;
-        let lines: Vec<u64> = reexecuted.iter().map(|(line, _)| *line).collect();
-        assert_eq!(lines, every_line(), "every hit exactly once at {chars}");
+        assert_eq!(
+            tokens(&reexecuted),
+            display::every_token(),
+            "every token exactly once at {chars}"
+        );
         assert_eq!(
             reexecuted, retained,
             "a re-executed page is the page the replay held"
@@ -172,12 +143,12 @@ async fn an_unretained_replay_reexecutes_and_every_page_is_read_exactly_once() {
 #[tokio::test]
 async fn a_rejected_row_rides_page_one_without_oversizing_it() {
     let workspace = Workspace::new();
-    let file = workspace.write("saved.ts", source());
+    let file = workspace.write("saved.txt", display::line());
     let pages = workspace.home.join("tmp/response-pages");
     let start = |chars: usize| {
-        let mut bogus = query(&file);
+        let mut bogus = display::query(&file);
         bogus["bogusField"] = json!(1);
-        json!({"queries":[query(&file), bogus],"responseChars":chars})
+        json!({"queries":[display::query(&file), bogus],"responseChars":chars})
     };
     for chars in page_sizes() {
         let (first, retained, replayed_rejections) = walk(&workspace, start(chars), || {}).await;
@@ -205,8 +176,11 @@ async fn a_rejected_row_rides_page_one_without_oversizing_it() {
             reexecuted_rejections, 1,
             "once over re-executed pages at {chars}"
         );
-        let lines: Vec<u64> = reexecuted.iter().map(|(line, _)| *line).collect();
-        assert_eq!(lines, every_line(), "every hit exactly once at {chars}");
+        assert_eq!(
+            tokens(&reexecuted),
+            display::every_token(),
+            "every token exactly once at {chars}"
+        );
         assert_eq!(reexecuted, retained, "replay and re-execution agree");
     }
 }
@@ -235,7 +209,8 @@ fn reuse_facts(output: &Value, seen: &mut [(Vec<String>, Vec<Value>); 2]) {
     for row in output["results"].as_array().into_iter().flatten() {
         let index = usize::try_from(row["index"].as_u64().expect("index")).expect("row");
         let data = &row["data"];
-        for repository in data["repositories"].as_array().into_iter().flatten() {
+        // Each repository line read back as its row.
+        for repository in octocode_tool_github::test_support::repository_rows(data) {
             seen[index].0.push(repository["repo"].to_string());
         }
         seen[index].1.extend(data.get("observedAt").cloned());
@@ -407,13 +382,13 @@ async fn an_automatic_batch_page_reexecutes_at_the_page_it_was_cut_at() {
 #[tokio::test]
 async fn a_changed_source_or_a_lost_handle_never_answers_a_saved_page() {
     let workspace = Workspace::new();
-    let file = workspace.write("saved.ts", source());
+    let file = workspace.write("saved.txt", display::line());
     let runtime = workspace.runtime(&env());
     let first = runtime
         .run(
             "first".into(),
-            "astSearch".into(),
-            json!({"queries":[query(&file)],"responseChars":600}),
+            display::TOOL.into(),
+            json!({"queries":[display::query(&file)],"responseChars":600}),
         )
         .await
         .expect("first page")
@@ -423,22 +398,29 @@ async fn a_changed_source_or_a_lost_handle_never_answers_a_saved_page() {
     evict(&workspace.home.join("tmp/response-pages"));
     std::fs::write(
         &file,
-        source().replace("needle(\"ünïcødé 😀 7 ", "needle(\"changed 7 "),
+        display::line().replace("needle ünï 007", "needle üNï 007"),
     )
     .expect("edit source");
     let runtime = workspace.runtime(&env());
     let error = runtime
-        .run("changed".into(), "astSearch".into(), next.clone())
+        .run("changed".into(), display::TOOL.into(), next.clone())
         .await
         .expect_err("changed source");
-    assert_eq!(error.code, ErrorCode::StaleSnapshot);
+    // A refused cursor call holds no next.restart: the caller reruns the
+    // request (correctInput), never a restart the reply cannot offer.
+    assert_eq!(error.code, ErrorCode::ResponseSnapshotExpired);
+    assert!(
+        error
+            .message
+            .contains("sources now produce different content")
+    );
     runtime.close().await;
-    std::fs::write(&file, source()).expect("restore source");
+    std::fs::write(&file, display::line()).expect("restore source");
     // Unread for longer than the idle lifetime: the handle itself expired.
     age(&workspace.home.join("tmp/continuations"));
     let runtime = workspace.runtime(&env());
     let error = runtime
-        .run("lost".into(), "astSearch".into(), next)
+        .run("lost".into(), display::TOOL.into(), next)
         .await
         .expect_err("lost handle");
     assert_eq!(error.code, ErrorCode::ResponseSnapshotExpired);
@@ -450,15 +432,15 @@ async fn a_changed_source_or_a_lost_handle_never_answers_a_saved_page() {
 /// no longer matches the snapshot its cursor names: the cursor answers as an
 /// expired snapshot with a restart, never as a worker failure.
 #[tokio::test]
-async fn a_saved_page_edited_in_place_answers_a_restart() {
+async fn a_saved_page_edited_in_place_is_refused_without_a_restart() {
     let workspace = Workspace::new();
-    let file = workspace.write("saved.ts", source());
+    let file = workspace.write("saved.txt", display::line());
     let runtime = workspace.runtime(&env());
     let first = runtime
         .run(
             "first".into(),
-            "astSearch".into(),
-            json!({"queries":[query(&file)],"responseChars":900}),
+            display::TOOL.into(),
+            json!({"queries":[display::query(&file)],"responseChars":900}),
         )
         .await
         .expect("first page")
@@ -476,11 +458,12 @@ async fn a_saved_page_edited_in_place_answers_a_restart() {
         if let Some(reframed) =
             octocode_runtime_base::test_support::rewrite_stored_entry(&raw, |payload| {
                 let text = String::from_utf8_lossy(payload).into_owned();
-                if let Some(at) = text.find("\"line\":") {
-                    let end = at + "\"line\":".len();
-                    let mut changed = text;
-                    changed.insert(end, '9');
-                    *payload = changed.into_bytes();
+                // A token of the saved text, changed in place (one byte
+                // for another), so the entry stays valid JSON.
+                if text.contains("needle ünï 010") {
+                    *payload = text
+                        .replacen("needle ünï 010", "needle ünï 910", 1)
+                        .into_bytes();
                     did_edit = true;
                 }
             })
@@ -490,9 +473,11 @@ async fn a_saved_page_edited_in_place_answers_a_restart() {
             edited += 1;
         }
     }
-    assert!(edited > 0, "a saved page held a line to edit");
+    assert!(edited > 0, "a saved page held a token to edit");
     let runtime = workspace.runtime(&env());
-    let outcome = runtime.run("later".into(), "astSearch".into(), next).await;
+    let outcome = runtime
+        .run("later".into(), display::TOOL.into(), next)
+        .await;
     runtime.close().await;
     match outcome {
         Err(error) => {
@@ -504,8 +489,10 @@ async fn a_saved_page_edited_in_place_answers_a_restart() {
                 output["results"][0]["data"]["errorCode"], "responseSnapshotExpired",
                 "{output}"
             );
+            // No next.restart rides the row: the caller reruns the request
+            // without its cursor (correctInput), never a restart it cannot run.
             assert_eq!(
-                output["results"][0]["data"]["errorClass"], "restart",
+                output["results"][0]["data"]["errorClass"], "correctInput",
                 "{output}"
             );
         }

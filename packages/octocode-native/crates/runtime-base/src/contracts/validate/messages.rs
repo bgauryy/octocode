@@ -134,7 +134,10 @@ pub fn format_input_error(tool_name: &str, error: &ContractValidationError, sent
             .collect()
     } else {
         match renamed {
-            None => call_reference(tool_name, sent_row(error, sent).as_ref()),
+            None => moved_items_example(tool_name, error, sent).map_or_else(
+                || call_reference(tool_name, sent_row(error, sent).as_ref()),
+                |example| vec![example],
+            ),
             // A value that does not carry over to the field meant: an
             // example without the field would run something else.
             Some(Renamed { request: None, .. }) => Vec::new(),
@@ -149,6 +152,127 @@ pub fn format_input_error(tool_name: &str, error: &ContractValidationError, sent
         }
     };
     issues_error(details, reference)
+}
+
+/// Items a list field refuses that another field of the same form takes in
+/// another spelling, as (field, field that takes them, prefix): an
+/// extension with an inner dot (`d.ts`) is no suffix `extensions` takes,
+/// but the include glob `*.d.ts` selects it. Data only.
+const MOVED_ITEMS: &[(&str, &str, &str)] = &[("extensions", "include", "*.")];
+
+/// The first rejected row's request with each refused item of a
+/// [`MOVED_ITEMS`] field that still holds a `.` inside once its ends are
+/// trimmed moved to the field that takes it (`extensions:["d.ts"]` →
+/// `include:["*.d.ts"]`), the other refused items trimmed in place and the
+/// row's other values kept: built from the caller's own values, and shown
+/// only when the tool accepts it. `None` when no refused item needs moving.
+fn moved_items_example(
+    tool_name: &str,
+    error: &ContractValidationError,
+    sent: &Value,
+) -> Option<String> {
+    let (queries, index, field, to, prefix) = error.issues.iter().find_map(|issue| {
+        let [queries, index, field, item] = issue.path.as_slice() else {
+            return None;
+        };
+        item.parse::<usize>().ok()?;
+        let (_, to, prefix) = MOVED_ITEMS.iter().find(|(from, ..)| from == field)?;
+        Some((queries, index, field, *to, *prefix))
+    })?;
+    let refused = error
+        .issues
+        .iter()
+        .filter_map(|issue| match issue.path.as_slice() {
+            [q, n, f, item] if q == queries && n == index && f == field => {
+                item.parse::<usize>().ok()
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mut row = sent
+        .get(queries)?
+        .get(index.parse::<usize>().ok()?)?
+        .as_object()?
+        .clone();
+    let ends = |c: char| c == '*' || c == '.';
+    let mut kept = Vec::new();
+    let mut moved = row
+        .get(to)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut any_moved = false;
+    for (at, item) in row.get(field)?.as_array()?.iter().enumerate() {
+        if !refused.contains(&at) {
+            kept.push(item.clone());
+            continue;
+        }
+        let text = item.as_str()?.trim_matches(ends);
+        if text.is_empty() {
+            return None;
+        }
+        if text.contains('.') {
+            let glob = Value::String(format!("{prefix}{text}"));
+            if !moved.contains(&glob) {
+                moved.push(glob);
+            }
+            any_moved = true;
+        } else {
+            kept.push(Value::String(text.to_owned()));
+        }
+    }
+    if !any_moved {
+        return None;
+    }
+    if kept.is_empty() {
+        row.shift_remove(field.as_str());
+    } else {
+        row.insert(field.clone(), Value::Array(kept));
+    }
+    row.insert(to.to_owned(), Value::Array(moved));
+    let state = crate::id::ToolId::from_name(tool_name).map(crate::contracts::state_fields);
+    row.retain(|name, _| {
+        !crate::contracts::BRIEF_FIELDS.contains(&name.as_str())
+            && !state.is_some_and(|state| state.contains(name))
+    });
+    let request = serde_json::json!({ "queries": [row] });
+    super::validate(tool_name, request.clone()).ok()?;
+    Some(format!("{EXAMPLE}{request}"))
+}
+
+/// The owner and repository a row names in one value where the schema
+/// takes two: `"owner/repo"`, or a github.com URL, sent as `repo` or
+/// `owner`. `None` for a name alone or another host.
+fn named_repository(row: &serde_json::Map<String, Value>) -> Option<(String, String)> {
+    let name = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    ["repo", "owner"].into_iter().find_map(|field| {
+        let text = row.get(field)?.as_str()?.trim();
+        let (path, url) = match text.split_once("://") {
+            Some((scheme, rest)) => {
+                let (host, path) = rest.split_once('/')?;
+                let github = matches!(scheme, "https" | "http")
+                    && ["github.com", "www.github.com"]
+                        .iter()
+                        .any(|known| host.eq_ignore_ascii_case(known));
+                github.then_some((path, true))?
+            }
+            None => (text.strip_prefix("github.com/").unwrap_or(text), false),
+        };
+        let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+        let owner = segments.next()?;
+        let repo = segments.next()?;
+        let repo = repo.strip_suffix(".git").unwrap_or(repo);
+        // Bare text names exactly `owner/repo`; a URL may go on into the tree.
+        if !url && segments.next().is_some() {
+            return None;
+        }
+        (name(owner) && name(repo)).then(|| (owner.to_owned(), repo.to_owned()))
+    })
 }
 
 /// Retain the explicit merged selection and drop the conflicting state.
@@ -359,9 +483,16 @@ fn call_reference(tool_name: &str, rejected: Option<&Rejected<'_>>) -> Vec<Strin
         }
     };
     // A required value the row never sent is shown only as a visible
-    // placeholder ([`placeholder`]) or a literal its schema names. A number
-    // has no placeholder: any number reads as a real one (issue `1`), so
-    // such a refusal shows no example and names the field.
+    // placeholder ([`placeholder`]) or a literal its schema names. A literal
+    // the row's other fields leave open (several of them stand) would read
+    // as the caller's own choice, and may contradict what was sent (a
+    // TypeScript parser beside a Rust snippet): such a refusal shows no
+    // example and lists the values ([`open_choice`]).
+    if let Some(listed) = rejected.and_then(|rejected| open_choice(tool_name, rejected, &example)) {
+        return vec![listed];
+    }
+    // A number has no placeholder: any number reads as a real one (issue
+    // `1`), so such a refusal shows no example and names the field.
     if rejected.is_some_and(|rejected| {
         rejected.missing.iter().any(|field| {
             example
@@ -399,6 +530,102 @@ fn call_reference(tool_name: &str, rejected: Option<&Rejected<'_>>) -> Vec<Strin
         "{EXAMPLE}{}",
         serde_json::json!({ "queries": [example] })
     )]
+}
+
+/// The line naming a required field the row never sent whose value `example`
+/// picked among several literals that each let the row stand: `parser: one
+/// of typescript, rust, …`. `None` when every such field has one literal the
+/// row admits (the form the row's fields select decides it, as `operation`).
+fn open_choice(tool_name: &str, rejected: &Rejected<'_>, example: &Value) -> Option<String> {
+    let tool = crate::id::ToolId::from_name(tool_name)?;
+    let contract = crate::contracts::tool_contract(tool).ok()?;
+    let schema = super::super::resolve_ref(&contract["querySchema"], &Value::Null);
+    let defs = &schema["$defs"];
+    rejected
+        .missing
+        .iter()
+        .filter(|field| !rejected.row.contains_key(*field) && example.get(field.as_str()).is_some())
+        .find_map(|field| {
+            let mut literals = Vec::new();
+            for schema in schemas_at(schema, defs, std::slice::from_ref(field)) {
+                literals_of(schema, defs, &mut literals, 0);
+            }
+            let standing = literals
+                .iter()
+                .filter(|literal| {
+                    let mut row = example.clone();
+                    row[field.as_str()] = (*literal).clone();
+                    super::validate(tool_name, serde_json::json!({ "queries": [row] })).is_ok()
+                })
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            (standing.len() > 1).then(|| format!("{field}: one of {}", standing.join(", ")))
+        })
+}
+
+/// Every literal `schema` names (`enum` members and `const` branches of its
+/// unions), once each, in schema order.
+fn literals_of(schema: &Value, defs: &Value, out: &mut Vec<Value>, depth: usize) {
+    if depth > 4 {
+        return;
+    }
+    let schema = super::super::resolve_ref(schema, defs);
+    let found = schema["enum"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(schema.get("const"));
+    for literal in found {
+        if !out.contains(literal) {
+            out.push(literal.clone());
+        }
+    }
+    for union in ["anyOf", "oneOf"] {
+        for branch in schema[union].as_array().into_iter().flatten() {
+            literals_of(branch, defs, out, depth + 1);
+        }
+    }
+}
+
+/// `own`, the row's value of a field at fault, with each ordered pair a
+/// fault names put in order: where an object declares its bounds' order
+/// (`x-order` lower and upper) and holds both, the two swapped. Both bounds
+/// stay: dropping the upper one asks another request (a range without
+/// `endLine` reads to the end of the file). `None` when no pair is out of
+/// order.
+fn in_order(tool_name: &str, own: &Value, inside: &[&[String]]) -> Option<Value> {
+    let tool = crate::id::ToolId::from_name(tool_name)?;
+    let contract = crate::contracts::tool_contract(tool).ok()?;
+    let schema = super::super::resolve_ref(&contract["querySchema"], &Value::Null);
+    let defs = &schema["$defs"];
+    let mut value = own.clone();
+    let mut swapped = false;
+    for fault in inside {
+        let Some((_, parent)) = fault.split_last() else {
+            continue;
+        };
+        let Some(order) = schemas_at(schema, defs, parent)
+            .into_iter()
+            .find_map(|holder| super::super::resolve_ref(holder, defs).get("x-order"))
+        else {
+            continue;
+        };
+        let (Some(lower), Some(upper)) = (order["lower"].as_str(), order["upper"].as_str()) else {
+            continue;
+        };
+        let Some(Value::Object(pair)) = value.pointer_mut(&crate::json_pointer::of(
+            parent.get(1..).unwrap_or_default(),
+        )) else {
+            continue;
+        };
+        let (Some(low), Some(high)) = (pair.get(lower).cloned(), pair.get(upper).cloned()) else {
+            continue;
+        };
+        pair.insert(lower.to_owned(), high);
+        pair.insert(upper.to_owned(), low);
+        swapped = true;
+    }
+    swapped.then_some(value)
 }
 
 /// Plain questions use the same yes/no form as classifier predicates. Keep
@@ -769,9 +996,20 @@ fn in_row_terms(tool_name: &str, example: &Value, rejected: Option<&Rejected<'_>
     let accepted = |candidate: &serde_json::Map<String, Value>| {
         super::validate(tool_name, serde_json::json!({ "queries": [candidate] })).is_ok()
     };
+    // A repository sent as one value names both fields the example sets.
+    let named = named_repository(row);
     let mut shown = fields.clone();
     for (field, value) in fields {
-        let candidates = match row.get(field) {
+        let derived = named
+            .as_ref()
+            .and_then(|(owner, repo)| match field.as_str() {
+                "owner" => Some(owner),
+                "repo" => Some(repo),
+                _ => None,
+            })
+            .filter(|_| row.get(field).is_none() || faulted.contains(field))
+            .map(|text| Value::String(text.clone()));
+        let candidates = derived.into_iter().chain(match row.get(field) {
             Some(own) if !faulted.contains(field) => vec![own.clone()],
             Some(own) => {
                 let inside = faults
@@ -785,11 +1023,14 @@ fn in_row_terms(tool_name: &str, example: &Value, rejected: Option<&Rejected<'_>
                 // with the row's repository). Where the field takes no
                 // placeholder (an object), the value sent in the shape the
                 // field takes stands in.
-                let mut candidates = if inside.iter().any(|fault| fault.len() == 1) {
-                    Vec::new()
-                } else {
-                    sampled(tool_name, row, own, &inside)
-                };
+                // An ordered pair sent out of order is shown in order, both
+                // bounds kept ([`in_order`]).
+                let mut candidates = in_order(tool_name, own, &inside)
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                if !inside.iter().any(|fault| fault.len() == 1) {
+                    candidates.extend(sampled(tool_name, row, own, &inside));
+                }
                 candidates.extend(without_faults(own, &inside));
                 if candidates.is_empty() {
                     candidates.extend(placeholder(field, value));
@@ -799,11 +1040,17 @@ fn in_row_terms(tool_name: &str, example: &Value, rejected: Option<&Rejected<'_>
                 }
                 candidates
             }
+            // A row that sent inline source to a form that reads files
+            // names the file it means: left out, the walk's default root
+            // would read a whole repository.
+            None if field == "path" && row.contains_key("content") => {
+                placeholder(field, value).into_iter().collect::<Vec<_>>()
+            }
             // Left out, then a placeholder where the request needs it.
             None => std::iter::once(Value::Null)
                 .chain(placeholder(field, value))
-                .collect(),
-        };
+                .collect::<Vec<_>>(),
+        });
         for value in candidates {
             let mut candidate = shown.clone();
             if value.is_null() {
@@ -814,6 +1061,21 @@ fn in_row_terms(tool_name: &str, example: &Value, rejected: Option<&Rejected<'_>
             if accepted(&candidate) {
                 shown = candidate;
                 break;
+            }
+        }
+    }
+    // Inline source sent to a form that reads files names the file it means
+    // even where the form's example sets no `path`: left out, the walk's
+    // default root would read a whole repository.
+    if row.contains_key("content")
+        && faulted.iter().any(|field| field == "content")
+        && !shown.contains_key("path")
+    {
+        let mut candidate = shown.clone();
+        if let Some(path) = placeholder("path", &Value::String(String::new())) {
+            candidate.insert("path".into(), path);
+            if accepted(&candidate) {
+                shown = candidate;
             }
         }
     }
@@ -1236,7 +1498,10 @@ fn unselected_row(error: &ContractValidationError, issue: &ValidationIssue) -> b
 /// likely first. Data only: a pair applies to a tool whose row declares the
 /// target ([`unknown_field_message`]), and nothing is read by it.
 pub(crate) const FOREIGN_WORDS: &[(&str, &[&str])] = &[
-    ("pattern", &["matchString", "keywords", "nameRegex"]),
+    (
+        "pattern",
+        &["matchString", "keywords", "nameRegex", "include"],
+    ),
     ("query", &["matchString", "keywords"]),
     ("regex", &["matchString", "nameRegex"]),
     ("keywords", &["matchString"]),
@@ -1268,6 +1533,31 @@ pub(crate) const FOREIGN_WORDS: &[(&str, &[&str])] = &[
     ("headBranch", &["headRef"]),
     ("repository", &["repo"]),
 ];
+
+/// Declared fields that hold a regular expression: a text that does not
+/// compile (a glob such as `*.md`) is no reading of them. Data only.
+const REGEX_FIELDS: &[&str] = &["nameRegex"];
+
+/// Meanings a word has only for a value of that field's shape: `pattern` is
+/// an include glob only when its value is a glob (holds `*` or `?`). Data
+/// only.
+const SHAPED_MEANINGS: &[(&str, &str)] = &[("pattern", "include")];
+
+/// Whether `value` can stand in the declared field `meant` as it was sent: a
+/// regex field takes only a text that compiles.
+fn fits(meant: &str, value: &Value) -> bool {
+    !REGEX_FIELDS.contains(&meant)
+        || value
+            .as_str()
+            .is_some_and(|text| regex::Regex::new(text).is_ok())
+}
+
+/// Whether `meant` is one of the word `sent`'s [`SHAPED_MEANINGS`].
+fn shaped(sent: &str, meant: &str) -> bool {
+    SHAPED_MEANINGS
+        .iter()
+        .any(|(word, field)| *field == meant && super::repair::same_name(word, sent))
+}
 
 /// The declared fields `sent` may mean as another tool's word
 /// ([`FOREIGN_WORDS`]), in any case or separator style.
@@ -1403,10 +1693,26 @@ fn unknown_field_message(
             "'{field}' goes inside each query: {{\"queries\":[{{…,\"{field}\":\"…\"}}]}}."
         );
     }
-    // Another tool's word for a field this row declares.
-    if let Some(meant) = foreign_word(field)
+    // Another tool's word for a field this row declares: the first that
+    // takes the value as sent (a glob is no `nameRegex`), else the first
+    // that is no shaped meaning (`pattern` is `include` only for a glob).
+    let declared = foreign_word(field)
         .iter()
-        .find(|meant| candidates.contains(meant) && operation_takes(tool_name, operation, meant))
+        .filter(|meant| candidates.contains(meant) && operation_takes(tool_name, operation, meant))
+        .collect::<Vec<_>>();
+    let sent_value = request.pointer(&crate::json_pointer::of(&issue.path));
+    let takes = |meant: &str| match sent_value {
+        Some(value) => {
+            fits(meant, value)
+                && (!shaped(field, meant)
+                    || value.as_str().is_some_and(|text| text.contains(['*', '?'])))
+        }
+        None => !shaped(field, meant),
+    };
+    if let Some(meant) = declared
+        .iter()
+        .find(|meant| takes(meant))
+        .or_else(|| declared.iter().find(|meant| !shaped(field, meant)))
     {
         return format!("Unknown field '{field}' in {query}; use '{meant}'.");
     }

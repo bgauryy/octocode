@@ -71,6 +71,35 @@ pub(super) fn matched_text<'b>(
     Ok(std::borrow::Cow::Owned(matched.text().to_owned()))
 }
 
+/// The first line of `text` (the text a match reads of the source at `path`,
+/// parsed with the grammar of extension `parser`, else its own) that holds a
+/// syntax error, an `ERROR` node of its grammar; `None` when none is found.
+pub(super) fn first_error_line(
+    text: &str,
+    path: &std::path::Path,
+    parser: Option<&str>,
+) -> Option<u32> {
+    octocode_syntax::structural::search_detailed(
+        text,
+        &path.to_string_lossy(),
+        parser,
+        None,
+        Some(&serde_json::json!({"kind": "ERROR"})),
+    )
+    .matches
+    .iter()
+    .map(|found| found.start_line)
+    .min()
+}
+
+/// The first syntax error line of the file at `path` ([`first_error_line`]),
+/// read as a match reads it.
+pub(super) fn first_error_line_of(path: &std::path::Path) -> Option<u32> {
+    let bytes = read_parse_source(path).ok().flatten()?;
+    let text = matched_text(path, &bytes).ok()?;
+    first_error_line(&text, path, None)
+}
+
 /// The spans of `text`, the admitted text of the source at `path`, a read
 /// of it withholds, each with the placeholder the read shows there: the
 /// source's whole-file judgment, by the pass kept of that text (which the

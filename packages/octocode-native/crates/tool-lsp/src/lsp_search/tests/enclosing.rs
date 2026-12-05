@@ -33,6 +33,7 @@ async fn references(
         rows,
         TEST_BUDGET,
         &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .await
 }
@@ -186,6 +187,7 @@ async fn rows_of_one_file_are_priced_without_their_path() {
         rows,
         budget,
         &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .await;
     let served = location_rows(&result).len();
@@ -244,6 +246,7 @@ async fn a_huge_file_and_a_megabyte_line_page_within_the_budget() {
             found.clone(),
             budget,
             &octocode_runtime_base::security::ContentSecurity::new(),
+            &octocode_runtime_base::execution::cancel::NeverCancel,
         )
         .await;
         pages += 1;
@@ -286,4 +289,142 @@ async fn a_huge_file_and_a_megabyte_line_page_within_the_budget() {
         .collect::<Vec<_>>();
     assert_eq!(lines, expected, "every hit exactly once");
     assert!(pages > 1);
+}
+
+/// Hits on one line are one row with every hit in `sites`; the answer's
+/// pagination counts hits, as `matchCount` does.
+#[tokio::test(flavor = "current_thread")]
+async fn hits_on_one_line_are_one_row_and_pages_count_hits() {
+    let (_dir, root, paths) = temp_workspace();
+    let text = "fn x() -> u32 { 1 }\nfn y() -> u32 { x() + x() }\nfn z() -> u32 { x() }\n";
+    std::fs::write(root.join("lib.rs"), text).expect("lib.rs");
+    let uri = octocode_lsp::uri::path_to_uri(&root.join("lib.rs").to_string_lossy()).expect("uri");
+    let at = |line: u64, character: u64| {
+        let mut site = serde_json::json!({"uri": uri, "range": {"start": {"line": line, "character": character}, "end": {"line": line, "character": character + 1}}});
+        site["role"] = serde_json::json!("call");
+        site
+    };
+    let q = query(serde_json::json!({
+        "operation": "references", "path": uri, "symbolName": "x", "line": 1,
+        "contextLines": {"before": 0, "after": 0}
+    }));
+    let result = locations(
+        &q,
+        &mut SourceCache::new(&paths),
+        "references",
+        "referencesProvider",
+        vec![at(1, 16), at(1, 22), at(2, 16)],
+        TEST_BUDGET,
+        &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
+    )
+    .await;
+    let rows = location_rows(&result);
+    assert_eq!(rows.len(), 2, "{result}");
+    assert_eq!(
+        rows[0]["sites"],
+        serde_json::json!([{"line": 2, "column": 17}, {"line": 2, "column": 23}]),
+        "{result}"
+    );
+    assert!(rows[0].get("column").is_none(), "{result}");
+    assert_eq!(result["matchCount"], 3, "{result}");
+    assert_eq!(result["pagination"]["total"], 3, "{result}");
+    assert_eq!(result["pagination"]["length"], 3, "{result}");
+}
+
+/// On a minified line, each hit names the declaration at its own offset,
+/// and a row whose link starts its declaration far before the hit shows the
+/// hit: its window starts at the hit's offset, not the line's start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_line_hit_names_and_shows_what_is_at_its_offset() {
+    let (_dir, root, paths) = temp_workspace();
+    let filler = "q".repeat(1 << 20);
+    let text = format!("function a(){{x()}}function b(){{const s='{filler}';x()}}\n");
+    std::fs::write(root.join("min.js"), &text).expect("min.js");
+    let uri = octocode_lsp::uri::path_to_uri(&root.join("min.js").to_string_lossy()).expect("uri");
+    let line = text.lines().next().expect("line").to_owned();
+    let hits = line
+        .match_indices("x()")
+        .map(|(at, _)| at as u64)
+        .collect::<Vec<_>>();
+    let rows = hits
+        .iter()
+        .map(|&at| {
+            serde_json::json!({
+                "uri": uri, "value": line, "role": "call",
+                "displayRange": {"startLine": 1, "endLine": 1, "startCharacter": 1},
+                "range": {"start": {"line": 0, "character": at}, "end": {"line": 0, "character": at + 1}}
+            })
+        })
+        .collect::<Vec<_>>();
+    let q = query(serde_json::json!({
+        "operation": "references", "path": uri, "symbolName": "x", "line": 1
+    }));
+    // Every page of the walk: the wide row is a page of its own.
+    let mut current = q.clone();
+    let mut named = Vec::new();
+    let mut served = Vec::new();
+    loop {
+        let result = locations(
+            &current,
+            &mut SourceCache::new(&paths),
+            "references",
+            "referencesProvider",
+            rows.clone(),
+            8_000,
+            &octocode_runtime_base::security::ContentSecurity::new(),
+            &octocode_runtime_base::execution::cancel::NeverCancel,
+        )
+        .await;
+        let file = &result["files"][0];
+        for row in location_rows(&result) {
+            let index = row["enclosing"].as_u64().expect("enclosing") as usize;
+            named.push(
+                file["declarations"][index]["symbolName"]
+                    .as_str()
+                    .expect("name")
+                    .to_owned(),
+            );
+            served.push(row);
+        }
+        let Some(call) = result.pointer("/next/nextPage/input/queries/0") else {
+            break;
+        };
+        current = query(
+            octocode_runtime_base::contracts::validate_built_query("lspSearch", call.clone())
+                .expect("saved row"),
+        );
+    }
+    assert_eq!(named, ["a", "b"]);
+    let far = &served[1];
+    let shown = far["value"].as_str().expect("value");
+    assert!(
+        shown.contains(&octocode_runtime_base::response::numbered::fixture_rows(
+            "1\tx()}"
+        )),
+        "the window starts at the hit: {}",
+        shown.chars().take(200).collect::<String>()
+    );
+}
+
+/// A workspace symbol whose server range names only the name line states
+/// its declaration's end line, read from its file's declarations.
+#[tokio::test(flavor = "current_thread")]
+async fn a_workspace_symbol_states_its_end_line() {
+    let (_dir, root, paths) = temp_workspace();
+    std::fs::write(
+        root.join("lib.ts"),
+        "const a = 1;\nexport function f() {\n  return a;\n}\n",
+    )
+    .expect("lib.ts");
+    let path = root.join("lib.ts").to_string_lossy().into_owned();
+    let mut rows =
+        vec![serde_json::json!({"symbolName": "f", "kind": "function", "path": path, "line": 2})];
+    super::super::locations::state_end_lines(
+        &mut rows,
+        &mut SourceCache::new(&paths),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
+    )
+    .await;
+    assert_eq!(rows[0]["endLine"], 4, "{rows:?}");
 }

@@ -69,7 +69,9 @@ async fn a_file_of_200k_lines_lists_its_deep_hit_on_page_1() {
     assert!(chars <= window, "the page fits: {chars} > {window}");
     assert_eq!(
         row(&data, "tall.rs")["matches"],
-        json!([format!("{deep}\tlet x = needle;")]),
+        json!([octocode_runtime_base::response::numbered::fixture_rows(
+            &format!("{deep}\tlet x = needle;")
+        )]),
         "the deep hit with its line"
     );
 }
@@ -81,7 +83,7 @@ async fn a_file_of_200k_lines_lists_its_deep_hit_on_page_1() {
 /// and the page stays within its window; the row's read walks the whole line
 /// once, in byte pages.
 #[tokio::test]
-async fn a_megabyte_line_is_listed_as_located_windows_and_read_whole() {
+async fn a_megabyte_line_is_listed_as_located_windows_and_read_from_its_first_hit() {
     let half = 512 * 1024;
     let mut line = "a".repeat(2 * half);
     // Hits at these bytes: the first two share a window.
@@ -100,7 +102,9 @@ async fn a_megabyte_line_is_listed_as_located_windows_and_read_whole() {
         .iter()
         .map(|entry| {
             let entry = entry.as_str().expect("an entry");
-            let (number, rest) = entry.split_once('\t').expect("a gutter");
+            let row =
+                octocode_runtime_base::response::numbered::numbered_row(entry).expect("a gutter");
+            let (number, rest) = (row.line.to_string(), row.text);
             let (text, column) = rest.rsplit_once(" (col ").expect("a column");
             let column: usize = column.trim_end_matches(')').parse().expect("a column");
             (number.to_owned(), column, text.to_owned())
@@ -134,7 +138,17 @@ async fn a_megabyte_line_is_listed_as_located_windows_and_read_whole() {
             text.len()
         );
     }
-    // The row's read walks the whole line once.
+    // Every hit is listed: no hit line is held back.
+    assert!(
+        !data["partialReasons"]
+            .to_string()
+            .contains("hitLinesNotListed"),
+        "{}",
+        data["partialReasons"]
+    );
+    // The row's read starts at the byte of the line the first window starts
+    // at and walks the rest of the line once.
+    let first_window = hits[0] - MATCH_MARGIN;
     let key = row
         .get("readHits")
         .and_then(Value::as_str)
@@ -148,6 +162,11 @@ async fn a_megabyte_line_is_listed_as_located_windows_and_read_whole() {
     assert_eq!(
         read["ranges"],
         json!([{"startLine": 2, "endLine": 2}]),
+        "{read}"
+    );
+    assert_eq!(
+        read["readProgress"],
+        json!({"unit": "bytes", "offset": first_window}),
         "{read}"
     );
     let mut query: octocode_contract_types::GhGetFileContentQuery =
@@ -192,9 +211,9 @@ async fn a_megabyte_line_is_listed_as_located_windows_and_read_whole() {
         query = serde_json::from_value(saved["queries"][0].clone()).expect("next page");
     }
     assert!(
-        walked == format!("{line}\n"),
-        "the read is the whole line once ({} of {} bytes)",
+        walked == format!("{}\n", &line[first_window..]),
+        "the read is the line from its first window on, once ({} of {} bytes)",
         walked.len(),
-        line.len() + 1
+        line.len() + 1 - first_window
     );
 }

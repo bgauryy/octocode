@@ -213,7 +213,7 @@ pub(super) fn public_resolved_symbol(
         && resolved_symbol.as_object().is_some_and(|fields| {
             fields
                 .keys()
-                .any(|key| !matches!(key.as_str(), "foundAtCharacter" | "occurrence"))
+                .any(|key| !matches!(key.as_str(), "foundAtColumn" | "occurrence"))
         });
     moved.then_some(resolved_symbol)
 }

@@ -96,7 +96,7 @@ async fn go_parses_exact_module_lookup() {
     let item = &page.artifacts[0];
     assert_eq!(item.package_name, "github.com/gin-gonic/gin");
     assert_eq!(item.version.as_deref(), Some("v1.9.1"));
-    assert_eq!(item.published_at.as_deref(), Some("2023-06-12"));
+    assert_eq!(item.published_at.as_deref(), Some("2023-06-12T08:50:28Z"));
     assert_eq!(
         item.registry_url,
         "https://pkg.go.dev/github.com/gin-gonic/gin"
@@ -322,7 +322,7 @@ async fn a_pseudo_version_the_module_proxy_serves_is_published_at_its_commit() {
     let item = &page.artifacts[0];
     assert_eq!(item.version.as_deref(), Some(PSEUDO));
     assert_eq!(item.source_ref.as_deref(), Some("14c0d48ead0c"));
-    assert_eq!(item.published_at.as_deref(), Some("2017-09-15"));
+    assert_eq!(item.published_at.as_deref(), Some("2017-09-15T03:28:32Z"));
     let unserved = go(
         &lookup("v0.0.0-20170915032832-14c0d48ead0d"),
         &state,

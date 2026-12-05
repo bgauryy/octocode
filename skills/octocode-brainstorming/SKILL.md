@@ -5,7 +5,7 @@ description: "Load this skill first when asked to brainstorm, find ideas or alte
 
 # Octocode Brainstorming
 
-Ground factual recommendations in verified sources or reproducible measurements; label generated ideas and untested prescriptions. A single factual lookup gets one search and its opened source, not this workflow. **Light path:** for a small decision, run steps 1, 2, 4, 5, 8 and 9 and search each plan row yourself, no diverger or gatherer; quotes still go verbatim into a ledger verified as in step 6. Keep the hypothesis, strongest rival, distinguishing prediction and falsifier even on this path. Use `octocode-engineer` when the choice turns on a codebase's workload or contracts.
+Ground factual recommendations in verified sources or reproducible measurements; label generated ideas and untested prescriptions. A single factual lookup gets one search and its opened source, not this workflow. **Light path:** for a small decision, run steps 1, 2, 4, 5, 8 and 9 and search each plan row yourself, no diverger or gatherer; quotes still go verbatim into a ledger verified as in step 6. Keep the hypothesis, strongest rival, distinguishing prediction and falsifier even on this path. Use `octocode-engineer` when installed and the choice turns on a codebase's workload or contracts.
 
 Run files live in `<run>`: `<workspace>/.octocode/tmp/octocode-brainstorming/<run-name>/`. Each step's detail is in [phases](references/phases.md) (steps 1–5, checkpoints, recovery) and [gather to decide](references/phases-gather-decide.md) (steps 6–9).
 

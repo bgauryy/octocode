@@ -180,7 +180,7 @@ fn cached_symbol_pages_still_check_content_and_path_policy() {
     assert_eq!(restart["tool"], "astSearch");
     assert_eq!(restart["input"]["queries"][0]["operation"], "symbols");
     // The first page (the default), without any cursor.
-    for cursor in ["page", "snapshot", "scanOffset"] {
+    for cursor in ["rowOffset", "snapshot", "scanOffset"] {
         assert!(
             restart["input"]["queries"][0].get(cursor).is_none(),
             "{cursor}: {stale}"

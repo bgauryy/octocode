@@ -18,7 +18,7 @@ const GLOB_SOURCE_HINT: &str = "A source reads one file; a glob goes in resource
 /// What a fresh read larger than one response needs
 /// ([`Captured::read_pages`]): the runtime that runs it pages it, which a
 /// command that exits after one call refuses.
-const PAGED_READ_HINT: &str = "This source is larger than one response, so reading it needs paging: use storage.mode persistent, or one running MCP server.";
+pub(super) const PAGED_READ_HINT: &str = "This source is larger than one response, so reading it needs paging: use storage.mode persistent, or one running MCP server.";
 
 /// Says on `row` that the read `captured` offers pages, when it does.
 pub(super) fn disclose_paged_read(row: &mut Value, captured: &Captured) {

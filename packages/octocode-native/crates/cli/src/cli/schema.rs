@@ -401,7 +401,7 @@ pub(super) fn strip_materialize_mode(value: &mut Value) {
         Value::String(text) => {
             *text = text
                 .replace(
-                    "; many searches over a few named paths: tree materialize:true, then local tools",
+                    "; many searches over a few named paths: tree materialize:true, then localSearch",
                     "",
                 )
                 .replace(", materialize", "")

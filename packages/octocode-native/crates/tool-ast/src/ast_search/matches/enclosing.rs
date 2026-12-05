@@ -1,7 +1,7 @@
 //! The declarations a page's matches sit in, from the declaration outline
-//! behind `symbols`: a file lists each declaration around its shown matches
-//! once (`declarations`, outermost first: a method after its class), and a
-//! match names the innermost by its index there (`enclosing`), so naming
+//! behind `symbols`: a file lists each declaration a shown match sits in
+//! once (`declarations`; a member names its parent), and a match names it
+//! by its index there (`enclosing`), so naming
 //! the function of a hit or reading it (`line` to `endLine`) needs no
 //! second call. A match that starts in a declaration's header, up to the
 //! end of its name (the declaration itself, `export function f`), names
@@ -78,40 +78,38 @@ impl Outline {
             .map(|(index, _)| index)
     }
 
-    /// `owner` after the declarations holding it, outermost first; one
-    /// whose range equals the owner's holds nothing of it.
-    fn chain(&self, owner: usize) -> Vec<usize> {
-        let inner = &self.declarations[owner];
-        let mut holders = self
-            .declarations
+    /// The innermost declaration holding declaration `inner` (one whose
+    /// range equals it holds nothing of it).
+    fn parent(&self, inner: usize) -> Option<usize> {
+        let inner = &self.declarations[inner];
+        self.declarations
             .iter()
             .enumerate()
-            .filter(|(index, d)| {
-                *index != owner
-                    && d.from <= inner.from
-                    && inner.to <= d.to
-                    && (d.from, d.to) != (inner.from, inner.to)
+            .filter(|(_, d)| {
+                d.from <= inner.from && inner.to <= d.to && (d.from, d.to) != (inner.from, inner.to)
             })
-            .collect::<Vec<_>>();
-        holders.sort_by_key(|(_, d)| (d.from, std::cmp::Reverse(d.to)));
-        holders
-            .into_iter()
+            .min_by_key(|(_, d)| (std::cmp::Reverse(d.from), d.to))
             .map(|(index, _)| index)
-            .chain([owner])
-            .collect()
     }
 
-    /// The declarations a match that starts at `start` names, outermost
-    /// first, the one it sits in last; `None` when it sits in none.
-    pub(super) fn chain_at(&self, start: At) -> Option<Vec<usize>> {
-        self.owner(start).map(|owner| self.chain(owner))
+    /// The declaration a match that starts at `start` sits in; `None` when
+    /// it sits in none.
+    pub(super) fn owner_at(&self, start: At) -> Option<usize> {
+        self.owner(start)
     }
 
     /// The declaration row a file lists: its name, kind, name line and last
-    /// line.
+    /// line, and, for a member, the declaration it is a member of
+    /// (`parent`, `parentLine`), as `symbols` names a member listed outside
+    /// its parent: the parent is listed only when a row sits in it.
     fn row(&self, index: usize) -> Value {
         let d = &self.declarations[index];
-        json!({"symbolName": d.name, "kind": d.kind, "line": d.line, "endLine": d.end.max(d.line)})
+        let mut row = json!({"symbolName": d.name, "kind": d.kind, "line": d.line, "endLine": d.end.max(d.line)});
+        if let Some(parent) = self.parent(index).map(|parent| &self.declarations[parent]) {
+            row["parent"] = json!(parent.name);
+            row["parentLine"] = json!(parent.line);
+        }
+        row
     }
 
     /// The characters declaration `index` takes in its file's
@@ -124,24 +122,23 @@ impl Outline {
 
     /// Name the declaration each of `rows` (a file's shown match rows, by
     /// the start each was found at) sits in: each row's `enclosing`, and the
-    /// file's `declarations` they index, each once; `None` when no row sits
-    /// in one.
+    /// file's `declarations` it indexes, each once, in the order the page's
+    /// rows first point at them: only those, never the ones around them
+    /// (a member names its parent instead, [`Self::row`]); `None` when no
+    /// row sits in one.
     pub(super) fn annotate(&self, rows: &mut [(At, &mut Value)]) -> Option<Value> {
         let mut listed: Vec<usize> = Vec::new();
         for (start, row) in rows.iter_mut() {
             let Some(owner) = self.owner(*start) else {
                 continue;
             };
-            let mut index = 0;
-            for declaration in self.chain(owner) {
-                index = listed
-                    .iter()
-                    .position(|known| *known == declaration)
-                    .unwrap_or_else(|| {
-                        listed.push(declaration);
-                        listed.len() - 1
-                    });
-            }
+            let index = listed
+                .iter()
+                .position(|known| *known == owner)
+                .unwrap_or_else(|| {
+                    listed.push(owner);
+                    listed.len() - 1
+                });
             row["enclosing"] = json!(index);
         }
         (!listed.is_empty())
@@ -149,26 +146,51 @@ impl Outline {
     }
 }
 
-/// The outline of the file a page shows as `file`, read as its matches were
-/// (inline source is its own bytes); `None` when it cannot be read, no
-/// extractor reads its grammar, or its bytes are no longer the `scanned`
-/// digest its rows were matched in.
-pub(super) fn outline_of(
+/// What a page reads of a file it shows, besides its rows: its outline, and
+/// the lines long enough to be read in byte windows
+/// ([`octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE`]),
+/// where a row states its column whether or not another starts there.
+#[derive(Default)]
+pub(super) struct FileView {
+    pub(super) outline: Option<Outline>,
+    pub(super) long_lines: std::collections::BTreeSet<u32>,
+}
+
+/// The view of the file a page shows as `file`, read as its matches were
+/// (inline source is its own bytes); empty when it cannot be read or its
+/// bytes are no longer the `scanned` digest its rows were matched in. Its
+/// outline is `None` when no extractor reads its grammar.
+pub(super) fn view_of(
     scope: &super::types::Scope,
     file: &std::path::Path,
     scanned: Option<&str>,
-) -> Option<Outline> {
-    let bytes = scope.parse_source(file).ok().flatten()?;
+) -> FileView {
+    let Some(bytes) = scope.parse_source(file).ok().flatten() else {
+        return FileView::default();
+    };
     if scanned.is_some_and(|digest| digest != octocode_engine::digest::sha256(&bytes)) {
-        return None;
+        return FileView::default();
     }
-    let text = super::super::source::matched_text(file, &bytes).ok()?;
+    let Ok(text) = super::super::source::matched_text(file, &bytes) else {
+        return FileView::default();
+    };
     let parser = super::scan::parser_extension(scope, file);
-    Outline::of(
-        &text,
-        &file.to_string_lossy(),
-        (!parser.is_empty()).then_some(parser.as_str()),
-    )
+    let long_lines = text
+        .split('\n')
+        .enumerate()
+        .filter(|(_, line)| {
+            line.len() > octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE
+        })
+        .map(|(index, _)| octocode_engine::num::saturating_u32(index + 1))
+        .collect();
+    FileView {
+        outline: Outline::of(
+            &text,
+            &file.to_string_lossy(),
+            (!parser.is_empty()).then_some(parser.as_str()),
+        ),
+        long_lines,
+    }
 }
 
 /// The characters declaration `row` takes in a file's `declarations`, with

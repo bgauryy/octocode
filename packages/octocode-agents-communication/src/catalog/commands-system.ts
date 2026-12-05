@@ -48,7 +48,7 @@ export const systemCommands: readonly CommandDefinition[] = [
   },
   {
     name: "mcp",
-    description: "Provider-neutral stdio messaging tools by default. Unbound connections expose init; --managed owns presence/cleanup, --session borrows the host identity, and --auto-session (or COMMUNICATION_AUTO_SESSION=1) bootstraps a deterministic (workspace, ppid) session exposing all 5 grouped tools immediately for static MCP hosts. --tools opts into additional capabilities.",
+    description: "Provider-neutral stdio messaging tools by default. Unbound connections expose init; --managed owns presence/cleanup, --session borrows the host identity, and --auto-session (or COMMUNICATION_AUTO_SESSION=1) bootstraps a deterministic (workspace, ppid) session exposing the selected tools immediately for static MCP hosts. --tools opts into additional capabilities.",
     input: z.strictObject({}),
     usage: "mcp --workspace <path> [--database <file>] [--tools <names>] [--auto-session | --managed --vendor <host>] [--name <name> | --session <id>]",
     cliFlags: ["workspace","database","session","managed","auto-session","vendor","name","tools"],

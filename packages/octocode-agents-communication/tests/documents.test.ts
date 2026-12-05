@@ -5,15 +5,16 @@ import { execFile, execFileSync, spawn } from './helpers.ts';
 import { promisify } from 'node:util';
 import { rmSync, mkdirSync, readFileSync, readdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { join, resolve as resolvePath } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { registerBoundTools } from '../dist/hosts/pi-extension.js';
+import { workspace as workspaceRuntime } from '../dist/runtime.js';
 import { binary, isChildFailure, only, tempWorkspace, waitFor, withReasoning } from './helpers.ts';
 import { boundTool, type BoundTool } from './helpers.ts';
 import type { JsonRecord } from './json-record.ts';
 
-function fixture(t: TestContext) {
-  const workspace = tempWorkspace(t, 'communication-documents-', { real: true });
+function fixture(t: TestContext, workspace = tempWorkspace(t, 'communication-documents-', { real: true }), git = true) {
+  if (git) execFileSync('git', ['init', '-q', workspace], { stdio: 'pipe' });
   const database = join(workspace, 'audit.sqlite');
   const args = (command: string, session?: string) => [command, '-', '--workspace', workspace, '--database', database, ...(session ? ['--session', session] : [])];
   const call = (command: string, input: Record<string, unknown> = {}, session?: string): JsonRecord => JSON.parse(execFileSync(binary, args(command, session), {
@@ -30,7 +31,9 @@ function fixture(t: TestContext) {
   };
   const a = call('join', { name: 'author', vendor: 'any-vendor' });
   const b = call('join', { name: 'reader', vendor: 'no-sdk' });
-  return { workspace, database, args, call, callAsync, a, b };
+  const scope = call('binding', {}, a.id).coordinationScope;
+  const folder = scope === workspace ? join(workspace, '.octocode/communication') : join(scope, 'octocode-communication');
+  return { workspace, folder, database, args, call, callAsync, a, b };
 }
 
 test('document intent is required before filesystem writes and immutable in the audit', t => {
@@ -38,7 +41,7 @@ test('document intent is required before filesystem writes and immutable in the 
   for (const reasoning of [undefined, null, '', ' \n\t', '\u2003', 'x'.repeat(513), '🙂'.repeat(129)]) {
     assert.throws(() => f.call('share_document', { ...input, reasoning }, f.a.id), /Invalid input|Invalid reasoning/);
   }
-  assert.throws(() => readFileSync(join(f.workspace, '.octocode/communication', input.name)), /ENOENT/);
+  assert.throws(() => readFileSync(join(f.folder, input.name)), /ENOENT/);
   const reasoning = '🙂'.repeat(128); // Exactly 512 UTF-8 bytes, independent of character count.
   const result = f.call('share_document', { ...input, reasoning }, f.a.id);
   assert.equal(result.document.reasoning, reasoning);
@@ -84,6 +87,7 @@ test('scoped context finds workspace/tree/file notes for late joiners without ex
   assert.deepEqual(f.call('context', { path: 'rust/other.rs' }, late.id).items.map((x: JsonRecord) => x.name), ['workspace.md']);
   assert.deepEqual(f.call('context', {}, late.id).items.map((x: JsonRecord) => x.name), ['workspace.md']);
   const foreignWorkspace = join(f.workspace, 'foreign'); mkdirSync(foreignWorkspace);
+  execFileSync('git', ['init', '-q', foreignWorkspace], { stdio: 'pipe' });
   const foreign = JSON.parse(execFileSync(binary, ['join', '{"name":"foreign","vendor":"raw"}', '--workspace', foreignWorkspace, '--database', f.database], { encoding: 'utf8' }));
   const result = JSON.parse(execFileSync(binary, ['context', '{}', '--workspace', foreignWorkspace, '--database', f.database, '--session', foreign.id], { encoding: 'utf8' }));
   assert.deepEqual(result.items, []);
@@ -98,7 +102,7 @@ test('context pages advance across sparse audit rows and incremental reads never
   db.exec('COMMIT');
   for (let i = 0; i < 3; i++) f.call('share_document', { name: `note-${i}.md`, content: `proof ${i}`, context: { summary: `Gotcha ${i}` } }, f.a.id);
   let page = f.call('context', { limit: 1 }, f.b.id);
-  // The document registry skips unrelated audit history: the first page holds the first note.
+  // Indexed document records skip unrelated audit history: the first page holds the first note.
   assert.deepEqual(page.items.map((x: JsonRecord) => x.name), ['note-0.md']); assert.equal(page.next?.command, 'context'); assert.equal(page.scanned, 1);
   f.call('share_document', { name: 'concurrent.md', content: 'later snapshot', context: { summary: 'Published during pagination' } }, f.a.id);
   const names = page.items.map((x: JsonRecord) => x.name);
@@ -156,7 +160,7 @@ test('large document stays on disk once, compact messages reference it, audit re
   assert.equal(result.created, true);
   assert.equal(result.document.author, f.a.id);
   assert.equal(result.document.bytes, Buffer.byteLength(content));
-  assert.equal(readFileSync(join(f.workspace, result.document.path), 'utf8'), content);
+  assert.equal(readFileSync(resolvePath(f.workspace, result.document.path), 'utf8'), content);
   assert.deepEqual(await f.callAsync('share_document', { name, content }, f.b.id), { created: false, document: result.document });
   await assert.rejects(f.callAsync('share_document', { name, content: 'replacement' }, f.a.id), /immutable/);
   const sent = f.call('send_message', {parts: [{ text: `Review ${result.document.path}` }],  to: f.b.id, key: name }, f.a.id);
@@ -168,7 +172,7 @@ test('large document stays on disk once, compact messages reference it, audit re
   assert.deepEqual(JSON.parse(String(rows[0].data)), result.document);
   assert.ok(String(rows[0].data).length < 400);
   const stored = only(db.prepare('SELECT parts FROM messages').get());
-  assert.ok(String(stored.parts).length < 100);
+  // The message carries exactly the document reference, independent of path length.
   assert.deepEqual(JSON.parse(String(stored.parts)), [{ text: `Review ${result.document.path}` }]);
 });
 
@@ -187,7 +191,7 @@ test('document reads use byte paging without repeating or splitting Unicode and 
   assert.throws(() => f.call('read_document', { name, offset: 1 }, f.b.id), /boundary/);
   assert.throws(() => f.call('read_document', { name, offset: 1000 }, f.b.id), /boundary/);
   assert.equal(f.call('read_document', { name, offset: Buffer.byteLength(content) }, f.b.id).content, '');
-  writeFileSync(join(f.workspace, '.octocode/communication', name), 'tampered');
+  writeFileSync(join(f.folder, name), 'tampered');
   assert.throws(() => f.call('read_document', { name }, f.b.id), /integrity/);
 });
 
@@ -218,7 +222,7 @@ function refusal(error: unknown): string {
 const refused = (run: () => unknown) => { try { run(); } catch (error) { return refusal(error); } return refusal(undefined); };
 const refusedAsync = async (run: () => Promise<unknown>) => { try { await run(); } catch (error) { return refusal(error); } return refusal(undefined); };
 type Fixture = ReturnType<typeof fixture>;
-const published = (f: Fixture) => { try { return readdirSync(join(f.workspace, '.octocode/communication')).sort(); } catch (error) { if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []; throw error; } };
+const published = (f: Fixture) => { try { return readdirSync(f.folder).sort(); } catch (error) { if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []; throw error; } };
 function documentRecords(t: TestContext, f: Fixture) {
   const db = new DatabaseSync(f.database); t.after(() => db.close());
   return db.prepare("SELECT key FROM records WHERE type='document' ORDER BY key").all().map(row => row.key);
@@ -258,7 +262,7 @@ test('share_document accepts exactly 1 MiB of UTF-8 content and refuses one byte
   assert.equal(created, true);
   assert.equal(document.bytes, limit);
   assert.equal(document.sha256, createHash('sha256').update(content).digest('hex'));
-  assert.equal(readFileSync(join(f.workspace, '.octocode/communication/exact.md'), 'utf8'), content);
+  assert.equal(readFileSync(join(f.folder, 'exact.md'), 'utf8'), content);
   assert.deepEqual(documentRecords(t, f), ['exact.md']);
 });
 
@@ -278,21 +282,29 @@ test('document commands refuse unknown and foreign sessions and out-of-bounds re
   assert.deepEqual(documentRecords(t, f), ['valid.md']);
 });
 
-test('document directories and files reject symlinks; unregistered files are preserved', { skip: process.platform === 'win32' }, t => {
-  const f = fixture(t), outside = join(f.workspace, 'outside'); mkdirSync(outside);
+test('non-Git document parent directories reject symlinks', { skip: process.platform === 'win32' }, t => {
+  const workspace = tempWorkspace(t, 'communication-non-git-documents-', { real: true });
+  if (workspaceRuntime.coordinationScope(workspace) !== workspace) {
+    t.skip('A non-Git fixture requires TMPDIR outside a Git ancestor');
+    return;
+  }
+  const f = fixture(t, workspace, false), outside = join(f.workspace, 'outside'); mkdirSync(outside);
   symlinkSync(outside, join(f.workspace, '.octocode'));
   assert.throws(() => f.call('share_document', { name: 'escape.md', content: 'no' }, f.a.id), /symlink/);
-  rmSync(join(f.workspace, '.octocode'));
-  mkdirSync(join(f.workspace, '.octocode'));
-  symlinkSync(outside, join(f.workspace, '.octocode/communication'));
+  assert.deepEqual(readdirSync(outside), []);
+});
+
+test('document directories and files reject symlinks; unregistered files are preserved', { skip: process.platform === 'win32' }, t => {
+  const f = fixture(t), outside = join(f.workspace, 'outside'); mkdirSync(outside);
+  symlinkSync(outside, f.folder);
   assert.throws(() => f.call('share_document', { name: 'escape.md', content: 'no' }, f.a.id), /symlink/);
-  rmSync(join(f.workspace, '.octocode/communication'));
-  mkdirSync(join(f.workspace, '.octocode/communication'));
-  const orphan = join(f.workspace, '.octocode/communication/orphan.md'); writeFileSync(orphan, 'keep');
+  rmSync(f.folder);
+  mkdirSync(f.folder);
+  const orphan = join(f.folder, 'orphan.md'); writeFileSync(orphan, 'keep');
   assert.throws(() => f.call('share_document', { name: 'orphan.md', content: 'keep' }, f.a.id), /Unregistered/);
   assert.equal(readFileSync(orphan, 'utf8'), 'keep');
   f.call('share_document', { name: 'real.md', content: 'original' }, f.a.id);
-  const real = join(f.workspace, '.octocode/communication/real.md'); rmSync(real); symlinkSync(orphan, real);
+  const real = join(f.folder, 'real.md'); rmSync(real); symlinkSync(orphan, real);
   assert.throws(() => f.call('read_document', { name: 'real.md' }, f.b.id), /symlink/);
 });
 
@@ -331,7 +343,7 @@ test('Pi bound tools send large document JSON over stdin and retain cancellation
   const shared = await registeredTool('documents').execute('publish', { type: 'publish', input: { name, content, reasoning: 'Share large Unicode evidence through the Pi bridge' } });
   assert.equal(shared.details.created, true);
   assert.equal(shared.details.document.bytes, Buffer.byteLength(content));
-  assert.equal(readFileSync(join(f.workspace, shared.details.document.path), 'utf8'), content);
+  assert.equal(readFileSync(resolvePath(f.workspace, shared.details.document.path), 'utf8'), content);
   const page = await registeredTool('documents').execute('read', { type: 'read', input: { name, limit: 100 } });
   assert.ok(content.startsWith(page.details.content));
   assert.equal(page.details.next.command, 'documents');
@@ -358,7 +370,7 @@ test('targeted document reads cross scan boundaries and reject off-page same-siz
   assert.deepEqual(page.next, { command: 'read_document', input: { name, offset: 8195, limit: 5 } });
   assert.equal(f.call('read_document', page.next.input, f.b.id).content, 'βzzz');
   assert.throws(() => f.call('read_document', { name, offset: 8192, limit: 4 }, f.b.id), /boundary/);
-  const path = join(f.workspace, '.octocode/communication', name);
+  const path = join(f.folder, name);
   const modified = Buffer.from(content); modified[modified.length - 1] = 120;
   writeFileSync(path, modified);
   // Both a repeated earlier page and an empty EOF page must revalidate the whole file.

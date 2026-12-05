@@ -37,9 +37,10 @@ fn listed(file: &Value) -> Vec<(String, String, u64, u64)> {
         .collect()
 }
 
-/// Each hit names its innermost declaration by index; the file lists each
-/// declaration around a shown hit once, outermost first; a top-level hit
-/// names none.
+/// Each hit names its innermost declaration by index; the file lists only
+/// the declarations its hits sit in, each once, in the order they are first
+/// named, a member naming its parent (never listed on its own); a
+/// top-level hit names none.
 #[test]
 fn match_rows_name_the_declaration_they_sit_in() {
     let root = Fixture::new();
@@ -57,13 +58,18 @@ fn match_rows_name_the_declaration_they_sit_in() {
         .collect::<Vec<_>>();
     assert_eq!(
         names,
-        [
-            ("Runner", "class", 1, 5),
-            ("stop", "method", 2, 4),
-            ("main", "function", 7, 11)
-        ],
+        [("stop", "method", 2, 4), ("main", "function", 7, 11)],
         "{out}"
     );
+    assert_eq!(
+        (
+            &file["declarations"][0]["parent"],
+            &file["declarations"][0]["parentLine"]
+        ),
+        (&json!("Runner"), &json!(1)),
+        "{out}"
+    );
+    assert!(file["declarations"][1].get("parent").is_none(), "{out}");
     let rows = file["matches"].as_array().expect("matches");
     let enclosing = rows
         .iter()
@@ -71,7 +77,7 @@ fn match_rows_name_the_declaration_they_sit_in() {
         .collect::<Vec<_>>();
     assert_eq!(
         enclosing,
-        [(Some(3), Some(1)), (Some(9), Some(2)), (Some(13), None)],
+        [(Some(3), Some(0)), (Some(9), Some(1)), (Some(13), None)],
         "{out}"
     );
 }

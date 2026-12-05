@@ -242,7 +242,11 @@ fn go_type_declarations_emit_each_spec_once_without_self_parents() {
         .as_array()
         .expect("declarations")
         .iter()
-        .filter(|d| d["kind"] == "type")
+        .filter(|d| {
+            d["kind"]
+                .as_str()
+                .is_some_and(|kind| crate::signatures::TYPE_DECLARATION_KINDS.contains(&kind))
+        })
         .map(|d| {
             (
                 d["name"].as_str().unwrap_or_default().to_owned(),
@@ -259,6 +263,52 @@ fn go_type_declarations_emit_each_spec_once_without_self_parents() {
         ],
         "{facts}"
     );
+}
+
+/// A Go type names what it declares, as gopls (and so lspSearch) does: a
+/// struct, an interface, else a type (a defined type or an alias), in a
+/// grouped `type (...)` block too, in the outline and the graph facts alike.
+#[test]
+fn go_types_state_struct_and_interface_as_gopls_does() {
+    let source = "package a\ntype Store struct{ n int }\ntype Reader interface{ Read() }\ntype ID string\ntype Alias = int\ntype List[T any] struct{}\ntype (\n  A struct{}\n  B interface{}\n  C func()\n)\n";
+    let expected = [
+        ("struct", "Store"),
+        ("interface", "Reader"),
+        ("type", "ID"),
+        ("type", "Alias"),
+        ("struct", "List"),
+        ("struct", "A"),
+        ("interface", "B"),
+        ("type", "C"),
+    ];
+    let kinds = |facts: serde_json::Value| -> Vec<(String, String)> {
+        facts["declarations"]
+            .as_array()
+            .expect("declarations")
+            .iter()
+            .filter(|d| expected.iter().any(|(_, name)| d["name"] == *name))
+            .map(|d| {
+                (
+                    d["kind"].as_str().unwrap_or_default().to_owned(),
+                    d["name"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let expected = expected
+        .iter()
+        .map(|(kind, name)| ((*kind).to_owned(), (*name).to_owned()))
+        .collect::<Vec<_>>();
+    let outline = serde_json::to_value(
+        crate::signatures::extract_declarations_document(source, "a.go").expect("outline"),
+    )
+    .expect("json");
+    assert_eq!(kinds(outline), expected, "outline");
+    let facts = serde_json::to_value(
+        crate::signatures::extract_graph_facts(source, "a.go").expect("facts"),
+    )
+    .expect("json");
+    assert_eq!(kinds(facts), expected, "graph facts");
 }
 
 /// A function in a type body is a `method` in every grammar (the JS/TS

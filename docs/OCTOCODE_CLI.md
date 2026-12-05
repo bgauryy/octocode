@@ -59,6 +59,7 @@ For a batch, check each row's status. A mix of successful and empty rows exits 0
 | Open the settings page in your browser, or print its local URL | `octocode-mcp config` (interactive terminal), `octocode-mcp config view`, or `octocode-mcp config view --no-open` |
 | Print loaded configuration files, key names and diagnostics | `octocode-mcp config --json` |
 | Find the Octocode home | `octocode-mcp config home` |
+| Print the version and build profile | `octocode-mcp --version --json` prints `{name, version, profile}`; `profile` is `debug` for a `build:dev` binary, whose timings are not a release build's. The text `--version` line is unchanged. |
 
 `config set KEY VALUE` and `config unset KEY` edit the user `.env`; `config unset <key>` also removes unknown or retired dotted keys from the user and workspace `.octocoderc`. Use `config set KEY --stdin` to keep a secret out of shell history. [Configuration](CONFIGURATION.md) · [Authentication](AUTHENTICATION.md)
 

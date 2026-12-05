@@ -3,8 +3,8 @@ use super::*;
 fn headings_skip_fences_and_preserve_hierarchy() {
     let text = "# Root\n```\n## hidden\n```\n  ## Child ###\n";
     assert_eq!(
-        markdown_heading_outline(text, "README.md").as_deref(),
-        Some("1-5\t# Root\n5\t  ## Child")
+        markdown_heading_outline(text, "README.md"),
+        Some("1-5\t# Root\n5\t  ## Child".to_owned())
     );
     assert_eq!(markdown_heading_outline(text, "README.txt"), None);
 }
@@ -13,8 +13,8 @@ fn headings_skip_fences_and_preserve_hierarchy() {
 fn indented_code_never_becomes_a_heading() {
     let text = "# Root\n    # hidden\n\t# hidden\n \t# hidden\n   # Visible\n";
     assert_eq!(
-        markdown_heading_outline(text, "README.md").as_deref(),
-        Some("1-4\t# Root\n5\t# Visible")
+        markdown_heading_outline(text, "README.md"),
+        Some("1-4\t# Root\n5\t# Visible".to_owned())
     );
     assert_eq!(
         markdown_heading_outline("    # code\n\t## code\n", "a.md"),
@@ -26,9 +26,10 @@ fn indented_code_never_becomes_a_heading() {
 fn heading_hashes_are_removed_only_from_valid_closing_sequences() {
     let text = "# C#\n# C###\n# Escaped \\#\n# Escaped \\###\n# Closed ###\n# \\# ###\n# ###\n# Escaped \\### ###\n";
     assert_eq!(
-        markdown_heading_outline(text, "README.md").as_deref(),
+        markdown_heading_outline(text, "README.md"),
         Some(
             "1\t# C#\n2\t# C###\n3\t# Escaped \\#\n4\t# Escaped \\###\n5\t# Closed\n6\t# \\#\n7\t# (untitled heading)\n8\t# Escaped \\###"
+            .to_owned()
         )
     );
 }
@@ -73,12 +74,12 @@ fn fences_require_matching_long_enough_unindented_closing_runs() {
 #[test]
 fn backticks_in_info_prevent_only_backtick_fence_openers() {
     assert_eq!(
-        markdown_heading_outline("```bad`info\n# Visible\n", "a.md").as_deref(),
-        Some("2\t# Visible")
+        markdown_heading_outline("```bad`info\n# Visible\n", "a.md"),
+        Some("2\t# Visible".to_owned())
     );
     assert_eq!(
-        markdown_heading_outline("~~~bad`info\n# Hidden\n~~~\n# Visible\n", "a.md").as_deref(),
-        Some("4\t# Visible")
+        markdown_heading_outline("~~~bad`info\n# Hidden\n~~~\n# Visible\n", "a.md"),
+        Some("4\t# Visible".to_owned())
     );
 }
 
@@ -86,8 +87,8 @@ fn backticks_in_info_prevent_only_backtick_fence_openers() {
 fn a_fence_closer_accepts_only_spaces_and_tabs_after_its_run() {
     let text = "~~~\n# Hidden\n~~~\u{a0}\n# Still hidden\n~~~ \t\n# Visible\n";
     assert_eq!(
-        markdown_heading_outline(text, "a.md").as_deref(),
-        Some("6\t# Visible")
+        markdown_heading_outline(text, "a.md"),
+        Some("6\t# Visible".to_owned())
     );
 }
 
@@ -156,7 +157,7 @@ fn headings_carry_their_section_end() {
         assert_eq!(heading.end, expected, "{heading:?}");
     }
     assert_eq!(
-        markdown_heading_outline(text, "a.md").as_deref(),
-        Some("1-8\t# A\n5-8\t  ## B\n9-12\t# C\n13\t# D")
+        markdown_heading_outline(text, "a.md"),
+        Some("1-8\t# A\n5-8\t  ## B\n9-12\t# C\n13\t# D".to_owned())
     );
 }

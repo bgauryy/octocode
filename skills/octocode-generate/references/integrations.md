@@ -1,6 +1,6 @@
 # Integrations: analytics, monitoring, payments, auth, email and AI
 
-Load when the app needs a hosted service: analytics, error monitoring, a database or backend platform, a headless store or CMS, payments, auth, email or AI. Databases, backend platforms, headless business backends, CMS and commerce are in [backends](integrations-backends.md). Offer the user the leading options in each category with their docs. Add only what the features need, and add tracking, which affects privacy, consent and cost, only after the user's yes ([intake](intake.md#when-to-ask-more)). Versions are from 2026-11-25. Before you write code, read the provider's docs page and its official example at the current release ([research](research.md#recipe), steps 1–4), then check the SDK set with `check-versions.mjs`.
+Load only for an in-scope hosted service. Databases, CMS and commerce use [backends](integrations-backends.md); inspect only the chosen category. Preserve a fixed provider; compare options only for an unresolved decision. Tracking needs the user's yes ([intake](intake.md#resolve-missing-decisions)). Catalog versions are from 2026-11-25: verify selected SDK usage against current official docs/examples and resolve its dependencies before coding.
 
 Every integration needs the same four things:
 
@@ -38,4 +38,4 @@ GA4 needs a consent banner where the law requires one. On Expo, Firebase Analyti
 | Marketplace or multi-party payouts (studios, sellers, instructors) | Stripe Connect | Onboard each payee as a connected account; decide who pays fees | https://docs.stripe.com/connect |
 | Hosted auth | Clerk (`@clerk/nextjs`), or the auth of Firebase, Supabase, Wix members or Base44. Self-hosted: Better Auth ([libraries](libraries.md#auth)) | One auth source per app | https://clerk.com/docs |
 | Transactional email | Resend (`resend`) | Verify the sending domain | https://resend.com/docs |
-| AI features and agents | AI SDK, Mastra, MCP SDKs ([services](stacks-services.md#ai-apps-agents-and-mcp-servers)) | Keys server-side | https://ai-sdk.dev/docs, https://mastra.ai/docs, https://modelcontextprotocol.io |
+| AI features and agents | AI SDK, Mastra, MCP SDKs ([services](stacks-services.md#libraries-ai-and-mcp)) | Keys server-side | https://ai-sdk.dev/docs, https://mastra.ai/docs, https://modelcontextprotocol.io |

@@ -21,8 +21,8 @@ use std::ops::Range;
 pub(super) struct StreamPage {
     /// Its files, as a range of every file's groups.
     pub(super) window: std::ops::Range<usize>,
-    /// The file views' pages of the whole set (an empty set is one page);
-    /// a content page counts none.
+    /// The file views: pages the whole set fills at this page's budget from
+    /// its first file (an empty set is one page); a content page counts none.
     pub(super) pages: usize,
     /// A page follows this one.
     pub(super) more: bool,
@@ -31,51 +31,75 @@ pub(super) struct StreamPage {
     pub(super) oversized: bool,
     /// Its pagination block.
     pub(super) pagination: Value,
-    /// A content page: the walk's row offset its next page starts at.
+    /// The walk's row its next page starts at.
     pub(super) next_row: Option<u64>,
 }
 
-impl StreamPage {
-    /// This page as a later window's: its offset and total count on after
-    /// the `before` rows the windows before it listed.
-    pub(super) fn count_from(&mut self, before: u64) {
-        let Some(block) = self.pagination.as_object_mut().filter(|_| before > 0) else {
-            return;
-        };
-        for key in ["offset", "total"] {
-            if let Some(count) = block.get(key).and_then(Value::as_u64) {
-                block.insert(key.to_owned(), Value::from(count.saturating_add(before)));
-            }
+/// The files of `sizes` one page lists from `start`: the most whose sizes fit
+/// `budget`, at most `limit`; at least one, so a walk always moves.
+fn fill(sizes: &[usize], start: usize, limit: usize, budget: usize) -> Range<usize> {
+    let mut used = 0usize;
+    let mut end = start;
+    while let Some(size) = sizes.get(end) {
+        if end > start && (end - start >= limit || used.saturating_add(*size) > budget) {
+            break;
         }
+        used = used.saturating_add(*size);
+        end += 1;
     }
+    start..end
 }
 
-/// Page `q.page()` of the files `groups` hold (the file views). Page 1 also
-/// carries the scan's census (`census` characters), so its first row is
-/// charged it: page 1 with its census fits the window every later page
-/// fills. A page past the last is empty and flagged out of range.
+/// The file views' page from `q`'s row offset (the walk's; this window's
+/// files follow the `before` files the windows before it listed): the files
+/// that fill `budget` from there, at most `limit` on page 1. A window's
+/// first page also carries the scan's census (`census` characters), charged
+/// to its first file. A page past the last is empty and flagged out of
+/// range.
 pub(super) fn file_page(
     q: MatchQuery<'_>,
     groups: &[Group],
-    (budget, census): (usize, usize),
+    (budget, census, before): (usize, usize, u64),
 ) -> StreamPage {
-    let page = q.page().max(1) as usize;
     let budget = budget.max(1);
-    let paging = octocode_runtime_base::response::page_windows::Paging::of(q.limit(), budget);
+    let local = usize::try_from(q.row_offset().saturating_sub(before)).unwrap_or(usize::MAX);
     let mut sizes = groups.iter().map(|group| group.chars).collect::<Vec<_>>();
-    if let Some(first) = sizes.first_mut() {
+    if let Some(first) = sizes.first_mut().filter(|_| !q.continues()) {
         *first = first.saturating_add(census);
     }
-    let cut = octocode_runtime_base::response::page_windows::select(paging, &sizes, page);
+    let limit = page_limit(q);
+    let window = if local < sizes.len() {
+        fill(&sizes, local, limit, budget)
+    } else {
+        sizes.len()..sizes.len()
+    };
+    let mut pages = 0;
+    let mut at = 0;
+    while at < sizes.len() {
+        at = fill(&sizes, at, if at == 0 { limit } else { usize::MAX }, budget).end;
+        pages += 1;
+    }
+    let offset = before.saturating_add(window.start as u64);
+    let walked = before.saturating_add(sizes.len() as u64);
+    let length = window.len() as u64;
+    let more = offset.saturating_add(length) < walked;
+    let facts = PageFacts::open(
+        usize::try_from(offset).unwrap_or(usize::MAX),
+        window.len(),
+        more,
+    )
+    .with_unit("files")
+    .with_total(usize::try_from(walked).unwrap_or(usize::MAX))
+    .out_of_range(local >= sizes.len() && !sizes.is_empty());
     StreamPage {
-        window: cut.range,
-        pages: cut.pages,
-        more: cut.more,
         // A file over the budget takes a page alone, which the response
         // pager splits into row parts.
-        oversized: sizes.iter().any(|size| *size > budget),
-        pagination: cut.facts.with_unit("files").to_value(),
-        next_row: None,
+        oversized: sizes[window.clone()].iter().any(|size| *size > budget),
+        window,
+        pages: pages.max(1),
+        more,
+        pagination: facts.to_value(),
+        next_row: more.then(|| offset.saturating_add(length)),
     }
 }
 
@@ -305,6 +329,7 @@ pub(super) fn cut_content(
         let mut end = from;
         for index in from..span.end {
             let names = file
+                .view
                 .outline
                 .as_ref()
                 .zip(row_start(file, index))
@@ -345,22 +370,19 @@ struct Listed(Vec<usize>);
 
 impl Listed {
     /// What the row starting at `place` adds as published: its `enclosing`
-    /// field and each declaration it names not listed yet on this page.
+    /// field and the declaration it sits in, when not listed yet on this
+    /// page.
     fn add(&mut self, outline: &Outline, place: At) -> usize {
-        let Some(chain) = outline.chain_at(place) else {
+        let Some(owner) = outline.owner_at(place) else {
             return 0;
         };
-        let mut added = 0usize;
-        for &declaration in &chain {
-            if !self.0.contains(&declaration) {
-                self.0.push(declaration);
-                added += outline.listed_chars(declaration);
+        let (index, added) = match self.0.iter().position(|known| *known == owner) {
+            Some(index) => (index, 0),
+            None => {
+                self.0.push(owner);
+                (self.0.len() - 1, outline.listed_chars(owner))
             }
-        }
-        let index = chain
-            .last()
-            .and_then(|owner| self.0.iter().position(|known| known == owner))
-            .unwrap_or_default();
+        };
         added + ",\"enclosing\":".len() + index.to_string().len()
     }
 }

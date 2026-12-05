@@ -151,41 +151,38 @@ async fn a_file_spanning_pages_is_read_once_through_the_replys_next() {
 
 /// A row whose page outgrows the reply is cut into parts, and the reply's
 /// `next` after its final part reads the row's next page: the walk reads
-/// every match once. (A localSearch page is cut at a whole hit by its walk,
-/// so its rows do not split; an astSearch match page of `limit` rows does.)
+/// the file once. (A search page is cut at a whole hit by its walk, so its
+/// rows do not split; a read's line shorter than a byte page is read whole
+/// and split into parts, [`crate::support::display`].)
 #[tokio::test]
 async fn the_final_part_of_a_split_row_carries_the_rows_next_page() {
     let workspace = Workspace::new();
-    for file in 0..6 {
-        workspace.write(
-            &format!("docs/f{file}.ts"),
-            (1..=25)
-                .map(|line| format!("export const v{file}_{line} = old({line});\n"))
-                .collect::<String>(),
-        );
-    }
+    let short = |n: usize| format!("short line {n:02}\n");
+    let body = (0..20).map(short).collect::<String>()
+        + &crate::support::display::line()
+        + &(20..40).map(short).collect::<String>();
+    workspace.write("docs/mixed.txt", &body);
     let runtime = workspace.runtime(&[]);
     let pages = walk(
         &runtime,
-        "astSearch",
-        json_fixture(
-            r#"{
-                "queries": [
-                    {
-                        "operation": "match",
-                        "path": "docs",
-                        "rule": {"pattern": "old($A)"},
-                        "limit": 40
-                    }
-                ],
-                "responseChars": 1500
-            }"#,
-        ),
+        crate::support::display::TOOL,
+        json_fixture(r#"{"queries": [{"path": "docs/mixed.txt"}], "responseChars": 1500}"#),
     )
     .await;
-    let mut seen = BTreeSet::new();
-    pages.iter().for_each(|page| collect_hits(page, &mut seen));
-    assert_eq!(seen.len(), 150, "every hit once");
+    let text = crate::support::display::joined_content(&pages, 0);
+    assert_eq!(
+        crate::support::display::tokens_in(&text),
+        crate::support::display::every_token(),
+        "the long line once"
+    );
+    for n in 0..40 {
+        let line = short(n);
+        assert_eq!(
+            text.matches(line.trim_end()).count(),
+            1,
+            "{line} once: {text}"
+        );
+    }
     let finals = pages
         .iter()
         .enumerate()
@@ -238,7 +235,11 @@ async fn a_whole_read_over_the_automatic_page_says_it_reads_on() {
         .flat_map(|page| page["results"].as_array().into_iter().flatten())
         .filter_map(|row| row["data"]["content"].as_str())
         .flat_map(str::lines)
-        .map(|line| line.split_once('\t').expect("numbered").1)
+        .map(|line| {
+            octocode_runtime_base::response::numbered::numbered_row(line)
+                .expect("numbered")
+                .text
+        })
         .collect::<Vec<_>>();
     assert_eq!(read, body.lines().collect::<Vec<_>>());
     runtime.close().await;

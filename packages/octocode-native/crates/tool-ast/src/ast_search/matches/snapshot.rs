@@ -107,8 +107,68 @@ pub(super) fn built(pin: &str, build: &str) -> String {
     format!("{pin}+{tag}")
 }
 
+/// Where a scan window ended, as its pages' snapshot carries it: the
+/// candidate the next window resumes at, the page start inside its last
+/// file (the rows of that file it lists), and whether its page filled (else
+/// its time ran out). A later page of the window rescans exactly those files
+/// ([`super::scan::Keeps::Ended`]), whatever its own budget, so the pages of
+/// one window continue under any `responseChars`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct WindowEnd {
+    pub(super) resume: u32,
+    pub(super) split: Option<u32>,
+    pub(super) filled: bool,
+}
+
+/// A page snapshot with its window's end (`@resume.split.filled`), when the
+/// window ended before its scope.
+pub(super) fn ended(snapshot: String, end: Option<WindowEnd>) -> String {
+    match end {
+        Some(WindowEnd {
+            resume,
+            split,
+            filled,
+        }) => format!(
+            "{snapshot}@{resume}.{}.{}",
+            split.map_or_else(|| "-".to_owned(), |split| split.to_string()),
+            u8::from(filled)
+        ),
+        None => snapshot,
+    }
+}
+
+/// [`ended`]'s snapshot, and its window's end.
+pub(super) fn window_end(snapshot: &str) -> (&str, Option<WindowEnd>) {
+    let Some((bare, end)) = snapshot.rsplit_once('@') else {
+        return (snapshot, None);
+    };
+    let mut parts = end.split('.');
+    let parsed = (|| {
+        let resume = parts.next()?.parse().ok()?;
+        let split = match parts.next()? {
+            "-" => None,
+            split => Some(split.parse().ok()?),
+        };
+        let filled = match parts.next()? {
+            "0" => false,
+            "1" => true,
+            _ => return None,
+        };
+        parts.next().is_none().then_some(WindowEnd {
+            resume,
+            split,
+            filled,
+        })
+    })();
+    match parsed {
+        Some(end) => (bare, Some(end)),
+        None => (snapshot, None),
+    }
+}
+
 /// [`counted`]'s pin or snapshot, and where its window's stream starts.
 pub(super) fn uncounted(snapshot: &str) -> (&str, WindowStart) {
+    let snapshot = window_end(snapshot).0;
     let number = |text: &str| text.parse::<u64>().ok();
     let Some((rest, last)) = snapshot.rsplit_once('~') else {
         return (snapshot, WindowStart::default());

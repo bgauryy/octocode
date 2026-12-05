@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, symlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, parse } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { canonicalUrl } from '../search.mjs';
@@ -60,6 +60,37 @@ test('search merges providers by URL, ranks agreement first, records per-provide
     assert.match(r.json.providers.serper.fix, /keys\.mjs set SERPER_API_KEY --stdin/);
     assert.equal(r.json.providers.exa.costDollars, 0.005);
     assert.equal(r.json.providers.tavily.credits, 1);
+  } finally { server.close(); }
+});
+
+test('search sends option-looking queries unchanged to the selected provider', async () => {
+  const queries = [];
+  const { server, base } = await serve(async (req, res) => {
+    const body = await readBody(req);
+    queries.push(body.query);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ results: [{ url: 'https://example.test/flags', title: 'CLI flags', content: body.query }] }));
+  });
+  const env = { TAVILY_API_KEY: 'fixture-key', TAVILY_BASE_URL: base };
+  const needles = ['--lang=ts', '--no-install', '--help', '-h'];
+  try {
+    for (const attached of [false, true]) {
+      queries.length = 0;
+      const args = attached
+        ? ['--providers=tavily', ...needles.map((phrase) => `--query=${phrase}`)]
+        : ['--providers', 'tavily', ...needles.flatMap((phrase) => ['--query', phrase])];
+      const result = await run('search.mjs', args, env);
+      assert.equal(result.status, 0, result.stdout);
+      assert.deepEqual(queries.toSorted(), needles.toSorted());
+    }
+    queries.length = 0;
+    const help = await run('search.mjs', ['--help'], env);
+    assert.equal(help.status, 0, help.stdout);
+    assert.match(help.stdout, /^Usage: search/);
+    const invalid = await run('search.mjs', ['--query'], env);
+    assert.equal(invalid.status, 2, invalid.stdout);
+    assert.equal(invalid.json.error.code, 'invalidArguments');
+    assert.deepEqual(queries, []);
   } finally { server.close(); }
 });
 
@@ -430,6 +461,51 @@ test('read-page prints the text the verifier reads, and grep context to copy quo
   assert.ok(quoteInText(findMatches(page, 'the "limit" applies per', 0)[0].text, page), 'a snippet verifies against its page');
 });
 
+test('read-page treats option-looking search text as data in separated and attached values', async (t) => {
+  const phrases = ['--lang=ts', '--no-install', '--help', '-h', '--url', '--'];
+  let requests = 0;
+  const { server, base } = await serve((_req, res) => {
+    requests += 1;
+    res.setHeader('content-type', 'text/html');
+    res.end(`<p>${phrases.join(' ')}</p>`);
+  });
+  const env = { OCTOCODE_NET_GUARD_TEST_LOOPBACK: '1' };
+  try {
+    for (const [name, needles, attached] of [
+      ['flag names and equals signs', ['--lang=ts', '--no-install', '--url', '--'], false],
+      ['help flags used as search text', ['--help', '-h'], false],
+      ['attached option values', phrases, true],
+    ]) {
+      await t.test(name, async () => {
+        const args = attached
+          ? [`--url=${base}/flags`, ...needles.map((phrase) => `--grep=${phrase}`), '--context=0', '--via=none']
+          : ['--url', `${base}/flags`, ...needles.flatMap((phrase) => ['--grep', phrase]), '--context', '0', '--via', 'none'];
+        const result = await run('read-page.mjs', args, env);
+        assert.equal(result.status, 0, result.stdout);
+        assert.ok(result.json?.ok, result.stdout);
+        for (const phrase of needles) {
+          assert.ok(result.json.counts[phrase] > 0, `no match for ${phrase}`);
+          assert.ok(result.json.matches.some((match) => match.grep === phrase && match.text === phrase));
+        }
+      });
+    }
+    await t.test('real help and malformed arguments never fetch a page', async () => {
+      const before = requests;
+      for (const flag of ['--help', '-h']) {
+        const help = await run('read-page.mjs', ['--url', `${base}/flags`, flag], env);
+        assert.equal(help.status, 0, help.stdout);
+        assert.match(help.stdout, /^Usage: read-page/);
+      }
+      for (const args of [['--grep'], ['--unknown', 'value'], ['--context', '--not-a-number']]) {
+        const invalid = await run('read-page.mjs', ['--url', `${base}/flags`, ...args], env);
+        assert.equal(invalid.status, 2, invalid.stdout);
+        assert.equal(invalid.json.error.code, 'invalidArguments');
+      }
+      assert.equal(requests, before);
+    });
+  } finally { server.close(); }
+});
+
 test('verify-claims counts several ledgers, reuses earlier results, checks the date window and links rows citing one source', async () => {
   let fetches = 0;
   const { server, base } = await serve((req, res) => {
@@ -658,7 +734,8 @@ test('fetch-asset plans without saving, downloads only with --approve, and recor
     const changed = await run('verify-claims.mjs', ['--ledger', ledger], env);
     assert.deepEqual(changed.json.claims.map((c) => c.status), ['refused']);
 
-    const outside = await run('fetch-asset.mjs', ['--run-dir', join(dir, 'elsewhere'), '--url', `${base}/paper.pdf`], env);
+    // The test temp root may itself be inside .octocode; this rejected path is never written.
+    const outside = await run('fetch-asset.mjs', ['--run-dir', join(parse(dir).root, 'outside-brainstorming'), '--url', `${base}/paper.pdf`], env);
     assert.equal(outside.status, 2);
     assert.equal(outside.json.error.code, 'invalidArguments');
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }

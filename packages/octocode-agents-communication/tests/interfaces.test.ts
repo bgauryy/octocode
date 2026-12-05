@@ -35,6 +35,7 @@ test('all canonical operations expose contextual help with no unexplained flags'
 });
 test('CLI preserves identities and leases across invocations; bound MCP borrows them', t => {
   const workspace = tempWorkspace(t, 'communication-interfaces-', { real: true });
+  execFileSync('git', ['init', '-q', workspace], { stdio: 'pipe' });
   const common = ['--workspace', workspace, '--database', join(workspace, 'db.sqlite')];
   const identity = launch(['join', '--name', 'reviewer', '--vendor', 'generic', ...common]);
   const bound = ['--session', identity.id, ...common];

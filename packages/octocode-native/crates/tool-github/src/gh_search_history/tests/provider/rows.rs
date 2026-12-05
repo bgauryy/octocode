@@ -60,7 +60,10 @@ async fn plain_issue_listing_pages_issue_search_without_pr_gaps() {
     .await;
     // Page 2 at the default 50 a page: GitHub's results 51 to 100.
     assert_eq!(
-        data["issues"].as_array().map(|rows| rows
+        Some(crate::gh_search_history::lines::parse::rows(
+            &data, "issues"
+        ))
+        .map(|rows| rows
             .iter()
             .map(|row| row["number"].clone())
             .collect::<Vec<_>>()),
@@ -220,7 +223,7 @@ async fn happy_path_rows_carry_the_next_hop_anchors() {
         }"#,
     ))
     .await;
-    for row in authors["pullRequests"].as_array().expect("pull requests") {
+    for row in &crate::gh_search_history::lines::parse::rows(&authors, "pullRequests") {
         assert_eq!(row["author"], "dev", "{row}");
     }
     assert_eq!(objects[0]["state"], "merged");

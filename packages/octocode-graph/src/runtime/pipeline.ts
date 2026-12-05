@@ -329,7 +329,7 @@ function rebase(kind: string, rows: unknown[], prefix: string) {
     file: p(w.path),
     line: w.line,
     confidence: w.confidence,
-    detail: w.detail,
+    via: w.via,
     test: !!w.test,
   }));
 }

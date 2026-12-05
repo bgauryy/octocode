@@ -13,10 +13,9 @@ mod walk;
 
 pub use content::{
     ContentSecurity, KEY_LINE_HEAD_BYTES, KeyBlockState, KeyBlockTracker, LineShapeScan,
-    MarkerScan, Pii, dotenv_value_placeholder, hide_key_line, is_dotenv_path,
-    key_fragment_placeholder, key_line_bytes, key_line_lead, match_window_intersects_key_block,
-    private_key_block_line_ranges, private_key_blocks_hidden, redact_private_key_blocks,
-    row_shown_unchecked, snippet_may_hold_key_material,
+    MarkerScan, Pii, hide_key_line, key_fragment_placeholder, key_line_bytes, key_line_lead,
+    match_window_intersects_key_block, private_key_block_line_ranges, private_key_blocks_hidden,
+    redact_private_key_blocks, row_shown_unchecked, snippet_may_hold_key_material,
 };
 pub use input::{Admitted, CheckedQuery, InputPolicy, holds_credential};
 pub use judged::{

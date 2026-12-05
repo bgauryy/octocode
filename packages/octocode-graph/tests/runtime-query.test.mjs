@@ -216,8 +216,8 @@ test('a pair joined by import type and import() cites the import() line, and hub
 test('folding witnesses keeps each import kind with its lines', async () => {
   const { foldEdges } = await import('../src/runtime/section.ts');
   const [edge] = foldEdges([
-    { edge: 'imports', from: 'a.ts', to: 'b.ts', line: 3, confidence: 'high', detail: 'type-import' },
-    { edge: 'imports', from: 'a.ts', to: 'b.ts', line: 40, confidence: 'high', detail: 'dynamic-import' },
+    { edge: 'imports', from: 'a.ts', to: 'b.ts', line: 3, confidence: 'high', via: 'type-import' },
+    { edge: 'imports', from: 'a.ts', to: 'b.ts', line: 40, confidence: 'high', via: 'dynamic-import' },
   ], 'imports');
   assert.deepEqual(edge.kindLines, { 'type-import': [3], 'dynamic-import': [40] });
 });

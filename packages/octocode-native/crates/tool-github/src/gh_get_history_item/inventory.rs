@@ -358,13 +358,11 @@ pub(super) fn shape_pr_files(
     let patches = patches.compact();
     let mut shaped = patches.rows;
     // Beside the summary, a file row states its patch only: the summary row
-    // for its path already holds its status and change counts.
+    // for its path already holds its change (status letter and counts).
     if patches.cursor.is_some() && summary.as_ref().is_some_and(|summary| !summary.is_empty()) {
         for file in &mut shaped {
             if let Some(file) = file.as_object_mut() {
-                for repeated in ["status", "additions", "deletions"] {
-                    file.remove(repeated);
-                }
+                file.remove("change");
             }
         }
     }
@@ -401,32 +399,36 @@ pub(super) fn shape_pr_files(
     }
 }
 
-/// One patch-row header: `path` (renamed from `filename`) beside the file's
-/// `status`, `additions` and `deletions` (and `previousPath` for a rename).
-/// `path` names the file on every page of its patch; the rest is evidence
-/// the page that starts the patch carries once, so a later page of it
-/// (`patchPagination.offset` past 0) has `path` alone. An `omitted` file's
-/// 0/0 is not evidence: its status only.
+/// One patch-row header: `path` (renamed from `filename`), then the file's
+/// status letter and line counts as one `change` value, spelled as its
+/// inventory row spells them (`M +3 -1`; [`change_counts`]), and
+/// `previousPath` for a rename. `path` names the file on every page of its
+/// patch; the rest is evidence the page that starts the patch carries once,
+/// so a later page of it (`patchPagination.offset` past 0) has `path` alone.
+/// An `omitted` file's 0/0 is not evidence: its letter only.
 pub(super) fn compact_file_header(row: &mut Value) {
-    let Some(fields) = row.as_object_mut() else {
-        return;
-    };
-    let continued = fields
+    let continued = row
         .get("patchPagination")
         .and_then(|span| span.get("offset"))
         .and_then(Value::as_u64)
         .is_some_and(|offset| offset > 0);
-    let omitted = fields.get("patchUnavailable").and_then(Value::as_str) == Some("omitted");
+    let change = (!continued && str_at(row, "/status").is_some_and(|status| !status.is_empty()))
+        .then(|| change_counts(row));
+    let Some(fields) = row.as_object_mut() else {
+        return;
+    };
     let rest = std::mem::take(fields);
     fields.insert(
         "path".into(),
         rest.get("filename").cloned().unwrap_or_default(),
     );
+    if let Some(change) = change {
+        fields.insert("change".into(), Value::String(change));
+    }
     for (key, value) in rest {
         match key.as_str() {
-            "filename" => {}
-            "status" | "previousFilename" if continued => {}
-            "additions" | "deletions" if continued || omitted => {}
+            "filename" | "status" | "additions" | "deletions" => {}
+            "previousFilename" if continued => {}
             "previousFilename" => {
                 fields.insert("previousPath".into(), value);
             }

@@ -11,8 +11,9 @@ pub(crate) struct CollectionRoute {
     pub(crate) collection: bool,
 }
 
-/// A finite trie of declared row paths (`*` for any element or record key)
-/// with exact schema-reference edges.
+/// A finite trie of declared row paths (`*` for any element or record key,
+/// `*/` for a folder group's key: [`crate::json_pointer::FOLDER_STEP`]) with
+/// exact schema-reference edges.
 #[derive(Default)]
 pub(crate) struct CollectionRoutes {
     pub(crate) nodes: Vec<CollectionRoute>,
@@ -51,7 +52,10 @@ impl CollectionRoutes {
                 .iter()
                 .flat_map(|state| {
                     let children = &self.nodes[*state].children;
-                    [children.get(&key), children.get("*")]
+                    let folder = children
+                        .get(crate::json_pointer::FOLDER_STEP)
+                        .filter(|_| key.ends_with('/'));
+                    [children.get(&key), children.get("*"), folder]
                 })
                 .flatten()
                 .copied()
@@ -464,7 +468,11 @@ pub(crate) fn page_context_fields(tool: ToolId) -> &'static PageContextFields {
             collection_routes: CollectionRoutes::new(&paths, &references),
             fixed_paths: paths
                 .iter()
-                .filter(|path| !path.split('/').any(|segment| segment == "*"))
+                .filter(|path| {
+                    !path.split('/').any(|segment| {
+                        crate::json_pointer::is_wildcard(&crate::json_pointer::unescape(segment))
+                    })
+                })
                 .cloned()
                 .collect(),
             optional_paths: pointers("optionalCollectionPaths").into_iter().collect(),

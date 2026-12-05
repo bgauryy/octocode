@@ -77,7 +77,7 @@ async fn cancelled_child_directory_does_not_return_partial_success() {
         resume_from: 0,
         stop_at: None,
     };
-    let result = walk_contents(&provider, &listing, false, pace, &context).await;
+    let result = walk_contents(&provider, &listing, false, (pace, None), &context).await;
     assert!(
         matches!(result, Err(ref error) if error.kind == ProviderErrorKind::Cancelled),
         "cancellation in a child directory must not become a partial success"

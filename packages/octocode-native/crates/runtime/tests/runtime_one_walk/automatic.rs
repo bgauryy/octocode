@@ -40,7 +40,11 @@ fn read(pages: &[Value], index: u64) -> String {
         .filter(|row| row["index"] == index)
         .filter_map(|row| row["data"]["content"].as_str())
         .flat_map(|content| content.split_inclusive('\n'))
-        .map(|line| line.split_once('\t').expect("numbered").1)
+        .map(|line| {
+            octocode_runtime_base::response::numbered::numbered_row(line)
+                .expect("numbered")
+                .text
+        })
         .collect()
 }
 

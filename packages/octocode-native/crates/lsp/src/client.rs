@@ -21,7 +21,9 @@ mod parse_waits;
 mod project_loads;
 mod requests;
 mod server_process;
-pub use server_process::{LSP_SERVER_ENV_ALLOWLIST, NO_TOOLCHAIN_INSTALL};
+pub use server_process::{
+    LSP_SERVER_ENV_ALLOWLIST, Launch, NO_MODULE_DOWNLOAD, NO_TOOLCHAIN_INSTALL,
+};
 mod snippets;
 mod status;
 mod stderr;
@@ -143,6 +145,8 @@ struct NativeLspClientInner {
     /// the next request sends it the difference (see `watched.rs`).
     watched_files: StdMutex<Option<std::collections::BTreeMap<String, String>>>,
     options: LspClientOptions,
+    /// Who starts its process: a prewarm start downloads nothing.
+    launch: Launch,
     /// The time this client and its connection set deadlines and record
     /// waits on.
     clock: LspClock,
@@ -218,6 +222,16 @@ impl NativeLspClient {
         options: LspClientOptions,
         clock: LspClock,
     ) -> Self {
+        Self::launched(config, options, clock, Launch::Asked)
+    }
+
+    /// [`Self::with_clock`] for a process `launch` starts.
+    pub(crate) fn launched(
+        config: LspLanguageServerConfig,
+        options: LspClientOptions,
+        clock: LspClock,
+        launch: Launch,
+    ) -> Self {
         // Every launch path (discovery, runtime) gets the per-server
         // safe defaults; user-supplied options still win key by key.
         let mut config = config;
@@ -258,9 +272,16 @@ impl NativeLspClient {
                 resident_bytes: Arc::new(AtomicU64::new(0)),
                 watched_files: StdMutex::new(None),
                 options,
+                launch,
                 clock,
             }),
         }
+    }
+
+    /// Who starts this client's process.
+    #[must_use]
+    pub fn launch(&self) -> Launch {
+        self.inner.launch
     }
 
     /// Forget everything learned from the previous server process.

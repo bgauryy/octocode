@@ -62,8 +62,13 @@ fn data_rows(output: &Value, field: &str, id: &str) -> Vec<String> {
         .into_iter()
         .flatten()
         .flat_map(|row| row["data"][field].as_array().cloned().unwrap_or_default())
-        // A ghSearchHistory row is one line led by its id.
+        // A ghSearchHistory or ghSearchRepo row is one line led by its id
+        // (a repository's as JSON text, as an object row's id reads).
         .map(|row| match row.as_str() {
+            Some(line) if field == "repositories" => {
+                let id = line.split([' ', ':']).next().unwrap_or_default();
+                Value::from(id.rsplit('/').next().unwrap_or(id)).to_string()
+            }
             Some(line) => line.split(' ').next().unwrap_or_default().to_owned(),
             None => row[id].to_string(),
         })

@@ -84,10 +84,14 @@ impl Edges {
     };
 }
 
-/// The characters a line's gutter (`<line>\t`, the tab escaped) takes at most
-/// in a source of `total_lines` lines.
+/// The characters a line's gutter (`<line>:`, [`numbered::gutter_units`])
+/// takes at most in a source of `total_lines` lines.
+///
+/// [`numbered::gutter_units`]: octocode_runtime_base::response::numbered::gutter_units
 pub fn gutter_chars(total_lines: usize) -> usize {
-    total_lines.max(1).to_string().len() + 2
+    octocode_runtime_base::response::numbered::gutter_units(
+        u64::try_from(total_lines.max(1)).unwrap_or(u64::MAX),
+    )
 }
 
 impl LineBudget {
@@ -168,7 +172,7 @@ pub fn hit_page_room(window: Option<usize>) -> usize {
 /// Which view lines are separators between windows, not source rows.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Gaps<'a> {
-    /// A view whose every row carries its gutter (`N\t`: compact, an
+    /// A view whose every row carries its gutter (`N:`: compact, an
     /// outline): a line that reads as a separator is one.
     ByText,
     /// Raw source lines, one view line per entry (the content view): a

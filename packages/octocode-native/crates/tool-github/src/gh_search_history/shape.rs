@@ -289,7 +289,7 @@ fn pull_requests(query: &HistorySearch, items: &[Value], paging: &Paging, terms:
         .map(|item| {
             let mut row = rows::map_pr(item.clone());
             rows::drop_implied(&mut row, state.as_deref(), &fields);
-            rows::drop_default_base(&mut row, item, &fields);
+            rows::drop_default_base(&mut row, item);
             rows::name_repository(
                 &mut row,
                 item,

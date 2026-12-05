@@ -70,7 +70,8 @@ impl Sparse {
 }
 
 /// Where the checkout lives and what it holds; owner/repo are the caller's
-/// own input.
+/// own input. The row states it flat, beside `bytes` and `fileCount`, as
+/// every tool states its commit: only what a next step uses.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloneLocation {
@@ -82,8 +83,9 @@ pub struct CloneLocation {
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     pub ref_: Option<String>,
     /// The sparse scope the checkout holds: the requested paths on disk, in
-    /// request order (a withheld credential file is in `skipped` alone);
-    /// absent on a full checkout.
+    /// request order (a withheld credential file is in `skipped` alone),
+    /// stated only when it is not every requested path; absent on a full
+    /// checkout.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paths: Option<Vec<String>>,
     /// Repository symlinks in the checkout, each a plain file holding its
@@ -94,14 +96,23 @@ pub struct CloneLocation {
     /// leaves out, as ghStructure materialize does; absent when there are none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<Vec<String>>,
-    /// When the checkout of this commit was cloned.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// When the checkout of this commit was cloned. Never served:
+    /// `commitSha` pins what it holds, whenever it was fetched.
+    #[serde(skip)]
     pub cloned_at: Option<String>,
     /// The checkout was already on disk, verified unchanged, and nothing was
-    /// fetched: `clonedAt` is its first clone.
+    /// fetched: `cloned_at` is its first clone. Never served, as above.
+    #[serde(skip)]
     pub reused: bool,
-    /// Whether the runtime permits language servers to load fetched projects.
+    /// Whether the runtime permits language servers to load fetched
+    /// projects: stated only when it does (absent, lspSearch there is
+    /// refused, as the tool description says).
+    #[serde(skip_serializing_if = "is_false")]
     pub lsp_trust_fetched_code: bool,
+}
+
+fn is_false(flag: &bool) -> bool {
+    !*flag
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -110,7 +121,9 @@ pub struct CloneResult {
     pub bytes: u64,
     /// Regular files the checkout holds outside `.git` (symlinks not
     /// counted): the sparse `paths` scope's files, or the whole tree's.
+    #[serde(rename = "fileCount")]
     pub files: u64,
+    #[serde(flatten)]
     pub location: CloneLocation,
     /// Continuations into the local tools on the checkout.
     #[serde(

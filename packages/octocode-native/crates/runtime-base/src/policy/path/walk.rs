@@ -273,10 +273,6 @@ impl DiscoveryWalk<'_> {
             .filter(|parent| parent.admitted)?
             .real
             .clone();
-        // The name alone cannot say: the setting depends on where the file lies.
-        if self.policy.allows_credential_files() {
-            return None;
-        }
         let real = parent_real.child(path, name)?;
         if self.policy.is_closed(&real) || self.policy.is_closed(path) {
             return Some((false, kind));

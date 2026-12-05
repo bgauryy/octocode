@@ -14,9 +14,8 @@ pub(super) fn page_lines(
             .text
             .lines()
             .filter_map(|line| {
-                let (number, _) =
-                    line.split_once(octocode_runtime_base::response::numbered::SEPARATOR)?;
-                number.split('-').next()?.parse().ok()
+                let (start, _, _) = octocode_runtime_base::response::numbered::span_row(line)?;
+                usize::try_from(start).ok()
             })
             .collect();
     }

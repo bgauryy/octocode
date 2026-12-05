@@ -12,7 +12,7 @@ mod tests;
 mod walk;
 
 pub use credentials::withheld_text_by_default;
-pub use messages::repeated_folder_note;
+pub use messages::{RESOLVED_AGAINST_WORKSPACE, repeated_folder_note};
 pub use walk::DiscoveryWalk;
 
 #[derive(Clone, Debug, Default)]
@@ -31,9 +31,6 @@ pub struct PathPolicyConfig {
     /// The user's home, used for `~` expansion, `~/` redaction and
     /// `include_home`; `None` turns all three off (the runtime always sets it).
     pub home_dir: Option<PathBuf>,
-    /// `security.credentialFiles: allow`: credential file names are not
-    /// withheld, except [`Self::octocode_home`] and files directly in `home_dir`.
-    pub allow_credential_files: bool,
     /// Holds Octocode's own credentials, whatever the setting.
     pub octocode_home: Option<PathBuf>,
     /// The global ignore rules the call's walks apply, resolved from the
@@ -62,11 +59,8 @@ pub struct PathPolicy {
     /// `/private/var`), so canonical paths still display workspace-relative.
     workspace_real: Option<PathBuf>,
     home_dir: Option<PathBuf>,
-    allow_credential_files: bool,
     /// The Octocode home, lexical and resolved.
     octocode_home: Vec<PathBuf>,
-    /// The user's home, lexical and resolved.
-    home_forms: Vec<PathBuf>,
     global_ignore: octocode_engine::search::walk::GlobalIgnore,
 }
 
@@ -107,7 +101,6 @@ impl PathPolicy {
                 .collect()
         };
         let octocode_home = forms(config.octocode_home);
-        let home_forms = forms(home.clone());
         Ok(Self {
             roots,
             closed_roots: Vec::new(),
@@ -116,9 +109,7 @@ impl PathPolicy {
             workspace_root,
             workspace_real,
             home_dir: home,
-            allow_credential_files: config.allow_credential_files,
             octocode_home,
-            home_forms,
             global_ignore: config.global_ignore,
         })
     }

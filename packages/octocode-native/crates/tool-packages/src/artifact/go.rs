@@ -2,7 +2,7 @@
 //! and release commit, and token-paged discovery.
 use super::http::{JSON, RegistryClient};
 use super::util::{
-    commit_sha, coordinate_path, date_prefix, endpoint, object_for, parse_url, repository_url,
+    commit_sha, coordinate_path, endpoint, object_for, parse_url, release_time, repository_url,
     required, rows, string, total,
 };
 use super::versions::VersionSpec;
@@ -135,7 +135,7 @@ async fn go_exact(
     artifact.version = string(row.get("version"));
     artifact.description = string(row.get("synopsis"));
     // The version's commit time is its release date on pkg.go.dev.
-    artifact.published_at = date_prefix(row.get("commitTime"));
+    artifact.published_at = release_time(row.get("commitTime"));
     artifact.repository = repository_url(row.get("repoUrl"));
     artifact.module_path = if is_package {
         string(row.get("modulePath"))

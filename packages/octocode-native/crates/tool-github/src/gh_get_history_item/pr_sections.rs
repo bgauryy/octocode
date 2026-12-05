@@ -34,7 +34,7 @@ const COMMENT_CODE_PAD: u64 = 3;
 const COMMENT_CODE_RANGES: usize = 10;
 
 /// A review comment's anchor: path, the commit the lines belong to, and its
-/// `startLine..=line` span. A comment on the old side (`LEFT`) names base
+/// `line..=endLine` span. A comment on the old side (`LEFT`) names base
 /// lines, which that commit does not hold.
 fn comment_anchor(comment: &Value) -> Option<(&str, &str, u64, u64)> {
     if str_at(comment, "/side") == Some("LEFT") {
@@ -42,19 +42,19 @@ fn comment_anchor(comment: &Value) -> Option<(&str, &str, u64, u64)> {
     }
     let path = str_at(comment, "/path")?;
     let sha = str_at(comment, "/commitSha")?;
-    let line = comment.get("line").and_then(Value::as_u64)?;
-    let start = comment
-        .get("startLine")
+    let start = comment.get("line").and_then(Value::as_u64)?;
+    let end = comment
+        .get("endLine")
         .and_then(Value::as_u64)
-        .filter(|start| *start <= line)
-        .unwrap_or(line);
-    Some((path, sha, start, line))
+        .filter(|end| *end >= start)
+        .unwrap_or(start);
+    Some((path, sha, start, end))
 }
 
 /// The ghGetFileContent reads of the code the page's anchored review
 /// comments discuss: the first anchor's file at its commit, with every
 /// anchor of the page on that `(path, commitSha)` as one range each
-/// (`startLine-line` padded by [`COMMENT_CODE_PAD`] lines, touching ranges
+/// (`line-endLine` padded by [`COMMENT_CODE_PAD`] lines, touching ranges
 /// merged), [`COMMENT_CODE_RANGES`] ranges per read.
 fn comment_code_reads(query: &HistoryItemRequest, comments: &[Value]) -> Vec<Value> {
     let anchors = comments
@@ -260,7 +260,7 @@ pub(super) fn shape_pr_reviews(
                 _ => None,
             },
             "author": str_at(&review,"/user/login").unwrap_or("unknown"),
-            "bot": super::util::is_bot(&review).then_some(true),
+            "bot": super::util::marked_bot(&review).then_some(true),
             "state": string(review.get("state")),
             "body": (!body.is_empty()).then_some(body),
             "fullBodyChars": full_chars,

@@ -166,11 +166,11 @@ pub fn page_budget(response_window: Option<usize>) -> usize {
 /// of the source) instead of one default-sized page per read. A reader counts
 /// a page's lines as they render, so each character is charged its widest
 /// escape (`\u0000`) and each line, which holds one character at least, the
-/// widest gutter (`<line>\t`) a line number has: the selection may sit at any
+/// widest gutter (`<line>:`) a line number has: the selection may sit at any
 /// line of its source, however long.
 pub fn window_holding(chars: usize) -> usize {
     const WIDEST_ESCAPE: usize = 6;
-    let gutter = octocode_engine::json_size::decimal_digits(usize::MAX) + 2;
+    let gutter = super::numbered::gutter_units(u64::MAX);
     chars
         .saturating_mul(WIDEST_ESCAPE + gutter)
         .saturating_add(ROW_SKELETON_CHARS)

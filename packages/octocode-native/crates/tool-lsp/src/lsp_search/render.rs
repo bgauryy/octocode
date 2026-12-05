@@ -115,10 +115,56 @@ pub(super) fn document_symbol_rows(page: &[Value], all: &[Value]) -> Vec<Value> 
 /// fields the judgment reads one by one (each `path`) is built only once it
 /// ran: `judged` is its proof. Outline strings (Q5) are not formed here: the
 /// output gate reads a server-written name line by line, and inside a
-/// `"<line>\t<kind> <name>"` string a secret keyed at a line start is no
+/// `"<line>:<kind> <name>"` string a secret keyed at a line start is no
 /// longer found (`process_tests::server_text`).
 pub(super) fn served_forms(row: &mut Value, _judged: &super::server_text::Judged) {
     group_file_summaries(row);
+    file_workspace_symbols(row);
+}
+
+/// Workspace symbols filed under the file that declares them, as every
+/// other location row is (`files[].matches`): each file's path once, its
+/// rows without it. Files keep the order of their first (best-ranked) row
+/// and rows their rank within a file. A row without a path keeps the flat
+/// list as it was.
+fn file_workspace_symbols(row: &mut Value) {
+    if row.get("operation").and_then(Value::as_str) != Some("workspaceSymbol") {
+        return;
+    }
+    let Some(Value::Array(matches)) = row.get("matches") else {
+        return;
+    };
+    if !matches
+        .iter()
+        .all(|found| found.get("path").and_then(Value::as_str).is_some())
+    {
+        return;
+    }
+    let Some(Value::Array(matches)) = row
+        .as_object_mut()
+        .and_then(|row| row.shift_remove("matches"))
+    else {
+        return;
+    };
+    let mut files: Vec<(String, Vec<Value>)> = Vec::new();
+    for mut found in matches {
+        let Some(Value::String(path)) = found
+            .as_object_mut()
+            .and_then(|found| found.shift_remove("path"))
+        else {
+            continue;
+        };
+        match files.iter_mut().find(|(file, _)| *file == path) {
+            Some((_, rows)) => rows.push(found),
+            None => files.push((path, vec![found])),
+        }
+    }
+    row["files"] = Value::Array(
+        files
+            .into_iter()
+            .map(|(path, rows)| json!({"path": path, "matches": rows}))
+            .collect(),
+    );
 }
 
 /// A files view's per-file summaries (`path` and `matchedLines`, no
@@ -259,26 +305,42 @@ fn declares_type_alias(line: &str, name: &str) -> bool {
 }
 
 /// The name a node's `kind` carries in a public row: a server's numeric
-/// `SymbolKind` by its LSP name, a syntax rung's kind by [`wire_kind`].
+/// `SymbolKind` by its LSP name, a data member (`field`) as `property`; a
+/// syntax rung's kind by [`wire_kind`]. Every rung names a declaration as
+/// localSearch and astSearch do (astSearch `symbolKinds` takes the name).
 pub(super) fn symbol_kind_name(kind: Option<&Value>) -> String {
     if let Some(kind) = kind.and_then(Value::as_str) {
         return wire_kind(kind).to_owned();
     }
-    kind.and_then(Value::as_u64)
-        .and_then(symbol_kind::name)
-        .unwrap_or("unknown")
-        .to_owned()
+    match kind.and_then(Value::as_u64) {
+        Some(code) if code == u64::from(symbol_kind::FIELD) => "property",
+        code => code.and_then(symbol_kind::name).unwrap_or("unknown"),
+    }
+    .to_owned()
 }
 
-/// The one table from a syntax declaration kind to the LSP `SymbolKind`
-/// vocabulary every rung speaks: a trait is an `interface`, a union a
-/// `struct`, a type alias `typeAlias` (LSP has no alias kind; `typeParameter`
-/// is its generics). `impl`, `macro` and `label` have no LSP kind and stay.
+/// [`symbol_kind_name`] of a declaration in `path`, where a server names a
+/// kind its language spells otherwise: rust-analyzer reports a trait as
+/// `interface`, a type alias as `typeParameter` and an impl block as
+/// `object`, which the syntax tools name `trait`, `type` and `impl`.
+pub(super) fn kind_in(kind: String, path: &str) -> String {
+    if !path.ends_with(".rs") {
+        return kind;
+    }
+    match kind.as_str() {
+        "interface" => "trait".to_owned(),
+        "typeParameter" => "type".to_owned(),
+        "object" => "impl".to_owned(),
+        _ => kind,
+    }
+}
+
+/// The one table from a syntax declaration kind to the vocabulary every
+/// rung speaks, the syntax tools' own (`DECLARATION_KINDS`): a union is a
+/// `struct`, every other kind keeps its name.
 pub(super) fn wire_kind(kind: &str) -> &str {
     match kind {
-        "trait" => "interface",
         "union" => "struct",
-        "type" => "typeAlias",
         other => other,
     }
 }

@@ -4,7 +4,8 @@
 //! no part of the read.
 use std::ops::RangeInclusive;
 
-/// The source lines numbered `records` (`N\t<text>`, `--` between windows)
+/// The source lines numbered `records` (`N:<text>`, `N-<text>`, `--` between
+/// windows, read by the shared reader)
 /// show, in walk order, as `(number, text)`: each number a window skips
 /// between two of its records is an empty line. `span`, when given, is the
 /// first and last line of the one window the records read (a whole file:
@@ -23,13 +24,12 @@ pub fn window_lines<'a>(
             last = None;
             continue;
         }
-        let (number, text) = record
-            .split_once('\t')
+        let row = octocode_runtime_base::response::numbered::numbered_row(record.trim_start())
             .unwrap_or_else(|| panic!("unnumbered record {record:?}"));
-        let number: usize = number
-            .trim()
-            .parse()
-            .unwrap_or_else(|_| panic!("unnumbered record {record:?}"));
+        let (number, text) = (
+            usize::try_from(row.line).unwrap_or_else(|_| panic!("unnumbered record {record:?}")),
+            row.text,
+        );
         if let Some(last) = last {
             lines.extend(empty(last.saturating_add(1)..number));
         }

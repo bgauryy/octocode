@@ -28,7 +28,10 @@ pub(super) struct Fetched {
 /// repository, the commit, the rewritten continuations), measured on the
 /// row the read built, never estimated. A row over its window is cut again
 /// from the kept view (no provider request) with that measured room, until
-/// it fits or no smaller cut sheds a line.
+/// it fits or no smaller cut sheds a line. A row whose own adjustments
+/// (a count its rows state, the missed entries as a list) freed room while
+/// the read has more pages is cut once more with that room, so page 1 stays
+/// full, and kept when it still fits.
 pub(super) fn shape(
     query: &GhGetFileContentQuery,
     acquired: octocode_github::ContentResponse,
@@ -41,12 +44,34 @@ pub(super) fn shape(
     // rewritten: its repository and commit, measured.
     let mut beside = identity_chars(query, &acquired.resolved_ref, &fetched);
     loop {
-        let (result, shared) =
+        let (result, shared, freed) =
             shape_beside(query, &local, &acquired, &fetched, beside, security, cancel)?;
         let Some(window) = fetched.window else {
             return Ok(result);
         };
         let row = published(&result);
+        let more = result
+            .file
+            .content
+            .pagination
+            .as_ref()
+            .is_some_and(|page| page.has_more);
+        if row <= window && freed > 0 && more {
+            let (wider, ..) = shape_beside(
+                query,
+                &local,
+                &acquired,
+                &fetched,
+                beside.saturating_sub(freed),
+                security,
+                cancel,
+            )?;
+            return Ok(if published(&wider) <= window {
+                wider
+            } else {
+                result
+            });
+        }
         let around = row.saturating_sub(shared);
         if row <= window || around <= beside {
             return Ok(result);
@@ -81,8 +106,9 @@ fn published(value: &impl serde::Serialize) -> usize {
     })
 }
 
-/// [`shape`] with the shared read cut to the window less `beside`, and the
-/// published chars of the shared read's own row.
+/// [`shape`] with the shared read cut to the window less `beside`, the
+/// published chars of the shared read's own row, and the chars this row's
+/// own adjustments of it freed.
 fn shape_beside(
     query: &GhGetFileContentQuery,
     local: &LocalFetchQuery,
@@ -91,7 +117,7 @@ fn shape_beside(
     beside: usize,
     security: &impl ContentScan,
     cancel: &octocode_runtime_base::execution::ExecutionContext,
-) -> Result<(GhGetFileContentResult, usize), ProviderError> {
+) -> Result<(GhGetFileContentResult, usize, usize), ProviderError> {
     let scan_name = fetched
         .symlink_target
         .as_deref()
@@ -114,6 +140,14 @@ fn shape_beside(
     );
     let shared = published(&content);
     let match_not_found = settle_status(&mut content, query, &acquired.bytes)?;
+    let missed = missed_entries(&mut content, local, match_not_found);
+    state_count_once(&mut content);
+    let listed = missed.as_ref().map_or(0, |missed| {
+        octocode_engine::json_size::utf16_units(&json!({ "matchNotFound": missed }))
+            .unwrap_or(0)
+            .saturating_sub(1)
+    });
+    let freed = shared.saturating_sub(published(&content) + listed);
     if let Some(pointer) = super::lfs::parse(&acquired.bytes) {
         content.warnings.push(super::lfs::warning(
             &pointer,
@@ -134,11 +168,11 @@ fn shape_beside(
             content,
             commit_sha: acquired.resolved_ref.clone(),
             symlink_target: fetched.symlink_target.clone(),
-            match_not_found: match_not_found.then_some(true),
+            match_not_found: missed,
             calls: next,
         },
     };
-    Ok((result, shared))
+    Ok((result, shared, freed))
 }
 
 /// The read's status: a missed selection is an empty read that says why
@@ -183,6 +217,64 @@ fn settle_status(
     Ok(match_not_found)
 }
 
+/// The entries of a list `matchString` that matched nothing while others
+/// matched, as `matchNotFound`: the list replaces the shared read's warning
+/// that spelled them in prose (recomputed here, so only that warning goes),
+/// and a source holding masked secret values keeps the one warning that
+/// they were never searched. A read no entry matched (`total`) states that
+/// by its status alone.
+fn missed_entries(
+    content: &mut octocode_tools_shared::source_view::LocalFetchResult,
+    local: &LocalFetchQuery,
+    total: bool,
+) -> Option<Vec<String>> {
+    let unmatched = std::mem::take(&mut content.unmatched);
+    if total || unmatched.is_empty() {
+        return None;
+    }
+    let masked = content.masked_spans.unwrap_or(0);
+    if let Some(prose) =
+        octocode_tools_shared::source_view::extraction::unmatched_warning(local, &unmatched, masked)
+        && let Some(at) = content
+            .warnings
+            .iter()
+            .position(|warning| *warning == prose)
+    {
+        content.warnings.remove(at);
+        content
+            .warnings
+            .extend(masked_coverage(content.masked_spans));
+    }
+    Some(unmatched)
+}
+
+/// `selectedMatchCount` counts occurrences; the page's `"<line>:"` rows
+/// count its hit lines. A first page whose rows show every hit, one
+/// occurrence each, states the count by its rows: the field is left out.
+/// A view with its own gutter (an outline, minified text) or a byte page
+/// keeps it.
+fn state_count_once(content: &mut octocode_tools_shared::source_view::LocalFetchResult) {
+    if content.view.is_some() || content.source_line_ranges.is_empty() {
+        return;
+    }
+    let mut shown = content
+        .matched_lines
+        .iter()
+        .copied()
+        .filter(|line| {
+            content
+                .source_line_ranges
+                .iter()
+                .any(|range| (range.start..=range.end).contains(line))
+        })
+        .collect::<Vec<_>>();
+    shown.sort_unstable();
+    shown.dedup();
+    if content.selected_match_count == Some(shown.len()) && !shown.is_empty() {
+        content.selected_match_count = None;
+    }
+}
+
 /// The read's leads: its own pages as GitHub reads at the read commit, a
 /// missed match's search of the repository (unless the file itself can
 /// still answer), and the last-window repair of ranges past the file end.
@@ -210,8 +302,8 @@ fn read_leads(
     } else {
         Vec::new()
     };
-    // A miss the file cannot answer states its absence in `status` and
-    // `matchNotFound`, and its leads in `related[]` order: no hint restates
+    // A miss the file cannot answer states its absence in `status`, and its
+    // leads in `related[]` order: no hint restates
     // them. Only masked secret values bound the absence: a warning says
     // they were never searched.
     if match_not_found && !answered_here {
@@ -258,15 +350,21 @@ pub(super) fn masked_coverage(masked: Option<usize>) -> Option<String> {
 /// A selection with no hit in the file is an empty read that says why: the
 /// shared read's facts (redaction, the lines a case-insensitive read, a read
 /// without `ranges` or a read of a misremembered head's name would select)
-/// and the file's size, with the contract's empty `content` (as in
-/// localFetch) and no zero counters.
+/// and the file's size (`totalLines`: it exists), with no `content` and no
+/// zero counters: the `empty` status states the absence.
 fn no_match(
     content: &mut octocode_tools_shared::source_view::LocalFetchResult,
     query: &GhGetFileContentQuery,
     bytes: &[u8],
 ) {
     content.path = access::path(query).to_owned();
-    content.content = Some(String::new());
+    // The `empty` status states the absence: no text, no zero count.
+    content.content = None;
+    content.selected_match_count = None;
+    content.matched_lines.clear();
+    content.match_ranges.clear();
+    content.start_line = None;
+    content.end_line = None;
 
     content.total_lines = Some(octocode_engine::text::decode(bytes).text.lines().count());
     content.returned_bytes = None;

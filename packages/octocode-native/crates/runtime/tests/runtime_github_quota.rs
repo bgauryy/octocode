@@ -167,7 +167,8 @@ async fn each_row_discloses_its_own_client_waits() {
     // Row 1 answers and never carries row 0's wait for the spent search
     // quota.
     assert_eq!(
-        rows[1]["data"]["repositories"][0]["repo"], "d",
+        octocode_tool_github::test_support::repository_rows(&rows[1]["data"])[0]["repo"],
+        "d",
         "{}",
         outcome.structured_content
     );

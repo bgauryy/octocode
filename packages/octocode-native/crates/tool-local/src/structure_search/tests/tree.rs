@@ -70,3 +70,71 @@ fn sort_keys_order_evidence_in_both_directions() {
         assert_eq!(outputs[0], outputs[1], "{by}");
     }
 }
+
+/// A folder at the depth limit states how many entries it holds, as
+/// ghStructure does (`name/ (n)`), so an empty folder and a full one read
+/// apart; a folder the listing opens states none (its entries are listed).
+/// What the walk leaves out (a dot entry) is not counted.
+#[test]
+fn folders_at_the_depth_limit_state_their_entry_count() {
+    let root = Fixture::new();
+    std::fs::create_dir_all(root.0.join("empty")).expect("empty");
+    root.write("full/a.rs", "x");
+    root.write("full/b.rs", "x");
+    root.write("full/.hidden", "x");
+    root.write("full/c/d.rs", "x");
+    root.write("top.rs", "x");
+    let entries = |out: &Value| -> Vec<String> {
+        out["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .flat_map(|group| match group.as_str() {
+                Some(entry) => vec![entry.to_owned()],
+                None => group["files"]
+                    .as_array()
+                    .expect("entries")
+                    .iter()
+                    .map(|entry| entry.as_str().expect("entry").to_owned())
+                    .collect(),
+            })
+            .collect()
+    };
+    let one = run(&root.0, json!({"operation":"tree","path":root.0})).expect("tree");
+    let shown = entries(&one);
+    assert!(shown.contains(&"empty/ (0)".to_owned()), "{one}");
+    assert!(shown.contains(&"full/ (3)".to_owned()), "{one}");
+    let two = run(
+        &root.0,
+        json!({"operation":"tree","path":root.0,"maxDepth":2}),
+    )
+    .expect("tree");
+    let shown = entries(&two);
+    assert!(shown.contains(&"full/".to_owned()), "{two}");
+    assert!(shown.contains(&"c/ (1)".to_owned()), "{two}");
+    // Unbounded, every folder is opened: none states a count.
+    let all = run(&root.0, json!({"operation":"files","path":root.0})).expect("files");
+    assert!(!all["files"].to_string().contains("/ ("), "{all}");
+}
+
+/// A listing of folders alone read no file's size: its summary states no
+/// bytes rather than 0.
+#[test]
+fn a_summary_without_files_states_no_bytes() {
+    let root = Fixture::new();
+    root.write("a/x.rs", "xyz");
+    root.write("b/y.rs", "xyz");
+    let out = run(
+        &root.0,
+        json!({"operation":"tree","path":root.0,"view":"details"}),
+    )
+    .expect("tree");
+    assert_eq!(out["summary"]["dirCount"], 2, "{out}");
+    assert!(out["summary"].get("bytes").is_none(), "{out}");
+    let files = run(
+        &root.0,
+        json!({"operation":"tree","path":root.0,"maxDepth":2,"view":"details"}),
+    )
+    .expect("tree");
+    assert_eq!(files["summary"]["bytes"], 6, "{files}");
+}

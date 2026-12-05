@@ -101,7 +101,9 @@ pub(crate) mod receiver_fields;
 /// written (`params`, `returns`).
 /// v43: clean C# occurrences in named statement/declaration body containers
 /// keep their parse assessment when a sibling contains parser recovery.
-pub const GRAPH_FACTS_SCHEMA_VERSION: u32 = 44;
+/// v45: a Go type declaration states `struct` or `interface` when it
+/// declares one, as gopls does, else `type`.
+pub const GRAPH_FACTS_SCHEMA_VERSION: u32 = 45;
 
 /// The declaration kinds an `extends`/`implements` clause can name or
 /// declare: the nodes of a type hierarchy. One list for the graph's linking

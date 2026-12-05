@@ -30,11 +30,15 @@ fn localfetch_cursor_walk_reconstructs_source_across_processes() {
         .map(|n| format!("line {n}: {}\n", "research ".repeat(30)))
         .collect();
     let path = workspace.write("source.txt", &content);
-    let expected: String = content
-        .lines()
-        .enumerate()
-        .map(|(n, line)| format!("{}\t{line}\n", n + 1))
-        .collect();
+    // Each line as the one row writer numbers a read's selected line.
+    let mut expected = String::new();
+    for (n, line) in content.lines().enumerate() {
+        octocode_runtime_base::response::numbered::push_numbered(
+            &mut expected,
+            n + 1,
+            &format!("{line}\n"),
+        );
+    }
     // Reconstructs the source byte for byte: exact text.
     let mut input =
         serde_json::json!({"queries":[{"path":path,"view":"content"}],"responseChars":2000});

@@ -67,11 +67,17 @@ fn every_page_but_the_last_fills_its_window_to_within_its_next_row() {
                 let Some((next, _)) = pages.get(at + 1) else {
                     continue;
                 };
+                // The next row as the next page states it: its name and
+                // fields (size, lines, time), under its group's dir.
                 let first = &listed(next)[0];
                 let path = first["path"].as_str().expect("path");
-                let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+                let (dir, _) = path.rsplit_once('/').unwrap_or(("", path));
+                let entry = match &next["files"][0] {
+                    Value::String(entry) => entry.clone(),
+                    group => group["files"][0].as_str().expect("entry text").to_owned(),
+                };
                 assert!(
-                    window - size < widest_addition(dir, name) + 20,
+                    window - size < widest_addition(dir, &entry) + 20,
                     "{window}: page {at} is {size}, short of {path}: {page}"
                 );
             }

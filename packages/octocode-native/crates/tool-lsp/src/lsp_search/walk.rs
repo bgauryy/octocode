@@ -37,7 +37,7 @@ pub(super) use request::{HierarchyRequest, hierarchy, scope_callers};
 pub(super) use {
     bfs::walk_hierarchy,
     caller_names::{ClassFacts, name_callers, split_module_callers},
-    compact::compact_calls,
+    compact::{compact_calls, state_call_end_lines},
     nodes::{builtin_name, is_builtin_lib_declaration},
     outcome::expansion_outcome,
     request::class_uses_warning,

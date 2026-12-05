@@ -47,8 +47,8 @@ Requirements and the companion skill: [installation](docs/INSTALLATION.md).
 
 ## Requirements and limits
 
-- **Runtime:** Node.js `>=24.15.0` and its built-in `node:sqlite`; nothing else to install ([installation](docs/INSTALLATION.md#install-the-cli-and-companion-skill)). Only schema v1 is supported. Incompatible databases are left unchanged; preserve them and select a fresh explicit `--database` path. All operational entities use strict types and enforced identity/workspace relationships.
-- **Upgrading:** run one runtime per database. Earlier releases held the delivery-owner lock as a file lock and this one holds a socket, so the two do not exclude each other: stop every old `listen`, `dispatch` and `run` before starting new ones ([DB.md](docs/DB.md#cleanup-and-conformance)).
+- **Runtime:** Node.js `>=24.15.0` and its built-in `node:sqlite`; nothing else to install ([installation](docs/INSTALLATION.md#install-the-cli-and-companion-skill)). Only the current schema v1 fingerprint is supported. Use a fresh shared database path or an explicit [offline reset](docs/OPERATIONS.md#reset-to-the-current-schema). All operational entities use strict types and enforced identity/workspace relationships.
+- **Upgrading:** run one current runtime per database. Stop its readers and writers before replacing storage, then rejoin each participant with the current package ([reset and verification](docs/OPERATIONS.md#reset-to-the-current-schema)).
 - **Database path:** On Unix, SQLite opens at most 504 bytes of resolved path (symlinks followed); Windows delegates path limits to its VFS/OS. An overlong Unix `--database` is refused before creating files ([DB.md](docs/DB.md#identity-and-discovery)).
 - **Numbers:** `5.0` is the integer `5`; `5.5` still fails an `integer` field ([entry points](docs/INTERFACES.md#supply-cli-input)).
 - **`activity` `pathRegex`:** a JavaScript `RegExp` with the `u` flag under a timeout; other dialects' syntax is refused ([commands](docs/COMMANDS.md#activity-pathregex)).
@@ -198,6 +198,7 @@ Leases are advisory and worktree-local; edit guards cover only their documented 
 | [OPERATING.md](OPERATING.md) | Compact operating workflow for agents; managed workers use this same source |
 | [Installation](docs/INSTALLATION.md) | Install the CLI and create a raw binding |
 | [CLI and MCP entry points](docs/INTERFACES.md) | Choose a route, use typed flags or stdin, and understand lifecycle |
+| [Node SDK](docs/SDK.md) | Embed the public MCP, CLI or host adapter exports |
 | [Command reference](docs/COMMANDS.md) | Find every command and validated input example |
 | [Workflow details](docs/WORKFLOW.md) | Check message examples, idempotency keys, TTLs, and topics |
 | [Record queries](docs/RECORDS.md) | Distinguish IDs and query typed records |

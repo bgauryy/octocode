@@ -1,6 +1,6 @@
 ---
 name: octocode-debugging
-description: "Load this skill first when a program crashes, hangs, leaks, runs slowly or returns a wrong or flaky result. Inspect runtime state, profile costs and replay the fix."
+description: "Load this skill first when a program crashes, hangs, leaks, runs slowly or returns a wrong or flaky result, or a build or link step fails. Inspect runtime state, profile costs and replay the fix."
 ---
 
 # Octocode Debugging
@@ -30,7 +30,7 @@ In reference commands, `$skill` is this skill's absolute folder, `$out` an exist
 | Native, Rust or Go target | [Native debugger](references/native.md) and [crashes or hangs](references/native-crash.md), Rust [profiler](references/rust-profiling.md), [memory](references/rust-memory.md) and [async tracing](references/rust-async.md), or [Go tools](references/go.md); `native-capture.sh` samples a verified PID |
 | Node or Python target | Node [debugger](references/node.md) (`node-break.mjs`), [DevTools attach](references/node-devtools.md), [profiler](references/node-profiling.md) (`profile-top.mjs`) or [allocation and metrics timeline](references/node-metrics.md); Python [debugger](references/python.md), [profiler](references/python-profiling.md) or [async and allocation growth](references/python-async-memory.md). |
 | A long log, test run or CI output | Save it under the workspace; search known markers with `localSearch`, and use `clasify` for a typed question exact search cannot narrow. |
-| The code behind a frame, log line or symbol | `localSearch` for the text, `localFetch` at the line, `lspSearch` callers or references for who reaches it. |
+| The code behind a frame, log line or symbol | [Research loop](references/research-loop.md): `localSearch` the text; `localFetch` `block:true` at the hit line; `lspSearch` callers for who reaches it. |
 | Sharing a finding | [Output options](output.md) · [HTML renderer](scripts/render-report.mjs) |
 
 Done when the evidence answers the question or names a concrete blocker; a requested fix also needs a replay check. Tie the diagnosis to observed state or cost, and report uncertainty and unrun checks.

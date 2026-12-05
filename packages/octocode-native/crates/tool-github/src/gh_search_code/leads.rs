@@ -3,8 +3,8 @@ use super::code_output::{requested_ref, row_repo};
 use super::cut::Unlisted;
 use octocode_contract_types::{
     CaseMode, GhCloneRepoQuery, GhGetFileContentQuery, GhGetFileContentQueryContentRanges,
-    GhSearchCodeQuery, GhSearchCodeQueryMatchInItem, LocalFetchQueryContent0View, RegexEngine,
-    SourceLineRange,
+    GhSearchCodeQuery, GhSearchCodeQueryMatchInItem, LocalFetchQueryContent0View, ReadProgress,
+    ReadProgressUnit, RegexEngine, SourceLineRange,
 };
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::broaden::{Broaden, broaden};
@@ -76,16 +76,34 @@ pub(super) fn unlisted_read(
     Some(read)
 }
 
-/// The reads of the long lines a row lists windows of (`lines`, ascending):
-/// each line whole, as a plain read of its range at the commit the row was
-/// read at, which ghGetFileContent serves in byte pages, so walking its
-/// pages reaches every byte of the line once. As many reads as a read takes
-/// ranges ([`super::cut::MAX_RANGES`]); none for no line.
+/// A ghGetFileContent read of `path` at `commit` for the query's terms, as
+/// the listing matches them: the check of a file the search could not scan.
+pub(super) fn file_check_read(
+    query: &GhSearchCodeQuery,
+    path: &str,
+    commit: &str,
+) -> Option<Value> {
+    let target = Target {
+        owner: query.owner.as_str(),
+        repo: query.repo.as_deref()?,
+        path,
+        reference: Some(commit),
+    };
+    let read = match_read(&target, keyword_terms(query)?, None, false)?;
+    serde_json::to_value(read).ok()
+}
+
+/// The reads of the long lines a row lists windows of (`lines`, ascending),
+/// one a line, at the commit the row was read at: a plain read of the
+/// line's range that starts at the byte of the line its first window starts
+/// at (`readProgress`), when known, else at the line, which ghGetFileContent
+/// serves in byte pages to the line's end, so walking its pages reaches
+/// every byte from the first hit on once.
 pub(super) fn lines_read(
     query: &GhSearchCodeQuery,
     row: &serde_json::Map<String, Value>,
     sha: &str,
-    lines: &[u32],
+    lines: &[super::lines::Windowed],
 ) -> Vec<GhGetFileContentQuery> {
     let (Some(path), Some((owner, repo))) = (
         row.get("path").and_then(Value::as_str),
@@ -97,25 +115,22 @@ pub(super) fn lines_read(
         .then_some(sha)
         .or_else(|| requested_ref(query));
     lines
-        .chunks(super::cut::MAX_RANGES)
-        .filter_map(|lines| {
-            let ranges = lines
-                .iter()
-                .map(|&line| {
-                    let line = NonZeroU64::new(u64::from(line))?;
-                    Some(SourceLineRange {
-                        start_line: line,
-                        end_line: Some(line),
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?;
+        .iter()
+        .filter_map(|windowed| {
+            let line = NonZeroU64::new(u64::from(windowed.line))?;
             Some(
                 GhGetFileContentQueryContentRanges {
                     block: None,
                     owner: owner.try_into().ok()?,
                     path: path.try_into().ok()?,
-                    ranges,
-                    read_progress: None,
+                    ranges: vec![SourceLineRange {
+                        start_line: line,
+                        end_line: Some(line),
+                    }],
+                    read_progress: windowed.from.map(|from| ReadProgress {
+                        offset: i64::try_from(from).unwrap_or(i64::MAX),
+                        unit: ReadProgressUnit::Bytes,
+                    }),
                     ref_: reference.map(TryInto::try_into).transpose().ok()?,
                     repo: repo.try_into().ok()?,
                     // The source's own bytes: a compact view is no line's text.

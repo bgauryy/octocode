@@ -53,6 +53,8 @@ test('legacy --preset and --tools flags are refused with unified MCP usage text'
     ['--preset', 'slim'],
     ['--mcp', '--preset', 'full'],
     ['--mcp', '--tools', 'flows'],
+    ['--mcp', '--browser-lifetime=invalid'],
+    ['--mcp', '--browser-lifetime=host', 'extra'],
   ]) {
     const result = spawnSync(process.execPath, [bin, ...args], {
       encoding: 'utf8',

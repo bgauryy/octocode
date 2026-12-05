@@ -88,6 +88,9 @@ super::listing::listing_fields!(StructureSearchQueryFiles {
     fn broadening(&self) -> Self {
         self.clone()
     }
+    fn depth_limit(&self) -> Option<usize> {
+        self.max_depth.map(|depth| octocode_engine::num::saturating_usize(depth.get()))
+    }
     /// A file root lists itself.
     fn check_root(
         &self,

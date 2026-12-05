@@ -1,7 +1,8 @@
-//! `limit` is rows per page: matches in view content, files in the file
-//! views, top-level declarations in symbols. A page ends at `limit` rows or
-//! at the response window, whichever comes first; omitted, the window alone
-//! cuts pages (today's pages); a walk reaches every row exactly once.
+//! `limit` is the rows page 1 lists: matches in view content, files in the
+//! file views, top-level declarations in symbols. Page 1 ends at `limit`
+//! rows or at the response window, whichever comes first; a later page
+//! fills the window. Omitted, the window alone cuts pages, and a walk
+//! reaches every row exactly once.
 use super::paging_tests::{match_rows, numbered_functions, symbol_rows, walk};
 use octocode_runtime_base::test_support::Fixture;
 use serde_json::{Value, json};
@@ -35,9 +36,9 @@ fn matches(root: &Fixture, view: &str, limit: Option<u64>) -> Value {
     row
 }
 
-/// Walks `row` at each limit: every page holds 1..=limit rows, the walk
-/// reaches the unlimited walk's rows once each, and the default window
-/// holds `limit` rows, so the limit alone ends pages.
+/// Walks `row` at each limit: page 1 holds 1..=limit rows, each later page
+/// as many as the window holds (every page of the walk without a limit),
+/// and the walk reaches the unlimited walk's rows once each.
 fn check(
     root: &Fixture,
     row: impl Fn(Option<u64>) -> Value,
@@ -45,16 +46,19 @@ fn check(
     total: usize,
 ) {
     let all = walk(&root.0, row(None), rows);
-    assert_eq!(all.len(), 1, "omitted limit: one window-cut page, as today");
+    assert_eq!(all.len(), 1, "omitted limit: one window-cut page");
     assert_eq!(rows(&all[0]).len(), total);
     for limit in [1, 2, 5] {
         let pages = walk(&root.0, row(Some(limit)), rows);
         let counts = pages.iter().map(|out| rows(out).len()).collect::<Vec<_>>();
         assert!(
-            counts
-                .iter()
-                .all(|count| (1..=limit as usize).contains(count)),
+            (1..=limit as usize).contains(&counts[0]),
             "limit {limit}: {counts:?}"
+        );
+        // The window holds every row: what page 1 left is one page.
+        assert!(
+            pages.len() <= 2,
+            "limit {limit} sizes page 1 only: {counts:?}"
         );
         let mut walked = pages.iter().flat_map(rows).collect::<Vec<_>>();
         walked.sort();

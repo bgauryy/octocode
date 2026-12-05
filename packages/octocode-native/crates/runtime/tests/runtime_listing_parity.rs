@@ -1,10 +1,9 @@
-//! structureSearch and ghStructure state a listing in one form: one fixture
-//! tree, as a workspace and as a repository, listed below a subdirectory by
-//! both. Each names its entries from the listed `path` (stated once, or
-//! dropped as the request's echo): the listed directory's own entries are
-//! strings, a directory below it with several entries on the page is a
-//! `{dir, files}` group whose `dir` is named from `path`, and a lone entry
-//! is a string, so both name the same row paths with the same groups.
+//! structureSearch and ghStructure list one fixture tree, as a workspace and
+//! as a repository, below a subdirectory, and name the same row paths with
+//! the same groups, in the one folder-group form every listing publishes: a
+//! directory with several entries on the page is a `{"<folder>/": [names]}`
+//! group keyed by its full path (entry path = folder + name), a lone entry
+//! its full path; no entry is named from the row's `path`.
 use crate::support::{self, Workspace, call, row_data};
 use octocode_runtime_base::response::groups::{entry_name, path_of};
 use octocode_test_support::mock_http::GitRepository;
@@ -27,20 +26,24 @@ const PATHS: [&str; 9] = [
     "pkg/crates/notes.md",
 ];
 
-/// Each directory a row lists as a `{dir, files}` group, as a repo path
-/// (`base` + its `dir`), and the row paths it names (`base` joined to each
-/// string entry and each group's entries).
-fn grouping(data: &Value, base: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+/// Each folder a row lists as a `{"<folder>/": [names]}` group, by its
+/// full path, and the full paths it names (each string entry, and each
+/// group's folder joined to its names).
+fn grouping(data: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut groups = BTreeSet::new();
     let mut named = BTreeSet::new();
     for item in data["files"].as_array().expect("files") {
         match item {
             Value::String(entry) => {
-                named.insert(path_of(base, entry_name(entry)));
+                named.insert(entry_name(entry).to_owned());
             }
             group => {
-                let dir = path_of(base, group["dir"].as_str().expect("dir"));
-                for entry in group["files"].as_array().expect("entries") {
+                let (key, entries) = group
+                    .as_object()
+                    .and_then(|group| group.iter().next())
+                    .expect("a folder group");
+                let dir = key.strip_suffix('/').unwrap_or(key).to_owned();
+                for entry in entries.as_array().expect("entries") {
                     named.insert(path_of(&dir, entry_name(entry.as_str().expect("entry"))));
                 }
                 groups.insert(dir);
@@ -88,36 +91,30 @@ async fn a_listing_groups_its_directories_as_github_does() {
     .await
     .expect("ghStructure");
     let (local, remote) = (row_data(&local), row_data(&remote));
-    // The listed path is stated once, as the request's (or dropped as its
-    // echo), and no entry repeats it.
+    // One form: the same full paths, the same folder groups (the listed
+    // directory's own entries its group, keyed by its full path).
     let base = "pkg/crates";
-    for data in [local, remote] {
-        assert_eq!(data["path"].as_str().unwrap_or(base), base, "{data}");
-        assert!(!data["files"].to_string().contains(base), "{data}");
-    }
-    let (local_groups, local_named) = grouping(local, base);
-    let (remote_groups, remote_named) = grouping(remote, base);
+    let (local_groups, local_named) = grouping(local);
+    let (remote_groups, remote_named) = grouping(remote);
     assert_eq!(local_named, remote_named, "{local}\n{remote}");
     assert_eq!(local_groups, remote_groups, "{local}\n{remote}");
-    // The listed directory's own entries are strings named from `path`, and
-    // so is a lone entry below it, on both.
-    for data in [local, remote] {
-        let strings = data["files"]
+    assert!(remote_groups.contains(base), "{remote}");
+    // A lone entry below the listed path is a string on both.
+    let strings = |data: &Value| {
+        data["files"]
             .as_array()
             .expect("files")
             .iter()
             .filter_map(Value::as_str)
-            .map(entry_name)
-            .collect::<BTreeSet<_>>();
-        for own in ["top.md", "notes.md", "cli/", "io/", "lone/", "lone/only.rs"] {
-            assert!(strings.contains(own), "{own}: {data}");
-        }
+            .map(|entry| entry_name(entry).to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    for data in [local, remote] {
+        assert!(strings(data).contains("pkg/crates/lone/only.rs"), "{data}");
     }
-    // The repository listing names the repository it lists on its first
-    // page, not only the request.
-    assert_eq!(
-        (remote["owner"].as_str(), remote["repo"].as_str()),
-        (Some("a"), Some("b")),
+    // The repository listing restates no repository its request names.
+    assert!(
+        remote.get("owner").is_none() && remote.get("repo").is_none(),
         "{remote}"
     );
     runtime.close().await;

@@ -229,6 +229,7 @@ impl Question<'_, '_> {
             self.budget,
             self.security,
             None,
+            self.cancel,
         )
         .await
     }

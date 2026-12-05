@@ -294,6 +294,16 @@ fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
         let kind = declaration_kind(node_kind)?;
         return node.child_by_field_name("name").map(|name| (kind, name));
     }
+    // A Go type names what it declares, as gopls and lspSearch do: a
+    // struct, an interface, else a type (an alias, a defined type).
+    if node_kind == "type_spec" {
+        let kind = match node.child_by_field_name("type").map(|ty| ty.kind()) {
+            Some("struct_type") => "struct",
+            Some("interface_type") => "interface",
+            _ => "type",
+        };
+        return node.child_by_field_name("name").map(|name| (kind, name));
+    }
     if let Some(kind) = declaration_kind(node_kind) {
         // C/C++ definitions carry no `name` field: the name sits in the
         // declarator chain, and the `type` field (a named return type such as

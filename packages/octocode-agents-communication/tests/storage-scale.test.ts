@@ -10,13 +10,14 @@ import type { JsonRecord } from './json-record.ts';
 import { fixture } from './store-support.ts';
 
 /** Tables that grow with history; a hot path may search them through an index but never scan them. */
-const LARGE = /^SCAN (leases|records|messages|deliveries|documents|dispatches)\b/;
+const LARGE = /^SCAN (leases|records|messages|deliveries|dispatches)\b/;
 /** The index each hot command must search by (assets/schema.sql); a dropped or bypassed index fails here. */
 const SEARCHES: Record<string, RegExp[]> = {
   lock: [/^SEARCH leases USING (COVERING )?INDEX leases_path /],
   lock_many: [/^SEARCH leases USING (COVERING )?INDEX leases_path /],
   check_paths: [/^SEARCH leases USING (COVERING )?INDEX leases_path /],
-  context: [/^SEARCH d USING (COVERING )?INDEX documents_scan /],
+  context: [/^SEARCH records USING (COVERING )?INDEX records_type /],
+  read_document: [/^SEARCH records USING INDEX records_document_name \(path=\? AND type=\? AND key=\?\)/, /^SEARCH records USING COVERING INDEX records_document_name \(path=\? AND type=\? AND key>\? AND key<\?\)/],
   fetch: [/USING (COVERING )?INDEX records_type /, /USING (COVERING )?INDEX records_entity /, /^SCAN records_search VIRTUAL TABLE/, /USING (COVERING )?INDEX deliveries_inbox /],
 };
 
@@ -53,7 +54,7 @@ function plans(db: DatabaseSync, statements: readonly { command: string; sql: st
 }
 
 test('coordination and unified fetch search large tables only through indexes', async t => {
-  const f = fixture(t);
+  const f = fixture(t, { git: true });
   const owner = await f.join('owner'), peer = await f.join('peer');
   const db = new DatabaseSync(f.file);
   t.after(() => db.close());

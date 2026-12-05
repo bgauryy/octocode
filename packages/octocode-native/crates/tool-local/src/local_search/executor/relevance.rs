@@ -16,7 +16,7 @@ use super::super::probes::Alternates;
 use super::super::types::{LocalSearchResult, Ranked, SearchFile, SearchMatch};
 use super::super::verify::{PageScope, validate_matched};
 use super::projection::Annotated;
-use super::scanned::{Scanned, scan_resumed};
+use super::scanned::{Scanned, scan_valued};
 use super::settle::{Page, settle_row};
 use octocode_contract_types::{ErrorCode, LocalSearchQuery};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
@@ -113,7 +113,9 @@ pub(super) fn execute(
         }),
     )?;
     let joined = local_search_query::normalized(&candidates)?;
-    let mut scan = scan_resumed(
+    // The ranking reads and digests each candidate itself: the search reads
+    // each one once, unhashed.
+    let mut scan = scan_valued(
         build,
         &joined,
         (paths, security.limits()),
@@ -121,8 +123,20 @@ pub(super) fn execute(
         (response_window, None),
         None,
         index_store,
-        None,
+        (None, false),
     )?;
+    #[cfg(test)]
+    HASHED_CANDIDATES.with(|hashed| {
+        hashed.set(
+            hashed.get()
+                + scan
+                    .parsed
+                    .files
+                    .iter()
+                    .filter(|file| file.source.is_some())
+                    .count(),
+        );
+    });
     if scan.paused.is_some() {
         return Err(ToolError::new(
             ErrorCode::ExecutionFailed,
@@ -330,7 +344,10 @@ fn count_candidates(
     let asked = Question::new(question);
     // Read on this thread: the workers below run outside its scope.
     let reuse = !octocode_io::memo::is_cache_bypassed();
+    let store = saved.cloned();
     let saved = saved.map(Arc::as_ref);
+    // Fresh counts the saved store keeps, written once the answer is made.
+    let to_save = std::sync::Mutex::new(Vec::<(String, WordCounts)>::new());
     let read = |file: &octocode_engine::types::TextSearchFile| -> Result<Read, ToolError> {
         cancel.check().map_err(ToolError::cancelled)?;
         let source = output_root.join(&file.path);
@@ -372,8 +389,11 @@ fn count_candidates(
                 if reuse {
                     let kept = asked.keep(&counts, &lines);
                     // A count of a text a read redacts stays in memory.
-                    if let Some(saved) = saved.filter(|_| !judged.is_redacted()) {
-                        saved.save_counts(&key, &kept);
+                    if saved.is_some() && !judged.is_redacted() {
+                        to_save
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push((key.clone(), kept.clone()));
                     }
                     COUNTS.put(key, String::new(), kept.weight(), Arc::new(kept));
                 }
@@ -412,6 +432,22 @@ fn count_candidates(
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
+    // The saved store's writes wait on its lock and the disk: never on the
+    // answer's path. A count that is not written is counted again.
+    let to_save = to_save
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(store) = store.filter(|_| !to_save.is_empty()) {
+        let writing = std::thread::spawn(move || {
+            for (key, kept) in to_save {
+                store.save_counts(&key, &kept);
+            }
+        });
+        #[cfg(test)]
+        SAVING.with(|saving| saving.borrow_mut().push(writing));
+        #[cfg(not(test))]
+        drop(writing);
+    }
     outcomes.sort_by_key(|(at, _)| *at);
     let mut counted = Vec::with_capacity(outcomes.len());
     let mut recounted = 0usize;
@@ -885,6 +921,33 @@ thread_local! {
     /// Candidate files this thread's rankings counted afresh, not read back
     /// from kept counts.
     static FRESH_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Candidate files this thread's ranking scans hashed.
+    static HASHED_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The saved-count writes this thread's rankings started.
+    static SAVING: std::cell::RefCell<Vec<std::thread::JoinHandle<()>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Wait for the saved-count writes this thread's rankings started.
+#[cfg(test)]
+pub(crate) fn saved_counts_written() {
+    for writing in SAVING.with(|saving| std::mem::take(&mut *saving.borrow_mut())) {
+        let _ = writing.join();
+    }
+}
+
+/// Candidate files the ranking scans on this thread hashed so far.
+#[cfg(test)]
+pub(crate) fn hashed_candidates_on_this_thread() -> usize {
+    HASHED_CANDIDATES.with(std::cell::Cell::get)
 }
 
 /// Files the rankings on this thread counted afresh so far.

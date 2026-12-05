@@ -40,7 +40,10 @@ fn code_as_large_as_a_whole_read_still_outlines() {
     };
     let head = "pub fn run() {}\n// ";
     let code = format!("{head}{}\n", "x".repeat(limit - head.len() - 1));
-    assert_eq!(outline("big.rs", &code).trim_end(), "1\tpub fn run() {}");
+    assert_eq!(
+        outline("big.rs", &code).trim_end(),
+        octocode_runtime_base::response::numbered::fixture_rows("1\tpub fn run() {}")
+    );
 
     let (open, close) = ("{\n\"name\": 1,\n\"long\": [\n", "\"x\"\n]\n}\n");
     let rows = "\"x\",\n".repeat((limit - open.len() - close.len()) / 5);
@@ -68,7 +71,9 @@ fn a_line_nested_past_the_parsers_stack_keeps_the_files_declarations() {
     assert_eq!(r.view, Some(ReadView::Symbols), "{:?}", r.view_fallback);
     let content = r.content.as_deref().unwrap_or_default();
     assert!(
-        content.starts_with("1\tfunction marker() { return 1; }"),
+        content.starts_with(&octocode_runtime_base::response::numbered::fixture_rows(
+            "1\tfunction marker() { return 1; }"
+        )),
         "{content:.300}"
     );
     assert!(content.len() < 100, "{content:.300}");
@@ -126,7 +131,9 @@ fn a_source_as_large_as_a_whole_read_outlines_every_declaration() {
     assert_eq!(outlined, count);
     let first = first.expect("a first page");
     assert!(
-        first.starts_with("1-11\tint f0(int a) {\n"),
+        first.starts_with(&octocode_runtime_base::response::numbered::fixture_rows(
+            "1-11\tint f0(int a) {\n"
+        )),
         "{:.200}",
         first
     );

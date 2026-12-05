@@ -184,10 +184,10 @@ fn next_in_text(text: &str) -> Option<Value> {
     Some(serde_json::from_str(value).unwrap_or_else(|error| panic!("{error}: {value}")))
 }
 
-/// `N<TAB>text` as `(N, text)`.
+/// A numbered row (`N:text`, `N-text`) as `(N, text)`, by the shared reader.
 fn numbered(line: &str) -> Option<(usize, String)> {
-    let (number, text) = line.split_once('\t')?;
-    Some((number.parse().ok()?, text.to_owned()))
+    let row = octocode_runtime_base::response::numbered::numbered_row(line)?;
+    Some((usize::try_from(row.line).ok()?, row.text.to_owned()))
 }
 
 /// The source lines of a JSON `localFetch` reply.

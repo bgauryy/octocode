@@ -24,6 +24,12 @@ impl Operation<'_, '_> {
         )
         .await?;
         self.scope.cite_withheld(withheld.uris());
+        // Calls through `dyn Trait` or a generic bound reach an impl method
+        // through the trait member it implements: the server lists them as
+        // the member's references, so they are asked there (each marked
+        // `through` once the page is cut).
+        let (dispatched, undispatched) = self.trait_dispatch_references(&found).await?;
+        found.extend(dispatched);
         let recovered = recover_aliases(
             self.client,
             self.sources,
@@ -178,11 +184,13 @@ impl Operation<'_, '_> {
             self.budget,
             self.security,
             dispatch.as_ref(),
+            self.cancel,
         )
         .await;
         if !later_window {
             disclose_withheld(&mut row, &withheld, self.sources.policy());
         }
+        super::super::through::disclose_undispatched(&mut row, query, &undispatched);
         self.check_code_uses().await?;
         if let Some(importers) = &importers {
             importers.annotate(&mut row, query, self.scope);
@@ -385,6 +393,100 @@ fn disclose_withheld(
 }
 
 impl<'a> Operation<'a, '_> {
+    /// The references of the trait members the anchor implements that the
+    /// server's answer (`found`) does not list, its declarations left out;
+    /// and the members whose references the server did not give.
+    async fn trait_dispatch_references(
+        &mut self,
+        found: &[octocode_lsp::types::LspCodeSnippet],
+    ) -> Result<
+        (
+            Vec<octocode_lsp::types::LspCodeSnippet>,
+            Vec<super::super::through::Site>,
+        ),
+        LspFailure,
+    > {
+        use super::super::through::{Site, declares, implemented_members};
+        let anchor = Site {
+            path: super::super::scope::canonical(self.path),
+            line: self.line,
+            character: self.character,
+        };
+        let members = implemented_members(
+            (self.client, self.snippet_policy, self.cancel),
+            self.sources,
+            &anchor,
+        )
+        .await?;
+        let mut seen = found.iter().map(snippet_identity).collect::<HashSet<_>>();
+        let (mut listed, mut failed) = (Vec::new(), Vec::new());
+        for member in members {
+            let sites = match self
+                .member_locations(
+                    &member,
+                    LocationRequest::References {
+                        include_declaration: false,
+                    },
+                )
+                .await
+            {
+                Ok(sites) => sites,
+                Err(failure) if failure.is_cancelled() => return Err(failure),
+                Err(_) => {
+                    failed.push(member);
+                    continue;
+                }
+            };
+            for site in sites {
+                let at = Site {
+                    path: super::super::scope::canonical(&uri_to_path(&site.uri)),
+                    line: site.range.start.line,
+                    character: site.range.start.character,
+                };
+                if !declares(self.sources, self.cancel, &at).await?
+                    && seen.insert(snippet_identity(&site))
+                {
+                    listed.push(site);
+                }
+            }
+        }
+        Ok((listed, failed))
+    }
+
+    /// `request` at `member`, its document opened first.
+    async fn member_locations(
+        &mut self,
+        member: &super::super::through::Site,
+        request: LocationRequest,
+    ) -> Result<Vec<octocode_lsp::types::LspCodeSnippet>, LspFailure> {
+        let Some(source) = self.sources.get(&member.path).await else {
+            return Err(LspFailure::invalid_query(
+                "the trait member's file cannot be read",
+            ));
+        };
+        let opened = super::super::cancellable(
+            self.cancel,
+            self.client
+                .open_document(member.path.clone(), &source.content),
+        )
+        .await?;
+        if opened.is_err() {
+            return Err(LspFailure::invalid_query(
+                "the server did not open the trait member's file",
+            ));
+        }
+        get_locations(
+            self.client,
+            self.snippet_policy,
+            self.cancel,
+            request,
+            &member.path,
+            member.line,
+            member.character,
+        )
+        .await
+    }
+
     /// What tells a reference that reaches the anchor through an interface
     /// or abstract method it implements ([`super::super::through`]): the
     /// anchor's declaration, read from its file when the anchor is one, else

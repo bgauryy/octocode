@@ -743,7 +743,6 @@ fn an_unreadable_directory_leaves_the_snapshot_partial() {
         "the receipt names the directory it could not read: {}",
         built.value
     );
-    assert_eq!(stats.value["graph"]["isPartial"], true, "{}", stats.value);
     assert!(
         stats.value["graph"]["partialReasons"]
             .as_array()

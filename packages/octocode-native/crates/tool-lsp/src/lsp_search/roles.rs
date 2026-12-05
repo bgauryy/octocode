@@ -198,7 +198,7 @@ async fn parsed_roles(
 
 /// The role of a site that names the type as `Self` (Rust, Swift): inside
 /// the type's own impl blocks, one per use, which the page folds per block
-/// ([`super::locations::enclosing`]).
+/// (`locations::enclosing`).
 pub(super) const SELF_ROLE: &str = "self";
 
 /// Whether the site from `start` to `end` (zero-based, UTF-16) spells `Self`.

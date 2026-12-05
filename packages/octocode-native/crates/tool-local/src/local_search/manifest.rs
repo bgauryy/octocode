@@ -166,7 +166,7 @@ pub(super) enum StoredValue {
     /// Decoded whole: the page is cut from it again.
     Whole(Box<TextSearchResult>),
     /// Read by page: only the page's frames are decoded (see
-    /// [`super::page_view::PageView::stored`]).
+    /// [`super::page_view::PageView::stored_window`]).
     Seek(Arc<Packed>),
 }
 

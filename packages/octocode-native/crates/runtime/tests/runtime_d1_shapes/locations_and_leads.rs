@@ -24,7 +24,7 @@ fn source_ids<'a>(data: &'a Value, operation: &str, adapter: (&str, &str)) -> (&
         &json!({
             "snapshots":[{
                 "id":snapshot,"path":"pkg/src/lib.rs","digest":SOURCE_DIGEST,
-                "byteLength":RUST_SOURCE.len(),"encoding":"utf8","bomBytes":0.0
+                "byteLength":RUST_SOURCE.len(),"encoding":"utf8","bomBytes":0
             }],
             "representations":[{
                 "id":representation,"sourceDigest":SOURCE_DIGEST,"byteLength":RUST_SOURCE.len(),
@@ -220,7 +220,7 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
         matched.structured_content
     );
     assert_eq!(
-        matched.data()["files"][0]["matches"][0],
+        crate::support::hit_object(&matched.data()["files"][0]["matches"][0]),
         json!({
             "line":2,"enclosing":0,"value":"let a = 1;","sourceDigest":SOURCE_DIGEST,
             "sourceRange":{"startByte":19,"endByte":29},
@@ -247,7 +247,7 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     .await;
     // A capture on its match's line omits that line (hoist C-8): it reads
     // the row's `line`.
-    let row = &lean.data()["files"][0]["matches"][0];
+    let row = &support::hit_object(&lean.data()["files"][0]["matches"][0]);
     assert_eq!(
         row["metavarRanges"]["A"][0],
         json_fixture(r#"{"text": "a"}"#),

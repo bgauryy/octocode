@@ -130,7 +130,7 @@ async fn every_column_is_one_based() {
         ),
     )
     .await;
-    let row = &matched.data()["files"][0]["matches"][0];
+    let row = &crate::support::hit_object(&matched.data()["files"][0]["matches"][0]);
     assert_eq!(row["line"], 2, "{}", matched.structured_content);
     assert_eq!(row["column"], 10, "{}", matched.structured_content);
     let tree = support::run(

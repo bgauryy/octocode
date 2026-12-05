@@ -49,7 +49,12 @@ async fn paged_lines(
                     .as_str()
                     .expect("content")
                     .lines()
-                    .map(|line| line.split_once('\t').expect("numbered").1.to_owned()),
+                    .map(|line| {
+                        octocode_runtime_base::response::numbered::numbered_row(line)
+                            .expect("numbered")
+                            .text
+                            .to_owned()
+                    }),
             );
             pending.extend(
                 row["data"]["next"]
@@ -173,7 +178,10 @@ async fn cache_off_reads_a_pinned_body_on_every_call() {
             .await
             .unwrap();
         assert_eq!(row_status(&outcome), "success");
-        assert_eq!(row_data(&outcome)["content"], "1\thello cache\n");
+        assert_eq!(
+            row_data(&outcome)["content"],
+            octocode_runtime_base::response::numbered::fixture_rows("1\thello cache\n")
+        );
     }
     let requests = server.received_requests().await.unwrap_or_default();
     let body_reads = requests

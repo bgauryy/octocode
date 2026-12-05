@@ -86,7 +86,7 @@ fn unresolved_sites_are_attributable_and_empty_population_is_unavailable() {
     });
     assert_ne!(first.value["rows"][0], second.value["rows"][0]);
     assert_eq!(first.value["rows"][0]["reason"], "not-declared-in-repo");
-    assert_eq!(first.value["evidence"], "syntax");
+    assert_eq!(first.value["coverage"]["basis"], "syntax");
     for out in [&first, &second] {
         let row = &out.value["rows"][0];
         let start = row["sourceRange"]["startByte"].as_u64().unwrap() as usize;

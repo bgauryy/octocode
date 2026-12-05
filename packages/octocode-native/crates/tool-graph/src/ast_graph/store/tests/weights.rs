@@ -37,7 +37,9 @@ fn row<'a>(rows: &'a [Value], id: &str) -> &'a Value {
 }
 
 fn sites(rows: &[Value]) -> u64 {
-    rows.iter().map(|row| row["sites"].as_u64().unwrap()).sum()
+    rows.iter()
+        .map(|row| row["siteCount"].as_u64().unwrap())
+        .sum()
 }
 
 /// Every row of an answer, walked page by page.
@@ -78,14 +80,19 @@ fn edge_rows_count_the_sites_behind_their_edge() {
         let out = ask(root, "callers", Some(callee), |_| {});
         let listed = rows(&out);
         assert_eq!(
-            row(&listed, "app/b.ts#mixed")["sites"],
+            row(&listed, "app/b.ts#mixed")["siteCount"],
             expected,
             "{}",
             out.value
         );
     }
     let deps = ask(root, "deps", Some("c.ts"), |_| {});
-    assert_eq!(row(&rows(&deps), "app/b.ts")["sites"], 1, "{}", deps.value);
+    assert_eq!(
+        row(&rows(&deps), "app/b.ts")["siteCount"],
+        1,
+        "{}",
+        deps.value
+    );
 }
 
 /// A hub's sites sum its counted edges' occurrences: over every call hub
@@ -98,14 +105,18 @@ fn hub_sites_reconcile_with_witnesses() {
     let (hubs, _) = all_rows(root, "hubs", calls);
     let (witnesses, _) = all_rows(root, "witnesses", calls);
     assert_eq!(sites(&hubs), witnesses.len() as u64, "{hubs:?}");
-    assert_eq!(row(&hubs, "app/a.ts#zeta")["sites"], 3);
+    assert_eq!(row(&hubs, "app/a.ts#zeta")["siteCount"], 3);
     assert_eq!(row(&hubs, "app/a.ts#zeta")["fanIn"], 1);
     // Outgoing hubs count the outgoing edges' sites.
     let (callers, _) = all_rows(root, "hubs", |o| {
         calls(o);
         o.direction = Some("out".into());
     });
-    assert_eq!(row(&callers, "app/b.ts#mixed")["sites"], 4, "{callers:?}");
+    assert_eq!(
+        row(&callers, "app/b.ts#mixed")["siteCount"],
+        4,
+        "{callers:?}"
+    );
 }
 
 /// `rankBy:"pageRank"` weights each edge by its sites: two callees equal by
@@ -182,8 +193,15 @@ fn symbol_hubs_default_to_calls() {
     let root = dir.0.as_path();
     let out = ask(root, "hubs", None, |o| o.kind = Some("symbol".into()));
     assert_eq!(out.class, ExitClass::Success, "{}", out.value);
-    assert_eq!(out.value["rankBy"], "fanIn of calls (confidence high)");
-    assert!(rows(&out).iter().all(|row| row.get("symbolName").is_some()));
+    // The default ranking of a symbol kind, calls, is its description's.
+    assert!(out.value.get("rankBy").is_none(), "{}", out.value);
+    assert!(
+        rows(&out)
+            .iter()
+            .all(|row| row["id"].as_str().is_some_and(|id| id.contains('#'))),
+        "{}",
+        out.value
+    );
 }
 
 /// `linkage` partitions every call site: `eligible` (with `linked` in it)
@@ -213,7 +231,7 @@ fn linkage_partitions_every_call_site() {
 }
 
 /// Three calls on one line are three witness rows the default view tells
-/// apart: each keeps its own `sourceRange`.
+/// apart: each states its own column.
 #[test]
 fn repeated_sites_on_one_line_stay_distinct_rows() {
     let dir = weighted();
@@ -225,10 +243,13 @@ fn repeated_sites_on_one_line_stay_distinct_rows() {
     assert_eq!(witnesses.len(), 3, "{witnesses:?}");
     let spans = witnesses
         .iter()
-        .map(|row| row["sourceRange"].to_string())
+        .map(|row| (row["line"].to_string(), row["column"].to_string()))
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(spans.len(), 3, "{witnesses:?}");
-    assert!(!spans.contains("null"), "{witnesses:?}");
+    assert!(
+        spans.iter().all(|(_, column)| column != "null"),
+        "{witnesses:?}"
+    );
 }
 
 /// A method call on a receiver whose type the parser saw (`let seen =

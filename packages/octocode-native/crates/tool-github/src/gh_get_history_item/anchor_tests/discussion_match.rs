@@ -487,13 +487,19 @@ async fn a_matched_comment_shows_its_hit_lines_and_whole_size() {
     .await;
     assert_eq!(ids(&out), ["1"], "{out}");
     let shown = &out["issues"][0]["comments"][0];
-    let lines = |range: std::ops::RangeInclusive<usize>| {
-        range
-            .map(|n| format!("{n}\t{}", long.lines().nth(n - 1).unwrap_or_default()))
-            .collect::<Vec<_>>()
-            .join("\n")
+    // The hit line a selected row, the lines around it context rows.
+    let lines = |range: std::ops::RangeInclusive<usize>, hit: usize| {
+        octocode_runtime_base::response::numbered::fixture_rows(
+            &range
+                .map(|n| {
+                    let mark = if n == hit { "" } else { "-" };
+                    format!("{n}{mark}\t{}", long.lines().nth(n - 1).unwrap_or_default())
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
     };
-    assert_eq!(shown["body"], lines(349..=351), "{out}");
+    assert_eq!(shown["body"], lines(349..=351, 350), "{out}");
     assert_eq!(shown["fullBodyChars"], long.chars().count(), "{out}");
     assert!(shown.get("bodyPagination").is_none(), "{out}");
     assert!(without_match_read(&out).is_none(), "{out}");
@@ -521,7 +527,11 @@ async fn a_matched_body_shows_its_hit_lines_when_others_are_left_out() {
     .await;
     assert_eq!(ids(&out), ["1", "2"], "{out}");
     let comments = &out["issues"][0]["comments"];
-    assert_eq!(comments[0]["body"], "2\tthe needle", "{out}");
+    assert_eq!(
+        comments[0]["body"],
+        octocode_runtime_base::response::numbered::fixture_rows("2\tthe needle"),
+        "{out}"
+    );
     assert_eq!(comments[0]["fullBodyChars"], 23, "{out}");
     assert_eq!(comments[1]["body"], "a needle", "{out}");
     assert!(comments[1].get("fullBodyChars").is_none(), "{out}");

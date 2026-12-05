@@ -597,3 +597,37 @@ fn entries_left_out_are_reported_once_across_pages() {
         assert_eq!(seen, expected, "pages of {files}");
     }
 }
+
+/// A stream hands out and commits its candidates under few acquisitions of
+/// its one shared lock: the walker hands candidates out in batches, and a
+/// worker commits its file and takes its next under one acquisition, so the
+/// lock is taken about once per file (it was four times: the walker's wait
+/// and hand-out, a worker's take and its commit). The files still come in
+/// walk order, whatever the threads' timing.
+#[test]
+fn a_stream_takes_its_commit_lock_about_once_per_file_in_walk_order() {
+    let count = 600;
+    let t = tree(count);
+    let o = traversal(&t, "needle");
+    let streamed = page(&o, 0, None, 2 * count);
+    let (locks, files) = super::super::stream::last_locks();
+    assert!(files > count, "every candidate committed: {files}");
+    assert!(
+        locks <= files + files / 4,
+        "{locks} lock acquisitions for {files} files"
+    );
+    let mut expected = (0..count)
+        .filter(|i| i % 3 != 2)
+        .map(|i| format!("d{}/f{i:03}.txt", i % 7))
+        .chain(["top.txt".to_owned()])
+        .collect::<Vec<_>>();
+    expected.sort();
+    let found = paths(&streamed)
+        .into_iter()
+        .map(|path| {
+            path.strip_prefix(&format!("{}/", t.path()))
+                .map_or(path.clone(), str::to_owned)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(found, expected);
+}

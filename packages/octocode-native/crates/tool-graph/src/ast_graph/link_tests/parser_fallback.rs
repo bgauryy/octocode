@@ -185,10 +185,10 @@ fn a_fallback_file_keeps_its_reexport_edges() {
     );
 }
 
-fn symbol<'v>(symbols: &'v Value, name: &str) -> &'v Value {
-    symbols["rows"]
-        .as_array()
-        .and_then(|rows| rows.iter().find(|row| row["symbolName"] == name))
+fn symbol(symbols: &Value, name: &str) -> Value {
+    stated_rows(symbols)
+        .into_iter()
+        .find(|row| row["symbolName"] == name)
         .unwrap_or_else(|| panic!("no symbol {name}: {symbols}"))
 }
 

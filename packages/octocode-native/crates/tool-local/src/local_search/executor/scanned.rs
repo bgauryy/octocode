@@ -91,12 +91,42 @@ pub(crate) fn scan_resumed(
     index_store: Option<Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
     outlines: Option<Arc<super::super::SavedOutlines>>,
 ) -> Result<Scanned, ToolError> {
+    scan_valued(
+        build,
+        query,
+        (paths, limits),
+        cancel,
+        (response_window, terms),
+        resumed,
+        index_store,
+        (outlines, true),
+    )
+}
+
+/// [`scan_resumed`], each matched file hashed by a second read (`hashed`)
+/// for the pages a stored scan serves, or not: a caller that reads and
+/// digests each file itself (the relevance ranking) has the search read
+/// each file once.
+pub(crate) fn scan_valued(
+    build: &str,
+    query: &LocalSearchQuery,
+    (paths, limits): (&PathPolicy, octocode_runtime_base::security::SourceLimits),
+    cancel: &impl CancellationCheck,
+    (response_window, terms): (Option<usize>, Option<Vec<String>>),
+    resumed: Option<super::super::window::Resumed>,
+    index_store: Option<Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
+    (outlines, hashed): (Option<Arc<super::super::SavedOutlines>>, bool),
+) -> Result<Scanned, ToolError> {
     if let Some(error) = malformed_snapshot(query) {
         return Err(error);
     }
     let validated = search_root(query, paths)?;
     let keep = octocode_tools_shared::test_code::Keep::of(local_search_query::test_code(query));
     let mut base = search_options(query, &validated.canonical);
+    if !hashed {
+        base.values = octocode_engine::types::SourceValues::Owned;
+        base.inspect_deferred = None;
+    }
     // The walk applies the call's own global ignore rules.
     base.global_ignore = paths.global_ignore();
     base.index_store = index_store;

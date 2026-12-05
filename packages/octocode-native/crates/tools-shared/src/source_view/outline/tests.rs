@@ -19,6 +19,8 @@ fn markdown_without_headings_reports_no_declarations() {
     // A setext heading is a heading: its row states its section's span.
     assert_eq!(
         render_symbols_view("Title\n=====\n\ntext\n", "README.md").outline,
-        Ok("1-4\t# Title".to_owned())
+        Ok(octocode_runtime_base::response::numbered::fixture_rows(
+            "1-4\t# Title"
+        ))
     );
 }

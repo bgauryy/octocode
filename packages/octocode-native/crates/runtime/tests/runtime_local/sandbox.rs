@@ -109,10 +109,16 @@ async fn policy_withheld_files_are_disclosed_never_advised_as_retry_or_spelling(
         .strip_prefix(&workspace.workspace)
         .expect("workspace scope");
     let notice = json!({"cause":"withheld","path":scope,"reason":"credential file"});
+    // A listing names what it skipped from its `path` (here the scope itself).
+    let listed_notice = json!({"cause":"withheld","path":".","reason":"credential file"});
     let disclosed = |outcome: &octocode_runtime_base::response::outcome::ToolOutcome| {
         row_data(outcome)["skippedPaths"]["entries"]
             .as_array()
-            .is_some_and(|entries| entries.contains(&notice))
+            .is_some_and(|entries| {
+                entries.contains(&notice)
+                    || (row_data(outcome)["path"] == json!(scope)
+                        && entries.contains(&listed_notice))
+            })
     };
 
     let searched = call(

@@ -390,9 +390,10 @@ async fn windows_and_spans_over_an_in_place_rewrite_are_served_safely() {
             assert!(!rows.is_empty(), "{fields}: {out}");
             for row in &rows {
                 let value = row["value"].as_str().unwrap_or_default();
-                let lines = value
-                    .split('\n')
-                    .map(|line| line.split_once('\t').map_or(line, |(_, text)| text));
+                let lines = value.split('\n').map(|line| {
+                    octocode_runtime_base::response::numbered::numbered_row(line)
+                        .map_or(line, |row| row.text)
+                });
                 for line in lines {
                     assert!(!line.is_empty(), "{fields}: a row lost its text: {out}");
                     assert!(

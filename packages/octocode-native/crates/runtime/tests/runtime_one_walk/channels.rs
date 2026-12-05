@@ -70,7 +70,11 @@ fn read_text(pages: &[Value]) -> String {
     read_windows(pages)
         .iter()
         .flat_map(|window| window.split_inclusive('\n'))
-        .map(|line| line.split_once('\t').expect("numbered line").1)
+        .map(|line| {
+            octocode_runtime_base::response::numbered::numbered_row(line)
+                .expect("numbered line")
+                .text
+        })
         .collect()
 }
 

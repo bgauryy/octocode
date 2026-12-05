@@ -172,6 +172,15 @@ pub(super) fn render_as(
         rounded(display)
     };
     hit_objects(tool, &mut display);
+    hits::folder_groups(&mut display);
+    hits::summary_objects(
+        tool,
+        query
+            .pointer("/queries/0/view")
+            .or_else(|| query.get("view"))
+            .and_then(Value::as_str),
+        &mut display,
+    );
     let rows = display.get("results")?.as_array()?;
     let batch = is_batch(rows, query);
     let (mut envelope, envelope_notes) = envelope_tail(&display, cwd);

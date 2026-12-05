@@ -29,14 +29,15 @@ fn missing_files_in_a_sparse_checkout_say_so() {
 
     assert_eq!(r.error_code, Some(ErrorCode::NotFound), "{r:?}");
 
-    // An ordinary repository keeps the plain not-found message, under
-    // the not-found code the other local tools use; the recovery advice
-    // is the row's hint, not a second copy in the message.
+    // An ordinary repository keeps the plain not-found message, the base
+    // the relative path was resolved against named, under the not-found
+    // code the other local tools use; the recovery advice is the row's hint,
+    // not a second copy in the message.
     fs::write(git.join("config"), "[core]\n\tbare = false\n").expect("fixture");
     let r = fetch(&req, &policy);
     assert_eq!(
         r.error.as_deref(),
-        Some("Path does not exist: clone/docs/guide.md"),
+        Some("Path does not exist: clone/docs/guide.md (resolved against the workspace root)"),
         "{r:?}"
     );
     assert_eq!(r.error_code, Some(ErrorCode::NotFound), "{r:?}");

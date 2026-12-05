@@ -53,7 +53,8 @@ fn queries_answer_imports_calls_cycles_and_packages() {
         o.to = Some("src/lib.ts".into());
     });
     assert_eq!(path.value["found"], true);
-    assert_eq!(path.value["length"], 1);
+    // One edge: two hops, its length their count less one.
+    assert_eq!(path.value["hops"].as_array().map(Vec::len), Some(2));
 
     let react = ask(root, "dependents", Some("pkg:react"), |_| {});
     assert_eq!(ids(&react), vec!["app/src/main.ts"]);

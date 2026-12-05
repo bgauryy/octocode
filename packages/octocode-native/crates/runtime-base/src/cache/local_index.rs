@@ -201,6 +201,13 @@ pub struct LocalIndexStore {
     hydrated_packs: Memo<PackCoord, ()>,
     in_flight: Mutex<HashMap<PackCoord, Arc<PackFlight>, FixedState>>,
     dirty: Mutex<HashMap<PackCoord, DirtyPackMap, FixedState>>,
+    /// The `.pack` bytes the index may hold: a flush past it evicts the
+    /// oldest packs at once ([`Self::hold_budget`]), not only the daily sweep.
+    max_bytes: u64,
+    /// The `.pack` bytes under `root` as this process counts them: `None`
+    /// until its first write scans them. Another process's writes are seen
+    /// at the next eviction's scan.
+    pack_bytes: Mutex<Option<u64>>,
     #[cfg(test)]
     pack_disk_reads: AtomicUsize,
     #[cfg(test)]
@@ -218,6 +225,12 @@ impl std::fmt::Debug for LocalIndexStore {
 impl LocalIndexStore {
     #[must_use]
     pub fn new(root: PathBuf) -> Self {
+        Self::with_max_bytes(root, Self::default_max_bytes())
+    }
+
+    /// [`Self::new`] holding at most `max_bytes` of `.pack` shards.
+    #[must_use]
+    pub fn with_max_bytes(root: PathBuf, max_bytes: u64) -> Self {
         let initial_cache_epoch = root.parent().map_or(0, |cache_dir| {
             read_cache_epoch_at(&cache_dir.join(CACHE_EPOCH_FILE))
         });
@@ -230,6 +243,8 @@ impl LocalIndexStore {
             hydrated_packs: Memo::with_cost_tier(&octocode_engine::memory::MEMORY, CostTier::Scan),
             in_flight: Mutex::new(HashMap::with_hasher(FixedState::default())),
             dirty: Mutex::new(HashMap::with_hasher(FixedState::default())),
+            max_bytes,
+            pack_bytes: Mutex::new(None),
             #[cfg(test)]
             pack_disk_reads: AtomicUsize::new(0),
             #[cfg(test)]
@@ -448,9 +463,39 @@ impl LocalIndexStore {
         let Some(encoded) = encode_subtree_pack(&groups) else {
             return;
         };
+        let old_len = std::fs::symlink_metadata(&pack_path).map_or(0, |meta| meta.len());
         if let Err(err) = write_atomic(&pack_path, &encoded, false) {
             self.note_write_error(&err, now);
+            return;
         }
+        self.hold_budget(
+            &pack_path,
+            old_len,
+            octocode_engine::num::saturating_u64(encoded.len()),
+        );
+    }
+
+    /// Count a pack write of `new_len` bytes over `old_len` at `written`, and
+    /// when the index is then past [`Self::max_bytes`], evict the oldest
+    /// packs (never `written`) until it is within it.
+    fn hold_budget(&self, written: &Path, old_len: u64, new_len: u64) {
+        let mut counted = self.pack_bytes.lock();
+        let total = match *counted {
+            Some(total) => total.saturating_sub(old_len).saturating_add(new_len),
+            None => packs_under(&self.root)
+                .iter()
+                .map(|pack| pack.bytes)
+                .fold(0u64, u64::saturating_add),
+        };
+        *counted = Some(if total > self.max_bytes {
+            let (left, evicted) = evict_oldest_packs(&self.root, self.max_bytes, written);
+            if evicted {
+                self.hydrated_packs.clear();
+            }
+            left
+        } else {
+            total
+        });
     }
 
     fn flush_at(&self, now: Instant) {
@@ -835,6 +880,78 @@ fn inspect_or_compact_pack(
             PackInspection::Compacted(u64::try_from(encoded.len()).unwrap_or(u64::MAX))
         }
     }
+}
+
+/// The `.pack` shards under `index_root`, each with its workspace directory.
+fn packs_under(index_root: &Path) -> Vec<SurvivingPack> {
+    let mut packs = Vec::new();
+    for workspace in std::fs::read_dir(index_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let ws_dir = workspace.path();
+        for child in std::fs::read_dir(&ws_dir).into_iter().flatten().flatten() {
+            let path = child.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("pack") {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_file() {
+                packs.push(SurvivingPack {
+                    modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    bytes: meta.len(),
+                    path,
+                    ws_dir: ws_dir.clone(),
+                });
+            }
+        }
+    }
+    packs
+}
+
+/// Remove the oldest `.pack` shards under `index_root` (each under its own
+/// lock, as the sweep does; one in use stays) until their bytes are within
+/// `max_bytes`, never `keep`. The bytes left, and whether any was removed.
+fn evict_oldest_packs(index_root: &Path, max_bytes: u64, keep: &Path) -> (u64, bool) {
+    let mut packs = packs_under(index_root);
+    let mut total = packs
+        .iter()
+        .map(|pack| pack.bytes)
+        .fold(0u64, u64::saturating_add);
+    packs.sort_unstable_by(|a, b| {
+        a.modified
+            .cmp(&b.modified)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    let mut evicted = false;
+    for pack in &packs {
+        if total <= max_bytes {
+            break;
+        }
+        if pack.path == keep {
+            continue;
+        }
+        let lock_path = pack.path.with_extension("pack.lock");
+        let Some(guard) = try_lock_existing_or_create(&lock_path) else {
+            continue;
+        };
+        match std::fs::remove_file(&pack.path) {
+            Ok(()) => {
+                total = total.saturating_sub(pack.bytes);
+                evicted = true;
+                drop(guard);
+                remove_unlocked_pack_lock(&pack.path);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                total = total.saturating_sub(pack.bytes);
+            }
+            Err(_) => {}
+        }
+    }
+    (total, evicted)
 }
 
 fn prune_index_dir(index_root: &Path, max_bytes: u64, max_age: Duration, now: SystemTime) -> bool {

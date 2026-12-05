@@ -164,14 +164,14 @@ fn a_call_keeps_its_reason_in_the_call() {
 }
 
 /// One file's hits in the declarations the tool states as line-first
-/// strings (`N<TAB>kind name (end M)`), as `localSearch` returns them.
+/// strings (`N:kind name (end M)`), as `localSearch` returns them.
 fn hits_in_two_declarations() -> Value {
-    json!({"results": [{"index": 0, "data": {"files": [{
+    published(json!({"results": [{"index": 0, "data": {"files": [{
         "path": "a.rs",
         "declarations": [
-            "1\tfunction first (end 5)",
-            "6\tfunction second (end 9)",
-            "2\tfunction nested (end 2)"
+            "1-5\tfunction first",
+            "6-9\tfunction second",
+            "2\tfunction nested"
         ],
         "matches": [
             {"line": 2, "value": "needle();", "enclosing": 0, "declaration": 2},
@@ -180,7 +180,7 @@ fn hits_in_two_declarations() -> Value {
             {"line": 7, "value": "needle();", "enclosing": 1},
             {"line": 8, "value": "needle();", "enclosing": 1}
         ]
-    }]}}]})
+    }]}}]}))
 }
 
 /// L12: a declaration is stated once for the run of hits it encloses, in
@@ -218,8 +218,11 @@ fn a_declaration_is_stated_once_for_the_hits_it_encloses() {
         // one around it.
         let declaring = text.out.lines().find(|line| line.starts_with("2:"));
         assert!(
-            declaring.is_some_and(|line| line
-                .ends_with("[1\tfunction first (end 5) declares 2\tfunction nested (end 2)]")),
+            declaring.is_some_and(|line| line.ends_with(&format!(
+                "[{} declares {}]",
+                fixture_rows("1-5\tfunction first"),
+                fixture_rows("2\tfunction nested")
+            ))),
             "{}",
             text.out
         );
@@ -235,7 +238,7 @@ fn a_declaring_hit_states_the_declaration_it_declares() {
         "path": "a.rs",
         "declarations": [
             {"symbolName": "first", "kind": "function", "line": 1, "endLine": 5},
-            "6\tfunction second (end 9)"
+            fixture_rows("6-9\tfunction second")
         ],
         "matches": [
             {"line": 1, "value": "fn first() {", "declaration": 0},
@@ -250,8 +253,10 @@ fn a_declaring_hit_states_the_declaration_it_declares() {
             text.out
         );
         assert!(
-            text.out
-                .contains("[declares 6\tfunction second (end 9), function first 1-5]"),
+            text.out.contains(&format!(
+                "[declares {}, function first 1-5]",
+                fixture_rows("6-9\tfunction second")
+            )),
             "{}",
             text.out
         );
@@ -286,7 +291,7 @@ fn an_index_of_a_declaration_stated_earlier_is_stated_once_per_run() {
 fn a_hit_outside_every_declaration_ends_the_run() {
     let result = json!({"results": [{"index": 0, "data": {"files": [{
         "path": "a.rs",
-        "declarations": ["1\tclass Outer (end 9)"],
+        "declarations": [fixture_rows("1-9\tclass Outer")],
         "matches": [
             {"line": 2, "value": "needle();", "enclosing": 0},
             {"line": 3, "value": "needle();"},
@@ -308,13 +313,13 @@ fn content_block(out: &str) -> Vec<&str> {
 }
 
 /// L19: numbered source lines print as the JSON holds them (flush left,
-/// `N<TAB>text`), one window or several: the `--` between windows is a line
-/// of the content like any other.
+/// `N:text`, `N-text`), one window or several: the `--` between windows is a
+/// line of the content like any other.
 #[test]
 fn source_lines_print_alike_for_one_window_and_for_several() {
-    let one = "1\tfn a() {\n2\t    b();\n";
-    let several = "1\tfn a() {\n2\t    b();\n--\n40\t}\n41\t\n";
-    for content in [one, several] {
+    let one = fixture_rows("1\tfn a() {\n2\t    b();\n");
+    let several = fixture_rows("1-\tfn a() {\n2\t    b();\n--\n40\t}\n41-\t\n");
+    for content in [one.as_str(), several.as_str()] {
         let result = json!({"results": [{"index": 0, "data": {
             "content": content, "totalLines": 164
         }}]});
@@ -332,11 +337,8 @@ fn source_lines_print_alike_for_one_window_and_for_several() {
 /// value prints a line of the renderer's own.
 #[test]
 fn a_block_that_is_not_source_lines_stays_indented() {
-    for content in [
-        "--\n# status: ok\n",
-        "1\tx\n# next.nextPage: {}\n",
-        "--\n--\n",
-    ] {
+    let numbered = fixture_rows("1\tx\n# next.nextPage: {}\n");
+    for content in ["--\n# status: ok\n", numbered.as_str(), "--\n--\n"] {
         let result = json!({"results": [{"index": 0, "data": {"content": content}}]});
         let text = mcp(ToolId::LocalFetch, &result, &json!({}));
         for line in content_block(&text.out) {
@@ -351,7 +353,8 @@ fn a_block_that_is_not_source_lines_stays_indented() {
 /// lines with line breaks, append the pieces in order.
 #[test]
 fn the_pieces_of_a_split_text_print_alike_and_rebuild_it() {
-    let pieces = ["\txxxx", "yyyy", "zzzz END\n3\tlast line\n", "tail\n"];
+    let last = fixture_rows("zzzz END\n3\tlast line\n");
+    let pieces = [":xxxx", "yyyy", last.as_str(), "tail\n"];
     let mut rebuilt = String::new();
     for (at, piece) in pieces.iter().enumerate() {
         let result = json!({"results": [{
@@ -376,7 +379,7 @@ fn the_pieces_of_a_split_text_print_alike_and_rebuild_it() {
 
 /// G7, D8: the pages of a walk through a line too long for one page print
 /// in both forms so the source rebuilds from them. A page whose rows all
-/// start a source line prints them at the margin, `N<TAB>text`; a page that
+/// start a source line prints them at the margin, `N:text`; a page that
 /// opens inside the long line states `continuesLine` and prints its content
 /// in the one layout of a split text, whatever it holds (the middle of the
 /// line, or its end and the lines after): every line indented under its
@@ -391,9 +394,17 @@ fn the_pages_of_a_long_line_walk_print_their_lines_and_rebuild_the_source() {
     let source = format!("one\ntwo\n{long}\nfour\n");
     // (content as published, continuesLine, unit)
     let pages = [
-        (format!("1\tone\n2\ttwo\n3\t{head}"), None, "bytes"),
+        (
+            fixture_rows(&format!("1\tone\n2\ttwo\n3\t{head}")),
+            None,
+            "bytes",
+        ),
         (middle.to_owned(), Some(3), "bytes"),
-        (format!("{tail}\n4\tfour\n"), Some(3), "bytes"),
+        (
+            fixture_rows(&format!("{tail}\n4\tfour\n")),
+            Some(3),
+            "bytes",
+        ),
     ];
     for form in [Form::TERMINAL, Form::MCP] {
         let mut rebuilt = String::new();
@@ -443,9 +454,9 @@ fn the_pages_of_a_long_line_walk_print_their_lines_and_rebuild_the_source() {
                     if (at == 0 && continues.is_some()) || row.is_empty() {
                         return *row;
                     }
-                    let (number, text) = row.split_once('\t').expect("a gutter");
-                    assert!(number.parse::<u64>().is_ok(), "{row}");
-                    text
+                    octocode_runtime_base::response::numbered::numbered_row(row)
+                        .expect("a gutter")
+                        .text
                 })
                 .collect();
             rebuilt.push_str(&texts.join("\n"));

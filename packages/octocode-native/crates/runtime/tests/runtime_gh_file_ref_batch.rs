@@ -138,7 +138,11 @@ async fn the_resolution_keeps_the_rows_spelling_and_withheld_paths_send_nothing(
         1,
         "{out}"
     );
-    assert_eq!(out["results"][0]["data"]["content"], "1\thello\n", "{out}");
+    assert_eq!(
+        out["results"][0]["data"]["content"],
+        octocode_runtime_base::response::numbered::fixture_rows("1\thello\n"),
+        "{out}"
+    );
 }
 
 /// `count` numbered lines of the file `name`.
@@ -189,7 +193,10 @@ fn text(data: &Value) -> String {
         .as_str()
         .unwrap_or_default()
         .split_inclusive('\n')
-        .map(|line| line.split_once('\t').map_or(line, |(_, text)| text))
+        .map(|line| {
+            octocode_runtime_base::response::numbered::numbered_row(line)
+                .map_or(line, |row| row.text)
+        })
         .collect()
 }
 

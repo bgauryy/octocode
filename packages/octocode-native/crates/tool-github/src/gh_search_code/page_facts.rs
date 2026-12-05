@@ -26,14 +26,9 @@ pub(super) fn disclose_coverage(output: &mut ToolData, endpoint: &octocode_githu
     let partial =
         output.data["isPartial"] == true || !output.diagnostics.partial_reasons.is_empty();
     let empty = output.status == Some("empty");
-    if let Some(mut coverage) = coverage(partial, partial || empty, endpoint) {
-        // An empty search is complete over what GitHub indexes, never over
-        // every file: an unindexed one was not searched.
-        if empty && !partial {
-            coverage["reason"] = json!(
-                "complete over GitHub's default-branch code index; a file it does not index was not searched"
-            );
-        }
+    // An empty search is complete over what GitHub indexes, never over every
+    // file: the coverage note says so once, so the row states no reason.
+    if let Some(coverage) = coverage(partial, partial || empty, endpoint) {
         output.data["coverage"] = coverage;
     }
 }

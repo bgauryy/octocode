@@ -41,13 +41,14 @@ async fn excluded_source_is_disclosed_and_reachable_by_an_explicit_request() {
     )
     .await
     .expect("search");
+    // A files view states each file as its entry string (its path).
     let paths = |data: &serde_json::Value| {
-        data["files"]
-            .as_array()
-            .expect("files")
-            .iter()
-            .map(|file| file["path"].as_str().expect("path").to_owned())
-            .collect::<std::collections::BTreeSet<_>>()
+        octocode_runtime_base::response::groups::rows_of_summaries(
+            data["files"].as_array().expect("files"),
+        )
+        .iter()
+        .map(|file| file["path"].as_str().expect("path").to_owned())
+        .collect::<std::collections::BTreeSet<_>>()
     };
     assert_eq!(
         paths(row_data(&found)),
@@ -300,7 +301,10 @@ async fn a_utf16_size_refusal_preserves_search_evidence_and_other_reads() {
             .expect("source")
             .lines()
             .collect::<Vec<_>>(),
-        ["1\tfirst", "2\tneedle here"]
+        [
+            octocode_runtime_base::response::numbered::fixture_rows("1\tfirst"),
+            octocode_runtime_base::response::numbered::fixture_rows("2\tneedle here")
+        ]
     );
     let both = call(&runtime, "localSearch", search(&workspace.workspace))
         .await

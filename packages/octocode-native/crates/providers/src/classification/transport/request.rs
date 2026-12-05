@@ -1,7 +1,7 @@
 use super::{
     BACKOFF, ClassificationError, MAX_ERROR_BODY_BYTES, MAX_RETRY_AFTER, budget_error,
-    check_budget, denied, is_overloaded, overloaded_error, rate_limited, send_error, shared_client,
-    stall_of, stalled, status_error, transport_error, wait,
+    check_budget, denied, is_overloaded, overloaded_error, rate_limited, request_id, send_error,
+    shared_client, stall_of, stalled, status_error, transport_error, wait, with_request_id,
 };
 use crate::classification::gate::{GateDenied, GateLease, GatePermit};
 use octocode_contract_types::ErrorCode;
@@ -34,8 +34,9 @@ enum Attempt {
     Retry {
         delay: Duration,
         error: ClassificationError,
-        /// Status of a throttle response, for the rate-limited error.
-        throttle: Option<u16>,
+        /// Status of a throttle response, for the rate-limited error, and
+        /// the provider's request id.
+        throttle: Option<(u16, Option<String>)>,
     },
 }
 
@@ -130,6 +131,9 @@ async fn failed_status(
         MAX_RETRY_AFTER,
         SystemTime::now(),
     );
+    // The provider's name for this request, kept in its error.
+    let id = request_id(response.headers());
+    let named = |error: ClassificationError| with_request_id(error, id.as_deref());
     let body = match error_body(response, budget).await {
         Ok(body) => body,
         Err(stop) => return stopped(budget, stop, permit),
@@ -144,8 +148,8 @@ async fn failed_status(
         permit.throttled(requested);
         return Attempt::Retry {
             delay: BACKOFF.after(requested, attempt),
-            error: rate_limited(Some(code), requested, false),
-            throttle: Some(code),
+            error: named(rate_limited(Some(code), requested, false)),
+            throttle: Some((code, id.clone())),
         };
     }
     // An overload without a delay says the provider is down, not that this
@@ -155,7 +159,7 @@ async fn failed_status(
         permit.failed();
         return Attempt::Retry {
             delay: BACKOFF.after(None, attempt),
-            error: overloaded_error(code),
+            error: named(overloaded_error(code)),
             throttle: None,
         };
     }
@@ -167,7 +171,7 @@ async fn failed_status(
         permit.failed();
         return Attempt::Retry {
             delay: BACKOFF.after(requested, attempt),
-            error: status_error(status, body.as_ref()),
+            error: named(status_error(status, body.as_ref())),
             throttle: None,
         };
     }
@@ -179,7 +183,7 @@ async fn failed_status(
         reqwest::StatusCode::UNAUTHORIZED => permit.credential_rejected(),
         _ => drop(permit),
     }
-    Attempt::Done(Err(status_error(status, body.as_ref())))
+    Attempt::Done(Err(named(status_error(status, body.as_ref()))))
 }
 
 /// A success response's JSON body, within the body budget.
@@ -273,7 +277,10 @@ pub(super) async fn request(
                     last_error = Some(error.clone());
                     if Instant::now() + delay >= budget.deadline {
                         return Err(match throttle {
-                            Some(status) => rate_limited(Some(status), Some(delay), true),
+                            Some((status, id)) => with_request_id(
+                                rate_limited(Some(status), Some(delay), true),
+                                id.as_deref(),
+                            ),
                             None => error,
                         });
                     }

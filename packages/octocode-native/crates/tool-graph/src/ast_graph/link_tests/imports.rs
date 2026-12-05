@@ -327,7 +327,7 @@ fn path_edges_carry_import_lines() {
     ]);
     let root = ingested(&temp);
     let path = ask_with(root, "path", Some("a.ts"), |o| o.to = Some("b.ts".into()));
-    assert_eq!(path["path"][1]["edgeLine"], 2, "{path}");
+    assert_eq!(path["hops"][1]["edgeLine"], 2, "{path}");
 }
 
 /// The agents-communication shape: `bin/cli.mjs` imports its build output
@@ -558,7 +558,7 @@ fn unresolved_internal_diagnostics_carry_the_import_kind() {
     }
 }
 
-/// `(to, line, detail, importKind)` of the `imports` witnesses out of `file`
+/// `(to, line, via, importKind)` of the `imports` witnesses out of `file`
 /// whose target is a package, sorted.
 fn package_witnesses(root: &Path, file: &str) -> Vec<(String, u64, String, Value)> {
     let out = ask_with(root, "witnesses", Some(file), |o| {
@@ -575,7 +575,7 @@ fn package_witnesses(root: &Path, file: &str) -> Vec<(String, u64, String, Value
             (
                 text("to"),
                 row["line"].as_u64().unwrap_or_default(),
-                text("detail"),
+                text("via"),
                 row.get("importKind").cloned().unwrap_or(Value::Null),
             )
         })
@@ -757,10 +757,8 @@ fn import_witnesses_and_diagnostics_state_their_load() {
 /// `(target, via, edgeLine)` of every file `file` imports.
 fn file_deps(root: &Path, file: &str) -> Vec<(String, String, u64)> {
     let deps = ask(root, "deps", Some(file));
-    let mut rows = deps["rows"]
-        .as_array()
+    let mut rows = crate::ast_graph::test_support::stated_rows(&deps)
         .into_iter()
-        .flatten()
         .filter(|row| row["kind"] == "file")
         .map(|row| {
             let text = |key: &str| row[key].as_str().unwrap_or_default().to_owned();

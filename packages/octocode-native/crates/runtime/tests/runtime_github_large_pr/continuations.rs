@@ -201,7 +201,11 @@ async fn merged_pr_rows_keep_merge_state_on_every_read() {
     ] {
         let data = run(&server, query).await;
         let row = &data["pullRequests"][0];
-        assert_eq!(row["state"], "merged", "{label}: {row}");
+        // Merged: `mergedAt` says it, or `state` where the row states no date.
+        match row.get("mergedAt") {
+            Some(_) => assert!(row.get("state").is_none(), "{label}: {row}"),
+            None => assert_eq!(row["state"], "merged", "{label}: {row}"),
+        }
         assert_eq!(
             row["mergeCommitSha"], "fedcba9876543210fedcba9876543210fedcba98",
             "{label}: {row}"

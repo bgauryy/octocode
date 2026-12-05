@@ -276,7 +276,7 @@ fn dependents_include_importers_through_a_reexporting_module() {
         "{}",
         out.value
     );
-    let through = &out.value["rows"][1];
+    let through = &crate::ast_graph::test_support::stated_rows(&out.value)[1];
     assert_eq!(through["edge"], "uses", "{through}");
     assert_eq!(through["via"], "reexport", "{through}");
     assert_eq!(through["depth"], 1, "{through}");
@@ -446,12 +446,16 @@ fn a_rust_module_change_reaches_its_crate_root_through_the_module_tree() {
             "{target}: {}",
             out.value
         );
-        let rows = out.value["rows"].as_array().expect("rows");
+        let rows = crate::ast_graph::test_support::stated_rows(&out.value);
         let lib = rows
             .iter()
             .find(|row| row["id"] == "app/src/lib.rs")
             .unwrap_or_else(|| panic!("{target}: {}", out.value));
-        assert_eq!(lib["via"], "contains:module", "{target}: {lib}");
+        assert_eq!(
+            (&lib["edge"], &lib["via"]),
+            (&json!("contains"), &json!("module")),
+            "{target}: {lib}"
+        );
         assert_eq!(lib["risk"], "candidate", "{target}: {lib}");
         assert!(
             !rows.iter().any(|row| row["id"] == "app/src/other.rs"),
@@ -501,11 +505,9 @@ fn impact_rows_within_a_bound_do_not_depend_on_the_bound() {
             o.depth = Some(depth);
             o.limit = Some(500);
         });
-        let rows = out.value["rows"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|row| json!([row["id"], row["depth"], row["risk"], row["via"]]))
+        let rows = crate::ast_graph::test_support::stated_rows(&out.value)
+            .iter()
+            .map(|row| json!([row["id"], row["depth"], row["risk"], row["edge"]]))
             .collect::<Vec<_>>();
         (out.value, rows)
     };
@@ -517,9 +519,7 @@ fn impact_rows_within_a_bound_do_not_depend_on_the_bound() {
     assert_eq!(caller[1], 1, "{caller}");
     assert_eq!(caller[2], "direct", "{caller}");
     assert!(
-        caller[3]
-            .as_str()
-            .is_some_and(|via| via.starts_with("calls")),
+        caller[3].as_str().is_some_and(|edge| edge == "calls"),
         "{caller}"
     );
     assert!(

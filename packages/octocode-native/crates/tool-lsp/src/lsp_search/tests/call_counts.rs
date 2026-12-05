@@ -23,6 +23,13 @@ fn typescript_builtin_lib_declarations_are_recognized_only_under_typescript_lib(
         "file:///repo/node_modules/typescript/lib/typescript.d.ts"
     )));
     assert!(!is_builtin_lib_declaration(&serde_json::json!({})));
+    // Rust's standard library, as a toolchain's source holds it.
+    assert!(is_builtin_lib_declaration(&at(
+        "file:///home/u/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/src/rust/library/alloc/src/vec/mod.rs"
+    )));
+    assert!(!is_builtin_lib_declaration(&at(
+        "file:///home/u/.cargo/registry/src/index/serde-1.0.0/src/lib.rs"
+    )));
 }
 
 #[tokio::test(flavor = "current_thread")]

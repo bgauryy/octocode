@@ -14,6 +14,7 @@ fn assert_exact_lean_parity(row: &impl Serialize) {
     let budget = RowBudget {
         chars: 10_000,
         lean: true,
+        shared: false,
     };
     assert_eq!(budget.delivered(row), expected);
 }

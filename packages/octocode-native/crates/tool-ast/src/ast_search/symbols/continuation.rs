@@ -142,7 +142,7 @@ impl Continuation {
     /// The set the first page stored for the snapshot this continuation
     /// page carries, while nothing it read changed.
     pub(super) fn stored(&self, q: &AstSearchQuerySymbols) -> Option<Arc<SymbolSet>> {
-        if ast_search_query_symbols::page(q) <= 1 {
+        if !ast_search_query_symbols::continues(q) {
             return None;
         }
         SETS.get(ast_search_query_symbols::snapshot(q)?, &self.key)

@@ -14,21 +14,6 @@ const SECTION_CHARS: usize = 8_000;
 /// A `sections` plan's target text with `longContext:true`.
 const LONG_CONTEXT_SECTION_CHARS: usize = 64_000;
 
-/// How large a plan's sections are.
-#[derive(Clone)]
-pub(super) enum Grain {
-    /// A `sections` plan, read a section at a time: each section with its
-    /// supporting context, in pages an answer can point into.
-    Plan,
-    /// A source judged whole ([`super::whole`]): each section alone, with
-    /// every question, fills one request of `bytes`; the plan covers the
-    /// selected source bytes within `span`.
-    Request {
-        bytes: usize,
-        span: std::ops::Range<usize>,
-    },
-}
-
 type RawCapture = Result<Arc<resource::TextResource>, ClassificationError>;
 
 #[derive(Default)]
@@ -114,7 +99,6 @@ pub(super) fn create(
     context: &ExecutionContext,
     max_bytes: usize,
     pool: &Pool,
-    grain: Grain,
 ) -> Result<(Session, Vec<String>, Vec<Value>), ClassificationError> {
     let mut resources = Vec::new();
     let mut retained = 0usize;
@@ -178,15 +162,7 @@ pub(super) fn create(
         )| {
             let _enter = dispatcher.handle().enter();
             let prepared = acquired.and_then(|captured| {
-                prepare(
-                    &captured,
-                    &source,
-                    row,
-                    dispatcher,
-                    context,
-                    max_bytes,
-                    grain.clone(),
-                )
+                prepare(&captured, &source, row, dispatcher, context, max_bytes)
             });
             if matches!(
                 &prepared,
@@ -288,44 +264,19 @@ fn prepare(
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
     remaining_bytes: usize,
-    grain: Grain,
 ) -> Result<(Value, Vec<Unit>, Option<Value>), ClassificationError> {
-    let mut selected = resource::selected_ranges(&captured.text, &source["query"])?;
+    let selected = resource::selected_ranges(&captured.text, &source["query"])?;
     let mut metadata = resource::selection_metadata(captured, source);
     // How much text a section holds: its grain, not a limit. Every original
     // byte remains in a target even when it needs a fragment. A plan's
     // section sits well inside the provider's 32k-token (262k long-context)
-    // window, leaving room for its context and questions; a source judged
-    // whole fills each request.
-    let (target_chars, pages) = match grain {
-        Grain::Plan => (
-            if LongContext::from_field(row.long_context) == LongContext::Always {
-                LONG_CONTEXT_SECTION_CHARS
-            } else {
-                SECTION_CHARS
-            },
-            source_sections::Pages::Share,
-        ),
-        Grain::Request { bytes, ref span } => {
-            selected = selected
-                .into_iter()
-                .map(|range| range.start.max(span.start)..range.end.min(span.end))
-                .filter(|range| !range.is_empty())
-                .collect();
-            (
-                request_chars(&captured.text, &selected, row, dispatcher, bytes)?,
-                source_sections::Pages::Grain,
-            )
-        }
+    // window, leaving room for its context and questions; a section is
+    // read one at a time, so it keeps its supporting context.
+    let target_chars = if LongContext::from_field(row.long_context) == LongContext::Always {
+        LONG_CONTEXT_SECTION_CHARS
+    } else {
+        SECTION_CHARS
     };
-    // A source judged whole in sections sends each section alone: every
-    // section is judged, so the page before it is some other request's
-    // target, and repeating it as context doubled the input for the same
-    // answers (measured 2026-11-11 on a 294,466-char source, three
-    // planted-fact questions, 19 sections: 184,677 input tokens with it,
-    // 97,679 without, the same answers and deciding lines). A `sections`
-    // plan keeps it: its sections are read one at a time.
-    let with_context = matches!(grain, Grain::Plan);
     let safe = SafeSource::new(&captured.text, &captured.path, dispatcher)?;
     // A local source is named by the text a read shows of it: a digest of
     // its own bytes would test a guess of a value the read hides. The pin a
@@ -347,15 +298,13 @@ fn prepare(
         &captured.path,
         &selected,
         target_chars,
-        pages,
         |section| -> Result<bool, ClassificationError> {
             let ordinal = units.len();
             context.check().map_err(|_| {
                 super::unavailable("The call stopped while planning sections; no inference ran.")
             })?;
             let target = location(&section.target);
-            let supporting: &[std::ops::Range<usize>] =
-                if with_context { &section.context } else { &[] };
+            let supporting: &[std::ops::Range<usize>] = &section.context;
             let context_ranges = supporting.iter().map(&location).collect::<Vec<_>>();
             let context_text = supporting
                 .iter()
@@ -417,96 +366,6 @@ fn prepare(
         check["query"]["path"] = source["query"]["path"].clone();
     }
     Ok((metadata, units, local_check))
-}
-
-/// The target characters one request of `bytes` holds beside every
-/// question of `row`: the bytes the request with an empty target leaves, at
-/// the selected text's own JSON-escaped bytes per character.
-fn request_chars(
-    text: &str,
-    selected: &[std::ops::Range<usize>],
-    row: &Row,
-    dispatcher: &dyn SourceReader,
-    bytes: usize,
-) -> Result<usize, ClassificationError> {
-    let evaluator = dispatcher.evaluator();
-    let model = row.model.as_deref().unwrap_or(&evaluator.model);
-    // The widest location any section of this source states.
-    let (end, lines) = (text.len(), octocode_engine::text::line_starts(text).len());
-    let empty = json!({"target":{"range":{"bytes":[end,end],"lines":{"startLine":lines,"endLine":lines}},"text":""},"context":[]});
-    let state = super::super::rows::scoped(super::super::rows::contextual_state(
-        &empty,
-        row.context.as_deref(),
-    ));
-    let questions: Vec<&Value> = row.questions.iter().collect();
-    let overhead = serde_json::to_vec(&evaluator.provider.build(&state, &questions, model, None))
-        .map_or(usize::MAX, |body| body.len());
-    let room = bytes.saturating_sub(overhead);
-    if room == 0 {
-        return Err(ClassificationError::new(
-            ErrorCode::ClassificationStateTooLarge,
-            "The questions alone fill the provider's window: no section of the source fits beside them.",
-            "Ask fewer or shorter questions in one row.",
-        ));
-    }
-    // Selected ranges start and end at line or section boundaries, which are
-    // character boundaries; `get` keeps a misplaced one from panicking.
-    let parts: Vec<&str> = selected
-        .iter()
-        .filter_map(|range| text.get(range.clone()))
-        .collect();
-    Ok(chars_within(&parts, room))
-}
-
-/// How many characters one section may hold so that its JSON-escaped bytes
-/// stay within `room`: the largest `n` for which no stretch of `n`
-/// consecutive characters of any part costs more, measured on the text
-/// itself. An average over the source would let a stretch dense in quotes,
-/// newlines or control characters overshoot the provider's window.
-pub(super) fn chars_within(parts: &[&str], room: usize) -> usize {
-    // The JSON-escaped bytes of each character, as `serde_json` writes it.
-    let cost = |c: char| -> u8 {
-        match c {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-            c if u32::from(c) < 0x20 => 6,
-            c => u8::try_from(c.len_utf8()).unwrap_or(4),
-        }
-    };
-    let costs: Vec<Vec<u8>> = parts
-        .iter()
-        .map(|part| part.chars().map(cost).collect())
-        .collect();
-    // The costliest stretch of `n` characters in any part.
-    let worst = |n: usize| -> usize {
-        costs
-            .iter()
-            .map(|part| {
-                let mut sum: usize = part.iter().take(n).map(|c| usize::from(*c)).sum();
-                let mut widest = sum;
-                for at in n..part.len() {
-                    sum = sum + usize::from(part[at]) - usize::from(part[at - n]);
-                    widest = widest.max(sum);
-                }
-                widest
-            })
-            .max()
-            .unwrap_or(0)
-    };
-    // A stretch of `n` characters costs at least `n` bytes, so `room` bounds
-    // the answer; the cost grows with `n`, so the fit is found by halving.
-    let (mut low, mut high) = (1, room.max(1));
-    if worst(high) <= room {
-        return high;
-    }
-    while low < high {
-        let mid = low + (high - low).div_ceil(2);
-        if worst(mid) <= room {
-            low = mid;
-        } else {
-            high = mid - 1;
-        }
-    }
-    low
 }
 
 fn unit_weight(unit: &Unit) -> usize {

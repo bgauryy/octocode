@@ -221,7 +221,10 @@ fn registry_only_toml_provider_reaches_normal_ingest_store_find_and_stats() {
     let found = ask(&dir.0, "find", Some("設定"), |_| {});
     assert_eq!(found.class, ExitClass::Success, "{}", found.value);
     assert_eq!(found.value["pagination"]["total"], 1);
-    assert_eq!(found.value["rows"][0]["symbolName"], "設定");
+    assert_eq!(
+        crate::ast_graph::test_support::stated_rows(&found.value)[0]["symbolName"],
+        "設定"
+    );
     assert_closure(&found.value);
     assert_eq!(
         found.value["sourceEvidence"]["units"][0]["adapter"]["id"],
@@ -256,7 +259,7 @@ fn nested_region_declarations_selections_and_blockers_keep_their_units() {
     let symbols = ask(&dir.0, "symbols", Some("macro.rs"), |_| {});
     assert_eq!(symbols.class, ExitClass::Success, "{}", symbols.value);
     assert_closure(&symbols.value);
-    let rows = symbols.value["rows"].as_array().unwrap();
+    let rows = crate::ast_graph::test_support::stated_rows(&symbols.value);
     let generated = rows
         .iter()
         .find(|row| row["symbolName"] == "generated")

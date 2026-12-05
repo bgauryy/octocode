@@ -40,7 +40,8 @@ pub(super) struct Target<'a> {
 }
 
 /// `row` as `view` states it.
-pub(super) fn apply(view: SecurityCheckView, row: Value, target: Target<'_>) -> Value {
+pub(super) fn apply(view: SecurityCheckView, mut row: Value, target: Target<'_>) -> Value {
+    state_cves_once(&mut row);
     match view {
         SecurityCheckView::Details => details(row),
         SecurityCheckView::Summary => summary(row, target),
@@ -175,7 +176,8 @@ fn summary(row: Value, target: Target<'_>) -> Value {
 /// The advisory read's summary. Its rows are already one per advisory
 /// ([`super::record::group_brief`]) and its `answer` states every range
 /// and fix, so only the sources and leads are narrowed here.
-pub(super) fn advisory(row: Value) -> Value {
+pub(super) fn advisory(mut row: Value) -> Value {
+    state_cves_once(&mut row);
     let Value::Object(mut fields) = row else {
         return row;
     };
@@ -183,6 +185,11 @@ pub(super) fn advisory(row: Value) -> Value {
     // A record the row does not list (an alias OSV could not answer) keeps
     // the call that reads it, as a package row's summary keeps it.
     let on_row = listed_ids(&fields);
+    if let Some(Value::Array(rows)) = fields.get_mut("advisories") {
+        super::record::drop_derivable_links(rows);
+        let lines = as_lines(std::mem::take(rows));
+        *rows = lines;
+    }
     let leads = leads(fields.shift_remove("related"), &on_row);
     if leads.as_array().is_some_and(|calls| !calls.is_empty()) {
         fields.insert("related".to_owned(), leads);
@@ -212,7 +219,14 @@ fn indication(lean: &mut Map<String, Value>, listed: &[Value], unfixed_in_major:
     }
     if !rows.is_empty() {
         super::record::drop_derivable_links(&mut rows);
-        lean.insert("advisories".to_owned(), Value::Array(rows));
+    }
+    let first_id = rows
+        .first()
+        .and_then(|first| first.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if !rows.is_empty() {
+        lean.insert("advisories".to_owned(), Value::Array(as_lines(rows)));
     }
     // The first of the most severe: rows keep the order their list gave them.
     let Some(worst) = counted
@@ -230,18 +244,186 @@ fn indication(lean: &mut Map<String, Value>, listed: &[Value], unfixed_in_major:
     // The OSV page of the first advisory is its id's: the output description
     // states that form once.
     let derivable = match (
-        lean.get("advisories").and_then(|rows| rows.get(0)),
+        first_id.as_deref(),
         worst.get("link").and_then(Value::as_str),
     ) {
-        (Some(first), Some(link)) => first
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| super::record::is_derivable_link(id, link)),
+        (Some(id), Some(link)) => super::record::is_derivable_link(id, link),
         _ => false,
     };
     if !derivable && let Some(link) = worst.get("link").or_else(|| worst.get("source")) {
         lean.insert("link".to_owned(), link.clone());
     }
+}
+
+/// Every advisory row of `data` (its `advisories` and `moduleOnly`'s) names
+/// a CVE id once, under `cves`: one name for CVE ids in every view. Its
+/// `aliases` keep its other ids; a list left empty is left out, and `cves`
+/// never repeats the row's own id.
+pub(super) fn state_cves_once(data: &mut Value) {
+    for pointer in ["/advisories", "/moduleOnly/advisories"] {
+        for row in data
+            .pointer_mut(pointer)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            cves_once(row);
+        }
+    }
+}
+
+/// One advisory row's CVE ids under `cves` alone ([`state_cves_once`]).
+fn cves_once(row: &mut Value) {
+    let Some(fields) = row.as_object_mut() else {
+        return;
+    };
+    let own = fields.get("id").and_then(Value::as_str).map(str::to_owned);
+    let aliases = fields
+        .get("aliases")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !aliases
+        .iter()
+        .filter_map(Value::as_str)
+        .any(super::record::is_cve)
+    {
+        return;
+    }
+    let mut cves = fields
+        .get("cves")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for alias in aliases.iter().filter_map(Value::as_str) {
+        if super::record::is_cve(alias)
+            && Some(alias) != own.as_deref()
+            && !cves.iter().any(|known| known == alias)
+        {
+            cves.push(json!(alias));
+        }
+    }
+    let others = aliases
+        .into_iter()
+        .filter(|alias| !alias.as_str().is_some_and(super::record::is_cve))
+        .collect::<Vec<_>>();
+    let at = fields
+        .keys()
+        .position(|key| key == "aliases")
+        .unwrap_or(fields.len());
+    if others.is_empty() {
+        fields.shift_remove("aliases");
+    } else {
+        fields.insert("aliases".to_owned(), Value::Array(others));
+    }
+    if cves.is_empty() {
+        return;
+    }
+    if let Some(stated) = fields.get_mut("cves") {
+        *stated = Value::Array(cves);
+    } else {
+        let at = (at + usize::from(fields.contains_key("aliases"))).min(fields.len());
+        fields.shift_insert(at, "cves".to_owned(), Value::Array(cves));
+    }
+}
+
+/// Each brief advisory row as one line, in the spirit of the history
+/// lines: `"<id>[ <field>=<value>...][: <summary>]"`, each further field a
+/// `<field>=<value>` token in row order (a list joined by `,`), the summary
+/// after the first `": "` (none: no `": "`). A row holding a value no
+/// single token spells (its `cvss` vectors, `fixCommits`, text with a
+/// space) stays the object: the line is a lossless spelling of the row.
+fn as_lines(rows: Vec<Value>) -> Vec<Value> {
+    rows.into_iter()
+        .map(|row| advisory_line(&row).map_or(row, Value::String))
+        .collect()
+}
+
+fn advisory_line(row: &Value) -> Option<String> {
+    let token = |text: &str| !text.chars().any(char::is_whitespace) && !text.ends_with(':');
+    let fields = row.as_object()?;
+    let id = fields.get("id")?.as_str()?;
+    if id.is_empty() || !token(id) {
+        return None;
+    }
+    let mut line = id.to_owned();
+    for (key, value) in fields {
+        if key == "id" || key == "summary" {
+            continue;
+        }
+        let text = match value {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            Value::Bool(flag) => flag.to_string(),
+            Value::Array(items) => items
+                .iter()
+                .map(|item| item.as_str().filter(|item| !item.contains(',')))
+                .collect::<Option<Vec<_>>>()?
+                .join(","),
+            Value::Null | Value::Object(_) => return None,
+        };
+        if !token(&text) {
+            return None;
+        }
+        line.push(' ');
+        line.push_str(key);
+        line.push('=');
+        line.push_str(&text);
+    }
+    match fields.get("summary") {
+        None => {}
+        Some(Value::String(summary)) => {
+            line.push_str(": ");
+            line.push_str(summary);
+        }
+        Some(_) => return None,
+    }
+    Some(line)
+}
+
+/// A summary's advisory rows as the objects they spell (test builds): each
+/// line read back (its list fields split at `,`), an object as it is.
+#[cfg(test)]
+pub(crate) fn advisory_rows(list: &Value) -> Vec<Value> {
+    const LISTS: [&str; 7] = [
+        "aliases",
+        "cves",
+        "fixedIn",
+        "disputedBy",
+        "alsoAffects",
+        "related",
+        "cwes",
+    ];
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| {
+            let Some(line) = row.as_str() else {
+                return row.clone();
+            };
+            let (head, summary) = match line.split_once(": ") {
+                Some((head, summary)) => (head, Some(summary)),
+                None => (line, None),
+            };
+            let mut words = head.split(' ');
+            let mut fields = Map::new();
+            fields.insert("id".to_owned(), json!(words.next().unwrap_or_default()));
+            if let Some(summary) = summary {
+                fields.insert("summary".to_owned(), json!(summary));
+            }
+            for word in words {
+                if let Some((key, text)) = word.split_once('=') {
+                    let value = if LISTS.contains(&key) {
+                        json!(text.split(',').collect::<Vec<_>>())
+                    } else {
+                        json!(text)
+                    };
+                    fields.insert(key.to_owned(), value);
+                }
+            }
+            Value::Object(fields)
+        })
+        .collect()
 }
 
 /// The `sources[]` entries that leave the row incomplete: every status but

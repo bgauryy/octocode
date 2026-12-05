@@ -190,12 +190,13 @@ pub(crate) fn quota_exhausted() -> ClassificationError {
     )
 }
 
-/// The provider refused the account's credential (HTTP 401).
+/// The provider refused the account's credential (HTTP 401): the key is the
+/// caller's to fix, so retrying will not help.
 #[cold]
 #[inline(never)]
 pub(super) fn credential_rejected() -> ClassificationError {
     ClassificationError::new(
-        ErrorCode::ClassificationProviderError,
+        ErrorCode::InvalidClassificationConfiguration,
         "Classification provider returned HTTP 401; response body omitted.",
         // A rerun sooner is refused the same way (`gate::AUTH_MEMO`).
         &format!(
@@ -209,8 +210,13 @@ pub(super) fn credential_rejected() -> ClassificationError {
 /// recognises the error it names the request's model on by this hint.
 pub(super) const BAD_REQUEST_HINT: &str = "Check state, questions and request size; list models with clasify {\"operation\":\"models\"} before naming one.";
 
-/// Maps a non-success status to its error; the provider body only picks
-/// the code (`max_tokens_exceeded`) and is never kept or rendered.
+/// Maps a non-success status to its error, classed by what the caller must
+/// do (docs.typesafe.ai errors): a server failure or timeout is the
+/// provider's, retried; 400 and 422 (and any other refusal) fix the
+/// request, 400 `max_tokens_exceeded` splits it; 401 and 403 fix the key,
+/// a redirect, 404 or 405 the configured host; 413 shrinks the request and
+/// 415 re-encodes it. The provider body only picks the code
+/// (`max_tokens_exceeded`) and is never kept or rendered.
 #[cold]
 #[inline(never)]
 pub(super) fn status_error(
@@ -220,32 +226,58 @@ pub(super) fn status_error(
     if status == reqwest::StatusCode::PAYMENT_REQUIRED {
         return quota_exhausted();
     }
-    let hint = match status.as_u16() {
-        401 | 403 => format!("Check {} and account access.", key_variable()),
-        400 | 422 => BAD_REQUEST_HINT.to_owned(),
-        300..=399 => format!("Redirects are disabled; check {}.", host_variable()),
-        _ => format!("Check provider availability and {}.", host_variable()),
-    };
+    let returned =
+        format!("Classification provider returned HTTP {status}; response body omitted.");
     let class = classify_status(status.as_u16());
     if class.is_server() || class == StatusClass::Timeout {
         return ClassificationError::new(
             CIRCUIT_OPEN,
-            format!("Classification provider returned HTTP {status}; response body omitted."),
-            &hint,
+            returned,
+            &format!("Check provider availability and {}.", host_variable()),
         );
     }
-    if error_type(provider_body) == Some("max_tokens_exceeded") {
-        ClassificationError::new(
-            ErrorCode::ClassificationStateTooLarge,
-            "The state exceeded the classification provider's context window; the provider does not document whether a refused request is billed.",
-            "Split it: narrower ranges, one row per part, or operation:\"sections\" with the source under resources.",
-        )
-    } else {
-        ClassificationError::new(
-            ErrorCode::ClassificationProviderError,
-            format!("Classification provider returned HTTP {status}; response body omitted."),
-            &hint,
-        )
+    match status.as_u16() {
+        400 if error_type(provider_body) == Some("max_tokens_exceeded") => {
+            ClassificationError::new(
+                ErrorCode::ClassificationStateTooLarge,
+                "The state exceeded the classification provider's context window; the provider does not document whether a refused request is billed.",
+                "Split it: narrower ranges, one row per part, or operation:\"sections\" with the source under resources.",
+            )
+        }
+        401 => credential_rejected(),
+        403 => ClassificationError::new(
+            ErrorCode::InvalidClassificationConfiguration,
+            returned,
+            &format!("Check {} and account access.", key_variable()),
+        ),
+        300..=399 => ClassificationError::new(
+            ErrorCode::InvalidClassificationConfiguration,
+            returned,
+            &format!("Redirects are disabled; check {}.", host_variable()),
+        ),
+        404 | 405 => ClassificationError::new(
+            ErrorCode::InvalidClassificationConfiguration,
+            returned,
+            &format!(
+                "The provider has no such endpoint: check {} (an API root, no path).",
+                host_variable()
+            ),
+        ),
+        413 => ClassificationError::new(
+            ErrorCode::ClassificationContextTooLarge,
+            returned,
+            "Shrink the request: a narrower source or ranges, fewer parts or questions per row; the body is past the provider's byte limit, which no window raises.",
+        ),
+        415 => ClassificationError::new(
+            ErrorCode::InvalidClassificationRequest,
+            returned,
+            "The provider refused the request's encoding (UTF-8 JSON, compressed once with gzip or zstd): re-encode it; resending it unchanged fails the same way.",
+        ),
+        _ => ClassificationError::new(
+            ErrorCode::InvalidClassificationRequest,
+            returned,
+            BAD_REQUEST_HINT,
+        ),
     }
 }
 
@@ -257,4 +289,34 @@ fn error_type(body: Option<&Value>) -> Option<&str> {
 /// "system_overloaded"`), retried like 503 whatever the status.
 pub(super) fn is_overloaded(body: Option<&Value>) -> bool {
     error_type(body) == Some("system_overloaded")
+}
+
+/// The header a provider names one request by (`x-typesafe-request-id`,
+/// `x-request-id`, `request-id`), when it is a plain token: what the
+/// provider's support needs to find the request.
+pub(super) fn request_id(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    headers
+        .iter()
+        .find(|(name, _)| name.as_str().ends_with("request-id"))
+        .and_then(|(_, value)| value.to_str().ok())
+        .filter(|id| {
+            (1..=128).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+        })
+        .map(str::to_owned)
+}
+
+/// `error` naming the provider's request `id`, when it has one.
+pub(super) fn with_request_id(
+    mut error: ClassificationError,
+    id: Option<&str>,
+) -> ClassificationError {
+    if let Some(id) = id {
+        error
+            .message
+            .push_str(&format!(" Provider request id: {id}."));
+    }
+    error
 }

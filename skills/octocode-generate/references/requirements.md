@@ -1,35 +1,35 @@
-Load after intake and before selecting a starter. Revisit when research or a user correction changes scope. The output is `PRD.md` beside `design.md` and `plan.md`, outside the empty project target.
+Load to turn the request into a PRD, choose document depth, and check readiness before implementation.
 
-# Validate the intended product
+# Requirements and proportional planning
 
-## Turn the request into checkable requirements
+Restate the users, problem, desired outcome and constraints. Separate user requirements, detected facts and assumptions. Give each in-scope feature an `F` ID and example; each acceptance check a `V` ID with Given–When–Then behavior. Rank priorities and exclusions. A starter's features do not expand the request.
 
-Restate the problem, users, present workaround, desired outcome and constraints in plain language. Separate explicit requirements, detected facts, assumptions and unresolved choices. A requested technology is a constraint; a starter's available features are not requirements.
+Trace critical journeys as entry/preconditions → action → data change → observable outcome → recovery. Check applicable first-run/empty/setup, normal use, persisted return, cancellation/failure and upgrade/exit paths; include invalid input and access conflicts. Map every feature/navigation destination to a journey or supporting purpose. A service also has startup/request/job/shutdown paths; a CLI/TUI has pipe and terminal modes. Ask only about consequential ambiguity; a complete request needs no extra confirmation round.
 
-Write the critical journeys as entry/preconditions → action → visible outcome → recovery. Give each in-scope feature an `F` ID and a concrete example; give each acceptance check a `V` ID with Given–When–Then behavior. Rank Must/Should/Could/Won't from the request, explain exclusions, and identify requirements that conflict or cannot be tested yet.
+## Choose document depth
 
-Validate your interpretation against the user's words and supplied context. Ask a targeted question only if the answer could change the product, scope, data ownership, permissions or another costly decision. Keep independent research moving while a question is pending; do not choose a dependent starter or implement an unresolved requirement. A complete request needs no extra “is this correct?” round: show the interpretation in the PRD and reuse the existing approval boundary.
+Start with [PRD.md](../assets/prd.md). A small CLI, library or bounded app can keep the full decision and execution record here. Fill relevant sections concisely; omit optional sections that add no decision. The feature/task/check trace, commands, approval and evidence remain required at every size.
+
+| Detail | Compact PRD location | Split when |
+|---|---|---|
+| Journeys, data/API, layout/tokens/states | Proposed design | Substantial visual/interface detail, multiple surfaces/platforms, or a separate design review warrants [design.md](../assets/design.md). |
+| Starter coverage, exact commands, versions, env and task order | Tasks and rollout | Multiple packages/services or a long execution sequence warrants [plan.md](../assets/plan.md). |
+| Acceptance, gate applicability and results | Validation and success | Keep acceptance definitions in the PRD; link detailed execution evidence from the plan/context. |
+
+Split only the section that needs it, not automatically both documents. Keep the PRD's summary and links; move detailed content instead of duplicating it. Retain IDs across files. A scope change can expand the documents without restarting completed research or requiring a separate approval just for formatting.
+
+Keep short source findings in Sources. Save attachments, longer research or rendered evidence to `context/` when needed; one source index suffices. Refer to the relevant PRD section as “design” or “plan” in this skill's guides unless a separate file exists.
 
 ## Use the RFC skill
 
-When installed, load `octocode-rfc-generator` and apply its framing, alternatives, prerequisites, feature/task/check trace and blocker rules. Request the product proposal at the generation workflow's `PRD.md` path, using its output structure and header. That invocation authors one product document; the generation workflow owns the downstream design and executable plan, which link to it rather than redefine requirements. Do not create a second `RFC.md` for the same decision.
+When installed, load `octocode-rfc-generator` for framing, alternatives and feature/task/check trace. Use this workflow's `PRD.md` destination; do not create another `RFC.md` for the same decision. Its required sections remain in the PRD even when details move out.
 
-Start from the [PRD template](../assets/prd.md). During initial validation it is `Proposed`: product outcomes and acceptance are concrete, while technical decisions and task locations can remain explicitly unresolved. Research the starter next, then fill those task locations and prerequisites from inspected sources before seeking implementation approval. An incomplete trace is a draft, not a ready plan.
+Initially mark it `Proposed`. Product behavior can be concrete while technical choices remain unresolved. A planning-only deliverable may retain labelled assumptions and blockers with their deciding evidence; execution readiness requires resolving them. After starter research, complete `T` tasks, prerequisites, planned paths, dependency order and sources. Run `node <rfc-skill-folder>/scripts/rfc-trace.mjs <generation-folder>/PRD.md` when installed; resolve ID, coverage, ordering and link findings. Inspect whether each check actually observes its feature's outcome.
 
-Before the approval step, run `node <rfc-skill-folder>/scripts/rfc-trace.mjs <generation-folder>/PRD.md` when that skill is installed. Resolve undefined IDs, missing feature/task/check coverage, dependency cycles and source/link gaps; inspect every Given–When–Then check for the actual user outcome. The checker establishes structural traceability, not whether the user wanted the feature or the app works.
+If unavailable, use the bundled template and manually check F → T → V coverage, dependencies, sources and blockers; record that automated trace was not run. No installation is required. A passing trace proves structure, not user intent or functioning code.
 
-If the RFC skill is unavailable, use this bundled workflow and template without installing it. Manually check `F → T → V` coverage, task order, prerequisites, sources and blocking questions; record that automated RFC trace was not run. Keep the same product acceptance standard.
+## Ready and complete
 
-## Ownership and change
+All in-scope features have tasks and acceptance checks; the chosen base fits them; product and technical decision blockers are resolved; commands and effects are concrete. Execution details may remain open with owners and resolution triggers. Reuse existing scope approval or review the assembled proposal once; record it and set `Accepted`.
 
-| Artifact | Owns | Links forward |
-|---|---|---|
-| `PRD.md` | Problem, users, scope, feature IDs, acceptance outcomes, product decisions and blockers | Tasks identify implementation boundaries and reference the matching plan steps. |
-| `design.md` | Journeys, visual/interaction decisions, data and interface contracts | Each journey names its PRD feature/check IDs. |
-| `plan.md` | Starter choice, exact commands, versions, implementation order and check evidence | Each task/gate names the requirements it implements or validates. |
-
-Keep source requests and research in `context/`. Link to the same facts rather than copying conflicting requirement tables into every document. Technical research may revise feasibility and implementation, but cannot silently remove a Must feature. Resolve a scope change with the user when it changes what they asked for.
-
-## Ready for implementation
-
-The intended outcome is clear; Must features have tasks and acceptance checks; the chosen starter supports them; product/technical decision blockers are resolved; remaining execution details have an owner and trigger; the design and plan reference the same IDs. Review the three artifacts together and reuse approval already recorded for that scope. On acceptance set the PRD to `Accepted`; only verified implementation earns `Implemented`. Failed/unverified work stays visible in the plan.
+After execution, record each required check as passed, failed or not run with evidence and target/build identity. Required unverified outcomes prevent `Implemented`; report the blocker. Scope changes must preserve the user's Must features or obtain their decision, never silently discard them to fit a starter.

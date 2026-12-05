@@ -156,6 +156,9 @@ fn outline_strings_are_joined_from_the_sealed_declarations() {
             .pointer(&format!("{}/0", lines[0].pointer()))
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("{list}: an outline string: {stated}"));
-        assert!(line.starts_with("1\tvariable "), "{list}: {line}");
+        assert!(
+            line.starts_with(&crate::response::numbered::fixture_rows("1\tvariable ")),
+            "{list}: {line}"
+        );
     }
 }

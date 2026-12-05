@@ -19,7 +19,22 @@ pub(super) struct Window<T = Value> {
     used: usize,
 }
 
-impl<T: serde::Serialize> Window<T> {
+/// What a row costs its page as the answer delivers it.
+pub(super) trait Delivered: serde::Serialize + Sized {
+    fn delivered(&self, budget: super::budget::RowBudget) -> usize {
+        budget.delivered(self)
+    }
+}
+
+impl Delivered for u32 {}
+
+impl Delivered for Value {
+    fn delivered(&self, budget: super::budget::RowBudget) -> usize {
+        budget.delivered_value(self)
+    }
+}
+
+impl<T: Delivered> Window<T> {
     pub(super) fn new(range: Range<usize>) -> Self {
         Self::budgeted(range, None)
     }
@@ -48,7 +63,7 @@ impl<T: serde::Serialize> Window<T> {
         {
             let row = project()?;
             if let Some(budget) = self.budget {
-                self.used = self.used.saturating_add(budget.delivered(&row));
+                self.used = self.used.saturating_add(row.delivered(budget));
             }
             self.page.rows.push(row);
         }

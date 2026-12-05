@@ -100,7 +100,7 @@ pub struct Captured {
     /// snapshot or commit.
     pub read: Value,
     /// Characters of the judged source text. The read returns that text
-    /// with its line-number gutter (`N\t` on each line a line page holds),
+    /// with its line-number gutter (`N:` on each line a line page holds),
     /// so its pages run longer by the gutter.
     pub read_chars: usize,
     /// The read is a fresh one ([`fresh_read`]) of more characters than one
@@ -138,36 +138,16 @@ pub(crate) fn too_large(max_chars: usize, what: &str, in_parts: &str) -> Classif
 /// cached. The egress rule stays strict whatever the setting, since redaction
 /// recognizes known secret formats only and a provider must never receive a
 /// credential file (graph snapshots and local classification hold the same
-/// line). Its route follows `reads`, the user's own policy a direct read runs
-/// under: only where that opens the file is the plain read offered, as a lead.
+/// line). A refusal offers no alternate route around that denylist.
 pub fn withheld_github_source(query: &Value, reads: &PathPolicy) -> Option<ClassificationError> {
     let path = query["path"].as_str()?;
-    if !octocode_runtime_base::policy::discovery::is_sensitive_repository_file(path) {
+    if !reads.withholds_repository_file(path) {
         return None;
     }
     let message = format!(
         "Path '{path}' is withheld from classification by the security path policy (a credential file name or directory): nothing was fetched or sent to the provider, and no flag or config setting lifts it."
     );
-    if !reads.withholds_repository_file(path) {
-        return Some(ClassificationError {
-            leads: vec![(
-                "read".to_owned(),
-                read_lead(ToolId::GhGetFileContent, query, None),
-            )],
-            ..ClassificationError::new(
-                ErrorCode::PathPolicyDenied,
-                message,
-                "A ghGetFileContent read without classification returns this file with its values redacted, keeps it in memory only and sends nothing to a provider.",
-            )
-        });
-    }
-    let hint = if octocode_runtime_base::policy::discovery::is_in_sensitive_directory(
-        &octocode_runtime_base::policy::discovery::repository_path(path),
-    ) {
-        "No read returns it: a file in a sensitive directory is withheld from every read, whatever the configuration."
-    } else {
-        "A plain ghGetFileContent read is refused too; only the user's home .octocoderc setting security.credentialFiles: allow opens it, redacted and in memory."
-    };
+    let hint = "No read returns it: credential files and sensitive directories are withheld from every read, and no flag or config setting lifts the denylist.";
     Some(ClassificationError::new(
         ErrorCode::PathPolicyDenied,
         message,

@@ -202,6 +202,10 @@ pub(super) enum Keeps {
     /// [`octocode_syntax::structural::PagedWindow`]): its pages are whole,
     /// and the next window's page 1 follows its last.
     Page(Option<usize>),
+    /// The page's own demand over exactly the files of a window an earlier
+    /// page of the walk ended ([`super::snapshot::WindowEnd`]): from `q`'s
+    /// `scanOffset` to its resume, never cut by time or a page.
+    Ended(super::snapshot::WindowEnd),
     /// Each file's match count: a census that states how many.
     Counts,
     /// Counts until a chunk of files holds a match: a census that asks
@@ -313,6 +317,7 @@ pub(super) fn scan_directory_keeping_with_index(
         }
         fill.new_starts()
     };
+    let no_starts = |_: &[(usize, &StructuralSearchDetailedFileResult)]| Vec::new();
     let projection_failure = std::sync::Mutex::new(None);
     let price = |m: &StructuralDetailedMatch| match match_price(q, m, cancel) {
         Ok(price) => price,
@@ -338,7 +343,10 @@ pub(super) fn scan_directory_keeping_with_index(
         default_exclude_dir: Some(prune::walk_names(q.default_excludes(), &include)),
         ignore: octocode_engine::types::IgnorePolicy::new(q.include_ignored(), q.include_hidden()),
         max_depth: q.max_depth(),
-        max_files: through.or_else(|| window_files(q.scan_offset())),
+        max_files: match keeps {
+            Keeps::Ended(end) => Some(end.resume),
+            _ => through.or_else(|| window_files(q.scan_offset())),
+        },
         skip_files: Some(through.map_or(q.scan_offset(), |_| 0)),
         max_file_bytes: u32::try_from(
             octocode_runtime_base::security::SourceLimits::REAL.whole_source,
@@ -378,6 +386,9 @@ pub(super) fn scan_directory_keeping_with_index(
                         &price,
                         page_budget.map(|_| (&page_starts as &PageStarts<'_>, carry > 0)),
                     ),
+                    // No page start ends it: its files are the window's, and
+                    // a carry reads the file the window before ended inside.
+                    Keeps::Ended(_) => demand(q, &price, Some((&no_starts, carry > 0))),
                     Keeps::Counts => octocode_syntax::structural::StructuralDemand::Count,
                     Keeps::First => octocode_syntax::structural::StructuralDemand::Exists,
                 },
@@ -464,8 +475,14 @@ pub(super) fn scan_directory_keeping_with_index(
             })
             .collect(),
         truncated: r.scan_truncated,
-        filled: r.page_filled,
-        page_split: r.page_split,
+        filled: match keeps {
+            Keeps::Ended(end) => end.filled,
+            _ => r.page_filled,
+        },
+        page_split: match keeps {
+            Keeps::Ended(end) => end.split,
+            _ => r.page_split,
+        },
         resumed_inside: r.resumed_inside,
         scan_resume: r.scan_resume,
         listed_before: r.listed_before,

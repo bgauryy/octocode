@@ -61,7 +61,7 @@ async fn pypi_version_lookups_pin_exact_and_specifier_forms() {
     );
     let item = &exact.artifacts[0];
     assert_eq!(item.version.as_deref(), Some("2.31.0"));
-    assert_eq!(item.published_at.as_deref(), Some("2023-05-22"));
+    assert_eq!(item.published_at.as_deref(), Some("2023-05-22T15:12:42Z"));
     assert_eq!(item.requires_python.as_deref(), Some(">=3.7"));
     assert_eq!(
         item.dependencies.as_ref().map(Vec::len),

@@ -97,7 +97,7 @@ fn a_row_states_its_connections_strongest_binding() {
     let target = row_to(&listed, "app/a.js#helperThing").unwrap_or_else(|| panic!("{}", out.value));
     assert_eq!(target["confidence"], "high", "{target}");
     assert_eq!(target["via"], "import", "{target}");
-    assert_eq!(target["sites"], 2, "{target}");
+    assert_eq!(target["siteCount"], 2, "{target}");
 }
 
 /// `impact` follows every edge unless `confidence` sets a floor: at `high`

@@ -34,9 +34,14 @@ fn listed(data: &serde_json::Value) -> BTreeSet<String> {
         .flatten()
         .flat_map(|row| match row {
             serde_json::Value::String(entry) => vec![entry_name(entry).to_owned()],
+            // A folder group `{"<folder>/": [names]}`: entry path = folder + name.
             group => {
-                let dir = group["dir"].as_str().expect("a group's dir");
-                group["files"]
+                let (key, entries) = group
+                    .as_object()
+                    .and_then(|group| group.iter().next())
+                    .expect("a folder group");
+                let dir = key.strip_suffix('/').unwrap_or(key);
+                entries
                     .as_array()
                     .expect("a group's files")
                     .iter()

@@ -60,6 +60,8 @@ pub(super) fn map_pr(v: Value) -> Value {
         // is not the default); a search item's is read when picked
         // ([`super::pull_facts`]).
         "baseRef":v.pointer("/base/ref"),
+        // Read only when picked ([`super::pull_facts`]).
+        "mergeCommitSha":v.get(super::pull_facts::MERGE_COMMIT_KEY),
     });
     if row["createdAt"].is_null() {
         row["createdAt"] = json!("");
@@ -86,15 +88,13 @@ pub(super) fn drop_implied(row: &mut Value, state: Option<&str>, picked: &[Strin
     }
 }
 
-/// Drop a listed pull request's `baseRef` when it is the repository's
-/// default branch, which GitHub's REST item names beside it
-/// (`base.repo.default_branch`): a backport's branch stays. A `fields` pick
-/// that names `baseRef` keeps it on every row. A `baseRef` filter runs the
-/// search, whose items carry no branch ([`super::pull_facts`]).
-pub(super) fn drop_default_base(row: &mut Value, item: &Value, picked: &[String]) {
-    if picked.iter().any(|field| field == "baseRef") {
-        return;
-    }
+/// Drop a pull request's `baseRef` when it is the repository's default
+/// branch, which GitHub's REST item names beside it
+/// (`base.repo.default_branch`; a search item's is read with its target,
+/// [`super::pull_facts`]): a backport's branch stays, a `fields` pick that
+/// names `baseRef` included. A target whose default GitHub did not name
+/// stays.
+pub(super) fn drop_default_base(row: &mut Value, item: &Value) {
     let Some(fields) = row.as_object_mut() else {
         return;
     };

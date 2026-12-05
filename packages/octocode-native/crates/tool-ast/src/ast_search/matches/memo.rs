@@ -135,6 +135,12 @@ pub(super) fn fresh_scan(
     >,
 ) -> Result<(Scan, std::time::SystemTime), ToolError> {
     let started = octocode_engine::stamp::settle_clock();
+    // A later page of a window rescans that window's files as its first page
+    // ended it, whatever its own budget.
+    let ended = q
+        .snapshot()
+        .filter(|_| q.continues())
+        .and_then(|snapshot| super::snapshot::window_end(&snapshot).1);
     let scan = if scope.is_file {
         scan_file(q, scope, paths, cancel)?
     } else {
@@ -144,7 +150,7 @@ pub(super) fn fresh_scan(
             paths,
             cancel,
             None,
-            Keeps::Page(Some(budget)),
+            ended.map_or(Keeps::Page(Some(budget)), Keeps::Ended),
             index_store,
         )?
     };

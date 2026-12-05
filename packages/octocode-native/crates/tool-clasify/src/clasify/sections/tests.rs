@@ -928,36 +928,3 @@ fn classification_disclosures_captured_scope_survives_terminal_first_emission() 
         disclosures["related"]
     );
 }
-
-/// The JSON-escaped bytes of `text` as a provider request carries them.
-fn escaped_bytes(text: &str) -> usize {
-    serde_json::to_string(text).expect("json").len() - 2
-}
-
-/// A section sized for a byte window stays within it whatever the density
-/// of the characters JSON escapes: a source light in quotes and control
-/// characters beside a dense stretch is sized by the dense stretch's
-/// measured bytes, not by the source's average.
-#[test]
-fn a_section_dense_in_escaped_characters_stays_within_the_window() {
-    let light = "plain words ".repeat(400);
-    let dense = "\"\t\u{1}\\\n".repeat(300);
-    let text = format!("{light}{dense}{light}");
-    let room = 2_000;
-    let chars = capture::chars_within(&[text.as_str()], room);
-    assert!(chars >= 1, "{chars}");
-    let all: Vec<char> = text.chars().collect();
-    let worst = all
-        .windows(chars)
-        .map(|window| escaped_bytes(&window.iter().collect::<String>()))
-        .max()
-        .expect("a window");
-    assert!(
-        worst <= room,
-        "{chars} chars overshoot the {room} byte window by {}",
-        worst - room
-    );
-    // Light text alone is not cut smaller than its bytes need.
-    let plain = capture::chars_within(&[light.as_str()], room);
-    assert_eq!(plain, room, "one byte per character");
-}

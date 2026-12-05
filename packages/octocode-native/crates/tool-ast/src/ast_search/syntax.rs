@@ -34,11 +34,21 @@ impl<'a> SyntaxQuery<'a> {
         }
     }
 
-    fn page(self) -> u32 {
-        saturating_u32(match self {
-            Self::File(query) => query.page.get(),
-            Self::Snippet(query) => query.page.get(),
-        })
+    /// The node a page starts at (`rowOffset`, in preorder; 0: the first).
+    fn row_offset(self) -> usize {
+        match self {
+            Self::File(query) => query.row_offset,
+            Self::Snippet(query) => query.row_offset,
+        }
+        .map_or(0, |offset| saturating_usize(offset.get()))
+    }
+
+    /// The query continues a page before it: its snapshot binds the tree.
+    fn continues(self) -> bool {
+        match self {
+            Self::File(query) => query.row_offset.is_some(),
+            Self::Snippet(query) => query.row_offset.is_some(),
+        }
     }
 
     fn snapshot(self) -> Option<&'a str> {
@@ -203,7 +213,7 @@ fn run_syntax(
     // A page without a snapshot pins nothing: it pages the current tree, as
     // every astSearch and structureSearch listing does; only a snapshot
     // that no longer matches is stale.
-    if q.page() > 1 && q.snapshot().is_some_and(|given| given != snapshot) {
+    if q.continues() && q.snapshot().is_some_and(|given| given != snapshot) {
         return Ok(octocode_runtime_base::response::result::stale_snapshot(
             octocode_runtime_base::response::result::restart_query(ToolId::AstSearch, &q.row(&[])),
         ));
@@ -276,16 +286,17 @@ fn check_line(q: SyntaxQuery<'_>, line: u32, content: &str) -> Result<(), ToolEr
 struct TreePage {
     r: octocode_syntax::structural::SyntaxTreeInspectResult,
     more: bool,
+    /// The node the next page starts at, while nodes are left.
+    next: Option<usize>,
     facts: octocode_runtime_base::response::pages::PageFacts,
 }
 
-/// A window-sized walk kept for the pages after the first: the nodes read
-/// so far and their page windows. The snapshot digests the file's content,
-/// path, grammar and `namedOnly`, so an entry can never serve another
-/// source; the page budget is its policy.
+/// A walk kept for the pages after the first: the nodes read so far and
+/// their prices. The snapshot digests the file's content, path, grammar and
+/// `namedOnly`, so an entry can never serve another source; any budget cuts
+/// its pages ([`read_page`]).
 struct Walked {
     r: octocode_syntax::structural::SyntaxTreeInspectResult,
-    windows: Vec<std::ops::Range<usize>>,
     prices: pricing::Prices,
 }
 
@@ -300,14 +311,8 @@ impl Walked {
             .iter()
             .map(|node| std::mem::size_of_val(node) + node.kind.len())
             .sum::<usize>()
-            + self.windows.len() * std::mem::size_of::<std::ops::Range<usize>>()
             + self.r.source_templates.heap_bytes()
             + self.prices.weight()
-    }
-
-    /// Whether the walk read past `page`'s window, or read every node it can.
-    fn reaches(&self, page: usize) -> bool {
-        self.windows.len() > page || self.r.next_offset.is_none()
     }
 }
 
@@ -358,11 +363,11 @@ impl Source<'_> {
     }
 }
 
-/// Page `q.page()` contains the nodes that fill the response window:
-/// each page starts where the one before ended, so the walk reads nodes from
-/// the start until the page's window is closed by a node that no longer
-/// fits. That walk is kept by snapshot, so a later page reads on from it
-/// instead of parsing and walking the file from its first node again.
+/// The page from `q`'s row offset holds the nodes from there that fill the
+/// response window. The walk reads nodes from the start until the page is
+/// closed by a node that no longer fits (or the tree ends), and is kept by
+/// snapshot, so a later page, under any budget, reads on from it instead of
+/// parsing and walking the file from its first node again.
 fn read_page(
     q: SyntaxQuery<'_>,
     source: &Source<'_>,
@@ -372,60 +377,91 @@ fn read_page(
     cancel: &dyn CancellationCheck,
 ) -> Result<TreePage, ToolError> {
     use octocode_runtime_base::response::pages::PageFacts;
-    let page = saturating_usize(q.page());
-    let policy = budget.to_string();
-    let stored = WALKS.get(snapshot, &policy, std::sync::Arc::clone);
-    let walked = match stored {
-        Some(walked) if walked.reaches(page) => walked,
-        stored => {
-            let (mut r, mut prices) = match stored {
-                Some(walked) => (walked.r.clone(), walked.prices.clone()),
-                None => (
-                    source.inspect(q, 0, source.node_chunk)?,
-                    pricing::Prices::default(),
-                ),
-            };
-            let mut windows = priced_windows(q, &r, &mut prices, source, maps, budget, cancel)?;
-            while let Some(next) = r.next_offset.filter(|_| windows.len() <= page) {
-                cancel.check().map_err(ToolError::cancelled)?;
-                let remaining = r.total_nodes.saturating_sub(next);
-                let expected = remaining.min(source.node_chunk);
-                let rest = source.inspect(q, next, expected)?;
-                append_observed_window(&mut r, rest, next, expected)?;
-                windows = priced_windows(q, &r, &mut prices, source, maps, budget, cancel)?;
-            }
-            let walked = std::sync::Arc::new(Walked { r, windows, prices });
-            if walked.r.status != "error" {
-                WALKS.put(
-                    snapshot.to_owned(),
-                    policy,
-                    walked.weight(),
-                    std::sync::Arc::clone(&walked),
-                );
-            }
-            walked
-        }
+    let from = q.row_offset();
+    let stored = WALKS.get(snapshot, "", std::sync::Arc::clone);
+    let (mut r, mut prices) = match &stored {
+        Some(walked) => (walked.r.clone(), walked.prices.clone()),
+        None => (
+            source.inspect(q, 0, source.node_chunk)?,
+            pricing::Prices::default(),
+        ),
     };
-    let windows = &walked.windows;
-    let total = saturating_usize(walked.r.total_nodes);
-    let more = windows.len() > page;
-    let read_all = walked.r.next_offset.is_none();
-    let window = windows
-        .get(page.saturating_sub(1))
-        .cloned()
-        .unwrap_or(walked.r.nodes.len()..walked.r.nodes.len());
+    let read = r.nodes.len();
+    // The nodes before the page, then the page's own, until one closes it.
+    while from >= r.nodes.len() && r.next_offset.is_some() {
+        read_on(q, source, &mut r, cancel)?;
+    }
+    let mut window = priced_window(q, &r, &mut prices, source, maps, (from, budget), cancel)?;
+    while window.end == r.nodes.len() && r.next_offset.is_some() {
+        read_on(q, source, &mut r, cancel)?;
+        window = priced_window(q, &r, &mut prices, source, maps, (from, budget), cancel)?;
+    }
+    if r.status != "error" && (r.nodes.len() > read || stored.is_none()) {
+        let walked = std::sync::Arc::new(Walked {
+            r: r.clone(),
+            prices,
+        });
+        WALKS.put(snapshot.to_owned(), String::new(), walked.weight(), walked);
+    }
+    let total = saturating_usize(r.total_nodes);
+    // Nodes past the page are left when the walk read them or reads on; a
+    // walk its engine cut ends with the nodes it read.
+    let more = window.end < r.nodes.len() || r.next_offset.is_some();
     let facts = PageFacts::open(window.start, window.len(), more)
         .with_total(total)
-        .out_of_range(read_all && page > 1 && page > windows.len());
+        .out_of_range(from > 0 && from >= total);
+    let next = more.then_some(window.end);
     let r = octocode_syntax::structural::SyntaxTreeInspectResult {
-        source_templates: walked.r.source_templates.clone(),
-        nodes: walked.r.nodes[window].to_vec(),
-        total_nodes: walked.r.total_nodes,
-        next_offset: walked.r.next_offset,
-        status: walked.r.status.clone(),
-        diagnostics: walked.r.diagnostics.clone(),
+        source_templates: r.source_templates.clone(),
+        nodes: r.nodes[window].to_vec(),
+        total_nodes: r.total_nodes,
+        next_offset: r.next_offset,
+        status: r.status.clone(),
+        diagnostics: r.diagnostics.clone(),
     };
-    Ok(TreePage { r, more, facts })
+    Ok(TreePage {
+        r,
+        more,
+        next,
+        facts,
+    })
+}
+
+/// Read the walk's next chunk of nodes.
+fn read_on(
+    q: SyntaxQuery<'_>,
+    source: &Source<'_>,
+    r: &mut octocode_syntax::structural::SyntaxTreeInspectResult,
+    cancel: &dyn CancellationCheck,
+) -> Result<(), ToolError> {
+    cancel.check().map_err(ToolError::cancelled)?;
+    let Some(next) = r.next_offset else {
+        return Ok(());
+    };
+    let remaining = r.total_nodes.saturating_sub(next);
+    let expected = remaining.min(source.node_chunk);
+    let rest = source.inspect(q, next, expected)?;
+    append_observed_window(r, rest, next, expected)
+}
+
+/// The page window from node `from` of a walk, as many nodes as `budget`
+/// holds (at least one); empty past the nodes read.
+fn priced_window(
+    q: SyntaxQuery<'_>,
+    result: &octocode_syntax::structural::SyntaxTreeInspectResult,
+    prices: &mut pricing::Prices,
+    source: &Source<'_>,
+    maps: &mut octocode_engine::text::analysis::MapBudget<'_>,
+    (from, budget): (usize, usize),
+    cancel: &dyn CancellationCheck,
+) -> Result<std::ops::Range<usize>, ToolError> {
+    let from = from.min(result.nodes.len());
+    Ok(
+        priced_windows(q, result, prices, source, maps, (from, budget), cancel)?
+            .into_iter()
+            .next()
+            .unwrap_or(from..from),
+    )
 }
 
 /// The page windows of a walk: a provenance row also pays for its origin and
@@ -436,13 +472,20 @@ fn priced_windows(
     prices: &mut pricing::Prices,
     source: &Source<'_>,
     maps: &mut octocode_engine::text::analysis::MapBudget<'_>,
-    budget: usize,
+    (from, budget): (usize, usize),
     cancel: &dyn CancellationCheck,
 ) -> Result<Vec<std::ops::Range<usize>>, ToolError> {
     if q.provenance() {
-        pricing::windows(result, prices, source.admitted, maps, budget, cancel)
+        pricing::windows(
+            result,
+            prices,
+            source.admitted,
+            maps,
+            (from, budget),
+            cancel,
+        )
     } else {
-        pricing::plain_windows(result, prices, budget, cancel)
+        pricing::plain_windows(result, prices, (from, budget), cancel)
     }
 }
 

@@ -154,8 +154,10 @@ test('the fixture expectations hold on the fixture text', () => {
 });
 
 test('numbered read rows rebuild the text they number', () => {
-  assert.equal(unnumbered('1\ta\n2\t\tb\n3\t'), 'a\n\tb\n');
-  assert.equal(unnumbered('1\talpha\n'), 'alpha');
+  assert.equal(unnumbered('1:a\n2:\tb\n3-'), 'a\n\tb\n');
+  assert.equal(unnumbered('1:alpha\n'), 'alpha');
+  // A text that itself opens with a mark stays whole; the tab gutter of earlier builds reads alike.
+  assert.equal(unnumbered('1::a\n2--b\n3\t-c'), ':a\n-b\n-c');
 });
 
 test('fixtures are written where the cases read them', () => {

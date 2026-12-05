@@ -29,15 +29,17 @@ Command help describes CLI flags, including identity and workspace controls; `sc
 
 ## Use MCP without the skill
 
-Each communication tool call carries caller attribution: `{id,name,vendor,vendorSession?}`. Initialize with your existing agent name and provider/host label (`vendor`), plus the exact native ID (`vendorSession`) when known. Copy the returned `binding.caller` into later calls. The database `id` is returned by initialization; never replace it with a native ID. Supplied caller fields must match the binding before an operation executes. If omitted (including in generated continuations), the runtime supplies attribution from the binding. MCP results expose it in `_meta.caller`; grouped CLI results and Pi tool details use the same metadata. Unknown native IDs remain absent. These labels identify cooperating agents; they are not authentication credentials.
+Each communication tool call carries caller attribution: `{id,name,vendor,vendorSession?}`. Initialize with your existing agent name and provider/host label (`vendor`), plus the exact native ID (`vendorSession`) when known. When supplying caller metadata, copy the returned `binding.caller`. The database `id` is returned by initialization; never replace it with a native ID. Supplied caller fields must match the binding before an operation executes. If omitted (including in generated continuations), the runtime supplies attribution from the binding. MCP results expose it in `_meta.caller`; grouped CLI results and Pi tool details use the same metadata. Unknown native IDs remain absent. These labels identify cooperating agents; they are not authentication credentials.
 
-The [connection example](../README.md#connect-through-mcp) runs one long-lived server per agent. A supplied `--session` borrows an existing identity; `--managed --name ... --vendor ...` creates and maintains one at startup. Without either, discovery exposes only `init`, which takes `name`, `vendor` and optional identity metadata. No coordination storage is opened before a valid initialization call.
+The stdio server advertises MCP `2024-11-05` during [version negotiation](https://modelcontextprotocol.io/specification/2024-11-05/basic/lifecycle). Its connection-bound initialization and tool-list notifications use that revision. It does not implement the stateless discovery and request metadata introduced in [MCP `2026-07-28`](https://modelcontextprotocol.io/specification/2026-07-28/changelog); clients need support for the advertised revision.
+
+The [connection example](../README.md#connect-through-mcp) runs one long-lived server per agent. A supplied `--session` borrows an existing identity; `--managed --name ... --vendor ...` creates and maintains one at startup. Static clients can use `--auto-session` (or `COMMUNICATION_AUTO_SESSION=1`) to bind at startup by workspace and parent process, with the `editing` tool profile unless `--tools` selects another. Without a startup binding, discovery exposes only `init`, which takes `name`, `vendor` and optional identity metadata. No coordination storage is opened before a valid initialization call.
 
 `init` creates a managed identity. If the host supplied its exact current `vendorSession`, an existing live binding is reused without taking lifecycle ownership. Ambiguous or expired matches are refused, not duplicated. Never infer your own identity from peer names. After success, `init` disappears, the server emits `notifications/tools/list_changed`, and the response supplies the binding, enabled tool names and operating instructions. Initialization failure is recoverable. Clients must refresh discovery after the notification; clients with fixed discovery can use startup binding instead.
 
 This gate means **no supplied binding**, not “hooks proved absent.” Hook files alone cannot establish that a host loaded or enabled them. Existing hooks/extensions should pass their exact communication session with `--session`; `init` does not install hooks or create native delivery endpoints. See [provider integration](HOST_SETUP.md#mcp-initialization-and-provider-hooks).
 
-A bound connection provides workflow instructions through `initialize.instructions` and schemas through `tools/list`; no companion skill or CLI setup is needed. Every capability call uses `{ "caller": { "id": "BOUND_ID", "name": "YOUR_NAME", "vendor": "YOUR_PROVIDER" }, "type": "operation", "input": { ... } }`; replace caller placeholders with the returned binding and include its known `vendorSession`. Use an empty `input` object when the operation needs no arguments. Each variant retains its exact required fields and rejects unrelated fields. The examples below show only operation selection and input; add your caller introduction.
+A bound connection provides workflow instructions through `initialize.instructions` and schemas through `tools/list`; no companion skill or CLI setup is needed. A capability call uses `{ "type": "operation", "input": { ... } }`; optional `caller` metadata comes from the returned binding. Use an empty `input` object when the operation needs no arguments. Each variant retains its exact required fields and rejects unrelated fields. The examples below rely on the runtime's bound attribution.
 
 | Tool | Types | Description |
 | --- | --- | --- |
@@ -54,7 +56,7 @@ Messaging is the default. Select optional capabilities only when the host needs 
 | `messaging` | `agents`, `messages`, and `records/read` (three tools) |
 | `review` | Messaging plus all `documents` operations and `records/write` (four tools) |
 | `editing` | Review plus all `leases` operations (five tools) |
-| Omit `--tools` | Same as `messaging`; no leases, document tools or record writes |
+| Omit `--tools` | `messaging`, or `editing` when automatic session binding is enabled |
 | Comma-separated family names | All types of those families; hidden families and types are refused at execution |
 
 For example, `messages` with `{"type":"read","input":{}}` reads pending mail. To answer request 41, call it with `{"type":"complete","input":{"message":41,"outcome":"completed","reply":[{"text":"Exports are compatible."}]}}`. Outcomes are `completed`, `failed`, `rejected`, or `canceled`. Handled informational messages need only `message` or `messages` inside `input`. Leave unfinished work pending. Completion does not stand in for doing the requested work.
@@ -112,7 +114,10 @@ MCP requests follow JSON-RPC with two refusals instead of a wrong answer. A requ
 | CLI with an existing `--session` | Remain until expiry or explicit `leave`; the owner must maintain them |
 | Default MCP with `--session` | Borrowed identity remains; the owner maintains presence and renewal |
 | Default MCP after creating a new identity through `init`, or with `--managed --vendor ... --name ...` | Connection maintains presence and live leases, then cleans up on close |
+| MCP with `--auto-session` | Acquires lifecycle ownership when available; otherwise borrows the existing owner's identity |
 | CLI `run` | Requested worker owns lifecycle and cleans up when it exits |
+
+Automatic binding revives an expired identity only after acquiring its delivery-owner lock. A live owner whose presence has lapsed retains its identity and leases; a borrowing connection neither revives nor closes them. Concurrent startup losers borrow the winning owner's identity. After an owner exits or crashes, a new automatic connection can acquire ownership and resume the same identity.
 
 The long-lived commands `listen`, `mcp`, `view` and `run` stop cleanly on SIGINT or SIGTERM and exit 0. `dispatch` stops its delivery loop too: it exits 0 when nothing is in flight, and with a native delivery still in flight it stops, abandons it and exits 1 with `Dispatch interrupted; the recipient may still finish`. Every other command, such as `inbox wait`, exits 130 (SIGINT) or 143 (SIGTERM) when interrupted. A command that runs a loop registers it (`dispatch.stopEvent`), and the process-wide signal guard defers to a registered loop.
 
@@ -129,3 +134,5 @@ import { createCommunicationCli, runCommunicationCli } from '@octocodeai/octocod
 ```
 
 Imports start no server and create no storage. `runCommunicationMcp(argv)` starts the stdio server; `runCommunicationCli(argv, io?)` runs one CLI invocation and returns an exit code; `createCommunicationCli()` returns the CLI specification built from the catalog.
+
+The [SDK guide](SDK.md) gives embedding examples, host-adapter imports and result semantics. Choose embedding when your Node application owns the process; existing MCP, hook and CLI integrations can keep their current binding ([integration choices](HOST_SETUP.md#choose-an-integration)).

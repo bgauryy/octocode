@@ -62,7 +62,7 @@ pub(crate) fn row_chars_with_value(
     let end_line_chars = matched
         .last_line
         .filter(|&last| last > matched.line)
-        .map_or(0, |last| ", end ".len() + digits(last));
+        .map_or(0, |last| ", to ".len() + digits(last));
     let count_chars = matched
         .count
         .map_or(0, |count| ", count ".len() + digits(count));
@@ -78,7 +78,7 @@ pub(crate) fn row_chars_with_value(
         + group
 }
 
-/// Whether `matched`'s hit string states a tag of its own (`col`, `end`,
+/// Whether `matched`'s hit string states a tag of its own (`col`, `to`,
 /// `count`), so its enclosing names join a tag group it opens already.
 pub(super) fn row_tagged(
     matched: &octocode_engine::types::TextSearchMatch,
@@ -128,7 +128,7 @@ pub(super) fn digits(n: impl Into<u64>) -> usize {
 
 /// Chars a streamed file entry's `pagination` takes at most: every count at
 /// the file's row total, the longer row unit (`matches`), and the flag.
-pub(super) fn pagination_chars_of(total: usize) -> usize {
+pub(in crate::local_search) fn pagination_chars_of(total: usize) -> usize {
     let widest = Paging::of("matches", (total, total, total), true, false);
     ",\"pagination\":".len() + octocode_engine::json_size::utf16_units(&widest).unwrap_or(0)
 }

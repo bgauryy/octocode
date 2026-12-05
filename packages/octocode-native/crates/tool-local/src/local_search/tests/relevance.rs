@@ -363,7 +363,7 @@ fn only_unredacted_counts_are_saved_and_a_restart_reads_them() {
             store.clone(),
             octocode_runtime_base::test_support::BUILD_IDENTITY,
         ));
-        execute_local_search_with_index(
+        let row = execute_local_search_with_index(
             octocode_runtime_base::test_support::BUILD_IDENTITY,
             &query,
             &policy,
@@ -375,7 +375,10 @@ fn only_unredacted_counts_are_saved_and_a_restart_reads_them() {
         )
         .expect("ranking")
         .to_row()
-        .expect("row")
+        .expect("row");
+        // The saved store is written beside the answer, never before it.
+        super::super::executor::saved_counts_written();
+        row
     };
     let entries = || {
         fs::read_dir(&store)
@@ -432,4 +435,23 @@ fn a_word_ranks_the_files_holding_its_plural() {
             "{row}"
         );
     }
+}
+
+/// A cold ranking reads each candidate once, to count and digest it: the
+/// candidate search does not hash the files it matches (a second read and
+/// digest each), and the saved store's writes wait for no answer.
+#[test]
+fn a_cold_ranking_reads_and_digests_each_candidate_once() {
+    let (_dir, root, policy, security) = project();
+    crate::local_search::executor::forget_counts_under(std::path::Path::new(&root));
+    let hashed = crate::local_search::executor::hashed_candidates_on_this_thread();
+    let fresh = crate::local_search::executor::fresh_counts_on_this_thread();
+    let row = row(&ranking(&root, json!({})), &policy, &security);
+    assert_eq!(
+        crate::local_search::executor::hashed_candidates_on_this_thread() - hashed,
+        0,
+        "the candidate search hashed files: {row}"
+    );
+    let counted = crate::local_search::executor::fresh_counts_on_this_thread() - fresh;
+    assert!(counted >= ranked_paths(&row).len(), "{counted}: {row}");
 }

@@ -59,7 +59,7 @@ fn only_a_source_that_leaves_the_row_incomplete_is_named() {
                 {
                     "source": "github",
                     "status": "found",
-                    "readOn": "2026-11-11",
+                    "observedAt": "2026-11-11",
                     "facts": {"repositoryAdvisories": ["GHSA-1"]}
                 }
             ]
@@ -71,7 +71,7 @@ fn only_a_source_that_leaves_the_row_incomplete_is_named() {
         let row = json!({"isPartial": true, "sources": [
             {"source": "osv", "status": "found"},
             {"source": "github", "status": status, "errorCode": "rateLimited", "why": "resets at 2999",
-                "readOn": "2026-11-11", "facts": {"repositoryAdvisories": ["GHSA-1"]}},
+                "observedAt": "2026-11-11", "facts": {"repositoryAdvisories": ["GHSA-1"]}},
         ]});
         let lean = apply(SecurityCheckView::Summary, row, target(package()));
         assert_eq!(
@@ -125,19 +125,14 @@ fn the_indication_counts_live_advisories_and_links_the_most_severe() {
     target.unfixed_in_major = 2;
     let lean = apply(SecurityCheckView::Summary, row, target);
     assert_eq!(lean["advisoryCount"], 4, "{lean}");
-    let ids = lean["advisories"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let listed = advisory_rows(&lean["advisories"]);
+    let ids = listed
+        .iter()
         .map(|row| row["id"].clone())
         .collect::<Vec<_>>();
     assert_eq!(ids, ["LOW", "WORDLESS", "HIGH"], "{lean}");
     assert!(
-        lean["advisories"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .all(|row| row.get("link").is_none()),
+        listed.iter().all(|row| row.get("link").is_none()),
         "a link the id derives is not restated: {lean}"
     );
     assert_eq!(lean["highestSeverity"], "high");
@@ -598,4 +593,66 @@ fn a_link_the_first_advisory_id_derives_is_not_restated() {
     };
     let lean = apply(SecurityCheckView::Summary, row("FIRST"), target(package()));
     assert!(lean.get("link").is_none(), "{lean}");
+}
+
+/// The summary lists each counted advisory as one line: its id, a
+/// `<field>=<value>` token per further field (lists joined by `,`), then
+/// its summary after the first `": "`. A row with a value no single token
+/// spells (its `cvss` vectors, `fixCommits`) stays the object. A CVE id is
+/// stated under `cves`, never among `aliases`.
+#[test]
+fn the_summary_lists_one_line_per_advisory() {
+    let row = json_fixture(
+        r#"{
+            "affected": true,
+            "advisories": [
+                {
+                    "id": "GHSA-aaaa-bbbb-cccc",
+                    "summary": "Prototype pollution: in merge",
+                    "aliases": ["CVE-2024-0001", "PYSEC-2024-1"],
+                    "cves": ["CVE-2024-0001"],
+                    "severity": "high",
+                    "fixedIn": ["4.17.21", "5.0.1"],
+                    "link": "https://osv.dev/vulnerability/GHSA-aaaa-bbbb-cccc"
+                },
+                {
+                    "id": "GHSA-dddd-eeee-ffff",
+                    "summary": "Vector only",
+                    "cvss": [{"type": "CVSS_V3", "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+                    "link": "https://osv.dev/vulnerability/GHSA-dddd-eeee-ffff"
+                }
+            ]
+        }"#,
+    );
+    let lean = apply(SecurityCheckView::Summary, row, target(package()));
+    let listed = lean["advisories"].as_array().expect("advisories");
+    assert_eq!(listed.len(), 2, "{lean}");
+    let line = listed[0]
+        .as_str()
+        .unwrap_or_else(|| panic!("a line: {lean}"));
+    let (head, summary) = line.split_once(": ").expect("a summary");
+    assert_eq!(summary, "Prototype pollution: in merge", "{line}");
+    let mut words = head.split(' ');
+    assert_eq!(words.next(), Some("GHSA-aaaa-bbbb-cccc"), "{line}");
+    let tokens = words
+        .map(|token| token.split_once('=').expect("field=value"))
+        .collect::<Vec<_>>();
+    let value = |field: &str| {
+        tokens
+            .iter()
+            .find(|(name, _)| *name == field)
+            .map(|(_, value)| *value)
+    };
+    assert_eq!(value("severity"), Some("high"), "{line}");
+    assert_eq!(value("fixedIn"), Some("4.17.21,5.0.1"), "{line}");
+    assert_eq!(value("cves"), Some("CVE-2024-0001"), "{line}");
+    // The CVE is named once, under cves; the OSV page its id derives is
+    // not restated.
+    assert!(
+        value("aliases").is_none_or(|aliases| !aliases.contains("CVE-")),
+        "{line}"
+    );
+    assert!(value("link").is_none(), "{line}");
+    // A CVSS vector is no single token: that row stays the object.
+    assert!(listed[1].is_object(), "{lean}");
 }

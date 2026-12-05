@@ -976,7 +976,8 @@ fn answers_name_files_and_symbol_ids_from_the_workspace() {
         found.value
     );
     assert_eq!(
-        found.value["rows"][0]["path"], "app/src/lib.ts",
+        crate::ast_graph::test_support::stated_rows(&found.value)[0]["path"],
+        "app/src/lib.ts",
         "{}",
         found.value
     );

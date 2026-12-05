@@ -178,7 +178,7 @@ fn a_continuation_prints_in_the_line_format_of_the_request_it_continued() {
                         "files": [
                             {
                                 "path": "a.rs",
-                                "matches": [{"line": 26, "value": "25\tuse a;\n26\tuse b;"}]
+                                "matches": [{"line": 26, "value": "25-\tuse a;\n26\tuse b;"}]
                             }
                         ]
                     }
@@ -186,6 +186,12 @@ fn a_continuation_prints_in_the_line_format_of_the_request_it_continued() {
             ]
         }"#,
     );
+    // The value as the tool publishes it: its hit `N:`, its context `N-`.
+    let mut page = page;
+    let value = &mut page["results"][0]["data"]["files"][0]["matches"][0]["value"];
+    *value =
+        octocode_runtime_base::response::numbered::fixture_rows(value.as_str().expect("value"))
+            .into();
     let printed = |continued: Option<serde_json::Value>| {
         Printed::finish(
             "localSearch",

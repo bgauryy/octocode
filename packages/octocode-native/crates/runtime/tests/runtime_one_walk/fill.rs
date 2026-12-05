@@ -85,9 +85,10 @@ async fn a_line_page_fills_its_window_up_to_the_line_that_does_not_fit() {
             assert_eq!(row["data"]["path"], "source.txt", "{page}");
         }
         for numbered in content.split_inclusive('\n') {
-            let (number, text) = numbered.split_once('\t').expect("numbered");
-            counted_chars += total.to_string().len() - number.len();
-            read.push(text.to_owned());
+            let row = octocode_runtime_base::response::numbered::numbered_row(numbered)
+                .expect("numbered");
+            counted_chars += total.to_string().len() - row.line.to_string().len();
+            read.push(row.text.to_owned());
             shown += 1;
         }
         if at + 1 < pages.len() {

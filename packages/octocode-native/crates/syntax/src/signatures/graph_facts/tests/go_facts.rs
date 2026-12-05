@@ -52,7 +52,7 @@ fn go_methods_record_their_receiver_base_type() {
         .as_array()
         .expect("declarations")
         .iter()
-        .filter(|declaration| declaration["kind"] != "type")
+        .filter(|declaration| matches!(declaration["kind"].as_str(), Some("method" | "function")))
         .map(|declaration| {
             (
                 declaration["name"].as_str().unwrap_or_default().to_owned(),

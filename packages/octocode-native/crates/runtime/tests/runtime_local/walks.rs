@@ -120,25 +120,29 @@ async fn local_walks_share_one_default_prune_and_exclude_adds() {
         let rows = data[if key == "listing" { "files" } else { key }]
             .as_array()
             .unwrap_or_else(|| panic!("{key} rows: {}", outcome.structured_content));
-        // A structureSearch row names its entries from its `path`.
-        let listing =
-            (key == "listing").then(|| crate::support::listed_paths(data, &root.to_string_lossy()));
+        // A structureSearch row names its entries as row paths.
+        let listing = (key == "listing").then(|| crate::support::listed_paths(data));
         let mut paths = listing
             .unwrap_or_else(|| {
-                // Other tools' groups name each entry `dir/<name>`.
+                // Other tools' folder groups name each entry folder + name.
                 rows.iter()
-                    .flat_map(|row| match (row["dir"].as_str(), row["files"].as_array()) {
-                        (Some(dir), Some(entries)) => entries
-                            .iter()
-                            .filter_map(serde_json::Value::as_str)
-                            .map(|entry| format!("{dir}/{entry}"))
-                            .collect::<Vec<_>>(),
-                        _ => row
-                            .as_str()
-                            .or_else(|| row["path"].as_str())
-                            .map(str::to_owned)
-                            .into_iter()
-                            .collect(),
+                    .flat_map(|row| {
+                        match row
+                            .as_object()
+                            .and_then(octocode_runtime_base::response::groups::group_of)
+                        {
+                            Some((dir, entries)) => entries
+                                .iter()
+                                .filter_map(serde_json::Value::as_str)
+                                .map(|entry| format!("{dir}/{entry}"))
+                                .collect::<Vec<_>>(),
+                            _ => row
+                                .as_str()
+                                .or_else(|| row["path"].as_str())
+                                .map(str::to_owned)
+                                .into_iter()
+                                .collect(),
+                        }
                     })
                     .collect()
             })
@@ -397,9 +401,10 @@ async fn default_excludes_false_walks_dependency_directories() {
     runtime.close().await;
 }
 
-/// Every `skippedPaths` entry is spelled from the workspace root, whatever
-/// cause skipped it and whichever directory the walk listed: a directory
-/// holding withheld entries reads like the hidden and pruned paths beside it.
+/// Every `skippedPaths` entry is spelled from the workspace root, a listing's
+/// too, whatever cause skipped it and whichever directory the walk listed: a
+/// directory holding withheld entries reads like the hidden and pruned paths
+/// beside it.
 #[tokio::test]
 async fn skipped_paths_of_a_nested_walk_are_spelled_from_the_workspace_root() {
     let workspace = Workspace::new();
@@ -582,7 +587,7 @@ async fn global_ignore_rules_apply_per_repository_below_a_plain_root() {
     )
     .await
     .expect("files");
-    let mut listed_files = crate::support::listed_paths(row_data(&listed), ".")
+    let mut listed_files = crate::support::listed_paths(row_data(&listed))
         .into_iter()
         .map(|path| path.trim_start_matches("./").to_owned())
         .collect::<Vec<_>>();

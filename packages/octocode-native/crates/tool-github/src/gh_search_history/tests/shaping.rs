@@ -49,7 +49,8 @@ fn reaction_rankings_and_picked_fields_keep_the_provider_count() {
                 let paging = super::shape::Paging::new(&page, 1, 10);
                 let value = super::shape::shape(&query, page, &paging, String::new());
                 assert_eq!(
-                    value[collection][0].get("reactionCount"),
+                    crate::gh_search_history::lines::parse::row(&value, collection, 0)
+                        .get("reactionCount"),
                     count.filter(|_| keep).map(Value::from).as_ref(),
                     "{operation} {selection} {count:?}: {value}",
                 );
@@ -543,8 +544,16 @@ fn keyword_commit_rows_carry_the_committer_and_the_merge_mark() {
     let mut picked = search.clone();
     picked["fields"] = json!(["commitSha", "committer", "author"]);
     let value = shaped_page(picked, vec![item.clone()]);
-    assert_eq!(value["commits"][0]["committer"], "b", "{value}");
-    assert_eq!(value["commits"][0]["author"], "a", "{value}");
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&value, "commits", 0)["committer"],
+        "b",
+        "{value}"
+    );
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&value, "commits", 0)["author"],
+        "a",
+        "{value}"
+    );
     let value = shaped_page(search, vec![item]);
     let row = crate::gh_search_history::lines::parse::row(&value, "commits", 0);
     assert_eq!(row["merge"], true, "{value}");

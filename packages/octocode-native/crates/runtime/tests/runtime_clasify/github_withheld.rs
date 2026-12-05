@@ -1,7 +1,6 @@
 //! The classification egress applies one name rule whatever the source: a
 //! credential-named GitHub file is refused before any fetch, on every route
-//! to the provider, with `security.credentialFiles: allow` or without it. A
-//! read without classification sends nothing to a provider and is unchanged.
+//! to the provider. Direct reads enforce the same unconditional denylist.
 
 use super::{clasify, noul, sent};
 use crate::support::{Run as _, Workspace, clasify_runtime, github_api};
@@ -150,27 +149,8 @@ pub(crate) fn files_holding(dir: &Path, marker: &str) -> Vec<String> {
     found
 }
 
-fn runtime_for(
-    workspace: &Workspace,
-    provider: &MockServer,
-    github: &MockServer,
-    allow: bool,
-) -> ToolRuntime {
-    let env = if allow {
-        opted_in(github)
-    } else {
-        github_api(github).to_vec()
-    };
-    clasify_runtime(workspace, provider, &env)
-}
-
-/// The GitHub API with the opt-in that opens credential names to a plain read
-/// (kept in memory only), which the no-copy-on-disk checks need: by default
-/// the path policy refuses that read before any request.
-fn opted_in(github: &MockServer) -> Vec<(&'static str, String)> {
-    let mut env = github_api(github).to_vec();
-    env.push(("OCTOCODE_CREDENTIAL_FILES", "allow".to_owned()));
-    env
+fn runtime_for(workspace: &Workspace, provider: &MockServer, github: &MockServer) -> ToolRuntime {
+    clasify_runtime(workspace, provider, &github_api(github))
 }
 
 fn source(file: &str) -> Value {
@@ -195,28 +175,17 @@ fn assert_nothing_left(provider_sent: &[Value], workspace: &Workspace, what: &st
     );
 }
 
-/// A refused classified source names only a route the user's policy opens: a
-/// file in a sensitive directory opens to no read; a credential name to a plain
-/// ghGetFileContent read (redacted) only under the home opt-in, the one case
-/// with that read as a lead. No empty lead container is left.
-fn assert_refusal_routes(data: &Value, file: &str, allow: bool) {
+/// A refused source offers no read route around the denylist.
+fn assert_refusal_routes(data: &Value, file: &str) {
     let text = data.to_string();
-    let sensitive_directory = file.contains(".ssh/") || file.contains(".config/gh/");
-    let hints = data["hints"].to_string();
-    let read_lead = text.contains("\"tool\":\"ghGetFileContent\"");
-    if sensitive_directory {
-        assert!(hints.contains("No read returns it"), "{file}: {text}");
-        assert!(!read_lead, "{file}: no read opens it: {text}");
-    } else if allow {
-        assert!(hints.contains("redacted"), "{file}: {text}");
-        assert!(read_lead, "{file}: the opt-in read is offered: {text}");
-    } else {
-        assert!(
-            hints.contains("security.credentialFiles"),
-            "{file}: the refusal names the setting: {text}"
-        );
-        assert!(!read_lead, "{file}: the plain read is refused too: {text}");
-    }
+    assert!(
+        data["hints"].to_string().contains("No read returns it"),
+        "{file}: {text}"
+    );
+    assert!(
+        !text.contains("\"tool\":\"ghGetFileContent\""),
+        "{file}: {text}"
+    );
     for empty in ["{}", "[]"] {
         for key in ["next", "calls", "related"] {
             assert_ne!(
@@ -230,10 +199,10 @@ fn assert_refusal_routes(data: &Value, file: &str, allow: bool) {
 
 #[tokio::test]
 async fn an_evaluated_github_source_is_withheld_by_name_before_any_fetch() {
-    for allow in [false, true] {
+    {
         let (provider, github) = (provider().await, github().await);
         let workspace = Workspace::new();
-        let runtime = runtime_for(&workspace, &provider, &github, allow);
+        let runtime = runtime_for(&workspace, &provider, &github);
         for &file in WITHHELD {
             let out = clasify(&runtime, vec![evaluate(file), evaluate("docs/guide.md")]).await;
             let refused = &out["results"][0];
@@ -245,7 +214,7 @@ async fn an_evaluated_github_source_is_withheld_by_name_before_any_fetch() {
                     .is_some_and(|error| error.contains("withheld")),
                 "the refusal says why: {out}"
             );
-            assert_refusal_routes(&refused["data"], file, allow);
+            assert_refusal_routes(&refused["data"], file);
             assert!(
                 out["results"][1]["data"].get("answers").is_some(),
                 "{file}: the normal file in the same call is judged: {out}"
@@ -254,14 +223,13 @@ async fn an_evaluated_github_source_is_withheld_by_name_before_any_fetch() {
         let reads = contents_reads(&github).await;
         assert!(
             reads.iter().all(|read| read.contains("guide")),
-            "allow={allow}: a withheld file was fetched: {reads:?}"
+            "a withheld file was fetched: {reads:?}"
         );
         let sent = sent(&provider).await;
-        assert!(sent.iter().any(|request| {
-            request["state"]["text"]
-                .as_str()
-                .is_some_and(|text| text.contains(NORMAL))
-        }));
+        assert!(
+            sent.iter()
+                .any(|request| super::judged_text(request).contains(NORMAL))
+        );
         assert_nothing_left(&sent, &workspace, "evaluate");
         runtime.close().await;
     }
@@ -271,7 +239,7 @@ async fn an_evaluated_github_source_is_withheld_by_name_before_any_fetch() {
 async fn ranges_of_a_withheld_github_source_are_withheld_too() {
     let (provider, github) = (provider().await, github().await);
     let workspace = Workspace::new();
-    let runtime = runtime_for(&workspace, &provider, &github, false);
+    let runtime = runtime_for(&workspace, &provider, &github);
     let out = clasify(
         &runtime,
         vec![json!({"operation":"evaluate",
@@ -291,10 +259,10 @@ async fn ranges_of_a_withheld_github_source_are_withheld_too() {
 
 #[tokio::test]
 async fn a_withheld_github_resource_is_its_own_row_and_a_sibling_keeps_its_sections() {
-    for allow in [false, true] {
+    {
         let (provider, github) = (provider().await, github().await);
         let workspace = Workspace::new();
-        let runtime = runtime_for(&workspace, &provider, &github, allow);
+        let runtime = runtime_for(&workspace, &provider, &github);
         let out = clasify(
             &runtime,
             vec![json!({"operation":"sections",
@@ -337,7 +305,7 @@ async fn a_withheld_github_resource_is_its_own_row_and_a_sibling_keeps_its_secti
 async fn no_other_github_tool_is_a_clasify_source() {
     let (provider, github) = (provider().await, github().await);
     let workspace = Workspace::new();
-    let runtime = runtime_for(&workspace, &provider, &github, false);
+    let runtime = runtime_for(&workspace, &provider, &github);
     for tool in [
         "ghGetHistoryItem",
         "ghStructure",

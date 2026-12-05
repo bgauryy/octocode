@@ -144,7 +144,16 @@ async fn a_found_repository_states_facts_policy_and_the_day_read() {
     let read = RepoRead::Found(facts(policy.low_traction_stars - 1, 1, false));
     let data = row(read, "https://github.com/o/r").await.expect("row");
     assert_eq!(data["repository"]["owner"], "o");
-    assert!(data["repository"]["readOn"].is_string());
+    // When GitHub answered: one name on every tool (concept 12, `observedAt`).
+    assert!(data["repository"]["observedAt"].is_string(), "{data}");
+    assert!(!data.to_string().contains("readOn"), "{data}");
+    // The push time as GitHub states it, whole seconds in UTC.
+    assert!(
+        data["repository"]["pushedAt"]
+            .as_str()
+            .is_some_and(|at| at.len() == "2024-01-01T00:00:00Z".len() && at.ends_with('Z')),
+        "{data}"
+    );
     assert!(data.get("policy").is_none(), "{data}");
     assert_eq!(data["cautions"][0]["rule"], "lowTraction");
     // Described, with no advisory: none known, not "found".

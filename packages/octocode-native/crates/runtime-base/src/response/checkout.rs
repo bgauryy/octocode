@@ -6,7 +6,8 @@
 //! no read leaves the allowed roots for a work tree above them (a folder
 //! ignored by an outer repository never cites that repository). An error row
 //! names no evidence, so the path it was asked decides: a refused `.git`
-//! path states the checkout the caller was reading it for. `HEAD`, its ref
+//! path states the checkout the caller was reading it for; a row that failed
+//! on its own request (`invalidInput`) or on time (`timeout`) states none. `HEAD`, its ref
 //! and the `origin` remote are read from the repository's own files, never
 //! by running git; only an object id, a ref name and a remote's host and
 //! path leave them. A ref those files do not resolve (an unborn branch, a
@@ -41,6 +42,11 @@ pub struct Checkout {
     /// The `origin` remote as `<host>/<path>`; `None` when the repository
     /// has none or it names no host (a local path).
     pub remote: Option<String>,
+    /// The branch's remote-tracking ref when it is not at `commit_sha`:
+    /// `<remote>/<branch> at <sha>`, or `no <remote>/<branch>` when git's own
+    /// refs hold none (never pushed or fetched); `None` when it matches,
+    /// `HEAD` is detached or the repository has no such remote.
+    pub upstream: Option<String>,
     /// A row whose evidence is one file: that file against the commit
     /// ([`file_checkout`]).
     pub file: Option<FileAtCommit>,
@@ -50,8 +56,10 @@ pub struct Checkout {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FileAtCommit {
     /// The file's path in its repository (slash-separated, from the work
-    /// tree's top): what a read of it at the commit names.
-    pub repo_path: String,
+    /// tree's top), what a read of it at the commit names, when the row
+    /// names the file otherwise (a nested repository, a workspace inside
+    /// one, a symlink).
+    pub repo_path: Option<String>,
     /// How the file as read differs from its commit; `None`: it is the
     /// commit's.
     pub worktree: Option<Worktree>,
@@ -84,31 +92,30 @@ impl Worktree {
 
 impl Checkout {
     /// States this checkout on a row's `fields`. A commit the row states
-    /// itself stays, and then names the row's state: the branch, remote and
-    /// file facts are stated only beside the commit they were read with.
-    /// `repoPath` is stated only when the row's `path` is not already it.
+    /// itself stays, and then names the row's state: the branch, remote,
+    /// upstream and file facts are stated only beside the commit they were
+    /// read with.
     pub fn state(self, fields: &mut Map<String, Value>) {
         let commit = Value::String(self.commit_sha);
         if *fields.entry("commitSha").or_insert_with(|| commit.clone()) != commit {
             return;
         }
-        for (field, value) in [("ref", self.reference), ("remote", self.remote)] {
+        let (worktree, repo_path) = self.file.map_or((None, None), |file| {
+            (
+                file.worktree.map(|worktree| worktree.as_str().to_owned()),
+                file.repo_path,
+            )
+        });
+        for (field, value) in [
+            ("ref", self.reference),
+            ("remote", self.remote),
+            ("upstream", self.upstream),
+            ("worktree", worktree),
+            ("repoPath", repo_path),
+        ] {
             if let Some(value) = value {
                 fields.entry(field).or_insert(Value::String(value));
             }
-        }
-        let Some(file) = self.file else {
-            return;
-        };
-        if let Some(worktree) = file.worktree {
-            fields
-                .entry("worktree")
-                .or_insert(Value::String(worktree.as_str().to_owned()));
-        }
-        if fields.get("path").and_then(Value::as_str) != Some(file.repo_path.as_str()) {
-            fields
-                .entry("repoPath")
-                .or_insert(Value::String(file.repo_path));
         }
     }
 }
@@ -127,23 +134,69 @@ pub fn checkout(value: &Value, paths: &PathPolicy, asked: &Value) -> Option<Chec
 /// from the commit. An error row names no evidence: it states none.
 pub fn file_checkout(value: &Value, paths: &PathPolicy, asked: &Value) -> Option<Checkout> {
     let (tree, named) = held_tree(value, paths, asked)?;
+    // Only a read of one file states file facts: the row asked that file, so
+    // one file shown is not read as a search's whole scope.
+    let asked_file = asked
+        .get("path")
+        .and_then(Value::as_str)
+        .map(|path| lexical(&paths.expand_and_resolve(Path::new(path))));
+    let read = match named.as_slice() {
+        [file]
+            if value.get("errorCode").is_none()
+                && asked_file.as_ref() == Some(file)
+                && file.is_file() =>
+        {
+            file.clone()
+        }
+        _ => return head(&tree),
+    };
+    // The file as read: a symlink is judged by its target, in the work tree
+    // holding the target.
+    let (tree, target) = match std::fs::canonicalize(&read) {
+        Ok(target) if target != read => match canonical_tree(&target, paths) {
+            Some(tree) => (tree, target),
+            None => return head(&tree),
+        },
+        _ => (tree, read.clone()),
+    };
     let mut checkout = head(&tree)?;
-    if value.get("errorCode").is_none()
-        && let [file] = named.as_slice()
-        && file.is_file()
-        && let Ok(relative) = file.strip_prefix(&tree)
-    {
+    if let Ok(relative) = target.strip_prefix(&tree) {
+        let repo_path = octocode_engine::text::slash_path(relative);
+        let shown = super::paths::shown_path(paths, &read.to_string_lossy());
         checkout.file = Some(FileAtCommit {
-            repo_path: octocode_engine::text::slash_path(relative),
-            worktree: worktree(&tree, file, relative, &checkout.commit_sha),
+            worktree: worktree(&tree, &target, relative, &checkout.commit_sha),
+            repo_path: (repo_path != shown).then_some(repo_path),
         });
     }
     Some(checkout)
 }
 
+/// The work tree holding the resolved path `target`: its nearest ancestor
+/// holding `.git`, at or below the resolved allowed root holding it.
+fn canonical_tree(target: &Path, paths: &PathPolicy) -> Option<PathBuf> {
+    let roots: Vec<PathBuf> = paths
+        .allowed_roots()
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .collect();
+    WorkTrees {
+        roots: &roots,
+        memo: HashMap::new(),
+    }
+    .holding(target)
+}
+
 /// The one work tree holding every path `value` names (the asked path when
 /// it names none), with those paths resolved.
 fn held_tree(value: &Value, paths: &PathPolicy, asked: &Value) -> Option<(PathBuf, Vec<PathBuf>)> {
+    // A row that failed on its own request or on time read nothing a
+    // citation names: it states no checkout.
+    if matches!(
+        value.get("errorCode").and_then(Value::as_str),
+        Some("invalidInput" | "timeout")
+    ) {
+        return None;
+    }
     let mut named = Vec::new();
     if value.get("errorCode").is_none() {
         evidence_paths(value, &mut named);
@@ -321,12 +374,72 @@ fn head(tree: &Path) -> Option<Checkout> {
         }
         None => (object_id(head)?, None),
     };
+    let remote = origin(&common);
+    let upstream = reference
+        .as_deref()
+        .and_then(|branch| upstream(&git_dir, &common, branch, &commit_sha, remote.is_some()));
     Some(Checkout {
         commit_sha,
         reference,
-        remote: origin(&common),
+        remote,
+        upstream,
         file: None,
     })
+}
+
+/// [`Checkout::upstream`] of `branch` checked out at `commit`: its
+/// remote-tracking ref (`branch.<name>.remote` and `.merge` in the config,
+/// else `origin` and the branch's own name), read from git's own refs: no
+/// git process, no network, so it is the ref as last fetched. `has_origin`:
+/// the repository has an `origin` remote (another remote named by the
+/// config is taken as present).
+fn upstream(
+    git_dir: &Path,
+    common: &Path,
+    branch: &str,
+    commit: &str,
+    has_origin: bool,
+) -> Option<String> {
+    let (remote, merge) = branch_upstream(common, branch);
+    let remote = remote.unwrap_or_else(|| "origin".to_owned());
+    if remote == "." || (remote == "origin" && !has_origin) {
+        return None;
+    }
+    let merged = merge.as_deref().unwrap_or(branch);
+    let merged = merged.strip_prefix("refs/heads/").unwrap_or(merged);
+    let tracking = format!("{remote}/{merged}");
+    match resolve_ref(git_dir, common, &format!("refs/remotes/{tracking}")) {
+        Some(at) if at == commit => None,
+        Some(at) => Some(format!("{tracking} at {at}")),
+        None => Some(format!("no {tracking}")),
+    }
+}
+
+/// The `remote` and `merge` values of `[branch "<branch>"]` in the config.
+fn branch_upstream(common: &Path, branch: &str) -> (Option<String>, Option<String>) {
+    let header = format!("branch \"{branch}\"");
+    let mut in_branch = false;
+    let (mut remote, mut merge) = (None, None);
+    bounded_lines(&common.join("config"), |line| {
+        let line = line.trim_start();
+        if let Some(section) = line.strip_prefix('[') {
+            in_branch = section.split(']').next().unwrap_or_default().trim() == header;
+            return None::<()>;
+        }
+        if !in_branch {
+            return None;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            let value = value.trim().trim_matches('"').to_owned();
+            match key.trim().to_ascii_lowercase().as_str() {
+                "remote" => remote = Some(value),
+                "merge" => merge = Some(value),
+                _ => {}
+            }
+        }
+        None
+    });
+    (remote, merge)
 }
 
 /// `.git` itself, or the directory a `.git` file names (`gitdir: …`, as a

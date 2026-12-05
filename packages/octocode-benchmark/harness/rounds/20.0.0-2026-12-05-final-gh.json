@@ -1,0 +1,97 @@
+{
+  "round": "20.0.0-2026-12-05-final-gh",
+  "passes": 1,
+  "jobs": 6,
+  "campaign": "~/octocode-bench-20261202/campaign-final-gh",
+  "scratch": "~/octocode-bench-20261202/scratch",
+  "neutralCwd": "~/octocode-bench-20261202/neutral-final-gh",
+  "clones": "~/octocode-bench-20261202/clones",
+  "models": {
+    "runner": "claude-sonnet-5-5",
+    "judge": "claude-opus-5-5"
+  },
+  "timeouts": {
+    "runSeconds": 900,
+    "judgeSeconds": 1500
+  },
+  "pins": {
+    "v20": {
+      "path": "~/octocode-bench-20261202/v20-16/node_modules/octocode-mcp/out/octocode-mcp",
+      "sha256": "e94ebe7a0f56e6c29fbd2c18b678002119368c730f579d7b68782f5b94f72b8b"
+    }
+  },
+  "arms": {
+    "v20": {
+      "kind": "mcp",
+      "pin": "v20",
+      "instruction": "Answer using only your Octocode tools. Cite the repository, file, line and commit SHA behind each claim. Your last message is the graded answer: write it out in full. A line saying you are about to write it counts as no answer.",
+      "server": {
+        "command": "/Users/bgaryy/octocode-bench-20261202/v20-16/node_modules/.bin/octocode-mcp",
+        "args": [
+          "mcp"
+        ],
+        "env": {
+          "HOME": "{home}",
+          "DISABLE_TOOLS": "artifactSearch"
+        }
+      }
+    },
+    "gh": {
+      "kind": "shell",
+      "instruction": "Answer using only read-only `gh` commands in Bash. Cite the repository, file, line and commit SHA behind each claim. You can pipe `gh` output into jq, base64, head, tail, sed, grep, wc, sort, uniq, cut or tr; shell variables, `$(…)`, `<(…)` and `cd` are refused. Your last message is the graded answer: write it out in full. A line saying you are about to write it counts as no answer.",
+      "filters": [
+        "jq",
+        "base64",
+        "head",
+        "tail",
+        "sed",
+        "grep",
+        "wc",
+        "sort",
+        "uniq",
+        "cut",
+        "tr"
+      ]
+    }
+  },
+  "sets": {
+    "gh": {
+      "questions": "packages/octocode-benchmark/questions/github",
+      "ids": "Q1-Q30",
+      "arms": {
+        "v20": "all",
+        "gh": "all"
+      }
+    },
+    "wf": {
+      "questions": "packages/octocode-benchmark/questions/workflows",
+      "ids": "W2-W5",
+      "arms": {
+        "v20": "all",
+        "gh": "all"
+      }
+    }
+  },
+  "groups": {
+    "github": {
+      "set": "gh"
+    },
+    "workflows-github": {
+      "set": "wf",
+      "ids": "W2-W5"
+    }
+  },
+  "compare": [
+    [
+      "v20",
+      "gh"
+    ]
+  ],
+  "judge": {
+    "arms": [
+      "v20",
+      "gh"
+    ]
+  },
+  "warmup": true
+}

@@ -1,9 +1,8 @@
 use super::*;
 use crate::policy::path::PathPolicyConfig;
 
-fn policy(allow: bool) -> PathPolicy {
+fn policy() -> PathPolicy {
     PathPolicy::new(PathPolicyConfig {
-        allow_credential_files: allow,
         ..PathPolicyConfig::default()
     })
     .expect("policy")
@@ -24,7 +23,7 @@ fn any_name_of_a_file_withholds_its_text() {
     ];
     for &(path, previous, target, withheld) in table {
         assert_eq!(
-            policy(false).withheld_text(path, previous, target),
+            policy().withheld_text(path, previous, target),
             withheld,
             "{path} {previous:?} {target:?}"
         );
@@ -36,13 +35,19 @@ fn any_name_of_a_file_withholds_its_text() {
     }
 }
 
-/// The user's opt-in lifts credential file names, never a sensitive
-/// directory, for any of the names; the default stays withheld.
+/// Direct paths, rename sources and link targets use the same denylist.
 #[test]
-fn the_opt_in_lifts_names_but_not_directories() {
-    let allowing = policy(true);
-    assert!(!allowing.withheld_text(".env", None, None));
-    assert!(!allowing.withheld_text("env", None, Some(".env")));
-    assert!(allowing.withheld_text("env", None, Some(".ssh/id_rsa")));
-    assert!(withheld_text_by_default(".env", None, None));
+fn credential_names_never_open() {
+    let policy = policy();
+    for path in [
+        ".env",
+        ".env.example",
+        "credentials.json",
+        "id_rsa",
+        ".ssh/config",
+    ] {
+        assert!(policy.withheld_text(path, None, None));
+        assert!(policy.withheld_text("ordinary.txt", Some(path), None));
+        assert!(policy.withheld_text("ordinary.txt", None, Some(path)));
+    }
 }

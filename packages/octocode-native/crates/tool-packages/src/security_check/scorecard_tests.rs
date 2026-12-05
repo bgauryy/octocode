@@ -86,13 +86,18 @@ fn deps_dev_entry(data: &Value) -> &Value {
         .unwrap_or_else(|| panic!("a depsDev entry: {data}"))
 }
 
+/// The checks' names in order: a published list's `name`s, or a row's
+/// `checks` keys (each check keyed by its name).
 fn names(checks: &Value) -> Vec<&str> {
-    checks
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|check| check["name"].as_str())
-        .collect()
+    match checks.as_object() {
+        Some(keyed) => keyed.keys().map(String::as_str).collect(),
+        None => checks
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|check| check["name"].as_str())
+            .collect(),
+    }
 }
 
 fn asked_deps_dev(http: &RouteHttp) -> usize {
@@ -121,16 +126,12 @@ async fn details_state_every_published_check_and_name_each_one_left_out() {
         ),
         source["repository"]["name"].as_str().unwrap_or_default()
     );
-    assert_eq!(card["commit"], source["repository"]["commit"]);
+    assert_eq!(card["commitSha"], source["repository"]["commit"]);
     assert_eq!(card["version"], source["scorecard"]["version"]);
     // Every published check, in deps.dev's order, with its reason and documentation.
     assert_eq!(names(&card["checks"]), names(&source["checks"]));
-    for (stated, given) in card["checks"]
-        .as_array()
-        .expect("checks")
-        .iter()
-        .zip(source["checks"].as_array().expect("published"))
-    {
+    for given in source["checks"].as_array().expect("published") {
+        let stated = &card["checks"][given["name"].as_str().expect("name")];
         assert_eq!(stated["score"], given["score"]);
         assert_eq!(stated["reason"], given["reason"]);
         assert_eq!(stated["docs"], given["documentation"]["url"]);
@@ -177,18 +178,27 @@ async fn the_summary_names_each_failing_check_by_score_and_leaves_reasons_to_det
         .collect::<Vec<_>>();
     assert!(!failing.is_empty());
     assert_eq!(names(&card["checks"]), failing, "{data}");
-    for check in card["checks"].as_array().expect("checks") {
-        let fields = check.as_object().expect("check");
-        assert_eq!(
-            fields.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["name", "score"],
-            "{data}"
-        );
+    // Each failing check is its name and score alone.
+    for (name, score) in card["checks"].as_object().expect("checks") {
+        let given = answer["scorecard"]["checks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|check| check["name"] == name.as_str())
+            .unwrap_or_else(|| panic!("{name} published"));
+        assert_eq!(score, &given["score"], "{data}");
     }
     for field in ["score", "scoredAt"] {
         assert!(card.get(field).is_some(), "{field}: {data}");
     }
-    for field in ["owner", "repo", "commit", "version", "leftOut", "metadata"] {
+    for field in [
+        "owner",
+        "repo",
+        "commitSha",
+        "version",
+        "leftOut",
+        "metadata",
+    ] {
         assert!(card.get(field).is_none(), "{field}: {data}");
     }
 }
@@ -386,7 +396,7 @@ async fn a_package_row_states_the_scorecard_of_its_public_source_repository() {
             continue;
         }
         assert_eq!(
-            data["scorecard"]["commit"], answer["scorecard"]["repository"]["commit"],
+            data["scorecard"]["commitSha"], answer["scorecard"]["repository"]["commit"],
             "{data}"
         );
         assert_eq!(
@@ -467,5 +477,82 @@ fn the_preview_names_deps_dev_and_what_it_would_receive_on_condition() {
         )
         .expect("preview");
         assert!(!plan.to_string().contains(SOURCE), "{plan}");
+    }
+}
+
+/// Each check is keyed by its Scorecard name: the summary states a failing
+/// check as `"name": score`, the details view every check as `"name":
+/// {score, reason, docs}`. The scored commit is `commitSha`, as on every
+/// tool, and the scored repository is stated only where it is not the
+/// row's own `repository`.
+#[tokio::test]
+async fn checks_are_keyed_by_their_scorecard_name() {
+    let mut answer = published();
+    // deps.dev names the row's own repository: nothing to restate.
+    answer["scorecard"]["repository"]["name"] = json!("github.com/o/r");
+    let source = answer["scorecard"].clone();
+    let http = RouteHttp::new().json(PROJECT, answer);
+    let summary = repository_row(
+        &http,
+        RepoRead::Found(facts(Visibility::Public)),
+        SecurityCheckView::Summary,
+    )
+    .await;
+    let failing = source["checks"]
+        .as_array()
+        .expect("published")
+        .iter()
+        .filter(|check| {
+            check["score"]
+                .as_i64()
+                .is_some_and(|score| (0..MAX_SCORE).contains(&score))
+        })
+        .map(|check| {
+            (
+                check["name"].as_str().unwrap_or_default(),
+                check["score"].clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let stated = summary["scorecard"]["checks"]
+        .as_object()
+        .unwrap_or_else(|| panic!("a map of checks: {summary}"))
+        .iter()
+        .map(|(name, score)| (name.as_str(), score.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(stated, failing, "{summary}");
+    let details = repository_row(
+        &http,
+        RepoRead::Found(facts(Visibility::Public)),
+        SecurityCheckView::Details,
+    )
+    .await;
+    let card = &details["scorecard"];
+    let checks = card["checks"]
+        .as_object()
+        .unwrap_or_else(|| panic!("a map of checks: {details}"));
+    assert_eq!(
+        checks.keys().map(String::as_str).collect::<Vec<_>>(),
+        names(&source["checks"]),
+        "{details}"
+    );
+    for given in source["checks"].as_array().expect("published") {
+        let stated = &checks[given["name"].as_str().unwrap_or_default()];
+        assert_eq!(stated["score"], given["score"], "{details}");
+        assert_eq!(stated["reason"], given["reason"], "{details}");
+        assert_eq!(stated["docs"], given["documentation"]["url"], "{details}");
+    }
+    assert_eq!(
+        card["commitSha"], source["repository"]["commit"],
+        "{details}"
+    );
+    assert!(card.get("commit").is_none(), "{details}");
+    let served = octocode_runtime_base::test_support::staged_response(
+        ToolId::SecurityCheck,
+        vec![details.clone()],
+    );
+    let card = &served["results"][0]["data"]["scorecard"];
+    for restated in ["owner", "repo"] {
+        assert!(card.get(restated).is_none(), "{restated}: {served}");
     }
 }

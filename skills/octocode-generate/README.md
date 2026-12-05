@@ -1,20 +1,22 @@
 # Octocode Generate
 
-Ask your agent to build a new app, service, library or project on any platform: web, mobile, desktop, API, CLI or AI agent. The workflow validates your requirements, selects a suitable starter, designs the product and verifies the built result. A PRD, design and executable plan connect what you want to acceptance evidence.
+Ask your agent to build a new app, service, library or project on any platform: web, mobile, desktop, API, CLI, TUI or AI agent. The workflow validates requirements, chooses a suitable base, designs the product and verifies the result. A concise PRD holds design, execution and acceptance for small projects; detailed design or execution can move into separate documents when useful.
 
 The agent works in steps:
 
 1. Establishes what you are building, for whom, where it runs, its critical user journeys, the target folder, and any mocks or references; asks only for missing decisions.
 2. Validates intended outcomes, scope, priorities and acceptance in `PRD.md`, using `octocode-rfc-generator` when installed. Consequential ambiguities get targeted questions; a complete request needs no extra confirmation round.
-3. Uses Octocode to compare current official templates/examples, maintained boilerplates and a minimal CLI against the PRD. Inspects required-feature implementation, versions, licenses, hooks and quality scripts; chooses the base with the least justified adaptation and removal risk.
-4. Writes `design.md`. For visual interfaces, researches references that fit the audience and task, then chooses layout, tokens, states and purposeful art or motion. Your mocks and brand lead; nonvisual projects keep interaction/API design.
-5. Writes `plan.md` with exact commands, starter gaps, versions, integrations and quality checks. Completes the PRD feature → task → acceptance trace before implementation.
-6. Shows all three documents for approval, reusing approval already recorded for the same scope. Scaffolding, installation and project writes wait for it; existing authorized research tools remain usable.
+3. Uses Octocode to inspect a fixed compatible base or compare alternatives for an open choice. Keeps feature coverage, versions, hooks and quality evidence; small direct-source tools need no unnecessary framework or scaffolder.
+4. Specifies journeys, interfaces and recovery. Visual interfaces add researched layout, tokens, states and useful art or motion; your mocks and brand lead. Substantial design detail can move to `design.md`.
+5. Records exact commands, versions, integration setup and applicable checks. Completes the feature → task → acceptance trace; extensive execution detail can move to `plan.md`.
+6. Presents the concrete proposal and reuses approval covering its scope. Otherwise it asks once before scaffolding, installation and project writes; authorized research remains usable.
 7. Builds from the approved pinned starter, establishes its baseline and fills only missing capabilities. Connects a complete critical journey through navigation, data changes, feedback and recovery before expanding features; Octocode helps inspect wiring and consumers.
 8. Checks actual lint/type/test/build coverage, inspects bundles or packages and exercises the built artifact. Visual interfaces add rendered, responsive and accessibility checks; web interfaces add applicable linking, SEO, performance, reactivity and cache checks. Fixes observed failures and rechecks affected behavior.
-9. Hands over checked README/AGENTS commands and PRD acceptance evidence. Missing browser, simulator, native target or production evidence stays explicitly unverified.
+9. Hands over checked README/AGENTS commands and PRD acceptance evidence. Missing browser, terminal/PTY, simulator, native target or production evidence stays explicitly unverified.
 
 The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, what you get and where it is saved.
+
+For a planning-only request, it delivers a `Proposed` PRD with explicit assumptions and unresolved checks, then stops. Implementation approval and application execution are not required to complete that planning task.
 
 ## When to use it
 
@@ -23,7 +25,7 @@ The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, w
 - "Bootstrap an Expo mobile app from these mockups."
 - "Generate a FastAPI service with tests and CI."
 
-To change an existing app, use `octocode-engineer`.
+To change an existing app, use `octocode-engineer` when installed.
 
 ## Install
 
@@ -42,8 +44,9 @@ npx -y octocode-mcp skill install octocode-generate --platform codex --project-d
 | Node.js 20 or later | Yes | Runs the scripts in `scripts/`. |
 | Octocode MCP or installed CLI | Preferred | The agent researches GitHub examples through it. If unavailable, it uses the host's read-only GitHub/web tools and records the gap. See [OCTOCODE_MCP](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_MCP.md). |
 | RFC skill | Optional | Uses its PRD/RFC framing and trace validator when installed; otherwise uses the bundled PRD template and checks the trace manually. No installation is required to continue. |
+| Research and brainstorming skills | Optional | Uses `octocode-research` and `octocode-brainstorming` when installed for source tracing or unresolved alternatives; straightforward facts use direct lookups. |
 | GitHub sign-in | Recommended | Code search needs a login. See [authentication](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md). |
-| Network access | Yes | `check-versions.mjs` queries package registries, and scaffolders download templates. |
+| Network access | For online research/setup | Registry checks and template downloads require it. Offline work uses available evidence and records unresolved source/version gaps. |
 | The stack's own tools | Per stack | `verify-project.mjs` runs your project's commands. A gate whose tool is not on `PATH` shows as `not-installed`. Gates cover JavaScript, Deno, Rust, Python, Go, Dart, .NET, JVM, Swift, Ruby, PHP and Elixir. |
 
 ## Configuration
@@ -64,19 +67,19 @@ This skill has no settings of its own and reads no keys; it uses Octocode's [con
 
 ## What you get
 
-A project in `<target>` with evidence for its applicable checks, or a report of failed/unverified checks and their blockers. The agent returns the context folder path, what it created, journey coverage and check results, each decision with its evidence, next steps (run commands and any env to fill) and anything it did not run. It never commits, pushes, deploys or creates cloud resources unasked, keeps `.env` git-ignored with a `.env.example`, and lists any extras a scaffolder adds in the plan.
+A project in `<target>` with evidence for its applicable checks, or a report of failed/unverified checks and their blockers. The agent returns the created artifact paths, journey coverage, decisions and check evidence, run/setup commands and anything it did not verify. It never commits, pushes, deploys or creates cloud resources unasked, keeps `.env` git-ignored with a `.env.example`, and records scaffolder extras before execution.
 
 ### Where files go
 
 | Path | Contents |
 |---|---|
 | `<workspace>/<slug>/` | The new project. |
-| `<workspace>/.octocode/octocode-generate/<slug>/context/` | Your mocks, screenshots, specs and links, research notes (`design-research.md` for visual work), and rendered review evidence. They stay local. |
-| `<workspace>/.octocode/octocode-generate/<slug>/PRD.md` | Problem, users, scope, priorities, features, alternatives, prerequisites, tasks and Given–When–Then acceptance checks. Owns product requirements and their IDs. |
-| `<workspace>/.octocode/octocode-generate/<slug>/design.md` | Product, design evidence and chosen direction, flows, screens, tokens, states, optional art/motion, visual acceptance, data model, architecture and API. Visual sections are omitted for projects without a visual UI. |
-| `<workspace>/.octocode/octocode-generate/<slug>/plan.md` | PRD coverage, starter comparison and gaps, stack/library choices, commands, integrations, env vars, tests, bundle/production/visual/web/cache checks and evidence. |
+| `<workspace>/.octocode/octocode-generate/<slug>/PRD.md` | Required product/acceptance record. Also holds design, commands, gate applicability, approval and results while they fit a concise review. |
+| `<workspace>/.octocode/octocode-generate/<slug>/design.md` | Optional: detailed journeys, layout/tokens/states, visual evidence, data and API design. Links PRD IDs; does not duplicate requirements. |
+| `<workspace>/.octocode/octocode-generate/<slug>/plan.md` | Optional: extensive commands, versions, integration setup, implementation order and verification evidence. |
+| `<workspace>/.octocode/octocode-generate/<slug>/context/` | Attachments, substantial research and rendered evidence when needed. Short findings and links stay in PRD Sources. |
 
-The documents live outside `<target>` because scaffolders refuse a folder that is not empty. After approval the PRD is `Accepted`; it becomes `Implemented`, and design/plan become `Built`, only when required acceptance and quality checks pass. Failed or unverified checks remain visible at hand-over.
+Planning lives outside `<target>` because scaffolders refuse a nonempty folder. Approval sets the PRD to `Accepted`; required checks passing earns `Implemented` and, for any split documents, `Built`. A small project still retains acceptance, recovery and applicable artifact checks. Unverified outcomes remain visible.
 
 ## Scripts
 
@@ -87,16 +90,16 @@ The agent runs these, and you can run them yourself. Each takes `--help`.
 | `detect-workspace.mjs` | Reports repository, package manager and toolchains at/above the target. Intake uses `--no-probe`; approved setup can check installed versions. |
 | `check-versions.mjs` | Resolves planned dependencies across npm, crates, PyPI, Go, Maven, NuGet, RubyGems, Packagist, pub, Hex and JSR, with a ready pin, peer conflicts and deprecations. |
 | `apply-template.mjs` | Layers baseline templates (CI, lint, test config) onto a project. It never overwrites a file; `--list` shows the templates. |
-| `verify-project.mjs` | Derives and runs format, lint, typecheck, test and build gates. `--list` runs nothing. |
+| `verify-project.mjs` | Derives and runs applicable format, lint, typecheck, test and build gates. `--list` skips gate execution; detection may probe tool versions. |
 
-Gate inference is a starting point: the agent checks actual script/config scope. A generic `check` script or successful build does not establish that lint, types, tests or every workspace package were covered.
+The helper requires named gate scripts or explicit `--gate` mappings; a generic `check` no longer supplies missing format/lint/type gates. The agent still inspects actual coverage. A planned `--only` selection may omit genuinely inapplicable gates, such as compilation for directly executed JavaScript; it cannot hide missing required checks. A successful `--list` means commands were listed, not executed.
 
 ## Troubleshooting
 
 | You see | Fix |
 |---|---|
 | `verify-project.mjs` exits 1 | A gate failed, timed out, is `missing` or is `not-installed`. Read the gate's `tail` and `hint`, then fix it at its cause or install the tool. |
-| A gate is `missing` | The project lacks that tool. Add it; do not skip the gate. |
+| A gate is `missing` | Add its required command, or map an inspected composite command with `--gate`. If genuinely inapplicable, record why and use the planned `--only` selection. |
 | A gate is `timeout` | Raise `--timeout <seconds>` (default 600). |
 | `verify-project.mjs` exits 2 | Invalid input; the JSON `error` has a `code` and `message`. |
 | `check-versions.mjs` `ok` is false | `conflicts`, `deprecated`, `engineMismatches` or `errors` is not empty. Install the exact `install` specs and run the package manager's dry run. |
@@ -110,6 +113,9 @@ See [toolchain](references/toolchain.md) and [intake](references/intake.md) for 
 - [Requirements validation](references/requirements.md) and [PRD template](assets/prd.md): the RFC-based product proposal and feature/task/check trace.
 - [Starter selection](references/boilerplates.md), [Octocode quality loop](references/octocode-quality.md) and [build quality](references/build-quality.md): evidence-based scaffolding, command coverage, bundling, packaging and runtime proof.
 - [Design workflow](references/design.md) and [design resources](references/design-resources.md): how references such as Awesome DESIGN.md, Anidoodle, design skills and official interaction guidance inform the result. External skills are optional; research does not install them.
-- [Flow checkpoints](references/flow-checkpoints.md), [web quality](references/web-quality.md), and [state and caching](references/state-and-caching.md): decisions and checks through every generation step, using Google/web.dev, platform and framework guidance.
+- [Web quality](references/web-quality.md) and [state and caching](references/state-and-caching.md): applicable navigation, SEO, performance, asynchronous behavior and cache checks using official guidance.
+- [Best-practice research](references/best-practices.md): finding current guidance, checking its applicability and tying it to an observable acceptance check.
+- [Backend quality](references/backend-quality.md) and [terminal quality](references/terminal-quality.md): service lifecycle, access and persistence; pipe/TTY contracts, terminal cleanup and recovery.
+- [Rust starters](references/stacks-rust.md) and [terminal starters](references/stacks-terminal.md): minimal services versus app frameworks; parsers, prompts and full-screen TUIs.
 - [references/](references/): stacks, boilerplates, libraries, integrations and toolchain.
 - [Octocode documentation](https://github.com/bgauryy/octocode/blob/main/docs/README.md).

@@ -25,6 +25,18 @@ pub(super) async fn run_page(
     if let Some(row) = syntax::non_callable(query, &path) {
         return Ok(row);
     }
+    // A later page of a location walk is cut from the answer its first page
+    // computed on whichever rung, while that is kept: nothing is asked
+    // (`locations::kept`).
+    if let Some(row) = locations::later_page(
+        query,
+        &mut SourceCache::new(paths),
+        &execution_config.security,
+    )
+    .await
+    {
+        return Ok(with_next(query, row));
+    }
     let fell_back = match (ide::Request {
         query,
         path: &path,
@@ -36,7 +48,11 @@ pub(super) async fn run_page(
     .answer()
     .await
     {
-        Ok(Some(row)) => return Ok(row),
+        Ok(Some(mut row)) => {
+            locations::settle_walk(&row, &paths.identity());
+            state_file(&mut row, query, &path);
+            return Ok(row);
+        }
         Ok(None) => None,
         Err(ide::Fault::Stop(failure)) => return Err(Exit::Failed(failure)),
         Err(ide::Fault::Fallback(reason)) => Some(reason),
@@ -71,6 +87,10 @@ pub(super) async fn run_page(
         && let Ok(row) | Err(Exit::Row(row)) = &mut answered
     {
         ide::stamp_fell_back(row, &reason);
+    }
+    if let Ok(row) = &mut answered {
+        locations::settle_walk(row, &paths.identity());
+        state_file(row, query, &path);
     }
     answered
 }
@@ -114,5 +134,20 @@ async fn run_server(
             Err(Exit::Row(row))
         }
         failed => failed,
+    }
+}
+
+/// Name the file a row is about where its rows carry no path of their own:
+/// an outline or a document's diagnostics once on the row (`path`,
+/// canonical as every row's path). A hover is of the row's file too: it
+/// states no path of its own.
+fn state_file(row: &mut Value, query: &LspSearchQuery, path: &str) {
+    if matches!(
+        lsp_search_query::op(query),
+        Op::DocumentSymbols | Op::Diagnostic
+    ) && row.get("status").and_then(Value::as_str) != Some("error")
+        && let Some(fields) = row.as_object_mut()
+    {
+        fields.entry("path").or_insert_with(|| json!(path));
     }
 }

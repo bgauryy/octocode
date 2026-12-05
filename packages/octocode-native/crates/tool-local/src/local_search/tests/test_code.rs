@@ -488,3 +488,22 @@ fn an_emptied_scope_offers_all_code() {
         }
     }
 }
+
+/// An empty page under a testCode scope says which code it left out: test
+/// code under "exclude", production code under "only".
+#[test]
+fn an_empty_scoped_page_names_the_code_it_left_out() {
+    let root = tempfile::tempdir().expect("fixture directory");
+    module_beside_its_parent(root.path(), OPEN);
+    let (policy, security) = policy_for(root.path());
+    let request = ls_query(
+        serde_json::json!({"path": root.path().join("src/sub").to_string_lossy(), "matchString": ["needle"], "testCode": "only"}),
+        None,
+    );
+    let row = search_in(&request, &policy, &security, None)
+        .expect("page")
+        .to_row()
+        .expect("row");
+    let hints = row["hints"].to_string();
+    assert!(hints.contains("left out production code"), "{row}");
+}

@@ -105,11 +105,10 @@ async fn a_listing_row_carries_dir_entries_commit_and_resolved_ref() {
 
 /// A tree GitHub truncates (torvalds/linux: 17.6 MB, 71,474 of its entries,
 /// `truncated: true`, recorded 2026-12-04 and cut to its first entries here)
-/// lists one level as a plain directory listing does: the folder's own tree,
-/// every entry, each folder stated without a count and the page saying its
-/// counts are unknown, never a count from the cut tree. The truncated read
-/// is not repeated: a later listing of the same folder at that commit sends
-/// no recursive read at all.
+/// costs a one-level listing nothing: it reads its folder's own tree, as a
+/// plain listing does, and states its folders without a count, never one
+/// from the cut tree. A deeper listing reads the recursive tree once: a later
+/// one of the same folder at that commit sends no recursive read at all.
 #[tokio::test]
 async fn a_truncated_tree_lists_plainly_once_and_states_its_counts_unknown() {
     let server = server().await;
@@ -139,11 +138,30 @@ async fn a_truncated_tree_lists_plainly_once_and_states_its_counts_unknown() {
         {"name": "Makefile", "path": "Makefile", "type": "file", "size": 9}
     ]);
     mount_folder_tree(&server, "/api/v3/repos/a/b", SHA, "", &entries).await;
+    for folder in ["arch", "kernel"] {
+        let file = format!("{folder}/a.c");
+        let below = json!([{"name": "a.c", "path": file, "type": "file", "size": 1}]);
+        mount_folder_tree(&server, "/api/v3/repos/a/b", SHA, folder, &below).await;
+    }
     let home = tempfile::tempdir().expect("home");
     let provider = mock_provider(&server, RetryPolicy::default());
     let context = default_context();
+    let recursive = async || {
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|request| {
+                request
+                    .url
+                    .query()
+                    .is_some_and(|query| query.contains("recursive"))
+            })
+            .count()
+    };
     let row = json!({"operation": "tree", "owner": "a", "repo": "b", "ref": SHA});
-    for _ in 0..2 {
+    {
         let out = execute(&provider, &query(row.clone()), &context, home.path(), None)
             .await
             .expect("listing");
@@ -156,23 +174,140 @@ async fn a_truncated_tree_lists_plainly_once_and_states_its_counts_unknown() {
         assert!(
             data["warnings"]
                 .to_string()
-                .contains("2 folder(s) listed without (n)"),
+                .contains("2 folder(s) state no (n)"),
             "{data}"
         );
     }
-    let recursive = server
-        .received_requests()
-        .await
-        .unwrap_or_default()
+    assert_eq!(recursive().await, 0, "no read for counts");
+    let mut deep = row.clone();
+    deep["maxDepth"] = json!(2);
+    for _ in 0..2 {
+        let out = execute(&provider, &query(deep.clone()), &context, home.path(), None)
+            .await
+            .expect("listing");
+        assert!(
+            listed_paths(&out.data).contains(&"kernel/a.c (1)".to_owned()),
+            "{}",
+            out.data
+        );
+    }
+    assert_eq!(recursive().await, 1, "the truncated tree is read once");
+}
+
+/// Rated 2026-12-04: a whole-repository `include` on chromium took 150 s,
+/// later 400 s, for page 1, which listed nothing until the whole tree was
+/// walked. A tree GitHub truncates is walked folder by folder and listed
+/// window by window: page 1 comes as soon as the walk's matches fill it,
+/// says once that a narrower path lists in fewer calls, and walking every
+/// page lists each match once, the walk's end stating the whole selection.
+#[tokio::test]
+async fn a_truncated_trees_walk_lists_its_first_page_as_soon_as_it_is_full() {
+    let server = server().await;
+    let folders = 120;
+    let names = (0..folders)
+        .flat_map(|d| (0..5).map(move |f| format!("d{d:03}/f{f}.rs")))
+        .collect::<Vec<_>>();
+    names
         .iter()
-        .filter(|request| {
-            request
-                .url
-                .query()
-                .is_some_and(|query| query.contains("recursive"))
-        })
-        .count();
-    assert_eq!(recursive, 1, "the truncated tree is read once");
+        .fold(
+            octocode_test_support::mock_http::GitRepository::new(),
+            |repo, path| repo.file(path, "x"),
+        )
+        .mount_trees(&server, "a", "b", SHA)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v3/repos/a/b/git/trees/{SHA}")))
+        .and(wiremock::matchers::query_param("recursive", "1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"sha": SHA, "truncated": true, "tree": []})),
+        )
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let folder_reads = async || {
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|request| {
+                let path = request.url.path();
+                (path.contains(&format!("{SHA}:")) || path.contains(&format!("{SHA}%3A")))
+                    && request
+                        .url
+                        .query()
+                        .is_none_or(|query| !query.contains("recursive"))
+            })
+            .count()
+    };
+    let home = tempfile::tempdir().expect("home");
+    let provider = mock_provider(&server, RetryPolicy::default());
+    let mut row = json!({"operation": "tree", "owner": "a", "repo": "b", "ref": SHA,
+        "include": ["*.rs"]});
+    let (mut listed, mut pages) = (Vec::new(), Vec::new());
+    loop {
+        let out = execute_within(
+            &provider,
+            &query(row.clone()),
+            &default_context(),
+            home.path(),
+            None,
+            Some(600),
+        )
+        .await
+        .expect("page");
+        if pages.is_empty() {
+            let read = folder_reads().await;
+            assert!(
+                read < folders,
+                "page 1 read {read} of {folders} folders: {}",
+                out.data
+            );
+        }
+        listed.extend(listed_paths(&out.data));
+        let next = out.data.pointer("/next/nextPage/input/queries/0").cloned();
+        pages.push(out.data);
+        match next {
+            Some(next) => row = next,
+            None => break,
+        }
+        assert!(pages.len() < 500, "nonterminating walk");
+    }
+    let first = &pages[0];
+    assert!(
+        !listed_paths(first).is_empty(),
+        "page 1 lists what it found: {first}"
+    );
+    assert!(
+        first["warnings"]
+            .to_string()
+            .contains("a narrower path lists in fewer calls"),
+        "{first}"
+    );
+    let mut once = listed.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(listed.len(), once.len(), "a match listed twice");
+    let mut expected = names
+        .iter()
+        .map(|name| format!("{name} (1)"))
+        .collect::<Vec<_>>();
+    expected.sort();
+    assert_eq!(once, expected);
+    // The walk's end states the whole selection once: the first page of
+    // its last window.
+    let stated = pages
+        .iter()
+        .filter(|page| page.get("summary").is_some())
+        .collect::<Vec<_>>();
+    assert_eq!(stated.len(), 1, "{stated:?}");
+    assert_eq!(
+        stated[0]["summary"]["fileCount"],
+        names.len(),
+        "{}",
+        stated[0]
+    );
 }
 
 /// A recursive tree past GitHub's limit is read subtree by subtree:
@@ -356,7 +491,7 @@ async fn a_paused_walk_resumes_to_every_entry_once() {
         resume_from: 0,
         stop_at: None,
     };
-    let Walked::Done(whole) = walk_contents(&provider, &listing, false, unpaused, &context)
+    let Walked::Done(whole) = walk_contents(&provider, &listing, false, (unpaused, None), &context)
         .await
         .expect("whole walk")
     else {
@@ -371,15 +506,16 @@ async fn a_paused_walk_resumes_to_every_entry_once() {
             stop_at: Some(std::time::Instant::now()),
         };
         calls += 1;
-        match walk_contents(&provider, &listing, false, pace, &context)
+        match walk_contents(&provider, &listing, false, (pace, None), &context)
             .await
             .expect("paced walk")
         {
-            Walked::Done(traversal) => break traversal,
+            Walked::Done(traversal) => break *traversal,
             Walked::Paused { reads } => {
                 assert!(reads > resume_from, "a resumed walk gets further: {reads}");
                 resume_from = reads;
             }
+            Walked::Window(_) => panic!("an unstreamed walk lists no window"),
         }
     };
     assert!(calls > 1, "a passed stop pauses a walk of several folders");
@@ -719,7 +855,7 @@ async fn a_folder_walk_states_the_count_of_every_folder_it_read_whole() {
     assert!(
         data["warnings"]
             .to_string()
-            .contains("1 folder(s) listed without (n)"),
+            .contains("1 folder(s) state no (n)"),
         "{data}"
     );
 }

@@ -15,16 +15,22 @@ matches[] ({grep, index, text}: each match with --context characters around it, 
 text, first --max-chars characters, default 20000, with truncated:true when cut). Copy quotes from that text.
 --grep matches case- and typography-insensitively; repeat it to search several phrases. counts gives every phrase's total;
 matches shows the first --max-matches per phrase (default 5; 0 shows all), with truncated:true when some are hidden.
+Options accept --name value or --name=value. A value is literal even when it starts with a dash:
+--grep '--no-install' and --grep=--lang=ts search CLI flags; --grep --help searches for help text.
 The snippet text is the page's own text, so a quote copied from it is verbatim.
 Exit 0 when the page was read (and, with --grep, every phrase matched), 1 when it could not be read or a phrase
 is absent, 2 for invalid input.`;
 
 function parseArgs(argv) {
   const opts = { url: null, grep: [], context: 300, maxChars: 20000, maxMatches: 5, via: 'auto' };
-  for (let i = 0; i < argv.length; i += 2) {
-    const [flag, value] = [argv[i], argv[i + 1]];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--help' || arg === '-h') return { help: true };
+    const equals = arg.indexOf('=');
+    const flag = equals < 0 ? arg : arg.slice(0, equals);
     if (!['--url', '--grep', '--context', '--max-chars', '--max-matches', '--via'].includes(flag)) fail('invalidArguments', `Unknown option: ${flag} (see --help)`, 2);
-    if (value == null || value.startsWith('--')) fail('invalidArguments', `missing value for ${flag}`, 2);
+    const value = equals < 0 ? argv[++i] : arg.slice(equals + 1);
+    if (value == null) fail('invalidArguments', `missing value for ${flag}`, 2);
     if (flag === '--grep') opts.grep.push(value);
     else if (flag === '--context') opts.context = Number(value);
     else if (flag === '--max-chars') opts.maxChars = Number(value);
@@ -80,8 +86,8 @@ export function findMatches(text, phrase, context) {
 }
 
 if (isMainModule(import.meta.url)) {
-  if (process.argv.includes('--help') || process.argv.includes('-h')) { console.log(USAGE); process.exit(0); }
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) { console.log(USAGE); process.exit(0); }
   const page = await loadSource(opts.url, opts.via);
   const meta = { url: opts.url, finalUrl: page.finalUrl || opts.url, title: page.title ?? null, published: page.published ?? null, modified: page.modified ?? null, ...(page.via ? { via: page.via } : {}) };
   if (page.status) fail(page.status, page.error || 'page could not be read', 1, meta);

@@ -298,9 +298,8 @@ pub(super) fn page_result(
                 .lines()
                 .nth(pg.view_lines.0.saturating_sub(1))
                 .and_then(|line| {
-                    let (number, _) =
-                        line.split_once(octocode_runtime_base::response::numbered::SEPARATOR)?;
-                    number.split('-').next()?.parse().ok()
+                    let (start, _, _) = octocode_runtime_base::response::numbered::span_row(line)?;
+                    usize::try_from(start).ok()
                 }),
         })
         .flatten();
@@ -316,9 +315,8 @@ pub(super) fn page_result(
             .text
             .lines()
             .filter_map(|row| {
-                let (number, _) =
-                    row.split_once(octocode_runtime_base::response::numbered::SEPARATOR)?;
-                number.parse().ok()
+                octocode_runtime_base::response::numbered::plain_line(row)
+                    .and_then(|line| usize::try_from(line).ok())
             })
             .collect();
         matched_lines.retain(|n| shown.contains(n));
@@ -362,6 +360,11 @@ pub(super) fn page_result(
         matched_lines,
         match_keys,
         blocks,
+        unmatched: if first_page {
+            ext.unmatched.clone()
+        } else {
+            Vec::new()
+        },
         selected_match_count: ext.count,
         // A match read searched the whole source: its masked spans do not
         // depend on the match strings.

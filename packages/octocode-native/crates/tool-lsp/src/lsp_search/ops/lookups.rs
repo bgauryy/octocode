@@ -88,6 +88,9 @@ pub(in crate::lsp_search) struct WorkspaceSymbols<'a, 'p> {
     pub(in crate::lsp_search) root_only: bool,
     /// Characters a page of rows may spend.
     pub(in crate::lsp_search) budget: usize,
+    /// The call's cancellation, which the outline parses behind each row's
+    /// end line stop with.
+    pub(in crate::lsp_search) cancel: &'a dyn CancellationCheck,
 }
 
 impl WorkspaceSymbols<'_, '_> {
@@ -111,6 +114,10 @@ impl WorkspaceSymbols<'_, '_> {
             .iter()
             .any(|symbol| symbol.get("symbolName").and_then(Value::as_str) == Some(name));
         let mut row = items_payload(query, "symbols", json!(symbols), self.budget);
+        // Each row names where its declaration ends, for the read after it.
+        if let Some(rows) = row.get_mut("matches").and_then(Value::as_array_mut) {
+            super::super::locations::state_end_lines(rows, self.sources, self.cancel).await;
+        }
         let shown = row
             .get("matches")
             .and_then(Value::as_array)
@@ -180,13 +187,10 @@ impl WorkspaceSymbols<'_, '_> {
         // The server answers for the one project it loads for the directory
         // (or workspace root): symbols of other projects are not in the
         // list, so an empty one is no absence.
-        let project = directory_representative(self.path, &self.scope.root).map(|file| {
-            std::path::Path::new(&file)
-                .strip_prefix(&self.scope.root)
-                .map_or(file.clone(), |relative| {
-                    relative.to_string_lossy().into_owned()
-                })
-        });
+        // Named as rows name a path, so the next call takes it unchanged.
+        let policy = self.sources.policy();
+        let project = directory_representative(self.path, &self.scope.root)
+            .map(|file| octocode_runtime_base::response::paths::shown_path(policy, &file));
         let note = match &project {
             Some(file) => format!(
                 "No file was given: the {searched} server searched only the one project that holds {file}."
@@ -565,6 +569,7 @@ impl Operation<'_, '_> {
             found,
             self.budget,
             self.security,
+            self.cancel,
         )
         .await
     }
@@ -608,6 +613,7 @@ impl Operation<'_, '_> {
             path: self.path,
             root_only: self.root_only,
             budget: self.budget,
+            cancel: self.cancel,
         }
         .render(symbols, &name, capped_at)
         .await;

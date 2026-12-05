@@ -57,7 +57,7 @@ fn a_secret_named_key_has_only_its_value_replaced() {
         "my-very-long-development-secret-value",
     );
     value_replaced(
-        "data:\n  token: c2VjcmV0LXZhbHVlLWluLWJhc2U2NA==",
+        "data:\n  access_token: c2VjcmV0LXZhbHVlLWluLWJhc2U2NA==",
         "c2VjcmV0LXZhbHVlLWluLWJhc2U2NA==",
     );
 }
@@ -71,7 +71,7 @@ fn the_text_around_the_value_reads_as_written() {
         "{out}"
     );
     assert!(out.ends_with("\"; // note\nconst b = 2;\n"), "{out}");
-    let url = read("fetch(\"/x?token=abc123xyz&page=2\")");
+    let url = read("fetch(\"/x?access_token=abc123xyz&page=2\")");
     assert!(url.contains("&page=2"), "{url}");
     assert!(!url.contains("abc123xyz"), "{url}");
 }
@@ -147,7 +147,7 @@ fn a_quoted_value_of_letters_is_a_value_and_a_label_word_is_not() {
 #[test]
 fn a_value_before_a_closing_quote_is_a_value() {
     value_replaced(
-        "const u = \"https://api.example.com/v1?token=FAKEurlTok123456\";",
+        "const u = \"https://api.example.com/v1?access_token=FAKEurlTok123456\";",
         "FAKEurlTok123456",
     );
     value_replaced(
@@ -177,7 +177,7 @@ fn a_bare_value_is_a_value_only_in_a_config_file() {
     for line in [
         "password=letmein1",
         "password = userPass1",
-        "token: abcdefgh123",
+        "access_token: abcdefgh123",
         "auth_token := abc123xyz9",
         "db.password=prop-secret-123",
     ] {
@@ -190,7 +190,7 @@ fn a_bare_value_is_a_value_only_in_a_config_file() {
     }
     for line in [
         "password = \"userPass1\"",
-        "token: 'abcdefgh123'",
+        "access_token: 'abcdefgh123'",
         "{\"password\": \"letmein1\"}",
     ] {
         for out in [read(line), read_as_code(line)] {
@@ -210,7 +210,7 @@ fn a_bare_value_is_a_value_only_in_a_config_file() {
 #[test]
 fn a_url_query_value_is_hidden_in_code_too() {
     for (line, secret) in [
-        ("fetch(\"/x?token=abc123xyz&page=2\")", "abc123xyz"),
+        ("fetch(\"/x?access_token=abc123xyz&page=2\")", "abc123xyz"),
         (
             "GET /v1/items?page=2&api_key=FAKEurlKey123456 HTTP/1.1",
             "FAKEurlKey123456",
@@ -221,7 +221,7 @@ fn a_url_query_value_is_hidden_in_code_too() {
         ),
         ("curl 'https://h/x?password=hunter2x&u=1'", "hunter2x"),
         (
-            "\"download_url\": \"https://raw.example/README.md?token=ABTH2BQWERTYUIOP\"",
+            "\"download_url\": \"https://raw.example/README.md?access_token=ABTH2BQWERTYUIOP\"",
             "ABTH2BQWERTYUIOP",
         ),
     ] {
@@ -230,12 +230,14 @@ fn a_url_query_value_is_hidden_in_code_too() {
             assert!(out.contains("[REDACTED-"), "{line} -> {out}");
         }
     }
-    let kept = read_as_code("fetch(\"/x?token=abc123xyz&page=2\")");
+    let kept = read_as_code("fetch(\"/x?access_token=abc123xyz&page=2\")");
     assert!(
-        kept.contains("?token=") && kept.contains("&page=2"),
+        kept.contains("?access_token=") && kept.contains("&page=2"),
         "{kept}"
     );
-    assert!(holds_credential_as_request("/x?token=abc123xyz&page=2"));
+    assert!(holds_credential_as_request(
+        "/x?access_token=abc123xyz&page=2"
+    ));
     assert!(holds_credential_as_request("password: \"hunter2x!\""));
 }
 
@@ -273,7 +275,10 @@ fn a_quoted_label_in_a_ternary_branch_is_no_key_but_an_assignment_is() {
 fn only_known_secret_query_keys_are_hidden() {
     for (line, secret) in [
         ("GET /v1?access_token=Abc123Def456 HTTP/1.1", "Abc123Def456"),
-        ("GET /v1?a=1&token=Abc123Def456 HTTP/1.1", "Abc123Def456"),
+        (
+            "GET /v1?a=1&access_token=Abc123Def456 HTTP/1.1",
+            "Abc123Def456",
+        ),
         ("GET /v1?api_key=Abc123Def456 HTTP/1.1", "Abc123Def456"),
         ("GET /v1?apiKey=Abc123Def456 HTTP/1.1", "Abc123Def456"),
         ("GET /v1?x-api-key=Abc123Def456 HTTP/1.1", "Abc123Def456"),
@@ -378,4 +383,35 @@ fn a_one_word_sql_placeholder_is_no_password() {
         !out.contains("S3cretPw!") && out.contains("[REDACTED-"),
         "{out}"
     );
+}
+#[test]
+fn known_secret_policy_token_labels_need_credential_context() {
+    for key in [
+        "token",
+        "page_token",
+        "nextToken",
+        "sync_token",
+        "continuationToken",
+        "syntaxToken",
+        "csrf_token",
+    ] {
+        for form in [ValueForm::Code, ValueForm::Config] {
+            let text = format!("const {key} = \"nextPageCursor123\";");
+            assert!(secret_spans_in(&text, form).is_empty(), "{text}");
+        }
+    }
+    for key in [
+        "access_token",
+        "refreshToken",
+        "auth_token",
+        "id_token",
+        "session_token",
+        "bearer_token",
+        "apiKey",
+    ] {
+        let text = format!("{key} = \"abc123xyz9\"");
+        value_replaced(&text, "abc123xyz9");
+    }
+    let known = format!("const page_token = \"ghp_{}\";", "A".repeat(36));
+    assert!(!secret_spans(&known).is_empty());
 }

@@ -212,7 +212,20 @@ pub(super) fn render_match_page(
     // The coverage cuts are the scan's: each page names them; page 1 and
     // the last page, which no next page explains, add the notes.
     let incomplete = mark_coverage_cuts(&mut out, scan, &grouped, first_page || !more);
-    let empty = groups.is_empty() && !more && !incomplete;
+    // No row and nothing left to read: empty, a partial scan too when it
+    // read some file (its reasons say what it missed); a scan its time cut
+    // reads on. A scope whose files went unread states no count of what it
+    // never searched.
+    let searched = grouped.parsed_files > 0 || grouped.scanned_files > 0;
+    let none_left = groups.is_empty() && !more && !budget_cut(scan);
+    if none_left
+        && incomplete
+        && !searched
+        && let Some(data) = out.as_object_mut()
+    {
+        data.shift_remove("matchCount");
+    }
+    let empty = none_left && (searched || !incomplete);
     if empty {
         out["status"] = json!("empty");
         // An empty row is its empty list and what the scan covered
@@ -247,10 +260,7 @@ pub(super) fn render_match_page(
             resume: scan.scan_resume,
             pin: &pin,
         },
-        match page.next_row {
-            Some(row) => Some(super::query::Move::Row(row)),
-            None => more.then(|| super::query::Move::Page(u64::from(q.page()) + 1)),
-        },
+        page.next_row.map(super::query::Move::Row),
         snapshot,
     )?;
     // After the page leads, which replace the calls.
@@ -307,9 +317,12 @@ fn mark_coverage_cuts(out: &mut Value, scan: &Scan, grouped: &Grouped, stated: b
         || grouped.skipped_files > 0
         || scan.walk_errors.skipped > 0;
     let recovered = grouped.recovered.count > 0 || grouped.recovered_bodies.count > 0;
-    let incomplete = budget_cut(scan) || skipped || recovered || grouped.unevaluated_files > 0;
     let unproven = octocode_tools_shared::test_code::unread_note(&scan.test_code_unread);
-    let incomplete = incomplete || unproven.is_some();
+    let incomplete = budget_cut(scan)
+        || skipped
+        || recovered
+        || grouped.unevaluated_files > 0
+        || unproven.is_some();
     if let Some(note) = unproven {
         let notes = if stated { vec![note] } else { Vec::new() };
         octocode_runtime_base::response::paging::mark_partial(
@@ -558,7 +571,7 @@ impl Census {
         octocode_engine::json_size::utf16_units(&census).unwrap_or(0)
     }
 
-    /// Page `q.page()` of `grouped`'s files (the file views), page 1 charged
+    /// The file views' page from `q`'s row offset, a window's first page charged
     /// this census. A set that fills more than one page names its size on
     /// page 1 (the response window and `limit` decide, as they cut every
     /// page): that note is charged too, its page count written at its
@@ -572,7 +585,8 @@ impl Census {
         grouped: &Grouped,
         (budget, start): (usize, WindowStart),
     ) -> StreamPage {
-        let cut = |census| super::stream::file_page(q, &grouped.groups, (budget, census));
+        let cut =
+            |census| super::stream::file_page(q, &grouped.groups, (budget, census, start.before));
         let page = cut(self.chars(None));
         // A caller who set `limit` chose the page size: advice to read fewer
         // is noise; a window's pages count no final total, and the windows

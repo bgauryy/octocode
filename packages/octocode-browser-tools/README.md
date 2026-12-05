@@ -105,6 +105,12 @@ Fresh `open` launches enable `--enable-features=WebMCP`, surfacing tools from th
 
 ---
 
+A host that owns browser cleanup across several MCP connections can start the server with
+`--mcp --browser-lifetime=host`. Disconnect and shutdown still stop engine children and warm
+workers, but leave Chrome available for the next connection. The host must call `cleanup`
+when its work ends. Without this option (`--browser-lifetime=server`), the server cleans up
+the isolated browsers it launched when it shuts down. Explicit `cleanup` works in either mode.
+
 ## Unified 15-tool surface
 
 | Family | Tools | Purpose |

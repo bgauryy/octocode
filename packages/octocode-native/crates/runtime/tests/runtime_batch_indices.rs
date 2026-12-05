@@ -48,7 +48,12 @@ async fn tool_continuations_preserve_nonzero_indices_and_every_source_line() {
                         .as_str()
                         .expect("source content")
                         .lines()
-                        .map(|line| line.split_once('\t').expect("numbered source").1.to_owned()),
+                        .map(|line| {
+                            octocode_runtime_base::response::numbered::numbered_row(line)
+                                .expect("numbered source")
+                                .text
+                                .to_owned()
+                        }),
                 );
             }
             for call in row["data"]["next"]

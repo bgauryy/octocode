@@ -21,7 +21,7 @@ const QUERIES: Record<string, readonly [string, string, boolean]> = {
   records: [`${RECORD_SELECT} WHERE r.path=?1 AND ?2>0`, '[from]', false],
   delivery: ["SELECT CAST(d.message AS TEXT)||':'||d.recipient AS id,d.*,s.name AS recipientName FROM deliveries d JOIN sessions s ON s.id=d.recipient WHERE s.workspace=?1 AND ?2>0", 'recipient', true],
   dispatch: ["SELECT CAST(d.message AS TEXT)||':'||d.recipient AS id,d.message,d.recipient,s.name AS recipientName,d.transport,d.state,d.attemptedAt,d.submittedAt,d.error FROM dispatches d JOIN sessions s ON s.id=d.recipient WHERE s.workspace=?1 AND ?2>0", 'recipient', true],
-  document: ['SELECT d.id,d.name,a.[from] AS session,s.name AS agentName,a.timestamp AS at,a.data FROM documents d JOIN records a ON a.id=d.id JOIN sessions s ON s.id=a.[from] WHERE d.workspace=?1 AND s.workspace=?1 AND ?2>0', 'session', false],
+  document: ["SELECT a.id,a.key AS name,a.[from] AS session,s.name AS agentName,a.timestamp AS at,a.data FROM records a JOIN sessions s ON s.id=a.[from] WHERE a.type='document' AND a.path=?1 AND s.workspace=?1 AND ?2>0", 'session', false],
   attachment: ['SELECT a.session AS id,a.session,a.transport,a.updatedAt,s.name AS agentName FROM attachments a JOIN sessions s ON s.id=a.session WHERE s.workspace=?1 AND ?2>0', 'session', false],
   subscriptions: ["SELECT s.id,s.id AS session,s.name AS agentName,coalesce((SELECT json_group_array(topic) FROM subscriptions WHERE session=s.id),'[]') AS topics FROM sessions s WHERE s.workspace=?1 AND ?2>0", 'session', false],
 };

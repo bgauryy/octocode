@@ -35,9 +35,9 @@ static CONFIG: std::sync::LazyLock<ConfigOutput> = std::sync::LazyLock::new(|| {
 });
 
 /// A reader that only judges: a `content` row reads no source.
-pub(super) struct Judging {
-    pub(super) evaluator: Evaluator,
-    pub(super) handle: tokio::runtime::Handle,
+pub(in crate::clasify) struct Judging {
+    pub(in crate::clasify) evaluator: Evaluator,
+    pub(in crate::clasify) handle: tokio::runtime::Handle,
 }
 
 impl SourceReader for Judging {

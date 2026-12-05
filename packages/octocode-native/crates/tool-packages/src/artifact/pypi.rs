@@ -2,7 +2,7 @@
 //! project's license and requirements, and the upstream release tag.
 use super::http::{JSON, RegistryClient};
 use super::util::{
-    date_prefix, github_slug, object_for, parse_url, repository_url, required, safe_url, string,
+    github_slug, object_for, parse_url, release_time, repository_url, required, safe_url, string,
 };
 use super::versions::VersionSpec;
 use super::{Advisory, ArtifactError, ArtifactItem, ArtifactProviderPage};
@@ -64,7 +64,7 @@ pub(crate) async fn pypi(
         .get("urls")
         .and_then(Value::as_array)
         .and_then(|files| files.first())
-        .and_then(|file| date_prefix(file.get("upload_time_iso_8601")));
+        .and_then(|file| release_time(file.get("upload_time_iso_8601")));
     artifact.yanked = (info.get("yanked") == Some(&Value::Bool(true))).then_some(true);
     artifact.yanked_reason = artifact.yanked.and(string(info.get("yanked_reason")));
     // PyPI states these for the release this document describes; `[]` lists none.

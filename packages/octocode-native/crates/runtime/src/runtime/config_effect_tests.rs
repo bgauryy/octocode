@@ -202,11 +202,9 @@ async fn redact_uuid_masks_uuids_in_local_rows() {
 }
 
 /// A GitHub read of a credential-named file follows the local rule: refused
-/// with `pathPolicyDenied` before any request by default; `security.
-/// credentialFiles: allow` opens it with its values redacted and nothing of
-/// it written under the home. A sensitive directory never opens.
+/// with `pathPolicyDenied` before any request. No credential text reaches disk.
 #[tokio::test]
-async fn credential_files_setting_governs_github_file_reads() {
+async fn credential_files_are_denied_before_github_reads() {
     use base64::Engine as _;
     let server = MockServer::builder().start().await;
     let sha = "2222222222222222222222222222222222222222";
@@ -225,11 +223,8 @@ async fn credential_files_setting_governs_github_file_reads() {
     let home = tempfile::tempdir().expect("home");
     let cwd = tempfile::tempdir().expect("cwd");
     let api = format!("{}/api/v3", server.uri());
-    let read = |allow: bool, file: &'static str| {
-        let mut rc = json!({"github":{"apiUrl":api}});
-        if allow {
-            rc["security"] = json_fixture(r#"{"credentialFiles": "allow"}"#);
-        }
+    let read = |file: &'static str| {
+        let rc = json!({"github":{"apiUrl":api}});
         let runtime = runtime(home.path(), cwd.path(), &rc);
         async move {
             let outcome = call(
@@ -242,7 +237,7 @@ async fn credential_files_setting_governs_github_file_reads() {
         }
     };
     for file in [".env", ".ssh/id_rsa"] {
-        let refused = read(false, file).await;
+        let refused = read(file).await;
         assert_eq!(refused["errorCode"], "pathPolicyDenied", "{refused}");
         assert!(
             refused
@@ -262,24 +257,10 @@ async fn credential_files_setting_governs_github_file_reads() {
         0,
         "refused before any request"
     );
-    let opened = read(true, ".env").await;
-    let shown = opened.to_string();
-    // A dotenv file is a known credential store: every value goes, each name
-    // stays.
-    assert!(shown.contains("needle_line="), "{opened}");
-    for (what, secret) in [
-        ("the TOKEN value", token.as_str()),
-        ("the DB_PASS value", "CowSaysMoo"),
-    ] {
-        assert!(!shown.contains(secret), "{what} leaked: {opened}");
-    }
-    assert!(shown.contains("DB_PASS="), "{opened}");
-    let still = read(true, ".ssh/id_rsa").await;
-    assert_eq!(still["errorCode"], "pathPolicyDenied", "{still}");
     let on_disk = walkdir_text(home.path());
     assert!(
         !on_disk.contains("needle_line="),
-        "an opened credential file is kept in memory only"
+        "a denied credential file leaves no content on disk"
     );
 }
 
@@ -406,11 +387,9 @@ fn fetched_code_roots_stay_light_load_roots_when_trusted() {
     }
 }
 
-/// `security.credentialFiles: allow` opens credential-named files to local
-/// reads and searches, with secret values still redacted, and keeps saved work
-/// off disk. Graphs and classifier reads never read them.
+/// Local reads, searches and graph builds all enforce the credential denylist.
 #[tokio::test]
-async fn credential_files_setting_opens_local_reads_only() {
+async fn credential_files_are_denied_by_local_read_search_and_graph() {
     let home = tempfile::tempdir().expect("home");
     let cwd = tempfile::tempdir().expect("cwd");
     let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
@@ -444,12 +423,12 @@ async fn credential_files_setting_opens_local_reads_only() {
             )
         }
     };
-    let (fetched, found, _) = run(json_fixture(r#"{}"#)).await;
+    let (fetched, found, built) = run(json_fixture(r#"{}"#)).await;
     assert_eq!(
         fetched["data"]["errorCode"], "pathPolicyDenied",
         "{fetched}"
     );
-    // Withheld by default: an empty row with no files, the credential file
+    // Withheld unconditionally: an empty row with no files, the credential file
     // disclosed in skippedPaths.
     assert_eq!(found["status"], "empty", "{found}");
     assert_eq!(found["data"]["files"], json!([]), "{found}");
@@ -458,20 +437,6 @@ async fn credential_files_setting_opens_local_reads_only() {
         "{found}"
     );
 
-    let (fetched, found, built) = run(json_fixture(
-        r#"{
-            "security": {"credentialFiles": "allow"}
-        }"#,
-    ))
-    .await;
-    let content = fetched["data"]["content"].as_str().unwrap_or_default();
-    // A dotenv file's every value goes; its names stay.
-    assert!(content.contains("needle=[REDACTED-"), "{fetched}");
-    assert!(
-        !content.contains(&token),
-        "the value stays redacted: {fetched}"
-    );
-    assert_eq!(found["data"]["matchCount"], 1, "{found}");
     assert_eq!(
         built["data"]["diagnostics"]["path-policy-withheld"], 1,
         "a graph never reads them: {built}"
@@ -506,7 +471,9 @@ async fn minify_default_states_the_view_of_local_reads_that_leave_it_out() {
     assert!(off.get("minified").is_none(), "{off}");
     assert_eq!(
         off["content"],
-        json!("1\t// TODO: tidy\n2\tfn add(a: i32, b: i32) -> i32 {\n3\t    a + b\n4\t}\n"),
+        json!(octocode_runtime_base::response::numbered::fixture_rows(
+            "1\t// TODO: tidy\n2\tfn add(a: i32, b: i32) -> i32 {\n3\t    a + b\n4\t}\n"
+        )),
         "{off}"
     );
     let stated = read(true, json!({"path": "lib.rs", "view": "content"})).await;

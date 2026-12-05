@@ -5,7 +5,11 @@ use serde_json::{Value, json};
 mod requests;
 mod units;
 
-pub use units::{Plan, Spend, Unit, UnitAnswers, UnitCall};
+pub(crate) use requests::LINES;
+pub use units::{Plan, Spend, Unit, UnitAnswers, UnitCall, unit_ask_bytes};
+
+/// Whole units one packed request holds at most ([`requests::GROUP_UNITS`]).
+pub const PACKED_UNITS: usize = requests::GROUP_UNITS;
 
 fn template() -> Option<&'static Value> {
     octocode_runtime_base::contracts::parsed_contract()

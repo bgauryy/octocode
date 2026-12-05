@@ -83,7 +83,7 @@ async fn a_rejected_credential_stops_the_rest_of_a_matrix_until_the_memo_expires
     let errors = futures_util::future::join_all(sends).await;
     assert!(errors.iter().all(|result| matches!(
         result,
-        Err(error) if error.code == ErrorCode::ClassificationProviderError
+        Err(error) if error.code == ErrorCode::InvalidClassificationConfiguration
     )));
     let sent = server.received_requests().await.expect("requests").len();
     assert!(

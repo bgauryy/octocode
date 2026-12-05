@@ -3,14 +3,13 @@
 use super::emit::{Held, answered_cell, attach_continuations, emit, terminal_saved};
 use super::{Budget, Outcome, Runtime, Session, error_value, token};
 use crate::judgment::stats::ClassificationUsage;
-use crate::judgment::{ClassificationError, EvaluationInput, QuestionOutcomes, RequestCap};
+use crate::judgment::{ClassificationError, QuestionOutcomes, RequestCap};
 use crate::source_capture::SourceReader;
-use futures_util::{StreamExt as _, stream};
 use octocode_contract_types::{
     ClasifyChannel, ClasifyQuery, ClasifyQuerySectionsAssessment,
     ClasifyQuerySectionsAssessmentOperation, ClasifyView, ErrorCode,
 };
-use octocode_providers::classification::gate::{GateLease, call_cap};
+use octocode_providers::classification::gate::GateLease;
 use octocode_runtime_base::execution::ExecutionContext;
 use octocode_runtime_base::response::result::{Continuation, insert_next};
 use serde_json::json;
@@ -210,29 +209,44 @@ pub(super) fn assess_and_save(
     Ok(Outcome { output })
 }
 
-/// One admitted unit's evaluation: its scoped state and its pending
-/// questions.
+/// One admitted section's evaluation: the state it is sent as alone (scoped
+/// to its target, with the plan's context), the unit it is packed as beside
+/// other sections, and its pending questions (their indices and the
+/// questions).
 pub(super) struct Input {
     state: serde_json::Value,
+    packed: serde_json::Value,
+    pending: Vec<usize>,
     questions: Vec<serde_json::Value>,
 }
 
-impl Input {
-    /// The evaluation it is sent as, counted against `cap`.
-    pub(super) fn evaluation<'a>(
-        &'a self,
-        session: &Session,
-        cap: Option<&'a RequestCap>,
-    ) -> EvaluationInput<'a> {
-        EvaluationInput {
-            state: &self.state,
-            questions: &self.questions,
-            assets: None,
-            long_context: session.long_context,
-            companions: 0,
-            cap,
-        }
+/// A section as one unit of a packed request: its target's lines and text,
+/// and its supporting context (each entry's lines and text), which the
+/// packed request's scope reads as background.
+fn packed(state: &serde_json::Value) -> serde_json::Value {
+    let lines = |range: &serde_json::Value| {
+        let lines = &range["lines"];
+        format!(
+            "{}-{}",
+            lines["startLine"].as_u64().unwrap_or_default(),
+            lines["endLine"].as_u64().unwrap_or_default()
+        )
+    };
+    let target = &state["target"];
+    let mut unit = json!({
+        crate::selection::judge::LINES: lines(&target["range"]),
+        "text": target["text"],
+    });
+    if let Some(context) = state["context"]
+        .as_array()
+        .filter(|context| !context.is_empty())
+    {
+        unit["context"] = context
+            .iter()
+            .map(|entry| json!({crate::selection::judge::LINES: lines(&entry["range"]), "text": entry["text"]}))
+            .collect();
     }
+    unit
 }
 
 /// Every admitted unit's evaluation of its `pending` questions.
@@ -244,21 +258,84 @@ pub(super) fn inputs(
     admitted
         .iter()
         .zip(pending)
-        .map(|(&[resource, unit], pending)| Input {
-            state: super::super::rows::scoped(super::super::rows::contextual_state(
-                &session.resources[resource].units[unit].state,
-                session.context.as_deref(),
-            )),
-            questions: pending
-                .iter()
-                .map(|&index| session.questions[&session.keys[index]].clone())
-                .collect(),
+        .map(|(&[resource, unit], pending)| {
+            let state = &session.resources[resource].units[unit].state;
+            Input {
+                state: super::super::rows::scoped(super::super::rows::contextual_state(
+                    state,
+                    session.context.as_deref(),
+                )),
+                packed: packed(state),
+                pending: pending.clone(),
+                questions: pending
+                    .iter()
+                    .map(|&index| session.questions[&session.keys[index]].clone())
+                    .collect(),
+            }
         })
         .collect()
 }
 
-/// Every input judged concurrently under the call's budget and gate, its
-/// sends counted against `cap`; the answers come in input order.
+/// The inputs that share their pending questions, in input order: each
+/// group is one packed call ([`crate::selection::judge::UnitCall`]).
+fn groups(inputs: &[Input]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (at, input) in inputs.iter().enumerate() {
+        match groups
+            .iter_mut()
+            .find(|group| inputs[group[0]].pending == input.pending)
+        {
+            Some(group) => group.push(at),
+            None => groups.push(vec![at]),
+        }
+    }
+    groups
+}
+
+/// The packed call over the inputs `group` holds, counted against `cap`.
+fn packed_call<'a>(
+    session: &'a Session,
+    inputs: &'a [Input],
+    sent: &'a [Option<crate::selection::judge::Unit<'a>>],
+    group: &[usize],
+    cap: Option<&'a RequestCap>,
+) -> crate::selection::judge::UnitCall<'a> {
+    crate::selection::judge::UnitCall {
+        units: sent,
+        questions: &inputs[group[0]].questions,
+        context: session.context.as_deref(),
+        model: session.model.as_deref(),
+        long_context: match session.long_context {
+            crate::judgment::LongContext::Always => Some(true),
+            crate::judgment::LongContext::Never => Some(false),
+            crate::judgment::LongContext::OnRefusal => None,
+        },
+        cap,
+        isolate: false,
+    }
+}
+
+/// The units of `group` as a packed call sends them.
+fn sent<'a>(
+    inputs: &'a [Input],
+    group: &[usize],
+) -> Vec<Option<crate::selection::judge::Unit<'a>>> {
+    group
+        .iter()
+        .map(|&at| {
+            Some(crate::selection::judge::Unit {
+                state: &inputs[at].packed,
+                alone: inputs[at].state.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Every input judged, the sections that share their pending questions
+/// packed into as few requests as the provider's windows take (one for a
+/// batch that fits them), under the call's budget and gate, each send
+/// counted against `cap`; the answers come in input order. A group's spend
+/// is its first section's, so the batch counts every request once.
 pub(super) fn judge_units(
     session: &Session,
     inputs: &[Input],
@@ -268,30 +345,72 @@ pub(super) fn judge_units(
     cap: Option<&RequestCap>,
 ) -> Vec<QuestionOutcomes> {
     let evaluator = dispatcher.evaluator();
-    let mut results = dispatcher.handle().block_on(
-        stream::iter(inputs.iter().enumerate())
-            .map(|(position, input)| async move {
-                // One request's time starts when it runs; the call's
-                // deadline bounds them all.
-                let budget = evaluator.budget(
-                    octocode_runtime_base::execution::cancel::deadline_of(context),
-                    context.cancellation.clone(),
-                );
-                let result = evaluator
-                    .evaluate_questions(
-                        input.evaluation(session, cap),
-                        session.model.as_deref(),
-                        &budget,
-                        gate,
-                    )
-                    .await;
-                (position, result)
-            })
-            .buffer_unordered(call_cap(evaluator.max_concurrency))
-            .collect::<Vec<_>>(),
-    );
-    results.sort_unstable_by_key(|(position, _)| *position);
-    results.into_iter().map(|(_, result)| result).collect()
+    let evaluations = crate::judgment::shared::Evaluations::default();
+    let mut results: Vec<Option<QuestionOutcomes>> = inputs.iter().map(|_| None).collect();
+    for group in groups(inputs) {
+        let units = sent(inputs, &group);
+        let call = packed_call(session, inputs, &units, &group, cap);
+        let answered =
+            dispatcher
+                .handle()
+                .block_on(evaluator.judge_units(&call, &evaluations, gate, context));
+        let model = answered.model.clone().unwrap_or_default();
+        let sum = |count: fn(&crate::selection::judge::Spend) -> u64| {
+            answered
+                .spends
+                .iter()
+                .map(count)
+                .fold(0_u64, u64::saturating_add)
+        };
+        let spend = crate::judgment::Judged {
+            answers: Vec::new(),
+            model: model.clone(),
+            input_tokens: sum(|spend| spend.input_tokens),
+            output_tokens: sum(|spend| spend.output_tokens),
+            provider_calls: sum(|spend| spend.calls),
+            known_usage_calls: answered
+                .spends
+                .iter()
+                .filter(|spend| spend.input_tokens > 0)
+                .map(|spend| spend.calls)
+                .fold(0_u64, u64::saturating_add),
+            long_context_retry: None,
+        };
+        let models = answered
+            .model
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        let count = inputs[group[0]].questions.len();
+        for (position, (&at, answers)) in group.iter().zip(answered.answers).enumerate() {
+            let answers = answers.unwrap_or_else(|| {
+                (0..count)
+                    .map(|_| {
+                        Err(ClassificationError::invalid_response(
+                            "The section was not sent.",
+                        ))
+                    })
+                    .collect()
+            });
+            let complete = if position == 0 {
+                spend.clone()
+            } else {
+                crate::judgment::Judged {
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    provider_calls: 0,
+                    known_usage_calls: 0,
+                    ..spend.clone()
+                }
+            };
+            results[at] = Some(QuestionOutcomes {
+                answers,
+                complete: Ok(complete),
+                models: models.clone(),
+            });
+        }
+    }
+    results.into_iter().flatten().collect()
 }
 
 /// Every unit with a question still pending, as `[resource, unit]`, in plan
@@ -312,46 +431,36 @@ pub(super) fn pending(session: &Session) -> Vec<[usize; 2]> {
         .collect()
 }
 
-fn sends_for_inputs(
+/// The requests the packed calls over `built` send first, and every request
+/// their refusals, splits and re-asks can add, with their price.
+fn packed_plan(
     session: &Session,
     built: &[Input],
     dispatcher: &dyn SourceReader,
-) -> Vec<crate::judgment::Sends> {
+) -> super::super::admission::Plan {
     let evaluator = dispatcher.evaluator();
-    if built.len() <= 4 {
-        built
-            .iter()
-            .map(|input| evaluator.sends(input.evaluation(session, None), session.model.as_deref()))
-            .collect()
-    } else {
-        let cpu = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
-        let width = call_cap(evaluator.max_concurrency).max(cpu.min(8));
-        let refs: Vec<&Input> = built.iter().collect();
-        super::super::evaluate::each(refs, width, |input| {
-            evaluator.sends(input.evaluation(session, None), session.model.as_deref())
-        })
-    }
-}
-
-fn sum_plan(sends: &[crate::judgment::Sends]) -> super::super::admission::Plan {
-    let (first, at_most) = sends.iter().fold((0_u64, 0_u64), |(first, at_most), one| {
-        (
-            first.saturating_add(one.first),
-            at_most.saturating_add(one.at_most),
-        )
-    });
-    super::super::admission::Plan {
-        first,
-        at_most,
+    let mut plan = super::super::admission::Plan {
+        first: 0,
+        at_most: 0,
         bounded: true,
-        units: sends.len(),
+        units: built.len(),
         tokens: 0,
         window: None,
+    };
+    for group in groups(built) {
+        let units = sent(built, &group);
+        let one = evaluator.plan_units(&packed_call(session, built, &units, &group, None));
+        plan.first = plan
+            .first
+            .saturating_add(u64::try_from(one.requests).unwrap_or(u64::MAX));
+        plan.at_most = plan.at_most.saturating_add(one.requests_at_most);
+        plan.tokens = plan.tokens.saturating_add(one.input_tokens_at_most);
     }
+    plan
 }
 
-/// The requests judging `units` (their pending questions) sends: each
-/// one's first round, and every request its refusals can add.
+/// The requests judging `units` (their pending questions) sends: the packed
+/// first round, and every request its refusals can add.
 pub(super) fn plan_of(
     session: &Session,
     units: &[[usize; 2]],
@@ -361,9 +470,7 @@ pub(super) fn plan_of(
         .iter()
         .map(|&[resource, unit]| pending_of(&session.resources[resource].units[unit]))
         .collect::<Vec<_>>();
-    let built = inputs(session, units, &pending);
-    let sends = sends_for_inputs(session, &built, dispatcher);
-    sum_plan(&sends)
+    packed_plan(session, &inputs(session, units, &pending), dispatcher)
 }
 
 /// The questions of `unit` still pending, in question order.
@@ -385,9 +492,9 @@ type AdmittedBatch = (
 
 /// The units this batch assesses, as `[resource, unit]`, in plan order
 /// while the shared budget admits them and, with `maxRequests`, while their
-/// first round fits it (the first always does: a section is one request);
-/// and whether a sibling's admissions deferred the whole batch. What a
-/// batch does not take, the next takes.
+/// packed first round fits it (the first always does); and whether a
+/// sibling's admissions deferred the whole batch. What a batch does not
+/// take, the next takes.
 fn admit_units(
     session: &Session,
     shared: &Budget,
@@ -396,66 +503,54 @@ fn admit_units(
 ) -> AdmittedBatch {
     let all_pending = pending(session);
     if all_pending.is_empty() {
-        return (Vec::new(), Vec::new(), Vec::new(), sum_plan(&[]), false);
+        return (
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            packed_plan(session, &[], dispatcher),
+            false,
+        );
     }
-    let evaluator = dispatcher.evaluator();
     let mut admitted = Vec::new();
-    let mut admitted_pending = Vec::new();
-    let mut admitted_inputs = Vec::new();
-    let mut admitted_sends = Vec::new();
-    let mut first = 0_u64;
     let mut deferred_by_sibling = false;
-
     for at in all_pending {
-        let unit_ref = &session.resources[at[0]].units[at[1]];
-        let unit_pending = pending_of(unit_ref);
-        let unit_input = Input {
-            state: super::super::rows::scoped(super::super::rows::contextual_state(
-                &unit_ref.state,
-                session.context.as_deref(),
-            )),
-            questions: unit_pending
-                .iter()
-                .map(|&index| session.questions[&session.keys[index]].clone())
-                .collect(),
-        };
-        let unit_sends = if session.max_requests.is_some() {
-            let one = evaluator.sends(
-                unit_input.evaluation(session, None),
-                session.model.as_deref(),
-            );
-            if let Some(max) = session.max_requests {
-                if !admitted.is_empty() && first.saturating_add(one.first) > max {
-                    break;
-                }
-                first = first.saturating_add(one.first);
-            }
-            Some(one)
-        } else {
-            None
-        };
-        if !shared.admit(unit_ref.chars, whole) {
+        let unit = &session.resources[at[0]].units[at[1]];
+        if !shared.admit(unit.chars, whole) {
             deferred_by_sibling = admitted.is_empty() && shared.has_admissions();
             break;
         }
         admitted.push(at);
-        admitted_pending.push(unit_pending);
-        admitted_inputs.push(unit_input);
-        if let Some(one) = unit_sends {
-            admitted_sends.push(one);
+    }
+    let pending_of_all = |units: &[[usize; 2]]| {
+        units
+            .iter()
+            .map(|&[resource, unit]| pending_of(&session.resources[resource].units[unit]))
+            .collect::<Vec<_>>()
+    };
+    // With `maxRequests`, the longest prefix whose packed first round fits
+    // it (a longer prefix never sends fewer requests first); the rest wait
+    // for the next batch.
+    let mut take = admitted.len();
+    if let Some(max) = session.max_requests {
+        let fits = |count: usize| plan_of(session, &admitted[..count], dispatcher).first <= max;
+        if !fits(take) {
+            let (mut low, mut high) = (1, take);
+            while low + 1 < high {
+                let middle = low + (high - low) / 2;
+                if fits(middle) {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            take = low;
         }
     }
-    if admitted_sends.len() != admitted_inputs.len() {
-        admitted_sends = sends_for_inputs(session, &admitted_inputs, dispatcher);
-    }
-    let plan = sum_plan(&admitted_sends);
-    (
-        admitted,
-        admitted_pending,
-        admitted_inputs,
-        plan,
-        deferred_by_sibling,
-    )
+    let admitted = admitted.get(..take).unwrap_or_default().to_vec();
+    let pending = pending_of_all(&admitted);
+    let built = inputs(session, &admitted, &pending);
+    let plan = packed_plan(session, &built, dispatcher);
+    (admitted, pending, built, plan, deferred_by_sibling)
 }
 
 /// Apply each admitted unit's answers, in admitted order, to its pending
@@ -523,3 +618,7 @@ pub(super) fn apply_results(
 #[cfg(test)]
 #[path = "assess/retry_tests.rs"]
 mod retry_tests;
+
+#[cfg(test)]
+#[path = "assess/pack_tests.rs"]
+mod pack_tests;

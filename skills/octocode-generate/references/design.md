@@ -1,12 +1,12 @@
-Load after PRD validation establishes what is being built, for whom and on which platform, whenever the project has a visual interface. Return here during implementation and before hand-over. For a CLI, API or library without a visual UI, keep its interaction/API design and skip this workflow.
+Load after PRD validation establishes what is being built, for whom and on which platform, for graphical web/native interfaces. Return during implementation and before hand-over. A CLI/TUI uses [terminal design and checks](terminal-quality.md); an API/library keeps its interface design in the PRD.
 
 # Design from the product
 
 ## Understand before choosing a look
 
-Derive the brief in `design.md` from PRD features and checks: audience, primary task, content/data, platform and input methods, frequency of use, brand constraints, and success. Classify each surface by its job: a landing page helps someone decide, a workspace helps them perform tasks, and a reading view helps them understand. One product may need different layouts for each.
+Derive the design from PRD features and checks: audience, task, content/data, input methods, frequency, brand and success. Keep it in Proposed design or split out `design.md` by [document depth](requirements.md#choose-document-depth). Classify each surface by its job: deciding, doing or reading; one product may need different layouts for each.
 
-Trace the critical journeys with the [flow checkpoints](flow-checkpoints.md). For web delivery, navigation, forms, discovery and rendering performance, apply [web quality](web-quality.md); for reactive behavior and freshness, apply [state and caching](state-and-caching.md). Visual choices must support those decisions.
+Trace the PRD's critical journeys. For web delivery, navigation, forms, discovery and rendering performance, apply [web quality](web-quality.md); for reactive behavior and freshness, apply [state and caching](state-and-caching.md). Visual choices must support those decisions.
 
 Read the supplied mocks, brand assets and any existing design system first. Record what they fix and what remains open. Ask only for missing information that changes the direction; otherwise choose a reasonable default and label it `assumed`. A UI kit supplies implementation primitives; its default theme is not a product design brief.
 
@@ -21,7 +21,7 @@ Unavailable or gated source: record what could not be inspected, use an accessib
 
 ## Make the direction buildable
 
-Fill the [design template](../assets/design.md) with decisions, values and checks:
+Specify the relevant rows below in the PRD. Use the [design template](../assets/design.md) when detail warrants a separate document; do not fill irrelevant sections:
 
 | Area | Specify |
 |---|---|
@@ -37,7 +37,7 @@ Include the direction, representative layout and visual acceptance checks in the
 
 ## Review the rendered UI
 
-Use the host's browser, simulator or preview tools; the Octocode browser skill when installed covers live Chrome. Inspect the actual render against `design.md`, and save review evidence in `context/` with the screen, viewport/device, state and finding. Fix observed problems and recheck the affected screens.
+Use the host's browser, simulator or preview tools; the Octocode browser skill when installed covers live Chrome. Inspect the actual render against the approved design, and save evidence in `context/` with screen, viewport/device, state and finding. Fix observed problems and recheck affected screens.
 
 | Check | Evidence to collect |
 |---|---|

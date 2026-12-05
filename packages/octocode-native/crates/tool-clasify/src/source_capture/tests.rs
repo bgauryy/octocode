@@ -66,52 +66,16 @@ fn a_reader_that_repeats_a_page_fails_without_looping() {
 }
 
 #[test]
-fn a_withheld_github_source_is_refused_and_names_only_a_route_the_policy_opens() {
-    let policy = |allow: bool| {
-        let root = tempfile::tempdir().expect("root");
-        PathPolicy::new(octocode_runtime_base::policy::path::PathPolicyConfig {
-            workspace_root: Some(root.path().to_path_buf()),
-            allow_credential_files: allow,
-            ..Default::default()
-        })
-        .expect("policy")
-    };
-    let env = json_fixture(r#"{"owner": "o", "repo": "r", "path": ".env"}"#);
-    let ssh = json_fixture(
-        r#"{
-            "owner": "o",
-            "repo": "r",
-            "path": "a/.ssh/config",
-            "ref": "main"
-        }"#,
-    );
-    for allow in [false, true] {
-        let reads = policy(allow);
-        // A sensitive directory opens to no read: no lead, and the hint says so.
-        let error = withheld_github_source(&ssh, &reads).expect("withheld");
+fn a_withheld_github_source_has_no_bypass_route() {
+    let reads = PathPolicy::new(Default::default()).expect("policy");
+    for path in [".env", ".env.example", "credentials.json", "a/.ssh/config"] {
+        let query = json!({"owner":"o","repo":"r","path":path});
+        let error = withheld_github_source(&query, &reads).expect("withheld");
         assert_eq!(error.code, ErrorCode::PathPolicyDenied);
-        assert!(error.leads.is_empty(), "{:?}", error.leads);
-        assert!(
-            error.hints.join(" ").contains("No read returns it"),
-            "{:?}",
-            error.hints
-        );
-        // A credential name: classification refuses it under both settings;
-        // the plain read is the route only where the user's policy opens it.
-        let error = withheld_github_source(&env, &reads).expect("withheld");
-        assert_eq!(error.code, ErrorCode::PathPolicyDenied);
-        let hints = error.hints.join(" ");
-        if allow {
-            assert_eq!(error.leads.len(), 1, "{:?}", error.leads);
-            assert_eq!(error.leads[0].1["tool"], "ghGetFileContent");
-            assert!(hints.contains("redacted"), "{hints}");
-        } else {
-            assert!(error.leads.is_empty(), "{:?}", error.leads);
-            assert!(hints.contains("security.credentialFiles: allow"), "{hints}");
-        }
-        let normal = json_fixture(r#"{"owner": "o", "repo": "r", "path": "src/a.rs"}"#);
-        assert!(withheld_github_source(&normal, &reads).is_none());
+        assert!(error.leads.is_empty());
+        assert!(error.hints.join(" ").contains("No read returns it"));
     }
+    assert!(withheld_github_source(&json!({"path":"src/a.rs"}), &reads).is_none());
 }
 
 /// A fresh read reruns the capture in any later runtime: a GitHub read at the

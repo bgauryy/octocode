@@ -85,15 +85,20 @@ fn a_tool_without_a_line_format_prints_every_field_as_text() {
             ]
         }"#,
     );
+    // The content as published: its hits `N:`, its context `N-`.
+    let rows = |template: &str| octocode_runtime_base::response::numbered::fixture_rows(template);
+    let mut fetched = fetched;
+    fetched["results"][0]["data"]["content"] =
+        rows("1\t# Title\n2-\t\n3\tbody, with: colons").into();
     let lines = render(ToolId::LocalFetch, &fetched, &json!({}), None).expect("text");
     assert_eq!(
         lines.out,
         [
             "path: README.md",
             "content: |",
-            "1\t# Title",
-            "2\t",
-            "3\tbody, with: colons",
+            rows("1\t# Title").as_str(),
+            rows("2-\t").as_str(),
+            rows("3\tbody, with: colons").as_str(),
             "totalLines: 120",
             "matchedLines: 1, 3",
             "empty: \"\"",
@@ -400,6 +405,9 @@ fn a_value_ending_in_a_line_break_prints_no_trailing_blank_line() {
             ]
         }"#,
     );
+    let rows = |template: &str| octocode_runtime_base::response::numbered::fixture_rows(template);
+    let mut fetched = fetched;
+    fetched["results"][0]["data"]["content"] = rows("1\ta1\n2\ta2\n--\n5\ta5\n6\ta6\n").into();
     let lines = render(ToolId::LocalFetch, &fetched, &json!({}), None).expect("lines");
     assert!(
         !lines
@@ -409,7 +417,7 @@ fn a_value_ending_in_a_line_break_prints_no_trailing_blank_line() {
         "{:?}",
         lines.out
     );
-    assert!(lines.out.contains("6\ta6"), "{}", lines.out);
+    assert!(lines.out.contains(&rows("6\ta6")), "{}", lines.out);
 }
 
 #[test]

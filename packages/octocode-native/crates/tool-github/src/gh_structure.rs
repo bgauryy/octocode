@@ -292,6 +292,12 @@ struct Traversal {
     /// Listed entries `testCode` left out.
     #[serde(default)]
     test_code_excluded: usize,
+    /// Every folder's real entry count (each entry below it at every depth)
+    /// as read, before the filters cut the listing: what a folder states
+    /// ([`folder_counts`]) under `include`, `exclude` or `testCode`, never
+    /// the matches left inside it. `None`: nothing filtered the entries.
+    #[serde(skip)]
+    real_counts: Option<std::collections::HashMap<String, usize>>,
 }
 
 impl Traversal {
@@ -348,6 +354,14 @@ impl Scope {
     /// tree before the first file. An omitted entry stays named only when
     /// the globs keep its path too.
     fn select(&self, traversal: &mut Traversal) {
+        let filters = self.filter.is_some()
+            || self.exclude.is_some()
+            || self
+                .test_code
+                .is_some_and(|test_code| test_code != octocode_contract_types::TestCode::Include);
+        if filters {
+            traversal.real_counts = Some(real_counts(traversal));
+        }
         if let Some(filter) = &self.filter {
             let kept = |path: &str, is_dir: bool| filter.matches(self.below(path), is_dir);
             traversal
@@ -383,6 +397,18 @@ impl Scope {
                 .cmp(&parent(&right.path))
                 .then_with(|| left.path.cmp(&right.path))
         });
+    }
+
+    /// Whether the listing keeps `entry`, as [`Self::select`] judges it: the
+    /// `include` globs keep it, no `exclude` glob prunes it, and `testCode`
+    /// keeps its side.
+    fn keeps(&self, entry: &TreeEntry) -> bool {
+        let is_dir = entry.kind == EntryKind::Dir;
+        self.filter
+            .as_ref()
+            .is_none_or(|filter| filter.matches(self.below(&entry.path), is_dir))
+            && !self.pruned(&entry.path, is_dir)
+            && self.on_kept_side(&entry.path, is_dir)
     }
 
     /// Whether an `exclude` glob matches `path` (repo-relative) or a folder

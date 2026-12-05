@@ -58,7 +58,9 @@ fn malformed_row_in_mixed_batch_keeps_healthy_row_and_mcp_success_flag() {
                         "owner": "a",
                         "repo": "b",
                         "bytes": 0,
-                        "location": {"path": "/tmp/repo", "commitSha": "abc", "ref": "main"}
+                        "path": "/tmp/repo",
+                        "commitSha": "abc",
+                        "ref": "main"
                     }
                 }
             ]
@@ -71,10 +73,7 @@ fn malformed_row_in_mixed_batch_keeps_healthy_row_and_mcp_success_flag() {
         payload["results"][0]["data"]["errorCode"],
         "outputContractViolation"
     );
-    assert_eq!(
-        payload["results"][1]["data"]["location"]["commitSha"],
-        "abc"
-    );
+    assert_eq!(payload["results"][1]["data"]["commitSha"], "abc");
     assert!(
         result["content"][0]["text"]
             .as_str()

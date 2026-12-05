@@ -94,21 +94,12 @@ fn split_key_window_does_not_leak_through_sanitize_text() {
 }
 
 #[test]
-fn body_only_pem_window_does_not_leak_through_sanitize_text() {
+fn a_filename_does_not_identify_a_body_only_key() {
     let policy = ContentSecurity::new();
-    let key_body = "MIIEpQIBAAKCAQEA7Yn8xK2vJ9qLmN3pQrStUvWxYz0123456789AbCdEfGhIjKlMn";
-    let result = policy.sanitize_text(key_body, Some(Path::new("secrets/deploy-key.pem")));
-    assert!(result.has_secrets, "body-only PEM window must be flagged");
-    assert!(
-        !result.content.contains(key_body),
-        "key body leaked from a body-only search/read window: {}",
-        result.content
-    );
-    assert_eq!(
-        result.content.lines().count(),
-        key_body.lines().count(),
-        "redaction must preserve source-line mapping"
-    );
+    let body = "MIIEpQIBAAKCAQEA7Yn8xK2vJ9qLmN3pQrStUvWxYz0123456789AbCdEfGhIjKlMn";
+    let result = policy.sanitize_text(body, Some(Path::new("secrets/deploy-key.pem")));
+    assert!(!result.has_secrets);
+    assert_eq!(result.content, body);
 }
 
 #[test]
@@ -301,6 +292,20 @@ fn the_provider_reads_a_shown_source_as_it_was_shown() {
     }
 }
 
+#[test]
+fn captured_source_keys_pass_the_same_gate_as_values() {
+    let token = format!("ghp_{}", "x".repeat(36));
+    let mut state = serde_json::json!({
+        "source": {"path": "src/config.rs"},
+        "text": "const OPTIONS: &str = \"public\";",
+        (token.clone()): {"next": {"tool": token.clone()}},
+    });
+    ContentSecurity::new().sanitize_data(&mut state);
+    assert!(!state.to_string().contains(&token));
+    assert_eq!(state["text"], "const OPTIONS: &str = \"public\";");
+    assert_eq!(state.as_object().unwrap().len(), 3);
+}
+
 /// D6 (round 13): clasify's inline content reaches the provider judged as a
 /// read of text of no known file judges it: the provider's pass over the
 /// admitted evidence hides nothing a pathless read shows (`apiKey: null,`,
@@ -346,12 +351,12 @@ fn a_stored_leaf_is_judged_by_its_own_source_path() {
         ("password: letmein", Some("conf/app.yaml.bak"), "letmein"),
         ("password=letmein1", Some("app.properties"), "letmein1"),
         (
-            "https://raw.example/o/r/main/README.md?token=ABTH2BQWERTYUIOP",
+            "https://raw.example/o/r/main/README.md?access_token=ABTH2BQWERTYUIOP",
             Some("README.md"),
             "ABTH2BQWERTYUIOP",
         ),
         (
-            "fetch(\"/x?token=ABTH2BQWERTYUIOP\")",
+            "fetch(\"/x?access_token=ABTH2BQWERTYUIOP\")",
             None,
             "ABTH2BQWERTYUIOP",
         ),
@@ -410,32 +415,64 @@ fn an_unproven_row_is_judged_by_its_source_path() {
 }
 
 #[test]
-fn dotenv_backtick_and_unclosed_multiline_values_redact_fail_closed() {
-    use super::super::{ContentSecurity, row_shown_unchecked};
-    use std::path::Path;
+fn ordinary_multiline_values_stay_and_known_tokens_are_hidden() {
     let security = ContentSecurity::new();
+    let token = format!("ghp_{}", "a".repeat(36));
+    for quote in ['"', '\'', '`'] {
+        let source = format!("MESSAGE={quote}first line\n{token}\nlast line{quote}\nVISIBLE=1\n");
+        let hidden =
+            super::super::row_shown_unchecked(&security, &source, Some(Path::new(".env.example")));
+        assert!(!hidden.contains(&token));
+        for kept in ["first line", "last line", "VISIBLE=1"] {
+            assert!(hidden.contains(kept), "{hidden}");
+        }
+        assert_eq!(hidden.lines().count(), source.lines().count());
+    }
+}
 
-    let backtick = "CERT=`line-one\nsecret-line-two\nline-three`\nVISIBLE=1\n";
-    let hidden = row_shown_unchecked(&security, backtick, Some(Path::new(".env.example")));
-    assert!(!hidden.contains("line-one"), "{hidden}");
-    assert!(!hidden.contains("secret-line-two"), "{hidden}");
-    assert!(!hidden.contains("line-three"), "{hidden}");
-    assert_eq!(hidden.lines().count(), backtick.lines().count(), "{hidden}");
+#[test]
+fn known_secret_policy_keeps_ordinary_dotenv_values() {
+    let security = ContentSecurity::new();
+    let text = "PORT=3000\nNODE_ENV=development\nFEATURE_ENABLED=true\nPUBLIC_ORIGIN=https://example.com\nMESSAGE=\"hello\nworld\"\n";
+    for name in [".env", ".env.example", "service.env", ".env.local.bak"] {
+        let scanned = security.sanitize_text(text, Some(Path::new(name)));
+        assert_eq!(scanned.content, text, "{name}");
+        assert!(!scanned.has_secrets, "{name}");
+    }
+}
 
-    let unclosed = "SECRET=\"first-line\nsecond-line-without-equals\nthird-line-leaked\n";
-    let hidden_unclosed = row_shown_unchecked(&security, unclosed, Some(Path::new(".env.example")));
-    assert!(!hidden_unclosed.contains("first-line"), "{hidden_unclosed}");
-    assert!(
-        !hidden_unclosed.contains("second-line-without-equals"),
-        "{hidden_unclosed}"
-    );
-    assert!(
-        !hidden_unclosed.contains("third-line-leaked"),
-        "{hidden_unclosed}"
-    );
+#[test]
+fn known_secret_policy_keeps_public_key_material_regardless_of_filename() {
+    let security = ContentSecurity::new();
+    let body = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU2Nzg5YWJjZGVmZ2hpamts";
+    for text in [
+        body.to_owned(),
+        format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n"),
+    ] {
+        for name in [
+            "public.pem",
+            "public.key",
+            "public.p8",
+            "id_rsa",
+            "plain.txt",
+        ] {
+            let scanned = security.sanitize_text(&text, Some(Path::new(name)));
+            assert_eq!(scanned.content, text, "{name}");
+            assert_eq!(
+                security.sanitize_stored_leaf(&text, Some(name)),
+                None,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn known_secret_policy_unverified_rows_do_not_guess_from_base64() {
+    let security = ContentSecurity::new();
+    let text = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU2Nzg5YWJjZGVmZ2hpamts";
     assert_eq!(
-        hidden_unclosed.lines().count(),
-        unclosed.lines().count(),
-        "{hidden_unclosed}"
+        super::super::row_shown_unchecked(&security, text, Some(Path::new("data.txt"))),
+        text
     );
 }

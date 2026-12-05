@@ -75,7 +75,6 @@ async fn a_missing_path_is_classified_as_missing_and_located_from_its_parent_lis
             "",
             "/commits/HEAD",
             &format!("/git/trees/{SHA}:docs%2Fnope%2Fmissing"),
-            &format!("/git/trees/{SHA}:docs%2Fnope%2Fmissing"),
             &format!("/git/trees/{SHA}:docs%2Fnope"),
             &format!("/git/trees/{SHA}:docs"),
             "/contents/docs%2Fnope%2Fmissing",

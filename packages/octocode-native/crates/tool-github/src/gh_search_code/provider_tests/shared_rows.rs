@@ -2,7 +2,7 @@
 //! the largest rows list a run of their hits, state `matchCount`, and their
 //! `readHits` read lists the rest, so every row of the page is shown.
 use super::*;
-use octocode_runtime_base::response::numbered::SEPARATOR;
+use octocode_runtime_base::response::numbered::numbered_row;
 use octocode_runtime_base::response::read_share::published_chars;
 
 /// `a/b`'s search of `files` (each `(name, body)`) at [`SHA`].
@@ -50,8 +50,8 @@ pub(super) fn row<'a>(data: &'a serde_json::Value, name: &str) -> &'a serde_json
 fn line(entry: &serde_json::Value) -> u64 {
     entry
         .as_str()
-        .and_then(|entry| entry.split_once(SEPARATOR))
-        .and_then(|(number, _)| number.parse().ok())
+        .and_then(numbered_row)
+        .map(|row| row.line)
         .expect("a numbered entry")
 }
 
@@ -105,12 +105,16 @@ async fn the_largest_row_lists_a_run_and_reads_the_rest() {
             row(&whole.data, name)["matches"],
             "{name}"
         );
-        assert!(small.get("matchCount").is_none(), "{name}: listed whole");
+        assert!(small.get("matchedLines").is_none(), "{name}: listed whole");
     }
     let busy = row(data, "busy.rs");
     let listed = busy["matches"].as_array().expect("a run of hits");
     assert!(!listed.is_empty() && listed.len() < 120, "{busy}");
-    assert_eq!(busy["matchCount"], hits, "{busy}");
+    assert_eq!(
+        u64::try_from(super::cut_reads::hit_count(busy)).ok(),
+        Some(hits),
+        "{busy}"
+    );
     let read = &data["next"]["readHits"];
     let input = &read["input"]["queries"][0];
     assert_eq!(read["tool"], "ghGetFileContent", "{read}");
@@ -365,16 +369,16 @@ impl octocode_runtime_base::security::scan::ContentScan for Plain {
     }
 }
 
-/// Each `N<tab>text` hit line `entries` (a row's `matches`) states that
+/// Each numbered hit line `entries` (a row's `matches`) states that
 /// holds `needle`, by line number.
 fn hit_lines(entries: impl Iterator<Item = String>, needle: &str) -> Vec<(u64, String)> {
     entries
         .flat_map(|entry| {
             entry
                 .lines()
-                .filter_map(|line| line.split_once(SEPARATOR))
-                .filter(|(_, text)| text.contains(needle))
-                .filter_map(|(number, text)| Some((number.parse().ok()?, text.to_owned())))
+                .filter_map(numbered_row)
+                .filter(|row| row.text.contains(needle))
+                .map(|row| (row.line, row.text.to_owned()))
                 .collect::<Vec<_>>()
         })
         .collect()

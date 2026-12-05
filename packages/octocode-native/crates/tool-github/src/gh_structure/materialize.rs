@@ -61,7 +61,11 @@ pub(super) async fn materialize_page(
             .as_object_mut()
             .map(|location| location.entry("skipped").or_insert_with(|| json!([])));
         if let Some(Value::Array(skipped)) = skipped {
-            skipped.extend(unwritten.iter().map(|folder| json!(format!("{folder}/"))));
+            skipped.extend(
+                unwritten
+                    .iter()
+                    .map(|folder| json!(format!("{}/", relative(folder, &scope.path)))),
+            );
         }
     }
     // The checkout is complete when this listing wrote everything it can name
@@ -293,7 +297,15 @@ pub(super) async fn materialize_tree(
     let mut warnings = writer.skips.warnings();
     warnings.extend(writer.stopped.take());
     if !writer.skips.is_empty() {
-        location["skipped"] = json!(writer.skips.paths());
+        // Named from the listed directory, as the listing names its entries.
+        location["skipped"] = json!(
+            writer
+                .skips
+                .paths()
+                .iter()
+                .map(|path| relative(path, listed))
+                .collect::<Vec<_>>()
+        );
     }
     Ok(Some(MaterializeOutcome {
         location,

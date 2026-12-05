@@ -4,15 +4,14 @@ use octocode_contract_types::ErrorCode;
 use octocode_test_support::json_fixture;
 
 /// A comparison pinned to resolved commits reads head text under the same path
-/// policy as the row it continues: the opt-in that opens a credential name stays
-/// open, and a sensitive directory stays withheld.
+/// policy as the row it continues: credentials and sensitive directories
+/// stay withheld.
 #[test]
 fn a_pinned_comparison_keeps_the_rows_path_policy() {
     let root = tempfile::tempdir().expect("root");
-    let opt_in = octocode_runtime_base::policy::path::PathPolicy::new(
+    let policy = octocode_runtime_base::policy::path::PathPolicy::new(
         octocode_runtime_base::policy::path::PathPolicyConfig {
             workspace_root: Some(root.path().to_path_buf()),
-            allow_credential_files: true,
             ..Default::default()
         },
     )
@@ -27,10 +26,10 @@ fn a_pinned_comparison_keeps_the_rows_path_policy() {
         }"#,
     ))
     .expect("compare row");
-    row.paths = Some(std::sync::Arc::new(opt_in));
-    assert!(!row.withholds_file(".env"));
+    row.paths = Some(std::sync::Arc::new(policy));
+    assert!(row.withholds_file(".env"));
     let pinned = row.with_compare_refs("a1", "b2").expect("pinned");
-    assert!(!pinned.withholds_file(".env"), "the opt-in is lost");
+    assert!(pinned.withholds_file(".env"), "the denylist is lost");
     assert!(pinned.withholds_file(".ssh/config"));
 }
 
@@ -226,10 +225,9 @@ fn sanitizes_every_nested_returned_string() {
         .expect("GitHub history test data should be valid");
     assert_eq!(value["title"], "[MASKED]");
     assert_eq!(value["nested"][0]["body"], "a [MASKED] value");
-    // The executable `tool` identifier survives verbatim, but the query
-    // leaves are scanned: redaction fires only on a real
-    // secret, so a legitimate path is untouched while a secret is masked.
-    assert_eq!(value["next"]["tool"], "secret-tool");
+    // Names cannot exempt provider data: even continuation-shaped objects
+    // pass the same scanner. Known tool identifiers contain no secret.
+    assert_eq!(value["next"]["tool"], "[MASKED]-tool");
     assert_eq!(value["next"]["query"]["path"], "[MASKED].rs");
 }
 

@@ -22,6 +22,8 @@ fn plan(omit: Vec<Omit>, holders: Vec<Holder>, batch: Batch) -> Plan {
         refs: Vec::new(),
         outline: Vec::new(),
         hits: Vec::new(),
+        summaries: Vec::new(),
+        folders: Vec::new(),
     }
 }
 
@@ -318,5 +320,40 @@ fn rows_are_compared_as_executed_text() {
     assert_eq!(
         same_data(&rows, false),
         vec![None, None, None, None, Some(1), None, None, None]
+    );
+}
+
+/// A hit on its declaration's own line names nothing a reader lacks: the
+/// declaration row states that line, so the hit leaves its `declares` tag
+/// out; a hit inside a declaration keeps `in`, and one that declares a
+/// declaration on another line keeps `declares`.
+#[test]
+fn a_hit_on_its_declarations_line_leaves_declares_out() {
+    let mut data = json!({"files": [{
+        "path": "src/key_order.rs",
+        "declarations": [
+            {"symbolName": "reorder", "kind": "function", "line": 254, "endLine": 274},
+            {"symbolName": "Pass", "kind": "struct", "line": 160, "endLine": 164}
+        ],
+        "matches": [
+            {"line": 254, "value": "fn reorder() {", "declaration": 0},
+            {"line": 260, "value": "x", "enclosing": 0},
+            {"line": 158, "value": "#[derive(Debug)]", "declaration": 1}
+        ]
+    }]});
+    let data = data.as_object_mut().expect("data");
+    apply_on(crate::id::ToolId::LocalSearch, data);
+    assert_eq!(
+        data["files"][0]["matches"],
+        json!([
+            "254:fn reorder() {",
+            "260:x (in 0)",
+            "158:#[derive(Debug)] (declares 1)"
+        ]),
+        "{data:?}"
+    );
+    assert_eq!(
+        data["files"][0]["declarations"],
+        json!(["254-274:function reorder", "160-164:struct Pass"])
     );
 }

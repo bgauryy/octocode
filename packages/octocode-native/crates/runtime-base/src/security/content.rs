@@ -36,27 +36,6 @@ fn is_key_body_line(line: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
 }
 
-/// File names that can hold a private key without carrying a recognizable
-/// BEGIN/END boundary in the selected view. This is deliberately conservative:
-/// a `.pem` file may contain a public certificate, but exposing an ambiguous
-/// base64-only window is worse than redacting that window.
-fn is_private_key_path(path: Option<&Path>) -> bool {
-    let Some(path) = path else {
-        return false;
-    };
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let extension = octocode_engine::text::extension_of(&path.to_string_lossy(), true, "");
-    matches!(extension.as_str(), "pem" | "key" | "p8" | "pk8" | "ppk")
-        || matches!(
-            file_name.as_str(),
-            "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519"
-        )
-}
-
 /// Full-file guard: redact the key text of each *private-key* block in any
 /// format, line-for-line: every body line, and on its BEGIN and END armor
 /// lines only key text written beside the armor ([`key_line_bytes`]). The
@@ -131,11 +110,9 @@ fn leaf_key_blocks_hidden(content: &str) -> (std::borrow::Cow<'_, str>, octocode
 
 /// A row's text shown when its source could not vouch for it (unreadable,
 /// rewritten, or too large to hold), judged by the request's `security`: the
-/// text itself, each line shaped as a private key's (an armor edge, a base64
-/// body line or a line holding a body's run) with only its key bytes replaced
-/// ([`key_line_bytes`]), then every known secret in it replaced as any leaf
-/// is, then, for a row of the file at `source`, as a read of that file judges
-/// it ([`value_form`]: a config file, backups included, reads a bare value
+/// text itself with known secret formats replaced, using explicit private-key
+/// markers for split blocks, never a filename or a bare base64 shape. The
+/// source's kind decides how assignment values are written ([`value_form`]: a config file, backups included, reads a bare value
 /// after a label as a value; any other file, and a row of no file, as code).
 /// Never a whole-row placeholder: only the sensitive span goes.
 pub fn row_shown_unchecked(
@@ -143,29 +120,9 @@ pub fn row_shown_unchecked(
     value: &str,
     source: Option<&Path>,
 ) -> String {
-    let keyed = value
-        .split('\n')
-        .map(|line| {
-            if is_private_key_boundary(line)
-                || is_key_body_line(line)
-                || opens_with_body_run(line)
-                || holds_body_run(line)
-            {
-                hide_key_line(line)
-            } else {
-                line.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let keyed = security.sanitize_leaf(&keyed).unwrap_or(keyed);
-    let Some(source) = source else {
-        return keyed;
-    };
-    match security.sanitize_text(&keyed, Some(source)).content {
-        std::borrow::Cow::Borrowed(_) => keyed,
-        std::borrow::Cow::Owned(judged) => judged,
-    }
+    security
+        .sanitize_stored_leaf(value, source.and_then(Path::to_str))
+        .unwrap_or_else(|| value.to_owned())
 }
 
 /// The key's bytes of a line of a key block, and what replaces them; `None`
@@ -273,8 +230,8 @@ pub fn private_key_block_line_ranges(content: &str) -> Vec<(u32, u32)> {
 /// (already collapsed to one marker) and non-key content stay byte-identical.
 /// Redaction is line-for-line, preserving the leaf's line count so the tool's
 /// reported line ranges remain accurate.
-fn redact_split_private_key(text: &str, file_path: Option<&Path>) -> Option<String> {
-    split_private_key_hidden(text, file_path).map(|(text, _)| text)
+fn redact_split_private_key(text: &str) -> Option<String> {
+    split_private_key_hidden(text).map(|(text, _)| text)
 }
 
 /// [`redact_split_private_key`] with what it replaced of `text`, by byte
@@ -282,26 +239,20 @@ fn redact_split_private_key(text: &str, file_path: Option<&Path>) -> Option<Stri
 /// ([`KeyBlockState`]), and inside one a line shaped as key text (a body
 /// line, or one holding a body's run) is hidden; a window cut inside one hides the body it holds:
 /// before its first edge when that is an END (the block opened above the
-/// window), or everywhere in a key file's window that holds no edge. An
+/// window). A filename alone supplies no evidence of a private key. An
 /// armor line shows its armor; only key text beside it is hidden
 /// ([`key_line_bytes`]). A line outside every block (code before a BEGIN,
 /// a hash after an END) is not key text.
-fn split_private_key_hidden(
-    text: &str,
-    file_path: Option<&Path>,
-) -> Option<(String, octocode_security::Edits)> {
-    let key_path = is_private_key_path(file_path);
-    if !key_path && !may_hold_any_key_edge(text) {
+fn split_private_key_hidden(text: &str) -> Option<(String, octocode_security::Edits)> {
+    if !may_hold_any_key_edge(text) {
         return None;
     }
     let first_edge = text
         .lines()
         .map(|line| line_markers(line.as_bytes()))
         .find(|markers| markers.any());
-    if first_edge.is_none() && !key_path {
-        return None;
-    }
-    let mut cut_top = first_edge.is_none_or(|markers| markers.ends && !markers.begins);
+    let first_edge = first_edge?;
+    let mut cut_top = first_edge.ends && !first_edge.begins;
     let mut block = KeyBlockState::default();
     hide_lines(text, |line| {
         let edge = is_private_key_boundary(line);
@@ -334,7 +285,7 @@ fn guard_leaf(
     let redacted = scan(&keyed)
         .unwrap_or_else(|_| Some(octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned()))
         .or_else(|| (!keys.is_empty()).then(|| keyed.into_owned()));
-    redact_split_private_key(redacted.as_deref().unwrap_or(content), None).or(redacted)
+    redact_split_private_key(redacted.as_deref().unwrap_or(content)).or(redacted)
 }
 
 /// The content policy every reader is given, with the source sizes it judges at.
@@ -387,166 +338,6 @@ pub(crate) fn value_form(path: Option<&Path>) -> ValueForm {
         ValueForm::Config
     } else {
         ValueForm::Code
-    }
-}
-
-/// Placeholder kind of a value of a dotenv file ([`dotenv_values_hidden`]).
-const DOTENV_VALUE: &str = "dotenvValue";
-
-/// An assignment line of a dotenv file: a diff's marker column, `export`, the
-/// name and `=`, then the value up to the line's end.
-fn dotenv_line() -> &'static regex::Regex {
-    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    PATTERN.get_or_init(|| {
-        #[expect(clippy::expect_used, reason = "static pattern, valid by construction")]
-        regex::Regex::new(
-            r"(?m)^[ +\-]?[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_.\-]*[ \t]*=[ \t]*(?P<value>[^\r\n]*?)[ \t]*\r?$",
-        )
-        .expect("static dotenv pattern compiles")
-    })
-}
-
-/// The value of each assignment of dotenv `text`, as a byte range. A value
-/// that opens a quote nothing closes on its line runs to the closing quote
-/// (a dotenv file's multi-line value), up to the end of that line; each line
-/// of it belongs to the value, not to an assignment of its own.
-fn dotenv_values(text: &str) -> Vec<std::ops::Range<usize>> {
-    let mut values = Vec::new();
-    let mut resumes = 0;
-    for value in dotenv_line()
-        .captures_iter(text)
-        .filter_map(|captures| captures.name("value"))
-    {
-        if value.start() < resumes || value.is_empty() {
-            continue;
-        }
-        let end = multi_line_end(text, value.range()).unwrap_or(value.end());
-        resumes = end;
-        values.push(value.start()..end);
-    }
-    values
-}
-
-/// Whether `path` names a dotenv file (or a backup copy of one) whose
-/// `KEY=value` assignments are redacted by [`dotenv_values_hidden`].
-pub fn is_dotenv_path(path: &Path) -> bool {
-    path.file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|name| is_dotenv_file(&name.to_ascii_lowercase()))
-}
-
-/// Placeholder shown in place of a dotenv assignment value.
-pub fn dotenv_value_placeholder() -> String {
-    octocode_security::redaction_placeholder(DOTENV_VALUE)
-}
-
-/// Where a quoted `value` (a range of `text`, one line) that its line does
-/// not close ends: the line that holds the closing quote, without its
-/// trailing blanks, or `text.len()` (fail-closed) when no closing quote
-/// appears before EOF. `None` when the value is not quoted or closes on its
-/// own line.
-fn multi_line_end(text: &str, value: std::ops::Range<usize>) -> Option<usize> {
-    let quote = text
-        .get(value.clone())?
-        .chars()
-        .next()
-        .filter(|c| matches!(c, '"' | '\'' | '`'))?;
-    let closes = |from: usize| {
-        let mut escaped = false;
-        text.get(from..)?.char_indices().find_map(|(at, c)| {
-            let hit = c == quote && !(escaped && quote == '"');
-            escaped = quote == '"' && c == '\\' && !escaped;
-            hit.then_some(from + at)
-        })
-    };
-    let Some(closing) = closes(value.start + 1) else {
-        return Some(text.len());
-    };
-    if closing < value.end {
-        return None;
-    }
-    let line_end = text
-        .get(closing..)?
-        .find('\n')
-        .map_or(text.len(), |at| closing + at);
-    Some(
-        text.get(..line_end)?
-            .trim_end_matches([' ', '\t', '\r'])
-            .len(),
-    )
-}
-
-/// `scanned`, the scan of the content of the file at `path`, with every value
-/// of a dotenv file hidden: the file is a known credential store
-/// ([`crate::policy::discovery::is_dotenv_name`]), so each `KEY=value` line
-/// (a diff line's marker and `export` aside) keeps its name and `=` and
-/// loses its value. A value a pattern already hid stays as it is. Any other
-/// file is returned as it came.
-fn dotenv_values_hidden<'a>(
-    scanned: SanitizationResult<'a>,
-    path: Option<&Path>,
-) -> SanitizationResult<'a> {
-    let named = path
-        .and_then(Path::file_name)
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|name| is_dotenv_file(&name.to_ascii_lowercase()));
-    if !named {
-        return scanned;
-    }
-    let placeholder = octocode_security::redaction_placeholder(DOTENV_VALUE);
-    let placeholders = octocode_security::placeholder_regex();
-    let text = scanned.content.as_ref();
-    let values: Vec<std::ops::Range<usize>> = dotenv_values(text)
-        .into_iter()
-        .filter(|value| {
-            !placeholders
-                .split(text.get(value.clone()).unwrap_or_default())
-                .all(|rest| rest.trim().is_empty())
-        })
-        .collect();
-    if values.is_empty() {
-        return scanned;
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut from = 0;
-    // Regex capture ranges are ordered UTF-8 boundaries in this same text. A
-    // value that spans lines keeps its line breaks, so every later line
-    // keeps its number.
-    let mut replaced = Vec::with_capacity(values.len());
-    for value in &values {
-        out.push_str(text.get(from..value.start).unwrap_or_default());
-        out.push_str(&placeholder);
-        let slice = text.get(value.clone()).unwrap_or_default();
-        let breaks = slice
-            .split_inclusive('\n')
-            .filter_map(|line| {
-                line.strip_suffix("\r\n")
-                    .map(|_| "\r\n")
-                    .or_else(|| line.strip_suffix('\n').map(|_| "\n"))
-            })
-            .collect::<String>();
-        out.push_str(&breaks);
-        // If a multi-line value runs to EOF without a trailing newline, keep
-        // a non-empty final line so `split_inclusive('\n').count()` matches.
-        let tail = if value.end == text.len() && !breaks.is_empty() && !slice.ends_with('\n') {
-            out.push_str(&placeholder);
-            placeholder.len()
-        } else {
-            0
-        };
-        replaced.push((value.clone(), placeholder.len() + breaks.len() + tail));
-        from = value.end;
-    }
-    out.push_str(text.get(from..).unwrap_or_default());
-    let pass = octocode_security::Edits::of_pass(replaced);
-    let mut secrets_detected = scanned.secrets_detected;
-    secrets_detected.push(DOTENV_VALUE.to_owned());
-    SanitizationResult {
-        content: out.into(),
-        has_secrets: true,
-        warnings: vec![format!("{} secret(s) redacted", secrets_detected.len())],
-        secrets_detected,
-        edits: scanned.edits.then(&pass),
     }
 }
 
@@ -722,8 +513,7 @@ impl ContentSecurity {
                 }
             })
         };
-        let native = native.map(|scanned| dotenv_values_hidden(scanned, file_path));
-        self.guard_native(native, content.len(), file_path)
+        self.guard_native(native, content.len())
     }
 
     /// Sanitize one string leaf of a tool result: its redacted text, or
@@ -759,15 +549,8 @@ impl ContentSecurity {
             None if !keys.is_empty() => own.restore(content, &keyed, &keys),
             None => None,
         };
-        let guarded = split_private_key_hidden(judged.as_deref().unwrap_or(content), None);
+        let guarded = split_private_key_hidden(judged.as_deref().unwrap_or(content));
         guarded.map(|(text, _)| text).or(judged)
-    }
-
-    /// [`Self::sanitize_leaf`] of a leaf cut from text the whole-source pass
-    /// judged ([`super::JudgedLeaves`]): that pass applied every pattern, so
-    /// only the split-key guard is left.
-    pub(crate) fn sanitize_judged_leaf(&self, content: &str) -> Option<String> {
-        guard_leaf(content, |_| Ok(None))
     }
 
     /// [`Self::sanitize_leaf`] of a leaf about to be kept: its text when a read
@@ -785,11 +568,7 @@ impl ContentSecurity {
             })
             .unwrap_or_else(|_| Some(octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned()))
             .or_else(|| (!keys.is_empty()).then(|| keyed.into_owned()));
-        redact_split_private_key(
-            redacted.as_deref().unwrap_or(content),
-            source_path.map(Path::new),
-        )
-        .or(redacted)
+        redact_split_private_key(redacted.as_deref().unwrap_or(content)).or(redacted)
     }
 
     /// A clasify row's own text names no file and leaves for a provider. Its
@@ -899,7 +678,6 @@ impl ContentSecurity {
         &self,
         native: octocode_security::Result<SanitizationResult<'a>>,
         len: usize,
-        file_path: Option<&Path>,
     ) -> SanitizationResult<'a> {
         let native = native.unwrap_or_else(|error| SanitizationResult {
             content: octocode_security::SANITIZER_FAILURE_PLACEHOLDER.into(),
@@ -915,7 +693,7 @@ impl ContentSecurity {
         // window split across its BEGIN/END boundary (the anchored built-in
         // patterns only match a complete block, so a single-boundary window
         // would otherwise leak the body).
-        if let Some((guarded, guard)) = split_private_key_hidden(&native.content, file_path) {
+        if let Some((guarded, guard)) = split_private_key_hidden(&native.content) {
             let mut secrets = native.secrets_detected;
             secrets.push(SPLIT_KEY_SECRET.to_owned());
             return SanitizationResult {

@@ -33,12 +33,14 @@ async fn a_large_tree_lists_every_entry_once_through_opaque_continuations() {
         );
         let data = row_data(&outcome);
         assert!(data.get("warnings").is_none(), "{data}");
-        // Every page names the repository it lists, the first one too, and
+        // The first page restates no repository its request names; a later
+        // page, read by a cursor that names none, states it. Every page
         // states the listed commit as `commitSha`, and `ref` only as the
         // branch that resolved.
         for identity in ["owner", "repo"] {
-            assert!(
+            assert_eq!(
                 data.get(identity).is_some(),
+                !sizes.is_empty(),
                 "{identity} on page {}: {data}",
                 sizes.len() + 1
             );
@@ -70,10 +72,10 @@ async fn a_large_tree_lists_every_entry_once_through_opaque_continuations() {
     runtime.close().await;
 }
 
-/// A listing under `path` names its rows from it, as structureSearch does:
-/// the same base as `include`.
+/// A listing under `path` names each row by its repository path, as every
+/// listing does (`include` still reads below `path`).
 #[tokio::test]
-async fn a_scoped_listing_names_its_rows_from_its_path() {
+async fn a_scoped_listing_names_its_rows_by_repository_path() {
     let server = listing_server(&[]).await;
     Mock::given(method("GET"))
         .and(path(format!("/api/v3/repos/a/b/git/trees/{SHA}:pkg")))
@@ -107,9 +109,9 @@ async fn a_scoped_listing_names_its_rows_from_its_path() {
     assert_eq!(
         data["files"],
         json_fixture(
-            // `pkg`'s own entries are names; `src` lists one entry: its path
-            // from `pkg`, flat.
-            r#"["a.rs (1)", "src/", "src/lib.rs (1)"]"#
+            // Every entry by its repository path: `pkg`'s own as its folder
+            // group, `src`'s one entry as its path, flat.
+            r#"[{"pkg/": ["a.rs (1)", "src/"]}, "pkg/src/lib.rs (1)"]"#
         ),
         "{data}"
     );
@@ -203,8 +205,8 @@ async fn a_size_rank_opens_every_level_and_leads_to_its_top_row() {
     assert_eq!(
         data["files"],
         json_fixture(
-            // Each directory lists one entry here: its path from `node`.
-            r#"["plugins/css.ts (1200)", "config.ts (900)"]"#
+            // Each directory lists one entry here: its repository path.
+            r#"["node/plugins/css.ts (1200)", "node/config.ts (900)"]"#
         ),
         "{data}"
     );
@@ -215,7 +217,8 @@ async fn a_size_rank_opens_every_level_and_leads_to_its_top_row() {
         .await
         .expect("bounded");
     let data = row_data(&outcome);
-    assert_eq!(data["files"][0], "config.ts (900)", "{data}");
+    // Its two entries in `node`, a folder group by that full path.
+    assert_eq!(data["files"][0]["node/"][0], "config.ts (900)", "{data}");
     runtime.close().await;
 }
 

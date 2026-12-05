@@ -93,7 +93,7 @@ fn a_resolve_summary_is_the_release_and_its_source() {
                 "repositoryDirectory": "packages/vite",
                 "publishedAt": "2024-08-15",
                 "deprecated": "use 6",
-                "ref": "b44c20cb60b56e626aa6dbec03889812de2549b8",
+                "commitSha": "b44c20cb60b56e626aa6dbec03889812de2549b8",
                 "verification": "provenance"
             }"#
         ),

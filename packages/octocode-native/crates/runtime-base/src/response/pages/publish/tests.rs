@@ -528,8 +528,10 @@ fn a_shared_value_every_query_stated_is_an_echo_too() {
     });
     drop_echoes(ToolId::LocalSearch, &mut both, &mixed, &[0, 1]);
     assert_eq!(both["shared"], json!({"data": {"owner": "o"}}));
+    // Every tool, a repository search included, leaves out the owner every
+    // query stated.
     drop_echoes(ToolId::GhSearchRepo, &mut both, &queries, &[0, 1]);
-    assert_eq!(both["shared"], json!({"data": {"owner": "o"}}));
+    assert!(both.get("shared").is_none(), "{both}");
 }
 
 /// One completion rule: whatever a tool wrote, a served block states no

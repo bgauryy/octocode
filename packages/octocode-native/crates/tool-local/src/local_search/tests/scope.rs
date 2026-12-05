@@ -3,10 +3,8 @@ use octocode_contract_types::ErrorCode;
 use octocode_test_support::json_fixture;
 
 fn paths(body: &serde_json::Value) -> std::collections::BTreeSet<String> {
-    body["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    crate::test_support::flat_files(&body["files"])
+        .iter()
         .map(|f| f["path"].as_str().expect("path").to_owned())
         .collect()
 }

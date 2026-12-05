@@ -471,3 +471,27 @@ fn request_sizes_and_build_singles_match_wire_builds_with_redaction() {
         assert_eq!(built, &expected);
     }
 }
+
+#[test]
+fn request_boundary_screens_model_and_captured_source_keys() {
+    let token = format!("ghp_{}", "x".repeat(36));
+    let state = json!({"source": {"path": "src/lib.rs"}, "text": "pub fn public() {}", (token.clone()): true});
+    let question = json!({"type": "noul", "instructions": "Is it public?"});
+    let request = super::JEV.build(&state, &[&question], &token, None);
+    assert!(!request.to_string().contains(&token));
+}
+
+#[test]
+fn sizes_use_the_largest_question_after_redaction() {
+    let token = format!("ghp_{}", "x".repeat(36));
+    let questions = [
+        json!({"type": "noul", "instructions": vec![token; 20].join(" ")}),
+        json!({"type": "noul", "instructions": "ordinary words ".repeat(45)}),
+    ];
+    let state = json!("evidence");
+    let (_, one) = super::JEV.request_sizes(&state, &questions, "m");
+    let largest = questions.iter().map(|q| {
+        serde_json::to_vec(&super::JEV.build(&state, &[q], "m", None)).unwrap().len()
+    }).max().unwrap();
+    assert_eq!(one, largest);
+}

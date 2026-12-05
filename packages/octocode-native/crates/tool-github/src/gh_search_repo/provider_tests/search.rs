@@ -36,7 +36,7 @@ async fn typed_date_filters_reach_the_search_query() {
         ),
     )
     .await;
-    assert_eq!(out.data["repositories"][0]["repo"], "r", "{}", out.data);
+    assert_eq!(listed(&out.data)[0]["repo"], "r", "{}", out.data);
 }
 
 /// The default search excludes archived repositories (`archived:false`) and,
@@ -69,7 +69,7 @@ async fn default_archived_search_exclusion_offers_no_lead() {
     )
     .await;
     assert!(
-        first.data["repositories"][0].get("archived").is_none(),
+        listed(&first.data)[0].get("archived").is_none(),
         "{}",
         first.data
     );
@@ -131,7 +131,8 @@ async fn default_archived_search_exclusion_offers_no_lead() {
     )
     .await;
     assert_eq!(
-        archived.data["repositories"][0]["archived"], true,
+        listed(&archived.data)[0]["archived"],
+        true,
         "{}",
         archived.data
     );
@@ -187,7 +188,7 @@ async fn a_boolean_operator_in_keywords_is_refused() {
         json_fixture(r#"{"keywords": ["error or warning"], "operation": "search"}"#),
     )
     .await;
-    assert_eq!(plain.data["repositories"][0]["repo"], "r", "{}", plain.data);
+    assert_eq!(listed(&plain.data)[0]["repo"], "r", "{}", plain.data);
 }
 
 /// GitHub matched more repositories than search reaches (1,000): the
@@ -214,10 +215,16 @@ async fn capped_search_states_the_full_match_count() {
         ),
     )
     .await;
-    // The cap is stated once, as the warning that carries the full count;
-    // `isPartial` and `countScope: "capped"` stay as facts.
-    assert!(out.data.get("partialReasons").is_none(), "{}", out.data);
-    assert_eq!(out.data["isPartial"], json!(true), "{}", out.data);
+    // The cap is the declared reason every GitHub search states
+    // (`providerResultCap`, beside which the response states no bare
+    // `isPartial`), the warning carries the full count, and `countScope:
+    // "capped"` stays a fact.
+    assert_eq!(
+        out.data["partialReasons"],
+        json!(["providerResultCap"]),
+        "{}",
+        out.data
+    );
     assert_eq!(
         out.data["pagination"]["countScope"],
         json!("capped"),
@@ -539,7 +546,8 @@ async fn a_sorted_search_sends_the_provider_key_and_states_the_sorted_field() {
             provider_key.map(|_| order),
             "{by} {order}"
         );
-        let rows = out.data["repositories"].as_array().expect("rows");
+        let rows_listed = listed(&out.data);
+        let rows = rows_listed.as_array().expect("rows");
         assert_eq!(rows.len(), 2, "{}", out.data);
         for row in rows {
             let keys = row
@@ -598,7 +606,8 @@ async fn archive_only_rows_leave_the_filter_to_the_request() {
         run(&server, query)
     };
     let out = search(Value::Null).await;
-    let rows = out.data["repositories"].as_array().expect("rows");
+    let rows_listed = listed(&out.data);
+    let rows = rows_listed.as_array().expect("rows");
     assert_eq!(rows.len(), 2, "{}", out.data);
     assert!(
         rows.iter().all(|row| row.get("archived").is_none()),
@@ -607,7 +616,8 @@ async fn archive_only_rows_leave_the_filter_to_the_request() {
     );
     // A pick every row answers alike is stated once, on the page.
     let picked = search(json!(["archived"])).await;
-    let rows = picked.data["repositories"].as_array().expect("rows");
+    let rows_listed = listed(&picked.data);
+    let rows = rows_listed.as_array().expect("rows");
     assert_eq!(picked.data["archived"], true, "{}", picked.data);
     assert!(
         rows.iter().all(|row| row.get("archived").is_none()),
@@ -655,7 +665,7 @@ async fn a_repeat_in_any_term_order_sends_nothing_and_the_page_follows_the_limit
             .await
             .expect("search");
         assert_eq!(
-            out.data["repositories"].as_array().map(Vec::len),
+            listed(&out.data).as_array().map(Vec::len),
             Some(limit),
             "{}",
             out.data
@@ -703,7 +713,8 @@ async fn a_first_page_asks_for_the_rows_its_window_holds() {
     let query: GhSearchRepoQuery =
         serde_json::from_value(json!({"operation": "search", "keywords": ["parser"]}))
             .expect("query");
-    let window = 8_000;
+    // A window that holds fewer typical rows than GitHub's largest page.
+    let window = 4_000;
     let first = execute(&provider, &query, &default_context(), Some(window))
         .await
         .expect("first page");
@@ -722,7 +733,8 @@ async fn a_first_page_asks_for_the_rows_its_window_holds() {
         first_size < octocode_github::MAX_PER_PAGE,
         "asked {first_size} rows"
     );
-    let shown = first.data["repositories"].as_array().map_or(0, Vec::len);
+    let shown_listed = listed(&first.data);
+    let shown = shown_listed.as_array().map_or(0, Vec::len);
     assert!(
         shown > 0 && shown < first_size,
         "the window ends the page, not the provider page: {shown} of {first_size}"
@@ -736,7 +748,8 @@ async fn a_first_page_asks_for_the_rows_its_window_holds() {
     let second = execute(&provider, &next, &default_context(), Some(window))
         .await
         .expect("second page");
-    let places = second.data["repositories"]
+    let places_listed = listed(&second.data);
+    let places = places_listed
         .as_array()
         .into_iter()
         .flatten()

@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { data, errorOf, rows } from './harness.mjs';
-import { unnumbered } from './fixtures.mjs';
+import { GUTTER, listingEntries, rowLine, unnumbered } from './fixtures.mjs';
 
 const OWNER = 'BurntSushi';
 const REPO = 'ripgrep';
@@ -67,6 +67,75 @@ export function changedPaths(value) {
 const contentOf = pages => pages.map(page => data(page).content ?? '').join('');
 const repo = extra => ({ owner: OWNER, repo: REPO, ...extra });
 
+/**
+ * A ghSearchHistory row split at its first ": ": the space-separated facts before it and the title after it. A
+ * one-line row reads `<facts>: <title>`; a row that keeps its object form has no head.
+ */
+export function rowHead(row) {
+  if (typeof row !== 'string') return undefined;
+  const cut = row.indexOf(': ');
+  return {
+    facts: (cut < 0 ? row : row.slice(0, cut)).split(' '),
+    title: cut < 0 ? '' : row.slice(cut + 2),
+  };
+}
+
+/**
+ * A ghSearchRepo repository row as `{owner, repo, facts, description}`: `<owner>/<repo>[ k=v…][: description]`, or
+ * `<repo>…` when the owner is stated once (on `data.owner`, or left out as the request's own `owner`); `facts` maps
+ * each `k=v`. A row that keeps its object form is read as it stands.
+ */
+export function repoRow(row, owner) {
+  const head = rowHead(row);
+  if (!head)
+    return {
+      owner: row?.owner ?? owner,
+      repo: row?.repo,
+      facts: row ?? {},
+      description: row?.description,
+    };
+  const [name, ...pairs] = head.facts;
+  const slash = name.indexOf('/');
+  const facts = {};
+  for (const pair of pairs) {
+    const equals = pair.indexOf('=');
+    if (equals > 0) facts[pair.slice(0, equals)] = pair.slice(equals + 1);
+    else facts[pair] = undefined;
+  }
+  return {
+    owner: slash < 0 ? owner : name.slice(0, slash),
+    repo: slash < 0 ? name : name.slice(slash + 1),
+    facts,
+    description: head.title || undefined,
+  };
+}
+
+/** Every repository row of a ghSearchRepo reply, its owner from the row, `data.owner` or the request. */
+const reposOf = (reply, owner) =>
+  (data(reply).repositories ?? []).map(row =>
+    repoRow(row, data(reply).owner ?? owner)
+  );
+
+/**
+ * A pull request or issue row (`<number> <createdAt> <author> <state>: <title>`, or the object form) as
+ * `{number, createdAt, author}`; a value the row does not state reads undefined, never a default.
+ */
+export function issueRow(row) {
+  const head = rowHead(row);
+  if (!head)
+    return {
+      number: row?.number,
+      createdAt: row?.createdAt,
+      author: row?.author,
+    };
+  const [number, createdAt, author] = head.facts;
+  return {
+    number: /^\d+$/.test(number ?? '') ? Number(number) : undefined,
+    createdAt,
+    author,
+  };
+}
+
 export const githubCases = [
   [
     'ghSearchRepo',
@@ -76,10 +145,16 @@ export const githubCases = [
       const get = await run.call('ghSearchRepo', {
         queries: [{ operation: 'get', owner: OWNER, repo: REPO }],
       });
+      const got = reposOf(get, OWNER);
       run.check(
         'get states the default branch',
-        text(data(get)).includes(truth.default_branch),
-        data(get)
+        got.length === 1 &&
+          got[0].owner === OWNER &&
+          got[0].repo === REPO &&
+          (got[0].facts.defaultBranch ?? data(get).defaultBranch) ===
+            truth.default_branch &&
+          got[0].description === truth.description,
+        { got, want: truth.default_branch }
       );
       const search = await run.call('ghSearchRepo', {
         queries: [
@@ -91,19 +166,24 @@ export const githubCases = [
           },
         ],
       });
+      const found = reposOf(search, OWNER).find(
+        row => row.owner === OWNER && row.repo === REPO
+      );
       run.check(
         'search finds the repository',
-        text(data(search)).includes(`${OWNER}/${REPO}`) ||
-          text(data(search)).includes(`"${REPO}"`),
+        found?.description === truth.description,
         data(search)
       );
       const list = await run.call('ghSearchRepo', {
         queries: [{ operation: 'list', owner: OWNER, limit: 100 }],
       });
+      const owned = reposOf(list, OWNER);
       run.check(
         "list names the owner's repositories",
-        text(data(list)).includes(REPO),
-        Object.keys(data(list))
+        owned.length > 0 &&
+          owned.every(row => row.owner === OWNER && row.repo) &&
+          owned.some(row => row.repo === REPO),
+        { rows: owned.length, first: owned[0] }
       );
     },
   ],
@@ -195,7 +275,7 @@ export const githubCases = [
       const got = (data(match).content ?? '')
         .split('\n')
         .filter(Boolean)
-        .map(line => Number(line.split('\t')[0]))
+        .map(rowLine)
         .filter(Number.isFinite);
       run.check(
         "matchString lines equal the file's",
@@ -215,7 +295,9 @@ export const githubCases = [
       run.check(
         'view compact says minified and keeps line numbers',
         data(compact).minified === true &&
-          /^\d+\t/m.test(data(compact).content ?? ''),
+          (data(compact).content ?? '')
+            .split('\n')
+            .some(line => GUTTER.test(line)),
         data(compact)
       );
       const symbols = await run.call('ghGetFileContent', {
@@ -296,21 +378,45 @@ export const githubCases = [
         truth.every(sha => text(data(commits)).includes(sha.slice(0, 12))),
         { want: truth }
       );
+      // Each listing's rows against GitHub's own listing of the same request: the REST pull request list (newest
+      // created first, every state) and the issue search the tool runs (`is:issue` pages count issues only).
+      const sameRows = (got, want) =>
+        want.length > 0 &&
+        got.length === want.length &&
+        got.every(
+          (row, at) =>
+            row.number === want[at].number &&
+            row.createdAt === want[at].createdAt &&
+            row.author === want[at].author
+        );
+      const fact = item => ({
+        number: item.number,
+        createdAt: item.created_at,
+        author: item.user?.login,
+      });
       const pulls = await run.call('ghSearchHistory', {
         queries: [repo({ operation: 'pullRequest', limit: 3 })],
       });
+      const pullTruth = ghApi(
+        `repos/${OWNER}/${REPO}/pulls?state=all&sort=created&direction=desc&per_page=3`
+      ).map(fact);
+      const pullRows = (data(pulls).pullRequests ?? []).map(issueRow);
       run.check(
         'pull requests come with their numbers',
-        /"number":\d+/.test(text(data(pulls))),
-        Object.keys(data(pulls))
+        sameRows(pullRows, pullTruth),
+        { got: pullRows, want: pullTruth }
       );
       const issues = await run.call('ghSearchHistory', {
         queries: [repo({ operation: 'issue', limit: 3 })],
       });
+      const issueTruth = ghApi(
+        `search/issues?q=${encodeURIComponent(`is:issue repo:${OWNER}/${REPO}`)}&per_page=3`
+      ).items.map(fact);
+      const issueRows = (data(issues).issues ?? []).map(issueRow);
       run.check(
         'issues come with their numbers',
-        /"number":\d+/.test(text(data(issues))),
-        Object.keys(data(issues))
+        sameRows(issueRows, issueTruth),
+        { got: issueRows, want: issueTruth }
       );
     },
   ],
@@ -554,10 +660,13 @@ export const githubCases = [
       const clone = await run.call('ghCloneRepo', {
         queries: [repo({ ref: TAG, paths: ['crates/globset'] })],
       });
-      const local = data(clone).location?.path;
+      const local = data(clone).path;
+      const tag = ghApi(`repos/${OWNER}/${REPO}/commits/${TAG}`).sha;
       run.check(
         'the clone names its local path',
-        local && fs.existsSync(local),
+        typeof local === 'string' &&
+          fs.existsSync(local) &&
+          data(clone).commitSha === tag,
         data(clone)
       );
       if (!local) return;
@@ -576,11 +685,7 @@ export const githubCases = [
         { label: 'clone listing' }
       );
       const names = listed.flatMap(page =>
-        (data(page).files ?? []).flatMap(entry =>
-          typeof entry === 'string'
-            ? [entry]
-            : (entry.files ?? []).map(name => `${entry.dir}/${name}`)
-        )
+        listingEntries(data(page)).map(entry => entry.path ?? '')
       );
       run.check(
         "the clone holds exactly the tree's files",
@@ -590,13 +695,16 @@ export const githubCases = [
           ),
         { got: names.length, want: tree.length }
       );
+      // The reply no longer says `reused`: the checkout on disk says it. The same folder, never made again.
+      const born = fs.statSync(local).birthtimeMs;
       const again = await run.call('ghCloneRepo', {
         queries: [repo({ ref: TAG, paths: ['crates/globset'] })],
       });
       run.check(
         'a second clone of the same ref reuses the checkout',
-        data(again).location?.path === local &&
-          data(again).location?.reused === true,
+        data(again).path === local &&
+          data(again).commitSha === tag &&
+          fs.statSync(local).birthtimeMs === born,
         data(again)
       );
     },

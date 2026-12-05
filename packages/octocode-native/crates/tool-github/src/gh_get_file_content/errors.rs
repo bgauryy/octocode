@@ -62,6 +62,9 @@ pub fn failure(
         );
         return identity(with_ref_recovery(failure, owner, repo));
     }
+    if error.kind == ProviderErrorKind::ResponseTooLarge {
+        return identity(too_large(&at));
+    }
     let message = match error.kind {
         ProviderErrorKind::NotFound if repository_not_found(&error) => {
             repository_not_found_message(owner, repo)
@@ -119,6 +122,34 @@ pub fn failure(
     failure.calls = next.map(Box::new);
     identity(failure)
 }
+
+/// A file GitHub serves larger than one provider response may hold: no
+/// selection makes it smaller (GitHub serves a file whole), so the tool
+/// cannot serve it, and the row names the limit and the route that can, a
+/// clone of the file read with localFetch.
+fn too_large(at: &RepoPath<'_>) -> GhFailure {
+    let limit = octocode_io::budget::PROVIDER_BODY_BYTES;
+    let error = ProviderError::new(
+        ProviderErrorKind::Unavailable,
+        format!(
+            "File larger than the GitHub response limit ({limit} bytes / {} MiB): ghGetFileContent cannot read it, with ranges or matchString either, since GitHub serves a file whole.",
+            limit / (1024 * 1024)
+        ),
+    );
+    let message = error.message.to_string();
+    let mut clone = json!({"owner": at.owner, "repo": at.repo, "paths": [at.path]});
+    if let Some(reference) = at.reference {
+        clone["ref"] = json!(reference);
+    }
+    let mut failure = GhFailure::new(error, message).hint(TOO_LARGE_HINT);
+    failure.calls = Some(Box::new(json!({
+        "clone": Continuation::related(ToolId::GhCloneRepo, clone).build()
+    })));
+    failure
+}
+
+/// The route a file too large for one GitHub response takes.
+pub(crate) const TOO_LARGE_HINT: &str = "Clone the file (the related ghCloneRepo call) and read it with localFetch, which streams files up to 1 GiB.";
 
 /// The hint of a read that answered not found for a path the tree lists
 /// under that very spelling: its lead lists the directory that answered.

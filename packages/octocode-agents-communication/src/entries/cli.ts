@@ -71,7 +71,7 @@ const transportDescriptions: Record<string, string> = {
   name: 'Unique managed identity name.', prompt: 'User task for this worker.',
   durationMs: 'Maximum lifetime in milliseconds.', trace: 'Emit protocol trace diagnostics.',
   managed: 'Create an identity owned by this MCP connection; close expires its leases.',
-  autoSession: 'Deterministically bootstrap a (workspace, ppid) session and expose all 5 grouped tools immediately for static MCP hosts.',
+  autoSession: 'Automatically bind a session for this workspace and parent process; expose the selected tools immediately.',
   tools: 'Tool profile or comma-separated tool names; inspect schema-tools.',
   compact: 'Return compact record-type summaries.',
 };
@@ -165,7 +165,7 @@ export function createCommunicationCli(): CommunicationCliSpec {
     return command;
   });
   return defineCli({ name: 'npx -y @octocodeai/octocode-agents-communication /cli', version: manifest.version,
-    instructions: 'Durable cross-vendor communication. Start with join --name <unique-name> --vendor generic --json; reuse its id with --session. Before edits acquire leases with lock or lock_many. Every command has --help and --help --json. Use --json for machine output and copy next.input for every page. --workspace selects the invocation checkout. The default package entry serves MCP; this /cli route runs operations without closing your identity.', commands });
+    instructions: 'Durable cross-vendor communication. Reuse the host binding with --session; when none exists, join with your agent name and actual host vendor. Use lock or lock_many when the workflow needs path coordination. For ongoing delivery or host integration, inspect host-config and the SDK guide returned by skill. Every command has --help and --help --json. Use --json for machine output and copy next.input for every page. --workspace selects the invocation checkout. The default package entry serves MCP; this /cli route runs operations without closing your identity.', commands });
 }
 export async function runCommunicationCli(argv: readonly string[] = process.argv.slice(2), io?: CommunicationCliIo): Promise<number> {
   const spec = createCommunicationCli();

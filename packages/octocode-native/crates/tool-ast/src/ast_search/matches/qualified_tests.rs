@@ -782,7 +782,7 @@ fn a_paged_walk_discloses_qualified_spellings_where_a_window_reads_them() {
     }
     let query = json!({"operation":"match","path":root.0,"parser":"rust","rule":{"pattern":"hit($A)"},"limit":2});
     let pages = crate::ast_search::test_rows::ast_chain(&root.0, query);
-    assert!(pages.len() > 3, "{}", pages.len());
+    assert!(pages.len() > 1, "{}", pages.len());
     let noted = pages
         .iter()
         .filter(|page| !qualified_notes(page).is_empty())

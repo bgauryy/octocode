@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { RATIO_METRICS, analyze, callExtension, coveredSeconds, failureCause, fieldChars, fitPrices, pairedRatio, pipeline, readMode, replyFailed, runMetrics, shellCall, tables } from './analyze.mjs';
 import { HARNESS, codePoints, loadManifest, passPath, runPath, seeded } from './lib.mjs';
+import { resentLines } from './resent.mjs';
 import { roundIn, scratch, storeRun } from './testing.mjs';
 
 const sum = values => values.reduce((total, value) => total + value, 0);
@@ -210,6 +211,133 @@ test('analyze: totals are sums of runs, the ledger accounts for every character 
     const text = tables(numbers);
     assert.match(text, /### Ledger: tool/);
     assert.match(text, /Cost ratio per pass: pass 1 /);
+  } finally {
+    cleanup();
+  }
+});
+
+/** Two questions, one pass: each arm's sessions on `hosts[arm]` (a version per question). */
+function hostRound(dir, hosts) {
+  const manifest = roundIn(dir, { ids: ['Q1', 'Q2'], compare: [['tool', 'gh']] });
+  const content = JSON.stringify({ results: [{ index: 0, data: { content: '1:fn a() {}' } }] });
+  const limited = JSON.stringify({ results: [{ index: 0, data: { errorCode: 'rateLimited', errorClass: 'transient', error: 'GitHub API rate limit exhausted; request not sent until the limit resets.', retryable: true } }] });
+  manifest.sets.s.ids.forEach((id, at) => {
+    // tool: Q1 has one rate-limited call among its replies; gh: Q2 timed out (rc 124).
+    const toolReply = id === 'Q1' ? [{ name: 'mcp__octocode__ghSearchCode', input: { queries: [{ keywords: ['x'] }] }, reply: limited, isError: true }] : [];
+    storeRun(runPath(manifest, 1, 's', id, 'tool'), { hostVersion: hosts.tool[at], cost: 0.01, steps: [{ input: 1, cacheWrite: 10, calls: [...toolReply, { name: 'mcp__octocode__localFetch', input: { queries: [{ path: 'a.rs' }] }, reply: content }] }, { input: 1, output: 5 }] });
+    const ghReply = [{ name: 'Bash', input: { command: 'gh api search/code -f q=x' }, reply: id === 'Q2' ? 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' : 'a.rs' }];
+    storeRun(runPath(manifest, 1, 's', id, 'gh'), { hostVersion: hosts.gh[at], cost: 0.01, rc: id === 'Q2' ? 124 : 0, steps: [{ input: 1, cacheWrite: 10, calls: ghReply }, { input: 1, output: 5 }] });
+  });
+  return manifest;
+}
+
+test('a session ends without an answer when its answer is under 400 bytes, it stopped at end_turn and nothing was thought after the last reply', () => {
+  const { dir, cleanup } = scratch('no-answer');
+  try {
+    const reply = { name: 'mcp__octocode__localFetch', input: { queries: [{ path: 'a.rs' }] }, reply: '{"results":[]}' };
+    const announce = "I've read the code. I'm writing up the answer now.";
+    const cases = [
+      ['announces and stops', { answer: announce, stopReason: 'end_turn', steps: [{ thinking: true, calls: [reply] }, {}] }, true],
+      ['thinks before its short final message', { answer: announce, stopReason: 'end_turn', steps: [{ calls: [reply] }, { thinking: true }] }, false],
+      ['a full answer', { answer: 'x'.repeat(400), stopReason: 'end_turn', steps: [{ calls: [reply] }, {}] }, false],
+      ['cut by the output limit', { answer: announce, stopReason: 'max_tokens', steps: [{ calls: [reply] }, {}] }, false],
+      ['no stop reason stored', { answer: announce, steps: [{ calls: [reply] }, {}] }, false],
+    ];
+    for (const [name, run, expected] of cases) {
+      const at = path.join(dir, name.replaceAll(' ', '-'));
+      storeRun(at, run);
+      assert.equal(runMetrics(at, 'mcp').noAnswer, expected, name);
+    }
+    const manifest = roundIn(path.join(dir, 'round'), { ids: ['Q1', 'Q2'] });
+    for (const id of ['Q1', 'Q2']) for (const arm of ['tool', 'gh']) storeRun(runPath(manifest, 1, 's', id, arm), { ...cases[id === 'Q1' && arm === 'tool' ? 0 : 2][1], cost: 0.01 });
+    const numbers = analyze(manifest);
+    assert.equal(numbers.groups.s.arms.tool.noAnswer, 1);
+    assert.equal(numbers.groups.s.arms.gh.noAnswer, 0);
+    assert.match(tables(numbers), /\| Rate-limited sessions \| Timed out \(rc 124\) \| No answer \|/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('analyze: each arm states its sessions\' host version; a round on several versions says its ratios are not comparable', () => {
+  const { dir, cleanup } = scratch('hosts');
+  try {
+    const mixed = analyze(hostRound(dir, { tool: ['2.1.336', '2.1.336'], gh: ['2.1.334', undefined] }));
+    const arms = mixed.groups.s.arms;
+    assert.deepEqual(arms.tool.hosts, { '2.1.336': 2 });
+    assert.deepEqual(arms.gh.hosts, { '2.1.334': 1, unknown: 1 }, 'a session without the field is counted, not guessed');
+    assert.deepEqual(mixed.hosts, { tool: { '2.1.336': 2 }, gh: { '2.1.334': 1, unknown: 1 } });
+    assert.equal(mixed.mixedHosts, true);
+    // A session with a rate-limited tool reply, and a session the runner stopped at its timeout (rc 124).
+    assert.equal(arms.tool.rateLimited, 1);
+    assert.equal(arms.gh.rateLimited, 1, 'a shell arm is rate-limited by GitHub\'s own message');
+    assert.equal(arms.tool.timedOut, 0);
+    assert.equal(arms.gh.timedOut, 1);
+    const text = tables(mixed);
+    const [title, blank, warning] = text.split('\n');
+    assert.match(title, /^# .*: analysis$/);
+    assert.equal(blank, '');
+    assert.match(warning, /host versions differ/i);
+    assert.match(warning, /tool 2\.1\.336 \(2\)/);
+    assert.match(warning, /gh 2\.1\.334 \(1\), unknown \(1\)/);
+    assert.match(warning, /not comparable/);
+    assert.match(text, /\| Host \| Rate-limited sessions \| Timed out \(rc 124\) \| No answer \|/);
+    assert.match(text, /\| tool \|[^\n]*\| 2\.1\.336 \(2\) \| 1 \| 0 \| 0 \|/);
+    assert.match(text, /\| `gh` \|[^\n]*\| 2\.1\.334 \(1\), unknown \(1\) \| 1 \| 1 \| 0 \|/);
+
+    const same = analyze(hostRound(path.join(dir, 'same'), { tool: ['2.1.336', '2.1.336'], gh: ['2.1.336', '2.1.336'] }));
+    assert.equal(same.mixedHosts, false);
+    assert.doesNotMatch(tables(same), /host versions differ/i);
+    assert.match(tables(same), /\| tool \|[^\n]*\| 2\.1\.336 \(2\) \| 1 \| 0 \| 0 \|/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('analyze: per arm, the reply characters that resend source lines the session already received, in four classes', () => {
+  const { dir, cleanup } = scratch('resent');
+  try {
+    const manifest = roundIn(dir, { ids: ['Q1'] });
+    const sha = 'a'.repeat(40);
+    const reply = rows => JSON.stringify({ results: rows.map((data, index) => ({ index, data })) });
+    const fetch = (input, text) => ({ name: 'mcp__octocode__localFetch', input, reply: text });
+    // A row of a read, as the share counts it: its JSON text and its separator.
+    const chars = row => codePoints(JSON.stringify(row));
+    const steps = [
+      // (a) Two queries of one call overlap on line 5.
+      { input: 1, calls: [fetch({ queries: [{ path: 'src/a.ts', ranges: [{ startLine: 4, endLine: 5 }] }, { path: 'src/a.ts', ranges: [{ startLine: 5, endLine: 6 }] }] }, reply([{ commitSha: sha, content: '4:four\n5:five' }, { commitSha: sha, content: '5:five\n6-six' }]))] },
+      // (b) The same tool sends line 6 again; its outline lead and span row are no source lines.
+      { input: 1, calls: [fetch({ queries: [{ path: 'src/a.ts', ranges: [{ startLine: 6, endLine: 7 }] }] }, reply([{ commitSha: sha, content: '[outline]\n1-9:function f\n--\n6:six\n7:seven' }]))] },
+      // (c) A search row on line 4, read earlier by another tool; a call row spans lines and is no source line.
+      { input: 1, calls: [{ name: 'mcp__octocode__localSearch', input: { queries: [{ path: 'src', matchString: ['four'] }] }, reply: reply([{ commitSha: sha, files: [{ path: 'src/a.ts', matches: ['4:four (in 0)', '1-9:function f (role reference)'] }] }]) }] },
+      // (d) A cursor page of one walk sends line 2 of its first page again.
+      { input: 1, calls: [fetch({ queries: [{ path: 'src/long.ts' }] }, JSON.stringify({ results: [{ index: 0, data: { commitSha: sha, content: '1:one\n2:two' } }], next: { tool: 'localFetch', input: { cursor: 'c1' } } }))] },
+      { input: 1, calls: [fetch({ cursor: 'c1' }, reply([{ commitSha: sha, path: 'src/long.ts', content: '2:two\n3:three' }]))] },
+      { input: 1, output: 5 },
+    ];
+    storeRun(runPath(manifest, 1, 's', 'Q1', 'tool'), { cost: 0.01, steps });
+    storeRun(runPath(manifest, 1, 's', 'Q1', 'gh'), { cost: 0.01, steps: [{ input: 1, calls: [{ name: 'Bash', input: { command: 'gh api repos/o/r/contents/a.ts' }, reply: '4:four\n4:four' }] }, { input: 1, output: 5 }] });
+    const numbers = analyze(manifest);
+    const tool = numbers.groups.s.arms.tool.resent;
+    const expected = { withinCall: chars('5:five'), sameTool: chars('6:six'), acrossTools: chars('4:four (in 0)'), walkPages: chars('2:two') };
+    assert.equal(tool.measured, true);
+    assert.deepEqual(tool.chars, { ...expected, any: Object.values(expected).reduce((a, b) => a + b, 0) });
+    assert.equal(tool.replyChars, numbers.groups.s.arms.tool.charsTotal);
+    for (const [key, value] of Object.entries(tool.chars)) assert.equal(tool.share[key], value / tool.replyChars, key);
+    assert.deepEqual(numbers.groups.s.arms.gh.resent, { measured: false }, 'a shell arm has no numbered rows: not measured, not zero');
+    // A tool arm whose replies number no line (v19's plain content) is not measured either.
+    const unnumbered = resentLines([{ blocks: [{ type: 'tool_use', id: 'u', name: 'mcp__octocode__localFetch', input: { queries: [{ path: 'a.ts' }] } }], results: [{ id: 'u', text: reply([{ content: 'const a = 1;\nconst b = 2;' }]) }] }]);
+    assert.equal(unnumbered.rows, 0);
+    const text = tables(numbers);
+    // Pages of one walk resent a line: a paging defect, said first.
+    assert.match(text.split('\n')[2], /pages of one walk/i);
+    assert.match(text.split('\n')[2], /tool/);
+    assert.match(text, /\| Arm \| Reply characters \| Within one call \| Same tool, later call \| Across tools \| Pages of one walk \| Any \|/);
+    assert.match(text, /\| `gh` \| [^\n]*not measured/);
+    // Without a resent page line, the tables open as before.
+    const paged = structuredClone(numbers);
+    for (const group of Object.values(paged.groups)) group.arms.tool.resent.chars.walkPages = 0;
+    assert.doesNotMatch(tables(paged), /pages of one walk resent/i);
   } finally {
     cleanup();
   }

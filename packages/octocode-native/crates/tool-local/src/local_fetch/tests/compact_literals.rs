@@ -1,10 +1,11 @@
 use super::*;
+use octocode_runtime_base::response::numbered::{fixture_rows, numbered_row};
 use octocode_test_support::json_fixture;
 
 fn unnumber(content: &str) -> String {
     content
         .split_inclusive('\n')
-        .map(|line| line.split_once('\t').expect("gutter").1)
+        .map(|line| numbered_row(line).expect("gutter").text)
         .collect()
 }
 
@@ -72,7 +73,10 @@ fn compact_javascript_preserves_multiline_literal_payload_and_lines() {
         unnumber(content).contains("`first  \n\n  // keep\n  /* keep */\nlast`"),
         "{content:?}"
     );
-    assert!(content.contains("3\t\n4\t  // keep\n"), "{content:?}");
+    assert!(
+        content.contains(&fixture_rows("3\t\n4\t  // keep\n")),
+        "{content:?}"
+    );
 }
 
 #[test]
@@ -82,12 +86,12 @@ fn compact_ranges_keep_the_literal_context_outside_the_selection() {
         (
             "js",
             "const value = `first\n  // payload  \n\n  last`;\n// remove\nconst n = 1; // remove\n",
-            "2\t  // payload  \n3\t\n4\t  last`;\n--\n6\tconst n = 1;",
+            fixture_rows("2\t  // payload  \n3\t\n4\t  last`;\n--\n6\tconst n = 1;"),
         ),
         (
             "py",
             "value = \"\"\"first\n  # payload  \n\n  last\"\"\"\n# remove\nn = 1  # remove\n",
-            "2\t  # payload  \n3\t\n4\t  last\"\"\"\n--\n6\tn = 1",
+            fixture_rows("2\t  # payload  \n3\t\n4\t  last\"\"\"\n--\n6\tn = 1"),
         ),
     ] {
         let path = t.0.join(format!("ranged.{extension}"));

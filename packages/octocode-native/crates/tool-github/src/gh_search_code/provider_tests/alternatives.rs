@@ -75,7 +75,10 @@ async fn hit_lines_hold_a_keyword_or_an_alternative() {
     .expect("a page");
     assert_eq!(
         out.data["files"][0]["matches"],
-        json!(["1\tlet k = 1;", "2\tfoo(x);", "4\tyy();"]),
+        json!(
+            ["1\tlet k = 1;", "2\tfoo(x);", "4\tyy();"]
+                .map(octocode_runtime_base::response::numbered::fixture_rows)
+        ),
         "{}",
         out.data
     );

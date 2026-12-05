@@ -78,7 +78,7 @@ impl NativeLspClient {
                     "Could not prepare the language server's project files: {error}"
                 ))
             })??;
-        let mut command = server_command(&self.inner.config, memory_cap).await?;
+        let mut command = server_command(&self.inner.config, memory_cap, self.inner.launch).await?;
         let stderr_pipe = StderrPipe::attach(&mut command).await?;
         let spawned = command.spawn();
         // The command holds this process's copy of the server's stderr end
@@ -331,10 +331,11 @@ impl NativeLspClient {
 /// The spawn command of the configured server: its validated program and
 /// arguments in the workspace root, piped stdin and stdout (stderr is
 /// [`StderrPipe`]'s), the pre-spawn memory cap where the platform applies
-/// one, and a scrubbed environment.
-async fn server_command(
+/// one, and a scrubbed environment; a prewarm `launch` downloads nothing.
+pub(super) async fn server_command(
     config: &LspLanguageServerConfig,
     memory_cap: Option<u64>,
+    launch: crate::client::Launch,
 ) -> Result<tokio::process::Command> {
     // The server's whole environment: what discovery carried from the
     // call (`PATH`, the toolchain variables) and what its entry configures.
@@ -379,6 +380,10 @@ async fn server_command(
         command.env(guard, off);
     }
     command.envs(&spawn_env);
+    if launch == crate::client::Launch::Prewarm {
+        let (name, off) = crate::client::NO_MODULE_DOWNLOAD;
+        command.env(name, off);
+    }
     Ok(command)
 }
 

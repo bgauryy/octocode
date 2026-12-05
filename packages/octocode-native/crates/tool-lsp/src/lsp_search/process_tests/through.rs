@@ -103,9 +103,7 @@ fn pages(
         assert_row_contract(ToolId::LspSearch, &row);
         next = row.pointer("/next/nextPage/input/queries/0").cloned();
         // Rows of two fixtures compare by what lies under their roots.
-        let shown = row
-            .to_string()
-            .replace(&*root.to_string_lossy(), "ROOT");
+        let shown = row.to_string().replace(&*root.to_string_lossy(), "ROOT");
         rows.push(serde_json::from_str(&shown).expect("row"));
         assert!(rows.len() <= 8, "the walk ends");
     }
@@ -186,7 +184,8 @@ fn a_site_reached_through_an_interface_names_its_declaration_and_a_direct_call_d
     if !require_node() {
         return;
     }
-    let interface = serde_json::json!({"symbolName": "Appender", "line": 4, "path": "ROOT/storage.go"});
+    let interface =
+        serde_json::json!({"symbolName": "Appender", "line": 4, "path": "ROOT/storage.go"});
     for operation in ["references", "callers"] {
         let (rows, _) = pages(operation, None, RESOLVED);
         let [row] = rows.as_slice() else {

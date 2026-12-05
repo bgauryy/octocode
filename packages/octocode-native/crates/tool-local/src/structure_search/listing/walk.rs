@@ -172,6 +172,11 @@ pub(super) fn walk_listing<Q: Listing>(
         ranking.rows(&native.entries, &lines, (root, security), window)
     };
     start.report_with(&mut native, paused);
+    // An ignored file the name filters could not have listed is no path this
+    // listing skipped; an ignored directory may hold matches.
+    native
+        .ignored
+        .retain(|entry| entry.ends_with('/') || policy.probe.could_list(&root.join(entry)));
     let entries = std::mem::take(&mut native.entries);
     let shown = if paused { 0 } else { available };
     let mut walk = Walked::finish(

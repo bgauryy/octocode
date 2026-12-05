@@ -81,6 +81,18 @@ pub(super) fn attach_match_continuations(
 ) -> Result<(), ToolError> {
     let truncated = cut.truncated;
     let more = next.is_some();
+    // The next window after a page that listed rows is no longer the walk's
+    // first page: `limit` sized that one only.
+    let listed = out["files"]
+        .as_array()
+        .is_some_and(|files| !files.is_empty());
+    let window = |offset| {
+        if listed {
+            Move::NextWindow(offset)
+        } else {
+            Move::ScanWindow(offset)
+        }
+    };
     // The scan continues after the files this window evaluated
     // (`scanOffset`), so the lead is offered once the window's last page is
     // reached.
@@ -109,13 +121,12 @@ pub(super) fn attach_match_continuations(
         // A window its page filled is the walk's next page: the same listing
         // goes on in the next window, counted as loaded until it ends.
         Some(offset) if cut.filled => {
-            let next =
-                continuation_with(q, Move::ScanWindow(offset), cut.pin).ok_or_else(|| {
-                    ToolError::new(
-                        ErrorCode::OutputContractViolation,
-                        "astSearch could not build the next window's page",
-                    )
-                })?;
+            let next = continuation_with(q, window(offset), cut.pin).ok_or_else(|| {
+                ToolError::new(
+                    ErrorCode::OutputContractViolation,
+                    "astSearch could not build the next window's page",
+                )
+            })?;
             out["calls"] = octocode_runtime_base::response::collection::walk_calls(
                 ToolId::AstSearch,
                 None,
@@ -124,7 +135,13 @@ pub(super) fn attach_match_continuations(
             super::super::scan_window::mark_resumed(out);
         }
         Some(offset) => {
-            insert_expand_scan(q, out, Some(offset), cut.pin)?;
+            let call = continuation_with(q, window(offset), cut.pin).ok_or_else(|| {
+                ToolError::new(
+                    ErrorCode::OutputContractViolation,
+                    "astSearch could not build the scan window's continuation",
+                )
+            })?;
+            insert_next(&mut out["calls"], AstSearchChannel::ExpandScan, call);
             super::super::scan_window::mark_resumed(out);
         }
         None => {}
@@ -203,7 +220,7 @@ pub(super) fn tree_lead(
         line: line.and_then(std::num::NonZeroU64::new),
         named_only: true,
         operation: SyntaxTreeOperation::SyntaxTree,
-        page: std::num::NonZeroU64::MIN,
+        row_offset: None,
         parser: match q.language().filter(|_| scope.is_file) {
             Some(language) => Some(language.parse().ok()?),
             None => None,

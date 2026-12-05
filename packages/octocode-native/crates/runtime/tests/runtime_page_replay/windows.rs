@@ -129,7 +129,7 @@ async fn a_fresh_first_page_is_oversized_only_when_what_it_delivers_is() {
     let row = &default["results"][0]["data"];
     assert_eq!(
         row["content"].as_str().expect("content"),
-        "1\tone\n2\ttwo\n3\tthree\n",
+        octocode_runtime_base::response::numbered::fixture_rows("1\tone\n2\ttwo\n3\tthree\n"),
         "the default read holds the whole file: {default}"
     );
     assert!(
@@ -312,9 +312,10 @@ async fn a_long_line_at_a_narrow_budget_takes_a_call_per_window_of_its_room() {
             .iter_mut()
             .find(|part| !part.is_empty())
             .expect("a window");
-        *first = first
-            .strip_prefix("1\t")
+        *first = octocode_runtime_base::response::numbered::numbered_row(first)
+            .filter(|row| row.line == 1)
             .expect("the line's gutter")
+            .text
             .to_owned();
         let windows = parts
             .iter()

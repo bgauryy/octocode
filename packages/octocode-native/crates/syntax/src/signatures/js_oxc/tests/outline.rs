@@ -380,12 +380,15 @@ fn object_literal_methods_are_members_of_their_binding() {
 
 /// Statement-level calls whose last argument is a function declare test
 /// suites, routes and accessors: each is a declaration spanning its call,
-/// named by its first string argument (else its first identifier argument,
-/// else its callee), and the calls in its callback nest under it. A call
-/// with no function argument, and an IIFE's call, declare nothing.
+/// named by its label (its first string argument, else its first identifier
+/// argument), and the calls in its callback nest under it. A call with no
+/// label (`promise.catch(fn)`, `items.map(fn)`, `beforeEach(fn)`) declares
+/// nothing: naming it after the method it is passed to sent an lspSearch
+/// follow-up to `Promise.catch` and 43 unrelated call sites. A call with no
+/// function argument, and an IIFE's call, declare nothing either.
 #[test]
 fn callback_calls_are_declarations() {
-    let src = "describe('Router', function () {\n  beforeEach(() => {\n    setup();\n  });\n  it('routes GET', async () => {\n    await get('/x');\n  });\n});\n\napp.get('/users/:id', (req, res) => {\n  res.send(req.params.id);\n});\n\ndefineGetter(req, 'protocol', function protocol() {\n  return 'http';\n});\n\nuse(middleware, function () {\n  return 1;\n});\n\nsetTimeout(run, 100);\n";
+    let src = "describe('Router', function () {\n  beforeEach(() => {\n    setup();\n  });\n  it('routes GET', async () => {\n    await get('/x');\n  });\n});\n\napp.get('/users/:id', (req, res) => {\n  res.send(req.params.id);\n});\n\ndefineGetter(req, 'protocol', function protocol() {\n  return 'http';\n});\n\nuse(middleware, function () {\n  return 1;\n});\n\nsetTimeout(run, 100);\n\npromise.catch(function () {\n  return 2;\n});\n\nitems.map((item) => {\n  return item;\n});\n";
     let facts: Value = serde_json::to_value(
         extract_declarations(src, "test/router.test.js").expect("declarations"),
     )
@@ -405,18 +408,15 @@ fn callback_calls_are_declarations() {
         )
     };
     assert_eq!(span("Router"), (1, 8));
-    assert_eq!(span("beforeEach"), (2, 4));
     assert_eq!(span("routes GET"), (5, 7));
     assert_eq!(span("/users/:id"), (10, 12));
     assert_eq!(span("protocol"), (14, 16));
     assert_eq!(span("middleware"), (18, 20));
-    let parent = |name: &str| row(name)["parent"].clone();
-    assert_eq!(parent("routes GET"), row("Router")["id"], "{facts}");
-    assert_eq!(parent("beforeEach"), row("Router")["id"], "{facts}");
-    assert!(
-        declarations
-            .iter()
-            .all(|d| d["name"] != "run" && d["name"] != "setTimeout"),
-        "{facts}"
-    );
+    assert_eq!(row("routes GET")["parent"], row("Router")["id"], "{facts}");
+    for unlabelled in ["beforeEach", "catch", "map", "run", "setTimeout", "item"] {
+        assert!(
+            declarations.iter().all(|d| d["name"] != unlabelled),
+            "{unlabelled}: {facts}"
+        );
+    }
 }

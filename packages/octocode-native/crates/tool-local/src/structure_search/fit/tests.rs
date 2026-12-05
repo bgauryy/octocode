@@ -24,14 +24,14 @@ fn entries() -> Vec<(String, String)> {
 }
 
 /// The `files` the response states for `entries` listed under `prefix`,
-/// grouped or flat: the tool's rows named from the listed path.
+/// grouped or flat: the tool's rows as row paths.
 fn named(entries: &[(String, String)], prefix: &str, flat: bool) -> Value {
     let flat = flat.then_some(prefix);
     let mut row = json!({
         "path": prefix,
         "files": crate::structure_search::rows::listed(entries, prefix, flat),
     });
-    crate::structure_search::publish::named_from_path(&mut row);
+    crate::structure_search::publish::named_rows(&mut row);
     row["files"].clone()
 }
 
@@ -40,7 +40,7 @@ fn each_page_length_is_priced_as_the_files_the_response_names() {
     let all = entries();
     for prefix in [".", "src/listed"] {
         for flat in [false, true] {
-            let costs = costs(&all, flat);
+            let costs = costs(&all, prefix, flat);
             for count in 1..=all.len() {
                 let files = named(&all[..count], prefix, flat);
                 assert_eq!(
@@ -59,7 +59,7 @@ fn each_page_length_is_priced_as_the_files_the_response_names() {
 #[test]
 fn a_fitted_page_is_the_longest_that_fits() {
     let all = entries();
-    let costs = costs(&all, false);
+    let costs = costs(&all, ".", false);
     for skeleton in [0, 37, 400] {
         let measure = |count: usize| {
             let next = if count < all.len() { 90 } else { 0 };
@@ -67,7 +67,7 @@ fn a_fitted_page_is_the_longest_that_fits() {
         };
         for window in 1..=skeleton + 300 {
             let mut measures = 0;
-            let count = rows_within(&all, (false, true), window, |count| {
+            let count = rows_within(&all, (".", false, true), window, |count| {
                 measures += 1;
                 measure(count)
             })
@@ -83,7 +83,7 @@ fn a_fitted_page_is_the_longest_that_fits() {
         }
     }
     assert_eq!(
-        rows_within(&[], (false, true), 10, |_| Ok(0)).expect("fit"),
+        rows_within(&[], (".", false, true), 10, |_| Ok(0)).expect("fit"),
         0
     );
 }

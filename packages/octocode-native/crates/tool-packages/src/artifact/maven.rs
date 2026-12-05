@@ -353,7 +353,7 @@ async fn published_day(
     (doc.get("v").and_then(serde_json::Value::as_str) == Some(version))
         .then(|| doc.get("timestamp")?.as_i64())
         .flatten()
-        .map(octocode_runtime_base::civil_date::date_millis)
+        .map(super::util::millis_time)
 }
 
 #[cfg(test)]

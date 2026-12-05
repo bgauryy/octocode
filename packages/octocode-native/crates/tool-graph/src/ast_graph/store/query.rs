@@ -34,8 +34,10 @@ mod map;
 mod options;
 pub(super) mod package_above;
 mod paging;
+mod place;
 mod references;
 pub mod saved;
+mod shape;
 mod shown;
 mod sites;
 mod snapshots;
@@ -302,6 +304,9 @@ fn run_with(
         Err(output) => (output, true),
     };
     if graph.compact_provenance {
+        // A site row is placed by column while its span still names its
+        // file's text; the lean view then drops the span.
+        graph.place_sites(&mut output.value, paths);
         lean::project(&mut output.value);
     }
     if !failed
@@ -313,6 +318,22 @@ fn run_with(
         query.widen_scope(&mut output.value);
     }
     graph.rebase_paths(&mut output.value);
+    if !failed {
+        shape::state_once(
+            &mut output.value,
+            matches!(
+                op,
+                Op::Find
+                    | Op::Symbols
+                    | Op::Deps
+                    | Op::Dependents
+                    | Op::Callers
+                    | Op::Callees
+                    | Op::Walk
+                    | Op::Impact
+            ),
+        );
+    }
     graph.close_sources(&mut output, cancel)?;
     #[cfg(test)]
     if let Some(reader) = &graph.selective {

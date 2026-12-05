@@ -45,7 +45,7 @@ impl<'a> Source<'a> {
     }
 
     /// This source with the row's own decision on which files' patches it
-    /// shows: the path policy of the call, which a user's opt-in lifts.
+    /// shows: the call's unconditional credential denylist.
     pub(super) fn withholding(mut self, withholds: Withholds<'a>) -> Self {
         self.withholds = Some(withholds);
         self

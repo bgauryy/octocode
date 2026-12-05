@@ -61,7 +61,9 @@ fn shown_lines(data: &Value) -> Vec<&str> {
         .as_str()
         .unwrap_or_default()
         .lines()
-        .filter_map(|line| line.split_once('\t').map(|(_, text)| text))
+        .filter_map(|line| {
+            octocode_runtime_base::response::numbered::numbered_row(line).map(|row| row.text)
+        })
         .collect()
 }
 

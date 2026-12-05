@@ -257,11 +257,11 @@ impl DomainDispatcher {
         warm: Option<&RowsShare>,
     ) -> Result<DomainResult, ExecutionError> {
         let mut result = self.execute_row_under(tool, query, context, false, warm)?;
-        // A listing's entries are named from its path in the response, once
-        // its checkout was read from and its paths shown as row paths; a
-        // source capture reads the row paths (`execute_row_under`).
+        // A listing's entries are row paths in the response, its lone and
+        // root entries ungrouped, once its checkout was read from and its
+        // paths shown as row paths (`execute_row_under`).
         if tool == ToolId::StructureSearch {
-            octocode_tool_local::structure_search::publish::named_from_path(&mut result.data);
+            octocode_tool_local::structure_search::publish::named_rows(&mut result.data);
         }
         Ok(result)
     }
@@ -418,10 +418,12 @@ impl DomainDispatcher {
         // `lsp.prewarm` warms the file a row names, as an editor starts a
         // server when a file of its language opens: `all` for every local
         // tool, `targeted` for a read or search (localSearch, localFetch,
-        // astSearch). Both also warm the server of a project manifest any
-        // local row names (a structureSearch listing's `Cargo.toml`), and
-        // the file of the lspSearch call the settled response serves
-        // ([`Self::warm_served_leads`]).
+        // astSearch) once the session called lspSearch. Both also warm the
+        // server of a project manifest any local row names (a
+        // structureSearch listing's `Cargo.toml`), and the file of the
+        // lspSearch call the settled response serves
+        // ([`Self::warm_served_leads`]). The prewarm gate decides
+        // (`prewarm::open`, `ToolRuntime::for_one_call`).
         let prewarm = self.config.resolved.lsp.prewarm;
         let prewarm_query = warms_named_file(prewarm, tool).then_some(query);
         // The row already runs on a blocking or scoped worker thread inside

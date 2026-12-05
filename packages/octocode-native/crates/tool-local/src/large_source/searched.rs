@@ -64,6 +64,10 @@ static JUDGED: octocode_tools_shared::page_memo::PageMemo<
 /// Source bytes one read of the planning pass takes.
 const PLAN_READ: usize = 256 * 1024;
 
+/// Windows one group of a judgment reads from the proof at once: sizes the
+/// text held at a time, never what is judged.
+const GROUP_WINDOWS: usize = 8;
+
 /// One line window to judge: its lines and the source bytes they take.
 struct Planned {
     first: usize,
@@ -106,11 +110,45 @@ pub(crate) fn changed_lines(
     if let Some(kept) = JUDGED.get(&key, &policy, std::sync::Arc::clone) {
         return Ok(Some((*kept).clone()));
     }
-    // A judgment's windows are served together while they fit what one
-    // pass may hold; a later pass reads the first's proof.
-    let batch = room.max(octocode_engine::memory::MEMORY.limit() / 4);
+    let batch = room.saturating_mul(GROUP_WINDOWS);
+    // A source one group covers is judged by the pass that proves it, holding
+    // its windows. A larger one is proved by one pass holding no window, and
+    // each group of windows is then read from that proof's checkpoints: a
+    // judgment holds one group's text at a time, never the source's. A
+    // source of long lines alone serves no window and needs no proof.
+    let grouped = planned.iter().map(|window| window.bytes).sum::<usize>() > batch
+        && planned.iter().any(|window| window.bytes <= room);
+    let kept = grouped
+        .then(|| super::kept::of_digest(&hex::encode(digest), path, meta, security))
+        .flatten();
+    let fresh;
+    let proof = match (grouped, kept.as_deref()) {
+        (false, _) => None,
+        (true, Some(kept)) => Some((&kept.proven, kept.total_lines)),
+        (true, None) => {
+            let pass = super::stream::stream_pass(file, path, &[], security, cancel)
+                .map_err(|error| error.message().to_owned())?;
+            if pass.binary {
+                return Ok(None);
+            }
+            fresh = pass;
+            let opened = Opened {
+                file,
+                path,
+                len: meta.len(),
+                meta,
+                proven: None,
+                limits,
+                scan: security,
+            };
+            super::kept::keep(&opened, fresh.proven.clone(), fresh.total_lines);
+            Some((&fresh.proven, fresh.total_lines))
+        }
+    };
     let mut changed = ChangedLines::new();
-    let mut known: Option<String> = None;
+    let mut known: Option<String> = proof.map(|(proven, _)| proven.digest.clone());
+    // Where the last group's windows ended: the next group reads on from there.
+    let mut resume = None;
     let mut offset = 0u64;
     let mut at = 0;
     while at < planned.len() {
@@ -131,12 +169,27 @@ pub(crate) fn changed_lines(
             .collect::<Vec<_>>();
         let mut spans = Vec::new();
         if !wants.is_empty() {
-            let served =
-                match served_lines(path, file, meta, &wants, known.as_deref(), security, cancel) {
-                    Ok(served) => served,
-                    Err(error) if error == "binary content" => return Ok(None),
-                    Err(error) => return Err(error),
-                };
+            let served = match proof {
+                Some((proven, total_lines)) => {
+                    let (streamed, ended) = proven
+                        .windows_from(
+                            file,
+                            &super::line_wants(&wants, limits),
+                            total_lines,
+                            resume,
+                            cancel,
+                        )
+                        .map_err(|error| error.message().to_owned())?;
+                    resume = ended;
+                    super::served_of(path, &streamed, &wants, security, cancel)
+                }
+                None => served_lines(path, file, meta, &wants, known.as_deref(), security, cancel),
+            };
+            let served = match served {
+                Ok(served) => served,
+                Err(error) if error == "binary content" => return Ok(None),
+                Err(error) => return Err(error),
+            };
             known = Some(served.digest);
             spans = served.spans;
         }

@@ -122,7 +122,7 @@ async fn exact_lookup_states_its_release_ref_on_the_row() {
             (&json!("o"), &json!("r")),
             "{data}"
         );
-        assert_eq!(row["ref"], sha, "{data}");
+        assert_eq!(row["commitSha"], sha, "{data}");
         assert!(!row.contains_key("sourceRef"), "{data}");
         assert_eq!(row["verification"], "registryRef", "{data}");
         assert!(row.keys().all(|key| key != "gitHead"), "{data}");
@@ -178,7 +178,7 @@ async fn an_npm_git_head_missing_upstream_is_no_release_ref() {
             ..call(deadline, true)
         };
         let data = execute(query.clone(), checked).await.expect("lookup");
-        assert_eq!(data["artifacts"][0]["ref"], sha, "{data}");
+        assert_eq!(data["artifacts"][0]["commitSha"], sha, "{data}");
         assert_eq!(
             data["artifacts"][0]["verification"], "registryRef",
             "{data}"
@@ -214,7 +214,7 @@ async fn an_npm_git_head_missing_upstream_is_no_release_ref() {
         ..call(deadline, true)
     };
     let data = execute(query.clone(), checked).await.expect("lookup");
-    assert_eq!(data["artifacts"][0]["ref"], sha, "{data}");
+    assert_eq!(data["artifacts"][0]["commitSha"], sha, "{data}");
     assert!(data["artifacts"][0].get("releaseTag").is_none(), "{data}");
     assert_eq!(
         data["artifacts"][0]["verification"], "registryRef",
@@ -307,7 +307,10 @@ async fn packument_date_read_uses_the_registry_credential_and_never_prints_it() 
     )
     .await
     .expect("lookup succeeds");
-    assert_eq!(data["artifacts"][0]["publishedAt"], "2012-10-23", "{data}");
+    assert_eq!(
+        data["artifacts"][0]["publishedAt"], "2012-10-23T04:30:12Z",
+        "{data}"
+    );
     assert!(!data.to_string().contains("synthetic-secret"), "{data}");
     let seen = authorizations(&server).await;
     assert_eq!(seen.len(), 2, "{seen:?}");

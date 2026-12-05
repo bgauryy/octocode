@@ -1,6 +1,7 @@
 //! Saved pages bind the complete request and security boundary; lost storage never silently reacquires evidence.
 
-use super::{calls, display_query, line_count, lines};
+use super::lines;
+use crate::support::display;
 use crate::support::{self, Run as _, Workspace};
 use octocode_contract_types::ErrorCode;
 use octocode_test_support::json_fixture;
@@ -105,13 +106,13 @@ async fn failed_snapshot_retention_returns_complete_result_without_display_next(
     std::fs::write(workspace.home.join("tmp/response-pages"), "block directory")
         .expect("blocked cache");
     let runtime = workspace.runtime(&[("OCTOCODE_STORAGE_MODE", "persistent".into())]);
-    let file = workspace.write("saved.ts", calls("all-evidence"));
+    let file = workspace.write("saved.txt", display::line());
     let response = runtime
         .run(
             "fallback".into(),
-            "astSearch".into(),
+            display::TOOL.into(),
             json!({
-                "queries":[display_query(&file)],
+                "queries":[display::query(&file)],
                 "responseChars":800
             }),
         )
@@ -124,11 +125,13 @@ async fn failed_snapshot_retention_returns_complete_result_without_display_next(
         "{output}"
     );
     assert_eq!(
-        output["results"][0]["data"]["files"][0]["matches"]
-            .as_array()
-            .expect("complete match array")
-            .len(),
-        line_count()
+        display::tokens_in(
+            output["results"][0]["data"]["content"]
+                .as_str()
+                .unwrap_or_default()
+        ),
+        display::every_token(),
+        "the whole read in one result: {output}"
     );
     runtime.close().await;
 }
@@ -174,6 +177,13 @@ async fn tampered_and_unissued_handles_never_execute() {
             .await
             .expect_err("registry lookup");
         assert_eq!(error.code, code, "{}", error.message);
+        // A cursor edited by one character names no saved work: the caller
+        // fixes the cursor (correctInput); the reply offers no next.restart.
+        let rejected = octocode_native::runtime::error::tool_error_result("localSearch", &error);
+        let envelope = &*rejected.envelope;
+        assert_eq!(envelope["errorClass"], "correctInput", "{envelope}");
+        assert!(envelope.get("next").is_none(), "{envelope}");
+        assert!(error.message.contains("cursor"), "{}", error.message);
     }
     runtime.close().await;
 }

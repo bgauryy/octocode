@@ -82,7 +82,7 @@ pub(super) fn declared_outline(
     };
     let code = |outline: String| SymbolsView {
         outline: Ok(declaration_ranges(
-            octocode_runtime_base::response::numbered::tab_gutter(&outline),
+            octocode_runtime_base::response::numbered::outline_gutter(&outline),
             declarations,
         )),
         warning: super::block::outline_recovery_warning(declarations, path, &redacted),
@@ -101,7 +101,7 @@ pub(super) fn declared_outline(
 /// name (a class, method or field line, not the annotation or decorator
 /// rows a declaration may start with: those stay plain rows above it, in
 /// every grammar), else its first shown row. The gutter is metadata, not
-/// source text; the TAB still separates the source.
+/// source text; the `:` after it still separates the source.
 fn declaration_ranges(
     outline: String,
     document: Option<&octocode_engine::graph::GraphFactsDocument>,
@@ -114,10 +114,11 @@ fn declaration_ranges(
         .iter()
         .map(crate::declarations::Declared::of)
         .filter(|declaration| declaration.end > declaration.start);
+    // A plain row's line; a row that states its span already keeps it.
     let row_line = |record: &str| {
-        record
-            .split_once(octocode_runtime_base::response::numbered::SEPARATOR)
-            .and_then(|(number, _)| number.parse::<usize>().ok())
+        octocode_runtime_base::response::numbered::span_row(record)
+            .filter(|(_, end, _)| end.is_none())
+            .and_then(|(line, _, _)| usize::try_from(line).ok())
     };
     let mut rows: Vec<usize> = outline.lines().filter_map(row_line).collect();
     rows.sort_unstable();
@@ -137,10 +138,15 @@ fn declaration_ranges(
     }
     let mut out = String::with_capacity(outline.len() + ends.len() * 6);
     for record in outline.split_inclusive('\n') {
-        match row_line(record).and_then(|line| Some((line, ends.remove(&line)?))) {
-            Some((line, end)) => {
-                out.push_str(&format!("{line}-{end}"));
-                out.push_str(record.get(line.to_string().len()..).unwrap_or(""));
+        let spanned = octocode_runtime_base::response::numbered::span_row(record)
+            .filter(|(_, end, _)| end.is_none())
+            .and_then(|(line, _, text)| {
+                let line = usize::try_from(line).ok()?;
+                Some((line, ends.remove(&line)?, text))
+            });
+        match spanned {
+            Some((line, end, text)) => {
+                octocode_runtime_base::response::numbered::push_span(&mut out, line, end, text);
             }
             None => out.push_str(record),
         }

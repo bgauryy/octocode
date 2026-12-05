@@ -45,7 +45,7 @@ async fn fields_project_listed_commits_end_to_end() {
     // Projection keeps the complete identity needed to read the commit: a
     // page of one repository states it once, beside the rows.
     assert_eq!(
-        data["commits"][0],
+        crate::gh_search_history::lines::parse::line_row(&data, "commits", 0),
         json_fixture(r#"{"commitSha": "aaa"}"#),
         "{data}"
     );
@@ -156,7 +156,7 @@ async fn an_absent_picked_key_is_named_once() {
     .await
     .expect("commit listing");
     assert_eq!(
-        data["commits"][0],
+        crate::gh_search_history::lines::parse::line_row(&data, "commits", 0),
         json_fixture(r#"{"commitSha": "aaa"}"#),
         "{data}"
     );
@@ -222,7 +222,7 @@ async fn picked_keys_survive_the_implied_drop() {
     .await
     .expect("pull request search");
     assert_eq!(
-        data["pullRequests"][0],
+        crate::gh_search_history::lines::parse::line_row(&data, "pullRequests", 0),
         json_fixture(
             r#"{
                 "number": 7,
@@ -276,7 +276,7 @@ async fn a_zero_count_is_carried_not_reported_missing() {
     )
     .await
     .expect("issue search");
-    for row in data["issues"].as_array().expect("issues") {
+    for row in &crate::gh_search_history::lines::parse::rows(&data, "issues") {
         assert_eq!(row["commentsCount"], 0, "{data}");
     }
     assert!(data.get("warnings").is_none(), "{data}");

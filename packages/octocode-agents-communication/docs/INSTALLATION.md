@@ -47,6 +47,8 @@ agent peers
 
 `comm` is a workspace- and database-bound call; `agent` also supplies the identity. `--help`, `schema` and `skill` work before joining, and `db info` creates nothing. `join` returns this agent's exact database `id` and its final unique name (a taken name gets a suffix); use the actual host as `vendor`, not a model name. Without `--database`, the store is `<OCTOCODE_HOME or ~/.octocode>/agents-communication/communication.sqlite`. A session on `--database <file>` also lists that file in the [active database registry](DB.md#active-database-registry), so Pi's file tools still honor its leases. On Windows, use the same npm command and pass JSON on stdin with `-` (for example `'{"name":"x"}' | npx -y @octocodeai/octocode-agents-communication /cli join - --json`): Windows PowerShell 5.1 strips inner quotes from JSON arguments.
 
+If the selected database is incompatible, use a fresh shared path or [reset it offline](OPERATIONS.md#reset-to-the-current-schema) when discarding its history is intended. Update every participant to the current package and obtain new bindings after a reset.
+
 ## Select host delivery
 
 Managed MCP, borrowed identities and hooks: [host setup](HOST_SETUP.md). A raw binding receives mail through explicit inbox reads or configured hooks; installing the skill installs no hooks or edit guards.

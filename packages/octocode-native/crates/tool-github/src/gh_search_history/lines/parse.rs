@@ -1,5 +1,10 @@
 //! Lines read back as the objects they spell (test builds): what a reader
 //! of the published grammar recovers, so tests assert facts, not spellings.
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a fixture for this crate's and dependent crates' tests: a line that does not read back fails its test at once"
+)]
 use serde_json::{Map, Value, json};
 
 /// Statuses GitHub gives a run before its conclusion.
@@ -30,18 +35,23 @@ pub(crate) fn row(data: &Value, collection: &str, index: usize) -> Value {
     row
 }
 
-/// Row `index` of `data[collection]` as the line or object it spells.
-fn line_row(data: &Value, collection: &str, index: usize) -> Value {
+/// Row `index` of `data[collection]` as the line or object it spells,
+/// without the page's identity.
+pub(crate) fn line_row(data: &Value, collection: &str, index: usize) -> Value {
     let row = &data[collection][index];
     let Some(line) = row.as_str() else {
         return row.clone();
     };
-    let (head, title) = line.split_once(": ").expect("a line has a title separator");
+    // A line a `fields` pick left the title out of has no separator.
+    let (head, title) = line.split_once(": ").unwrap_or((line, ""));
+    let titled = line.contains(": ");
     let tokens = head.split(' ').collect::<Vec<_>>();
     let mut object = Map::new();
     let mut put = |key: &str, value: Value| {
         object.insert(key.to_owned(), value);
     };
+    // A head slot of `-` states nothing: the pick left it out.
+    let slot = |at: usize| (tokens[at] != "-").then(|| json!(tokens[at]));
     match collection {
         "pullRequests" | "issues" => {
             match tokens[0].split_once('#') {
@@ -53,9 +63,15 @@ fn line_row(data: &Value, collection: &str, index: usize) -> Value {
                 }
                 None => put("number", json!(tokens[0].parse::<u64>().expect("number"))),
             }
-            put("createdAt", json!(tokens[1]));
-            put("author", json!(tokens[2]));
-            put("title", json!(title));
+            if let Some(value) = slot(1) {
+                put("createdAt", value);
+            }
+            if let Some(value) = slot(2) {
+                put("author", value);
+            }
+            if titled {
+                put("title", json!(title));
+            }
             for fact in &tokens[3..] {
                 if let Some(at) = fact.strip_prefix("merged@") {
                     put("state", json!("merged"));
@@ -83,9 +99,15 @@ fn line_row(data: &Value, collection: &str, index: usize) -> Value {
         }
         "commits" => {
             put("commitSha", json!(tokens[0]));
-            put("committedAt", json!(tokens[1]));
-            put("author", json!(tokens[2]));
-            put("messageHeadline", json!(title));
+            if let Some(value) = slot(1) {
+                put("committedAt", value);
+            }
+            if let Some(value) = slot(2) {
+                put("author", value);
+            }
+            if titled {
+                put("messageHeadline", json!(title));
+            }
             let mut files = Vec::new();
             for fact in &tokens[3..] {
                 if *fact == "merge" {
@@ -102,8 +124,12 @@ fn line_row(data: &Value, collection: &str, index: usize) -> Value {
         }
         "workflowRuns" => {
             put("runId", json!(tokens[0].parse::<u64>().expect("run id")));
-            put("createdAt", json!(tokens[1]));
-            put("author", json!(tokens[2]));
+            if let Some(value) = slot(1) {
+                put("createdAt", value);
+            }
+            if let Some(value) = slot(2) {
+                put("author", value);
+            }
             if RUN_STATUSES.contains(&tokens[3]) {
                 put("status", json!(tokens[3]));
             } else {

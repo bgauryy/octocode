@@ -68,9 +68,24 @@ fn a_text_row_names_the_install_hint_of_its_server() {
     );
 }
 
+/// What a kept receipt states: every fact but the provider (the operation
+/// names it), `serverAvailable` (the level says it) and a `server` level.
+fn settled(lsp: &Value) -> Value {
+    let mut lsp = lsp.clone();
+    if let Some(fields) = lsp.as_object_mut() {
+        fields.shift_remove("provider");
+        fields.shift_remove("serverAvailable");
+        if fields.get("level") == Some(&json!("server")) {
+            fields.shift_remove("level");
+        }
+    }
+    lsp
+}
+
 /// A receipt that only restates a healthy server answer (`server` level,
 /// the operation's own provider, no errors) decides no next step: it is
-/// omitted. Every deviation keeps the whole receipt.
+/// omitted. Every deviation keeps every fact the level and operation do
+/// not state.
 #[test]
 fn a_healthy_server_receipt_is_omitted_and_a_deviation_is_kept() {
     let clean = json_fixture(
@@ -142,7 +157,7 @@ fn a_healthy_server_receipt_is_omitted_and_a_deviation_is_kept() {
         }
         let mut row = json!({"lsp": lsp.clone()});
         omit_healthy_receipt(&mut row);
-        assert_eq!(row["lsp"], lsp, "{name} keeps its receipt");
+        assert_eq!(row["lsp"], settled(&lsp), "{name} keeps its receipt");
     }
 }
 
@@ -178,6 +193,56 @@ fn a_compilation_context_shows_only_beside_a_gap() {
         let mut row = gap.clone();
         row["lsp"] = lsp.clone();
         omit_healthy_receipt(&mut row);
-        assert_eq!(row["lsp"], lsp, "{gap} keeps the context that explains it");
+        assert_eq!(
+            row["lsp"],
+            settled(&lsp),
+            "{gap} keeps the context that explains it"
+        );
+    }
+}
+
+/// What a row keeps of its `lsp` receipt once the page settles it (stamp,
+/// then the healthy-receipt rule, as `execute_page` runs them): never the
+/// provider (the operation names it) nor `serverAvailable` (the level says
+/// it: true for ide and server, false for syntax and text), the level only
+/// when it is not `server`, and every other fact it states.
+#[test]
+fn a_settled_receipt_states_only_what_the_level_and_operation_do_not() {
+    let rows = [
+        json_fixture(
+            r#"{"status": "error", "error": "no server",
+                "lsp": {"serverAvailable": false, "receipt": {"command": "x-ls", "source": "default"}}}"#,
+        ),
+        json_fixture(
+            r#"{"partialReasons": ["documentAnalysisErrors"], "matches": [{"line": 2}],
+                "lsp": {"serverAvailable": true, "provider": "referencesProvider",
+                        "analysisContext": {"diagnostics": "errors", "errorCount": 2, "anchorErrorCount": 0}}}"#,
+        ),
+        json_fixture(
+            r#"{"matches": [{"line": 2}],
+                "lsp": {"serverAvailable": false, "level": "syntax", "provider": "definitionProvider",
+                        "source": "native-graph-facts", "fellBackFrom": {"level": "server", "reason": "x"}}}"#,
+        ),
+        json_fixture(
+            r#"{"status": "empty", "category": "noLocations",
+                "lsp": {"serverAvailable": true, "provider": "definitionProvider"}}"#,
+        ),
+    ];
+    for original in rows {
+        let mut row = original.clone();
+        stamp(&mut row);
+        omit_healthy_receipt(&mut row);
+        let Some(lsp) = row.get("lsp").and_then(serde_json::Value::as_object) else {
+            continue;
+        };
+        assert!(!lsp.is_empty(), "{row}");
+        assert!(lsp.get("provider").is_none(), "{row}");
+        assert!(lsp.get("serverAvailable").is_none(), "{row}");
+        assert_ne!(lsp.get("level"), Some(&json!("server")), "{row}");
+        for (key, value) in original["lsp"].as_object().expect("receipt") {
+            if !matches!(key.as_str(), "provider" | "serverAvailable" | "level") {
+                assert_eq!(lsp.get(key), Some(value), "{key} kept: {row}");
+            }
+        }
     }
 }

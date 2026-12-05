@@ -23,7 +23,11 @@ fn search_row() -> Value {
 
 fn fetch_row() -> Value {
     let content = (1..=60)
-        .map(|line| format!("{line}\tconst value_{line} = compute({line});"))
+        .map(|line| {
+            crate::response::numbered::fixture_rows(&format!(
+                "{line}\tconst value_{line} = compute({line});"
+            ))
+        })
         .collect::<Vec<_>>()
         .join("\n");
     json!({"path": "src/values.ts", "content": content, "totalLines": 60})
@@ -33,7 +37,12 @@ fn code_row() -> Value {
     let files = (0..5)
         .map(|file| {
             let matches = (1..=6)
-                .map(|line| format!("{}\tfn handler_{file}_{line}() {{}}", line * 4))
+                .map(|line| {
+                    crate::response::numbered::fixture_rows(&format!(
+                        "{}\tfn handler_{file}_{line}() {{}}",
+                        line * 4
+                    ))
+                })
                 .collect::<Vec<_>>();
             json!({"path": format!("src/h{file}.rs"), "matches": matches})
         })

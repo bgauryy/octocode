@@ -385,7 +385,7 @@ impl ToolRuntime {
     ) -> super::super::domain_dispatch::DomainDispatcher {
         super::super::domain_dispatch::DomainDispatcher {
             paths: self.paths.clone(),
-            egress_paths: std::sync::Arc::new(self.paths.withholding_credentials()),
+            egress_paths: std::sync::Arc::clone(&self.paths),
             security: self.security.clone(),
             github_services: self.github_services.clone(),
             provider_answers: self.provider_answers.clone(),

@@ -284,11 +284,6 @@ pub fn repository_path(path: &str) -> PathBuf {
     Path::new("/").join(octocode_engine::text::lexical(Path::new(&separated)))
 }
 
-/// `path` as a case-insensitive filesystem compares it ([`folded`]).
-pub(crate) fn folded_path(path: &Path) -> PathBuf {
-    PathBuf::from(folded(&octocode_engine::text::slash_path(path)).into_owned())
-}
-
 /// Whether `path` is or lies in a sensitive directory, which no setting lifts.
 pub fn is_in_sensitive_directory(path: &Path) -> bool {
     sensitive_directory(&octocode_engine::text::slash_path(path)).is_some()
@@ -302,7 +297,7 @@ pub(crate) fn is_sensitive_under_cleared(name: &std::ffi::OsStr, kind: EntryKind
     let name = folded(name.to_str()?);
     // A name whose rule needs its directory (a kubeadm config) is judged on the
     // whole path too.
-    let completes = KUBEADM_CONFIGS.contains(&name.as_ref())
+    let completes = KUBEADM_CONFIGS.contains(&credential_stem(&name))
         || SENSITIVE_FRAGMENTS.iter().any(|(fragment, _)| {
             fragment.trim_end_matches('/').rsplit('/').next() == Some(name.as_ref())
         });
@@ -337,8 +332,8 @@ fn sensitive_directory(aliases: &str) -> Option<&'static str> {
 pub(crate) const WITHHELD_HINT: &str = "Do not retry or respell: the security path policy withholds this path, and no query field lifts it.";
 
 /// The error message for a requested path the security policy withholds: what
-/// it matched, and what can lift it. A credential file name depends on the
-/// user's configuration and the tool; a sensitive directory never opens.
+/// it matched. No flag or configuration setting opens a credential file or
+/// sensitive directory.
 pub fn withheld_message(display: &str, path: &Path) -> String {
     let aliases = octocode_engine::text::slash_path(path);
     let matched = match sensitive_directory(&aliases) {
@@ -348,7 +343,7 @@ pub fn withheld_message(display: &str, path: &Path) -> String {
         Some(dir) => format!("a `{}/` directory", dir.trim_end_matches('/')),
         None => {
             return format!(
-                "Path '{display}' is withheld by the security path policy (a credential file name): this tool does not read it under the user's configuration."
+                "Path '{display}' is withheld by the security path policy (a credential file name): no local tool reads it, and no flag or config setting lifts it."
             );
         }
     };
@@ -391,11 +386,23 @@ fn is_sensitive_file(path: &str) -> bool {
     // (`kubeconfig.yaml.` is `kubeconfig.yaml`). A read is judged again on the
     // canonical path ([`super::path`]), which on Windows carries the long name
     // an 8.3 short name stands for.
-    let trimmed = raw.trim_end_matches(['.', ' ']);
-    let name = if trimmed.is_empty() { raw } else { trimmed };
-    (parent == "kubernetes" && KUBEADM_CONFIGS.contains(&name))
-        || is_credential_name(name)
-        || backup_of(name).is_some_and(is_credential_name)
+    let name = credential_stem(raw);
+    (parent == "kubernetes" && KUBEADM_CONFIGS.contains(&name)) || is_credential_name(name)
+}
+
+/// A credential name after filesystem spelling and repeated backup suffixes.
+/// Each iteration shortens the name; there is no arbitrary nesting limit.
+fn credential_stem(mut name: &str) -> &str {
+    loop {
+        let trimmed = name.trim_end_matches(['.', ' ']);
+        if !trimmed.is_empty() {
+            name = trimmed;
+        }
+        match backup_of(name) {
+            Some(stem) => name = stem,
+            None => return name,
+        }
+    }
 }
 
 /// The name a backup copy `name` was made from (`id_rsa.old`, `.env.bak`).

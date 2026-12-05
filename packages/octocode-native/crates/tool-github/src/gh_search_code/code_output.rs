@@ -39,6 +39,17 @@ pub(super) struct PageReads {
     pub(super) unanchored: usize,
     /// Path-only candidates whose lookup could not confirm ref membership.
     pub(super) unverified_at_ref: usize,
+    /// Of `hits`, the reads of the rest of a long line whose every hit the
+    /// row lists in windows: they hold back no hit line.
+    pub(super) rest_of_lines: usize,
+}
+
+impl PageReads {
+    /// Whether a read holds hit lines the page does not list: the page is
+    /// then partial for them (`hitLinesNotListed`).
+    pub(super) fn holds_back_hits(&self) -> bool {
+        self.hits.len() > self.rest_of_lines
+    }
 }
 
 /// Whether source lines must be read before projecting the returned fields.
@@ -68,8 +79,9 @@ fn picks(query: &GhSearchCodeQuery, field: &str) -> bool {
         .any(|picked| picked.to_string() == field)
 }
 
-/// A resolved listing as the row's `matches`: each listed line in the
-/// numbered-line form `"<line>\t<text>"`, as the scan holds it.
+/// A resolved listing as the row's `matches`: each listed line a numbered
+/// row (`"<line>:<text>"`, `"<line>-<text>"` for a context line), as the
+/// scan holds it.
 fn numbered_matches(lines: &[String]) -> Vec<Value> {
     lines.iter().cloned().map(Value::String).collect()
 }
@@ -79,10 +91,10 @@ fn numbered_matches(lines: &[String]) -> Vec<Value> {
 /// Markdown section holding a hit, once, by line. They are objects the
 /// output gate judges field by field, which the response stage then states
 /// as line-first outline strings
-/// (`"<line>\t<kind> <symbolName> (end N)"`), the form localSearch lists
+/// (`"<line>:<kind> <symbolName> (end N)"`), the form localSearch lists
 /// its declarations in. One that starts on a line the row lists (`lines`,
 /// numbered and ascending) states only what that line does not: its kind,
-/// start and end (`"<line>\t<kind> (end N)"`), since its name is on that
+/// start and end (`"<line>:<kind> (end N)"`), since its name is on that
 /// line. Declarations that share a start line keep their names: which of the
 /// line's names each declares is not on the line.
 pub(super) fn declared_rows(declared: &[super::lines::Declared], lines: &[String]) -> Vec<Value> {
@@ -123,7 +135,7 @@ pub(super) fn declaration_row(declared: &super::lines::Declared, named: bool) ->
     })
 }
 
-/// Whether `lines` (numbered `"<line>\t<text>"`, ascending) list source
+/// Whether `lines` (numbered rows, ascending) list source
 /// line `line`.
 pub(super) fn lists_line(lines: &[String], line: u32) -> bool {
     lines
@@ -138,6 +150,7 @@ pub(super) fn shape_files(
     resolution: Option<Resolution>,
 ) -> PageReads {
     let mut hit_reads = Vec::new();
+    let mut rest_of_lines = 0;
     // The row each read is of, in the same order.
     let mut read_rows = Vec::new();
     let mut redacted = 0;
@@ -187,7 +200,6 @@ pub(super) fn shape_files(
                 super::lines::FileHits::Lines {
                     lines,
                     matched,
-                    total,
                     declared,
                     redacted: shown_redacted,
                     subsets,
@@ -208,25 +220,35 @@ pub(super) fn shape_files(
                     }
                     row.insert("matches".into(), Value::Array(numbered_matches(lines)));
                     let unlisted = resolution.unlisted.get(at).cloned().flatten();
-                    // A cut row states every hit's line number, listed or
-                    // left to its read: the numbers need no call (stored
-                    // sessions followed 0 of 314 reads). Else only a listing
-                    // with context needs to say which lines are hits; a
-                    // `matchedLines` pick states them anyway.
-                    match &unlisted {
-                        Some(unlisted) => {
-                            row.insert("matchedLines".into(), json!(unlisted.hits()));
-                        }
-                        None if lines.len() > matched.len() || picks(query, "matchedLines") => {
-                            row.insert("matchedLines".into(), json!(matched));
-                        }
-                        None => {}
-                    }
-                    // A cut row states how many hits its file holds, and its
-                    // read lists the rest; complete lines already carry the
-                    // count.
-                    if unlisted.is_some() {
-                        row.insert("matchCount".into(), json!(total));
+                    // Every hit's line number is stated once, with no call
+                    // (stored sessions followed 0 of 314 reads): a listed
+                    // hit by its `N:` mark (`N-` is its context), each hit a
+                    // cut row leaves to its read in `matchedLines`, which so
+                    // holds only the hits no listed row carries. A
+                    // `matchedLines` pick without `matches` lists none, so
+                    // it states them all. Their count is the rows' and these.
+                    let lists_rows = query.fields.is_empty() || picks(query, "matches");
+                    let shown = |hit: &u32| lists_rows && matched.binary_search(hit).is_ok();
+                    let unshown = match &unlisted {
+                        Some(unlisted) => Some(
+                            unlisted
+                                .hits()
+                                .iter()
+                                .copied()
+                                .filter(|hit| !shown(hit))
+                                .collect::<Vec<_>>(),
+                        ),
+                        None if picks(query, "matchedLines") => Some(
+                            matched
+                                .iter()
+                                .copied()
+                                .filter(|hit| !shown(hit))
+                                .collect::<Vec<_>>(),
+                        ),
+                        None => None,
+                    };
+                    if let Some(unshown) = unshown.filter(|hits| !hits.is_empty()) {
+                        row.insert("matchedLines".into(), json!(unshown));
                     }
                     if let Some(read) = unlisted
                         .as_ref()
@@ -235,11 +257,13 @@ pub(super) fn shape_files(
                         hit_reads.push(read);
                         read_rows.push(at);
                     }
-                    // A long line it lists windows of is read whole, in the
-                    // byte pages ghGetFileContent serves it in.
+                    // A long line it lists windows of is read on from its
+                    // first window, in the byte pages ghGetFileContent serves
+                    // it in; that read holds back no hit line.
                     for read in super::leads::lines_read(query, row, sha, windowed) {
                         hit_reads.push(read);
                         read_rows.push(at);
+                        rest_of_lines += 1;
                     }
                 }
                 // A link to a withheld file: its path only, no read lead.
@@ -295,6 +319,7 @@ pub(super) fn shape_files(
         panicked,
         unanchored,
         unverified_at_ref,
+        rest_of_lines,
     }
 }
 

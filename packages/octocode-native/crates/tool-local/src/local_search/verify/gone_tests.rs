@@ -92,7 +92,8 @@ fn assert_no_empty_text(out: &Value) {
     for row in rows {
         let value = row["value"].as_str().unwrap_or_default();
         for line in value.split('\n') {
-            let text = line.split_once('\t').map_or(line, |(_, text)| text);
+            let text = octocode_runtime_base::response::numbered::numbered_row(line)
+                .map_or(line, |row| row.text);
             assert!(!text.is_empty(), "a row shows no text: {out}");
         }
     }

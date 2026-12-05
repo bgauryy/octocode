@@ -138,6 +138,9 @@ pub fn published_chars(row: &Value) -> Published {
             {
                 continue;
             }
+            if measure.drop_matched_lines && key == "matchedLines" {
+                continue;
+            }
             if key == "content" {
                 skeleton.insert(key.clone(), Value::String(String::new()));
             } else {
@@ -293,9 +296,11 @@ fn line_chars(line: &str, gutter: usize) -> usize {
 }
 
 /// Response chars of numbered source `text` from a source of `total_lines`
-/// lines: each line's JSON text and its gutter.
+/// lines: each line's JSON text and its gutter, as wide as the widest line
+/// number's ([`super::numbered::gutter_units`]).
 pub fn text_chars(text: &str, total_lines: usize) -> usize {
-    let gutter = octocode_engine::json_size::decimal_digits(total_lines.max(1)) + 2;
+    let gutter =
+        super::numbered::gutter_units(u64::try_from(total_lines.max(1)).unwrap_or(u64::MAX));
     text.split_inclusive('\n')
         .map(|line| line_chars(line, gutter))
         .sum()
@@ -314,13 +319,7 @@ pub fn row_chars(row: &serde_json::Value) -> usize {
     let gutter = if numbered {
         0
     } else {
-        row["totalLines"]
-            .as_u64()
-            .unwrap_or(0)
-            .max(1)
-            .to_string()
-            .len()
-            + 2
+        super::numbered::gutter_units(row["totalLines"].as_u64().unwrap_or(0).max(1))
     };
     let lines = row["content"]
         .as_str()

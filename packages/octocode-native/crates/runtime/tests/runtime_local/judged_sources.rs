@@ -75,14 +75,13 @@ process.stdin.on('data', chunk => {
 });
 "#;
 
-/// The lines of a numbered text (`<line>\t<text>`), by line, with the empty
+/// The lines of a numbered text (`<line>:<text>`), by line, with the empty
 /// lines a window leaves out between its records (`support::window_lines`).
 fn numbered(text: &str) -> BTreeMap<u64, String> {
     let records = text.lines().filter(|record| {
         *record == "--"
-            || record
-                .split_once('\t')
-                .is_some_and(|(number, _)| number.trim().parse::<u64>().is_ok())
+            || octocode_runtime_base::response::numbered::numbered_row(record.trim_start())
+                .is_some()
     });
     crate::support::window_lines(records, None)
         .into_iter()
@@ -300,7 +299,7 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment() {
                 _ => {}
             }
         }
-        contents(&output, &mut quoted);
+        contents(&crate::support::hit_objects(&output), &mut quoted);
         assert!(!quoted.is_empty(), "{call}: {output}");
         for content in quoted {
             for (line, text) in numbered(&content) {
@@ -1389,7 +1388,7 @@ async fn ast_search_states_every_digest_and_coordinate_over_the_shown_text() {
         }
     }
     // The string node ends where the read's closing quote does.
-    let matched = &responses[0].1["files"][0]["matches"][0];
+    let matched = &crate::support::hit_object(&responses[0].1["files"][0]["matches"][0]);
     assert_eq!(matched["line"], 2, "{matched}");
     assert_eq!(
         matched["value"],
@@ -1427,7 +1426,8 @@ async fn ast_search_states_every_digest_and_coordinate_over_the_shown_text() {
     )
     .await;
     assert_eq!(
-        data["files"][0]["matches"][0]["value"], "print(os)",
+        crate::support::hit_object(&data["files"][0]["matches"][0])["value"],
+        "print(os)",
         "{data}"
     );
 }

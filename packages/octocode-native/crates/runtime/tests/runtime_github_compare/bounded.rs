@@ -131,8 +131,9 @@ async fn a_scan_within_two_pages_keeps_the_one_page_rule() {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .flat_map(|row| row["data"]["repositories"].as_array().into_iter().flatten())
-                // A repository split across pages names itself once.
+                // A repository split across pages names itself once: each
+                // line read back.
+                .flat_map(|row| octocode_tool_github::test_support::repository_rows(&row["data"]))
                 .filter_map(|repository| repository.get("repo").map(Value::to_string))
                 .collect()
         },

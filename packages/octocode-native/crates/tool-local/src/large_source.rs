@@ -290,18 +290,36 @@ pub(crate) fn served_lines(
         limits: security.limits(),
         scan: security,
     };
-    let windows = wants
+    let streamed = opened
+        .windows(&line_wants(wants, opened.limits), cancel)
+        .map_err(|error| error.message().to_owned())?;
+    served_of(path, &streamed, wants, security, cancel)
+}
+
+/// The windows holding each of `wants` (1-based, inclusive) whole.
+fn line_wants(
+    wants: &[(usize, usize)],
+    limits: octocode_runtime_base::security::SourceLimits,
+) -> Vec<held::Want> {
+    wants
         .iter()
         .map(|&(first, last)| held::Want {
             first,
             last,
             from: 0,
-            room: opened.limits.window,
+            room: limits.window,
         })
-        .collect::<Vec<_>>();
-    let streamed = opened
-        .windows(&windows, cancel)
-        .map_err(|error| error.message().to_owned())?;
+        .collect()
+}
+
+/// [`served_lines`] of the windows `streamed` of `path`, one per want.
+fn served_of(
+    path: &Path,
+    streamed: &[Streamed],
+    wants: &[(usize, usize)],
+    security: &impl ContentScan,
+    cancel: &impl CancellationCheck,
+) -> Result<ServedLines, String> {
     let (Some(first), true) = (streamed.first(), streamed.len() == wants.len()) else {
         return Err("no window streamed".to_owned());
     };

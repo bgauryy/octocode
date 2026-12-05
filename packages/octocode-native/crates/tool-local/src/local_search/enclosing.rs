@@ -409,8 +409,10 @@ pub(super) static ENCLOSING_RESERVE_CHARS: std::sync::LazyLock<usize> =
             + listed_chars(&super::types::Enclosing {
                 symbol_name: "n".repeat(TYPICAL_NAME_CHARS),
                 kind: "function".to_owned(),
+                // A span over several lines, as most functions state it
+                // (`1000-1040:function …`).
                 line: 1000,
-                end_line: 1000,
+                end_line: 1040,
             })
     });
 

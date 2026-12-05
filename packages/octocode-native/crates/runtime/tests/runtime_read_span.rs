@@ -35,13 +35,12 @@ fn records(output: &Value, asked: &[String]) -> Vec<(String, usize, String)> {
                     if line == "--" {
                         return None;
                     }
-                    let (number, text) = line
-                        .split_once('\t')
+                    let row = octocode_runtime_base::response::numbered::numbered_row(line)
                         .unwrap_or_else(|| panic!("unnumbered source: {line:?}"));
                     Some((
                         file.clone(),
-                        number.parse().expect("line number"),
-                        text.to_owned(),
+                        usize::try_from(row.line).expect("line number"),
+                        row.text.to_owned(),
                     ))
                 })
         })

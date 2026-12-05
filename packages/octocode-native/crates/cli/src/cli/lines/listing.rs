@@ -125,9 +125,9 @@ pub(super) fn outline_rows(
     file_note: Option<&str>,
     out: &mut Vec<String>,
 ) -> Option<()> {
-    // Line-first outline strings (`"15\tfunction name (end 67)"`) already
-    // are the line each declaration prints as: text states them as they
-    // are (`15: function name (end 67)`), adding and renaming nothing.
+    // Line-first outline strings (`"15-67:function name"`) already are the
+    // line each declaration prints as: text states them as they are
+    // (`15-67: function name`), adding and renaming nothing.
     if !symbols.is_empty() && symbols.iter().all(Value::is_string) {
         let rows: Vec<&str> = symbols.iter().filter_map(Value::as_str).collect();
         let grouped = file_note.is_some() || rows.len() != 1;
@@ -136,8 +136,9 @@ pub(super) fn outline_rows(
         }
         let shown = one_line(path);
         for row in rows {
-            let line = match row.split_once('\t') {
-                Some((number, text)) => format!("{}: {}", one_line(number), one_line(text)),
+            let line = match octocode_runtime_base::response::numbered::span_row(row) {
+                Some((start, Some(end), text)) => format!("{start}-{end}: {}", one_line(text)),
+                Some((start, None, text)) => format!("{start}: {}", one_line(text)),
                 None => one_line(row).into_owned(),
             };
             out.push(if grouped {
@@ -371,12 +372,14 @@ pub(super) fn locations(
             {
                 hit.shift_remove("column");
             }
-            // One source line each: `N\ttext` becomes the hit's text. Beside
+            // One source line each: `N:text` becomes the hit's text. Beside
             // numbered bodies, an unnumbered line takes its number.
             if !numbered {
                 hit["value"] = text.into();
             } else if !numbered_value {
-                hit["value"] = format!("{line}\t{text}").into();
+                let mut row = String::new();
+                octocode_runtime_base::response::numbered::push_numbered(&mut row, line, &text);
+                hit["value"] = row.into();
             }
         }
         hits(&path, &group, numbered, None, None, out)?;

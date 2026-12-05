@@ -63,11 +63,11 @@ export type WitnessRow = NonNullable<
 >[number] & { from: string };
 /**
  * The witness fields foldEdges reads: an engine row, or one rebased for the viewer stream. `importKind` is the kind of
- * an import of a package, whose `detail` holds how the package is declared (engines before it omit it).
+ * an import of a package, whose `via` holds how the package is declared (engines before it omit it).
  */
 export type Witness = Pick<
   WitnessRow,
-  'edge' | 'from' | 'to' | 'line' | 'confidence' | 'detail' | 'test'
+  'edge' | 'from' | 'to' | 'line' | 'confidence' | 'via' | 'test'
 > & { importKind?: string; load?: Load };
 /** The fields read of a `diagnostics` row (the contract leaves this operation's rows open). */
 interface DiagnosticRow {
@@ -240,7 +240,7 @@ export function foldEdges(witnesses: readonly Witness[], kind: string) {
     if (Number(w.line) < Number(e.line)) e.line = w.line;
     if ((RANK[w.confidence] ?? 0) > (RANK[e.confidence] ?? 0))
       e.confidence = w.confidence;
-    for (const recorded of [w.detail, w.importKind]) {
+    for (const recorded of [w.via, w.importKind]) {
       if (!recorded) continue;
       if (!e.resolution.includes(recorded)) e.resolution.push(recorded);
       if (kind === 'imports' && isInteger(w.line)) {
@@ -249,9 +249,9 @@ export function foldEdges(witnesses: readonly Witness[], kind: string) {
         if (!at.includes(w.line)) at.push(w.line);
       }
     }
-    // The engine's load belongs to the import's kind: a package import's, not its declaration status (`detail`).
+    // The engine's load belongs to the import's kind: a package import's, not its declaration status (`via`).
     if (kind === 'imports' && w.load)
-      (e.loads ??= {})[w.importKind ?? w.detail] = w.load;
+      (e.loads ??= {})[w.importKind ?? w.via] = w.load;
     by.set(k, e);
   }
   for (const e of by.values()) e.lines.sort((a, b) => a - b);
@@ -270,7 +270,7 @@ function useEdges(witnesses: readonly WitnessRow[], fileIds: Set<string>) {
       source: w.from,
       target: w.to,
       line: w.line,
-      detail: w.detail,
+      detail: w.via,
       ...(w.test && { test: true }),
     }));
 }
@@ -758,7 +758,8 @@ export async function buildSection(
       queryRoot,
       counts: snap.counts,
       linkage: snap.linkage?.ratio,
-      isPartial: found.graph?.isPartial === true || partialReasons.length > 0,
+      // The snapshot's reasons state its cut; no flag of its own repeats it.
+      isPartial: partialReasons.length > 0,
     };
     const data: SectionData = {
       section: resolve(section),

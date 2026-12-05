@@ -46,6 +46,24 @@ fn build_version() -> String {
     )
 }
 
+/// The build profile: a dev-profile build (`build:dev`) runs with debug
+/// assertions and unoptimized code, so its timings are not a release build's.
+const BUILD_PROFILE: &str = if cfg!(debug_assertions) {
+    "debug"
+} else {
+    "release"
+};
+
+/// What `--version --json` prints: the command, its version
+/// ([`build_version`]) and its build profile ([`BUILD_PROFILE`]).
+fn version_json(package: ToolPackage) -> serde_json::Value {
+    serde_json::json!({
+        "name": package.cli(),
+        "version": build_version(),
+        "profile": BUILD_PROFILE,
+    })
+}
+
 #[derive(Parser)]
 #[command(
     name = "octocode-mcp",
@@ -245,7 +263,7 @@ pub(crate) async fn run(args: Args) -> u8 {
         }
         command => command,
     };
-    let runtime = match ToolRuntime::from_host(cli_host()) {
+    let runtime = match ToolRuntime::from_host(cli_host()).map(ToolRuntime::for_one_call) {
         Ok(runtime) => runtime,
         Err(error) => return start_failed(&error, mode),
     };

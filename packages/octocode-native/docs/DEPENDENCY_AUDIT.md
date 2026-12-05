@@ -87,6 +87,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 | Dependency | Owned job |
 |---|---|
 | `reqwest`, `bytes` | Bounded HTTP providers and response bodies |
+| `flate2` | gzip request bodies to a remote classification provider (`classification/transport.rs`) |
 | `aes-gcm` | Encrypted home credential files |
 | `foldhash`, `simdutf8` | Non-cryptographic stripe/body maps and SIMD UTF-8 validation in `saved_answers` |
 | `secrecy`, `keyring-core` | Credential secrecy and the platform credential-store abstraction |

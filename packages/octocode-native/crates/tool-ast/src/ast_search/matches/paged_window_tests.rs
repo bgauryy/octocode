@@ -190,11 +190,10 @@ fn later_windows_grow_so_a_walk_takes_few_windows() {
     );
 }
 
-/// Every page but the walk's last is whole, wherever a scan window ends: a
-/// page `limit` caps holds `limit` matches, so the walk takes the fewest
-/// pages its matches need, however the windows split the files.
+/// Page 1 holds `limit` matches; every later page fills the window, however
+/// the windows split the files, and the walk lists every match once.
 #[test]
-fn every_page_but_the_last_is_whole_across_windows() {
+fn page_one_holds_limit_and_later_pages_fill_across_windows() {
     for (files, per_file, limit) in [(40, 3, 2), (12, 7, 3), (5, 40, 9), (64, 1, 5)] {
         let root = hits(files, per_file);
         let pages = ast_chain(&root.0, query(&root, Some(limit)));
@@ -211,13 +210,14 @@ fn every_page_but_the_last_is_whole_across_windows() {
             .collect::<Vec<_>>();
         let total = files * per_file;
         assert_eq!(shown.iter().sum::<usize>(), total, "{shown:?}");
-        let (last, whole) = shown.split_last().expect("a page");
-        assert!(
-            whole.iter().all(|rows| *rows == limit as usize),
+        assert_eq!(
+            shown[0], limit as usize,
             "{files}x{per_file} limit {limit}: {shown:?}"
         );
-        assert!((1..=limit as usize).contains(last), "{shown:?}");
-        assert_eq!(pages.len(), total.div_ceil(limit as usize), "{shown:?}");
+        assert!(
+            pages.len() < total.div_ceil(limit as usize),
+            "later pages fill the window: {shown:?}"
+        );
     }
 }
 
@@ -284,4 +284,43 @@ fn budget_filled_pages_stay_full_across_windows_with_a_census() {
         "a page between the first and last is full: {shown:?}"
     );
     assert!(shown[0] <= full + 1, "{shown:?}");
+}
+
+/// A page follows the caller's size: a larger window lists more rows on
+/// page 1, and a walk whose pages each read under another window (each
+/// call's own `responseChars`) still lists every match exactly once, in
+/// walk order, across scan windows.
+#[test]
+fn every_page_follows_its_own_window_and_the_walk_lists_each_match_once() {
+    let root = hits(60, 4);
+    let small = run_window(&root.0, query(&root, None), 3_000).expect("small page");
+    let large = run_window(&root.0, query(&root, None), 60_000).expect("large page");
+    let count = |page: &Value| ast_rows(std::slice::from_ref(page)).len();
+    assert!(
+        count(&large) > 2 * count(&small),
+        "{} vs {}",
+        count(&large),
+        count(&small)
+    );
+    for sizes in [[3_000, 60_000, 8_000], [60_000, 2_500, 30_000]] {
+        let mut seen = Vec::new();
+        let mut next = query(&root, None);
+        for call in 0.. {
+            assert!(call < 400, "nonterminating walk");
+            // A fresh process keeps no scan: each later page rescans the
+            // window its cursor names.
+            if let Some(snapshot) = next["snapshot"].as_str() {
+                super::memo::SCANS.evict(snapshot);
+            }
+            let page = run_window(&root.0, next, sizes[call % sizes.len()]).expect("page");
+            assert!(page.get("errorCode").is_none(), "{sizes:?}: {page}");
+            seen.extend(ast_rows(std::slice::from_ref(&page)));
+            let Some(call) = page["next"]["nextPage"]["input"]["queries"].get(0) else {
+                break;
+            };
+            next = call.clone();
+        }
+        let distinct = seen.iter().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!((seen.len(), distinct.len()), (240, 240), "{sizes:?}");
+    }
 }

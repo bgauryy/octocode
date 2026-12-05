@@ -127,7 +127,8 @@ async fn syntax_references_exclude_comments_and_strings_and_keep_same_line_sites
         let query = json!({"operation":"references", "path":file.to_string_lossy(),
             "symbolName":name, "line":1, "includeDeclaration":false});
         let rows = source_matches(&walk(root, &execution, query, None).await);
-        assert_eq!(rows.len(), 2, "{file_name}: {rows:?}");
+        // The two calls of one line are one row; its sites carry each.
+        assert_eq!(rows.len(), 1, "{file_name}: {rows:?}");
         let line = source.lines().nth(1).expect("call line");
         let expected = line
             .match_indices(&format!("{spelling}()"))
@@ -135,11 +136,12 @@ async fn syntax_references_exclude_comments_and_strings_and_keep_same_line_sites
             .collect::<Vec<_>>();
         let actual = rows
             .iter()
-            .map(|row| {
+            .flat_map(|row| {
                 assert_eq!(row["line"], 2, "{file_name}: {row}");
                 assert_eq!(row["role"], "call", "{file_name}: {row}");
-                row["column"].as_u64().expect("source column") as usize
+                row["sites"].as_array().cloned().unwrap_or_default()
             })
+            .map(|site| site["column"].as_u64().expect("source column") as usize)
             .collect::<Vec<_>>();
         assert_eq!(actual, expected, "{file_name}: {rows:?}");
     }

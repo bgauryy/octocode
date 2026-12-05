@@ -29,7 +29,7 @@ Several ledgers (one per worker) verify in one run with repeated `--ledger`: the
 |---|---|
 | `verified`, `verified-manual` | Evidence once the other [validated-source checks](#validated-sources) pass; cite the exact verified URL. |
 | `quote-not-found`, `quote-too-short`, `missing-field` | Correct the quote or missing field from the source; if unsupported, exclude the claim and report the gap. A manual mark never overrides these. |
-| `blocked`, `unsupported-content`, `fetch-failed` | Not shown wrong, and the provider copy did not settle it (or no key). Change access method: serial fetch (`--concurrency 1`), host fetch, file reader or `octocode-scraping`. If read and matched, add `"verifiedBy":"manual"` and `"method"`, then rerun → `verified-manual`. Do not repeat an unchanged failing request. |
+| `blocked`, `unsupported-content`, `fetch-failed` | Not shown wrong, and the provider copy did not settle it (or no key). Change access method: serial fetch (`--concurrency 1`), host fetch, file reader or `octocode-scraping` when installed. If read and matched, add `"verifiedBy":"manual"` and `"method"`, then rerun → `verified-manual`. Do not repeat an unchanged failing request. |
 | `refused` | Private, local, or non-http host, or an asset whose path, URL, or hash does not match its manifest; never evidence. Drop and report. |
 
 ## When a deciding source is a file

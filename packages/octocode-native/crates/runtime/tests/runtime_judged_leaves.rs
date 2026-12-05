@@ -167,8 +167,8 @@ async fn view_lines(
         .unwrap_or_else(|| panic!("no content: {output}"))
         .lines()
         .filter_map(|line| {
-            let (number, text) = line.split_once('\t')?;
-            Some((number.parse().ok()?, text.to_owned()))
+            let row = octocode_runtime_base::response::numbered::numbered_row(line)?;
+            Some((row.line.try_into().ok()?, row.text.to_owned()))
         })
         .collect()
 }
@@ -786,10 +786,9 @@ async fn a_minified_source_walks_to_its_end() {
             if at == 0 && continues.is_some() {
                 read.push_str(row);
             } else {
-                let (number, text) = row
-                    .split_once('\t')
+                let numbered = octocode_runtime_base::response::numbered::numbered_row(row)
                     .unwrap_or_else(|| panic!("page {pages}: a gutter: {row:.80}"));
-                let line: u64 = number.parse().expect("a line number");
+                let (line, text) = (numbered.line, numbered.text);
                 assert!(continues.is_none_or(|before| line > before), "{data}");
                 read.push_str(text);
             }
@@ -927,7 +926,10 @@ fn walked_lines(rows: &[Value]) -> Vec<usize> {
     rows.iter()
         .filter_map(|row| row["content"].as_str())
         .flat_map(str::lines)
-        .filter_map(|line| line.split_once('\t')?.0.parse().ok())
+        .filter_map(|line| {
+            usize::try_from(octocode_runtime_base::response::numbered::numbered_row(line)?.line)
+                .ok()
+        })
         .collect()
 }
 

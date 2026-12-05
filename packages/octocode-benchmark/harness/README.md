@@ -18,7 +18,7 @@ $DEV bench test                        # the harness's own tests
 
 | Command | Reads | Writes | Fails when |
 |---|---|---|---|
-| `run` ([run.mjs](run.mjs)) | the manifest, the question files | `campaigns/<round>/pass-<n>/runs/<set>-<id>-<arm>/`: prompt, transcript, answer, result; `run.log` | preflight fails (exit 2), or a session returns no result (exit 1) |
+| `run` ([run.mjs](run.mjs)) | the manifest, the question files | `campaigns/<round>/pass-<n>/runs/<set>-<id>-<arm>/`: prompt, transcript, answer, result; `run.log`. Preflight prints each pin's `--version` with its build profile (`(debug)` / `(release)`, from `octocode-mcp --version --json`, or the dev-build byte marker for older pins) and, when a pin is a debug build, a `timing not comparable: …` line; such a run is still made, and its `result.json` carries `profile` and `timingComparable: false`. | preflight fails (exit 2), or a session returns no result (exit 1) |
 | `judge` ([judge.mjs](judge.mjs)) | stored answers, the [judge brief](../briefs/judge.md), answer keys | `campaigns/<round>/pass-<n>/judge/<set>-<id>[-swap]/`: prompt, order, judgement, verdict | a judge returns no complete verdict |
 | `analyze` ([analyze.mjs](analyze.mjs)) | stored runs and verdicts | `campaigns/<round>/analysis/`: `numbers.json` (schema version 2) and `tables.md` | no run is stored |
 | `replay` ([replay.mjs](replay.mjs)) | stored transcripts, two pinned binaries | `campaigns/<round>/replay/<base sha>-<cand sha>.json` | the candidate loses evidence the base returns (exit 1) |
@@ -107,6 +107,22 @@ A verdict is stored only when it scores every answer and states every fact of ev
 Prints per group of questions and writes the same to `numbers.json` and `tables.md`:
 
 - **Per arm:** answers, quality, tool calls and failed calls, model calls, reply characters, tokens and cost.
+- **Host and run health per arm:** the host version its sessions ran on (Claude Code's `claude_code_version` on
+  each transcript's init line; `unknown` when a line names none), the sessions with a rate-limited tool reply
+  (an Octocode `rateLimited` row, or GitHub's rate-limit message to a shell arm) and the sessions the runner
+  stopped at its timeout (rc 124), and the sessions that ended without an answer: an answer under 400 bytes, a
+  result stopped at `end_turn`, and no thinking between the last tool result and the final message (the model
+  announced its answer and ended its turn; 16 of 1,931 stored sessions, no false positive). `numbers.json` holds them per arm and per round (`hosts`, `mixedHosts`). A round
+  whose sessions ran on more than one host version opens `tables.md` with a line saying so: its ratios are not
+  comparable (one binary with one instruction cost 2.7x more on Claude Code 2.1.335 than on 2.1.334).
+- **Resent source lines per arm** ([resent.mjs](resent.mjs)): the share of reply characters that are numbered
+  source rows (`N:text`, `N-text`, a patch's `N<TAB>±text`; never a span or lead row such as `A-B:…` or a
+  `[marker]` block) whose line the session already received, a line being its repository and commit (or a
+  workspace path) and its number. Four classes, first match wins: within one call, the same tool in a later call,
+  across tools, and across pages of one walk (a call and its cursor pages). The last is a paging defect:
+  `tables.md` opens with a line naming each arm that has any. An arm whose replies number no line (a shell arm,
+  v19) is not measured. On the 102 v20 sessions of the 2026-12-05 final rounds: 4.96% of 2,584,950 reply
+  characters (0.17% / 2.03% / 2.76% / 0).
 - **Paired ratios** for each `compare` pair: per-question ratio of cost, new input, cached re-reads, output,
   model calls, tool calls and reply characters, as a geometric mean with a 95% bootstrap interval (questions
   resampled 10,000 times, seeded), the median, the range, and on how many questions each side is lower. With
@@ -137,8 +153,21 @@ NODE_ENV=development OCTOCODE_NATIVE_BIN=<pin> node packages/octocode-mcp/dist/i
 ```
 
 The rebuilt rows are reduced to evidence items ([evidence.mjs](evidence.mjs)): a file line is path, line number
-and text; a search hit is path and line, and its text may gain words but not lose them; a patch is its lines; any
-other value counts under its field path. Continuations, hints, paging counters and per-run values are left out.
+and text; a hit line set apart from its context lines is path and line, whether a build states it in `matchedLines`
+or by its `:` mark beside `-` context rows; a search hit is path and line, and its text may gain words but not lose
+them; a patch is its lines; any other value counts under its field path. Numbered rows read the same in the tab
+gutter of earlier builds and in the `:`/`-` marks, so two builds compare on evidence, not on gutter form; likewise a
+declaration as `A:kind name (end B)` or `A-B:kind name`, a search hit with a window as `N:window (tags)` or the
+window alone with its tags on its own `:` row, and a `[hits]` lead row as `A-B name: hits` or `A-B:name (hits …)`
+(each lead hit is its own item). A listing entry is its full path, whether a group's `dir` is named from the
+row's path or from the workspace. What a page cut decides is no evidence: a hit's `in N`/`declares N` index reads as
+the declaration it names, a file's hit count is counted over every page (a cut piece by its pagination total),
+`filesScanned` is a page's scan progress, and which `readHits` key holds a read is layout. A number a
+raw read's window skips is its empty line; a row field that only repeats the request is not evidence; a listing
+without `matchCount` states its hit-line count by the hit lines it lists. Each side also walks the `readHits` reads
+its rows offer for the hit lines a cut listing leaves out, and counts their lines as that listing's hits: a cut that
+lists other hits than the base's still reaches every one, and a listing's declaration is due only while the
+candidate lists a line inside it. Continuations, hints, paging counters and per-run values are left out.
 
 | Comparison | Passes when |
 |---|---|

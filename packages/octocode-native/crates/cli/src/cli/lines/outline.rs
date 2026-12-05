@@ -8,7 +8,7 @@
 //! each; asked with provenance they are `{node, sourceRange}` objects.) A
 //! field every object of a list holds with one single-word value is stated
 //! once after the list's key in `[ … ]` ([`once::item_constants`]). A
-//! top-level block of numbered source lines (`N<TAB>text`, a read's
+//! top-level block of numbered source lines (`N:text`, `N-text`, a read's
 //! `content`, with `--` between its windows) prints them unindented: their
 //! numbers set them apart. A piece of a text split over pages (`rowPart.text`
 //! points at it, or the page states `continuesLine`: it opens inside a
@@ -279,16 +279,13 @@ fn body_lines(text: &str) -> std::str::Split<'_, char> {
 /// between groups.
 const WINDOW_SEPARATOR: &str = "--";
 
-/// The lines of a value that is numbered source lines (`N<TAB>text`, the
-/// value's final line break ending its last line), one window or several
-/// with [`WINDOW_SEPARATOR`] between them; `None` for any other.
+/// The lines of a value that is numbered source lines (`N:text`, `N-text`,
+/// the value's final line break ending its last line), one window or
+/// several with [`WINDOW_SEPARATOR`] between them; `None` for any other.
 fn numbered_lines(text: &str) -> Option<Vec<&str>> {
     let lines: Vec<&str> = body_lines(text).collect();
-    let numbered = |line: &str| {
-        line.split_once('\t').is_some_and(|(number, _)| {
-            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-        })
-    };
+    let numbered =
+        |line: &str| octocode_runtime_base::response::numbered::numbered_row(line).is_some();
     // A separator stands between two source lines, never first or last.
     let between = |at: usize| {
         at > 0

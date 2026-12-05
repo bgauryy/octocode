@@ -135,7 +135,8 @@ fn map_ranks_the_most_depended_on_file_first() {
         "{}",
         out.value
     );
-    assert!(out.value["rankBy"].as_str().is_some(), "{}", out.value);
+    // A map ranks one way, which its description states: no row repeats it.
+    assert!(out.value.get("rankBy").is_none(), "{}", out.value);
 }
 
 /// Paging lists every file exactly once, in rank order, under one total.

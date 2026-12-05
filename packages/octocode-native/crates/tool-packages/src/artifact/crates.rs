@@ -2,7 +2,7 @@
 //! packaging commit (or release tag), and keyword discovery.
 use super::http::{JSON, RegistryClient};
 use super::util::{
-    date_prefix, keyword_rows, keyword_url, license, object_for, paged, parse_url, repository_url,
+    keyword_rows, keyword_url, license, object_for, paged, parse_url, release_time, repository_url,
     required, safe_url, string, total,
 };
 use super::versions::{VersionSpec, cargo_resolve};
@@ -39,7 +39,7 @@ fn crate_item(row: &serde_json::Map<String, Value>) -> Result<ArtifactItem, Arti
 /// One version's facts on its crate row.
 fn apply_crate_version(artifact: &mut ArtifactItem, entry: &Value) {
     artifact.version = string(entry.get("num"));
-    artifact.published_at = date_prefix(entry.get("created_at"));
+    artifact.published_at = release_time(entry.get("created_at"));
     artifact.yanked = (entry.get("yanked") == Some(&Value::Bool(true))).then_some(true);
     artifact.yanked_reason = artifact.yanked.and(string(entry.get("yank_message")));
     artifact.rust_version = string(entry.get("rust_version"));

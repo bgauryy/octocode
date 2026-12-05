@@ -4,6 +4,9 @@ use crate::local_search::local_search_query::View;
 
 mod costs;
 mod entries;
+/// What a split file entry's `pagination` costs a page, as the cut charges it.
+#[cfg(test)]
+pub(in crate::local_search) use entries::pagination_chars_of;
 mod stream;
 
 use super::local_search_query;
@@ -67,7 +70,7 @@ impl ListedPrice {
         view: View,
     ) -> usize {
         use octocode_engine::json_size::string_body_units;
-        use octocode_runtime_base::response::groups::{Order, header_chars, split};
+        use octocode_runtime_base::response::groups::{Order, folder_header_chars, split};
         let item = costs.listed(file, view);
         self.flat = self.flat.saturating_add(item);
         let Some(order) = self.order else {
@@ -86,7 +89,7 @@ impl ListedPrice {
             Order::Runs => self.last.as_deref() != Some(dir),
         };
         if opens {
-            self.grouped = self.grouped.saturating_add(header_chars(dir));
+            self.grouped = self.grouped.saturating_add(folder_header_chars(dir));
         }
         self.last = Some(dir.to_owned());
         self.grouped = self.grouped.saturating_add(grouped_item);

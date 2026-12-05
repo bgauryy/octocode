@@ -74,12 +74,12 @@ async fn refs_list_every_branch_and_tag_once_with_the_default_branch() {
     }
     assert!(data.get("next").is_none(), "{data}");
     assert!(second.structured_content.get("next").is_none());
-    // Every page names the repository it lists, the first one too: the
-    // refs and SHAs stand without the request.
+    // The first page restates no repository its request names; the later
+    // page, read by a cursor that names none, states it.
     for identity in ["owner", "repo"] {
         assert!(
-            row_data(&first).get(identity).is_some(),
-            "{identity} dropped"
+            row_data(&first).get(identity).is_none(),
+            "{identity} echoed"
         );
         assert!(
             row_data(&second).get(identity).is_some(),
@@ -249,11 +249,10 @@ async fn refs_with_ref_resolves_one_ref() {
     .await
     .expect("one ref");
     let data = row_data(&outcome);
-    // A repository listing names the repository it lists
-    // (`ToolId::echo_query_field`), so its ref and commit stand alone.
-    assert_eq!(
-        (&data["owner"], &data["repo"]),
-        (&json!("a"), &json!("b")),
+    // The repository is the request's, which names it: the row restates
+    // none of it (`ToolId::echo_query_field`).
+    assert!(
+        data.get("owner").is_none() && data.get("repo").is_none(),
         "{data}"
     );
     assert_eq!(data["commitSha"], "7".repeat(40));

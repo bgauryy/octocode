@@ -17,10 +17,12 @@ pub(crate) enum Lines {
 }
 
 impl Lines {
-    /// The entry field: the count, or the reason there is none.
+    /// The entry field: the count, labeled (`3137 lines`, `1 line`) so it
+    /// never reads as the size beside it, or the reason there is none.
     pub(super) fn field(self) -> String {
         match self {
-            Self::Counted(lines) => lines.to_string(),
+            Self::Counted(1) => "1 line".to_owned(),
+            Self::Counted(lines) => format!("{lines} lines"),
             Self::Binary => "binary".to_owned(),
             Self::Unreadable => "unreadable".to_owned(),
         }

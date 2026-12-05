@@ -95,7 +95,8 @@ async fn renamed_server(route: &str, status: u16, body: Value) -> MockServer {
 }
 
 /// `operation:"languages"` on a renamed repository carries the
-/// rename warning, as its tree and refs rows do.
+/// rename warning and names the repository as it is now, as its tree and
+/// refs rows do (rated 2026-12-04: the row named the old owner).
 #[tokio::test]
 async fn languages_of_a_renamed_repository_warn_of_the_rename() {
     let server = renamed_server("languages", 200, json_fixture(r#"{"Rust": 10}"#)).await;
@@ -108,6 +109,12 @@ async fn languages_of_a_renamed_repository_warn_of_the_rename() {
     assert_eq!(
         out.data["languages"],
         json_fixture(r#"{"Rust": 10}"#),
+        "{}",
+        out.data
+    );
+    assert_eq!(
+        (out.data["owner"].as_str(), out.data["repo"].as_str()),
+        (Some("c"), Some("d")),
         "{}",
         out.data
     );

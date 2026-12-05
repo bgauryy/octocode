@@ -165,3 +165,39 @@ fn a_near_miss_marker_opens_no_block_in_a_stream() {
         assert_eq!(window, format!("{run}\nafter\n"), "{miss:?}");
     }
 }
+
+/// A pass visits each window only on its own lines: one push and one finish
+/// per line per window holding it, whatever the number of windows. Many
+/// consecutive windows over a source (a judgment of every line) cost the
+/// lines once, not the lines times the windows.
+#[test]
+fn a_pass_visits_each_window_only_on_its_own_lines() {
+    let (lines, per_window) = (20_000, 100);
+    let wants = (0..lines / per_window)
+        .map(|window| Want::lines(window * per_window + 1, (window + 1) * per_window))
+        .collect::<Vec<_>>();
+    let before = super::visits();
+    let mut pass = WindowLines::new(&wants, KeyBlockState::default());
+    for line in 1..=lines {
+        pass.push(b"export const value = 1;\n", line);
+        pass.finish(line);
+    }
+    let visits = super::visits() - before;
+    assert!(
+        visits <= 2 * lines,
+        "{visits} window visits for {lines} lines in {} windows",
+        wants.len()
+    );
+    // Every window still holds all of its lines.
+    assert!(pass.held.iter().all(|held| held.held_last == held.last));
+    // Overlapping and out-of-order windows each still see their own lines.
+    let overlapping = [Want::lines(5, 9), Want::lines(1, 20), Want::lines(7, 7)];
+    let text = (1..=20).map(|n| format!("line {n}\n")).collect::<String>();
+    let held = streamed(&text, &overlapping, 5);
+    assert_eq!(
+        held[0],
+        (5..=9).map(|n| format!("line {n}\n")).collect::<String>()
+    );
+    assert_eq!(held[1], text);
+    assert_eq!(held[2], "line 7\n");
+}

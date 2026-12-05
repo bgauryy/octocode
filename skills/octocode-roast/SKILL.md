@@ -11,7 +11,7 @@ Think: **What does this promise, and what ordinary situation makes that promise 
 
 ## Hunt
 
-1. Find promises and suspect paths with Octocode structure, text and AST searches, LSP callers and history; exact-read source. Whole-repo scope needs a request (else ask, or limit to the named paths): prioritize consequence, fan-in and churn. Exclude generated code unless targeted or exposing a generator defect.
+1. Find promises and suspect paths with the [research loop](references/research-loop.md), LSP callers and history. Whole-repo scope needs a request (else ask, or limit to the named paths): prioritize consequence, fan-in and churn. Exclude generated code unless targeted or exposing a generator defect.
 2. Trace input → guards → callers → outcome; check tests, fixtures and docs. Try the strongest innocent explanation before keeping a finding. Exploit, latency and outage claims need a trace/measurement; suspicious syntax stays a lead.
 3. Challenge impressive metrics and complexity against the real outcome and a simpler baseline.
 

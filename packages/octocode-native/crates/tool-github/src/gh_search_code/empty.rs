@@ -82,6 +82,10 @@ pub(super) async fn page(
 /// searches the missing path again.
 pub(super) fn read_file(query: &GhSearchCodeQuery, read: &FileRead, output: &mut ToolData) {
     let (path, commit) = (read.path.as_str(), read.commit.as_str());
+    if let Some(unscanned) = read.unscanned {
+        unscanned_file(query, read, unscanned, output);
+        return;
+    }
     if !read.found {
         output.data["coverage"] = json!({
             "state": "complete",
@@ -110,6 +114,42 @@ pub(super) fn read_file(query: &GhSearchCodeQuery, read: &FileRead, output: &mut
         code_output::qualifier_keyword_hints(&keywords),
     );
     or_repair(query, &mut output.data);
+}
+
+/// A file over the read bound: none of it was scanned, so the page is
+/// partial (`fileTooLarge`), its coverage states the file's size, the bound
+/// and the range scanned (none), and a ghGetFileContent `matchString` read at
+/// the commit, which reads bodies up to the provider's own limit, checks it.
+fn unscanned_file(
+    query: &GhSearchCodeQuery,
+    read: &FileRead,
+    unscanned: super::search_page::Unscanned,
+    output: &mut ToolData,
+) {
+    let (path, commit) = (read.path.as_str(), read.commit.as_str());
+    let size = unscanned
+        .size
+        .map_or_else(|| " is".to_owned(), |size| format!(" is {size} bytes,"));
+    output.data["coverage"] = json!({
+        "state": "partial",
+        "reason": format!(
+            "{path} at {commit}{size} over the {}-byte read bound: none of it was scanned",
+            unscanned.bound
+        ),
+    });
+    octocode_runtime_base::response::paging::mark_partial(
+        &mut output.data,
+        octocode_runtime_base::response::paging::PartialReason::FileTooLarge,
+        &[],
+    );
+    if let Some(read) = leads::file_check_read(query, path, commit) {
+        crate::gh_shared::ensure_calls(&mut output.data);
+        // The one call that checks the file, as every read of hit lines the
+        // page does not list: its `readHits`.
+        output.data["calls"]["readHits"] =
+            Continuation::continued_input(ToolId::GhGetFileContent, json!({"queries": [read]}))
+                .build();
+    }
 }
 
 /// Keywords spelled as OR, which code search does not support: the split

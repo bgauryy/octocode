@@ -17,6 +17,7 @@ use octocode_runtime_base::contracts::{partial_reasons, validate, validate_outpu
 pub mod checks;
 
 mod cursor;
+pub mod display;
 mod providers;
 pub mod recorded;
 mod source_lines;
@@ -117,12 +118,11 @@ pub fn next_input(output: &Value) -> Option<Value> {
     output.pointer("/next/input").cloned()
 }
 
-/// How many matches of at most `hit_chars` rendered characters each one
-/// automatic localSearch page of the fixture runtime holds whole. A
-/// streamed search is cut at the automatic window whatever `responseChars`
-/// asks (`local_response_window`), so a fixture of this many hits is one
-/// search result: every later page of a smaller `responseChars` is a saved
-/// display page of it, and no page is a fresh run of the search's own walk.
+/// How many matches of at most `hit_chars` rendered characters one
+/// automatic page of the fixture runtime holds whole: a fixture that size
+/// is one page of a search at the automatic page. (A smaller
+/// `responseChars` pages a search by its own walk, which reads the source
+/// again: a fixture of saved display pages is [`display`].)
 pub fn hits_in_one_window(hit_chars: usize) -> usize {
     octocode_runtime_base::response::page_windows::page_budget(Some(FIXTURE_LIMITS.auto_page_chars))
         / hit_chars
@@ -375,13 +375,11 @@ pub fn row_data(outcome: &ToolOutcome) -> &Value {
         .unwrap_or(&Value::Null)
 }
 
-/// Each entry a structureSearch row (`data`) lists, as its row path: every
-/// entry is named from the row's `path` (absent, it repeated the request's:
-/// `asked`), a group's entries from its `dir` below that; the fields after a
-/// name are dropped and a directory keeps its `/`. A ranked listing's flat
-/// entries read the same way.
-pub fn listed_paths(data: &Value, asked: &str) -> Vec<String> {
-    let base = data["path"].as_str().unwrap_or(asked);
+/// Each entry a structureSearch row (`data`) lists, as its row path: a flat
+/// entry is one, a group's entry is its `dir` + "/" + name (the root's `dir`,
+/// `.`, adds nothing); the fields after a name are dropped and a directory
+/// keeps its `/`. A ranked listing's flat entries read the same way.
+pub fn listed_paths(data: &Value) -> Vec<String> {
     let join = |dir: &str, entry: &str| {
         let name = octocode_runtime_base::response::groups::entry_name(entry);
         match dir {
@@ -394,14 +392,27 @@ pub fn listed_paths(data: &Value, asked: &str) -> Vec<String> {
         .into_iter()
         .flatten()
         .flat_map(|item| match item {
-            Value::String(entry) => vec![join(base, entry)],
+            Value::String(entry) => vec![join("", entry)],
+            // A published folder group: entry path = folder + name.
+            Value::Object(group) if !group.contains_key("dir") => group
+                .iter()
+                .flat_map(|(folder, entries)| {
+                    let dir = folder.trim_end_matches('/');
+                    entries
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|entry| join(dir, entry.as_str().expect("entry text")))
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
             group => {
-                let dir = join(base, group["dir"].as_str().expect("group dir"));
+                let dir = group["dir"].as_str().expect("group dir");
                 group["files"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .map(|entry| join(&dir, entry.as_str().expect("entry text")))
+                    .map(|entry| join(dir, entry.as_str().expect("entry text")))
                     .collect()
             }
         })

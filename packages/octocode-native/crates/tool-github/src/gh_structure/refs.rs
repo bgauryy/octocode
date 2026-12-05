@@ -557,16 +557,19 @@ pub(super) async fn languages(
         .into_iter()
         .map(|(name, bytes)| (name, json!(bytes)))
         .collect();
-    let mut value = json!({ "owner": query.owner, "repo": query.repo, "languages": languages });
-    if let Some((warning, _)) = crate::gh_shared::canonical_query(
+    // A renamed repository is named as it is now, as every other operation
+    // names it.
+    let renamed = crate::gh_shared::canonical_query(
         provider,
         query,
         query.owner.as_str(),
         query.repo.as_str(),
         context,
     )
-    .await?
-    {
+    .await?;
+    let named = renamed.as_ref().map_or(query, |(_, canonical)| canonical);
+    let mut value = json!({ "owner": named.owner, "repo": named.repo, "languages": languages });
+    if let Some((warning, _)) = renamed {
         push_warning_front(&mut value, warning);
     }
     octocode_runtime_base::response::result::finish_calls(&mut value);

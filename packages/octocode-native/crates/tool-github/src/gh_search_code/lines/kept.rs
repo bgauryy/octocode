@@ -71,7 +71,7 @@ pub(super) fn scan_kept(
     scan_keeping(bytes, path, terms, goal, window, security, key)
 }
 
-/// [`scan`], kept under `key` ([`KeptKey::of`]) when it has one.
+/// [`scan_terms`], kept under `key` ([`KeptKey::of`]) when it has one.
 pub(super) fn scan_keeping(
     bytes: &[u8],
     path: &str,

@@ -8,7 +8,7 @@ use super::shared_rows::{Plain, mount_files, row};
 use super::*;
 use octocode_engine::json_size::utf16_units;
 use octocode_runtime_base::id::ToolId;
-use octocode_runtime_base::response::numbered::SEPARATOR;
+use octocode_runtime_base::response::numbered::numbered_row;
 use octocode_runtime_base::response::read_share::published_chars;
 use octocode_runtime_base::response::result::{ToolData, rows_per_call};
 use serde_json::Value;
@@ -31,11 +31,29 @@ fn listed_lines(data: &Value) -> Vec<Line> {
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(move |entry| {
-                    let (number, text) = entry.as_str()?.split_once(SEPARATOR)?;
-                    Some((path.clone(), number.parse().ok()?, text.to_owned()))
+                    let row = numbered_row(entry.as_str()?)?;
+                    Some((path.clone(), row.line, row.text.to_owned()))
                 })
         })
         .collect()
+}
+
+/// Whether a row is cut: it states the hits its listed rows leave out.
+fn is_cut(row: &Value) -> bool {
+    row.get("matchedLines").is_some()
+}
+
+/// A row's hit lines: its listed `"<line>:"` rows and the hits it leaves out
+/// (`matchedLines`).
+pub(super) fn hit_count(row: &Value) -> usize {
+    let listed = row["matches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| numbered_row(entry.as_str()?))
+        .filter(|line| line.mark == octocode_runtime_base::response::numbered::Mark::Selected)
+        .count();
+    listed + row["matchedLines"].as_array().map_or(0, Vec::len)
 }
 
 /// The page's `readHits` calls, in key order.
@@ -220,7 +238,7 @@ async fn one_read_holds_every_cut_rows_unlisted_hits() {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|row| row.get("matchCount").is_some())
+            .filter(|row| is_cut(row))
             .count();
         assert!(cut >= 2, "{busy} files: {cut} cut: {data}");
         assert_eq!(
@@ -281,7 +299,7 @@ async fn and_keywords_list_lines_holding_every_term_first() {
             "1/{part}: one part: {data}"
         );
         let busy = row(data, "busy.rs");
-        assert_eq!(busy["matchCount"], 100, "1/{part}: cut: {busy}");
+        assert_eq!(hit_count(busy), 100, "1/{part}: cut: {busy}");
         let listed = listed_lines(&json!({"files": [busy]}));
         let shown_every = listed
             .iter()
@@ -309,9 +327,11 @@ async fn and_keywords_list_lines_holding_every_term_first() {
     }
 }
 
-/// A cut row states its file's match count and every hit's line number,
-/// listed or left to `readHits`: the numbers are visible without a call
-/// (stored sessions: 0 of 314 `readHits` calls were followed).
+/// A cut row states every hit's line number once, listed or left to
+/// `readHits`: its `"<line>:"` rows and `matchedLines` (the hits no listed
+/// row carries) are every hit, so the numbers are visible without a call
+/// (stored sessions: 0 of 314 `readHits` calls were followed), and no
+/// `matchCount` restates how many there are.
 #[tokio::test]
 async fn a_cut_row_states_every_hit_line_number() {
     let hits = 60_u64;
@@ -343,12 +363,33 @@ async fn a_cut_row_states_every_hit_line_number() {
     let every_hit = (1..=hits).filter(|n| n % 3 == 0).collect::<Vec<_>>();
     let mut cut = 0;
     for row in out.data["files"].as_array().expect("files") {
-        let Some(count) = row.get("matchCount") else {
+        assert!(row.get("matchCount").is_none(), "{row}");
+        let listed = row["matches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| numbered_row(entry.as_str()?))
+            .filter(|line| line.mark == octocode_runtime_base::response::numbered::Mark::Selected)
+            .map(|line| line.line)
+            .collect::<Vec<_>>();
+        let unlisted = row["matchedLines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect::<Vec<_>>();
+        if listed.len() == every_hit.len() {
+            assert!(unlisted.is_empty(), "a whole row repeats no hit: {row}");
             continue;
-        };
+        }
         cut += 1;
-        assert_eq!(count, &json!(every_hit.len()), "{row}");
-        assert_eq!(row["matchedLines"], json!(every_hit), "{row}");
+        assert!(
+            listed.iter().all(|line| !unlisted.contains(line)),
+            "each hit once: {row}"
+        );
+        let mut every = listed.into_iter().chain(unlisted).collect::<Vec<_>>();
+        every.sort_unstable();
+        assert_eq!(every, every_hit, "{row}");
     }
     assert!(cut >= 1, "a cut row: {}", out.data);
     let chars = served_chars(&out.data);
@@ -402,8 +443,15 @@ async fn a_cut_page_spends_its_room_on_hit_lines() {
     let mut expected = listed_lines(&whole.data);
     expected.sort();
     let whole_chars = served_chars(&whole.data);
-    // One listed entry: its number, a tab, its text, its quotes and comma.
-    let entry = utf16_units(&json!(format!("{hits}\t{}", line(0, hits)))).unwrap_or(0) + 1;
+    // One listed entry: its numbered row, its quotes and comma.
+    let entry = utf16_units(&json!(
+        octocode_runtime_base::response::numbered::fixture_rows(&format!(
+            "{hits}\t{}",
+            line(0, hits)
+        ))
+    ))
+    .unwrap_or(0)
+        + 1;
     for part in [3, 5, 8] {
         let window = whole_chars / part;
         let out = search(&provider, &["needle"], Some(window)).await;
@@ -415,7 +463,7 @@ async fn a_cut_page_spends_its_room_on_hit_lines() {
         assert!(
             data["files"]
                 .as_array()
-                .is_some_and(|rows| rows.iter().any(|row| row.get("matchCount").is_some())),
+                .is_some_and(|rows| rows.iter().any(is_cut)),
             "1/{part}: a cut row: {data}"
         );
         let chars = reply_chars(data);
@@ -467,7 +515,7 @@ async fn each_row_names_the_read_call_that_holds_it() {
         let calls = read_calls(data).len();
         for row in data["files"].as_array().expect("files") {
             let named = row.get("readHits");
-            if row.get("matchCount").is_none() || calls < 2 {
+            if !is_cut(row) || calls < 2 {
                 assert!(named.is_none(), "{busy} files, {calls} calls: {row}");
                 continue;
             }

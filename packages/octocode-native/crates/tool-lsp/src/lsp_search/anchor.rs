@@ -165,7 +165,7 @@ impl From<AnchorError> for String {
 /// computed on the text the server holds.
 ///
 /// `resolvedSymbol` uses the public coordinate convention: `foundAtLine` and
-/// `foundAtCharacter` are one-based (LSP line/UTF-16 character + 1).
+/// `foundAtColumn` are one-based (LSP line/UTF-16 character + 1).
 pub(super) fn resolve_anchor(
     query: &LspSearchQuery,
     path: &str,
@@ -201,7 +201,7 @@ pub(super) fn resolve_anchor(
         // request's own `symbolName`.
         let mut symbol = json!({
             "path": super::render::uri_to_path(canonical_uri),
-            "foundAtCharacter": resolved.position.character + 1
+            "foundAtColumn": resolved.position.character + 1
         });
         if let Some(occurrence) = lsp_search_query::occurrence(query) {
             symbol["occurrence"] = json!(occurrence);
@@ -237,8 +237,9 @@ pub(super) fn resolve_anchor(
     Err(AnchorError::MissingAnchor)
 }
 
-/// The one-based name line of the one declaration named `name` in `source`:
-/// the anchor of a request that sends no `line`. Several declarations of the
+/// The one-based name line of the one declaration named `name` in `source`
+/// (or, for a name the file only imports, of its one import binding): the
+/// anchor of a request that sends no `line`. Several declarations of the
 /// name are several identities, and none leaves only uses: both are refused
 /// with the lines a corrected request sends, never chosen among. An `impl`
 /// block names its type and declares nothing of that name.
@@ -255,10 +256,28 @@ fn declared_line(path: &str, source: &str, name: &str) -> Result<u32, AnchorErro
         .collect::<Vec<_>>();
     match declared.as_slice() {
         [one] => Ok(one.selection_range.start.line.saturating_add(1)),
-        [] => Err(AnchorError::UndeclaredSymbol {
-            name: name.to_owned(),
-            path: path.to_owned(),
-        }),
+        // A name the file imports, not declares, anchors on its one import
+        // binding.
+        [] => {
+            let bound = outline
+                .imports
+                .iter()
+                .filter(|import| import.local_name.as_deref() == Some(name))
+                .map(|import| {
+                    import
+                        .local_range
+                        .as_ref()
+                        .map_or(import.line, |range| range.start.line.saturating_add(1))
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            match bound.into_iter().collect::<Vec<_>>().as_slice() {
+                [line] => Ok(*line),
+                _ => Err(AnchorError::UndeclaredSymbol {
+                    name: name.to_owned(),
+                    path: path.to_owned(),
+                }),
+            }
+        }
         several => {
             let candidates = several
                 .iter()
@@ -582,7 +601,7 @@ fn disclose_same_line(symbol: &mut Value, resolved: &LspResolvedSymbol, name: &s
         .enumerate()
         .filter(|(_, column)| **column != resolved.position.character)
         .map(|(order, column)| {
-            let mut alternative = json!({"occurrence": order, "foundAtCharacter": column + 1});
+            let mut alternative = json!({"occurrence": order, "foundAtColumn": column + 1});
             let byte = index.position_to_byte(line, 0, *column) as usize;
             if let Some(qualified) = qualified_at(line, byte, name) {
                 alternative["symbolName"] = json!(qualified);
@@ -748,7 +767,7 @@ fn disclose_rival_lines(
         beside |= nearest_beside;
         rivals.push(json!({
             "foundAtLine": rival.found_at_line,
-            "foundAtCharacter": rival.position.character + 1,
+            "foundAtColumn": rival.position.character + 1,
             "lineDeviation": rival.found_at_line.abs_diff(asked),
         }));
     }

@@ -348,7 +348,9 @@ fn is_hit(section: &Value) -> bool {
     section["answers"].as_object().is_some_and(|answers| {
         answers.values().any(|cell| {
             cell["status"] == "answered"
-                && cell["answer"]["noul"].as_f64().is_some_and(|p| p >= 0.5)
+                && cell["answer"]["noul"]
+                    .as_f64()
+                    .is_some_and(|p| p >= super::super::combined::YES)
         })
     })
 }
@@ -450,7 +452,7 @@ fn hit_reads<'a>(
         .collect()
 }
 
-pub(super) fn answered_cell(mut answer: Value) -> Value {
+pub(in crate::clasify) fn answered_cell(mut answer: Value) -> Value {
     if let Some(fields) = answer.as_object_mut() {
         if fields.get("type").and_then(Value::as_str) == Some("score") {
             fields.remove("legend");

@@ -37,6 +37,7 @@ base64 = { workspace = true }
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "getrandom", "zeroize"] }
 reqwest = { workspace = true }
 bytes = { workspace = true }
+flate2 = { workspace = true }
 secrecy = { workspace = true }
 keyring-core = "1"
 hex = { workspace = true }

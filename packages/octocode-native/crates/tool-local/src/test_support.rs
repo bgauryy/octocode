@@ -85,14 +85,23 @@ pub fn hit_objects(value: &serde_json::Value) -> serde_json::Value {
 }
 
 /// The file rows of a localSearch reply's `files`, each group
-/// (`{dir, files}`) read back as the rows it names (`dir + "/" + name`).
+/// (`{dir, files}`) read back as the rows it names (`dir + "/" + name`), and
+/// each count or files view entry string (`"<path> (<count>, terms A|B)"`)
+/// as the row it states, its count as `matchCount` whichever count the view
+/// names.
 pub fn flat_files(files: &serde_json::Value) -> Vec<serde_json::Value> {
+    use octocode_runtime_base::response::groups::{rows_of, rows_of_summaries};
     let items = files.as_array().cloned().unwrap_or_default();
     items
         .into_iter()
         .flat_map(|item| {
-            if item.get("dir").is_some() {
-                octocode_runtime_base::response::groups::rows_of(std::slice::from_ref(&item))
+            let entries_are_strings = item["files"]
+                .as_array()
+                .is_some_and(|entries| entries.iter().all(serde_json::Value::is_string));
+            if item.is_string() || (item.get("dir").is_some() && entries_are_strings) {
+                rows_of_summaries(std::slice::from_ref(&item))
+            } else if item.get("dir").is_some() {
+                rows_of(std::slice::from_ref(&item))
             } else {
                 vec![item]
             }

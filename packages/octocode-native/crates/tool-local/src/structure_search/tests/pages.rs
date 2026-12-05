@@ -14,7 +14,7 @@ fn response_budgets_preserve_every_path_and_source_metadata_once() {
         let mut expected = listed(&whole);
         expected.sort_by_key(|entry| entry["path"].as_str().expect("path").to_owned());
         assert_eq!(expected.len(), 21);
-        for budget in [1, 250, 700] {
+        for budget in [1, 250, 450] {
             let pages = walk_pages_budget(&root.0, row.clone(), Some(budget));
             assert!(pages.len() > 1);
             let mut actual: Vec<Value> = pages.iter().flat_map(listed).collect();

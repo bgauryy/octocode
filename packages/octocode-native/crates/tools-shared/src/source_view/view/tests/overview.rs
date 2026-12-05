@@ -43,35 +43,100 @@ fn symbols_of(source: &str, path: &str) -> String {
         .expect("outline")
 }
 
+/// `count` functions of `body` lines each: a source whose outline is a
+/// few rows of a long text.
+fn long_bodies(count: usize, body: usize) -> String {
+    let mut source = String::new();
+    for i in 0..count {
+        source.push_str(&format!("function g{i}(value: number) {{\n"));
+        for line in 0..body {
+            source.push_str(&format!("  const v{line} = value * {line} + {i};\n"));
+        }
+        source.push_str("}\n");
+    }
+    source
+}
+
+/// A class of `members` one-line methods: an outline of one top-level
+/// declaration holding every method.
+fn one_class(members: usize) -> String {
+    let mut source = String::from("export class Big {\n");
+    for i in 0..members {
+        source.push_str(&format!(
+            "  m{i}(value: number) {{ return value + {i}; }}\n"
+        ));
+    }
+    source.push_str("}\n");
+    source
+}
+
+/// The lead of a whole read is bounded by its first page: the whole outline
+/// when it takes at most half the page, else the top-level declarations
+/// with their member counts, else none and a needed `view:"symbols"` read
+/// (a 300,000-line file served about 360 pages of outline before line 1).
+/// Page 1 always carries line 1, and the walk reads every line once.
 #[test]
-fn a_whole_read_over_its_page_leads_with_the_outline_and_walks_every_line_once() {
-    let source = declared(300);
-    let outline = symbols_of(&source, "/fixture/app.ts");
-    // At 1,500 chars the outline alone is over the page: the row is wider
-    // than its share and the response pager splits it, without loss.
-    for window in [1_500, 26_000] {
+fn a_whole_read_leads_within_its_first_page_and_page_one_holds_line_one() {
+    for (source, lines, window, lead) in [
+        (long_bodies(5, 18), 100, 2_000, Some(OUTLINE_MARKER)),
+        (one_class(9_998), 10_000, 8_000, Some(TOP_LEVEL_MARKER)),
+        (declared(2_000), 10_000, 8_000, None),
+        (declared(60_000), 300_000, 8_000, None),
+    ] {
+        let room = octocode_runtime_base::response::page_windows::row_window(Some(window)) / 2;
+        assert!(source.lines().count() >= lines - 2, "{lines}");
+        let first = fetch_as(
+            &source,
+            "/fixture/app.ts",
+            &plain("/fixture/app.ts"),
+            window,
+        );
+        let text = first.content.as_deref().expect("content");
+        assert!(
+            !text.is_empty() && source.starts_with(text),
+            "{lines}: page 1 is the file's head"
+        );
+        let marker = first.outline.as_deref().map(|outline| {
+            assert!(
+                octocode_engine::json_size::string_body_units(outline) <= room,
+                "{lines}: the lead takes at most half the page"
+            );
+            outline.lines().next().expect("a marker")
+        });
+        assert_eq!(marker, lead, "{lines}");
+        let symbols = first
+            .next
+            .as_ref()
+            .and_then(|next| next.read.as_ref())
+            .map(|read| local_fetch_query::view(&read.query));
+        match lead {
+            Some(OUTLINE_MARKER) => assert_eq!(
+                first
+                    .outline
+                    .as_deref()
+                    .and_then(|outline| outline.split_once('\n'))
+                    .map(|(_, rows)| rows),
+                Some(symbols_of(&source, "/fixture/app.ts").as_str()),
+                "the whole outline is the symbols view's"
+            ),
+            // A file past the parse budget has no outline to offer.
+            _ if lines > 10_000 => {}
+            _ => assert_eq!(
+                symbols,
+                Some(ReadView::Symbols),
+                "{lines}: the symbols read is offered"
+            ),
+        }
+        if lines > 10_000 {
+            continue;
+        }
         let mut q = plain("/fixture/app.ts");
         let mut joined = String::new();
         let mut pages = 0;
         loop {
             let page = fetch_as(&source, "/fixture/app.ts", &q, window);
             assert!(page.error.is_none(), "{page:?}");
-            let first = pages == 0;
-            // The first page alone states the outline, whole, as the
-            // symbols view gives it; its text is the file's head.
-            assert_eq!(page.outline.as_deref(), first.then_some(outline.as_str()));
-            if first {
-                assert!(
-                    page.content
-                        .as_deref()
-                        .is_some_and(|text| source.starts_with(text))
-                );
-                let row = serde_json::to_value(&page).expect("row");
-                let published = octocode_runtime_base::response::read_share::published_chars(&row);
-                if window > 2 * outline.len() {
-                    assert!(published.row <= window, "{} > {window}", published.row);
-                }
-            }
+            assert!(pages == 0 || page.outline.is_none(), "only page 1 leads");
             joined.push_str(page.content.as_deref().expect("content"));
             pages += 1;
             let Some(next) = page.next.and_then(|next| next.continue_window) else {
@@ -79,9 +144,28 @@ fn a_whole_read_over_its_page_leads_with_the_outline_and_walks_every_line_once()
             };
             q = next.query;
         }
-        assert!(pages > 1, "window {window}");
-        assert_eq!(joined, source, "window {window}");
+        assert_eq!(joined, source, "{lines}: every line once");
     }
+}
+
+/// A walk builds its lead's outline once, on its first page: a cursor page
+/// reads on from its lines and builds nothing.
+#[test]
+fn a_walk_builds_its_outline_once() {
+    let source = declared(400);
+    super::super::OUTLINE_BUILDS.with(|builds| builds.set(0));
+    let mut q = plain("/fixture/app.ts");
+    let mut pages = 0;
+    loop {
+        let page = fetch_as(&source, "/fixture/app.ts", &q, 8_000);
+        pages += 1;
+        let Some(next) = page.next.and_then(|next| next.continue_window) else {
+            break;
+        };
+        q = next.query;
+    }
+    assert!(pages > 3, "{pages} pages");
+    assert_eq!(super::super::OUTLINE_BUILDS.with(std::cell::Cell::get), 1);
 }
 
 /// Only a whole read that overflows, of a file with an outline smaller than

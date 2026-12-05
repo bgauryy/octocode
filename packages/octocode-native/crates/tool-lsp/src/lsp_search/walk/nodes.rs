@@ -7,13 +7,18 @@ use octocode_runtime_base::policy::path::PathPolicy;
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// Whether a hierarchy node is declared in a TypeScript built-in lib file
-/// (`…/typescript/lib/lib.<name>.d.ts`): language built-ins, not project or
-/// dependency code.
+/// Whether a hierarchy node is declared in a language's standard library: a
+/// TypeScript built-in lib file (`…/typescript/lib/lib.<name>.d.ts`) or the
+/// Rust standard library's source a toolchain holds
+/// (`…/lib/rustlib/src/rust/library/…`). Language built-ins, not project or
+/// dependency code: named, never withheld.
 pub(in crate::lsp_search) fn is_builtin_lib_declaration(node: &Value) -> bool {
     let Some(uri) = node.get("uri").and_then(Value::as_str) else {
         return false;
     };
+    if uri.contains("/lib/rustlib/src/rust/library/") {
+        return true;
+    }
     let Some((dir, file)) = uri.rsplit_once('/') else {
         return false;
     };

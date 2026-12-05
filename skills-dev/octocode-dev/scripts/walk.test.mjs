@@ -30,6 +30,11 @@ test('collection paths match one step per *, and a reference reduces to its targ
   assert.equal(route('/data/files'), true);
   assert.equal(route('/data/files/3/matches'), true);
   assert.equal(route('/data/files/3/files/1/matches'), true);
+  // A folder group's entries are a collection; a file row's fields beside it are not.
+  const folders = collectionRoute({ collectionPaths: ['/data/files', '/data/files/*/*~1', '/data/files/*/matches'] });
+  assert.equal(folders('/data/files/0/src~1'), true);
+  assert.equal(folders('/data/files/0/pagination'), false);
+  assert.equal(folders('/data/files/0/matches'), true);
   assert.equal(route('/data/skippedPaths'), false);
 });
 

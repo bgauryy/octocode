@@ -170,7 +170,7 @@ fn a_priced_scan_pages_exactly_as_a_held_scan() {
                     let Ok(rows) = file.rows else {
                         panic!("finished rows");
                     };
-                    groups::show(group, &rows, slice.clone(), file.outline.as_ref());
+                    groups::show(group, &rows, slice.clone(), &file.view);
                 }
                 shown.push((
                     slices.clone(),

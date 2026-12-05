@@ -514,6 +514,10 @@ fn build(
         {
             object.insert("root".into(), Value::String(relative));
         }
+        // The path the request sent, stated back, tells the caller nothing.
+        if object.get("root").and_then(Value::as_str) == Some(query.path.as_str()) {
+            object.remove("root");
+        }
         // What a follow-up call or a coverage claim needs stays; the rest of
         // the build's measurements live in the snapshot (graphQuery stats).
         for key in RECEIPT_INTERNALS {

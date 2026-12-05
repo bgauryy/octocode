@@ -403,16 +403,12 @@ async fn packument_published_at(
         .and_then(|times| publish_date(times, version)))
 }
 
-/// The date part of `version`'s publish instant in a packument `time` map.
+/// `version`'s publish instant in a packument `time` map, in UTC whole
+/// seconds (npm states `2015-08-24T13:56:27.000Z`).
 fn publish_date(times: &Value, version: &str) -> Option<String> {
     let stamp = times.get(version)?.as_str()?;
-    // npm states UTC instants (`2015-08-24T13:56:27.000Z`): the date part.
-    let (date, clock) = (stamp.get(..10)?, stamp.get(10..)?);
-    let shaped = date.bytes().enumerate().all(|(index, byte)| match index {
-        4 | 7 => byte == b'-',
-        _ => byte.is_ascii_digit(),
-    }) && clock.starts_with('T');
-    shaped.then(|| date.to_owned())
+    octocode_runtime_base::civil_date::parse_rfc3339(stamp)
+        .map(|(secs, _)| octocode_runtime_base::civil_date::iso8601_secs(secs))
 }
 
 /// The `time` map of a full packument (version → publish instant); the
@@ -655,7 +651,7 @@ fn published_at(row: &serde_json::Map<String, Value>) -> Option<String> {
     tmp.rsplit('_')
         .find(|part| part.len() == 13 && part.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|millis| millis.parse::<i64>().ok())
-        .map(octocode_runtime_base::civil_date::date_millis)
+        .map(super::util::millis_time)
 }
 
 #[cfg(test)]

@@ -27,6 +27,12 @@ pub(super) const CHECKPOINT_BYTES: u64 = 1024 * 1024;
 /// Source bytes a window read takes at once.
 pub(super) const READ_BYTES: usize = 64 * 1024;
 
+/// Where a read of windows ended: the start of the line after its last, so
+/// the read of the next windows of a walk over the source starts there, not
+/// back at a checkpoint.
+#[derive(Clone, Copy)]
+pub(super) struct Resume(Checkpoint);
+
 /// A line start a later read of the same source may begin at.
 #[derive(Clone, Copy)]
 struct Checkpoint {
@@ -110,6 +116,7 @@ impl Pass {
 }
 
 /// A whole source proved by one pass.
+#[derive(Clone)]
 pub(super) struct Proven {
     pub(super) digest: String,
     checkpoints: Vec<Checkpoint>,
@@ -193,6 +200,20 @@ impl Proven {
         total_lines: usize,
         cancel: &impl CancellationCheck,
     ) -> Result<Vec<Streamed>, ReadError> {
+        self.windows_from(file, wants, total_lines, None, cancel)
+            .map(|(windows, _)| windows)
+    }
+
+    /// [`Self::windows`] from `from`, where an earlier read of windows before
+    /// these ended, and where this one ended.
+    pub(super) fn windows_from(
+        &self,
+        file: &std::fs::File,
+        wants: &[Want],
+        total_lines: usize,
+        from: Option<Resume>,
+        cancel: &impl CancellationCheck,
+    ) -> Result<(Vec<Streamed>, Option<Resume>), ReadError> {
         let edits = self.edits();
         let map = SealMap {
             edits: edits.clone(),
@@ -219,6 +240,12 @@ impl Proven {
             seek(file, point.offset as u64)?;
             lines.resume(point);
             (line, at, pending) = (point.line, point.offset as u64, true);
+        } else if let Some(Resume(point)) =
+            from.filter(|Resume(point)| wants.iter().all(|want| want.first >= point.line))
+        {
+            seek(file, point.offset)?;
+            (line, at) = (point.line, point.offset);
+            lines.restart(point.block, point.offset);
         }
         'read: while line <= last {
             if !pending && let Some(point) = self.ahead(wants, line).filter(|p| p.offset > at) {
@@ -257,6 +284,11 @@ impl Proven {
                 }
             }
         }
+        let ended = (!pending).then_some(Resume(Checkpoint {
+            offset: at,
+            line,
+            block: lines.block,
+        }));
         if pending {
             lines.finish(line);
         }
@@ -264,6 +296,6 @@ impl Proven {
             return Err("the source changed while it was read; read it again".into());
         }
         lines.seal(&edits)?;
-        Ok(streamed(lines, &self.digest, total_lines, false))
+        Ok((streamed(lines, &self.digest, total_lines, false), ended))
     }
 }

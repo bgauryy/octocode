@@ -452,15 +452,16 @@ async fn a_public_repository_s_scorecard_is_deps_dev_s_record_through_the_transp
     let card = &details["scorecard"];
     assert_eq!(card["score"], scorecard["overallScore"], "{details}");
     assert_eq!(
-        card["commit"], scorecard["repository"]["commit"],
+        card["commitSha"], scorecard["repository"]["commit"],
         "{details}"
     );
+    // Each check keyed by its Scorecard name.
     let listed = |card: &Value| {
         card["checks"]
-            .as_array()
+            .as_object()
             .into_iter()
             .flatten()
-            .filter_map(|check| check["name"].as_str().map(str::to_owned))
+            .map(|(name, _)| name.clone())
             .collect::<Vec<_>>()
     };
     assert_eq!(

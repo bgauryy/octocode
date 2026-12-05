@@ -25,7 +25,7 @@ Writers emit full coordination and lease snapshots. A crash creates no out recor
 | `lease.acquired`, `lease.renewed`, `lease.removed` | leaseId, path, kind, expiresAt, reasoning | lock/lock_many, renew/heartbeat, unlock/leave/prune |
 | `subscription.added`, `subscription.removed` | topic | subscribe/leave |
 | `attachment.created`, `attachment.updated` | transport, endpoint (nullable) | attach |
-| `delivery.created`, `delivery.claimed`, `delivery.acknowledged` | messageId; claimed also has owner | send/fanout, delivery owner, complete |
+| `delivery.created`, `delivery.acknowledged` | messageId | send/fanout, complete |
 | `dispatch.staged`, `dispatch.submitted`, `dispatch.uncertain`, `dispatch.ready` | messageId, token, transport, error? (nullable) | dispatch/bridge, retry_delivery |
 | `document` | name, path, author, bytes, sha256, reasoning, supersedes? (ADR link), context? {summary, path?, kind?, branch?, ttlMs?, expiresAt?} | share_document |
 | `usage` | key, scope, model?, inputTokens?, outputTokens?, cachedInputTokens?, contextTokens?, cacheWriteTokens? | record_usage |

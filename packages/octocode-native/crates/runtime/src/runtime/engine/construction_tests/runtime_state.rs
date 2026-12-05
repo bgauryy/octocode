@@ -246,9 +246,8 @@ async fn clasify_is_offered_only_with_a_key_and_the_tool() {
 }
 
 /// localSearch's source-free outlines are kept on disk only where local
-/// results are saved and caching is on: memory storage,
-/// `security.credentialFiles: allow` and `storage.cache: false` get no
-/// store, so nothing is read or written.
+/// results are saved and caching is on: memory storage and disabled caching
+/// get no store, so nothing is read or written.
 #[test]
 fn saved_outlines_follow_saved_local_results() {
     let home = tempfile::tempdir().expect("home");
@@ -257,17 +256,12 @@ fn saved_outlines_follow_saved_local_results() {
     assert!(!kept(&[("OCTOCODE_STORAGE_MODE", "memory")]));
     assert!(!kept(&[
         ("OCTOCODE_STORAGE_MODE", "persistent"),
-        ("OCTOCODE_CREDENTIAL_FILES", "allow"),
-    ]));
-    assert!(!kept(&[
-        ("OCTOCODE_STORAGE_MODE", "persistent"),
         ("OCTOCODE_CACHE", "false"),
     ]));
 }
 
 /// Saved language-server outlines and workspace symbols are kept on disk only
-/// under persistent storage that saves local results: memory storage and
-/// `security.credentialFiles: allow` keep none, so nothing is read or written.
+/// under persistent storage: memory storage keeps none.
 #[test]
 fn saved_lsp_symbols_follow_persistent_storage() {
     let home = tempfile::tempdir().expect("home");
@@ -283,13 +277,6 @@ fn saved_lsp_symbols_follow_persistent_storage() {
         Some(octocode_runtime_base::cache::Directory::LspSymbols.path(home.path()))
     );
     assert_eq!(directory(&[("OCTOCODE_STORAGE_MODE", "memory")]), None);
-    assert_eq!(
-        directory(&[
-            ("OCTOCODE_STORAGE_MODE", "persistent"),
-            ("OCTOCODE_CREDENTIAL_FILES", "allow"),
-        ]),
-        None
-    );
 }
 
 #[test]

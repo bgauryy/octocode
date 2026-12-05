@@ -3,7 +3,7 @@
 // (pickaxe) search through a history clone. Each answer is checked against `gh api` at pinned targets.
 import { spawnSync } from 'node:child_process';
 import { data, errorOf } from './harness.mjs';
-import { ghApi } from './github.mjs';
+import { ghApi, rowHead } from './github.mjs';
 
 const OWNER = 'BurntSushi';
 const REPO = 'ripgrep';
@@ -51,6 +51,80 @@ function jobLog(jobId) {
 /** Every row of `key` over a walk's pages (a row split across replies is joined by the walk). */
 const rowsOf = (pages, key) => pages.flatMap(page => data(page)?.[key] ?? []);
 
+/** The value of a `name=value` fact of a row head, or undefined. */
+const factOf = (facts, name) =>
+  facts.find(fact => fact.startsWith(`${name}=`))?.slice(name.length + 1);
+
+/**
+ * Every workflow run row of a walk as `{runId, createdAt, conclusion, headCommitSha, runNumber, workflow}`. A row
+ * reads `<runId> <createdAt> <author> <conclusion> event= ref= sha= #<run> … [workflow=<path>]: <title>`; a page
+ * whose `workflows` map names one workflow leaves `workflow=` off its rows; a row that keeps its object form is read
+ * as it stands. A value the row does not state reads undefined.
+ */
+const workflowRunsOf = pages =>
+  pages.flatMap(page => {
+    const named = Object.keys(data(page)?.workflows ?? {});
+    return (data(page)?.workflowRuns ?? []).map(row => {
+      const head = rowHead(row);
+      if (!head) return row;
+      const [id, createdAt, , conclusion] = head.facts;
+      const number = head.facts.find(fact => /^#\d+$/.test(fact));
+      return {
+        runId: /^\d+$/.test(id ?? '') ? Number(id) : undefined,
+        createdAt,
+        conclusion,
+        headCommitSha: factOf(head.facts, 'sha'),
+        runNumber: number ? Number(number.slice(1)) : undefined,
+        workflow:
+          factOf(head.facts, 'workflow') ??
+          (named.length === 1 ? named[0] : undefined),
+      };
+    });
+  });
+
+/**
+ * A diff search row as `{commitSha, files}`: `<sha> <date> <author> ±N=<path> …: <subject>`, each path after its
+ * change in the string's count. A row that keeps its object form is read as it stands; a fact that is not a
+ * `±N=<path>` change leaves `files` undefined.
+ */
+const diffRowOf = row => {
+  const head = rowHead(row);
+  if (!head) return row;
+  const [sha, , , ...changes] = head.facts;
+  const files = changes.map(change => /^[+-]\d+=(.+)$/.exec(change)?.[1]);
+  return {
+    commitSha: /^[0-9a-f]{40}$/.test(sha ?? '') ? sha : undefined,
+    files: files.length > 0 && files.every(Boolean) ? files : undefined,
+  };
+};
+
+/**
+ * A job's log as ghGetHistoryItem shows it: GitHub's text less a leading byte-order mark, the timestamp each line
+ * starts with (`2026-12-04T04:40:01.1234567Z `) and every ANSI escape (CSI, OSC to BEL or ESC \ within its line,
+ * any other two-byte escape).
+ */
+export function shownLog(raw) {
+  const text = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
+  return (text.match(/[^\n]*\n|[^\n]+$/g) ?? [])
+    .map(line =>
+      line
+        .replace(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d*)?Z ?/, '')
+        .replace(
+          /\x1b(?:\[[\x20-\x3f]*[\x40-\x7e]?|\][^\x07\n]*?(?:\x07|\x1b\\|(?=\n)|$)|[\x20-\x7e]?)/g,
+          ''
+        )
+    )
+    .join('');
+}
+
+/** Where a shown log's failure ends: after its last `##[error]` line, else at its end. */
+function failureEnd(shown) {
+  let end = shown.length;
+  for (const mark of shown.matchAll(/^##\[error\].*(?:\n|$)/gm))
+    end = mark.index + mark[0].length;
+  return end;
+}
+
 export const ghHistoryCases = [
   [
     'ghSearchHistory',
@@ -72,11 +146,12 @@ export const ghHistoryCases = [
       const pages = await run.pages('ghSearchHistory', input, {
         label: 'failed runs',
       });
-      const seen = rowsOf(pages, 'workflowRuns').map(row => row.runId);
+      const listed = workflowRunsOf(pages);
+      const seen = listed.map(row => row.runId);
       const want = truth.workflow_runs.map(row => row.id);
       run.check(
         "the walk lists GitHub's failed runs of the window, newest first, each once",
-        text(seen) === text(want),
+        want.length > 0 && text(seen) === text(want),
         { seen: seen.slice(0, 8), want: want.slice(0, 8) }
       );
       run.check(
@@ -84,14 +159,26 @@ export const ghHistoryCases = [
         data(pages[0])?.pagination?.total === truth.total_count,
         { got: data(pages[0])?.pagination, want: truth.total_count }
       );
-      const first = rowsOf(pages, 'workflowRuns')[0];
-      const fact = truth.workflow_runs[0];
+      // Every row, not only the first: its commit, conclusion, run number, start and workflow file are GitHub's.
+      const misnamed = truth.workflow_runs.flatMap((fact, at) => {
+        const row = listed[at];
+        return row?.headCommitSha === fact.head_sha &&
+          row?.conclusion === fact.conclusion &&
+          row?.runNumber === fact.run_number &&
+          row?.createdAt === fact.created_at &&
+          row?.workflow === fact.path
+          ? []
+          : [
+              {
+                row,
+                want: { id: fact.id, head_sha: fact.head_sha, path: fact.path },
+              },
+            ];
+      });
       run.check(
         'a row names its run as GitHub does',
-        first?.headCommitSha === fact.head_sha &&
-          first?.conclusion === 'failure' &&
-          first?.workflow === fact.path,
-        { first, want: { head_sha: fact.head_sha, path: fact.path } }
+        listed.length === want.length && misnamed.length === 0,
+        misnamed.slice(0, 3)
       );
       run.walkCli('ghSearchHistory', input, { label: 'failed runs' });
       const missing = await run.call('ghSearchHistory', {
@@ -127,39 +214,84 @@ export const ghHistoryCases = [
       );
       const failedTruth = jobs.jobs.filter(job => job.conclusion === 'failure');
       const failed = read.filter(job => job.conclusion === 'failure');
+      // A failed job states each step GitHub failed (`<number> failure …`) and leads to its log with next.log; the
+      // read itself carries no log.
       run.check(
-        'each failed job carries its failed step and a log tail',
-        failed.length === failedTruth.length &&
-          failed.every(
-            job =>
-              job.steps?.some(step => / failure /.test(step)) &&
-              typeof job.log === 'string' &&
-              job.log.length > 0
-          ),
-        failed.map(job => ({ jobId: job.jobId, steps: job.steps?.length }))
+        'each failed job carries its failed step and a log lead',
+        failedTruth.length > 0 &&
+          text(failed.map(job => job.jobId).sort()) ===
+            text(failedTruth.map(job => job.id).sort()) &&
+          failed.every(job => {
+            const steps = failedTruth
+              .find(fact => fact.id === job.jobId)
+              .steps.filter(step => step.conclusion === 'failure');
+            return (
+              steps.length > 0 &&
+              steps.every(step =>
+                job.steps?.some(row =>
+                  String(row).startsWith(`${step.number} failure `)
+                )
+              ) &&
+              job.log === undefined &&
+              job.next?.log?.tool === 'ghGetHistoryItem'
+            );
+          }),
+        failed.map(job => ({
+          jobId: job.jobId,
+          steps: job.steps?.length,
+          lead: job.next?.log?.tool,
+        }))
       );
       const job = failed[0];
-      if (!job) return;
-      const truth = jobLog(job.jobId);
-      run.check("the first window is the log's tail", truth.endsWith(job.log), {
-        tail: job.log.slice(-200),
-      });
-      // next.log walks earlier windows; the windows rebuild the log once.
-      const windows = [job.log];
-      let lead = job.next?.log;
+      if (!job?.next?.log) return;
+      const truth = shownLog(jobLog(job.jobId));
+      // next.log reads the window that ends at the failure; each top-level next reads another window. Windows sit
+      // at their `sectionPagination.log` offsets and together hold every character of the shown log once.
+      const windows = [];
+      let lead = job.next.log;
       for (let hop = 0; lead && hop < 1000; hop += 1) {
         const page = await run.call(lead.tool, lead.input, {
-          label: `log window ${hop + 2}`,
+          cli: false,
+          label: `log window ${hop + 1}`,
         });
-        windows.push(data(page)?.log ?? '');
-        lead = data(page)?.next?.log;
+        const at = data(page)?.sectionPagination?.log;
+        windows.push({
+          text: data(page)?.log,
+          offset: at?.offset,
+          length: at?.length,
+          total: at?.total,
+        });
+        lead = page.next?.tool === lead.tool ? page.next : undefined;
       }
+      const first = windows[0];
       run.check(
-        'walking next.log to the start rebuilds the log exactly once',
-        !lead && windows.reverse().join('') === truth,
+        'the first window ends at the failure',
+        typeof first?.text === 'string' &&
+          first.text.length > 0 &&
+          truth.slice(0, failureEnd(truth)).endsWith(first.text),
+        { tail: first?.text?.slice(-200), offset: first?.offset }
+      );
+      const placed = [...windows].sort((a, b) => a.offset - b.offset);
+      const tiled = placed.every(
+        (window, at) =>
+          typeof window.text === 'string' &&
+          Number.isInteger(window.offset) &&
+          Number.isInteger(window.length) &&
+          window.total === first.total &&
+          window.offset ===
+            (at === 0 ? 0 : placed[at - 1].offset + placed[at - 1].length)
+      );
+      const end = placed.at(-1);
+      run.check(
+        'walking next.log and next rebuilds the shown log, each character once',
+        !lead &&
+          tiled &&
+          end.offset + end.length === first.total &&
+          placed.map(window => window.text).join('') === truth,
         {
-          windows: windows.length,
-          chars: windows.join('').length,
+          windows: windows.map(({ offset, length }) => [offset, length]),
+          total: first?.total,
+          chars: placed.map(window => window.text ?? '').join('').length,
           want: truth.length,
         }
       );
@@ -242,9 +374,19 @@ export const ghHistoryCases = [
       const pages = await run.pages('ghSearchHistory', input, {
         label: 'diff walk',
       });
-      const rows = rowsOf(pages, 'commits');
+      const rows = rowsOf(pages, 'commits').map(diffRowOf);
+      run.check(
+        'each row names its commit and changed files',
+        rows.every(
+          row =>
+            typeof row?.commitSha === 'string' &&
+            Array.isArray(row.files) &&
+            row.files.length > 0
+        ),
+        rowsOf(pages, 'commits').filter((_, at) => !rows[at]?.commitSha)
+      );
       // Every match's own patch adds or removes the string in a file it names.
-      for (const row of rows) {
+      for (const row of rows.filter(row => row?.commitSha && row.files)) {
         const commit = ghApi(`repos/${OWNER}/${REPO}/commits/${row.commitSha}`);
         const touched = commit.files.filter(
           file =>
@@ -275,9 +417,10 @@ export const ghHistoryCases = [
       );
       run.check(
         'matches are newest first and each once',
-        new Set(rows.map(row => row.commitSha)).size === rows.length &&
+        rows.every(row => row?.commitSha) &&
+          new Set(rows.map(row => row.commitSha)).size === rows.length &&
           rows.length >= 2,
-        rows.map(row => row.commitSha.slice(0, 12))
+        rows.map(row => row?.commitSha?.slice(0, 12))
       );
       run.walkCli('ghSearchHistory', input, { label: 'diff walk' });
       const memory = run.cli('ghSearchHistory', input, {

@@ -170,3 +170,26 @@ fn a_directory_outline_says_it_did_not_apply_parser() {
     let plain = empty_outline(&root.0, json!({}));
     assert!(plain.get("notices").is_none(), "{plain}");
 }
+
+/// A term that matched no declaration while others did says so on page 1:
+/// the listing alone reads as if every term found some.
+#[test]
+fn a_term_that_matched_nothing_says_so() {
+    let root = Fixture::new();
+    root.write(
+        "lib.ts",
+        "export function alpha() {}\nexport function beta() {}\n",
+    );
+    let out = crate::ast_search::test_rows::run(
+        &root.0,
+        json!({"operation":"symbols","path":root.0.join("lib.ts"),"symbolFilter":{"terms":["alpha","gamma"]}}),
+    )
+    .expect("symbols");
+    assert!(out.to_string().contains("alpha"), "{out}");
+    let warnings = out["warnings"].to_string();
+    assert!(
+        warnings.contains("symbolFilter matched no declaration for: gamma"),
+        "{out}"
+    );
+    assert!(!warnings.contains("alpha"), "{out}");
+}

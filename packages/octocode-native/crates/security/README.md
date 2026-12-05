@@ -64,8 +64,12 @@ Each `sanitize_*` function returns `octocode_security::Result`, whose error type
 | `src/detector.rs`, `src/detector/` | The prescan, regex matching, labelled values and long-line handling |
 | `src/sanitizer.rs`, `src/types.rs`, `src/edits.rs` | The redaction entry points and their result types |
 
-Octocode's file-aware policy sits in `octocode-runtime-base` (`src/security/`), not here: dotenv handling,
+Octocode's file-aware policy sits in `octocode-runtime-base` (`src/security/`), not here: configuration value syntax,
 private-key blocks split across a read window, and JSON output walks.
+
+Only registered patterns and explicit private-key armor trigger secret redaction. Ordinary base64,
+public certificates and generic `token` or pagination labels do not. Credential paths are denied before
+reading; the content scanner does not blanket-mask a file based on its name.
 
 ## Change it
 

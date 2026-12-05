@@ -75,7 +75,22 @@ pub(super) fn select(
             &candidates.off_kind,
         )
     });
-    place_notes(per_row_path, &candidates.notes, &mut diagnostics);
+    // A term that matched no declaration while others did says so: the
+    // listing alone reads as if every term found some.
+    let unmatched_terms = filter
+        .as_ref()
+        .map(|filter| {
+            filter.unmatched(
+                candidates
+                    .rows
+                    .iter()
+                    .zip(&kept_rows)
+                    .filter_map(|(row, kept)| kept.then_some(row)),
+            )
+        })
+        .filter(|unmatched| unmatched.len() < filter.as_ref().map_or(0, |f| f.entries.len()))
+        .unwrap_or_default();
+    place_notes(per_row_path, &candidates.notes, row_paths, &mut diagnostics);
     let recovered = candidates.recovered;
     let mut name_columns = Vec::new();
     let mut declarations = candidates
@@ -152,6 +167,7 @@ pub(super) fn select(
         )?,
         suppressed,
         kinds_left_out,
+        unmatched_terms,
         directory: per_row_path,
         test_code_excluded,
         test_code_unread,
@@ -242,11 +258,26 @@ fn settled_filter<'a>(
 /// One entry per distinct note: a note one file raised names that file; a
 /// note several files raised is counted once and lists every file (the
 /// repeated message is the only thing removed).
+/// A file whose parse recovered from syntax errors is named at its first
+/// error line (`line`, beside its `path`), where its declarations may be
+/// missing.
 fn place_notes(
     per_row_path: bool,
     file_notes: &[(String, Vec<GraphFactDiagnostic>)],
+    row_paths: crate::ast_search::RowPaths<'_>,
     diagnostics: &mut Vec<Value>,
 ) {
+    let mut lines = std::collections::HashMap::new();
+    for (path, notes) in file_notes {
+        if notes
+            .iter()
+            .any(|note| note.code == GraphFactCode::RecoveredParse)
+            && let Some(line) =
+                crate::ast_search::source::first_error_line_of(&row_paths.file(path))
+        {
+            lines.insert(path.clone(), line);
+        }
+    }
     let notes = file_notes.iter().flat_map(|(path, notes)| {
         notes.iter().map(move |note| {
             let message = outline_note(note);
@@ -257,13 +288,34 @@ fn place_notes(
             }
         })
     });
-    if per_row_path {
-        diagnostics.extend(octocode_tools_shared::ast_rule::group_diagnostics(
-            notes.collect(),
-        ));
+    let recovered = outline_note(&GraphFactDiagnostic {
+        code: GraphFactCode::RecoveredParse,
+        message: String::new(),
+        line: None,
+    });
+    let place = |row: &mut Value| {
+        if let Some(line) = row["path"].as_str().and_then(|path| lines.get(path)) {
+            row["line"] = json!(line);
+        }
+    };
+    let mut placed = if per_row_path {
+        octocode_tools_shared::ast_rule::group_diagnostics(notes.collect())
     } else {
-        diagnostics.extend(notes);
+        notes.collect()
+    };
+    for row in &mut placed {
+        if !row["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with(&recovered))
+        {
+            continue;
+        }
+        place(row);
+        for file in row["files"].as_array_mut().into_iter().flatten() {
+            place(file);
+        }
     }
+    diagnostics.extend(placed);
 }
 
 /// A parse note in an outline's terms: what it leaves out of the listed
@@ -351,6 +403,9 @@ pub(crate) struct SymbolSet {
     pub(super) suppressed: Option<Suppressed>,
     /// Exact `symbolFilter.terms` entries `symbolKinds` left without a declaration.
     pub(super) kinds_left_out: Option<KindsLeftOut>,
+    /// `symbolFilter.terms` entries that matched no declaration while others
+    /// did.
+    pub(super) unmatched_terms: Vec<String>,
     /// A directory outline: rows group under their files, and the outlined
     /// directory (the query's own path) is not restated.
     pub(super) directory: bool,
@@ -387,6 +442,7 @@ impl SymbolSet {
             skipped_paths: None,
             suppressed: None,
             kinds_left_out: None,
+            unmatched_terms: Vec::new(),
             directory: true,
             test_code_excluded: Default::default(),
             test_code_unread: Vec::new(),

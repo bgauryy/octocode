@@ -427,7 +427,7 @@ async fn execute_within(
     code_output::merge_identical(&mut items);
     value["files"] = json!(items);
     let fields = field_names(&query.fields);
-    pick_rows(&mut value, "files", CODE_ROW_ID, &fields);
+    pick_rows(&mut value, "files", &row_id(&fields), &fields);
     repo_commits::state(&mut value);
     let part = (continues_page || data.listed.continues_page()).then_some(page_facts::Part {
         shown: shown_files,
@@ -462,7 +462,7 @@ async fn execute_within(
     );
     // A file not read, or listing a run of its hit lines, has a `readHits`
     // read of the rest.
-    let hits_unlisted = !reads.hits.is_empty();
+    let hits_unlisted = reads.holds_back_hits();
     add_reads(&mut value, reads);
     if !items.is_empty() && data.read.is_none() {
         code_output::disclose_index_ref(provider, &mut value, query, resolved_sha, head, context)
@@ -473,7 +473,12 @@ async fn execute_within(
     output.diagnostics.continues_page = continues_page;
     disclose_incomplete(&mut output, &data);
     // No file GitHub returned, or none the path filters kept on a last page.
-    if data.fetched == 0 || (shown_files == 0 && !more && !past_end) {
+    // A file too large to scan is no absence: nothing of it was checked.
+    let unscanned = data
+        .read
+        .as_ref()
+        .is_some_and(|read| read.unscanned.is_some());
+    if (data.fetched == 0 || (shown_files == 0 && !more && !past_end)) && !unscanned {
         output.status = Some("empty");
     }
     if data.fetched == 0 && data.incomplete && query.repo.is_none() {
@@ -495,8 +500,8 @@ async fn execute_within(
 
 /// What a `fields` pick always keeps of a code row: its identity (path, and
 /// repository) and the facts that qualify its lines
-/// (where else the same evidence sits, how many hits exist, whether the
-/// lines were read at the ref, the commit they were read at, the
+/// (where else the same evidence sits, a file at the ref with no hit line,
+/// whether the lines were read at the ref, the commit they were read at, the
 /// declarations its listed lines declare, stated only beside `matches`, and
 /// the `readHits` call holding its read). No
 /// `fields` value names one but `path`: naming it would change nothing.
@@ -512,6 +517,21 @@ const CODE_ROW_ID: &[&str] = &[
     "declarations",
     "readHits",
 ];
+
+/// The keys a pick keeps of a code row ([`CODE_ROW_ID`]): beside listed
+/// `matches`, also `matchedLines`, the hits no listed row carries. Those
+/// rows and that list are a row's hit lines together, so the list rides
+/// every row that lists lines and states hits they leave out; a pick of it
+/// beside `matches` is then never a field "no row has" when every hit is
+/// listed.
+pub(crate) fn row_id(fields: &[String]) -> Vec<&'static str> {
+    let lists_rows = fields.is_empty() || fields.iter().any(|field| field == "matches");
+    CODE_ROW_ID
+        .iter()
+        .copied()
+        .chain(lists_rows.then_some("matchedLines"))
+        .collect()
+}
 
 /// This tool's output for the shared response stages.
 pub struct Output;

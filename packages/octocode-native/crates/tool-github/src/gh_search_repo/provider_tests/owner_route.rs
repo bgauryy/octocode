@@ -54,7 +54,7 @@ async fn list_mine(provider: &GitHubProvider) {
     let out = execute(provider, &query, &default_context(), None)
         .await
         .expect("listing");
-    assert_eq!(out.data["repositories"][0]["repo"], "mine", "{}", out.data);
+    assert_eq!(listed(&out.data)[0]["repo"], "mine", "{}", out.data);
 }
 
 async fn requests_to(server: &MockServer, route: &str) -> usize {

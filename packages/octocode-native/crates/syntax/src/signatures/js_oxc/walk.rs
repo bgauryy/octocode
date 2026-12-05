@@ -144,8 +144,11 @@ pub(super) fn collect_member_functions(
 /// (`describe('x', () => {…})`, `it(…)`, `app.get('/x', (req, res) => {…})`,
 /// `defineGetter(req, 'x', function x() {…})`): test suites, routes and
 /// registered accessors declare their units this way. Each spans its whole
-/// statement and is named by its first string argument, else its first
-/// identifier argument, else its callee, whose span is its selection. The
+/// statement and is named by the label that identifies it: its first string
+/// argument, else its first identifier argument, whose span is its
+/// selection. A call with no label (`promise.catch(() => {…})`,
+/// `items.map(…)`, `beforeEach(() => {…})`) declares nothing: the method it
+/// is passed to names no unit of this file. The
 /// declarations nested in the callback and the calls its body makes at its
 /// own statement level are its children. Only the declaration outline
 /// collects them, as it does member-assigned functions.
@@ -213,15 +216,6 @@ fn callback_call(
                 }
                 _ => None,
             })
-        })
-        .or_else(|| match call.callee.without_parentheses() {
-            Expression::Identifier(identifier) => {
-                Some((identifier.name.to_string(), identifier.span))
-            }
-            Expression::StaticMemberExpression(member) => {
-                Some((member.property.name.to_string(), member.property.span))
-            }
-            _ => None,
         })?;
     let mut children = function_value_children(callback, li).unwrap_or_default();
     collect_callback_calls(body, li, &mut children);

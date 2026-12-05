@@ -144,14 +144,21 @@ async fn exclude_globs_read_like_the_local_walks() {
     assert_eq!(out["excludedCount"], 2, "{out}");
 }
 
-/// A folder whose entries the listing does not show (past `maxDepth`, or on
-/// a later page) states how many entries it holds: the same count a full
-/// listing of that folder with the same filters gives.
+/// A folder whose entries the page does not show (past `maxDepth`, or on a
+/// later page) states how many entries it holds when the listing read them
+/// anyway: its real count, every entry below it at every depth, the same
+/// whatever filters the listing applies (rated 2026-12-04: `internal/ (0)`
+/// for a folder of 6 files under `include`). A depth-2 listing reads its
+/// directory's recursive tree, so its folders are counted.
 #[tokio::test]
-async fn a_folder_the_page_does_not_open_states_what_it_holds() {
+async fn a_folder_the_page_does_not_open_states_its_real_count() {
     let server = repository().await;
-    for filters in [json!({}), json!({"testCode": "exclude"})] {
-        for (depth, limit) in [(1, 300), (9, 3)] {
+    for filters in [
+        json!({}),
+        json!({"testCode": "exclude"}),
+        json!({"include": ["lib/"]}),
+    ] {
+        for (depth, limit) in [(2, 300), (9, 3)] {
             let mut fields = filters.clone();
             fields["maxDepth"] = json!(depth);
             fields["limit"] = json!(limit);
@@ -165,7 +172,6 @@ async fn a_folder_the_page_does_not_open_states_what_it_holds() {
                     Some((folder.to_owned(), count.parse::<u64>().expect("a count")))
                 })
                 .collect::<Vec<_>>();
-            assert!(!counted.is_empty(), "{filters} {depth}: {out}");
             for (folder, count) in counted {
                 // The page lists nothing below a folder that states a count.
                 let below = format!("{folder}/");
@@ -175,25 +181,81 @@ async fn a_folder_the_page_does_not_open_states_what_it_holds() {
                         .any(|entry| entry_name(entry) != below && entry.starts_with(&below)),
                     "{folder}: {out}"
                 );
-                let mut whole = filters.clone();
-                whole["path"] = json!(folder);
-                whole["maxDepth"] = json!(9);
+                // Its real count: the unfiltered listing of the folder.
+                let whole = json!({"path": folder, "maxDepth": 9});
                 let opened = list(&server, tree(whole)).await.expect("opened").data;
                 assert_eq!(total(&opened), count, "{folder} ({filters}): {opened}");
             }
-            // A folder the page opens states nothing.
-            for entry in &listed {
-                if let Some(folder) = entry.strip_suffix('/') {
-                    assert!(
-                        listed
-                            .iter()
-                            .any(|other| other.starts_with(&format!("{folder}/"))),
-                        "{entry} is open yet states no count: {out}"
-                    );
-                }
-            }
         }
     }
+    // `lib/` keeps `src/lib/` alone; its count is what it holds (2), not
+    // the matches inside it.
+    let folder = list(
+        &server,
+        tree(json!({"include": ["lib/"], "maxDepth": 1, "path": "src"})),
+    )
+    .await
+    .expect("listing")
+    .data;
+    assert_eq!(names(&folder), ["src/lib/"], "{folder}");
+    assert!(
+        !listed_paths(&folder)
+            .iter()
+            .any(|entry| entry.ends_with("(0)")),
+        "{folder}"
+    );
+}
+
+/// Counts cost no request (rated 2026-12-04: cold listings 4x slower once
+/// every listing read its recursive tree for them). A cold one-level listing
+/// sends one plain tree read, as before counts existed, and states its
+/// folders without a count, saying once that counts are stated where known;
+/// a deeper listing sends its one recursive read; a listing of a commit
+/// whose recursive tree is held sends nothing and counts its folders.
+#[tokio::test]
+async fn counts_are_stated_only_where_no_request_reads_them() {
+    let server = repository().await;
+    let trees = async || {
+        let requests = server.received_requests().await.unwrap_or_default();
+        let trees = requests
+            .iter()
+            .filter(|request| request.url.path().contains("/git/trees/"));
+        let (recursive, plain): (Vec<_>, Vec<_>) = trees.partition(|request| {
+            request
+                .url
+                .query()
+                .is_some_and(|query| query.contains("recursive"))
+        });
+        (plain.len(), recursive.len())
+    };
+    let provider = keeping_provider(&server);
+    let cold = listing_with(&provider, json!({"maxDepth": 1})).await;
+    assert_eq!(trees().await, (1, 0), "one plain read: {cold}");
+    assert!(
+        !listed_paths(&cold)
+            .iter()
+            .any(|entry| entry.ends_with(')') && entry.contains("/ (")),
+        "no count without a read of it: {cold}"
+    );
+    assert_eq!(
+        cold["warnings"].as_array().map(Vec::len),
+        Some(1),
+        "the page says once that counts are stated where known: {cold}"
+    );
+    let deep = listing_with(&provider, json!({"maxDepth": 2})).await;
+    assert_eq!(trees().await, (1, 1), "one recursive read: {deep}");
+    let sent = server.received_requests().await.unwrap_or_default().len();
+    let held = listing_with(&provider, json!({"maxDepth": 1})).await;
+    assert_eq!(
+        server.received_requests().await.unwrap_or_default().len(),
+        sent,
+        "a held tree answers with nothing sent: {held}"
+    );
+    assert!(
+        listed_paths(&held).iter().any(|entry| entry == "docs/ (3)"),
+        "a held tree counts for free: {held}"
+    );
+    assert!(held.get("warnings").is_none(), "{held}");
 }
 
 fn keeping_provider(server: &MockServer) -> GitHubProvider {
@@ -227,15 +289,16 @@ async fn listing_with(provider: &GitHubProvider, fields: Value) -> Value {
 }
 
 /// A recursive tree of the commit already held answers every listing below
-/// it, one level deep too, with nothing sent, and the same bytes a fresh read
-/// of the listed folder answers. A path the held tree does not hold as a
+/// it, one level deep too, with nothing sent, and the same entries a fresh
+/// read of the listed folder answers. A path the held tree does not hold as a
 /// folder is left to the reads, which name what it is.
 #[tokio::test]
 async fn a_held_tree_answers_a_listing_below_it_unasked_with_the_same_bytes() {
     let server = repository().await;
     let provider = keeping_provider(&server);
     let sent = async || server.received_requests().await.unwrap_or_default().len();
-    listing_with(&provider, json!({"maxDepth": 1})).await;
+    // A deep listing reads the recursive tree, which then answers the rest.
+    listing_with(&provider, json!({"maxDepth": 2})).await;
     for fields in [
         json!({"path": "src"}),
         json!({"path": "src", "maxDepth": 1, "testCode": "exclude"}),
@@ -250,11 +313,9 @@ async fn a_held_tree_answers_a_listing_below_it_unasked_with_the_same_bytes() {
             fields.clone(),
         )
         .await;
-        assert_eq!(
-            serde_json::to_string(&held).expect("held"),
-            serde_json::to_string(&fresh).expect("fresh"),
-            "{fields}"
-        );
+        // The same entries; the held tree also counts the folders a fresh
+        // one-level read leaves uncounted.
+        assert_eq!(names(&held), names(&fresh), "{fields}");
     }
     let home = tempfile::tempdir().expect("home");
     let file = run(

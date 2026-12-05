@@ -81,173 +81,11 @@ pub(super) struct KeyLines<'a> {
     pub(super) closed: usize,
 }
 
-/// Cross-chunk state for an unclosed multi-line quoted dotenv assignment value
-/// (`"`, `'`, or `` ` ``) so continuation lines past a chunk edge stay hidden
-/// without buffering the entire value in memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DotenvQuoteState {
-    InQuote { quote: char, escaped: bool },
-    ClosingLineTail,
-}
-
-/// Only the line breaks of `slice`, in order, preserving `\r\n` vs `\n` so
-/// line numbers match `dotenv_values_hidden`.
-fn line_breaks_only(slice: &str) -> String {
-    slice
-        .split_inclusive('\n')
-        .filter_map(|line| {
-            line.strip_suffix("\r\n")
-                .map(|_| "\r\n")
-                .or_else(|| line.strip_suffix('\n').map(|_| "\n"))
-        })
-        .collect()
-}
-
-/// Byte offset within `line` where a dotenv assignment's value begins,
-/// matching `dotenv_line()` in `octocode_runtime_base::security::content`.
-fn dotenv_value_start(line: &str) -> Option<usize> {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    if bytes
-        .get(i)
-        .is_some_and(|b| matches!(b, b' ' | b'+' | b'-'))
-    {
-        i += 1;
-    }
-    while bytes.get(i).is_some_and(|b| matches!(b, b' ' | b'\t')) {
-        i += 1;
-    }
-    if bytes
-        .get(i..)
-        .is_some_and(|rest| rest.starts_with(b"export"))
-        && bytes.get(i + 6).is_some_and(|b| matches!(b, b' ' | b'\t'))
-    {
-        i += 6;
-        while bytes.get(i).is_some_and(|b| matches!(b, b' ' | b'\t')) {
-            i += 1;
-        }
-    }
-    let key_start = i;
-    if !bytes
-        .get(i)
-        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-    {
-        return None;
-    }
-    i += 1;
-    while bytes
-        .get(i)
-        .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-    {
-        i += 1;
-    }
-    if i == key_start {
-        return None;
-    }
-    while bytes.get(i).is_some_and(|b| matches!(b, b' ' | b'\t')) {
-        i += 1;
-    }
-    if bytes.get(i) != Some(&b'=') {
-        return None;
-    }
-    i += 1;
-    while bytes.get(i).is_some_and(|b| matches!(b, b' ' | b'\t')) {
-        i += 1;
-    }
-    Some(i)
-}
-
-/// If a dotenv assignment starting in `text[from..to]` opens a multi-line
-/// quoted value (`"`, `'`, or `` ` ``) that is still unclosed at `to`, returns
-/// `(value_start, state_at_to)`.
-fn open_dotenv_quote_at(text: &str, from: usize, to: usize) -> Option<(usize, DotenvQuoteState)> {
-    let mut pos = from;
-    if pos > 0 && text.as_bytes().get(pos - 1) != Some(&b'\n') {
-        let rel = text.get(pos..to)?.find('\n')?;
-        pos += rel + 1;
-    }
-    while pos < to {
-        let rest = text.get(pos..to)?;
-        let line_len = rest.find('\n').map_or(rest.len(), |nl| nl + 1);
-        let line = rest.get(..line_len).unwrap_or(rest);
-        let line_body = line.trim_end_matches(['\r', '\n']);
-        if let Some(val_rel) = dotenv_value_start(line_body)
-            && let Some(quote) = line_body
-                .get(val_rel..)
-                .and_then(|v| v.chars().next())
-                .filter(|c| matches!(c, '"' | '\'' | '`'))
-        {
-            let val_start = pos + val_rel;
-            let after_open = val_start + quote.len_utf8();
-            match advance_dotenv_quote(
-                text.get(after_open..to).unwrap_or_default(),
-                DotenvQuoteState::InQuote {
-                    quote,
-                    escaped: false,
-                },
-            ) {
-                (None, state) => return Some((val_start, state)),
-                (Some(rel_end), _) => {
-                    let close_end = after_open + rel_end;
-                    pos = text
-                        .get(close_end..to)
-                        .and_then(|tail| tail.find('\n'))
-                        .map_or(to, |nl| close_end + nl + 1);
-                    continue;
-                }
-            }
-        }
-        pos += line_len;
-    }
-    None
-}
-/// Advance an open multi-line dotenv quote across `slice`. Returns
-/// `(Some(close_end), _)` when the closing quote and its line end both fall
-/// inside `slice`, or `(None, next_state)` when the value remains open past
-/// `slice`.
-fn advance_dotenv_quote(slice: &str, state: DotenvQuoteState) -> (Option<usize>, DotenvQuoteState) {
-    match state {
-        DotenvQuoteState::InQuote { quote, mut escaped } => {
-            for (at, c) in slice.char_indices() {
-                let hit = c == quote && !(escaped && quote == '"');
-                escaped = quote == '"' && c == '\\' && !escaped;
-                if hit {
-                    let after = at + c.len_utf8();
-                    return match slice.get(after..).and_then(|rest| rest.find('\n')) {
-                        Some(rel_nl) => {
-                            let line_end = slice
-                                .get(..after + rel_nl)
-                                .unwrap_or_default()
-                                .trim_end_matches([' ', '\t', '\r'])
-                                .len();
-                            (Some(line_end), DotenvQuoteState::ClosingLineTail)
-                        }
-                        None => (None, DotenvQuoteState::ClosingLineTail),
-                    };
-                }
-            }
-            (None, DotenvQuoteState::InQuote { quote, escaped })
-        }
-        DotenvQuoteState::ClosingLineTail => match slice.find('\n') {
-            Some(nl) => {
-                let line_end = slice
-                    .get(..nl)
-                    .unwrap_or_default()
-                    .trim_end_matches([' ', '\t', '\r'])
-                    .len();
-                (Some(line_end), DotenvQuoteState::ClosingLineTail)
-            }
-            None => (None, DotenvQuoteState::ClosingLineTail),
-        },
-    }
-}
-
 /// Judges a source as it streams and records its edits, each held against the
 /// memory budget (through `held`) from the moment it is recorded.
 pub(super) struct Recorder {
     limits: Limits,
     path: PathBuf,
-    is_dotenv: bool,
     /// Decoded text not yet committed, behind the context kept before it.
     text: String,
     /// Source byte `text` starts at.
@@ -261,8 +99,6 @@ pub(super) struct Recorder {
     shifts: Vec<(usize, usize)>,
     /// The text length a judgement waits for.
     due: usize,
-    /// Active multi-line dotenv quote carried across a committed chunk edge.
-    dotenv_quote: Option<DotenvQuoteState>,
     edits: Vec<Edit>,
     held: Reservation<'static>,
     failed: Option<RecordError>,
@@ -284,7 +120,6 @@ impl Recorder {
     pub(super) fn new(path: &Path, limits: Limits, held: Reservation<'static>) -> Self {
         Self {
             limits,
-            is_dotenv: octocode_runtime_base::security::is_dotenv_path(path),
             path: path.to_path_buf(),
             text: String::new(),
             at: 0,
@@ -292,7 +127,6 @@ impl Recorder {
             pending: Vec::new(),
             shifts: Vec::new(),
             due: limits.chunk + 2 * limits.overlap,
-            dotenv_quote: None,
             edits: Vec::new(),
             held,
             failed: None,
@@ -526,58 +360,7 @@ impl Recorder {
             self.line_edge(self.boundary(len.saturating_sub(self.limits.overlap)))
         };
 
-        let mut prefix_edits: Vec<Edit> = Vec::new();
-        let mut scan_from = 0usize;
-        if let Some(state) = self.dotenv_quote {
-            if initial_edge <= self.owned && !last {
-                self.due = self.text.len() + self.limits.chunk;
-                return;
-            }
-            let slice = self.text.get(self.owned..initial_edge).unwrap_or_default();
-            match advance_dotenv_quote(slice, state) {
-                (None, next_state) => {
-                    let end = if last && matches!(next_state, DotenvQuoteState::ClosingLineTail) {
-                        self.owned + slice.trim_end_matches([' ', '\t', '\r']).len()
-                    } else {
-                        initial_edge
-                    };
-                    if self.owned < end {
-                        let span = self.text.get(self.owned..end).unwrap_or_default();
-                        let mut replacement = line_breaks_only(span);
-                        if last && end == len && !span.ends_with('\n') {
-                            replacement.push_str(
-                                &octocode_runtime_base::security::dotenv_value_placeholder(),
-                            );
-                        }
-                        prefix_edits.push(Edit {
-                            range: self.source_at(self.owned)..self.source_at(end),
-                            text: replacement.into(),
-                        });
-                    }
-                    self.dotenv_quote = (!last).then_some(next_state);
-                    self.push_fresh_and_advance(prefix_edits, initial_edge, last);
-                    return;
-                }
-                (Some(rel_end), _) => {
-                    let close_end = self.owned + rel_end;
-                    if self.owned < close_end {
-                        let breaks = line_breaks_only(
-                            self.text.get(self.owned..close_end).unwrap_or_default(),
-                        );
-                        prefix_edits.push(Edit {
-                            range: self.source_at(self.owned)..self.source_at(close_end),
-                            text: breaks.into(),
-                        });
-                    }
-                    self.dotenv_quote = None;
-                    scan_from = close_end;
-                }
-            }
-        }
-
-        let found: Vec<(Range<usize>, String)> = if scan_from >= len {
-            Vec::new()
-        } else if scan_from == 0 {
+        let found: Vec<(Range<usize>, String)> = {
             let (judged, keyed) = self.keyed(len, keys);
             match scan.redact_source_lines(&judged, &self.path) {
                 Ok((clean, true)) => align(&judged, &clean)
@@ -590,57 +373,7 @@ impl Recorder {
                     return;
                 }
             }
-        } else {
-            let tail = self.text.get(scan_from..len).unwrap_or_default();
-            match scan.redact_source_lines(tail, &self.path) {
-                Ok((clean, true)) => align(tail, &clean)
-                    .into_iter()
-                    .map(|(range, text)| (range.start + scan_from..range.end + scan_from, text))
-                    .collect(),
-                Ok((_, false)) => Vec::new(),
-                Err(error) => {
-                    self.failed = Some(RecordError::Failed(error.1));
-                    return;
-                }
-            }
         };
-
-        // For dotenv files, an unclosed multi-line quoted assignment that
-        // extends past `initial_edge` is committed up to `initial_edge` and
-        // its open quote state carried to the next chunk, keeping memory
-        // bounded while never leaking continuation lines.
-        let own_floor = self.owned.max(scan_from);
-        if self.is_dotenv
-            && !last
-            && initial_edge > own_floor
-            && let Some((open_start, next_state)) =
-                open_dotenv_quote_at(&self.text, own_floor, initial_edge)
-        {
-            let mut fresh = prefix_edits;
-            for (range, text) in found {
-                if range.start >= open_start {
-                    break;
-                }
-                if range.end <= own_floor {
-                    continue;
-                }
-                let start = range.start.max(own_floor);
-                fresh.push(Edit {
-                    range: self.source_at(start)..self.source_at(range.end),
-                    text: text.into(),
-                });
-            }
-            let placeholder = octocode_runtime_base::security::dotenv_value_placeholder();
-            let breaks =
-                line_breaks_only(self.text.get(open_start..initial_edge).unwrap_or_default());
-            fresh.push(Edit {
-                range: self.source_at(open_start)..self.source_at(initial_edge),
-                text: format!("{placeholder}{breaks}").into(),
-            });
-            self.dotenv_quote = Some(next_state);
-            self.push_fresh_and_advance(fresh, initial_edge, false);
-            return;
-        }
 
         let mut edge = initial_edge;
         // No edit is cut: an edge inside one moves before it.
@@ -655,8 +388,8 @@ impl Recorder {
             self.due = self.text.len() + self.limits.chunk;
             return;
         }
-        let mut fresh = prefix_edits;
-        let own_floor = self.owned.max(scan_from);
+        let mut fresh = Vec::new();
+        let own_floor = self.owned;
         for (range, text) in found {
             if range.end <= own_floor || range.start >= edge {
                 continue;

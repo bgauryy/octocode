@@ -46,10 +46,9 @@ fn search_rows(output: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The row path of every entry a structureSearch page of `src` lists, named
-/// from the row's `path` (the request's, `src`, where it repeats it).
+/// The row path of every entry a structureSearch page of `src` lists.
 fn listed_rows(output: &Value) -> Vec<String> {
-    crate::support::listed_paths(&data(output), "src")
+    crate::support::listed_paths(&data(output))
 }
 
 #[tokio::test]

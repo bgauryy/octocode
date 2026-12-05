@@ -14,7 +14,9 @@ pub struct MarkdownHeading {
 /// The `symbols` outline of a Markdown file: one row per heading,
 /// `line<TAB>` (`line-end` for a section of more than its heading line, the
 /// gutter a declaration's row carries) then the heading indented by its
-/// level.
+/// level. These are outline source rows, as a code outline's are: the
+/// published outline gutter (`response::numbered::outline_gutter`) writes
+/// them as outline rows.
 pub fn markdown_heading_outline(content: &str, path: &str) -> Option<String> {
     let output = markdown_headings(content, path)?
         .into_iter()

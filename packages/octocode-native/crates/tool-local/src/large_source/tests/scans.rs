@@ -190,8 +190,11 @@ fn random_sources_match_the_whole_file_matcher() {
     }
 }
 
-/// A match page reads its source twice: its streamed judgment, which says
-/// what the scan matches in place of the lines a read withholds, and the
+/// A match page reads its source a fixed number of times, whatever its
+/// windows and hits: its streamed judgment, which says what the scan matches
+/// in place of the lines a read withholds (one pass proves the source, and
+/// one more reads its window groups from that proof's checkpoints, so the
+/// judgment holds one group of windows at a time, never the source), and the
 /// scan, which proves the digest, counts every hit and finds the page's
 /// windows; they are then read from the scan's nearest line checkpoint
 /// rather than by another pass from the file's start. Hits sit at both ends,
@@ -226,7 +229,7 @@ fn a_match_page_reads_its_source_once() {
     assert!(content.contains("NEEDLE"), "{content}");
     let read = super::super::source_bytes_read() - before;
     assert!(
-        read <= 2 * text.len() + 2 * Limits::of(&q).chunk,
+        read <= 3 * text.len() + 2 * Limits::of(&q).chunk,
         "read {read} bytes for a {}-byte source",
         text.len()
     );

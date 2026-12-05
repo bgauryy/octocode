@@ -99,10 +99,12 @@ impl Rendezvous {
     }
 }
 
+/// A batch's admitted sections ride packed in one request, the provider's
+/// many questions about one state (docs.typesafe.ai), and every one answers.
 #[tokio::test]
 async fn admitted_sections_are_judged_concurrently_and_all_answer() {
     let sections_count = 4;
-    let provider = Rendezvous::start(sections_count, Duration::from_secs(3));
+    let provider = Rendezvous::start(1, Duration::from_secs(3));
     let workspace = Workspace::new();
     workspace.write("four.rs", super::separate_functions(sections_count));
     let runtime = workspace.runtime_with(
@@ -126,8 +128,8 @@ async fn admitted_sections_are_judged_concurrently_and_all_answer() {
     assert_eq!(file["coverage"]["answered"], sections_count, "{out:#}");
     assert_eq!(
         provider.peak(),
-        sections_count,
-        "every admitted section is on the wire at once"
+        1,
+        "the admitted sections ride in one request"
     );
     // The plan is complete: whatever `next` holds is a pinned read of the
     // judged lines, never a page.

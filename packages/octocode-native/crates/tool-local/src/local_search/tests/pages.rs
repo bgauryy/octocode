@@ -640,9 +640,17 @@ fn overlapping_context_windows_reconstruct_every_requested_source_line_once() {
             for file in page["files"].as_array().expect("files") {
                 for row in file["matches"].as_array().expect("matches") {
                     for line in row["value"].as_str().expect("value").lines() {
-                        let (number, text) = line.split_once('\t').expect("source coordinate");
-                        let number = number.parse::<usize>().expect("line number");
+                        let row = octocode_runtime_base::response::numbered::numbered_row(line)
+                            .expect("source coordinate");
+                        let (number, text) =
+                            (usize::try_from(row.line).expect("line number"), row.text);
                         assert_eq!(text, source[number - 1]);
+                        // A hit line is a selected row, its context a context row.
+                        assert_eq!(
+                            row.mark == octocode_runtime_base::response::numbered::Mark::Selected,
+                            text.contains("needle"),
+                            "line {number}"
+                        );
                         assert!(
                             seen.insert(number, text.to_owned()).is_none(),
                             "line {number} duplicated"

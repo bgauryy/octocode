@@ -11,6 +11,11 @@ use octocode_runtime_base::security::{KeyBlockState, LineShapeScan, MarkerScan};
 /// window a block's markers fall on.
 pub(in crate::large_source) struct WindowLines {
     pub(in crate::large_source) held: Vec<Held>,
+    /// The windows that hold the current line ([`Cursor::active`]): a line
+    /// visits only its own windows, so a pass over many windows (a judgment
+    /// of every line of a source) costs its lines once, not its lines times
+    /// its windows.
+    cursor: Cursor,
     /// The current line's leading bytes, where a key's named lines and armor
     /// headers are read.
     head: Vec<u8>,
@@ -57,12 +62,67 @@ impl InLine {
     }
 }
 
+/// The windows of a pass that hold its current line, walked forward with the
+/// lines: windows by first line, and those started whose last line is not
+/// passed yet.
+struct Cursor {
+    /// Window indices by first line.
+    order: Vec<usize>,
+    /// How many of `order` the walk reached.
+    started: usize,
+    /// The started windows that still hold lines at `line`.
+    active: Vec<usize>,
+    /// The line `active` is for; `0` before any.
+    line: usize,
+}
+
+impl Cursor {
+    fn new(held: &[Held]) -> Self {
+        let mut order = (0..held.len()).collect::<Vec<_>>();
+        order.sort_by_key(|&index| held[index].first);
+        Self {
+            order,
+            started: 0,
+            active: Vec::new(),
+            line: 0,
+        }
+    }
+
+    /// The windows holding `line`. Lines only move forward in a pass; one
+    /// before the last asked walks again from the first window.
+    fn at(&mut self, held: &[Held], line: usize) -> &[usize] {
+        if line != self.line {
+            if line < self.line {
+                self.started = 0;
+                self.active.clear();
+            }
+            self.active.retain(|&index| held[index].last >= line);
+            while let Some(&index) = self.order.get(self.started) {
+                if held[index].first > line {
+                    break;
+                }
+                if held[index].last >= line {
+                    self.active.push(index);
+                }
+                self.started += 1;
+            }
+            self.line = line;
+        }
+        &self.active
+    }
+}
+
 impl WindowLines {
     /// The windows of `wants`, streamed from a line start where the
     /// private-key block state is `block`.
     pub(in crate::large_source) fn new(wants: &[Want], block: KeyBlockState) -> Self {
+        let held = wants
+            .iter()
+            .map(|&want| Held::new(want))
+            .collect::<Vec<_>>();
         Self {
-            held: wants.iter().map(|&want| Held::new(want)).collect(),
+            cursor: Cursor::new(&held),
+            held,
             head: Vec::new(),
             markers: MarkerScan::default(),
             line: Vec::new(),
@@ -178,8 +238,8 @@ impl WindowLines {
         if self.block.is_open() {
             self.shape.feed(piece);
         }
-        for held in &mut self.held {
-            held.push(piece, line, self.at, self.seal.as_ref());
+        for &index in self.cursor.at(&self.held, line) {
+            self.held[index].push(piece, line, self.at, self.seal.as_ref());
         }
         self.at += piece.len();
     }
@@ -219,8 +279,10 @@ impl WindowLines {
                 + String::from_utf8_lossy(trail).len()
                 + 1
         });
-        for held in &mut self.held {
-            held.finish(line, inside, lead, trail);
+        // A window not holding `line` takes nothing of it: its finish would
+        // leave it as it is.
+        for &index in self.cursor.at(&self.held, line) {
+            self.held[index].finish(line, inside, lead, trail);
         }
         self.line_at = self.at;
         self.head.clear();

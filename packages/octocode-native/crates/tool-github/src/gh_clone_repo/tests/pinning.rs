@@ -214,5 +214,6 @@ async fn a_scope_with_an_existing_path_still_clones() {
     )
     .await
     .unwrap_or_else(|failure| panic!("clone: {failure:?}"));
+    // The scope holds fewer paths than asked: it is stated.
     assert_eq!(cloned.location.paths, Some(vec!["src".to_owned()]));
 }

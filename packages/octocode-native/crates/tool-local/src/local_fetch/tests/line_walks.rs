@@ -153,7 +153,7 @@ fn full_content_resumes_numbered_lines_after_one_oversized_line() {
     let mut query = q(&file);
 
     // The compact view (it drops the indentation): every line carries its
-    // source number (`N\t`).
+    // source number (`N:`).
     amend(
         &mut query,
         serde_json::json!({"view":Some(ReadView::Compact)}),
@@ -179,8 +179,10 @@ fn full_content_resumes_numbered_lines_after_one_oversized_line() {
         let unit = page.pagination.as_ref().map(|p| p.unit);
         if unit == Some(ReadProgressUnit::Lines) {
             for line in content.lines() {
-                let (number, _) = line.split_once('\t').expect("numbered line");
-                let number: usize = number.parse().expect("number");
+                let number = octocode_runtime_base::response::numbered::numbered_row(line)
+                    .expect("numbered line")
+                    .line;
+                let number = usize::try_from(number).expect("number");
                 if number > long_line {
                     numbered_after.push(number);
                 }
@@ -195,6 +197,7 @@ fn full_content_resumes_numbered_lines_after_one_oversized_line() {
         .enumerate()
         .map(|(index, line)| format!("{}\t{}\n", index + 1, line.trim_start()))
         .collect::<String>();
+    let view = octocode_runtime_base::response::numbered::fixture_rows(&view);
     // The numbered view ends without the source's final newline.
     let (text, view) = (text.trim_end_matches('\n'), view.trim_end_matches('\n'));
     let at = text

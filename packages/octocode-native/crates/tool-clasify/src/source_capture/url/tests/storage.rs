@@ -41,6 +41,7 @@ impl Home {
             capture_root(&self.home),
             Duration::from_secs(3_600),
             &self.policy,
+            u64::MAX,
         )
         .unwrap()
     }
@@ -146,9 +147,14 @@ fn a_capture_directory_outside_the_path_policy_is_refused_before_saving() {
         ..Default::default()
     })
     .unwrap();
-    let error = Store::at(capture_root(&home.home), Duration::from_secs(60), &policy)
-        .err()
-        .unwrap();
+    let error = Store::at(
+        capture_root(&home.home),
+        Duration::from_secs(60),
+        &policy,
+        u64::MAX,
+    )
+    .err()
+    .unwrap();
     assert_eq!(error.code, ErrorCode::ClassificationContextUnavailable);
     assert!(error.message.contains("path policy"), "{}", error.message);
     assert_eq!(
@@ -176,4 +182,45 @@ fn capture_identity_and_scoped_read_survive_output_sanitization() {
         read["input"]["queries"][0].clone(),
     )
     .expect("valid retained source identity");
+}
+
+/// The captures' byte budget holds at each write, not only at the daily
+/// sweep: past it the oldest captures are evicted by bytes, and the one just
+/// written stays, even alone over the budget.
+#[test]
+fn the_capture_byte_budget_holds_at_each_write_oldest_first() {
+    let home = Home::new();
+    let blob = |fill: u8| vec![fill; 1_000];
+    let size = blob(b'a').len() as u64;
+    let store = Store::at(
+        capture_root(&home.home),
+        Duration::from_secs(3_600),
+        &home.policy,
+        size * 5 / 2,
+    )
+    .unwrap();
+    let saved = |fill: u8, size: usize| {
+        let saved = store.save_bytes(&vec![fill; size], "image.png").unwrap();
+        PathBuf::from(saved["path"].as_str().unwrap())
+            .parent()
+            .unwrap()
+            .to_path_buf()
+    };
+    let age = |directory: &PathBuf, seconds: u64| {
+        std::fs::File::open(directory)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(seconds))
+            .unwrap();
+    };
+    let oldest = saved(b'a', 1_000);
+    age(&oldest, 20);
+    let older = saved(b'b', 1_000);
+    age(&older, 10);
+    let newest = saved(b'c', 1_000);
+    assert!(!oldest.exists(), "the oldest capture is evicted first");
+    assert!(older.exists() && newest.exists());
+    // One capture over the whole budget stays: it is the one just written.
+    let large = saved(b'd', 3_000);
+    assert!(large.exists());
+    assert!(!older.exists() && !newest.exists());
 }

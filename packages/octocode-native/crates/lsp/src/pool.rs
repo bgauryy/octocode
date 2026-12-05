@@ -4,7 +4,7 @@ mod pool_client;
 mod start_guards;
 mod state;
 
-use crate::client::{LspLease, NativeLspClient, OpenWork};
+use crate::client::{Launch, LspLease, NativeLspClient, OpenWork};
 use crate::commands::has_path_separator;
 use crate::types::LspLanguageServerConfig;
 use acquire::GenericPool;
@@ -143,13 +143,13 @@ impl From<Option<(NativeLspClient, LspLease)>> for Acquired {
 async fn acquire_keyed(
     pool: &GenericPool<NativeLspClient>,
     starting: &Starting,
-    key: String,
-    family: String,
+    (key, family): (String, String),
     config: LspLanguageServerConfig,
+    launch: Launch,
 ) -> Result<Option<(NativeLspClient, LspLease)>> {
     let options = pool.options.client;
     let factory = || {
-        let client = NativeLspClient::with_clock(config.clone(), options, pool.clock.clone());
+        let client = NativeLspClient::launched(config.clone(), options, pool.clock.clone(), launch);
         let entry = StartingEntry::new(starting, &key, &client);
         async move {
             let _entry = entry;
@@ -194,8 +194,29 @@ impl LspClientPool {
         &self,
         config: LspLanguageServerConfig,
     ) -> Result<Option<(NativeLspClient, LspLease)>> {
-        let (key, family) = self.keys_of(&config).await?;
-        let leased = acquire_keyed(&self.inner, &self.starting, key, family, config).await?;
+        self.acquire_launched(config, Launch::Asked).await
+    }
+
+    /// [`Self::acquire`] for a background prewarm: a server it starts runs
+    /// as [`Launch::Prewarm`] (downloads nothing); a pooled one is reused
+    /// as it is.
+    pub async fn prewarm(
+        &self,
+        config: LspLanguageServerConfig,
+    ) -> Result<Option<NativeLspClient>> {
+        Ok(self
+            .acquire_launched(config, Launch::Prewarm)
+            .await?
+            .map(|(client, _lease)| client))
+    }
+
+    async fn acquire_launched(
+        &self,
+        config: LspLanguageServerConfig,
+        launch: Launch,
+    ) -> Result<Option<(NativeLspClient, LspLease)>> {
+        let keys = self.keys_of(&config).await?;
+        let leased = acquire_keyed(&self.inner, &self.starting, keys, config, launch).await?;
         if let Some((client, _lease)) = &leased {
             client
                 .wait_for_project_readiness(client.load_deadline())
@@ -221,17 +242,22 @@ impl LspClientPool {
     ) -> Result<Acquired> {
         let (key, family) = self.keys_of(&config).await?;
         let Some(deadline) = deadline else {
-            return acquire_keyed(&self.inner, &self.starting, key, family, config)
-                .await
-                .map(Acquired::from);
+            return acquire_keyed(
+                &self.inner,
+                &self.starting,
+                (key, family),
+                config,
+                Launch::Asked,
+            )
+            .await
+            .map(Acquired::from);
         };
         let pool = Arc::clone(&self.inner);
         let starting = Arc::clone(&self.starting);
         let task_key = key.clone();
-        let acquire =
-            tokio::spawn(
-                async move { acquire_keyed(&pool, &starting, task_key, family, config).await },
-            );
+        let acquire = tokio::spawn(async move {
+            acquire_keyed(&pool, &starting, (task_key, family), config, Launch::Asked).await
+        });
         match self.inner.clock.timeout_at(deadline, acquire).await {
             Ok(joined) => joined
                 .map_err(|error| Error::new(format!("LSP pool acquire task failed: {error}")))?

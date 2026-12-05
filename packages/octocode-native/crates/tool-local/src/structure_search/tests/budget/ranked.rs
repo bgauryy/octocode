@@ -141,3 +141,28 @@ fn the_largest_file_heads_the_first_rows_a_paused_walk_lists() {
     assert!(first.ends_with(largest), "{first}");
     assert!(calls > 1, "the budget never paused the walk");
 }
+
+/// A ranking its budget pauses lists no row yet: it names the narrower
+/// scopes a call could rank whole, the subtree it read most entries under
+/// first, and leads to the listed directory's tree.
+#[test]
+fn a_paused_ranking_names_its_largest_subtrees() {
+    let root = Fixture::new();
+    for index in 0..9 {
+        root.write(&format!("big/f{index}.rs"), "x\n");
+    }
+    root.write("small/one.rs", "x\n");
+    root.write("tiny.rs", "x\n");
+    let _walking = super::super::super::windows::walking_firsts();
+    let query = json!({"operation":"files","path":root.0,"sort":{"by":"bytes"}});
+    let out = within_checked(&root.0, query, STEP * 12, &Slow);
+    let warnings = out["warnings"].to_string();
+    assert!(warnings.contains("paused at its time budget"), "{out}");
+    let named = warnings
+        .split("largest subtrees walked so far: ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("names its subtrees: {out}"));
+    assert!(named.starts_with("`big` ("), "{out}");
+    let tree = super::related(&out, "structureSearch");
+    assert_eq!(tree["input"]["queries"][0]["operation"], "tree", "{out}");
+}

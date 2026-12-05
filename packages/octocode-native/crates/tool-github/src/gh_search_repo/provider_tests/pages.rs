@@ -38,7 +38,8 @@ async fn walk(server: &MockServer, first: Value, window: usize) -> Vec<Read> {
         let out = execute(&provider, &query, &context, Some(window))
             .await
             .expect("page");
-        let rows = out.data["repositories"]
+        let rows_listed = listed(&out.data);
+        let rows = rows_listed
             .as_array()
             .into_iter()
             .flatten()
@@ -87,12 +88,7 @@ fn served_chars(data: &Value) -> usize {
 fn widest_row(pages: &[Read]) -> usize {
     pages
         .iter()
-        .flat_map(|page| {
-            page.data["repositories"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
+        .flat_map(|page| listed(&page.data).as_array().cloned().unwrap_or_default())
         .map(|row| row.to_string().len() + 1)
         .max()
         .unwrap_or(0)

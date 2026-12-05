@@ -253,3 +253,41 @@ fn a_cancel_mid_line_ends_the_judgment_within_one_read() {
         );
     }
 }
+
+/// Judging a large source of short lines holds a few windows' worth, not the
+/// source: a 64 MiB file is judged window group by window group from the one
+/// proof of its bytes, and each changed line is still found. What it holds is
+/// the proof pass's scan window (the real one, 4 MiB) and one group, so the
+/// bound is two real windows, an eighth of this source.
+#[test]
+fn judging_a_large_source_of_short_lines_holds_windows_not_the_source() {
+    let mut bytes = Vec::with_capacity(64 * 1024 * 1024 + 64);
+    let mut secrets = 0;
+    let mut number = 0usize;
+    while bytes.len() < 64 * 1024 * 1024 {
+        number += 1;
+        if number.is_multiple_of(100_003) {
+            bytes.extend_from_slice(format!("const TOKEN_{number} = SECRET;\n").as_bytes());
+            secrets += 1;
+        } else {
+            bytes.extend_from_slice(
+                format!("export function f{number}(a: number): number {{ return a; }}\n")
+                    .as_bytes(),
+            );
+        }
+    }
+    let file = source(&bytes);
+    let handle = file.as_file();
+    let meta = handle.metadata().expect("meta");
+    let (judged, held) =
+        held_while(|| changed_lines(file.path(), handle, &meta, &Hiding, &NeverCancel));
+    let (changed, digest) = judged.expect("judged").expect("a text source");
+    assert_eq!(changed.len(), secrets, "every changed line is found");
+    assert!(digest.is_some());
+    let bound = 2 * SourceLimits::REAL.window;
+    assert!(
+        held < bound && bound <= bytes.len() / 8,
+        "held {held} bytes at once judging {} bytes",
+        bytes.len()
+    );
+}

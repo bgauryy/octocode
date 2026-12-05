@@ -146,6 +146,7 @@ async fn reference_pages_reach_every_location_once_and_preserve_the_saved_reques
                 found.clone(),
                 budget,
                 &octocode_runtime_base::security::ContentSecurity::new(),
+                &octocode_runtime_base::execution::cancel::NeverCancel,
             )
             .await;
             pages += 1;
@@ -218,6 +219,7 @@ async fn a_later_page_checks_only_the_rows_not_yet_served() {
                 found,
                 1_000,
                 &octocode_runtime_base::security::ContentSecurity::new(),
+                &octocode_runtime_base::execution::cancel::NeverCancel,
             )
             .await
         }

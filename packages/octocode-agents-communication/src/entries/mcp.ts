@@ -10,7 +10,7 @@ Or connect an existing identity:
   npx -y @octocodeai/octocode-agents-communication --session <id> --workspace <repo>
 Or create a connection-owned identity:
   npx -y @octocodeai/octocode-agents-communication --managed --vendor generic --name <unique-name> --workspace <repo>
-Or auto-bootstrap all 5 grouped tools immediately on static MCP hosts (ignoring notifications/tools/list_changed):
+Or auto-bootstrap the selected tools immediately on static MCP hosts (ignoring notifications/tools/list_changed):
   npx -y @octocodeai/octocode-agents-communication --auto-session --workspace <repo>
 
 Optional: --database <sqlite-file>, --tools messaging|review|editing|<comma-separated-names>.

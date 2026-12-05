@@ -92,6 +92,37 @@ fn unmatched_leads(query: &HistoryItemRequest, literal_missed: bool) -> Map<Stri
     leads
 }
 
+/// What the pull request row states once: `state` is left out beside
+/// `mergedAt`, which says it merged; a section count (`commentsCount`,
+/// `reviewCommentsCount`) is left out where the row lists every entry it
+/// counts, with no later page of them.
+fn state_once(row: &mut Value) {
+    let Some(fields) = row.as_object_mut() else {
+        return;
+    };
+    if fields.contains_key("mergedAt") {
+        fields.shift_remove("state");
+    }
+    for (list, count) in [
+        ("comments", "commentsCount"),
+        ("reviewComments", "reviewCommentsCount"),
+    ] {
+        let listed = fields.get(list).and_then(Value::as_array).map(Vec::len);
+        let more = fields
+            .get("sectionPagination")
+            .and_then(|pages| pages.get(list))
+            .and_then(|page| page.get("hasMore"))
+            == Some(&Value::Bool(true));
+        let counted = fields
+            .get(count)
+            .and_then(Value::as_u64)
+            .and_then(|count| usize::try_from(count).ok());
+        if !more && listed.is_some() && listed == counted {
+            fields.shift_remove(count);
+        }
+    }
+}
+
 pub(super) fn finish_pr(query: &HistoryItemRequest, plan: &PrPlan, shaped: ShapedPr) -> ToolData {
     let ShapedPr {
         row,
@@ -102,6 +133,8 @@ pub(super) fn finish_pr(query: &HistoryItemRequest, plan: &PrPlan, shaped: Shape
         body_drops,
         notes,
     } = shaped;
+    let mut row = row;
+    state_once(&mut row);
     // A `matchString` miss in the files is an empty row only when no other
     // section of the read (body, comments, reviews) holds evidence;
     // otherwise the row says so in a warning.
@@ -138,8 +171,9 @@ pub(super) fn finish_pr(query: &HistoryItemRequest, plan: &PrPlan, shaped: Shape
     // row is evidence, so it offers no read without the literal.
     push_warnings(&mut out, body_drops);
     promote_pr_continuations(&mut out, query);
+    // The commits' file pages a read lists past this one ride `next.*`,
+    // which states the rest unread: no partial mark restates it.
     if !commit_file_pages.is_empty() {
-        octocode_runtime_base::response::paging::set_partial(&mut out, true);
         ensure_calls(&mut out);
         if let Some(next) = out["calls"].as_object_mut() {
             next.extend(commit_file_pages);

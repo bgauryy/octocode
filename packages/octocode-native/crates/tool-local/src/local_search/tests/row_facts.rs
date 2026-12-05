@@ -158,9 +158,9 @@ fn a_two_term_count_view_states_term_counts_on_its_first_page() {
             &root,
             json!({"path": root, "matchString": terms, "view": view}),
         );
-        let files = data(&out)["files"].as_array().expect("files");
+        let files = crate::test_support::flat_files(&data(&out)["files"]);
         assert!(!files.is_empty(), "{view}: {out}");
-        for file in files {
+        for file in &files {
             let counts = file["termCounts"]
                 .as_array()
                 .unwrap_or_else(|| panic!("{view}: each file states its term counts: {out}"));
@@ -185,7 +185,7 @@ fn overlapping_literal_terms_count_as_each_alone_counts() {
         &root,
         json!({"path": root, "matchString": ["\"snapshot\".into()", "insert(\"snapshot\""], "view": "countMatches"}),
     );
-    let files = data(&out)["files"].as_array().expect("files");
+    let files = crate::test_support::flat_files(&data(&out)["files"]);
     assert_eq!(files.len(), 1, "{out}");
     assert_eq!(files[0]["termCounts"], json!([1, 2]), "{out}");
 }
@@ -429,7 +429,16 @@ fn declared(file: &Value, row: &Value) -> Vec<Value> {
     };
     match &row["declaration"] {
         Value::Array(indexes) => indexes.iter().map(listed).collect(),
-        Value::Null => Vec::new(),
+        // A hit on the line its declaration opens on leaves `declares` out:
+        // the declaration row stating that line is the one it declares.
+        Value::Null => file["declarations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(index, _)| listed(&Value::from(index)))
+            .filter(|declaration| declaration["line"] == row["line"])
+            .collect(),
         index => vec![listed(index)],
     }
 }
@@ -684,7 +693,18 @@ fn a_markdown_hit_names_its_innermost_section_alone() {
             ("enclosing", "declaration")
         };
         assert!(row.get(other).is_none(), "line {line}: {out}");
-        let (kind, name, first, last) = listed(&row[field]);
+        // A heading hit is on its section's own line: the section row states
+        // that line, so the hit leaves its `declares` index out.
+        let index = match row.get(field) {
+            Some(index) => index.clone(),
+            None if field == "declaration" => Value::from(
+                (0..file["declarations"].as_array().map_or(0, Vec::len))
+                    .find(|at| listed(&Value::from(*at)).2 == line as u64)
+                    .expect("a section opening on the heading's line"),
+            ),
+            None => panic!("line {line}: {out}"),
+        };
+        let (kind, name, first, last) = listed(&index);
         assert_eq!(kind, "section", "line {line}: {out}");
         assert_eq!(
             (name.as_str(), first, last),
@@ -723,4 +743,32 @@ fn the_files_view_states_how_many_files_hold_a_hit() {
     )["results"][0]["data"];
     assert_eq!(row["matchedFiles"], 3, "{row}");
     assert_eq!(row["filesScanned"], 4, "{row}");
+}
+
+/// Under invertMatch a counted line holds no term, so a count view states
+/// no per-term counts.
+#[test]
+fn an_inverted_count_states_no_term_counts() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let root = dir.path().canonicalize().expect("real root");
+    fs::write(root.join("a.txt"), "alpha\nbeta\ngamma\n").expect("fixture");
+    let (policy, security) = policy_for(&root);
+    let row = search_in(
+        &ls_query(
+            json!({"path": root, "matchString": ["alpha", "beta"], "view": "countLines", "invertMatch": true}),
+            None,
+        ),
+        &policy,
+        &security,
+        None,
+    )
+    .expect("count")
+    .to_row()
+    .expect("row");
+    let files = crate::test_support::flat_files(&row["files"]);
+    assert!(!files.is_empty(), "{row}");
+    assert!(
+        files.iter().all(|file| file.get("termCounts").is_none()),
+        "{row}"
+    );
 }

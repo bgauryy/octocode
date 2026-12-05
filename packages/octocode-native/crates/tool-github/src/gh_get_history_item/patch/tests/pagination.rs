@@ -282,14 +282,10 @@ fn a_later_patch_page_names_its_file_by_path_only() {
         );
         assert!(row.get("patchPagination").is_none(), "page {pages}: {row}");
         if offset == 0 {
-            assert_eq!(
-                (&row["status"], &row["additions"], &row["deletions"]),
-                (&json!("renamed"), &json!(20), &json!(0)),
-                "{row}"
-            );
+            assert_eq!(row["change"], "R +20 -0", "{row}");
             assert_eq!(row["previousPath"], "old.rs", "{row}");
         } else {
-            assert!(row.get("status").is_none(), "page {pages}: {row}");
+            assert!(row.get("change").is_none(), "page {pages}: {row}");
             assert!(row.get("previousPath").is_none(), "page {pages}: {row}");
         }
         pages += 1;

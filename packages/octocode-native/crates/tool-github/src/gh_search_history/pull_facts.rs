@@ -4,7 +4,9 @@
 //! (`comments:`) by, and its target branch (`baseRef`). The REST item's
 //! `comments` counts the conversation alone (the row's `commentsCount`), so
 //! a page ranked by comments shows the whole count its order follows; a
-//! listing's item names its target branch, a search item does not.
+//! listing's item names its target branch, a search item does not; and a
+//! merged pull request's merge commit (`mergeCommitSha`), which neither
+//! names (REST 2026-03-10 dropped `merge_commit_sha`), read only when picked.
 use super::{HistoryOperation, HistorySearch, gh_search_history_query};
 use crate::gh_shared::history::WHOLE_COUNT_UNREAD;
 use octocode_github::{GitHubTransport, ProviderError, RequestContext};
@@ -15,11 +17,16 @@ use std::collections::HashMap;
 /// ([`super::rows::map_pr`]).
 pub(super) const ITEM_KEY: &str = "total_comments";
 
+/// The item key a merge commit rides on to its row's `mergeCommitSha`
+/// ([`super::rows::map_pr`]).
+pub(super) const MERGE_COMMIT_KEY: &str = "merge_commit_sha";
+
 /// The facts a page's rows state that its items may lack.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Wanted {
     whole_count: bool,
     base_ref: bool,
+    merge_commit: bool,
 }
 
 impl Wanted {
@@ -42,11 +49,12 @@ impl Wanted {
             },
             base_ref: picked("baseRef")
                 && items.iter().any(|item| item.pointer("/base/ref").is_none()),
+            merge_commit: picked("mergeCommitSha"),
         }
     }
 
     fn any(self) -> bool {
-        self.whole_count || self.base_ref
+        self.whole_count || self.base_ref || self.merge_commit
     }
 
     /// The GraphQL document reading what is wanted, by node id.
@@ -56,7 +64,10 @@ impl Wanted {
             facts.push("totalCommentsCount");
         }
         if self.base_ref {
-            facts.push("baseRefName");
+            facts.push("baseRefName baseRepository { defaultBranchRef { name } }");
+        }
+        if self.merge_commit {
+            facts.push("mergeCommit { oid }");
         }
         format!(
             "query($ids: [ID!]!) {{ nodes(ids: $ids) {{ ... on PullRequest {{ {} }} }} }}",
@@ -123,7 +134,20 @@ pub(super) async fn read(
             && item.pointer("/base/ref").is_none()
             && let Some(name) = node.and_then(|node| node["baseRefName"].as_str())
         {
+            // The repository's default branch beside it, where a listing's
+            // item names it, so a row states only a target that is not it.
             item["base"] = json!({ "ref": name });
+            if let Some(default) = node
+                .and_then(|node| node.pointer("/baseRepository/defaultBranchRef/name"))
+                .and_then(Value::as_str)
+            {
+                item["base"]["repo"] = json!({ "default_branch": default });
+            }
+        }
+        if wanted.merge_commit
+            && let Some(oid) = node.and_then(|node| node.pointer("/mergeCommit/oid")?.as_str())
+        {
+            item[MERGE_COMMIT_KEY] = json!(oid);
         }
     }
     Ok((wanted.whole_count && unread).then(|| WHOLE_COUNT_UNREAD.to_owned()))

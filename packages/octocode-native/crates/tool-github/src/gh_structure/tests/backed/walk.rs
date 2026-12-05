@@ -86,7 +86,7 @@ async fn tree_pattern_finds_paths_by_name_at_any_depth() {
         })))
         .mount(&server)
         .await;
-    // Globs read paths below the listed path, and rows are named from it.
+    // Globs read paths below the listed path; rows name repository paths.
     let mut under = find("routing.py");
     under["path"] = json!("starlette");
     let under = run(&server, under)
@@ -94,7 +94,10 @@ async fn tree_pattern_finds_paths_by_name_at_any_depth() {
         .expect("glob relative to the listed path");
     assert_eq!(under.data["summary"]["fileCount"], 1);
     assert_eq!(under.data["path"], "starlette");
-    assert_eq!(under.data["files"], json_fixture(r#"["routing.py (3)"]"#));
+    assert_eq!(
+        under.data["files"],
+        json_fixture(r#"["starlette/routing.py (3)"]"#)
+    );
     let invalid = run(&server, find("src/[")).await.expect_err("bad glob");
     assert_eq!(invalid.kind, ProviderErrorKind::Validation);
 }
@@ -563,7 +566,8 @@ async fn a_one_level_listing_types_symlinks_like_a_deep_one() {
     .expect("root level");
     assert_eq!(
         root.data["files"],
-        json_fixture(r#"[".env (link)", "CHANGELOG.md (link)", "README.md (5)", "src/ (2)"]"#),
+        // One level reads no folder below it: `src/` states no count.
+        json_fixture(r#"[".env (link)", "CHANGELOG.md (link)", "README.md (5)", "src/"]"#),
         "{}",
         root.data
     );
@@ -599,7 +603,7 @@ async fn a_one_level_listing_types_symlinks_like_a_deep_one() {
     .expect("nested level");
     assert_eq!(
         nested.data["files"],
-        json_fixture(r#"["lib.rs (7)", "link.rs (link)"]"#),
+        json_fixture(r#"[{"dir": "src", "files": ["lib.rs (7)", "link.rs (link)"]}]"#),
         "{}",
         nested.data
     );
@@ -700,13 +704,13 @@ async fn a_deep_listing_of_a_directory_reads_that_directorys_tree_once() {
     )
     .await
     .expect("directory tree");
+    // Each entry named by its repository path, never from the row's `path`.
     assert_eq!(
         out.data["files"],
         json_fixture(
             r#"[
-                "lib.rs (7)",
-                "util/",
-                {"dir": "util", "files": ["deep.rs (3)", "more/ (1)"]}
+                {"dir": "src", "files": ["lib.rs (7)", "util/"]},
+                {"dir": "src/util", "files": ["deep.rs (3)", "more/ (1)"]}
             ]"#
         ),
         "{}",

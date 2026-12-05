@@ -133,13 +133,14 @@ impl Collections {
     }
 }
 
-/// Whether `pattern` (`*` any one step) matches the start of `parts`.
+/// Whether `pattern` (`*` any one step, `*/` a folder group's key) matches
+/// the start of `parts`.
 fn matches(pattern: &[String], parts: &[String]) -> bool {
     pattern.len() <= parts.len()
         && pattern
             .iter()
             .zip(parts)
-            .all(|(key, part)| key == "*" || key == part)
+            .all(|(key, part)| octocode_runtime_base::json_pointer::step_takes(key, part))
 }
 
 /// A JSON pointer's unescaped steps (`""` has none).

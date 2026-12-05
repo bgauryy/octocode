@@ -4,7 +4,9 @@ Load when selecting the starter/toolchain, after scaffolding, and before final v
 
 ## Inspect coverage before trusting gates
 
-Read the starter's manifest, task graph, lint/format ignores, tsconfig references, test discovery and build configuration using [Octocode](octocode-quality.md). Run `verify-project.mjs <target> --list` after scaffolding and compare its inferred commands with this evidence. The helper infers gates from script names and may treat a generic `check` script as format/lint/types; verify its contents or define explicit scripts/`--gate` overrides before counting those gates as covered.
+Inspect the manifest, task graph, ignores, tsconfig references, test discovery and build config using [Octocode](octocode-quality.md). Compare `verify-project.mjs <target> --list` with that scope. A generic `check` script does not satisfy missing format/lint/type gates; inspect it and map each covered gate explicitly with scripts or `--gate <gate>=<command>`.
+
+Decide applicability before running checks. Directly executed JavaScript may need no compile/bundle or typecheck step; verify its real entry point and tests instead. Record reasons for omitted gates and use `--only <gates>` for the applicable set. Never add a no-op build or omit a required failing gate to report success. `--list` proves discovery, not execution.
 
 Keep one compatible lint/format lane from the starter unless requirements justify changing it. Confirm application sources, tests and relevant workspace packages are included; generated/vendor/build output can be excluded intentionally. Check framework/hooks/accessibility rules where needed. Do not weaken rules, suppress diagnostics, skip files or raise warning limits just to turn a failing check green.
 
@@ -26,10 +28,10 @@ Inspect shipped files and client bundles for accidental private configuration, t
 
 1. **Scaffold baseline:** after approved setup, confirm actual tool versions (`detect-workspace.mjs <target>` can probe them), inspect generated commands/config and add missing planned gates. Establish what works before adding product behavior; run only baseline-applicable checks and add real acceptance tests with their features.
 2. **First usable journey:** connect UI/command, validation, auth/data and feedback; run its meaningful tests and inspect affected consumers with Octocode. Continue through the planned features without repeating unrelated suites.
-3. **Final artifact:** format changes, run full applicable lint/type/test/build gates, then exercise the produced package or production-equivalent runtime. Apply [web checks](web-quality.md#prove-the-build) and [visual checks](design.md#review-the-rendered-ui) when relevant; record PRD acceptance outcomes.
+3. **Final artifact:** format changes, run full applicable lint/type/test/build gates, then exercise the produced package or production-equivalent runtime. Apply relevant [web](web-quality.md#prove-the-build), [visual](design.md#review-the-rendered-ui), [backend](backend-quality.md) or [terminal](terminal-quality.md) checks; record PRD acceptance outcomes.
 4. **Reproducible handoff:** CI and local verification use the same pinned toolchain, package manager, lockfile and commands. Verify a locked install in an isolated permitted environment when claiming install reproducibility; inspect cache keys/outputs. Do not claim CI ran from reading its YAML or publish/deploy to test a build.
 
-Record command, scope/target, build identity and pass/fail/not-run evidence in `plan.md`. Temporary consumers, archives and analysis output belong under `<workspace>/.octocode/tmp/octocode-generate/`; clean up what you created. Missing platforms, signing credentials or preview tools remain explicit unchecked scope. Do not mark the product implemented while a required acceptance outcome is unverified.
+Record command, scope/target, build identity and pass/fail/not-run evidence in PRD Validation or the split plan. Keep temporary consumers/archives under `<workspace>/.octocode/tmp/octocode-generate/`; clean up what you created. Missing platforms, credentials or preview tools remain unchecked scope; required unverified outcomes prevent completion.
 
 ## Sources to verify at the selected version
 

@@ -130,7 +130,7 @@ Topics are exact strings with replaceable subscriptions. Topic sends and `send_m
 
 `listen` reads `PRAGMA data_version` every tick (250 ms; 1 s after 10 s idle) and queries candidates only after another connection commits, after a submission, or every 5 s for time-based eligibility. Presence renews on a wall-clock schedule; an identity that expired during suspend resumes. Vendor failures before staging (connect, preflight, non-200) or after an offer (already `uncertain`) go to stderr and retry with backoff from 250 ms to 30 s; busy recipients back off to 5 s. DB, identity and database-replacement errors stop the listener. Codex and Grok reconnect per batch so unread recipient events never accumulate.
 
-Delivered context is one rule line plus a JSON array of unified records (`id,path,from,to,type,timestamp,branch?,data`). `from` is the exact DB agent ID. Message `data` includes `messageId`, `parts`, `wake` and `replyRequired`; absent optional fields may be omitted, but explicit generic JSON nulls and required envelope fields remain intact. `hook '{"format":"json"}'` adds `action:true` when any item requests handling.
+Delivered context is one rule line plus a JSON array of unified records (`recordId,path,from,to,type,timestamp,branch?,data`). `from` is the exact DB agent ID. Message `data` includes `messageId`, `parts`, `wake` and `replyRequired`; absent optional fields may be omitted, but explicit generic JSON nulls and required envelope fields remain intact. `hook '{"format":"json"}'` adds `action:true` when any item requests handling.
 
 ## Leases and cooperative handoff
 

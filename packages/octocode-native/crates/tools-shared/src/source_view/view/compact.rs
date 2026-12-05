@@ -48,7 +48,7 @@ impl Unreduced {
 }
 
 /// The bytes the content view serves for `selected`: each line under its
-/// source number's gutter (`N\t`), an omission between windows as the gap
+/// source number's gutter (`N:`), an omission between windows as the gap
 /// line, as the response numbers them.
 pub(super) fn content_bytes(selected: &str, source_lines: Option<&[usize]>) -> usize {
     let gutter = |number: usize| {

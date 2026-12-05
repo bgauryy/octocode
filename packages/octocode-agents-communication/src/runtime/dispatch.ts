@@ -113,7 +113,7 @@ export function stage(host: StoreHost & DeliveryApi, session: string, mode: stri
   return host.stageBound(session, mode, null, actionOnly);
 }
 
-const CANDIDATES = "SELECT m.id,m.sender,s.name AS senderName,m.parts,m.outcome,m.reasoning,m.topic,m.expiresAt,m.wake,m.replyTo,m.contextId,m.replyRequired FROM messages m JOIN deliveries d ON d.message=m.id LEFT JOIN sessions s ON s.id=m.sender LEFT JOIN dispatches x ON x.message=d.message AND x.recipient=d.recipient WHERE d.recipient=? AND d.acknowledgedAt IS NULL AND d.claimUntil<=? AND m.expiresAt>? AND (x.state IS NULL OR x.state='ready') ORDER BY ";
+const CANDIDATES = "SELECT m.id,m.sender,s.name AS senderName,m.parts,m.outcome,m.reasoning,m.topic,m.expiresAt,m.wake,m.replyTo,m.contextId,m.replyRequired FROM messages m JOIN deliveries d ON d.message=m.id LEFT JOIN sessions s ON s.id=m.sender LEFT JOIN dispatches x ON x.message=d.message AND x.recipient=d.recipient WHERE d.recipient=? AND d.acknowledgedAt IS NULL AND m.expiresAt>? AND (x.state IS NULL OR x.state='ready') ORDER BY ";
 
 /** Why a stage call staged nothing when it is not simply "no mail". */
 export const SESSION_EXPIRED = 'session-expired';
@@ -138,7 +138,7 @@ export function stageBound(host: StoreHost & DeliveryApi, session: string, mode:
       const current = query(host.db, 'SELECT a.transport,a.endpoint,s.vendorSession FROM attachments a JOIN sessions s ON s.id=a.session WHERE a.session=?', [session])[0] ?? {};
       if (!same(rowOptionalText(current, 'transport'), binding.transport) || !same(rowOptionalText(current, 'endpoint'), binding.endpoint) || !same(rowOptionalText(current, 'vendorSession'), binding.vendorSession)) throw new Transient('Attachment changed during preflight; delivery was not staged');
     }
-    const candidates = query(host.db, sql, [session, now(), now()]);
+    const candidates = query(host.db, sql, [session, now()]);
     if (action && (!candidates.length || rowText(candidates[0]!, 'wake') !== 'action')) return [];
     const items: Offered[] = [];
     let size = 0;
@@ -160,7 +160,7 @@ export function stageBound(host: StoreHost & DeliveryApi, session: string, mode:
 export function hasDispatchable(host: StoreHost, session: string, actionOnly: boolean): boolean {
   if (awaitingRenewal(host, session)) return false;
   host.known(session, true);
-  return Boolean(host.db.value("SELECT EXISTS(SELECT 1 FROM messages m JOIN deliveries d ON d.message=m.id LEFT JOIN dispatches x ON x.message=d.message AND x.recipient=d.recipient WHERE d.recipient=? AND d.acknowledgedAt IS NULL AND d.claimUntil<=? AND m.expiresAt>? AND (NOT ? OR m.wake='action') AND (x.state IS NULL OR x.state='ready'))", [session, now(), now(), actionOnly]));
+  return Boolean(host.db.value("SELECT EXISTS(SELECT 1 FROM messages m JOIN deliveries d ON d.message=m.id LEFT JOIN dispatches x ON x.message=d.message AND x.recipient=d.recipient WHERE d.recipient=? AND d.acknowledgedAt IS NULL AND m.expiresAt>? AND (NOT ? OR m.wake='action') AND (x.state IS NULL OR x.state='ready'))", [session, now(), actionOnly]));
 }
 
 /** The hook-delivery command for a raw binding: stage, print, then confirm (or leave staged when `deferConfirm`). */

@@ -38,7 +38,12 @@ fn public_hierarchy_node(node: &Value) -> Value {
     } else if let Some(name) = node.get("name") {
         public.insert("symbolName".into(), name.clone());
     }
-    public.insert("kind".into(), json!(symbol_kind_name(node.get("kind"))));
+    let kind = symbol_kind_name(node.get("kind"));
+    let kind = match node.get("uri").and_then(Value::as_str) {
+        Some(uri) => crate::lsp_search::render::kind_in(kind, uri),
+        None => kind,
+    };
+    public.insert("kind".into(), json!(kind));
     if let Some(detail) = node
         .get("detail")
         .and_then(Value::as_str)

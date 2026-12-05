@@ -2,7 +2,6 @@
 //! walk's diagnostics and partial reasons, pagination and the next page.
 use super::{SyntaxQuery, TreePage};
 use octocode_contract_types::ErrorCode;
-use octocode_engine::num::saturating_usize;
 use octocode_runtime_base::id::ToolId;
 use serde_json::json;
 
@@ -11,7 +10,12 @@ use serde_json::json;
 pub(super) fn render_tree_page(
     q: SyntaxQuery<'_>,
     display_path: Option<&str>,
-    TreePage { r, more, facts }: &TreePage,
+    TreePage {
+        r,
+        more,
+        next,
+        facts,
+    }: &TreePage,
     snapshot: &str,
 ) -> serde_json::Value {
     let provenance = q.provenance();
@@ -28,8 +32,7 @@ pub(super) fn render_tree_page(
         .collect::<Vec<_>>();
     // A walk's notes do not change between its pages: page 1 states them, and
     // a walk cut is stated where the listing stops (an error row keeps all).
-    let page = q.page();
-    let first_page = page == 1;
+    let first_page = !q.continues();
     let stated = |code: &str| {
         if is_walk_cut(code) {
             !*more
@@ -92,12 +95,12 @@ pub(super) fn render_tree_page(
     if !diagnostics.is_empty() {
         out["diagnostics"] = json!(diagnostics);
     }
-    if *more
+    if let Some(next) = next
         && let Some(lead) = octocode_runtime_base::response::collection::continued_page(
             ToolId::AstSearch,
             q.row(&[]),
-            "page",
-            saturating_usize(page) + 1,
+            "rowOffset",
+            *next,
             &[("snapshot", json!(snapshot))],
         )
     {

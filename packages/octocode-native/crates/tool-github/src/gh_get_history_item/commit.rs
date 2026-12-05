@@ -273,8 +273,8 @@ impl Header {
 /// commit whole: its message, who wrote and committed it and its parents. A
 /// section read's first page answers with its files or patches: the row
 /// names the commit by its SHA and whole message (issue and pull request
-/// references live past the first line) and dates it (the author's login,
-/// else name, and date). Both keep the upstream parent SHAs: they identify
+/// references live past the first line) and dates it (the author, whole,
+/// and the date). Both keep the upstream parent SHAs: they identify
 /// the old source of a patch, including every parent of a merge, and the
 /// commit's own line counts. A read naming its sections and a continuation
 /// page state none of it: they name the commit (`ref`, `commitSha`) and
@@ -296,8 +296,10 @@ fn commit_header(commit: &CommitFacts<'_>, reference: &str, read: Header, listed
     let mut out = json!({
         "ref":reference,"commitSha":commit.sha,
         "message":commit.message,
-        "author":person(&author, AUTHORED_AT),
-        "committer":committer.map(|committer| person(&committer, COMMITTED_AT)),
+        "author":who(&author),
+        "authoredAt":author.get(DATE),
+        "committer":committer.as_ref().map(who),
+        "committedAt":committer.as_ref().and_then(|committer| committer.get(DATE)),
         "parentCommitShas":parents,
         // Top-level counts always describe the whole commit; a path scope's
         // own count is `sectionPagination.files.total`, and the file
@@ -320,21 +322,31 @@ fn commit_header(commit: &CommitFacts<'_>, reference: &str, read: Header, listed
     out
 }
 
-/// The key a person's date is read under, and the ones a row states it as:
-/// the author's `authoredAt`, the committer's `committedAt`.
+/// The key a person's date is read under; the row states the author's as
+/// `authoredAt` and the committer's as `committedAt`.
 const DATE: &str = "date";
-const AUTHORED_AT: &str = "authoredAt";
-const COMMITTED_AT: &str = "committedAt";
 
-/// A person as the row states it: its date under `dated`.
-fn person(identity: &Value, dated: &str) -> Value {
-    let mut out = identity.clone();
-    if let Some(fields) = out.as_object_mut()
-        && let Some(date) = fields.remove(DATE)
-    {
-        fields.insert(dated.to_owned(), date);
+/// A person whole, in one line: the GitHub login every other row names
+/// one by, then the git name and email the login does not already say,
+/// `login (Name <email>)`; without a login, `Name <email>`. The commit read
+/// is where a commit's identity is stated in full, so nothing GitHub sent
+/// is left out, and nothing it did not send is invented.
+fn who(identity: &Value) -> Value {
+    let text = |key: &str| identity.get(key).and_then(Value::as_str);
+    let (login, name, email) = (text("login"), text("name"), text("email"));
+    let git = match (name, email) {
+        (Some(name), Some(email)) => Some(format!("{name} <{email}>")),
+        (Some(name), None) => Some(name.to_owned()),
+        (None, Some(email)) => Some(format!("<{email}>")),
+        (None, None) => None,
+    };
+    match (login, git) {
+        (Some(login), Some(_)) if email.is_none() && name == Some(login) => json!(login),
+        (Some(login), Some(git)) => json!(format!("{login} ({git})")),
+        (Some(login), None) => json!(login),
+        (None, Some(git)) => json!(git),
+        (None, None) => Value::Null,
     }
-    out
 }
 
 /// One page of a commit's changed files on `out`: its window of the
@@ -487,7 +499,8 @@ fn committer(raw: &Value, author: &Value) -> Option<Value> {
 fn identity(raw: &Value, kind: &str) -> Value {
     let p = format!("/commit/{kind}");
     let login = format!("/{kind}/login");
-    let mut out = json!({"name":str_at(raw,&format!("{p}/name")).unwrap_or("unknown"),"email":str_at(raw,&format!("{p}/email")).unwrap_or(""),"login":str_at(raw,&login),"date":str_at(raw,&format!("{p}/date")).map(|date| utc_date(Some(date)))});
+    let present = |at: &str| str_at(raw, at).filter(|value| !value.is_empty());
+    let mut out = json!({"name":present(&format!("{p}/name")),"email":present(&format!("{p}/email")),"login":present(&login),"date":str_at(raw,&format!("{p}/date")).map(|date| utc_date(Some(date)))});
     remove_nulls(&mut out);
     out
 }

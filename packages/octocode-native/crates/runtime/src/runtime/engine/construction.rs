@@ -201,8 +201,6 @@ impl ToolRuntime {
             output_roots,
             include_home: false,
             home_dir: Some(input.os_home.clone()),
-            allow_credential_files: config.resolved.security.credential_files
-                == octocode_runtime_base::config::CredentialFilesPolicy::Allow,
             octocode_home: Some(octocode_home.clone()),
             // The caller's trusted environment (process + home `.env`) names its
             // global ignore file, never a repository-controlled `.octocode/.env`.
@@ -224,7 +222,7 @@ impl ToolRuntime {
         // an earlier one computed. Off, no reuse store opens and every call
         // runs in a cache-bypass scope ([`Self::execute`]).
         let persistent = config::is_persistent_storage_enabled(&config.resolved);
-        let saves_local = config::saves_local_results(&config.resolved);
+        let saves_local = persistent;
         let cache_enabled = config::is_cache_enabled(&config.resolved);
         let reuses_on_disk = persistent && cache_enabled;
         let saves_cached_local = config::saves_cached_local_results(&config.resolved);
@@ -262,7 +260,15 @@ impl ToolRuntime {
                 .map(|(root, _)| root.clone())
                 .collect(),
             security: security.clone(),
-            prewarm_state: std::sync::Arc::default(),
+            // `all` is the eager opt-in; `targeted` waits for the runtime's
+            // first lspSearch call (`prewarm::open`).
+            prewarm_state: std::sync::Arc::new(std::sync::Mutex::new(
+                if config.resolved.lsp.prewarm == config::LspPrewarm::All {
+                    octocode_tool_lsp::lsp_search::prewarm::WarmState::eager()
+                } else {
+                    octocode_tool_lsp::lsp_search::prewarm::WarmState::default()
+                },
+            )),
             saved_symbols,
         });
         let classification = octocode_providers::classification::provider();

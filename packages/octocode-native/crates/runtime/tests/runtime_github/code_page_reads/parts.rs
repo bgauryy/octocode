@@ -339,7 +339,23 @@ async fn a_page_that_fits_the_window_is_shown_whole() {
         "{fitted}"
     );
     let short = walk(&server, &runtime, start(None, chars - 50)).await;
-    assert!(short.len() > 1, "a window short of the page continues");
+    // A window short of the page continues: as the reply's next page, or a
+    // cut row whose `readHits` read holds the hits it leaves out.
+    let cut = short.iter().any(|call| {
+        call.output["results"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| {
+                row["data"]["next"]
+                    .as_object()
+                    .is_some_and(|next| next.keys().any(|key| key.starts_with("readHits")))
+            })
+    });
+    assert!(
+        short.len() > 1 || cut,
+        "a window short of the page continues"
+    );
     assert_eq!(shown(&short), names.iter().cloned().collect());
     runtime.close().await;
 }

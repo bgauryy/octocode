@@ -152,6 +152,14 @@ impl Row {
         }
     }
 
+    /// The modification time an entry states, to the second
+    /// (`YYYY-MM-DDTHH:MM:SSZ`).
+    pub(super) fn time(&self) -> String {
+        octocode_runtime_base::civil_date::iso8601_secs(
+            octocode_runtime_base::num::i64_of_f64(self.modified.round()).div_euclid(1_000),
+        )
+    }
+
     /// The entry text `view` shows before a page reads its details.
     pub(super) fn shown_as(&self, view: StructureSearchView) -> &str {
         match view {
@@ -273,6 +281,32 @@ pub(super) fn page_entries(
         .collect())
 }
 
+/// The modification time every row of a details page states, to the
+/// second, when two or more rows do and all agree: the page states it once
+/// (`modifiedAt`) and its entries leave it out ([`without_time`]).
+pub(super) fn shared_time(rows: &[Row], view: StructureSearchView) -> Option<String> {
+    if view != StructureSearchView::Details || rows.len() < 2 {
+        return None;
+    }
+    let second =
+        |row: &Row| octocode_runtime_base::num::i64_of_f64(row.modified.round()).div_euclid(1_000);
+    let first = second(rows.first()?);
+    (first > 0 && rows.iter().all(|row| second(row) == first))
+        .then(|| octocode_runtime_base::civil_date::iso8601_secs(first))
+}
+
+/// `entry` ([`entry_text`]) without its time field when that is `time`: the
+/// time is an entry's last field.
+pub(super) fn without_time(entry: &str, time: &str) -> String {
+    if let Some(rest) = entry.strip_suffix(&format!(", {time})")) {
+        return format!("{rest})");
+    }
+    entry
+        .strip_suffix(&format!(" ({time})"))
+        .unwrap_or(entry)
+        .to_owned()
+}
+
 /// Group a window's rows (cut from `sort`ed rows) as the page lists them.
 /// Walk order (`traversal`) groups by directory: the listed path's own
 /// entries first, then each directory once, in walk order (the sort is
@@ -321,7 +355,7 @@ fn flat_entry(prefix: &str, dir: &str, entry: &str) -> String {
 /// holding the listed path as rows name it): each entry alone, in rank
 /// order, its name the entry's own row path, the form localSearch and
 /// astSearch rows take. [`super::fit`] prices the form the response names
-/// from the listed path ([`super::publish::named_from_path`]).
+/// ([`super::publish::named_rows`]).
 pub(super) fn listed(rows: &[(String, String)], prefix: &str, flat: Option<&str>) -> Vec<Value> {
     use octocode_runtime_base::response::groups::{Entry, Order, groups};
     if let Some(flat) = flat {
@@ -343,9 +377,10 @@ pub(super) fn listed(rows: &[(String, String)], prefix: &str, flat: Option<&str>
 /// directory, then ` (<fields>)` naming, in this order and as they apply,
 /// the size in bytes (every non-directory entry), `symlink`, the line count
 /// ([`Lines::field`]) and the modification time `<YYYY-MM-DDTHH:MM:SSZ>`
-/// (UTC). Each field says what it is by its place and form: the bytes come
-/// first, a line count is the integer after them (or `binary`,
-/// `unreadable`), the time is the one ISO instant; a paths view's one sort
+/// (UTC; left out when the page states the one every entry shares,
+/// [`shared_time`]). Each field says what it is by its place and form: the
+/// bytes come first, a line count says `lines` (or `binary`, `unreadable`),
+/// the time is the one ISO instant; a paths view's one sort
 /// value is the field its `sort.by` names. The fields never contain ` (`, so
 /// the last ` (` of an entry ending in `)` opens them, whatever the name
 /// holds.

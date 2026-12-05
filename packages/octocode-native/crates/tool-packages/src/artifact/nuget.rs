@@ -1,6 +1,6 @@
 use super::http::{JSON, RegistryClient};
 use super::util::{
-    commit_sha, date_prefix, endpoint, object_for, parse_url, required, rows, string, total,
+    commit_sha, endpoint, object_for, parse_url, release_time, required, rows, string, total,
 };
 use super::{ArtifactError, ArtifactProviderPage, ArtifactProviderState, TerminalLimit};
 use crate::artifact::query::artifact_search_query;
@@ -238,7 +238,7 @@ async fn exact(
     };
     let mut artifact = item(&release)?;
     artifact.published_at =
-        date_prefix(release.get("published")).filter(|day| !day.starts_with(UNLISTED_YEAR));
+        release_time(release.get("published")).filter(|day| !day.starts_with(UNLISTED_YEAR));
     artifact.dependencies = Some(declared_dependencies(&release));
     safety_facts(&mut artifact, &release);
     artifact.only_prerelease =

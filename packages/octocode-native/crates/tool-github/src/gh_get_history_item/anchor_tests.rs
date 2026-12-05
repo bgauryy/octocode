@@ -29,6 +29,7 @@ mod pr_commits;
 mod pull_request;
 mod redaction;
 mod renamed;
+mod reply_keys;
 mod shown;
 
 const BASE: &str = "1111111111111111111111111111111111111111";

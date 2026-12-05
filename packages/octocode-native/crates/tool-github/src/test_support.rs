@@ -15,6 +15,18 @@
 #[cfg(test)]
 pub(crate) mod backed;
 
+/// A ghSearchRepo page's rows as the objects they spell: each repository
+/// line read back (the page's `owner` named on a row that leaves it out).
+pub fn repository_rows(data: &serde_json::Value) -> Vec<serde_json::Value> {
+    crate::gh_search_repo::lines::rows(data)
+}
+
+/// A history page's rows of `collection` as the objects they spell: each
+/// line read back, with the page's one repository.
+pub fn history_rows(data: &serde_json::Value, collection: &str) -> Vec<serde_json::Value> {
+    crate::gh_search_history::lines::parse::rows(data, collection)
+}
+
 use std::path::Path;
 use std::process::Command;
 

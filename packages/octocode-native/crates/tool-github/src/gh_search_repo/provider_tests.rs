@@ -25,12 +25,19 @@ fn repo_item(name: &str, archived: bool) -> Value {
     })
 }
 
+/// A page's repository rows as the objects they spell: each line read back
+/// ([`super::lines`]), so tests assert facts, not spellings.
+fn listed(data: &Value) -> Value {
+    Value::Array(crate::gh_search_repo::lines::rows(data))
+}
+
 fn page(items: Vec<Value>) -> Value {
     json!({"total_count": items.len(), "incomplete_results": false, "items": items})
 }
 
 mod backed;
 mod language;
+mod lines;
 mod owner_listing;
 mod owner_route;
 mod pages;

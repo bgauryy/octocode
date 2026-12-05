@@ -441,12 +441,11 @@ impl Graph {
         if Path::new(&root).is_absolute() {
             out["root"] = json!(root);
         }
+        // The reason states the cut; no boolean repeats it.
         if self.manifest["scan"]["filesSkipped"].as_u64().unwrap_or(0) > 0 {
-            octocode_runtime_base::response::paging::mark_partial(
-                &mut out,
-                octocode_runtime_base::response::paging::PartialReason::FilesSkipped,
-                &[],
-            );
+            out["partialReasons"] = json!([
+                octocode_runtime_base::response::paging::PartialReason::FilesSkipped.to_string()
+            ]);
         }
         out
     }

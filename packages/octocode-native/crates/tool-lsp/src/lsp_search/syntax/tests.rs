@@ -88,7 +88,8 @@ async fn walk(
 fn assert_syntax(row: &Value) {
     assert_eq!(row["lsp"]["level"], "syntax", "{row}");
     assert_eq!(row["lsp"]["source"], "native-graph-facts", "{row}");
-    assert_eq!(row["lsp"]["serverAvailable"], false, "{row}");
+    // The level says no server answered: no flag repeats it.
+    assert!(row["lsp"].get("serverAvailable").is_none(), "{row}");
     assert_eq!(row["lsp"]["fellBackFrom"]["level"], "server", "{row}");
     assert_eq!(row["isPartial"], true, "{row}");
     assert!(
@@ -400,6 +401,36 @@ async fn syntax_callers_honor_test_code() {
     );
 }
 
+/// A constant whose value is a literal (a number, a string, an array, an
+/// object, a `new` expression) is no callable: `callers` says so and leads to
+/// its `references`; a constant bound to a call's result may hold a function
+/// and goes on.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn callers_of_a_literal_constant_say_it_is_not_callable() {
+    let source = "export const SKIPPED = new Set(['a']);\nexport const LIMIT = 4;\nexport const run = memoize(go);\n";
+    let (_dirs, file, execution) = fixture("lib.ts", source, ".ts");
+    let root = file.parent().expect("root").to_path_buf();
+    for (symbol, line) in [("SKIPPED", 1), ("LIMIT", 2)] {
+        let query = json!({
+            "operation": "callers", "path": file.to_string_lossy(),
+            "symbolName": symbol, "line": line
+        });
+        let pages = walk(&root, &execution, query, None).await;
+        let row = &pages[0];
+        assert_eq!(row["category"], "notCallable", "{symbol}: {row}");
+        let related = row["related"].to_string();
+        assert!(related.contains("\"references\""), "{row}");
+        assert!(!related.contains("\"implementation\""), "{row}");
+    }
+    let query = json!({
+        "operation": "callers", "path": file.to_string_lossy(),
+        "symbolName": "run", "line": 3
+    });
+    let pages = walk(&root, &execution, query, None).await;
+    assert_ne!(pages[0]["category"], "notCallable", "{}", pages[0]);
+}
+
 /// `callers` and `callees` anchored on a declaration no call names answer
 /// `notCallable` from the anchor's parse, before any server, and lead to
 /// `references` and `implementation`, in the LSP kind vocabulary (a trait is an
@@ -413,7 +444,7 @@ async fn a_call_hierarchy_of_a_non_callable_declaration_leads_to_its_uses() {
     let root = file.parent().expect("root").to_path_buf();
     for (operation, symbol, line, kind) in [
         ("callers", "Code", 1, "enum"),
-        ("callees", "Scan", 3, "interface"),
+        ("callees", "Scan", 3, "trait"),
     ] {
         let query = json!({
             "operation": operation, "path": file.to_string_lossy(),

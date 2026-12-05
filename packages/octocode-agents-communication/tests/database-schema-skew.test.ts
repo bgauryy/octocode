@@ -35,3 +35,22 @@ test('a database with an older schema version is refused with a clear error and 
   assert.equal(only(check.prepare('PRAGMA user_version').get()).user_version, 6);
   check.close();
 });
+
+test('a database missing retention guards is refused unchanged even at the current schema version', t => {
+  const workspace = tempWorkspace(t, 'communication-retention-skew-', { real: true });
+  const database = join(workspace, 'old.sqlite');
+  const call = jsonCall(binary, workspace, database, { stdio: 'pipe' });
+  const { id } = call('join', { name: 'before-guards', vendor: 'generic' });
+  const db = new DatabaseSync(database);
+  const version = only(db.prepare('PRAGMA user_version').get()).user_version;
+  db.exec('DROP TRIGGER messages_no_delete');
+  db.close();
+  const before = readFileSync(database);
+
+  assert.throws(() => call('fetch', {}, id), /schema fingerprint differs.*existing data is not modified/);
+  const info = JSON.parse(execFileSync(binary, ['db', 'info', '--workspace', workspace, '--database', database], { encoding: 'utf8' }));
+  assert.equal(info.compatible, false);
+  assert.equal(info.schemaVersion, version);
+  assert.equal(info.expectedSchemaVersion, version);
+  assert.deepEqual(readFileSync(database), before);
+});

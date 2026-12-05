@@ -15,7 +15,7 @@
 //! start it once, one row starts at most [`prewarm_capacity`], and every
 //! walk of one row shares the workspace walk's entry bound.
 use super::workspace::WALK_ENTRIES;
-use super::{LspExecutionConfig, Planned, plan, prewarm_capacity, start};
+use super::{Cause, Gate, LspExecutionConfig, Planned, plan, prewarm_capacity, start, state};
 use octocode_lsp::config::ProjectManifests;
 use octocode_lsp::pool::LspClientPool;
 use octocode_runtime_base::policy::path::PathPolicy;
@@ -37,6 +37,10 @@ pub fn schedule_manifests(
     query: &Value,
     data: &Value,
 ) {
+    // A waiting or closed gate walks nothing.
+    if state(execution).gate != Gate::Open {
+        return;
+    }
     let named = named_paths(query, data);
     if named.is_empty() {
         return;
@@ -49,7 +53,7 @@ pub fn schedule_manifests(
     );
     drop(handle.spawn_blocking(move || {
         for planned in manifest_plans(&paths, &execution, &named) {
-            start(&runner, pool.shared(), &execution, planned);
+            start(&runner, pool.shared(), &execution, planned, Cause::Lead);
         }
     }));
 }

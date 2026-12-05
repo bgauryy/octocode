@@ -121,8 +121,10 @@ fn outdated_review_comment_keeps_its_original_anchor() {
         "original_line":1765,"original_start_line":1758,"original_commit_id":"cd4d9e9"
     }))]);
     let c = &comments[0];
-    assert_eq!(c["line"], 1765, "{c}");
-    assert_eq!(c["startLine"], 1758, "{c}");
+    // The span as every located row states it: first line, last line.
+    assert_eq!(c["line"], 1758, "{c}");
+    assert_eq!(c["endLine"], 1765, "{c}");
+    assert!(c.get("startLine").is_none(), "{c}");
     assert_eq!(c["commitSha"], "cd4d9e9", "{c}");
     assert_eq!(c["outdated"], true, "{c}");
     assert_eq!(c["side"], "RIGHT", "{c}");
@@ -144,7 +146,7 @@ fn current_multi_line_comment_anchors_at_its_live_range() {
     ))]);
     let c = &comments[0];
     assert_eq!(
-        (c["startLine"].clone(), c["line"].clone()),
+        (c["line"].clone(), c["endLine"].clone()),
         (json!(2773), json!(2776)),
         "{c}"
     );

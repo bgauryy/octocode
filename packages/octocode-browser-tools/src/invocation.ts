@@ -1216,7 +1216,10 @@ export function closeOwnedChromeSync(): void {
   }
   shuttingDown = false;
 }
-export async function closeChromeSession(): Promise<void> {
+/** Stops this server's engines; a host that owns browser cleanup can retain Chrome across MCP connections. */
+export async function closeChromeSession(
+  browserLifetime: 'server' | 'host' = 'server'
+): Promise<void> {
   const activeChildren = [...children.keys()].filter(
     c => c.exitCode === null && c.signalCode === null
   );
@@ -1241,6 +1244,7 @@ export async function closeChromeSession(): Promise<void> {
   await childrenExited;
   const owned = [...ownedIsolatedBrowsers.values()];
   ownedIsolatedBrowsers.clear();
+  if (browserLifetime === 'host') return;
   const openScript = join(scripts, 'open-browser.mjs');
   if (owned.length && existsSync(openScript)) {
     await Promise.allSettled(

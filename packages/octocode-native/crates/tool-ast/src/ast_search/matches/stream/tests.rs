@@ -18,7 +18,7 @@ fn unnamed(count: usize) -> Vec<Built> {
     (0..count)
         .map(|_| Built {
             rows: Err(Vec::new()),
-            outline: None,
+            view: Default::default(),
         })
         .collect()
 }

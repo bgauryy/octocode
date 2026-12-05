@@ -262,7 +262,18 @@ fn run_match_under_with_index(
     // A later window's pages carry the rows before it, so they count on
     // from there.
     let before = snapshot::listed_before(q);
-    let snapshot = snapshot::counted(match_snapshot_under(build, q, &scope, &scan), before);
+    // A window that ends before its scope binds its end to its pages, so a
+    // later page rescans the same files under any budget.
+    let snapshot = snapshot::ended(
+        snapshot::counted(match_snapshot_under(build, q, &scope, &scan), before),
+        scan.scan_resume
+            .filter(|_| scan.truncated)
+            .map(|resume| snapshot::WindowEnd {
+                resume,
+                split: scan.page_split,
+                filled: scan.filled,
+            }),
+    );
     // A page number without a snapshot asks for that page of a fresh scan;
     // only a snapshot that no longer matches is stale.
     if continues && q.snapshot().is_some_and(|given| given != snapshot) {
@@ -323,9 +334,7 @@ fn run_match_under_with_index(
         proved: !fresh,
     };
     let page = if file_list(q) {
-        let mut page = census.page(q, &scan, &grouped, (budget, before));
-        page.count_from(before.before);
-        Ok(page)
+        Ok(census.page(q, &scan, &grouped, (budget, before)))
     } else {
         let census = census.content_chars(q, &scan, &grouped, (budget, before));
         content_page(
@@ -422,14 +431,13 @@ fn run_match_under_with_index(
         qualified.attach(&mut out);
     }
     if !q.continues()
-        && out["calls"].get("viewSyntax").is_none()
         && let Some(lead) = error_lead.and_then(|(file, line)| {
             continuations::tree_lead(q, &scope, &file, Some(u64::from(line)))
         })
     {
         // Where the row's matches may be missing: a lead it needs, beside
         // its evidence.
-        out["calls"]["viewSyntax"] = octocode_runtime_base::response::result::required_call(lead);
+        out["calls"]["syntaxError"] = octocode_runtime_base::response::result::required_call(lead);
     }
     // Inline source is rescanned by each page: nothing on disk names it.
     if fresh
@@ -525,7 +533,7 @@ fn content_page(
         .zip(&slices)
     {
         match file.rows {
-            Ok(rows) => groups::show(group, &rows, slice.clone(), file.outline.as_ref()),
+            Ok(rows) => groups::show(group, &rows, slice.clone(), &file.view),
             // Shown with its path alone, as the scan shows a file its limit
             // cut; its sizes stay, so the page cut does not move.
             Err(diagnostics) => unfinished.push(diagnostics),

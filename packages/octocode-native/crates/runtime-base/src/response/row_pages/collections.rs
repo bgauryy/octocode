@@ -76,7 +76,11 @@ fn found_collections<'a>(
                         .children
                         .get("*")
                         .filter(|state| Some(*state) != named);
-                    for state in named.into_iter().chain(wildcard) {
+                    let folder = route
+                        .children
+                        .get(crate::json_pointer::FOLDER_STEP)
+                        .filter(|state| key.ends_with('/') && Some(*state) != named);
+                    for state in named.into_iter().chain(wildcard).chain(folder) {
                         push(key, child, *state, ordinal);
                     }
                 }
@@ -85,9 +89,11 @@ fn found_collections<'a>(
                 // Other consumers need no positions: keep direct named
                 // lookups and inspect other members only for a wildcard.
                 for (key, state) in &route.children {
-                    if key == "*" {
-                        for (key, child) in map {
-                            push(key, child, *state, 0);
+                    if crate::json_pointer::is_wildcard(key) {
+                        for (member, child) in map {
+                            if crate::json_pointer::step_takes(key, member) {
+                                push(member, child, *state, 0);
+                            }
                         }
                     } else if let Some(child) = map.get(key) {
                         push(key, child, *state, 0);

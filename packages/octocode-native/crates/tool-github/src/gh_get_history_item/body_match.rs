@@ -178,19 +178,24 @@ pub(super) fn matched_view<'a>(
 }
 
 /// The lines of `body` holding a hit, with `context` lines before and after
-/// each, every line opening `N\t` (its 1-based line in the body) and a `--`
-/// line between runs that do not touch: the view a patch's `matchString`
-/// read gives its hunks. `None` when no line holds a hit, or when the view
-/// would hold every line: nothing is left out, so the body stays as it is.
+/// each, every line a numbered row (`N:` a hit line, `N-` a context line, N
+/// its 1-based line in the body; [`push_row`]) and a `--` line between runs
+/// that do not touch: the view a patch's `matchString` read gives its hunks.
+/// `None` when no line holds a hit, or when the view would hold every line:
+/// nothing is left out, so the body stays as it is.
+///
+/// [`push_row`]: octocode_runtime_base::response::numbered::push_row
 pub(super) fn hit_view(body: &str, needle: &Matcher, context: (usize, usize)) -> Option<String> {
     let lines = body.lines().collect::<Vec<_>>();
     let last = lines.len().saturating_sub(1);
     let mut runs: Vec<(usize, usize)> = Vec::new();
-    for (hit, _) in lines
+    let hits = lines
         .iter()
         .enumerate()
         .filter(|(_, line)| needle.matches(line))
-    {
+        .map(|(hit, _)| hit)
+        .collect::<Vec<_>>();
+    for &hit in &hits {
         let (from, to) = (
             hit.saturating_sub(context.0),
             hit.saturating_add(context.1).min(last),
@@ -214,9 +219,13 @@ pub(super) fn hit_view(body: &str, needle: &Matcher, context: (usize, usize)) ->
             .take(to.saturating_add(1))
             .skip(from)
         {
-            view.push_str(&at.saturating_add(1).to_string());
-            view.push('\t');
-            view.push_str(line);
+            use octocode_runtime_base::response::numbered::{Mark, push_row};
+            let mark = if hits.binary_search(&at).is_ok() {
+                Mark::Selected
+            } else {
+                Mark::Context
+            };
+            push_row(&mut view, at.saturating_add(1), mark, line);
             view.push('\n');
         }
     }

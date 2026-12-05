@@ -433,6 +433,9 @@ export function readTranscript(file) {
   const steps = [];
   const byId = new Map();
   let tools;
+  // The host's own version (Claude Code's `claude_code_version` on its init line): sessions on two versions
+  // are not comparable (2026-12-05: one binary and instruction cost 2.7x more on 2.1.335 than on 2.1.334).
+  let host;
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
     let event;
     try {
@@ -440,7 +443,10 @@ export function readTranscript(file) {
     } catch {
       continue;
     }
-    if (event?.type === 'system' && event.subtype === 'init') tools = event.tools;
+    if (event?.type === 'system' && event.subtype === 'init') {
+      tools = event.tools;
+      if (typeof event.claude_code_version === 'string') host = event.claude_code_version;
+    }
     // When the host stamps its events, a call's latency is its tool_result's time minus its tool_use's.
     const at = typeof event?.timestamp === 'string' ? Date.parse(event.timestamp) : undefined;
     if (event?.type === 'assistant' && isRecord(event.message)) {
@@ -464,7 +470,7 @@ export function readTranscript(file) {
       }
     }
   }
-  return { tools, steps };
+  return { tools, steps, host };
 }
 
 export function parseArgs(argv, { flags = [], values = [] }) {

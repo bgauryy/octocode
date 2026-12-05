@@ -23,7 +23,7 @@ async fn owner_listing_counts_skipped_archived_repositories() {
         json_fixture(r#"{"owner": "o", "operation": "list"}"#),
     )
     .await;
-    assert_eq!(out.data["repositories"].as_array().map(Vec::len), Some(1));
+    assert_eq!(listed(&out.data).as_array().map(Vec::len), Some(1));
     let warnings = out.data["warnings"].to_string();
     assert!(
         warnings.contains(
@@ -86,7 +86,8 @@ async fn owner_listing_counts_skipped_archived_repositories() {
     )["input"]["queries"][0]
         .clone();
     let all = run(&with_fork, lead).await;
-    let repos = all.data["repositories"]
+    let repos_listed = listed(&all.data);
+    let repos = repos_listed
         .as_array()
         .expect("rows")
         .iter()
@@ -98,7 +99,7 @@ async fn owner_listing_counts_skipped_archived_repositories() {
         "{}",
         all.data
     );
-    assert_eq!(all.data["repositories"][2]["fork"], true, "{}", all.data);
+    assert_eq!(listed(&all.data)[2]["fork"], true, "{}", all.data);
     assert!(all.data.get("warnings").is_none(), "{}", all.data);
 
     let clean = MockServer::builder().start().await;
@@ -149,18 +150,19 @@ async fn an_owner_listing_page_never_exceeds_its_page_size() {
             .await;
     }
     let mut row = json_fixture(r#"{"owner": "o", "operation": "list"}"#);
-    let mut listed = Vec::new();
+    let mut names = Vec::new();
     for _ in 0..3 {
         let out = run(&server, row.clone()).await;
-        let rows = out.data["repositories"].as_array().expect("rows");
+        let rows_listed = listed(&out.data);
+        let rows = rows_listed.as_array().expect("rows");
         assert!(rows.len() <= 50, "{}", out.data);
-        listed.extend(rows.iter().map(|row| row["repo"].clone()));
+        names.extend(rows.iter().map(|row| row["repo"].clone()));
         match out.data.pointer("/next/nextPage/input/queries/0") {
             Some(next) => row = next.clone(),
             None => break,
         }
     }
-    assert_eq!(json!(listed), json_fixture(r#"["a", "b", "c", "d"]"#));
+    assert_eq!(json!(names), json_fixture(r#"["a", "b", "c", "d"]"#));
 }
 
 /// `archive: "only"` reads provider pages inside one call until it has
@@ -208,7 +210,8 @@ async fn an_archive_only_listing_reads_on_until_it_has_rows() {
         ),
     )
     .await;
-    let repos = out.data["repositories"]
+    let repos_listed = listed(&out.data);
+    let repos = repos_listed
         .as_array()
         .expect("rows")
         .iter()
@@ -283,27 +286,15 @@ async fn an_owner_listing_of_the_token_user_includes_private_repositories() {
     let mine = execute(&provider, &listing("me"), &default_context(), None)
         .await
         .expect("own");
-    assert_eq!(
-        mine.data["repositories"][0]["repo"], "secret",
-        "{}",
-        mine.data
-    );
+    assert_eq!(listed(&mine.data)[0]["repo"], "secret", "{}", mine.data);
     let again = execute(&provider, &listing("me"), &default_context(), None)
         .await
         .expect("own again");
-    assert_eq!(
-        again.data["repositories"][0]["repo"], "secret",
-        "{}",
-        again.data
-    );
+    assert_eq!(listed(&again.data)[0]["repo"], "secret", "{}", again.data);
     let theirs = execute(&provider, &listing("other"), &default_context(), None)
         .await
         .expect("other");
-    assert_eq!(
-        theirs.data["repositories"][0]["repo"], "public",
-        "{}",
-        theirs.data
-    );
+    assert_eq!(listed(&theirs.data)[0]["repo"], "public", "{}", theirs.data);
 }
 
 /// A `/user` read that fails transiently is not remembered: the next
@@ -347,19 +338,11 @@ async fn a_failed_viewer_lookup_is_not_remembered() {
     let first = execute(&provider, &query, &default_context(), None)
         .await
         .expect("first");
-    assert_eq!(
-        first.data["repositories"][0]["repo"], "public",
-        "{}",
-        first.data
-    );
+    assert_eq!(listed(&first.data)[0]["repo"], "public", "{}", first.data);
     let second = execute(&provider, &query, &default_context(), None)
         .await
         .expect("second");
-    assert_eq!(
-        second.data["repositories"][0]["repo"], "secret",
-        "{}",
-        second.data
-    );
+    assert_eq!(listed(&second.data)[0]["repo"], "secret", "{}", second.data);
 }
 
 /// An owner listing marks forks (`fork:true`) so they do not read as the
@@ -381,7 +364,8 @@ async fn owner_listing_marks_forks_only() {
         json_fixture(r#"{"owner": "o", "operation": "list"}"#),
     )
     .await;
-    let rows = out.data["repositories"].as_array().expect("rows");
+    let rows_listed = listed(&out.data);
+    let rows = rows_listed.as_array().expect("rows");
     assert_eq!(rows.len(), 2, "{}", out.data);
     assert!(rows[0].get("fork").is_none(), "{}", out.data);
     assert_eq!(rows[1]["fork"], true, "{}", out.data);
@@ -412,7 +396,7 @@ async fn archive_only_listing_names_the_non_archived_rows_it_filtered() {
         ),
     )
     .await;
-    assert_eq!(out.data["repositories"].as_array().map(Vec::len), Some(2));
+    assert_eq!(listed(&out.data).as_array().map(Vec::len), Some(2));
     let warnings = out.data["warnings"].to_string();
     assert!(
         warnings.contains(
@@ -465,17 +449,9 @@ async fn a_remembered_owner_route_that_stops_answering_is_probed_again() {
     let first = execute(&provider, &query, &default_context(), None)
         .await
         .expect("first");
-    assert_eq!(
-        first.data["repositories"][0]["repo"], "org",
-        "{}",
-        first.data
-    );
+    assert_eq!(listed(&first.data)[0]["repo"], "org", "{}", first.data);
     let second = execute(&provider, &query, &default_context(), None)
         .await
         .expect("second");
-    assert_eq!(
-        second.data["repositories"][0]["repo"], "user",
-        "{}",
-        second.data
-    );
+    assert_eq!(listed(&second.data)[0]["repo"], "user", "{}", second.data);
 }

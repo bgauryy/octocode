@@ -53,7 +53,12 @@ async fn a_default_branch_row_leads_to_its_directorys_commits_up_to_its_publish_
     let data = lookup(&server, &KnownTags::new(vec!["o/r@HEAD"])).await;
     let row = &data["artifacts"][0];
     assert_eq!(row["verification"], "defaultBranch", "{data}");
-    assert_eq!(row["publishedAt"], "2023-05-05", "{data}");
+    // The upload record's time, whole seconds in UTC (concept 12).
+    assert_eq!(
+        row["publishedAt"],
+        octocode_runtime_base::civil_date::iso8601_secs(1_683_269_557),
+        "{data}"
+    );
     let lead = data["related"]
         .as_array()
         .into_iter()

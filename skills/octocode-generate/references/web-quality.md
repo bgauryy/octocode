@@ -1,4 +1,4 @@
-Load for web interfaces during research, design, planning and verification. Apply only relevant rows; public discovery, private applications and static sites have different needs. Record decisions in `design.md` and checks in `plan.md`. Sources checked 2026-12-04; re-read the relevant guidance for the chosen stack.
+Load for web interfaces during design and verification. Public discovery, private applications and static sites have different needs; apply relevant rows only. Record decisions and checks in the PRD or their split design/plan sections. Sources checked 2026-12-04; verify guidance for the chosen stack when it decides an unresolved issue.
 
 # Web journeys, discovery and performance
 

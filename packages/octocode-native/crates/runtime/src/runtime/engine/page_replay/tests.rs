@@ -378,3 +378,53 @@ fn page_replay_insert_distinguishes_write_failure_from_oversized_refusal() {
         write_outcome.err()
     );
 }
+
+/// A refused cursor call is answered by the rejected-call envelope, which
+/// holds no `next`: a `restart` class there would send the caller to a
+/// `next.restart` the reply lacks. Every refusal of the cursor store and the
+/// page model is `correctInput` (fix the cursor: rerun the original request
+/// without it), its error naming the cursor (2026-12-05 truth audit: a
+/// cursor mistyped by one character got `restart` with no `next.restart`).
+#[test]
+fn every_cursor_refusal_is_correct_input_naming_the_cursor() {
+    use octocode_runtime_base::id::error_codes::{ErrorClass, as_str};
+    let class = |error: &crate::runtime::RuntimeError| {
+        octocode_runtime_base::id::error_class(as_str(error.code))
+    };
+    for persistent in [true, false] {
+        for refusal in [
+            Refusal::Malformed,
+            Refusal::NotRetained,
+            Refusal::OtherTool,
+            Refusal::OtherAccess,
+            Refusal::IdentityChanged,
+            Refusal::RequestChanged,
+        ] {
+            let error = snapshot_expired(
+                refusal,
+                RefusalScope {
+                    persistent,
+                    tool: ToolId::LocalFetch,
+                },
+            );
+            assert_eq!(class(&error), ErrorClass::CorrectInput, "{refusal:?}");
+            assert!(
+                error.message.contains("cursor"),
+                "{refusal:?}: {}",
+                error.message
+            );
+        }
+    }
+    let changed = super::source_changed();
+    assert_eq!(
+        class(&changed),
+        ErrorClass::CorrectInput,
+        "{}",
+        changed.message
+    );
+    assert!(
+        changed.message.contains("without cursor"),
+        "{}",
+        changed.message
+    );
+}

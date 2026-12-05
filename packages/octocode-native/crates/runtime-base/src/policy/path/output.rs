@@ -51,8 +51,9 @@ impl PathPolicy {
                 PolicyError::new(
                     PolicyErrorCode::NotFound,
                     format!(
-                        "Path does not exist: {}",
-                        self.display_requested(input, &absolute)
+                        "Path does not exist: {}{}",
+                        self.display_requested(input, &absolute),
+                        self.resolved_against(input)
                     ),
                 )
             })?;
@@ -61,8 +62,9 @@ impl PathPolicy {
                 PolicyError::new(
                     PolicyErrorCode::NotFound,
                     format!(
-                        "Path does not exist: {}",
-                        self.display_requested(input, &absolute)
+                        "Path does not exist: {}{}",
+                        self.display_requested(input, &absolute),
+                        self.resolved_against(input)
                     ),
                 )
             })?;

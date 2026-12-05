@@ -96,6 +96,21 @@ impl Analysis<'_> {
         DOCUMENTS.get_or_compute(self.key(source, path), "", &stopped, || {
             #[cfg(any(test, feature = "test-support"))]
             parses::note(self.name().0, path);
+            // A parse holds memory by its source's tokens, about 30 times an
+            // ordinary source: it is charged to the budget whole files share
+            // while it runs, so the rows of a batch that each parse a large
+            // source queue for it instead of adding up. No caller holds a
+            // ticket of that budget here (a second wait could wait on itself).
+            let cost = octocode_syntax::structural::parse_cost(source.as_bytes());
+            let Some(_admitted) = octocode_engine::memory::WHOLE_FILES.acquire(cost, &stopped)
+            else {
+                return Computed {
+                    value: None,
+                    keep: None,
+                };
+            };
+            #[cfg(any(test, feature = "test-support"))]
+            parses::charge(path, cost);
             let document = self.extract(source, path).map(Arc::new);
             let deadline = document.as_ref().is_some_and(|document| {
                 document

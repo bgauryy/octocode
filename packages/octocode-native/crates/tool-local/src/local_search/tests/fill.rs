@@ -67,6 +67,25 @@ fn opening_row(page: &serde_json::Value) -> usize {
     entry_chars(&entry)
 }
 
+/// What the `pagination` of the file whose row opens `page` adds when a page
+/// shows only that row: nothing for a file of one row.
+fn opening_split_charge(page: &serde_json::Value) -> usize {
+    let files = published_files(page);
+    let Some(entry) = files.first() else {
+        return 0;
+    };
+    let total = entry["pagination"]["total"]
+        .as_u64()
+        .map(|total| total as usize)
+        .or_else(|| entry["matches"].as_array().map(Vec::len))
+        .unwrap_or(1);
+    if total > 1 {
+        crate::local_search::layout::pagination_chars_of(total)
+    } else {
+        0
+    }
+}
+
 fn fixture() -> tempfile::TempDir {
     let root = tempfile::tempdir().expect("fixture");
     for file in 0..4 {
@@ -108,7 +127,10 @@ fn every_page_but_the_last_holds_all_its_budget_allows() {
                     "{sort} {window} page {}: {used} > {budget}",
                     at + 1
                 );
-                let next = opening_row(&pair[1]);
+                // The row that opens the next page, with the `pagination`
+                // its entry would carry here when its file goes on past it
+                // (the cut charges a split entry's widest pagination).
+                let next = opening_row(&pair[1]) + opening_split_charge(&pair[1]);
                 assert!(
                     used + next > budget,
                     "{sort} {window} page {}: {used} of {budget} chars leaves room for the next page's first row ({next})",

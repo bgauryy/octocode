@@ -74,10 +74,9 @@ fn a_secret_across_a_line_edge_lists_as_the_sealed_view_shows_it() {
             "blob {index}: {lines:?}"
         );
         for listed in &lines {
-            let (number, shown) = listed
-                .split_once(octocode_runtime_base::response::numbered::SEPARATOR)
-                .expect("numbered");
-            let number: usize = number.parse().expect("number");
+            let row =
+                octocode_runtime_base::response::numbered::numbered_row(listed).expect("numbered");
+            let (number, shown) = (usize::try_from(row.line).expect("number"), row.text);
             if view.get(number - 1) != Some(&shown) {
                 differ.push((
                     index,

@@ -148,7 +148,12 @@ pub(super) fn settle_row(
         && let Some(excluded) = stats.test_code_excluded
     {
         let lead = restart_lead(query, json!({"testCode": "include"}))?;
-        recovery.offer(test_code_hint(excluded), Some(("includeTestCode", lead)));
+        let only =
+            local_search_query::test_code(query) == Some(octocode_contract_types::TestCode::Only);
+        recovery.offer(
+            test_code_hint(excluded, only),
+            Some(("includeTestCode", lead)),
+        );
     }
     let disclosed = Found {
         query,
@@ -334,7 +339,8 @@ fn listing_order(
 
 /// The empty page's note of what its test-code scope left out: hit lines
 /// are hits it dropped; whole files are only unread code.
-fn test_code_hint(excluded: octocode_engine::types::TestCodeExcluded) -> String {
+fn test_code_hint(excluded: octocode_engine::types::TestCodeExcluded, only: bool) -> String {
+    let code = if only { "production" } else { "test" };
     let mut left_out = Vec::new();
     if excluded.files > 0 {
         left_out.push(format!("{} file(s) unread", excluded.files));
@@ -343,7 +349,7 @@ fn test_code_hint(excluded: octocode_engine::types::TestCodeExcluded) -> String 
         left_out.push(format!("{} hit line(s)", excluded.lines));
     }
     format!(
-        "The testCode scope left out {} (testCodeExcluded); the related[] call with testCode \"include\" searches all code.",
+        "The testCode scope left out {code} code: {} (testCodeExcluded); the related[] call with testCode \"include\" searches all code.",
         left_out.join(" and ")
     )
 }

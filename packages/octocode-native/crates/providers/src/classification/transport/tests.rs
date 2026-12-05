@@ -64,3 +64,33 @@ async fn mount_ok_once(server: &MockServer) {
 fn classification_error_stays_compact() {
     assert!(std::mem::size_of::<ClassificationError>() <= 96);
 }
+
+/// A request body is sent gzip-compressed (one layer, as the provider takes
+/// it) when it is past one initial congestion window to a remote host; a
+/// smaller body, or any body to a loopback host, goes as it is.
+#[test]
+fn a_large_body_to_a_remote_host_is_sent_gzip_compressed() {
+    use std::io::Read as _;
+    let remote = Url::parse("https://api.typesafe.ai/v1/systemone").unwrap();
+    let loopback = Url::parse("http://127.0.0.1:9/v1/systemone").unwrap();
+    let large = bytes::Bytes::from(
+        serde_json::to_vec(&json!({"state": "Entry: the job copied records.\n".repeat(2_000)}))
+            .unwrap(),
+    );
+    assert!(large.len() > COMPRESS_FROM);
+    let (sent, headers) = compressed(large.clone(), reqwest::header::HeaderMap::new(), &remote);
+    assert_eq!(headers[reqwest::header::CONTENT_ENCODING], "gzip");
+    assert!(sent.len() < large.len());
+    let mut plain = Vec::new();
+    flate2::read::GzDecoder::new(&sent[..])
+        .read_to_end(&mut plain)
+        .unwrap();
+    assert_eq!(plain, large);
+    let small = body(&json!({"state": "short"}));
+    for (bytes, endpoint) in [(small, &remote), (large.clone(), &loopback)] {
+        let (sent, headers) =
+            compressed(bytes.clone(), reqwest::header::HeaderMap::new(), endpoint);
+        assert_eq!(sent, bytes);
+        assert!(headers.get(reqwest::header::CONTENT_ENCODING).is_none());
+    }
+}

@@ -171,7 +171,7 @@ pub trait ReleaseTags: Send + Sync {
     /// a tag), `Ok(None)` when the repository has no such tag. `keep_absent`:
     /// how long GitHub's answer that the tag is missing may stand, the
     /// lifetime of the registry answers that named the release
-    /// ([`super::http::RegistryLifetime`]); `None` keeps it for no time.
+    /// (the registry client's `RegistryLifetime`); `None` keeps it for no time.
     fn tag_commit<'a>(
         &'a self,
         owner: &'a str,

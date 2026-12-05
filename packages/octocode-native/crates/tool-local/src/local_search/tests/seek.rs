@@ -237,8 +237,10 @@ fn lines_once(pages: &[serde_json::Value], source: &[String]) -> std::collection
         for file in page["files"].as_array().into_iter().flatten() {
             for row in file["matches"].as_array().into_iter().flatten() {
                 for line in row["value"].as_str().expect("value").lines() {
-                    let (number, text) = line.split_once('\t').expect("numbered line");
-                    let number = number.parse::<usize>().expect("line number");
+                    let row = octocode_runtime_base::response::numbered::numbered_row(line)
+                        .expect("numbered line");
+                    let (number, text) =
+                        (usize::try_from(row.line).expect("line number"), row.text);
                     assert_eq!(text, source[number - 1]);
                     assert!(seen.insert(number), "line {number} shown twice");
                 }

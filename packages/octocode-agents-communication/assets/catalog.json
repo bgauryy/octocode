@@ -16,7 +16,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256,
-            "description": "Your provider/host label; preserve it in caller metadata on each tool call."
+            "description": "Your provider/host label; any supplied caller metadata must match this binding."
           },
           "vendorSession": {
             "type": "string",
@@ -585,7 +585,7 @@
     },
     {
       "name": "mcp",
-      "description": "Provider-neutral stdio messaging tools by default. Unbound connections expose init; --managed owns presence/cleanup, --session borrows the host identity, and --auto-session (or COMMUNICATION_AUTO_SESSION=1) bootstraps a deterministic (workspace, ppid) session exposing all 5 grouped tools immediately for static MCP hosts. --tools opts into additional capabilities.",
+      "description": "Provider-neutral stdio messaging tools by default. Unbound connections expose init; --managed owns presence/cleanup, --session borrows the host identity, and --auto-session (or COMMUNICATION_AUTO_SESSION=1) bootstraps a deterministic (workspace, ppid) session exposing the selected tools immediately for static MCP hosts. --tools opts into additional capabilities.",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -3530,36 +3530,6 @@
       "routing": "recipient → original sender; visible to fixed message participants",
       "fetch": {
         "type": "delivery.created"
-      }
-    },
-    {
-      "type": "delivery.claimed",
-      "writer": "delivery owner",
-      "description": "A delivery owner claims one recipient/message for external delivery. owner is a dispatcher claim token, not an agent ID.",
-      "dataSchema": {
-        "type": "object",
-        "properties": {
-          "messageId": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "owner": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "messageId",
-          "owner"
-        ]
-      },
-      "example": {
-        "messageId": 17,
-        "owner": "dispatcher-claim-1"
-      },
-      "routing": "recipient → original sender; visible to fixed message participants",
-      "fetch": {
-        "type": "delivery.claimed"
       }
     },
     {

@@ -196,8 +196,12 @@ fn project_files(
                     .then_some(f.match_count),
                 total_matched_lines: (local_search_query::view(query) == View::CountLines)
                     .then_some(f.match_count),
-                term_counts: (is_count_view(query) && !f.term_counts.is_empty())
-                    .then_some(f.term_counts),
+                // Under invertMatch a counted line holds no term, so no
+                // term has a count of its own.
+                term_counts: (is_count_view(query)
+                    && !f.term_counts.is_empty()
+                    && local_search_query::invert_match(query) != Some(true))
+                .then_some(f.term_counts),
                 pagination: file_pagination(layout, facts.total, span),
                 next: None,
                 path: f.path,

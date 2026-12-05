@@ -98,16 +98,12 @@ impl SecurityAdvisory {
             .filter(|class| *class != "reviewed")
     }
 
-    /// The record's one-line title: its summary, else the first line of its
-    /// details, whole.
+    /// The record's one-line title: its summary, else the first sentence of
+    /// its details ([`first_sentence`]); the whole text stays in `details`.
     fn title(&self) -> Option<&str> {
-        self.summary.as_deref().or_else(|| {
-            self.details
-                .as_deref()?
-                .lines()
-                .map(str::trim)
-                .find(|line| !line.is_empty())
-        })
+        self.summary
+            .as_deref()
+            .or_else(|| first_sentence(self.details.as_deref()?))
     }
 
     /// What decides: the record's id and title, its CVEs, the database's
@@ -153,6 +149,24 @@ impl SecurityAdvisory {
         }
         row
     }
+}
+
+/// The first sentence of `text`: its first non-empty line, cut after the
+/// first `.`, `!` or `?` a space follows (so never mid-word, and not inside
+/// a version such as `1.0.2`); a line with no sentence end is whole. A
+/// database that states no title (Debian's CVE records) describes the flaw
+/// in a paragraph a line long: its first sentence names it.
+fn first_sentence(text: &str) -> Option<&str> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let end = line.char_indices().find_map(|(at, mark)| {
+        let after = at + mark.len_utf8();
+        (matches!(mark, '.' | '!' | '?')
+            && line
+                .get(after..)
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace)))
+        .then_some(after)
+    });
+    Some(end.and_then(|end| line.get(..end)).unwrap_or(line))
 }
 
 /// Brief rows with the most severe first, by the severity word each database
@@ -426,7 +440,7 @@ pub(super) fn repositories(row: &SecurityAdvisory) -> impl Iterator<Item = &str>
 }
 
 /// `CVE-2021-44228`, and nothing a record could write beside it.
-fn is_cve(id: &str) -> bool {
+pub(super) fn is_cve(id: &str) -> bool {
     id.strip_prefix("CVE-")
         .and_then(|rest| rest.split_once('-'))
         .is_some_and(|(year, number)| {
@@ -596,14 +610,15 @@ pub(super) fn advisory(
         cwes: texts(database.and_then(|value| value.get("cwe_ids"))),
         summary: text(fields.get("summary")),
         details: text(fields.get("details")),
-        published_at: text(fields.get("published")),
-        modified_at: text(fields.get("modified")),
+        // UTC whole seconds, the one date form (OSV states fractions).
+        published_at: text(fields.get("published")).map(|at| super::repository::whole_seconds(&at)),
+        modified_at: text(fields.get("modified")).map(|at| super::repository::whole_seconds(&at)),
         fixed_in: if names_one_package(&own) {
             fixed_in(&own)
         } else {
             Vec::new()
         },
-        withdrawn: text(fields.get("withdrawn")),
+        withdrawn: text(fields.get("withdrawn")).map(|at| super::repository::whole_seconds(&at)),
         also_affects: also_affects(&other),
         disputed_by: Vec::new(),
         affected: own.iter().map(|entry| affected_row(entry)).collect(),
@@ -783,19 +798,27 @@ pub(super) fn drop_restated_fixes(rows: &mut [Value]) {
 /// line endings).
 const TEXT_FIELDS: [&str; 2] = ["summary", "details"];
 
+/// A details record that holds its own text: its id, link, each text field
+/// and its references ([`drop_restated_text`]).
+type TextHolder = (String, String, [Option<String>; 2], Vec<Value>);
+
 /// States each advisory's text once across its details records: a later
 /// record of an id drops each of `summary` and `details` equal to an earlier
 /// record's, line endings aside, and names that record by its `link` in
 /// `textSameAs`. Only a record that still holds all its own text is pointed
 /// to, so the pointer always resolves to the text; text that differs stays.
+/// A record that points so and holds every reference of the record it
+/// names lists only the references that one lacks (that record's, then
+/// these, rebuild its own); one that lacks any of them keeps its own whole.
 pub(super) fn drop_restated_text(rows: &mut [Value]) {
     let unified = |row: &Value, field: &str| {
         row.get(field)
             .and_then(Value::as_str)
             .map(|text| text.replace("\r\n", "\n"))
     };
-    // Records that hold their own text: (id, link, each text field).
-    let mut holders: Vec<(String, String, [Option<String>; 2])> = Vec::new();
+    // Records that hold their own text: (id, link, each text field, its
+    // references).
+    let mut holders: Vec<TextHolder> = Vec::new();
     for row in rows {
         let (Some(id), Some(link)) = (
             row.get("id").and_then(Value::as_str).map(str::to_owned),
@@ -806,17 +829,29 @@ pub(super) fn drop_restated_text(rows: &mut [Value]) {
         let texts = TEXT_FIELDS.map(|field| unified(row, field));
         let same =
             |held: &[Option<String>; 2], at: usize| texts[at].is_some() && held[at] == texts[at];
-        let holder = holders.iter().find(|(held_id, _, held)| {
+        let holder = holders.iter().find(|(held_id, _, held, _)| {
             *held_id == id && (0..TEXT_FIELDS.len()).any(|at| same(held, at))
         });
-        let Some((_, holder_link, held)) = holder else {
-            holders.push((id, link, texts));
+        let Some((_, holder_link, held, held_references)) = holder else {
+            let references = list(row.get("references")).to_vec();
+            holders.push((id, link, texts, references));
             continue;
         };
         let restated = (0..TEXT_FIELDS.len())
             .filter(|at| same(held, *at))
             .collect::<Vec<_>>();
         let pointer = holder_link.clone();
+        let own = list(row.get("references")).to_vec();
+        let extra = (!held_references.is_empty()
+            && held_references
+                .iter()
+                .all(|reference| own.contains(reference)))
+        .then(|| {
+            own.iter()
+                .filter(|reference| !held_references.contains(reference))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
         if let Some(fields) = row.as_object_mut() {
             let at = fields
                 .keys()
@@ -830,6 +865,15 @@ pub(super) fn drop_restated_text(rows: &mut [Value]) {
                 "textSameAs".to_owned(),
                 json!(pointer),
             );
+            match extra {
+                Some(extra) if extra.is_empty() => {
+                    fields.shift_remove("references");
+                }
+                Some(extra) => {
+                    fields.insert("references".to_owned(), Value::Array(extra));
+                }
+                None => {}
+            }
         }
     }
 }

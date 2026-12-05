@@ -72,6 +72,17 @@ pub(super) struct FileRead {
     /// The deepest folder on the row's path the commit holds
     /// (case-corrected; `""` is the root): the listing a miss routes to.
     pub(super) directory: String,
+    /// A file whose body is over the read bound: none of it was scanned,
+    /// so the page claims neither a hit nor an absence.
+    pub(super) unscanned: Option<Unscanned>,
+}
+
+/// A file over the read bound ([`super::lines::read_bound`]): its size from
+/// its folder's git tree (`None`: the tree did not state it) and the bound.
+#[derive(Clone, Copy)]
+pub(super) struct Unscanned {
+    pub(super) size: Option<u64>,
+    pub(super) bound: usize,
 }
 
 /// The GitHub pages (search index, page number) merged page `current`
@@ -178,7 +189,9 @@ enum Read {
     Folder,
     /// Nothing at the path at that commit.
     Missing,
-    /// Not typed: withheld, binary, over the scan bound, or a failed read.
+    /// A file whose body is over the read bound: never downloaded whole.
+    TooLarge,
+    /// Not typed: withheld, binary, or a failed read.
     Unread,
 }
 
@@ -244,6 +257,7 @@ async fn probe_path(
                         path: path.to_owned(),
                         found: false,
                         directory,
+                        unscanned: None,
                     };
                     return Ok(PathKind::File(Box::new(file_page(
                         query, current, None, read, filters,
@@ -264,6 +278,24 @@ async fn probe_path(
     let (text, blob) = match read {
         Read::File(text, blob) => (text, blob),
         Read::Folder => return Ok(PathKind::Folder),
+        // A file too large to scan is answered from that read: neither a
+        // hit nor an absence, and no code search, since the index holds no
+        // file that large on github.com and lists no lines of one anywhere.
+        Read::TooLarge => {
+            let read = FileRead {
+                unscanned: Some(Unscanned {
+                    size: file_size(provider, at, &path, context).await,
+                    bound: super::lines::read_bound(context).budget.max_body_bytes,
+                }),
+                commit: commit.clone(),
+                path,
+                found: true,
+                directory: String::new(),
+            };
+            return Ok(PathKind::File(Box::new(file_page(
+                query, current, None, read, filters,
+            ))));
+        }
         Read::Missing | Read::Unread => return Ok(PathKind::Undecided),
     };
     let path = path.as_str();
@@ -287,10 +319,45 @@ async fn probe_path(
         path: path.to_owned(),
         found: true,
         directory: String::new(),
+        unscanned: None,
     };
     Ok(PathKind::File(Box::new(file_page(
         query, current, hit, read, filters,
     ))))
+}
+
+/// The size of the file at `path`, as its folder's git tree at the commit
+/// states it (the tree a read's link check asked for); `None` when the tree
+/// does not answer or name it.
+async fn file_size(
+    provider: &GitHubProvider,
+    at: Target<'_>,
+    path: &str,
+    context: &RequestContext,
+) -> Option<u64> {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let reference = if folder.is_empty() {
+        at.commit.to_owned()
+    } else {
+        format!("{}:{folder}", at.commit)
+    };
+    let tree = provider
+        .transport
+        .get_tree(
+            &octocode_github::TreeRequest {
+                owner: at.owner.to_owned(),
+                repo: at.repo.to_owned(),
+                reference,
+                recursive: false,
+            },
+            context,
+        )
+        .await
+        .ok()?;
+    tree.tree
+        .into_iter()
+        .find(|entry| entry.path == name && entry.kind == "blob")?
+        .size
 }
 
 /// The repository and commit a probe reads at.
@@ -328,6 +395,9 @@ async fn read_path(
             return Ok(Read::Folder);
         }
         Err(error) if error.kind == ProviderErrorKind::NotFound => return Ok(Read::Missing),
+        Err(error) if error.kind == ProviderErrorKind::ResponseTooLarge => {
+            return Ok(Read::TooLarge);
+        }
         Err(_) => return Ok(Read::Unread),
     };
     Ok(match file_text(&read.bytes) {

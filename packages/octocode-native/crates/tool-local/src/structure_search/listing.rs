@@ -53,7 +53,8 @@ pub(super) trait Listing:
     fn requested(&self) -> usize {
         super::max_entries()
     }
-    /// Rows per page (`limit`); `None` cuts pages by the budget alone.
+    /// Rows of the listing's first page (`limit`); `None` cuts it by the
+    /// budget alone, as every later page is.
     fn page_rows(&self) -> Option<usize>;
     fn show_hidden(&self) -> bool;
     /// The default prune applies (`defaultExcludes`).
@@ -106,6 +107,10 @@ pub(super) trait Listing:
     }
     /// A root this operation cannot list fails the call.
     fn check_root(&self, root: &std::path::Path, paths: &PathPolicy) -> Result<(), ToolError>;
+    /// The deepest level the walk lists (`maxDepth`, 1 = the path's
+    /// children); `None` lists every level. A folder there is not opened, so
+    /// its row states how many entries it holds ([`super::folder_counts`]).
+    fn depth_limit(&self) -> Option<usize>;
 }
 
 /// The [`Listing`] accessors of the fields both generated queries declare
@@ -205,7 +210,8 @@ pub(super) fn execute_listing<Q: Listing>(
     budget: std::time::Duration,
     index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
 ) -> Result<Value, ToolError> {
-    let validated = validated_root(q.path(), paths, cancel)?;
+    let validated = validated_root(q.path(), paths, cancel)
+        .map_err(|error| super::joined::found_elsewhere(q, error, paths, security, cancel))?;
     let root = validated.canonical.as_path();
     q.check_root(root, paths)?;
     let requested = q.requested();
@@ -309,6 +315,15 @@ struct Page<'a, Q: Listing> {
 }
 
 impl<Q: Listing> Page<'_, Q> {
+    /// The rows `limit` holds this page to: the listing's first page only;
+    /// every later page fills its window, so a small `limit` sizes the first
+    /// answer, never the number of calls the rest takes.
+    fn page_rows(&self) -> Option<usize> {
+        let first =
+            self.q.row_offset() == 0 && self.q.scan_offset() == 0 && self.q.walk_offset() == 0;
+        self.q.page_rows().filter(|_| first)
+    }
+
     /// Rows of this window past the pages before this one.
     fn start(&self) -> usize {
         self.q.row_offset().min(self.walk.rows.len())
@@ -316,9 +331,10 @@ impl<Q: Listing> Page<'_, Q> {
 
     /// The page from the query's row offset holding as many rows as the
     /// response publishes within `window` chars
-    /// ([`super::fit::rows_within`]), at least one, at most `limit`, and
-    /// whether a page of this window follows it. `detail` reads the line
-    /// counts of the rows the page may list.
+    /// ([`super::fit::rows_within`]), at least one, on the listing's first
+    /// page at most `limit` ([`Self::page_rows`]), and whether a page of this
+    /// window follows it. `detail` reads the line counts of the rows the page
+    /// may list.
     fn fitted(
         &self,
         window: usize,
@@ -332,29 +348,43 @@ impl<Q: Listing> Page<'_, Q> {
         let start = self.start();
         let rows = &self.walk.rows[start..];
         let candidates = super::fit::candidates(rows, self.form.view, window)
-            .min(self.q.page_rows().unwrap_or(usize::MAX).max(1));
-        let entries = rows::page_entries(
-            &rows[..candidates.min(rows.len())],
-            self.form.view,
-            detail,
-            cancel,
-            index_store,
-        )?;
+            .min(self.page_rows().unwrap_or(usize::MAX).max(1));
+        let candidates = &rows[..candidates.min(rows.len())];
+        let mut entries =
+            rows::page_entries(candidates, self.form.view, detail, cancel, index_store)?;
+        super::folder_counts::counted(self.q, candidates, &mut entries, paths, cancel)?;
+        // The time every candidate shares is stated once by the page.
+        let time = rows::shared_time(candidates, self.form.view);
+        if let Some(time) = &time {
+            for (_, entry) in &mut entries {
+                *entry = rows::without_time(entry, time);
+            }
+        }
         let asked = octocode_runtime_base::response::result::query_value(self.q);
         // The page may list every row left in the window: then it names no
         // next page of the window.
         let rest = entries.len() == rows.len();
+        // The entries are named below the listed path, a flat listing's
+        // below its own spelling of it.
+        let prefix = self
+            .form
+            .flat
+            .as_ref()
+            .map_or(self.form.prefix.as_str(), |(flat, _)| flat.as_str());
         let shown = super::fit::rows_within(
             &entries,
-            (self.form.flat.is_some(), rest),
+            (prefix, self.form.flat.is_some(), rest),
             window,
             |count| {
-                let page = self.build(&entries[..count], cancel)?;
+                let page = self.build(&entries[..count], time.as_deref(), cancel)?;
                 Ok(super::publish::published_chars(&page, paths, &asked))
             },
         )?;
         let more = start + shown < self.walk.rows.len();
-        Ok((self.build(&entries[..shown], cancel)?, more))
+        Ok((
+            self.build(&entries[..shown], time.as_deref(), cancel)?,
+            more,
+        ))
     }
 
     /// The response for the page listing `entries`, the rows from
@@ -362,6 +392,7 @@ impl<Q: Listing> Page<'_, Q> {
     fn build(
         &self,
         entries: &[(String, String)],
+        time: Option<&str>,
         cancel: &dyn CancellationCheck,
     ) -> Result<Value, ToolError> {
         cancel.check().map_err(ToolError::cancelled)?;
@@ -386,6 +417,10 @@ impl<Q: Listing> Page<'_, Q> {
             "path": prefix,
             "files": files,
         });
+        // Every listed entry's time, stated once: its entries leave it out.
+        if let Some(time) = time {
+            out["modifiedAt"] = json!(time);
+        }
         // Flat entries outside the workspace are named from their tree's root,
         // which the row states as every local row does.
         if let Some((_, Some(tree))) = flat {
@@ -414,9 +449,13 @@ impl<Q: Listing> Page<'_, Q> {
         .with_total(counted)
         .out_of_range(cut.out_of_range());
         out["pagination"] = facts.to_value();
+        // A walk its window or its time budget cut knows only a floor of the
+        // listing: every page of that window counts what it loaded, its
+        // first pages too, not only the last one that continues the walk.
+        let cut_walk = (cut.limit_cut && !cut.whole_walk()) || cut.time_cut.is_some();
         if ranking {
             out["pagination"]["countScope"] = json!("complete");
-        } else if continues || q.scan_offset() > 0 || q.walk_offset() > 0 {
+        } else if continues || cut_walk || q.scan_offset() > 0 || q.walk_offset() > 0 {
             // A later window counts only what it loaded: stating that keeps the
             // block of its last page, which would otherwise read as one complete
             // first page and be dropped from the response.
@@ -431,6 +470,14 @@ impl<Q: Listing> Page<'_, Q> {
         }
         let mut warnings = Vec::new();
         cut.finish(&mut out, q, &mut warnings);
+        if walk.meta.time_window == super::cut::TimeWindow::Paused {
+            narrow_paused(
+                &mut out,
+                q,
+                (prefix, &walk.meta.uncovered.subtrees),
+                &mut warnings,
+            );
+        }
         // A shown name with a secret replaced is redacted text, stated as every
         // tool states it.
         if walk.rows[shown].iter().any(|row| row.redacted) {
@@ -445,7 +492,8 @@ impl<Q: Listing> Page<'_, Q> {
         // whole listing: a window's first page states them once, and a sorted
         // walk states them when it ends (its paused windows carry them there).
         if q.row_offset() == 0 && walk.meta.time_window != super::cut::TimeWindow::Paused {
-            walk.meta.disclose(&mut out, self.root, ranking)?;
+            walk.meta
+                .disclose(&mut out, self.root, (ranking, q.show_hidden()))?;
             // An empty listing's zero totals restate its `files:[]` and its
             // `empty` status.
             if out["status"] == "empty"
@@ -464,5 +512,32 @@ impl<Q: Listing> Page<'_, Q> {
                 .collect();
         push_warnings(&mut out, query_notes, warnings);
         Ok(out)
+    }
+}
+
+/// A ranking its time budget paused lists no row until its walk ends, which
+/// can take many calls: the page names the narrower scopes a call could rank
+/// whole, the subtrees this walk read most entries under first, each spelled
+/// as a `path` takes it (`prefix` the listed path's spelling), and leads to the
+/// listed directory's tree, whose folders state their entry counts.
+fn narrow_paused<Q: Listing>(
+    out: &mut Value,
+    q: &Q,
+    (prefix, subtrees): (&str, &[(String, usize)]),
+    warnings: &mut Vec<String>,
+) {
+    if subtrees.is_empty() {
+        return;
+    }
+    let named = subtrees
+        .iter()
+        .map(|(name, entries)| format!("`{}` ({entries} entries)", super::group_dir(prefix, name)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    warnings.push(format!(
+        "to rank in one call, set `path` to a narrower scope; the largest subtrees walked so far: {named}."
+    ));
+    if let Some(lead) = super::narrow_scope(q) {
+        out["calls"]["narrowScope"] = octocode_runtime_base::response::result::required_call(lead);
     }
 }

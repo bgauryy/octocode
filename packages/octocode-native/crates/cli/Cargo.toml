@@ -68,6 +68,8 @@ mimalloc = { version = "0.1.52", default-features = false }
 toml = { workspace = true }
 
 [dev-dependencies]
+# `response::numbered::fixture_rows`: fixtures written in the published row form.
+octocode-runtime-base = { path = "../runtime-base", features = ["test-support"] }
 octocode-test-support = { path = "../test-support" }
 wiremock = { workspace = true }
 

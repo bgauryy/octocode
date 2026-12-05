@@ -31,6 +31,7 @@ mod preview;
 mod recovery;
 mod reply;
 mod rows;
+mod scout;
 pub mod sections;
 pub mod units;
 mod view;
@@ -148,6 +149,7 @@ pub fn call(
                     if let Some(saved) = &row.saved_page {
                         return RowOutcome::Combined(Box::new(combined::Combined {
                             output: units::saved_details(saved),
+                            spent: None,
                         }));
                     }
                     match &row.input {
@@ -290,7 +292,15 @@ fn shaped(
             )),
         ),
         RowOutcome::Preview(data) => (data, None),
-        RowOutcome::Combined(combined) => (combined.output, None),
+        RowOutcome::Combined(combined) => {
+            let value = combined.finish();
+            let source = match &row.input {
+                Input::Judge(Target::Source(source)) => Some(source),
+                _ => None,
+            };
+            across.judged(index, row, source, None, &typed_answers(row, &value));
+            (value, None)
+        }
         RowOutcome::Units(Ok(units)) => (units.finish(), None),
         RowOutcome::Units(Err(error)) => (
             failed(row, &error, None, can_resume),
@@ -302,17 +312,24 @@ fn shaped(
             related,
         } => {
             for resource in &resources {
-                if let RowOutcome::Judgment {
-                    judged: Ok(judged), ..
-                } = &resource.outcome
-                {
-                    across.judged(
+                match &resource.outcome {
+                    RowOutcome::Judgment {
+                        judged: Ok(judged), ..
+                    } => across.judged(
                         index,
                         row,
                         resource.source.as_ref(),
                         Some(&resource.key),
                         &judged.answers,
-                    );
+                    ),
+                    RowOutcome::Combined(combined) => across.judged(
+                        index,
+                        row,
+                        resource.source.as_ref(),
+                        Some(&resource.key),
+                        &typed_answers(row, &combined.output),
+                    ),
+                    _ => {}
                 }
             }
             // Each resource keeps its own error; a row none of whose
@@ -399,6 +416,24 @@ fn mark_default(models: &mut Value, model: &str) {
     }
 }
 
+/// A combined row's answers in question order, each with its question's
+/// type, as a judgment states them; a question it has no answer for is
+/// `null`.
+fn typed_answers(row: &Row, output: &Value) -> Vec<Value> {
+    row.keys
+        .iter()
+        .zip(&row.questions)
+        .map(|(key, question)| match output["answers"].get(key) {
+            Some(Value::Object(answer)) => {
+                let mut typed = answer.clone();
+                typed.insert("type".into(), question["type"].clone());
+                Value::Object(typed)
+            }
+            _ => Value::Null,
+        })
+        .collect()
+}
+
 pub enum RowOutcome {
     Preview(Value),
     Judgment {
@@ -440,12 +475,9 @@ fn settle_shared_spend(outcomes: &mut [RowOutcome]) {
         .flat_map(|outcome| match outcome {
             RowOutcome::Resources { resources, .. } => resources
                 .iter_mut()
-                .map(|resource| Asker::Judgment(&mut resource.outcome))
+                .flat_map(|resource| askers(&mut resource.outcome))
                 .collect::<Vec<_>>(),
-            RowOutcome::Units(Ok(units)) => {
-                units.spends.iter_mut().map(Asker::Unit).collect::<Vec<_>>()
-            }
-            other => vec![Asker::Judgment(other)],
+            other => askers(other),
         })
         .collect::<Vec<_>>();
     let mut lead = std::collections::HashMap::new();
@@ -459,6 +491,20 @@ fn settle_shared_spend(outcomes: &mut [RowOutcome]) {
         }
         let spend = askers[index].take_spend();
         askers[first].add_spend(spend);
+    }
+}
+
+/// The askers of one outcome: each request of a units or combined row, else
+/// the outcome's own judgment.
+fn askers(outcome: &mut RowOutcome) -> Vec<Asker<'_>> {
+    match outcome {
+        RowOutcome::Units(Ok(units)) => units.spends.iter_mut().map(Asker::Unit).collect(),
+        RowOutcome::Combined(combined) => combined
+            .spent
+            .iter_mut()
+            .flat_map(|spent| spent.spends.iter_mut().map(Asker::Unit))
+            .collect(),
+        other => vec![Asker::Judgment(other)],
     }
 }
 

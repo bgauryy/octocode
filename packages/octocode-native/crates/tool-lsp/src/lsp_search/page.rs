@@ -146,6 +146,7 @@ pub(super) async fn execute_page(
             .await?;
             failure::stamp_coverage(&mut row);
             level::stamp(&mut row);
+            level::omit_healthy_receipt(&mut row);
             Ok(row)
         }
         Err(Exit::Failed(failure)) => Err(failure),

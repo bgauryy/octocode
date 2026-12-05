@@ -4,7 +4,7 @@
 use super::Expansion;
 use super::bfs::Walk;
 use super::caller_names::{ClassFacts, name_module_callers};
-use super::compact::{CALLER_PATH, call_items_page, compact_calls};
+use super::compact::{CALLER_PATH, call_items_page, compact_calls, state_call_end_lines};
 use super::importer_recovery::{ImporterRecovery, IncomingRecovery};
 use super::nodes::NodeKeys;
 use super::outcome::{
@@ -106,6 +106,66 @@ async fn hierarchy_roots(
     Ok((roots, expansions))
 }
 
+/// The call hierarchy items of the trait members the anchor implements
+/// ([`crate::lsp_search::through::implemented_members`]): their callers reach
+/// it through `dyn Trait` or a generic bound, which the server lists as
+/// theirs. Also the members the server could not prepare, for the row's
+/// disclosure.
+async fn dispatch_roots(
+    client: &NativeLspClient,
+    sources: &mut SourceCache<'_>,
+    (cancel, snippet_policy): (&dyn CancellationCheck, &SnippetReadPolicy),
+    anchor: Position<'_>,
+) -> Result<(Vec<Value>, Vec<crate::lsp_search::through::Site>), LspFailure> {
+    let site = crate::lsp_search::through::Site {
+        path: crate::lsp_search::scope::canonical(anchor.path),
+        line: anchor.line,
+        character: anchor.character,
+    };
+    let members = crate::lsp_search::through::implemented_members(
+        (client, snippet_policy, cancel),
+        sources,
+        &site,
+    )
+    .await?;
+    let paths = sources.policy();
+    let (mut roots, mut failed) = (Vec::new(), Vec::new());
+    for member in members {
+        let Some(source) = sources.get(&member.path).await else {
+            failed.push(member);
+            continue;
+        };
+        let opened = cancellable(
+            cancel,
+            client.open_document(member.path.clone(), &source.content),
+        )
+        .await?;
+        let prepared = match opened {
+            Ok(_) => {
+                cancellable(
+                    cancel,
+                    client.prepare_call_hierarchy(
+                        member.path.clone(),
+                        member.line,
+                        member.character,
+                    ),
+                )
+                .await?
+            }
+            Err(error) => Err(error),
+        };
+        match prepared {
+            Ok(prepared) => roots.extend(
+                into_items(prepared)
+                    .into_iter()
+                    .filter(|root| item_uri_is_authorized(root, paths)),
+            ),
+            Err(_) => failed.push(member),
+        }
+    }
+    Ok((roots, failed))
+}
+
 /// One hierarchy request: the query, the scope its lexical scans search
 /// (and where the answer's files are recorded), the anchor, importer
 /// recovery for an incoming walk, the characters a page may spend, and the
@@ -148,6 +208,16 @@ pub(in crate::lsp_search) async fn hierarchy(
     } = request;
     let paths = sources.policy();
     let (roots, expansions) = hierarchy_roots(client, query, paths, anchor, cancel).await?;
+    // The callers of the trait members the anchor implements reach it
+    // through them: they are walked beside the anchor's own (each call site
+    // marked `through` once the page is cut).
+    let (dispatched, undispatched) = if lsp_search_query::op(query) == Op::Callers {
+        dispatch_roots(client, sources, (cancel, snippet_policy), anchor).await?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let paths = sources.policy();
+    let walked = roots.iter().cloned().chain(dispatched).collect::<Vec<_>>();
     let depth = lsp_search_query::depth(query).unwrap_or(1);
     let mut items = Vec::new();
     let mut failures = Vec::new();
@@ -158,7 +228,7 @@ pub(in crate::lsp_search) async fn hierarchy(
     let mut class_facts = ClassFacts::default();
     let bounds = super::HierarchyBounds::for_window(budget);
     for &expansion in expansions {
-        let mut walk = Walk::with_bounds(paths, &roots, expansion, depth, bounds);
+        let mut walk = Walk::with_bounds(paths, &walked, expansion, depth, bounds);
         let sent_before = client.documents_sent();
         walk.step(client, cancel).await?;
         let mut derived_items = Vec::new();
@@ -271,6 +341,7 @@ pub(in crate::lsp_search) async fn hierarchy(
                 crate::lsp_search::through::unresolved_warning(unresolved),
             );
         }
+        state_call_end_lines(&mut row, sources, cancel).await;
         compact_calls(&mut row, &items, paths);
         row
     };
@@ -278,6 +349,7 @@ pub(in crate::lsp_search) async fn hierarchy(
         octocode_runtime_base::response::paging::push_warnings(&mut row, [note]);
     }
     test_scope::disclose(&mut row, excluded);
+    crate::lsp_search::through::disclose_undispatched(&mut row, query, &undispatched);
     mark_partial_expansion(&mut row, query, &failures, paths);
     importer_failures.disclose(
         &mut row,

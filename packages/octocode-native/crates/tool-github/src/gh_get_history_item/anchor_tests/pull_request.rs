@@ -673,9 +673,15 @@ async fn a_later_page_reads_its_withheld_patches_and_claims_no_terminal_limit() 
         };
         for path in ["vendor/big.go", "vendor/gone.go"] {
             assert_eq!(limited(path)["patchUnavailable"], "tooLarge", "{out}");
-            assert_eq!(limited(path)["isPartial"], true, "{out}");
             assert!(limited(path).get("terminalLimit").is_none(), "{out}");
         }
+        // The row states the gap once, as its declared reason.
+        assert!(
+            row["partialReasons"]
+                .as_array()
+                .is_some_and(|reasons| reasons.contains(&json!("patchUnavailable"))),
+            "{out}"
+        );
         // A binary file has no source to read: its limit is terminal.
         assert_eq!(limited("assets/logo.png")["terminalLimit"], true, "{out}");
         let reads: Vec<(String, String)> = checks::leads(&out)

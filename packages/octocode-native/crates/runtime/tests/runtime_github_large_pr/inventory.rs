@@ -64,10 +64,15 @@ async fn pr_inventory_carries_the_identity_header_and_its_own_next_steps_only() 
     // On a page that holds the whole inventory.
     let data = run_inventory_of(&server, json_fixture(r#"{"sections": ["files"]}"#), 250).await;
     let row = &data["pullRequests"][0];
-    // A section read keeps what names the PR and the commits code is read at.
-    for kept in ["number", "state", "headCommitSha", "mergeCommitSha"] {
+    // A section read keeps what names the PR and the commits code is read at
+    // (a merged one's state as its `mergedAt`).
+    for kept in ["number", "headCommitSha", "mergeCommitSha"] {
         assert!(row.get(kept).is_some(), "{kept} missing: {row}");
     }
+    assert!(
+        row.get("state").is_some() || row.get("mergedAt").is_some(),
+        "state missing: {row}"
+    );
     // The first page of a file inventory states how many files it lists.
     assert_eq!(row["changedFileCount"], 250, "{row}");
     // The rest of the header is the summary read's.

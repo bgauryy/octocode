@@ -25,7 +25,7 @@ fn a_repeated_name_on_the_line_names_its_alternatives() {
             r#"[
                     {
                         "occurrence": 1,
-                        "foundAtCharacter": 24,
+                        "foundAtColumn": 24,
                         "symbolName": "target.config"
                     }
                 ]"#
@@ -83,7 +83,7 @@ fn a_name_off_its_line_names_the_nearest_line_on_the_other_side() {
             r#"[
                     {
                         "foundAtLine": 1,
-                        "foundAtCharacter": 10,
+                        "foundAtColumn": 10,
                         "lineDeviation": 6
                     }
                 ]"#
@@ -98,7 +98,7 @@ fn a_name_off_its_line_names_the_nearest_line_on_the_other_side() {
             r#"[
                     {
                         "foundAtLine": 10,
-                        "foundAtCharacter": 5,
+                        "foundAtColumn": 5,
                         "lineDeviation": 7
                     }
                 ]"#
@@ -140,12 +140,12 @@ fn a_name_off_its_line_names_every_spelling_the_resolver_chose_among() {
             r#"[
                     {
                         "foundAtLine": 2,
-                        "foundAtCharacter": 4,
+                        "foundAtColumn": 4,
                         "lineDeviation": 3
                     },
                     {
                         "foundAtLine": 20,
-                        "foundAtCharacter": 10,
+                        "foundAtColumn": 10,
                         "lineDeviation": 15
                     }
                 ]"#
@@ -431,6 +431,20 @@ fn a_name_the_file_does_not_declare_is_refused() {
     );
 }
 
+/// A name the file imports, not declares, anchors on its import binding:
+/// the one place the file names what it uses.
+#[test]
+fn an_imported_name_anchors_on_its_import_binding() {
+    let source = "import { helper, run } from './lib';\n\nexport function main() {\n  run();\n}\n";
+    let query: LspSearchQuery = serde_json::from_value(json_fixture(
+        r#"{"operation": "references", "path": "/w/a.ts", "symbolName": "run"}"#,
+    ))
+    .expect("query");
+    let anchor = resolve_anchor(&query, "/w/a.ts", "file:///w/a.ts", Some(source))
+        .expect("the import binding anchors");
+    assert_eq!((anchor.line, anchor.character), (0, 17));
+}
+
 /// An `impl` block names its type and declares nothing: a type with impls
 /// has one declaration.
 #[test]
@@ -662,4 +676,46 @@ fn a_name_path_request_is_rewritten_to_its_member_and_line() {
         .map(u64::from)
         .collect::<Vec<_>>();
     assert_eq!(leads, scales, "{row}");
+}
+
+/// The anchor receipt names a column as every tool does (`column`, one-based
+/// UTF-16, with a role prefix beside `foundAtLine`): no field of it or of its
+/// alternatives is named in LSP characters.
+#[test]
+fn the_anchor_receipt_names_its_columns_as_every_tool_does() {
+    let source = "fn f(target: T) -> L {\n    L { config: target.config.clone() }\n}\n";
+    let mut checked = 0;
+    for (name, line) in [("config", 2), ("target", 2), ("config", 1)] {
+        let query: LspSearchQuery = serde_json::from_value(json!({
+            "operation": "definition",
+            "path": "/w/a.rs",
+            "symbolName": name,
+            "line": line
+        }))
+        .expect("query");
+        let Ok(anchor) = resolve_anchor(&query, "/w/a.rs", "file:///w/a.rs", Some(source)) else {
+            continue;
+        };
+        let Some(symbol) = anchor.resolved_symbol else {
+            continue;
+        };
+        let text = symbol.to_string();
+        assert!(!text.contains("Character"), "{name}@{line}: {symbol}");
+        assert!(
+            symbol["foundAtColumn"]
+                .as_u64()
+                .is_some_and(|column| column >= 1),
+            "{name}@{line}: {symbol}"
+        );
+        for alternative in symbol["alternatives"].as_array().into_iter().flatten() {
+            assert!(
+                alternative["foundAtColumn"]
+                    .as_u64()
+                    .is_some_and(|column| column >= 1),
+                "{symbol}"
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked >= 2, "{checked} receipts checked");
 }

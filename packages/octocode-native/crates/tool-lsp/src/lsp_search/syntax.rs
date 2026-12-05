@@ -290,6 +290,7 @@ impl Request<'_> {
             found,
             self.budget,
             self.security,
+            self.cancel,
         )
         .await)
     }

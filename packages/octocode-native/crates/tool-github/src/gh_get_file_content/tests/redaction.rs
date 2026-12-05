@@ -149,9 +149,16 @@ async fn match_string_runs_on_redacted_text() {
     )
     .await
     .expect("result");
+    // No line of the redacted text holds it: an empty read, whose status
+    // states the absence.
     assert_eq!(
-        result.file.match_not_found,
-        Some(true),
+        result.file.content.status,
+        ReadStatus::Empty,
+        "{:?}",
+        result.file.content
+    );
+    assert_eq!(
+        result.file.match_not_found, None,
         "{:?}",
         result.file.content
     );

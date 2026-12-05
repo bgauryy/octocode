@@ -220,6 +220,15 @@ impl ToolRuntime {
         self.availability.get(tool)
     }
 
+    /// This runtime for a host that ends with its one call (a one-shot CLI
+    /// run): it starts no language server in the background, since the
+    /// process stops every server when it exits.
+    #[must_use]
+    pub fn for_one_call(self) -> Self {
+        octocode_tool_lsp::lsp_search::prewarm::close(&self.lsp_execution_config);
+        self
+    }
+
     /// The resolved language-server settings `lspSearch` discovers with.
     pub fn lsp_execution_config(&self) -> &octocode_tool_lsp::lsp_search::LspExecutionConfig {
         &self.lsp_execution_config
@@ -230,7 +239,7 @@ impl ToolRuntime {
     /// after `initialize`): only under `lsp.prewarm` `all`, its top languages,
     /// and only while `lspSearch` is available. Each start is a whole-project
     /// index, up to gigabytes for a session that may never call `lspSearch`,
-    /// so `targeted` waits for a response that serves an lspSearch call.
+    /// so `targeted` waits for the session's first lspSearch call.
     /// See [`octocode_tool_lsp::lsp_search::prewarm::workspace::schedule_workspace`].
     pub fn prewarm_lsp_workspace(&self, handle: &tokio::runtime::Handle) {
         let starts = match self.config.resolved.lsp.prewarm {

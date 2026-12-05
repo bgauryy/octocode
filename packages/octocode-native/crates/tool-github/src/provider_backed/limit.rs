@@ -184,7 +184,20 @@ async fn a_small_limit_walk_lists_every_row_exactly_once() {
         for page in 0..=case.rows.len() {
             let data = page_data(&server, case.tool, row.clone()).await;
             let label = format!("{} {}: {data}", case.tool, case.route);
-            let rows = data[case.rows_key].as_array().expect(&label);
+            // A repository or history page lists lines: read each back as
+            // its row.
+            let read_back = match case.tool {
+                "ghSearchRepo" => Some(crate::gh_search_repo::lines::rows(&data)),
+                "ghSearchHistory" => Some(crate::gh_search_history::lines::parse::rows(
+                    &data,
+                    case.rows_key,
+                )),
+                _ => None,
+            };
+            let rows = match &read_back {
+                Some(rows) => rows,
+                None => data[case.rows_key].as_array().expect(&label),
+            };
             assert!(
                 rows.len() <= LIMIT || (page > 0 && !case.every_page),
                 "{label}"

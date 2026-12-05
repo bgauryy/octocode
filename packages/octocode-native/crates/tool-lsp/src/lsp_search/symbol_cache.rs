@@ -36,9 +36,8 @@
 //! answer: a hit renders through the live answer's own path and filters, so it
 //! shows exactly what the live answer would.
 //!
-//! Persistent storage only: the runtime gives memory storage, and a run that
-//! keeps local results off disk (`security.credentialFiles: allow`), no
-//! directory, so nothing is read or written.
+//! Persistent storage only: memory storage supplies no directory, so nothing
+//! is read or written.
 use super::*;
 use octocode_engine::search::walk::GlobalIgnore;
 use octocode_lsp::types::LspLanguageServerConfig;
@@ -103,11 +102,13 @@ impl SavedSymbols {
         Some(Arc::unwrap_or_clone(saved.value))
     }
 
-    /// Keep `saved` under `key`; false when nothing was kept.
+    /// Keep `saved` under `key`; false when nothing was kept. The answer
+    /// passes the redaction gate first ([`redacted`]).
     pub(super) fn save(&self, key: &Key, saved: Saved) -> bool {
         let Some(store) = &self.store else {
             return false;
         };
+        let saved = redacted(saved);
         let bytes = octocode_engine::json_size::bytes(&saved).unwrap_or(usize::MAX);
         store
             .put_confirmed(key.0.clone(), saved, bytes, UNUSED_RETENTION)
@@ -124,6 +125,26 @@ pub(super) struct Saved {
     /// answer reached it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) capped_at: Option<(usize, String)>,
+}
+
+/// `saved` with every string the server answered (a symbol's name and
+/// detail, a location, the cap's advice) as a kept leaf shows it
+/// ([`ContentSecurity::sanitize_stored_leaf`](octocode_runtime_base::security::ContentSecurity::sanitize_stored_leaf)):
+/// a secret a server quotes (a constant's initializer in its detail) never
+/// reaches the disk. A hit renders through the live path, whose output gate
+/// would hide the same text, so a reply shows what the live answer shows.
+fn redacted(mut saved: Saved) -> Saved {
+    let security = octocode_runtime_base::security::ContentSecurity::new();
+    let mut judge = |text: &str, _: Option<&str>| {
+        Ok::<_, std::convert::Infallible>(security.sanitize_stored_leaf(text, None))
+    };
+    let _ = octocode_runtime_base::security::sanitize_json(&mut saved.answer, &mut judge);
+    if let Some((_, advice)) = saved.capped_at.as_mut()
+        && let Some(clean) = security.sanitize_stored_leaf(advice, None)
+    {
+        *advice = clean;
+    }
+    saved
 }
 
 /// Whether `row` is a complete answer: not partial, not an error.
@@ -411,6 +432,7 @@ impl Hit<'_, '_> {
                 found,
                 budget,
                 security,
+                cancel,
             )
             .await;
             (row, DEFINITION_SAVED)
@@ -423,6 +445,7 @@ impl Hit<'_, '_> {
                 path: &target.path,
                 root_only: target.root_only,
                 budget,
+                cancel,
             }
             .render(
                 saved.answer,

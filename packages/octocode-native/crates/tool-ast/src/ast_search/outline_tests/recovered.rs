@@ -231,3 +231,28 @@ fn outline_notes_speak_of_declarations_not_graph_facts() {
         "{out}"
     );
 }
+
+/// A directory outline that counts files parsed with syntax errors names
+/// each at its first error line, where its declarations may be missing.
+#[test]
+fn a_directory_count_of_recovered_files_names_each_error_line() {
+    let root = Fixture::new();
+    root.write("a.rs", "fn ok() {}\nfn broken() { let x = ]; }\n");
+    root.write("b.rs", "fn fine() {}\n\nfn worse(: u8) {}\n");
+    let out = run(&root.0, json!({"operation":"symbols","path":root.0})).expect("symbols");
+    let note = out["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| {
+            row["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("parsed with syntax errors"))
+        })
+        .unwrap_or_else(|| panic!("a recovered-parse note: {out}"));
+    let files = note["files"].as_array().expect("files");
+    assert_eq!(files.len(), 2, "{out}");
+    for file in files {
+        assert!(file["line"].as_u64().is_some_and(|line| line >= 2), "{out}");
+    }
+}

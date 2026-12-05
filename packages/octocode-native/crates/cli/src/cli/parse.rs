@@ -188,6 +188,9 @@ where
         }
         Err(error) => {
             let mode = parse_error_mode(&argv);
+            if mode.json && error.kind() == clap::error::ErrorKind::DisplayVersion {
+                return Err(write_json(&super::version_json(package)));
+            }
             let show_raw_help = is_raw_help(&error, mode.json);
             let error = if show_raw_help {
                 help_command(package)

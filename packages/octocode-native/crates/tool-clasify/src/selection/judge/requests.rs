@@ -41,16 +41,7 @@ pub(super) struct Asking<'a> {
     /// file's shared state: each question then shows exactly what the hit's
     /// own request would, and no other hit's lines decide it.
     pub(super) own_windows: bool,
-    /// The question text every unit of a packed request is asked, stated
-    /// once in its state (`questions`), each question naming its entry
-    /// instead of repeating it (clasify's units). The selection judge's
-    /// questions carry their own text, as they always have.
-    pub(super) shared: Option<&'a Value>,
 }
-
-/// The field of a packed request's state that states the shared question
-/// text once ([`Asking::shared`]).
-pub(super) const SHARED_QUESTIONS: &str = "questions";
 
 /// Characters of the windows one request's state holds before the next hit
 /// starts another: at the worst measured 1.3 characters a token, under the
@@ -200,14 +191,18 @@ fn target_label(target: &Value) -> String {
 
 /// What names a unit in its question beside its id: the path (with the
 /// source lines of a chunk), else the title, else the kind of discussion item
-/// and its author. Quoted beside the id, as a hit's text is beside its line.
-/// One line, so a label never carries a state's structure.
-fn unit_identity(state: &Value) -> String {
+/// and its author, else the lines of a part of one text (`lines 120-160`).
+/// Quoted beside the id, as a hit's text is beside its line. One line, so a
+/// label never carries a state's structure.
+pub(super) fn unit_identity(state: &Value) -> String {
     let text = |key: &str| {
         state[key]
             .as_str()
             .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
     };
+    if let (None, None, Some(lines)) = (text("path"), text("title"), text(LINES)) {
+        return format!("{LINES} {lines}");
+    }
     let mut identity = if let Some(path) = text("path") {
         path.to_owned()
     } else if let Some(title) = text("title") {
@@ -233,6 +228,10 @@ fn unit_identity(state: &Value) -> String {
     identity
 }
 
+/// The field of a part of one text that names its lines (`"120-160"`):
+/// the part's identity in its questions ([`unit_identity`]).
+pub(crate) const LINES: &str = "lines";
+
 fn bytes_of(value: &Value) -> usize {
     serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
 }
@@ -242,7 +241,7 @@ fn bytes_of(value: &Value) -> usize {
 const QUESTION_KEY_BYTES: usize = 16;
 
 /// A question's bytes in a request: itself and its key.
-fn question_bytes(question: &Value) -> usize {
+pub(super) fn question_bytes(question: &Value) -> usize {
     bytes_of(question).saturating_add(QUESTION_KEY_BYTES)
 }
 
@@ -267,14 +266,14 @@ struct UnitGroup {
 }
 
 /// A unit's field in the shared state's `units`.
-fn unit_field(id: usize) -> String {
+pub(super) fn unit_field(id: usize) -> String {
     format!("u{id}")
 }
 
 /// `` `units.u3`: <identifying text> `` (or `` `units.u3` ``), the label a
 /// unit's questions carry: the path of its field in the shared state, in
 /// the backticks the provider reads as a reference to that field.
-fn unit_label(id: usize, identity: &str) -> String {
+pub(super) fn unit_label(id: usize, identity: &str) -> String {
     let field = unit_field(id);
     if identity.is_empty() {
         format!("`units.{field}`")
@@ -390,9 +389,6 @@ pub(super) fn pack<'v>(
         } else {
             json!({"path":group.path, "question":asking.hit_scope})
         };
-        if let Some(shared) = asking.shared {
-            state[SHARED_QUESTIONS] = shared.clone();
-        }
         if !lines.is_empty() {
             state["lines"] = json!(lines);
         }
@@ -403,24 +399,16 @@ pub(super) fn pack<'v>(
         });
     };
     // The fixed part of a group's state: its path, question and context.
-    // The shared question text, when stated once, is part of every state.
-    let with_shared = |mut state: Value| {
-        if let Some(shared) = asking.shared {
-            state[SHARED_QUESTIONS] = shared.clone();
-        }
-        state
-    };
     let hit_fixed = |path: &str| {
         let state = if asking.own_windows {
             json!({"question": asking.hit_scope, "lines": "", "context": context})
         } else {
             json!({"path": path, "question": asking.hit_scope, "lines": "", "context": context})
         };
-        bytes_of(&with_shared(state))
+        bytes_of(&state)
     };
-    let unit_fixed = bytes_of(&with_shared(
-        json!({"question": asking.unit_scope, "units": {}, "context": context}),
-    ));
+    let unit_fixed =
+        bytes_of(&json!({"question": asking.unit_scope, "units": {}, "context": context}));
     for (ordinal, state) in units {
         let Some(target) = state.get("target") else {
             let compact = provider_state(state).into_owned();
@@ -544,10 +532,7 @@ fn flush_units(
             units.insert(unit_field(id), unit.state.clone());
             questions.extend((asking.ask)(Some(&unit_label(id, &unit.identity)))?);
         }
-        let mut state = json!({"question": asking.unit_scope, "units": units});
-        if let Some(shared) = asking.shared {
-            state[SHARED_QUESTIONS] = shared.clone();
-        }
+        let state = json!({"question": asking.unit_scope, "units": units});
         Request {
             state: with_context(state, asking.context),
             questions,

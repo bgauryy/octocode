@@ -15,7 +15,7 @@ fn advisory(id: usize, text: usize) -> Value {
         .collect::<Vec<_>>();
     json!({
         "id": format!("GHSA-0000-0000-{id:04}"),
-        "aliases": [format!("CVE-2026-{id:04}")],
+        "cves": [format!("CVE-2026-{id:04}")],
         "database": "OSV",
         "source": format!("https://example.test/advisory-database/github-reviewed/GHSA-0000-0000-{id:04}.json"),
         "severity": "moderate",
@@ -42,7 +42,7 @@ pub(in crate::response) fn details_row() -> Value {
         "upgradeTo": "4.18.1",
         "upgradeNote": "Skipped 4.18.0 (OSV lists GHSA-0000-0000-0009 at it).",
         "sources": [{"source": "osv", "status": "found"},
-            {"source": "github", "status": "found", "readOn": "2026-11-21"}],
+            {"source": "github", "status": "found", "observedAt": "2026-11-21"}],
         "advisories": [advisory(1, 800), advisory(2, 1_200), advisory(3, 570)],
         "latestVersion": "4.18.1",
         "latestPublishedAt": "2026-04-01",
@@ -50,8 +50,8 @@ pub(in crate::response) fn details_row() -> Value {
         "outdated": true,
         "upgradeKind": "minor",
         "repository": {"owner": "demo", "repo": "demo", "stars": 61_327, "forks": 7_342,
-            "archived": false, "fork": false, "defaultBranch": "main", "readOn": "2026-11-21",
-            "pushedAt": "2026-10-01", "license": "NOASSERTION", "provenance": "claimed"},
+            "archived": false, "fork": false, "defaultBranch": "main", "observedAt": "2026-11-21",
+            "pushedAt": "2026-10-01T08:15:00Z", "license": "NOASSERTION", "provenance": "claimed"},
         "warnings": ["GitHub withdrew GHSA-0000-0000-0008 and has not reviewed it, so it is not counted."],
     })
 }
@@ -213,6 +213,86 @@ fn a_later_part_carries_no_emptied_member_it_validates_without() {
                 assert!(
                     crate::contracts::validate_output(tool.as_str(), &output).is_err(),
                     "budget {budget}: a later part carries data.{name} emptied, which it validates without: {part}"
+                );
+            }
+        }
+    }
+    assert!(later > 0, "some budget splits the row");
+}
+
+/// A repository row: no advisory, and a Scorecard whose checks outgrow a
+/// page, so later parts continue `scorecard.checks`.
+fn scorecard_row() -> Value {
+    // Each check keyed by its Scorecard name, as the details view states it.
+    let checks = (0..18)
+        .map(|n| {
+            (
+                format!("Check-{n}"),
+                json!({"score": n % 11,
+                    "reason": format!("check {n} found {} of the practices it looks for in the repository", n * 3),
+                    "details": [format!("Info: practice {n} detected in .github/workflows/ci-{n}.yml")]}),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    json!({
+        "answer": "demo/demo: 61327 stars, last push 2026-10-01, not archived. No published advisory names this repository.",
+        "advisoryCount": 0,
+        "advisories": [],
+        "repository": {"owner": "demo", "repo": "demo", "stars": 61_327, "archived": false},
+        "scorecard": {"score": 6.4, "scoredAt": "2026-11-30", "checks": checks},
+    })
+}
+
+/// Every emptied member (`""`, `[]`, `{}`) of `value` below `at`, by row
+/// pointer, through objects only: an array element's members name it.
+fn emptied_members(value: &Value, at: &str, found: &mut Vec<String>) {
+    let Value::Object(members) = value else {
+        return;
+    };
+    for (name, member) in members {
+        let pointer = format!("{at}/{}", crate::json_pointer::escape(name));
+        let empty = match member {
+            Value::String(text) => text.is_empty(),
+            Value::Array(items) => items.is_empty(),
+            Value::Object(fields) => fields.is_empty(),
+            _ => false,
+        };
+        if empty {
+            found.push(pointer);
+        } else {
+            emptied_members(member, &pointer, found);
+        }
+    }
+}
+
+/// The emptied-placeholder rule holds below `data` too: a part that
+/// continues `scorecard.checks` carries no `scoredAt: ""` (or `advisories:
+/// []`) it validates without, and the parts join back to the row.
+#[test]
+fn a_scorecard_tail_part_carries_no_emptied_member_it_validates_without() {
+    let tool = ToolId::SecurityCheck;
+    let data = scorecard_row();
+    let mut later = 0;
+    for budget in (500..=2_000).step_by(100) {
+        let (parts, joined) = walk_and_join(tool, &data, budget);
+        assert_joins_to(&joined, &data, &format!("budget {budget}"));
+        for part in parts.iter().skip(1) {
+            later += 1;
+            let mut found = Vec::new();
+            emptied_members(&part["data"], "", &mut found);
+            for pointer in found {
+                let (holder, name) = pointer.rsplit_once('/').expect("a member");
+                let mut without = part.clone();
+                without
+                    .pointer_mut(&format!("/data{holder}"))
+                    .and_then(Value::as_object_mut)
+                    .expect("its holder")
+                    .shift_remove(&crate::json_pointer::unescape(name));
+                let mut output = crate::test_support::published(tool, &without["data"]);
+                output["results"][0]["rowPart"] = without["rowPart"].clone();
+                assert!(
+                    crate::contracts::validate_output(tool.as_str(), &output).is_err(),
+                    "budget {budget}: a later part carries data{pointer} emptied, which it validates without: {part}"
                 );
             }
         }
