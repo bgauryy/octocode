@@ -23,8 +23,7 @@ function parseJson(text) {
 
 /**
  * The file a `.bin`/global shim runs: the bin the installed `octocode-mcp`
- * package declares (its postinstall may have made it the native binary), not
- * another package's bin.
+ * package declares, not another package's bin.
  */
 function shimTarget(bin, pkgDir) {
   const declared = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')).bin;

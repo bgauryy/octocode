@@ -37,7 +37,7 @@ The launcher, plugins and the VS Code extension are thin adapters with no tool l
 |---|---|---|
 | `packages/octocode-native` | `@octocodeai/octocode-native` (private) | Rust engine and the `octocode-mcp` binary (CLI + stdio MCP server); platform binaries ship under `npm/<platform>` |
 | `packages/octocode-graph` | `@octocodeai/octocode-graph` | Graph MCP, CLI, tool functions and graph skill to build, query and serve stitched repository graphs. Runs the shared engine through `@octocodeai/octocode-mcp/native`. |
-| `packages/octocode-mcp` | `@octocodeai/octocode-mcp` | The one launcher (installs the `octocode-mcp` command): forwards arguments and stdio to the native binary (bare on a pipe: the MCP server; `octocode-mcp <command>`: the CLI); its postinstall makes the bin the binary; bundles the public skills and docs |
+| `packages/octocode-mcp` | `@octocodeai/octocode-mcp` | The one launcher (installs the `octocode-mcp` command): forwards arguments and stdio to the native binary (bare on a pipe: the MCP server; `octocode-mcp <command>`: the CLI); no install script; bundles the public skills and docs |
 | `packages/octocode-config` | `@octocodeai/config` (private) | The only tool-contract generator; config loading (home, `.env`, `.octocoderc`) |
 | `../octocode-mcp-host/packages/octocode-core` | `@octocodeai/octocode-core` | Sibling repo: owns every agent-facing sentence and schema (tools, instructions, limits) |
 | `packages/octocode-vscode` | `octocode-mcp-vscode` | VS Code extension: GitHub sign-in, token sync, MCP install; runs no tools |

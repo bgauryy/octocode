@@ -33,5 +33,5 @@ Not user settings and never read from `.octocoderc` (user settings: `<repo>/docs
 
 | Variable | Read by | Effect |
 |---|---|---|
-| `OCTOCODE_NATIVE_BIN` | `octocode-mcp` launcher | Absolute path to a native binary used instead of the platform package, honored only with `NODE_ENV` `development` or `test`. An installed `octocode-mcp` whose postinstall made its bin the native binary never reads it: run `node <package>/dist/index.js` |
+| `OCTOCODE_NATIVE_BIN` | `octocode-mcp` launcher | Absolute path to a native binary used instead of the platform package, honored only with `NODE_ENV` `development` or `test`. |
 | `XDG_CONFIG_HOME` | native `octocode-mcp install` (Linux) | Locates IDE config directories (default `~/.config`); never moves the Octocode home |

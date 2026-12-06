@@ -49,10 +49,10 @@ On Linux the launcher picks the musl package when `/usr/bin/ldd` names musl and
 the glibc one when it carries the GNU C Library header; only an `ldd` that names
 neither falls back to Node's glibc report and `ldd --version`.
 
-An installed `octocode-mcp` command is already the binary when its postinstall ran
-([launcher architecture](../octocode-mcp/ARCHITECTURE.md#the-installed-bin)). Other
-scripts that call the binary many times can skip the launcher's Node startup by
-running the binary it would start: `resolveNativeBinaryPath()` from
+An installed `octocode-mcp` command is the Node launcher
+([launcher architecture](../octocode-mcp/ARCHITECTURE.md#the-installed-bin)).
+Scripts that call the binary many times can skip its Node startup by running the
+binary it would start: `resolveNativeBinaryPath()` from
 `bin/resolve-binary.cjs` is the launcher's own resolver and returns that path
 (it throws when the platform package is missing; the launcher then downloads
 it). Keep the launcher when `OCTOCODE_NATIVE_BIN` is set, since it applies that

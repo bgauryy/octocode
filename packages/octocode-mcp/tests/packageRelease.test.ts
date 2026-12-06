@@ -19,7 +19,7 @@ interface PackageManifest {
   main?: unknown;
   files: string[];
   exports: Record<string, string>;
-  scripts: { prepack: string; postinstall: string };
+  scripts: { prepack: string; postinstall?: string };
   dependencies: Record<string, string>;
   optionalDependencies: Record<string, string>;
 }
@@ -117,7 +117,6 @@ describe('published launcher package', () => {
       packageJson.bin,
       packageJson.exports['./native']!,
       dxt.server.entry_point,
-      'dist/install.js',
     ];
     const dir = mkdtempSync(resolve(tmpdir(), 'mcp-prepack-'));
     try {
@@ -160,11 +159,10 @@ describe('published launcher package', () => {
     // A string bin installs the command under the package name, without its scope.
     expect(packageJson.bin).toBe('./out/octocode-mcp');
     expect(packageJson.main).toBeUndefined();
-    expect(packageJson.scripts.postinstall).toBe(
-      'node scripts/postinstall.mjs'
-    );
-    // The postinstall may replace the bin with the native binary; the desktop
-    // extension runs the Node entry with node, so the two are different files.
+    // No install script: a package manager that blocks scripts changes nothing.
+    expect(packageJson.scripts.postinstall).toBeUndefined();
+    // The desktop extension runs the Node entry with node; the bin is a
+    // different file.
     expect(dxt.server.entry_point).toBe('dist/index.js');
     expect(dxt.server.mcp_config.args).toEqual(['${__dirname}/dist/index.js']);
     expect(packageJson.bin).not.toContain(dxt.server.entry_point);
@@ -172,8 +170,6 @@ describe('published launcher package', () => {
       'out/octocode-mcp',
       dxt.server.entry_point,
       'dist/native.js',
-      'dist/install.js',
-      'scripts/postinstall.mjs',
     ]) {
       expect(packageJson.files, entry).toContain(entry);
     }

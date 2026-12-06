@@ -1,7 +1,6 @@
 // Bundles the launcher (dist/index.js), which starts the native binary as the
-// MCP server or the CLI, the `./native` export (dist/native.js) and the
-// postinstall installer (dist/install.js); writes the bin stub
-// (out/octocode-mcp) that starts the launcher; stages the public skills the
+// MCP server or the CLI and the `./native` export (dist/native.js); writes the
+// bin stub (out/octocode-mcp) that starts the launcher; stages the public skills the
 // package ships.
 import * as esbuild from 'esbuild';
 import { chmodSync, copyFileSync, mkdirSync, readFileSync } from 'node:fs';
@@ -32,7 +31,6 @@ const bundles = await Promise.all(
   [
     ['src/index.ts', launcher],
     ['src/native.ts', pkg.exports['./native']],
-    ['src/install.ts', 'dist/install.js'],
   ].map(([entry, outfile]) =>
     esbuild.build({
       ...launcherBuildOptions(pkg),
@@ -48,7 +46,7 @@ assertDeclaredRuntimeImports({
   label: `${pkg.name} bundle`,
 });
 chmodSync(launcher, 0o755);
-// The bin: a stub that imports the launcher, until postinstall replaces it.
+// The bin: a stub that imports the launcher.
 mkdirSync(dirname(pkg.bin), { recursive: true });
 copyFileSync('src/bin.mjs', pkg.bin);
 chmodSync(pkg.bin, 0o755);

@@ -66,7 +66,6 @@ const BUILD_OUTPUTS = {
   'packages/octocode-mcp': [
     'dist/index.js',
     'dist/native.js',
-    'dist/install.js',
     'out/octocode-mcp',
   ],
   'packages/octocode-graph': ['dist/index.js', 'dist/cli.js', 'dist/mcp.js'],

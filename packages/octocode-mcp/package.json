@@ -26,10 +26,8 @@
   "files": [
     "dist/index.js",
     "dist/native.js",
-    "dist/install.js",
     "dist/docs/**",
     "out/octocode-mcp",
-    "scripts/postinstall.mjs",
     "scripts/check-entrypoints.mjs",
     "skills/**",
     "assets/logo.png",
@@ -87,7 +85,6 @@
     "lint": "yarn lint:own && yarn lint:oxlint",
     "lint:own": "yarn check:manifest && prettier --check src tests",
     "lint:oxlint": "yarn run -T oxlint -c ../../.oxlintrc.json .",
-    "postinstall": "node scripts/postinstall.mjs",
     "prepack": "node scripts/check-entrypoints.mjs && node ../../skills-dev/octocode-dev/scripts/package-build.mjs stage dist",
     "test": "node ../../scripts/test-tmp.mjs vitest run",
     "test:coverage": "node ../../scripts/test-tmp.mjs vitest run --coverage",

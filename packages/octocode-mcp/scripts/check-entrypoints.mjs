@@ -1,6 +1,5 @@
 // npm otherwise accepts an incomplete build and silently omits a missing entry:
-// the bin stub, the `./native` export, the desktop extension's Node entry and
-// the installer the postinstall runs.
+// the bin stub, the `./native` export and the desktop extension's Node entry.
 import { readFileSync, statSync } from 'node:fs';
 import manifest from '../package.json' with { type: 'json' };
 import extension from '../manifest.json' with { type: 'json' };
@@ -10,7 +9,6 @@ const entries = [
   manifest.bin,
   manifest.exports['./native'],
   extension.server.entry_point,
-  'dist/install.js',
 ];
 const missing = entries.filter(
   entry => !statSync(new URL(entry, root), { throwIfNoEntry: false })?.isFile()
