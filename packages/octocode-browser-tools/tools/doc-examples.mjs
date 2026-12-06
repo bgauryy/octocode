@@ -231,7 +231,7 @@ export async function validateExample(example) {
       if (words[0] === '-y') words = words.slice(1);
     }
     const executable = words.shift();
-    if (executable === 'octocode-mcp') {
+    if (['octocode-mcp', '@octocodeai/octocode-mcp'].includes(executable)) {
       const [name, input, ...rest] = words;
       if (rest.length || !input)
         throw Error('Native examples need a tool and one JSON input');

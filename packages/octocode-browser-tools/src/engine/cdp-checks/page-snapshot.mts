@@ -10,6 +10,7 @@ import { fileURLToPath } from 'url';
 import { waitForPageReady } from '../dom-actionability.mjs';
 import { collectRefs, clip, flat } from '../ax-snapshot.mjs';
 import { errorMessage } from '../error-message.mjs';
+import { FIND_CONTEXT, findRows, parseFind } from './snapshot-find.mjs';
 import { formatWebMcpLine, probeWebMcpOnce } from './webmcp-observer.mjs';
 import type { CheckSession } from '../cdp-runner-session.mjs';
 import type { RefUnit } from './dom-types.mjs';
@@ -40,6 +41,7 @@ type SavedRef = Pick<RefUnit, 'backendDOMNodeId' | 'role' | 'name'> & {
 //   SNAPSHOT_URLS      1 appends link targets (→ /path)
 //   SNAPSHOT_CLICKABLE 0 skips cursor:pointer/onclick detection (one DOMSnapshot call)
 //   SNAPSHOT_TEXT      print the first N chars (max 4000) of document/root text; full text -> page-text.txt
+//   SNAPSHOT_FIND      text (case-insensitive) or /regex/flags: print only matches, each under its path
 //   SNAPSHOT_STDOUT    summary keeps refs on disk
 //   SNAPSHOT_DEPTH     max AX tree depth (default unlimited)
 
@@ -59,6 +61,7 @@ function readConfig(env: Env) {
     CONTEXT: env.SNAPSHOT_CONTEXT !== '0',
     URLS: env.SNAPSHOT_URLS === '1',
     CLICKABLE: env.SNAPSHOT_CLICKABLE !== '0',
+    FIND: env.SNAPSHOT_FIND ?? '',
     SUMMARY: env.SNAPSHOT_STDOUT === 'summary',
     TEXT_CHARS: Math.max(0, Math.min(4000, int('SNAPSHOT_TEXT', 0) || 0)),
   };
@@ -189,9 +192,13 @@ export async function run(cdp: CheckSession, env: Env = process.env) {
     CONTEXT,
     URLS,
     CLICKABLE,
+    FIND,
     SUMMARY,
     TEXT_CHARS,
   } = readConfig(env);
+  if (FIND && OUTLINE)
+    throw new Error('SNAPSHOT_FIND and SNAPSHOT_OUTLINE cannot be combined');
+  const matcher = FIND ? parseFind(FIND) : null;
   const ready = await waitForPageReady(
     cdp,
     Number(env.SNAPSHOT_WAIT_MS || 8000),
@@ -211,12 +218,16 @@ export async function run(cdp: CheckSession, env: Env = process.env) {
     ? (await cdp.send('Page.getLayoutMetrics')).cssVisualViewport
     : null;
   const selectedRootBackendId = ROOT ? await rootBackendId(cdp, ROOT) : null;
-  const { useful, regions, totalNodes, findings } = await collectRefs(cdp, {
-    rootBackendId: selectedRootBackendId,
-    viewport,
-    clickable: CLICKABLE,
-    depth: DEPTH,
-  });
+  const { useful, texts, regions, totalNodes, findings } = await collectRefs(
+    cdp,
+    {
+      texts: Boolean(matcher),
+      rootBackendId: selectedRootBackendId,
+      viewport,
+      clickable: CLICKABLE,
+      depth: DEPTH,
+    }
+  );
   for (const f of findings) console.log(`[FINDING] ${f}`);
 
   const refs: Record<string, SavedRef> = {};
@@ -237,9 +248,13 @@ export async function run(cdp: CheckSession, env: Env = process.env) {
     };
   });
 
-  const pages = Math.max(1, Math.ceil(useful.length / MAX_REFS));
+  const findAll = matcher ? findRows(matcher, useful, texts, regions) : [];
+  const pages = Math.max(
+    1,
+    Math.ceil((matcher ? findAll.length : useful.length) / MAX_REFS)
+  );
   const first = (PAGE - 1) * MAX_REFS;
-  const shown = useful.slice(first, first + MAX_REFS);
+  const shown = matcher ? [] : useful.slice(first, first + MAX_REFS);
 
   const artifactPath = join(cdp.outputDir, 'page-snapshot.json');
   const snapshot: Record<string, unknown> = {
@@ -249,6 +264,9 @@ export async function run(cdp: CheckSession, env: Env = process.env) {
     viewport: VIEWPORT,
     refs,
     regions: regionRefs,
+    ...(matcher
+      ? { find: { query: FIND, total: findAll.length, rows: findAll } }
+      : {}),
     coverage: { totalAxNodes: totalNodes, findings },
   };
   const continuation = (view: string) =>
@@ -266,6 +284,7 @@ export async function run(cdp: CheckSession, env: Env = process.env) {
         view,
       ],
     });
+  const findNext = () => continuation('find');
   recordTargetSnapshot(cdp, {
     type: 'page-snapshot',
     targetUrl: cdp.targetInfo.url,
@@ -288,14 +307,18 @@ export async function run(cdp: CheckSession, env: Env = process.env) {
   console.log(
     `[PAGE] "${clip(titleText, 120)}" ${cdp.targetInfo.url}${ROOT ? ` root=${ROOT}` : ''}${VIEWPORT ? ' viewport' : ''}`
   );
-  const span =
-    shown.length && !OUTLINE
+  const foundHere = matcher ? findAll.slice(first, first + MAX_REFS).length : 0;
+  const span = matcher
+    ? foundHere
+      ? ` showing=m${first + 1}-m${first + foundHere}`
+      : ' showing=none'
+    : shown.length && !OUTLINE
       ? ` showing=e${first + 1}-e${first + shown.length}`
       : '';
   console.log(
-    `[METRIC] SNAPSHOT refs=${useful.length}${span}${OUTLINE ? '' : ` page=${PAGE}/${pages}`} totalAxNodes=${totalNodes}`
+    `[METRIC] SNAPSHOT refs=${useful.length}${span}${OUTLINE ? '' : ` page=${PAGE}/${pages}`}${matcher ? ` matches=${findAll.length}` : ''} totalAxNodes=${totalNodes}`
   );
-  if (!OUTLINE && pages > 1 && regions.length > 0) {
+  if (!OUTLINE && !matcher && pages > 1 && regions.length > 0) {
     const regionSummary = regions
       .slice(0, 6)
       .map(
@@ -318,7 +341,7 @@ export async function run(cdp: CheckSession, env: Env = process.env) {
       `[METRIC] SNAPSHOT_OUTLINE ${regionSummary}${mainControls} (narrow with options: {"SNAPSHOT_ROOT":"main"})\n`
     );
   }
-  if (!ROOT && PAGE === 1) {
+  if (!ROOT && PAGE === 1 && !matcher) {
     const probed = await probeWebMcpOnce(cdp);
     if (probed.summaries.length > 0) {
       snapshot.webmcpTools = probed.summaries;
@@ -359,6 +382,32 @@ export async function run(cdp: CheckSession, env: Env = process.env) {
     console.log(
       '[REASON] Narrow with SNAPSHOT_ROOT=rN (or a CSS selector), or page with SNAPSHOT_PAGE.'
     );
+  } else if (matcher) {
+    console.log(
+      `[SNAPSHOT] [FIND] ${matcher.label}: ${findAll.length} match${findAll.length === 1 ? '' : 'es'} in ${useful.length} refs and ${texts.length} loose text nodes (role, name, static text); page ${PAGE}/${pages}; ${FIND_CONTEXT} item before and after each; refs are those of the full snapshot`
+    );
+    if (!findAll.length)
+      console.log(
+        `[SNAPSHOT] [FIND] Nothing matched${ROOT ? ` under root ${ROOT}` : ''}${VIEWPORT ? ' in the viewport' : ''}; try a shorter or broader term, a /regex/i, or drop SNAPSHOT_ROOT and SNAPSHOT_VIEWPORT.`
+      );
+    else if (SUMMARY)
+      console.log(
+        '[SNAPSHOT] [FIND] SNAPSHOT_STDOUT=summary: matches stay on disk.'
+      );
+    else {
+      const page = findAll.slice(first, first + MAX_REFS);
+      if (!page.length)
+        console.log(
+          `[SNAPSHOT] [FIND] Page ${PAGE} is past the last page (${pages}).`
+        );
+      page.forEach((row, i) => {
+        console.log(
+          `[SNAPSHOT] [FIND] match ${first + i + 1}/${findAll.length}`
+        );
+        for (const line of row.lines) console.log(`[SNAPSHOT] ${line}`);
+      });
+      if (PAGE < pages) console.log(`[NEXT] ${findNext()}`);
+    }
   } else if (!SUMMARY) {
     const extra = CONTEXT || URLS ? await enrich(cdp, shown) : [];
     const namesByGroup = new Map<number, string[]>();

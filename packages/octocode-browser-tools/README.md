@@ -1,6 +1,6 @@
 # @octocodeai/octocode-browser-tools
 
-**Chrome MCP and CLI built for AI agents.** Connects Claude Code, Cursor, Codex, Gemini, Windsurf, or your terminal to Chrome over the [Chrome DevTools Protocol (CDP)](https://chromedevtools.github.io/devtools-protocol/) with one unified 15-tool surface (`5,208` `tools/list` tokens, zero presets): batched `run` plans, `wait`, **WebMCP**, 41 `flow`s, 29 DevTools `check` recipes, pure-MCP `query` pagination, ECMA-426 source maps, 59-domain live CDP, and **`Octocode🐙`** personal-Chrome isolation.
+**Chrome MCP and CLI built for AI agents.** Connects Claude Code, Cursor, Codex, Gemini, Windsurf, or your terminal to Chrome over the [Chrome DevTools Protocol (CDP)](https://chromedevtools.github.io/devtools-protocol/) with one unified 15-tool surface (`5,208` `tools/list` tokens, zero presets): batched `run` plans, `wait`, **WebMCP**, 46 `flow`s, 29 DevTools `check` recipes, pure-MCP `query` pagination, ECMA-426 source maps, 59-domain live CDP, and **`Octocode🐙`** personal-Chrome isolation.
 
 [Built for agents](#chrome-mcp-built-for-agents) · [Quick start](#quick-start) · [Benchmarks](#benchmarks) · [CDP](#full-chrome-devtools-protocol-cdp-support) · [WebMCP](#webmcp-and-web-agent-discovery) · [Features](#complete-feature-matrix) · [Modes](#how-a-session-works) · [15 tools](#unified-15-tool-surface) · [Skill](#agent-skill) · [Checks](#browser-checks)
 
@@ -89,7 +89,7 @@ Fresh `open` launches enable `--enable-features=WebMCP`, surfacing tools from th
 | Area | Capabilities | Guide |
 | --- | --- | --- |
 | **`run` plans & `wait`** | 16 ops (`goto`, `history`, `reload`, `act` incl. `rightclick`/`holdMs`/`upload`/`drag`, `wait`, `extract`, `webmcp`, `evaluate`, `cdp`, `protocol`, `listen`, `waitEvent`, `readStream`, `snapshot`, `screenshot`, `pdf`), inline/OOPIF `frame`s, prerender rebinding. | [Browser plans](docs/browser-execution.md) · [Recovery](docs/recovery.md) |
-| **41 `flow`s & 29 `check`s** | `paginate-list`, `virtual-clock`, touch/IME/drop gestures, `dev-check`, ECMA-426 `source-map`, JS/CSS `coverage`, `trace-capture`, `heap-snapshot`, `<= 8,000 px` `page-screenshot`, pierced `page-html`. | [Flows](docs/flows.md) · [Checks](docs/cdp-checks.md) · [Source maps](docs/scripts-and-sourcemaps.md) |
+| **46 `flow`s & 29 `check`s** | `paginate-list`, `virtual-clock`, touch/IME/drop gestures, `dev-check`, ECMA-426 `source-map`, JS/CSS `coverage`, `trace-capture`, `heap-snapshot`, `<= 8,000 px` `page-screenshot`, pierced `page-html`. | [Flows](docs/flows.md) · [Checks](docs/cdp-checks.md) · [Source maps](docs/scripts-and-sourcemaps.md) |
 | **Network, storage & `query`** | Redacted `observe.network`, `routeFromHar`, WS/SSE `network-events`, `storage-dump`, `downloads`, domain-confirmed `cookies`, SHA-256-pinned `query` row and byte/UTF-16 windows. | [Storage & network](docs/storage-and-network.md) · [Evidence](docs/evidence-files.md) |
 | **Isolation, stealth & proxy** | Headless default, purple **`Octocode🐙`** tab isolation, private `BrowserContext`s, `allowOrigins`, `emulation`, opt-in `stealth`, token-gated `proxy`, `node --permission` warm workers. | [Tabs & policy](docs/tabs-and-policy.md) · [Launch & stealth](docs/launch-stealth.md) · [Proxy](docs/cdp-proxy.md) |
 
@@ -116,7 +116,7 @@ the isolated browsers it launched when it shuts down. Explicit `cleanup` works i
 | Family | Tools | Purpose |
 | --- | --- | --- |
 | **Browser & tabs** | `open`, `tabs`, `cleanup` | Launch/attach isolated or `defaultBrowser` Chrome, manage tab groups, stop/prune session resources. |
-| **Wait, plans & flows** | `wait`, `run`, `flow` | Timer or browser `wait`, 16-op `run` plans, and 41 parametrized `flow`s. |
+| **Wait, plans & flows** | `wait`, `run`, `flow` | Timer or browser `wait`, 16-op `run` plans, and 46 parametrized `flow`s. |
 | **DevTools & CDP** | `check`, `cdp`, `protocol`, `schema` | 29 `check` recipes, single `cdp` calls, live `protocol` reflection, and `schema` (inputs + 19 `topic` guides). |
 | **Evidence & sessions** | `query`, `session`, `proxy`, `script`, `helper` | Lossless `query` pagination, `.octocode/browser/<id>` `session`s, loopback `proxy`, consent-gated `script`, offline `helper`s. |
 

@@ -5,8 +5,9 @@ import manifest from '../package.json' with { type: 'json' };
 import extension from '../manifest.json' with { type: 'json' };
 
 const root = new URL('../', import.meta.url);
+const [bin] = Object.values(manifest.bin);
 const entries = [
-  manifest.bin,
+  bin,
   manifest.exports['./native'],
   extension.server.entry_point,
 ];
@@ -18,9 +19,9 @@ if (missing.length) {
     `Build octocode-mcp before packing: missing ${missing.join(', ')}`
   );
 }
-const binContent = readFileSync(new URL(manifest.bin, root), 'utf8');
+const binContent = readFileSync(new URL(bin, root), 'utf8');
 if (!binContent.startsWith('#!/usr/bin/env node')) {
   throw new Error(
-    `Refusing to pack ${manifest.bin}: expected Node launcher stub starting with #!/usr/bin/env node`
+    `Refusing to pack ${bin}: expected Node launcher stub starting with #!/usr/bin/env node`
   );
 }

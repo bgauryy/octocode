@@ -72,7 +72,7 @@ The skill ships no standalone scripts; it drives the package MCP tools and CLI (
 | Tool | Purpose |
 | --- | --- |
 | `open`, `tabs`, `cleanup` | Launch/reuse Chrome, list tabs or manage isolated tab groups, and stop/prune session resources. |
-| `wait`, `run`, `flow` | Timer or DOM/JS/`networkIdle` `wait`, 16-op `run` plans, and 41 parametrized `flow`s (`paginate-list`, `virtual-clock`, gestures). |
+| `wait`, `run`, `flow` | Timer or DOM/JS/`networkIdle` `wait`, 16-op `run` plans, and 46 parametrized `flow`s (`paginate-list`, `virtual-clock`, gestures). |
 | `check`, `cdp`, `protocol`, `schema` | 29 DevTools `check` recipes (`dev-check`, `coverage`, `source-map`, `storage-dump`, `trace-capture`), single `cdp` calls, live `protocol` reflection, and `schema` (inputs + 19 `topic` guides). |
 | `query`, `session`, `proxy`, `script`, `helper` | Lossless `query` pagination, durable `session`s, token-protected `proxy`, consent-gated `script`, and offline saved-evidence `helper`s. |
 

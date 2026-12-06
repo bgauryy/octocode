@@ -207,7 +207,11 @@ export async function runStep(
   ctx: DomContext
 ): Promise<LocatedStep> {
   const deadlineAt = waitEndsAt(ctx.cfg, Date.now());
-  const { label, details, objectId } = await locateWhenReady(cdp, step, ctx);
+  const { label, details, objectId, remember } = await locateWhenReady(
+    cdp,
+    step,
+    ctx
+  );
   if (details.pending)
     await actPending(cdp, step, details, {
       objectId,
@@ -231,5 +235,5 @@ export async function runStep(
     });
     details.events = traced.result?.value || [];
   }
-  return { label, details, objectId };
+  return { label, details, objectId, remember };
 }

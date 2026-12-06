@@ -88,6 +88,8 @@ const indexedDbDump: FlowDefinition = {
           securityOrigin: '{{origin}}',
           databaseName: ref(2, '/databaseNames/0'),
         },
+        // No database: the listing is the whole answer.
+        optional: 'break',
         save: 'idb-database.json',
       },
       {
@@ -110,7 +112,7 @@ const indexedDbDump: FlowDefinition = {
   },
   expects: [
     'saved/idb-databases.json lists the database names, saved/idb-database.json its object stores and indexes, saved/idb-data.json one page of records (hasMore tells whether more exist); only the first database and first store are read, splice more steps for others',
-    'An origin without a database fails the later steps; the values are raw site data and may hold secrets',
+    'An origin without a database ends after saved/idb-databases.json (an empty databaseNames); the values are raw site data and may hold secrets',
     FRAGMENT,
   ],
 };
@@ -144,13 +146,15 @@ const cacheStorageDump: FlowDefinition = {
           skipCount: 0,
           pageSize: '{{pageSize}}',
         },
+        // No cache: the listing is the whole answer.
+        optional: 'break',
         save: 'cache-entries.json',
       },
     ],
   },
   expects: [
     'saved/cache-names.json lists the caches, saved/cache-entries.json one page of entries (request URL, status, headers) of the first cache; returnCount is the cache total',
-    'An origin without a cache fails the second step',
+    'An origin without a cache ends after saved/cache-names.json (an empty caches list)',
     FRAGMENT,
   ],
 };

@@ -15,6 +15,8 @@ export type RawStep = {
   holdMs?: number;
   toRef?: string;
   toSelector?: string;
+  /** Label under which the element's locator is remembered (see action-cache). */
+  cache?: string;
 };
 
 /** Run options; each one wins over its DOM_* environment variable. */
@@ -65,6 +67,7 @@ export type DomStep = {
   holdMs?: number;
   toRef: string;
   toSelector: string;
+  cache?: string;
   index: number;
 };
 
@@ -122,6 +125,8 @@ export type StepDetails = {
   outcomeUncertain?: boolean;
   events?: { trusted?: boolean; [key: string]: unknown }[];
   chooserFiles?: string;
+  /** A cached step found its element through the remembered locator, not its own target. */
+  healed?: { cache: string; via: 'selector' | 'role+name' };
   [key: string]: unknown;
 };
 
@@ -129,6 +134,17 @@ export type LocatedStep = {
   label: string;
   details: StepDetails;
   objectId: string | null;
+  /** The element's locator as it is remembered for a cached step (read before the action). */
+  remember?: RememberedLocator;
+};
+
+/** What a cached step stores about the element it used, and the origin it was found on. */
+export type RememberedLocator = {
+  origin: string;
+  selector: string;
+  role: string;
+  name: string;
+  tag: string;
 };
 
 /** What an action caused outside its element. */

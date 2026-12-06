@@ -6,7 +6,7 @@ A flow is a reusable `run` plan with `{{param}}` placeholders, optional finite `
 
 | Call | Behavior |
 | --- | --- |
-| `flow list` | Returns `{areas, total, returned, invalid, catalog}` with whole descriptions. Follow `next.flows` (`query` on `catalog` `/flows`) for remaining rows and `next.invalid` for unreadable workspace files. `source` appears on workspace flows; built-ins omit it. |
+| `flow list` | Returns `{areas, more, total, returned, invalid, catalog}`: whole descriptions for the first rows (input flows first) and, in `more`, the names of every other flow by area, so one call names the whole catalog. Follow `next.flows` (`query` on `catalog` `/flows`) for remaining rows and `next.invalid` for unreadable workspace files. `source` appears on workspace flows; built-ins omit it. |
 | `flow show <name> [--params JSON]` | Read-only definition `{name, description, area, sensitive, source, params, expects, valid, missing, spliceable, plan}`. `valid` is `true` only when no required param (or `acknowledge` on `sensitive` flows) is missing and the expanded `plan` passes full validation. Secret values render as `[secret:name]`. |
 | `flow run <name> --params JSON` | Validates params and the expanded plan before connecting, executes the plan, scrubs secret values from saved files and output, and appends `[FLOW] {"flow","expects"}`. |
 | `flow save <name> --plan file\|-` | Saves a plan template to `<workspace>/.octocode/octocode-browser-tools/flows/<name>.json` (mode `0600`). Refuses built-in collisions or overwriting an existing file. |
@@ -33,7 +33,7 @@ Filter the saved catalog directly with `query`:
 - **Optional pruning**: Standalone optional placeholders inside `params` (or steps whose placeholders are all absent) are dropped cleanly (`url` omitted skips `goto`), and `$step` references rebase automatically. Half-supplied paired steps (`field2Label` without `field2Value`) fail before connecting.
 - **Repetition**: `repeat: {param, offset?, steps}` appends `steps` `params[param] + offset` times (`paginate-list` uses `maxPages`).
 - **Sensitive flows & secrets**: `sensitive: true` requires `acknowledge: true`. Parameters marked `secret: true` (inferred automatically on `flow save` for names matching `pass`, `secret`, `token`, `api key`, `credential`) have no default and are scrubbed (`raw`, JSON-escaped, URL-encoded → `[REDACTED]`) across the run folder, stdout, and stderr.
-- **Plan fragments**: Connection-scoped overrides (`Emulation.*`, `Fetch.*`, permissions) end when the run closes. Use `flow show` to copy `plan.steps` and `plan.observe.afterMs` into a larger `run` plan; offset any `{"$step": N, "pointer": "..."}` references by the number of preceding steps (`pointer` addresses the raw CDP result directly, such as `/root/nodeId`).
+- **Plan fragments**: Connection-scoped overrides (`Emulation.*`, `Fetch.*`, permissions) end when the run closes. Virtual time is the exception: it stays on the tab until the tab closes. Given `url`, `virtual-clock` opens it in a tab of its own and closes it after the run (refusing a tab selector); without `url` it advances the selected tab, which keeps its page state and its paused clock. Every run that calls `Emulation.setVirtualTimePolicy` gets a `[NOTE]` saying so. Use `flow show` to copy `plan.steps` and `plan.observe.afterMs` into a larger `run` plan; offset any `{"$step": N, "pointer": "..."}` references by the number of preceding steps (`pointer` addresses the raw CDP result directly, such as `/root/nodeId`).
 
 | Validation feedback | Fix |
 | --- | --- |
@@ -41,14 +41,14 @@ Filter the saved catalog directly with `query`:
 | `Unknown param` or type/bound/enum/pattern error | Match `params` types (`string \| number \| boolean`, `min`, `max`, `enum`, `pattern`); never pack JSON objects into scalar strings. |
 | `valid: false` on expanded plan | Fix the reported plan constraint or supply/omit dependent optional steps together. |
 
-## Built-in flows (41)
+## Built-in flows (46)
 
 ### Page workflows (6)
 
 | Flow | Required params | Optional (default) | Behavior |
 | --- | --- | --- | --- |
 | `login-form` | `userLabel`, `userValue`, `passwordLabel`, `passwordValue` (secret), `submitName`, `successText` | `url` | Fills `textbox` fields by accessible name, submits, verifies `successText`, scrubs `passwordValue`. |
-| `fill-form` | `field1Label`, `field1Value` | `url`, `field2..6` `Label`/`Value` pairs, `submitName`, `successText` | Fills up to 6 accessible textboxes and optionally submits. |
+| `fill-form` | `field1Label`, `field1Value` | `url`, `field2..6` `Label`/`Value` pairs, `submitName`, `successText` | Fills up to 6 labelled fields (text, search, number, date/time, color) and optionally submits; a label shared with a heading, link or button resolves to the fillable field. |
 | `extract-links` | none | `url`, `selector` (`a`) | Extracts `{text, href}` across matching elements. |
 | `paginate-list` | `itemSelector`, `nextName` | `url`, `nextRole` (`link`), `maxPages` (`5`), `nextTimeoutMs` (`1500`) | Extracts each page and clicks `Next` with `optional: "break"` so final-page completion stops cleanly without duplicate reads. |
 | `full-page-screenshot` | none | `url` | Captures tiled full-page screenshots (`SHOT_FULL=1`). |
@@ -66,7 +66,7 @@ All 8 input flows require `acknowledge: true` and accept optional `successText`.
 | `touch-scroll` | `x`, `y` | `xDistance` (`0`), `yDistance` (`0`), `speed` | Native touch drag (positive distances scroll left/up). |
 | `touch-pinch` | `x`, `y`, `scaleFactor` | `relativeSpeed` | Native pinch (`> 1` zooms in, `< 1` zooms out). |
 | `ime-input` | `selector`, `text` (secret) | `selectionStart` (`0`), `selectionEnd` (`0`) | Focuses target, runs IME composition + commit (UTF-16 offsets). |
-| `drop-file` | `x`, `y`, `file` | none | Native `dragEnter`/`dragOver`/`drop` of a local file. |
+| `drop-file` | `x`, `y`, `file` | none | Native `dragEnter`/`dragOver`/`drop` of a local file; a drop the page does not handle opens the file in a tab, so select the intended tab with `connection.target` afterwards. |
 | `select-options` | `selector`, `optionSelector` | none | Selects matching enabled `<option>` elements, fires `input`/`change`, and verifies exact selection (no shadow-root CSS). |
 
 ```json chrome=flow
@@ -89,7 +89,7 @@ All 8 input flows require `acknowledge: true` and accept optional `successText`.
 | emulation | `cpu-throttle` | `rate` (`>= 1`) | Slows JS/layout CPU by `rate`. |
 | emulation | `emulate-geolocation` | `latitude`, `longitude`; `accuracy` (`10`), `acknowledge` | Overrides `navigator.geolocation` (sensitive). |
 | emulation | `emulate-timezone-locale` | `timezone`, `locale`, `acknowledge` (required with `timezone`) | Overrides timezone and locale. |
-| emulation | `virtual-clock` | `budget` (`>= 1`); `policy` (`pauseIfNetworkFetchesPending`\|`advance`), `initialVirtualTime`, `waitTimeoutMs` (`10000`) | Fast-forwards timers, rAF, and `Date.now()` by `budget` ms (`saved/virtual-time.json`). |
+| emulation | `virtual-clock` | `budget` (`>= 1`); `url` (http(s): a throwaway tab of its own; omit to advance the selected tab), `policy` (`pauseIfNetworkFetchesPending`\|`advance`), `initialVirtualTime`, `waitTimeoutMs` (`10000`) | Fast-forwards timers, rAF, and `Date.now()` by `budget` ms (`saved/virtual-time.json`). |
 | emulation | `network-mock` | `pattern`; `status` (`200`), `body` (base64), `trigger`, `ms` (`5000`), `acknowledge` | Fulfills first matching request through `Fetch`, then disables `Fetch` (`events-paused.jsonl`). |
 | emulation | `block-urls` | `pattern`, `acknowledge` | Blocks matching URLPattern for the run. |
 | permissions | `grant-permission` | `permission` (`geolocation`\|`notifications`\|`clipboardReadWrite`\|`clipboardSanitizedWrite`\|`midi`\|`sensors`), `origin`, `acknowledge` | Grants permission without UI prompt. |
@@ -101,8 +101,8 @@ All 8 input flows require `acknowledge: true` and accept optional `successText`.
 | inspection | `security-info` | `origin` (`https`) | `saved/security.json` (TLS/certificate chain). |
 | inspection | `event-listeners` | `selector` | `saved/event-listeners.json` (type, capture, script location). |
 | inspection | `dom-snapshot` | `computedStyle` (`display`) | `saved/dom-snapshot.json` (DOM, layout boxes, paint order, string table). |
-| inspection | `indexeddb-dump` | `origin`, `pageSize` (`100`), `acknowledge` | `saved/idb-databases.json`, `idb-database.json`, `idb-data.json` (first store page; use `check storage-dump` for full inventory). |
-| inspection | `cache-storage-dump` | `origin`, `pageSize` (`100`), `acknowledge` | `saved/cache-names.json`, `cache-entries.json` (first cache page). |
+| inspection | `indexeddb-dump` | `origin`, `pageSize` (`100`), `acknowledge` | `saved/idb-databases.json`, `idb-database.json`, `idb-data.json` (first store page; use `check storage-dump` for full inventory). No database: ends cleanly after the listing. |
+| inspection | `cache-storage-dump` | `origin`, `pageSize` (`100`), `acknowledge` | `saved/cache-names.json`, `cache-entries.json` (first cache page). No cache: ends cleanly after the listing. |
 | inspection | `service-worker-state` | `ms` (`3000`) | `events-registrations.jsonl`, `events-versions.jsonl`, `events-errors.jsonl`. |
 | inspection | `system-info` | none | `saved/system-info.json` (GPU, model, switches; auto-routed to `browser` scope). |
 | inspection | `storage-quota` | `origin` | `saved/storage-quota.json` (usage, quota, breakdown). |
@@ -111,5 +111,19 @@ All 8 input flows require `acknowledge: true` and accept optional `successText`.
 | audits | `bfcache-audit` | `awayUrl` (`about:blank`), `ms` (`1500`) | Navigates away and `history` `back`; records `Page.backForwardCacheNotUsed` in `events-bfcache.jsonl` (enable `BackForwardCache` feature in headless). |
 | audits | `animation-timeline` | `ms` (`3000`) | `events-started.jsonl`, `events-updated.jsonl`, `events-canceled.jsonl`. |
 | audits | `media-events` | `ms` (`3000`) | `events-events.jsonl`, `events-properties.jsonl`. |
+
+### Extension flows (area `apps`)
+
+Unpacked Chrome extensions over the browser-level `Extensions` CDP domain (`scope: browser`). They work on a browser that `open` launched isolated (it adds `--enable-unsafe-extension-debugging`); an attached or default browser refuses them. The changing flows are `sensitive` and need `acknowledge: true`.
+
+| Flow | Required params | Effect |
+| --- | --- | --- |
+| `extension-install` | `path` (absolute unpacked directory), `acknowledge` | `Extensions.loadUnpacked`; `saved/extension.json` holds the extension `id`. |
+| `extension-list` | none | `Extensions.getExtensions`; `saved/extensions.json` lists `id`, `name`, `version`, `path`, `enabled`. |
+| `extension-reload` | `path`, `acknowledge` | One `Extensions.loadUnpacked` on the already loaded path: reloads in place (same id, `chrome.storage` kept, new manifest version listed). A broken manifest fails the run and leaves the loaded extension untouched. |
+| `extension-uninstall` | `id`, `acknowledge` | `Extensions.uninstall`. |
+| `extension-action` | `id`, `tab`, `acknowledge` | `Extensions.triggerAction` on the `tab` target id (from `cdp Target.getTargets {filter:[{type:"tab"}]}`: pick the entry with `embedderData.tabActive`; the list order changes between calls and windowless tabs fail with `Tab target is not attached to a browser window`); runs the extension's `action.onClicked` listener or popup. A tab it opens makes later runs ambiguous: pass `connection.target`. |
+
+Installed web apps (PWA) are not offered as flows: Chrome 158 registers the `PWA` domain only for a pipe connection (`AllowUnsafeOperations`), so over this package's port connection every `PWA.*` method fails with `'PWA.install' wasn't found` (-32601), also with `--enable-devtools-pwa-handler`, which that Chrome honours on ChromeOS only. Raw `cdp` still requires `acknowledge` for `PWA.install`, `PWA.launch` and `PWA.uninstall`.
 
 Downloads use `plan.observe.downloads: true` or `check downloads` rather than a flow so download paths remain confined to the run folder.

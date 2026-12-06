@@ -9,7 +9,7 @@ const arg = (flag: string, fallback?: string) =>
   args.includes(flag) ? args[args.indexOf(flag) + 1] : fallback;
 if (args.includes('--help') || args.includes('-h')) {
   console.log(
-    'Usage: snapshot-query.mjs --file <page-snapshot.json> [--page 1] [--limit 60] [--view refs|outline] [--text <substring>] [--regex <pattern>]\nPages saved evidence without recapturing a changing page. --text (case-insensitive) or --regex keeps only refs whose role, name or frame matches, each with its outline line; with --view outline it filters the outline lines.'
+    'Usage: snapshot-query.mjs --file <page-snapshot.json> [--page 1] [--limit 60] [--view refs|outline|find] [--text <substring>] [--regex <pattern>]\nPages saved evidence without recapturing a changing page. --text (case-insensitive) or --regex keeps only refs whose role, name or frame matches, each with its outline line; with --view outline it filters the outline lines.'
   );
   process.exit(0);
 }
@@ -34,7 +34,7 @@ try {
     !Number.isSafeInteger(limit) ||
     limit < 1 ||
     limit > 300 ||
-    !['refs', 'outline'].includes(view ?? '')
+    !['refs', 'outline', 'find'].includes(view ?? '')
   )
     throw new Error('Invalid page, limit, or view');
   const text = arg('--text'),
@@ -66,7 +66,9 @@ try {
           ...row,
           line: `[${ref}] ${String(row.role)}${typeof row.name === 'string' && row.name ? ` "${row.name}"` : ''}`,
         }))
-      : data.outline;
+      : view === 'find'
+        ? data.find?.rows
+        : data.outline;
   if (!Array.isArray(all))
     throw new Error('Requested view unavailable in this capture');
   const rows = test
@@ -74,7 +76,9 @@ try {
         test(
           view === 'refs'
             ? [row.role, row.name, row.frame].filter(Boolean).join(' ')
-            : String(row.line ?? JSON.stringify(row))
+            : view === 'find'
+              ? String(row.lines?.join(' '))
+              : String(row.line ?? JSON.stringify(row))
         )
       )
     : all;

@@ -130,6 +130,16 @@ export function validateDefinition(
         `${label} is sensitive: it needs a required boolean param acknowledge`
       );
   }
+  if (def.ownTab !== undefined) {
+    const tab =
+      typeof def.ownTab === 'string'
+        ? (def.params as Record<string, Json>)[def.ownTab]
+        : undefined;
+    if (!tab || tab.type !== 'string' || tab.required)
+      throw new Error(
+        `${label} ownTab names an optional string param holding the tab URL`
+      );
+  }
   if (!isRecord(def.plan)) throw new Error(`${label} needs a plan object`);
   if (
     !Array.isArray(def.expects) ||

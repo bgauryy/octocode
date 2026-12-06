@@ -491,7 +491,6 @@ export const CONNECTION_OVERRIDE_METHODS: readonly string[] = [
   'Emulation.setPageScaleFactor',
   'Emulation.setScriptExecutionDisabled',
   'Emulation.setTouchEmulationEnabled',
-  'Emulation.setVirtualTimePolicy',
   'Emulation.setLocaleOverride',
   'Emulation.setTimezoneOverride',
   'Emulation.setVisibleSize',
@@ -515,6 +514,21 @@ export const CONNECTION_OVERRIDE_METHODS: readonly string[] = [
   'Browser.grantPermissions',
   'Browser.setPermission',
 ];
+
+/** Methods whose effect stays on the tab after the connection closes and cannot be undone over CDP. */
+export const TAB_LASTING_METHODS: readonly string[] = [
+  'Emulation.setVirtualTimePolicy',
+];
+
+/** The reply warning for a run that called a tab-lasting method; undefined otherwise. */
+export const tabLastingNote = (methods: (string | undefined)[]) => {
+  const method = methods.find(
+    name => name && TAB_LASTING_METHODS.includes(name)
+  );
+  return method
+    ? `[NOTE] ${method} keeps this tab on virtual time until the tab closes (Chrome cannot return it to real time); unless the connection had closeTab: true, use another tab for later timer-dependent work`
+    : undefined;
+};
 
 /** The reply warning for a run whose last step is a connection-bound override; undefined otherwise. */
 export const connectionOverrideNote = (method: string | undefined) =>

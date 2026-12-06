@@ -50,7 +50,13 @@ import {
   type Emulation,
 } from './emulation-state.mjs';
 import { errorMessage } from './error-message.mjs';
+import {
+  parseRemoteUrl,
+  redactRemoteUrl,
+  scrubRemote,
+} from './remote-browser.mjs';
 import { urlSchemeRefusal } from './cdp-policy.mjs';
+import { cleanupFirefox, isFirefoxPort, openFirefox } from './firefox/open.mjs';
 import {
   findChrome,
   removeDirWithRetry,
@@ -92,12 +98,39 @@ if (hasFlag('--help') || hasFlag('-h')) {
   process.exit(0);
 }
 
+// browser "firefox" has its own engine path (WebDriver BiDi); a cleanup follows the browser the port recorded.
+const BROWSER = getArg('--browser', 'chrome');
+if (BROWSER !== 'chrome' && BROWSER !== 'firefox') {
+  console.log(
+    JSON.stringify({
+      status: 'ERROR',
+      message: `--browser needs chrome or firefox, got ${BROWSER}`,
+    })
+  );
+  process.exit(1);
+}
+if (
+  BROWSER === 'firefox' ||
+  (hasFlag('--cleanup') &&
+    isFirefoxPort(process.cwd(), getArg('--port', '9222')))
+)
+  process.exit(
+    hasFlag('--cleanup') ? await cleanupFirefox(argv) : await openFirefox(argv)
+  );
+
 const PORT = getArg('--port', '9222');
 const PROFILE = getArg('--profile', 'Default');
 const URL_ARG = getArg('--url', '');
 const REAL_PROFILE = hasFlag('--profile');
 const DEFAULT_BROWSER = hasFlag('--default-browser');
 const ATTACH = hasFlag('--attach');
+// The remote browser URL usually holds an API key: it arrives on stdin (`--remote -`), never in argv.
+const REMOTE = hasFlag('--remote');
+const REMOTE_URL = REMOTE
+  ? getArg('--remote', '-') === '-'
+    ? readFileSync(0, 'utf8').trim()
+    : getArg('--remote', '')
+  : '';
 const EXPLICIT_VISIBLE =
   hasFlag('--no-headless') ||
   hasFlag('--visible') ||
@@ -109,7 +142,7 @@ const HEADLESS = EXPLICIT_VISIBLE
   ? false
   : EXPLICIT_HEADLESS
     ? true
-    : !(REAL_PROFILE || DEFAULT_BROWSER || ATTACH);
+    : !(REAL_PROFILE || DEFAULT_BROWSER || ATTACH || REMOTE);
 const CLEANUP = hasFlag('--cleanup');
 const DRY_RUN = hasFlag('--dry-run');
 const CHROME_PATH = getArg('--chromePath', '');
@@ -173,7 +206,12 @@ function ok(payload: Record<string, unknown>) {
   console.log(JSON.stringify({ ...payload, ...runPruneIfRequested() }));
 }
 function err(message: string): never {
-  console.log(JSON.stringify({ status: 'ERROR', message }));
+  console.log(
+    JSON.stringify({
+      status: 'ERROR',
+      message: scrubRemote(message, REMOTE_URL),
+    })
+  );
   process.exit(1);
 }
 
@@ -577,6 +615,36 @@ function runCookieImport(): {
   };
 }
 
+if (REMOTE) {
+  if (!ACKNOWLEDGE)
+    err(
+      "--remote needs --acknowledge (acknowledge: true): a remote browser is a third party that receives the pages, cookies and typed input of this session; only with the user's explicit consent"
+    );
+  try {
+    parseRemoteUrl(REMOTE_URL);
+  } catch (e) {
+    err(errorMessage(e));
+  }
+  const disallowed = [
+    (EXPLICIT_HEADLESS || EXPLICIT_VISIBLE) && '--headless',
+    ATTACH && '--attach',
+    DEFAULT_BROWSER && '--default-browser',
+    HAS_COOKIES && '--cookies',
+    NO_SANDBOX && '--no-sandbox',
+    (HAS_GROUP || NO_GROUP) && '--group',
+    REAL_PROFILE && '--profile',
+    CHROME_PATH && '--chromePath',
+    proxyRequested && 'proxy settings',
+    ENABLE_FEATURES && '--enableFeatures',
+    USER_AGENT && '--userAgent',
+    hasFlag('--windowSize') && '--windowSize',
+    ...typedLaunchFlags,
+  ].filter(Boolean);
+  if (disallowed.length)
+    err(
+      `--remote never launches a browser, so ${disallowed.join(', ')} cannot apply`
+    );
+}
 if (DEFAULT_BROWSER) {
   if (!ACKNOWLEDGE)
     err(
@@ -752,6 +820,57 @@ async function attachedFacts(
   };
 }
 
+if (REMOTE) {
+  const ownBridgeExists = existsSync(bridgeStateFile(CHROME_STATE_DIR, PORT));
+  if (existing && !ownBridgeExists) {
+    err(
+      `Port ${PORT} is already in use by another browser session; pass a free --port (for example --port 9223) or run cleanup --port ${PORT} first.`
+    );
+  }
+  mkdirSync(CHROME_STATE_DIR, { recursive: true, mode: 0o700 });
+  let bridge: Awaited<ReturnType<typeof ensureDefaultBrowserBridge>>;
+  try {
+    bridge = await ensureDefaultBrowserBridge({
+      listenPort: PORT,
+      upstreamWsUrl: '',
+      family: 'remote',
+      stateDir: CHROME_STATE_DIR,
+      remoteUrl: REMOTE_URL,
+    });
+  } catch (e) {
+    err(errorMessage(e));
+  }
+  if (allowOrigins || emulation)
+    updateSessionMeta(
+      PORT,
+      { ...(allowOrigins ? { allowOrigins } : {}), ...emulationPatch },
+      WORKSPACE
+    );
+  const targetId = URL_ARG
+    ? await openTab(URL_ARG, effectiveOrigins)
+    : undefined;
+  recordActiveSession(CHROME_STATE_DIR, {
+    port: PORT,
+    wsUrl: bridge.wsUrl,
+    reused: bridge.reused,
+    ...(targetId ? { targetId } : {}),
+  });
+  ok({
+    status: 'BROWSER_READY',
+    remote: redactRemoteUrl(REMOTE_URL),
+    wsUrl: bridge.wsUrl,
+    port: PORT,
+    reused: bridge.reused,
+    browser: bridge.browser,
+    isolated: false,
+    bridgeMode: 'remote',
+    profileNote: `Connected to a remote browser through a local CDP bridge on port ${PORT}; its provider receives this session's pages, cookies and input. cleanup stops only the bridge and leaves the remote browser running.`,
+    ...emulationReport,
+    ...(targetId ? { url: URL_ARG || 'about:blank', targetId } : {}),
+    ...(effectiveOrigins ? { allowOrigins: effectiveOrigins } : {}),
+  });
+  process.exit(0);
+}
 if (DEFAULT_BROWSER) {
   if (HEADLESS) {
     err(

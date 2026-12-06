@@ -16,6 +16,7 @@ import { stageSkills } from './scripts/stage-skills.mjs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(readFileSync('./package.json', 'utf8'));
 const launcher = 'dist/index.js';
+const [bin] = Object.values(pkg.bin);
 
 await Promise.all(
   ['dist', 'out'].map(dir => rm(dir, { recursive: true, force: true }))
@@ -47,7 +48,7 @@ assertDeclaredRuntimeImports({
 });
 chmodSync(launcher, 0o755);
 // The bin: a stub that imports the launcher.
-mkdirSync(dirname(pkg.bin), { recursive: true });
-copyFileSync('src/bin.mjs', pkg.bin);
-chmodSync(pkg.bin, 0o755);
+mkdirSync(dirname(bin), { recursive: true });
+copyFileSync('src/bin.mjs', bin);
+chmodSync(bin, 0o755);
 console.log('✓ esbuild complete');

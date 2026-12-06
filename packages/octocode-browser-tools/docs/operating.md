@@ -8,7 +8,7 @@ Run the package from your project root so browser state and saved captures stay 
 | --- | --- |
 | Read an existing capture | `query` (rows or byte/UTF-16 windows) or `octocode-mcp localSearch` before recapturing. |
 | Read or act on a page | `open` `{ url }` (headless isolated default), then `run` (`extract`, `snapshot`, `act`, `wait`, `webmcp`). |
-| Reusable workflow or gesture | `flow` (`list` → `show` → `run`) across 41 built-ins ([flows.md](flows.md)). |
+| Reusable workflow or gesture | `flow` (`list` → `show` → `run`) across 46 built-ins ([flows.md](flows.md)). |
 | Specialized audit or capture | `check` across 29 recipes (`dev-check`, `coverage`, `source-map`, `storage-dump`, `trace-capture`). |
 | Unwrapped Chrome capability | `protocol` to inspect the live schema, then `cdp` (or `run` `cdp`/`listen`/`waitEvent`). |
 | Trace browser error to repository source | `dev-check` or `source-map`, then verify local symbols/callers ([scripts-and-sourcemaps.md](scripts-and-sourcemaps.md)). |
@@ -36,7 +36,8 @@ Load any guide through MCP `schema` `{ "topic": "<name>" }` or `/cli schema --to
 | [cdp-checks](cdp-checks.md) | All 29 `check` recipes and offline `helper` readers |
 | [intents](intents.md) | Tool routing and authentication/browser mode selection |
 | [launch-stealth](launch-stealth.md) | Launch flags, profiles, and opt-in CDP `stealth` |
-| [flows](flows.md) | 41 parametrized workflows, native gestures, plan fragments, and `flow save` |
+| [firefox](firefox.md) | Firefox over WebDriver BiDi: what runs, what needs Chrome, how Firefox is found |
+| [flows](flows.md) | 46 parametrized workflows, native gestures, plan fragments, and `flow save` |
 | [tabs-and-policy](tabs-and-policy.md) | `tabs`, `defaultBrowser` (`Octocode🐙`), `attach`, URL schemes, `allowOrigins`, `emulation` |
 | [cdp-proxy](cdp-proxy.md) | Loopback token-authenticated WebSocket multiplexer |
 | [scripts-and-sourcemaps](scripts-and-sourcemaps.md) | `script-sources`, ECMA-426 `source-map`, and local code verification |

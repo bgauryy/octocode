@@ -38,6 +38,12 @@ import { flagArgs } from './cli-flags.mjs';
 import { cdpHttp, packageTmpDir, octocodeOutputBase } from './engine-io.mjs';
 import { errorMessage } from './error-message.mjs';
 import { OCTOCODE_TAB_UX_SCRIPT } from './octocode-tab-ux.mjs';
+import {
+  redactRemoteUrl,
+  remoteIdentity,
+  resolveRemoteWebSocket,
+  scrubRemote,
+} from './remote-browser.mjs';
 
 export type DefaultBrowserDiscovery =
   | {
@@ -71,6 +77,8 @@ export type BridgeRecord = {
   listenPort: string;
   upstreamWsUrl: string;
   family: string;
+  /** Redacted `scheme://host/path` of a remote browser; its URL itself is never stored. */
+  remote?: string;
   token?: string;
   startedAt: number;
 };
@@ -356,12 +364,16 @@ export async function ensureDefaultBrowserBridge({
   upstreamWsUrl,
   family,
   stateDir,
+  remoteUrl,
 }: {
   listenPort: string;
   upstreamWsUrl: string;
   family: string;
   stateDir: string;
+  /** A remote browser (secret URL): handed to the daemon on stdin, stored only as a hash. */
+  remoteUrl?: string;
 }): Promise<{ wsUrl: string; browser: string; reused: boolean; pid: number }> {
+  const identity = remoteUrl ? remoteIdentity(remoteUrl) : upstreamWsUrl;
   const file = bridgeStateFile(stateDir, listenPort);
   if (existsSync(file)) {
     try {
@@ -370,7 +382,7 @@ export async function ensureDefaultBrowserBridge({
         existing.pid &&
         pidAlive(existing.pid) &&
         isBridgeProcessCommand(getProcessCommand(existing.pid)) &&
-        existing.upstreamWsUrl === upstreamWsUrl &&
+        existing.upstreamWsUrl === identity &&
         typeof existing.token === 'string' &&
         existing.token.length >= 32
       ) {
@@ -401,18 +413,20 @@ export async function ensureDefaultBrowserBridge({
       '--daemon',
       '--listen-port',
       listenPort,
-      '--upstream-ws',
-      upstreamWsUrl,
+      ...(remoteUrl ? ['--remote'] : ['--upstream-ws', upstreamWsUrl]),
       '--family',
       family,
     ],
     {
       detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, OCTO_BRIDGE_TOKEN: bridgeToken },
     }
   );
 
+  // The secret URL rides stdin: argv is world-readable through ps.
+  child.stdin.on('error', () => {});
+  child.stdin.end(remoteUrl ?? '');
   const startup = await new Promise<{
     ok: boolean;
     browser?: string;
@@ -423,8 +437,9 @@ export async function ensureDefaultBrowserBridge({
     const timer = setTimeout(() => {
       resolveStart({
         ok: false,
-        error:
-          'Timed out waiting 60s for Chrome remote-debugging approval (click "Allow" in Chrome when prompted)',
+        error: remoteUrl
+          ? `Timed out waiting 60s for the remote browser at ${redactRemoteUrl(remoteUrl)}`
+          : 'Timed out waiting 60s for Chrome remote-debugging approval (click "Allow" in Chrome when prompted)',
       });
     }, 60000);
     child.stdout.on('data', chunk => {
@@ -446,7 +461,12 @@ export async function ensureDefaultBrowserBridge({
       clearTimeout(timer);
       resolveStart({
         ok: false,
-        error: err.trim() || `Bridge exited with code ${code ?? 'unknown'}`,
+        error: remoteUrl
+          ? scrubRemote(
+              err.trim() || `Bridge exited with code ${code ?? 'unknown'}`,
+              remoteUrl
+            )
+          : err.trim() || `Bridge exited with code ${code ?? 'unknown'}`,
       });
     });
   });
@@ -475,8 +495,9 @@ export async function ensureDefaultBrowserBridge({
   const record: BridgeRecord = {
     pid: child.pid,
     listenPort,
-    upstreamWsUrl,
+    upstreamWsUrl: identity,
     family,
+    ...(remoteUrl ? { remote: redactRemoteUrl(remoteUrl) } : {}),
     token: bridgeToken,
     startedAt: Date.now(),
   };
@@ -519,6 +540,8 @@ type CdpWireMessage = {
 
 const BROWSER_CLOSE_ERROR =
   "Refusing Browser.close on the user's default Chrome; run cleanup to stop the local bridge instead.";
+const REMOTE_CLOSE_ERROR =
+  'Refusing Browser.close on a remote browser; run cleanup to stop the local bridge instead (the remote browser keeps running).';
 const PERSONAL_CLOSE_ERROR =
   "Refusing to close a personal tab outside the 'Octocode🐙' group.";
 const PERSONAL_ACTIVATE_ERROR =
@@ -776,13 +799,35 @@ export function parseDevtoolsUpgrade(
 
 // ---------------- DevToolsActivePort daemon ----------------
 
+/** A remote browser is dedicated to the agent: every target counts as the agent's own. */
+class AllTargets extends Set<string> {
+  override has(): boolean {
+    return true;
+  }
+  override delete(): boolean {
+    return true;
+  }
+}
+
 async function runDaemon(
   listenPort: number,
   upstreamWsUrl: string,
-  family = 'chrome'
+  family = 'chrome',
+  remoteUrl = ''
 ) {
   const bridgeToken = resolveDaemonBridgeToken();
-  const upstream = new WebSocket(upstreamWsUrl);
+  const remote = remoteUrl !== '';
+  const shown = remote ? redactRemoteUrl(remoteUrl) : upstreamWsUrl;
+  let socketUrl = upstreamWsUrl;
+  let socketHeaders: Record<string, string> = {};
+  if (remote) {
+    const resolved = await resolveRemoteWebSocket(remoteUrl);
+    socketUrl = resolved.url;
+    socketHeaders = resolved.headers;
+  }
+  const upstream = remote
+    ? new WebSocket(socketUrl, { headers: socketHeaders } as never)
+    : new WebSocket(socketUrl);
   await new Promise<void>((resolveOpen, rejectOpen) => {
     const openTimer = setTimeout(() => {
       try {
@@ -792,7 +837,7 @@ async function runDaemon(
       }
       rejectOpen(
         new Error(
-          `Timed out connecting to default Chrome WebSocket at ${upstreamWsUrl}`
+          `Timed out connecting to ${remote ? 'the remote browser' : 'default Chrome WebSocket'} at ${shown}`
         )
       );
     }, 10_000);
@@ -809,7 +854,9 @@ async function runDaemon(
       () => {
         clearTimeout(openTimer);
         rejectOpen(
-          new Error(`Could not connect to default Chrome at ${upstreamWsUrl}`)
+          new Error(
+            `Could not connect to ${remote ? 'the remote browser' : 'default Chrome'} at ${shown}`
+          )
         );
       },
       { once: true }
@@ -821,8 +868,10 @@ async function runDaemon(
   const clientRoutes = new Map<number, ClientRoute>();
   const clients = new Set<ClientState>();
   // Strict personal-tab privacy: only tabs created inside Octocode🐙 (or popups opened by them) are exposed or closable.
-  const octoTabIds = new Set<string>();
-  const extBridge = createExtensionBridge();
+  const octoTabIds = remote ? new AllTargets() : new Set<string>();
+  const extBridge = remote
+    ? { ...createExtensionBridge(), handleUpgrade: () => false }
+    : createExtensionBridge();
 
   const sendUpstream = (
     method: string,
@@ -1149,18 +1198,29 @@ async function runDaemon(
             clientState.peer?.send(
               JSON.stringify({
                 id: msg.id,
-                error: { code: -32000, message: BROWSER_CLOSE_ERROR },
+                error: {
+                  code: -32000,
+                  message: remote ? REMOTE_CLOSE_ERROR : BROWSER_CLOSE_ERROR,
+                },
               })
             );
             return;
           }
-          const scopeError = browserScopeRefusal(msg, clientState, octoTabIds);
+          const scopeError = remote
+            ? null
+            : browserScopeRefusal(msg, clientState, octoTabIds);
           if (scopeError) {
             clientState.peer?.send(
               JSON.stringify({
                 id: msg.id,
                 error: { code: -32000, message: scopeError },
               })
+            );
+            return;
+          }
+          if (msg.method === 'Octocode.groupTabs' && remote) {
+            clientState.peer?.send(
+              JSON.stringify({ id: msg.id, result: { grouped: 0 } })
             );
             return;
           }
@@ -1994,9 +2054,11 @@ if (isMainEntry()) {
     const port = Number(getArg('--listen-port', '9222'));
     const ws = getArg('--upstream-ws', '');
     const family = getArg('--family', 'chrome');
+    // A remote browser URL carries secrets: it arrives on stdin, never in argv.
+    const remoteUrl = hasFlag('--remote') ? readFileSync(0, 'utf8').trim() : '';
     const runner = ws.startsWith('macos-jxa://')
       ? runMacOsScriptingDaemon(port, ws.slice('macos-jxa://'.length))
-      : runDaemon(port, ws, family);
+      : runDaemon(port, ws, family, remoteUrl);
     runner.catch(e => {
       process.stderr.write(`${errorMessage(e)}\n`);
       process.exit(1);

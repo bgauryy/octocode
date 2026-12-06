@@ -34,6 +34,14 @@ Chrome 136+ blocks external `--remote-debugging-port` on its default `User Data`
 
 `open` with `{ port, attach: true, acknowledge: true }` connects to an existing Chrome HTTP+WS debugging listener on `port` without launching Chrome or scanning other ports. Replies report `attached: true`, `browserVersion`, `profile` (`isolated` | `headless isolated` | `unknown`), `openTabCount`, and query-stripped `openTabs` (origin + path). Both contract and `/raw` engine layers refuse `attach` without `acknowledge: true`.
 
+### Remote browser (`remote`)
+
+`open` with `{ port, remote, acknowledge: true }` attaches to a browser on someone else's machine (a cloud provider such as Browserbase, Browser Use Cloud, Steel, Hyperbrowser or Kernel, or any Chrome reachable over CDP). `remote` is a `ws://` or `wss://` browser WebSocket URL, or an `http(s)://host:port` DevTools endpoint resolved through `/json/version`. Ask the user first: the provider receives every page, cookie and typed input of the session. `acknowledge: true` is required, and `remote` cannot combine with `headless`, `noSandbox`, `cookies`, `attach`, `defaultBrowser`, `group`, `proxy` or `launch`.
+
+The loopback bridge on `port` (default as for `open`; token-protected like `defaultBrowser`) holds one upstream WebSocket and presents the remote browser as a local port, so `tabs`, `run`, `cdp`, `check` and `flow` work unchanged. The remote browser is dedicated to the agent: every page target is visible and usable (no personal-tab filter, no tab group). A remote browser is treated as dedicated: browser-level methods (cookies, targets and the like) pass through, except `Browser.close`, which is refused. For an `http(s)` endpoint the credentials (query, userinfo) are sent only to the host and port you named; a `/json/version` that points its WebSocket elsewhere is refused, so pass the `ws(s)://` URL directly. A second `open` with the same URL and port reuses the bridge (`reused: true`); a different URL on the port replaces it. `cleanup --port <port>` stops the bridge only; the remote browser keeps running.
+
+The URL usually carries an API key, so it never appears in argv (it travels on stdin to the engine and the bridge), is never written to disk (the bridge state file keeps a SHA-256), and replies, errors and logs show only `scheme://host/path`.
+
 ## URL schemes that need consent
 
 Refused on `open.url`, plan `goto`, `newTab`, `tabs` URLs, and unacknowledged `Page.navigate` / `Target.createTarget` / `Network.loadNetworkResource` calls: `file:`, `chrome:`, `chrome-untrusted:`, `devtools:`, `chrome-extension:`, `view-source:`, `javascript:`, and `about:` other than `about:blank` (`data:` and `about:blank` remain allowed; raw `cdp` requires `acknowledge: true`). Full table: [cdp-protocol.md](cdp-protocol.md#safety-policy).

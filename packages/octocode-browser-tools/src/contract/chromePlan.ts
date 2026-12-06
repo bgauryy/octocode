@@ -148,6 +148,7 @@ const act = z
       .describe('Hold duration in ms for click, rightclick or hover.'),
     toRef: text.optional().describe('Drag destination ref.'),
     toSelector: text.optional().describe('Drag destination selector.'),
+    cache: text.optional().describe('Label to remember the element.'),
     after,
     frame,
     session,

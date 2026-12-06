@@ -14,7 +14,7 @@ Use `run` for multi-step interactions, `wait` for timers or in-browser condition
 | Inspect origin storage & cookies | `check` `storage-dump` (redacted by default) | Check `complete` and `errors` before claiming absence ([storage-and-network.md](storage-and-network.md#storage-dump)). |
 | Audit unused JS/CSS, traces, or heap | `check` `coverage`, `trace-capture`, `heap-snapshot`, or `*-measure-check` | Page findings with `query` or `helper` `measure-query` ([coverage-trace-flags.md](coverage-trace-flags.md)). |
 | Drive UI forms, frames, or WebMCP | `run` (`goto`, `act`, `wait`, `extract`, `webmcp`) | Check auto-reported `webmcpTools` first; verify actions with task-specific `after` ([browser-execution.md](browser-execution.md#user-input-and-event-coverage)). |
-| Native touch/pinch/IME/drop or pagination | `flow` (`list` → `show` → `run`) | 41 built-ins including `paginate-list`, `virtual-clock`, and `webauthn-authenticator` ([flows.md](flows.md)). |
+| Native touch/pinch/IME/drop or pagination | `flow` (`list` → `show` → `run`) | 46 built-ins including `paginate-list`, `virtual-clock`, and `webauthn-authenticator` ([flows.md](flows.md)). |
 
 ## Auth and browser mode choice
 

@@ -1,6 +1,7 @@
 // DOM operation inputs: run options (from the caller or DOM_* env) and validated steps.
 import { chromeDomActions } from '../chrome-contract.mjs';
 import { errorMessage } from '../error-message.mjs';
+import { isCacheLabel } from '../action-cache.mjs';
 import { buildKeyPressEvents } from '../human-input.mjs';
 import type { DomConfig, DomOptions, DomStep, RawStep } from './dom-types.mjs';
 
@@ -115,13 +116,18 @@ function stepSource(options: DomOptions) {
 
 function normalizeStep(s: RawStep, i: number): DomStep {
   const targeted = Boolean(s.selector || s.ref || s.role || s.name);
-  const pageKeyPress = !targeted && s.action === 'press' && Boolean(s.key);
+  // A cache-only step is located through its remembered entry, never the default first control.
+  const cacheOnly = !targeted && Boolean(s.cache);
+  const pageKeyPress =
+    !targeted && !cacheOnly && s.action === 'press' && Boolean(s.key);
   return {
     ref: s.ref || '',
     role: s.role || '',
     name: s.name || '',
-    waitTarget: targeted,
-    selector: s.selector || (targeted || pageKeyPress ? '' : DEFAULT_SELECTOR),
+    waitTarget: targeted || cacheOnly,
+    selector:
+      s.selector ||
+      (targeted || pageKeyPress || cacheOnly ? '' : DEFAULT_SELECTOR),
     ...(typeof s.nth === 'number' ? { nth: s.nth } : {}),
     ...(typeof s.exact === 'boolean' ? { exact: s.exact } : {}),
     action: s.action ?? 'inspect',
@@ -130,6 +136,7 @@ function normalizeStep(s: RawStep, i: number): DomStep {
     ...(typeof s.holdMs === 'number' ? { holdMs: s.holdMs } : {}),
     toRef: s.toRef || '',
     toSelector: s.toSelector || '',
+    ...(s.cache ? { cache: s.cache } : {}),
     index: i + 1,
   };
 }
@@ -138,6 +145,10 @@ function validateStep(step: DomStep, waitText: string) {
   if (!DOM_ACTIONS.includes(step.action))
     throw new Error(
       `Unsupported action "${step.action}" (step ${step.index}). Use ${DOM_ACTIONS.join(', ')}.`
+    );
+  if (step.cache !== undefined && !isCacheLabel(step.cache))
+    throw new Error(
+      `cache must be a label of 1-64 letters, digits, dots, dashes or underscores (step ${step.index})`
     );
   if (step.action === 'press') buildKeyPressEvents(step.key); // fail fast on an unknown key
   if (

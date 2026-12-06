@@ -1,4 +1,4 @@
-import { connectionOverrideNote } from '../cdp-policy.mjs';
+import { connectionOverrideNote, tabLastingNote } from '../cdp-policy.mjs';
 import { redactPlanForEvidence } from './plan-redact.mjs';
 import {
   readFileSync,
@@ -1061,6 +1061,10 @@ export async function run(connection: CheckSession, input?: unknown) {
       const note =
         !failure && last?.op === 'cdp' && connectionOverrideNote(last.method);
       if (note) log(note);
+      const lasting = tabLastingNote(
+        plan.steps.map(step => (step.op === 'cdp' ? step.method : undefined))
+      );
+      if (lasting) log(lasting);
     } finally {
       originGuard.dispose();
     }

@@ -8,6 +8,7 @@ import { locateWhenReady } from './dom-locate.mjs';
 import { runStep, waitForText } from './dom-act.mjs';
 import { actionabilityReason } from './dom-failure.mjs';
 import { recordNewRefs } from './dom-ref-diff.mjs';
+import { actionCachePath, writeCacheEntry } from '../action-cache.mjs';
 import { errorMessage } from '../error-message.mjs';
 import type { Session } from '../cdp-connection.mjs';
 import type { RunnerSession } from '../cdp-runner-session.mjs';
@@ -17,6 +18,7 @@ import type {
   DomOptions,
   DomStep,
   RefUnit,
+  RememberedLocator,
   StepDetails,
 } from './dom-types.mjs';
 
@@ -221,6 +223,38 @@ export function createDomOperations(options: DomOptions = {}) {
     return step.action === 'inspect';
   }
 
+  // After a step that acted: say how a cached step was found again, and remember the element it used.
+  function rememberStep(
+    step: DomStep,
+    details: StepDetails,
+    remember: RememberedLocator | undefined,
+    prefix: string
+  ) {
+    if (!step.cache) return;
+    if (details.healed)
+      emit(
+        `[HEALED] ${prefix}cache=${details.healed.cache} via=${details.healed.via}`
+      );
+    const done = details.acted || details.operation?.startsWith('already-');
+    if (!done || !remember?.origin || remember.origin === 'null') return;
+    const { origin, ...locator } = remember;
+    try {
+      writeCacheEntry(
+        actionCachePath(),
+        origin,
+        step.cache,
+        locator,
+        undefined,
+        undefined,
+        message => emit(`[WARN] ${prefix}${message}`)
+      );
+    } catch (error) {
+      emit(
+        `[FINDING] ${prefix}ACTION_CACHE_WRITE_FAILED ${errorMessage(error)}`
+      );
+    }
+  }
+
   const currentRefs = async (cdp: Session): Promise<RefUnit[]> =>
     (await collectRefs(cdp, {}).catch(() => ({ useful: [] }))).useful;
 
@@ -330,7 +364,7 @@ export function createDomOperations(options: DomOptions = {}) {
         }
         continue;
       }
-      const { label, details, objectId } = await runStep(
+      const { label, details, objectId, remember } = await runStep(
         cdp,
         step,
         effects,
@@ -342,6 +376,7 @@ export function createDomOperations(options: DomOptions = {}) {
         ok = false;
         break;
       }
+      rememberStep(step, details, remember, prefix);
     }
     if (ok && WAIT_TEXT && STEPS[STEPS.length - 1].action !== 'wait') {
       const { hit, ms } = await waitForText(

@@ -6,6 +6,7 @@ import {
 import { CAPTURE_RECIPES, recipeEnv } from './recipe-options.mjs';
 import { validateHistory } from './plan-history-validate.mjs';
 import { DOM_ACTIONS, readDomConfig, readSteps } from './dom-config.mjs';
+import { isCacheLabel } from '../action-cache.mjs';
 import type { RawStep } from './dom-types.mjs';
 import type { Plan } from './plan-types.mjs';
 import {
@@ -512,9 +513,14 @@ function validateDomTarget(step: StepRecord) {
     throw new Error(
       'wait needs a target (selector, role+name, ref), condition (text, url, expression, loadState, after, value) or timer (ms)'
     );
+  if (step.cache !== undefined && !isCacheLabel(step.cache))
+    throw new Error(
+      'cache must be a label of 1-64 letters, digits, dots, dashes or underscores'
+    );
   if (
     !target &&
     step.op !== 'wait' &&
+    step.cache === undefined &&
     !(step.action === 'press' && nonemptyText(step.key))
   )
     throw new Error('Action needs an explicit target');
@@ -544,6 +550,7 @@ function domStep(step: StepRecord): RawStep {
     holdMs: typeof step.holdMs === 'number' ? step.holdMs : undefined,
     toRef: textField(step.toRef),
     toSelector: textField(step.toSelector),
+    cache: textField(step.cache),
   };
 }
 

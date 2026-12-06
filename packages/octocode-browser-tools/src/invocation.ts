@@ -30,6 +30,8 @@ import {
   withPortLocks,
 } from './engine/port-lock.mjs';
 import { propagateOctocodeEnvIfAvailable } from './engine/session-registry.mjs';
+import { BROWSER_COMMANDS } from './engine/firefox/refusal.mjs';
+import { firefoxSessionForArgs } from './engine/firefox/registry.mjs';
 import type { WarmJobRequest, WarmJobResponse } from './engine/warm-runner.mjs';
 import type { ChromeInvocation } from './contract/chrome.js';
 import { canRunOffline } from './command-policy.js';
@@ -592,13 +594,18 @@ export function engineArgs(command: string, input: ChromeInvocation) {
     );
   if (typedFlagCommands.includes(command)) {
     // `open.launch` flattens to the same engine flags the fields once had.
-    const { launch, ...typed } = input;
+    const { launch, remote, ...typed } = input;
     const entries = Object.entries({ ...typed, ...launch }).filter(
       ([key, value]) =>
         value !== undefined &&
         (value !== false || key === 'group' || key === 'headless')
     );
     args.push(...entries.flatMap(([key, value]) => openEntryFlags(key, value)));
+    // A remote browser URL carries an API key: stdin, never argv (ps shows argv).
+    if (command === 'open' && typeof remote === 'string') {
+      args.push('--remote', '-');
+      stdin = remote;
+    }
   }
   if (input.options !== undefined)
     args.push('--options', JSON.stringify(input.options));
@@ -976,6 +983,14 @@ async function invokeEngine(
   propagateOctocodeEnvIfAvailable(process.cwd());
   const { command, args, stdin } = prepared;
   const unstubbed = hasUnstubbedCli();
+  // A port opened with browser "firefox" runs its calls through the Firefox engine (WebDriver BiDi), outside the Chrome runner.
+  const firefoxEntry =
+    !input.dryRun &&
+    (BROWSER_COMMANDS as readonly string[]).includes(command) &&
+    existsSync(join(scripts, 'firefox/cli.mjs')) &&
+    firefoxSessionForArgs(args, process.cwd()) !== undefined
+      ? join(scripts, 'firefox/cli.mjs')
+      : undefined;
   const hasRouteFromHar =
     command === 'run' &&
     Boolean(
@@ -983,6 +998,7 @@ async function invokeEngine(
     );
   if (
     !input.dryRun &&
+    !firefoxEntry &&
     !hasRouteFromHar &&
     unstubbed &&
     WARM_COMMANDS.has(command) &&
@@ -1000,8 +1016,9 @@ async function invokeEngine(
     existsSync(join(scripts, 'open-browser.mjs'))
       ? join(scripts, 'open-browser.mjs')
       : undefined;
-  const childArgv =
-    helperEntry && existsSync(helperEntry)
+  const childArgv = firefoxEntry
+    ? [firefoxEntry, command, ...args]
+    : helperEntry && existsSync(helperEntry)
       ? [helperEntry, ...args]
       : openEntry
         ? [openEntry, ...(command === 'cleanup' ? ['--cleanup'] : []), ...args]
@@ -1150,13 +1167,16 @@ export const invoke = async (
         data?: {
           isolated?: boolean;
           defaultBrowser?: boolean;
+          bridgeMode?: string;
           reused?: boolean;
           port?: string | number;
         };
       }
     )?.data;
     if (
-      (data?.isolated === true || data?.defaultBrowser === true) &&
+      (data?.isolated === true ||
+        data?.defaultBrowser === true ||
+        data?.bridgeMode === 'remote') &&
       data?.reused === false &&
       data?.port
     ) {

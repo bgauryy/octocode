@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
 interface PackageManifest {
   name: string;
   version: string;
-  bin: string;
+  bin: Record<string, string>;
   main?: unknown;
   files: string[];
   exports: Record<string, string>;
@@ -110,11 +110,12 @@ describe('published package release contract', () => {
 
 describe('published launcher package', () => {
   const packageJson = readJson<PackageManifest>('package.json');
+  const [bin] = Object.values(packageJson.bin);
 
   it('refuses to pack a missing launcher entry', () => {
     const dxt = readJson<DxtManifest>('manifest.json');
     const entries = [
-      packageJson.bin,
+      bin!,
       packageJson.exports['./native']!,
       dxt.server.entry_point,
     ];
@@ -139,13 +140,13 @@ describe('published launcher package', () => {
         mkdirSync(resolve(dir, entry, '..'), { recursive: true });
         writeFileSync(
           resolve(dir, entry),
-          entry === packageJson.bin ? '#!/usr/bin/env node\n' : ''
+          entry === bin ? '#!/usr/bin/env node\n' : ''
         );
       }
       expect(run().status).toBe(0);
 
       // A swapped native binary (non-Node shebang) in out/octocode-mcp must fail prepack.
-      writeFileSync(resolve(dir, packageJson.bin), '\x7fELFnot-a-node-stub');
+      writeFileSync(resolve(dir, bin!), '\x7fELFnot-a-node-stub');
       const swapped = run();
       expect(swapped.status).toBe(1);
       expect(swapped.stderr).toContain('#!/usr/bin/env node');
@@ -156,8 +157,9 @@ describe('published launcher package', () => {
 
   it('ships one command: the bin stub, the Node entry of the desktop extension, the native export', () => {
     const dxt = readJson<DxtManifest>('manifest.json');
-    // A string bin installs the command under the package name, without its scope.
-    expect(packageJson.bin).toBe('./out/octocode-mcp');
+    // npm's normalized bin form: an object keyed by the command name with a
+    // plain relative path, so `npm publish` rewrites nothing.
+    expect(packageJson.bin).toEqual({ 'octocode-mcp': 'out/octocode-mcp' });
     expect(packageJson.main).toBeUndefined();
     // No install script: a package manager that blocks scripts changes nothing.
     expect(packageJson.scripts.postinstall).toBeUndefined();
@@ -165,7 +167,7 @@ describe('published launcher package', () => {
     // different file.
     expect(dxt.server.entry_point).toBe('dist/index.js');
     expect(dxt.server.mcp_config.args).toEqual(['${__dirname}/dist/index.js']);
-    expect(packageJson.bin).not.toContain(dxt.server.entry_point);
+    expect(bin).not.toBe(dxt.server.entry_point);
     for (const entry of [
       'out/octocode-mcp',
       dxt.server.entry_point,

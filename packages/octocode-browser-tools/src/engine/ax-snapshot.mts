@@ -12,7 +12,13 @@ import type {
 } from './cdp-checks/dom-types.mjs';
 
 type StackItem =
-  | { node: AxNode | undefined; inControl: boolean; exit?: undefined }
+  | {
+      node: AxNode | undefined;
+      inControl: boolean;
+      /** Under a control or a named heading/img: its text is already that ref's name. */
+      covered?: boolean;
+      exit?: undefined;
+    }
   | { exit: true; region: RefRegion }
   | { exit: true; clickable: true; at: number };
 
@@ -87,6 +93,15 @@ function matchesAxRole(
   return false;
 }
 const MAX_NAME = 80;
+
+/** Visible static text outside any ref row; `at` is how many refs precede it, `regions` its open landmarks. */
+export type TextUnit = {
+  text: string;
+  at: number;
+  regions: number[];
+  backendDOMNodeId: number;
+  frame?: string;
+};
 
 export const clip = (s: string, n: number) =>
   s.length > n ? `${s.slice(0, n - 1)}…` : s;
@@ -255,7 +270,8 @@ export async function collectRefs(
     viewport = null,
     clickable = true,
     depth = -1,
-  }: CollectOptions = {}
+    texts: wantTexts = false,
+  }: CollectOptions & { texts?: boolean } = {}
 ) {
   await cdp.send('Accessibility.enable');
   await cdp.send('DOM.enable');
@@ -314,13 +330,18 @@ export async function collectRefs(
 
   const useful: (RefUnit | null)[] = [];
   const regions: RefRegion[] = [];
+  const texts: TextUnit[] = [];
+  const openRegions: number[] = [];
   const stack: StackItem[] = [...starts]
     .reverse()
     .map(node => ({ node, inControl: false }));
   const visited = new Set<string>();
   for (let item = stack.pop(); item; item = stack.pop()) {
     if (item.exit) {
-      if ('region' in item) item.region.end = useful.length;
+      if ('region' in item) {
+        item.region.end = useful.length;
+        openRegions.pop();
+      }
       // A clickable wrapper around real controls adds nothing: the controls are the targets.
       else if (
         useful
@@ -338,6 +359,7 @@ export async function collectRefs(
     const id = node.backendDOMNodeId;
     const visible = id && inViewport(id);
     const interactive = INTERACTIVE_ROLES.has(role);
+    let labelled = false;
     if (!node.ignored && id && visible) {
       if (REGION_ROLES.has(role) && (role !== 'region' || name)) {
         const region = {
@@ -348,6 +370,7 @@ export async function collectRefs(
           end: useful.length,
         };
         regions.push(region);
+        openRegions.push(regions.length - 1);
         stack.push({ exit: true, region });
       }
       if (interactive || (name && ['heading', 'img'].includes(role))) {
@@ -364,7 +387,22 @@ export async function collectRefs(
           level,
           frame: node.frameUrl,
         });
+        labelled = true;
       }
+      if (
+        wantTexts &&
+        role === 'StaticText' &&
+        name &&
+        !item.covered &&
+        !item.inControl
+      )
+        texts.push({
+          text: name,
+          at: useful.length,
+          regions: [...openRegions],
+          backendDOMNodeId: id,
+          frame: node.frameUrl,
+        });
     }
     // Non-semantic clickables (div with a click handler and cursor:pointer): Chrome often marks
     // them ignored/generic, so the role filter above never sees them.
@@ -412,11 +450,18 @@ export async function collectRefs(
     const kids = [...(node.childIds ?? [])];
     const frameKids = id ? (frameRoots.get(id) ?? []) : [];
     for (const child of [...kids.map(k => byId.get(k)), ...frameKids].reverse())
-      stack.push({ node: child, inControl });
+      stack.push({
+        node: child,
+        inControl,
+        covered: item.covered || inControl || labelled,
+      });
   }
 
+  const kept: number[] = [0];
+  for (const u of useful) kept.push(kept[kept.length - 1] + (u ? 1 : 0));
   return {
     useful: dropRemoved(useful, regions),
+    texts: texts.map(t => ({ ...t, at: kept[t.at] })),
     regions,
     totalNodes: all.length,
     findings,
@@ -450,7 +495,7 @@ function dropRemoved(useful: (RefUnit | null)[], regions: RefRegion[]) {
 export async function collectRoleCandidates(
   cdp: Session,
   role?: string
-): Promise<{ primary: RefUnit[]; fallback: RefUnit[] }> {
+): Promise<{ primary: RefUnit[]; fallback: RefUnit[]; others?: RefUnit[] }> {
   if (role === 'clickable') {
     const { useful } = await collectRefs(cdp, {});
     return {
@@ -476,6 +521,8 @@ export async function collectRoleCandidates(
   const stack: (AxNode | undefined)[] = [...starts].reverse();
   const visited = new Set<string>();
   const matched: RefUnit[] = [];
+  // Named elements of other roles, from the same walk: a role miss names the role that holds the name.
+  const others: RefUnit[] = [];
 
   for (let node = stack.pop(); node; node = stack.pop()) {
     if (visited.has(node.nodeId)) continue;
@@ -500,6 +547,20 @@ export async function collectRoleCandidates(
           interactive: INTERACTIVE_ROLES.has(nodeRole),
           frame: node.frameUrl,
         });
+      } else if (
+        role &&
+        name &&
+        nodeRole !== 'generic' &&
+        nodeRole !== 'StaticText'
+      ) {
+        others.push({
+          role: nodeRole,
+          name: clip(name, MAX_NAME),
+          fullName: name,
+          backendDOMNodeId: id,
+          interactive: INTERACTIVE_ROLES.has(nodeRole),
+          frame: node.frameUrl,
+        });
       }
     }
     const kids = (node.childIds ?? []).map(k => byId.get(k));
@@ -509,7 +570,7 @@ export async function collectRoleCandidates(
     }
   }
 
-  if (role) return { primary: matched, fallback: [] };
+  if (role) return { primary: matched, fallback: [], others };
   const { useful } = await collectRefs(cdp, {});
   return { primary: useful, fallback: matched };
 }

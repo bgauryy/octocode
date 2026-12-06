@@ -33,6 +33,7 @@ export type PlanStep = {
   key?: string;
   toRef?: string;
   toSelector?: string;
+  cache?: string;
   after?: PageCondition;
   timeoutMs?: number;
   optional?: boolean | 'break';

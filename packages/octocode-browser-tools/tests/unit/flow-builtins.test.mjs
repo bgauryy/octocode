@@ -26,7 +26,14 @@ const expand = (name, params) => {
 };
 
 test('every built-in has an area, expands with sample params and passes the real validator', () => {
-  const areas = ['emulation', 'inspection', 'input', 'permissions', 'audits'];
+  const areas = [
+    'emulation',
+    'inspection',
+    'input',
+    'permissions',
+    'audits',
+    'apps',
+  ];
   for (const item of builtinFlows) {
     assert.ok(areas.includes(item.area), `${item.name} area`);
     const { values } = core.resolveParams(item, core.sampleParams(item));
@@ -232,6 +239,21 @@ test('flow list pages whole discovery rows grouped by area within the inline bud
     items.map(item => ({ area, ...item }))
   );
   assert.equal(rows.length, list.returned);
+  // The first page names every flow: described rows plus the `more` index of the rest.
+  const named = [
+    ...rows.map(row => row.name),
+    ...Object.entries(list.more ?? {}).flatMap(([area, names]) =>
+      names.map(name => {
+        assert.equal(def(name).area, area);
+        return name;
+      })
+    ),
+  ];
+  assert.deepEqual(
+    [...named].sort(),
+    builtinFlows.map(item => item.name).sort()
+  );
+  assert.equal(Object.keys(list.areas)[0], 'input', 'input flows come first');
   for (const [area, items] of Object.entries(list.areas))
     for (const item of items) {
       const source = def(item.name);

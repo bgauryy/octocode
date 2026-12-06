@@ -16,6 +16,7 @@ import { stageHelpers, pruneOldRunDirs } from './sandbox-staging.mjs';
 import { originViolation, readSessionMeta } from './session-meta.mjs';
 import { errorMessage } from './error-message.mjs';
 import { urlSchemeRefusal } from './cdp-policy.mjs';
+import { actionCacheWritePaths } from './action-cache.mjs';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const RUNNER = resolve(__dir, 'cdp-runner.mjs');
@@ -74,6 +75,8 @@ const CORE_ENGINE_READ_MODULES = [
   'dom-actionability.mjs',
   'human-input.mjs',
   'ax-snapshot.mjs',
+  // Remembered locators for cached act steps.
+  'action-cache.mjs',
   // Source maps for dev-server-check stacks.
   'sourcemap-resolver.mjs',
   'warm-runner.mjs',
@@ -116,7 +119,13 @@ export function warmSandboxSpawnConfig(cwd = process.cwd()) {
   stageHelpers(__dir, helpersDir, HELPERS);
   const readPaths = engineReadPaths(octocodeBase);
   const writePaths = [
-    ...new Set([runsDir, safePath(runsDir), scratchDir, safePath(scratchDir)]),
+    ...new Set([
+      runsDir,
+      safePath(runsDir),
+      scratchDir,
+      safePath(scratchDir),
+      ...actionCacheWritePaths(octocodeBase),
+    ]),
   ];
   const allowNet = Number(process.versions.node.split('.')[0]) >= 25;
   const warmEntry = safePath(resolve(__dir, 'warm-runner.mjs'));
@@ -317,6 +326,7 @@ export async function runSandboxed(
       OUTPUT_REAL,
       SESSION_META_DIR,
       SESSION_META_REAL,
+      ...actionCacheWritePaths(OCTOCODE_OUTPUT_BASE),
     ]),
   ];
 

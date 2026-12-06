@@ -12,6 +12,7 @@ octocode-browser-tools /raw open --headless --proxyServer "socks5://127.0.0.1:10
 - **WebMCP on fresh launches**: Every fresh launch includes `--enable-features=WebMCP` (Chrome 150+); `launch.enableFeatures` appends to that switch ([typed `open.launch` fields](coverage-trace-flags.md#typed-openlaunch-flags)).
 - **Proxy & window flags**: Example proxy configuration: `dist/engine/octocode-browser-tools.vpn.example.json`. Window size sets outer dimensions; pair with `open.emulation` for mobile viewport/DPR/touch.
 - **Profiles vs personal Chrome**: `launch.profile` (`--profile <dir>`) works only on quit, unlocked profiles of Chromium, Chrome for Testing, Canary, or Brave; Google Chrome 136+ [ignores `--remote-debugging-port` on its default data dir](https://developer.chrome.com/blog/remote-debugging-port). For running personal Chrome, use `open` with `defaultBrowser: true, acknowledge: true` ([tabs-and-policy.md](tabs-and-policy.md#default-user-browser-and-attach)) or copy approved domain cookies with `open.cookies` ([intents.md](intents.md#auth-and-browser-mode-choice)).
+- **Provider stealth**: for a provider's own stealth, proxies and CAPTCHA handling, `open` with `remote` attaches to its browser instead of launching one; see [Remote browser](tabs-and-policy.md#remote-browser-remote). Local launch flags, proxy and `connection.stealth` do not apply to it.
 
 ## Stealth (`connection.stealth: true`)
 

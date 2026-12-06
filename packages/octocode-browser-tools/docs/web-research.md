@@ -15,6 +15,21 @@ flowchart LR
     V -- verified --> A[Cite URL + capture path + gaps]
 ```
 
+## Web agent discovery paths
+
+Before scraping a site's APIs, agents or docs, fetch its discovery files over HTTP; a hit names the endpoint to use instead.
+
+| Path | Standard (status) | What it lists |
+| --- | --- | --- |
+| `/.well-known/agent-card.json` | A2A v1.0 (Prod) | Agent skills, auth, signatures, JSON-RPC/HTTP endpoints (legacy: `/.well-known/agent.json`). |
+| `/.well-known/mcp.json` | MCP (Active) | Remote MCP servers, transport URLs, tool endpoints. |
+| `/.well-known/agents.json` \| `/agents.json` | Arazzo/A2A (Emerging) | Multi-step REST API workflows or multi-agent array. |
+| `/.well-known/ard.json` | ARD v0.91 (Proposal) | Unified index of MCP, A2A, APIs (legacy: `/.well-known/ai-catalog.json`). |
+| `/llms.txt` \| `/llms-full.txt` | llms.txt (De facto) | Site Markdown index or full-site dump. |
+| `/agents.txt` | agents.txt (Draft) | Protocol URLs, permissions, payment rails. |
+| `/robots.txt` | RFC 9309 (Standard) | Crawler access and AI signals (`ai-train`, `ai-input`). |
+| `/.well-known/ai-plugin.json` | OpenAI (Deprecated) | Legacy manifest; prefer MCP/A2A. |
+
 ## Research loop
 
 1. **Check existing captures first** before reloading pages.

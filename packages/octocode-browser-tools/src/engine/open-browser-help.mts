@@ -8,8 +8,13 @@ Options:
   --url <url>             Initial URL
   --attach                Connect only to a Chrome already listening on --port (required);
                           never launches and never scans other ports
-  --acknowledge           Required with --attach (and --emulation geolocation): the user explicitly
-                          agreed to expose the browser's logged-in pages and cookies / spoof location
+  --remote -              Attach to a REMOTE browser (cloud provider or any CDP WebSocket): the URL
+                          (ws://, wss://, or http(s)://host:port resolved via /json/version) is read
+                          from stdin, never argv, because it usually carries an API key; shown redacted.
+                          The browser is presented on --port through a loopback bridge; cleanup stops
+                          the bridge only. Needs --acknowledge; cannot combine with launch options
+  --acknowledge           Required with --attach and --remote (and --emulation geolocation): the user
+                          explicitly agreed to expose the browser's pages and cookies / spoof location
   --emulation <json>      Emulation kept for the browser: width, height, deviceScaleFactor, mobile,
                           userAgent, colorScheme, reducedMotion, timezone, locale, geolocation,
                           cpuThrottle, touch; {"reset":true} clears the stored emulation

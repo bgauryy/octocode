@@ -314,6 +314,10 @@ export const chromeShapes = {
   open: {
     port: portField,
     url: z.string().min(1).optional().describe('Initial URL.'),
+    browser: z
+      .enum(['chrome', 'firefox'])
+      .optional()
+      .describe('Default chrome.'),
     headless: z
       .boolean()
       .optional()
@@ -328,13 +332,13 @@ export const chromeShapes = {
       .looseObject({})
       .optional()
       .describe(
-        'Import approved cookies/localStorage ({domains, from?, exportStorageState?, dryRun?}); needs acknowledge: true.'
+        'Import approved cookies/localStorage ({domains, from?, ...}); needs acknowledge.'
       ),
     allowOrigins: z
       .array(origin)
       .min(1)
       .optional()
-      .describe('Allowed navigation origins, e.g. https://app.example.com.'),
+      .describe('Allowed navigation origins.'),
     attach: z
       .boolean()
       .optional()
@@ -345,11 +349,18 @@ export const chromeShapes = {
       .describe(
         "Connect to user's visible default Chrome ('Octocode🐙'); needs acknowledge: true."
       ),
+    remote: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        'Remote browser ws(s):// or http(s):// URL; needs acknowledge.'
+      ),
     acknowledge: z
       .literal(true)
       .optional()
       .describe(
-        'User consent for attach, defaultBrowser, cookies or geolocation.'
+        'User consent for attach, defaultBrowser, remote, cookies or geolocation.'
       ),
     noSandbox: z
       .boolean()
@@ -645,7 +656,7 @@ export const chromeShapes = {
       .enum(guideTopics)
       .optional()
       .describe(
-        'Guide topic or alias (e.g. sourcemap, stealth; operating indexes all 19; omit command).'
+        'Guide topic or alias (e.g. sourcemap, stealth; operating indexes all 20; omit command).'
       ),
     offset: z
       .number()
@@ -816,6 +827,27 @@ const refineEmulation = (input: RefineInput, ctx: RefineCtx) => {
     );
 };
 const refineOpenInput = (input: RefineInput, ctx: RefineCtx) => {
+  if (input.browser === 'firefox') {
+    for (const key of [
+      'launch',
+      'cookies',
+      'defaultBrowser',
+      'attach',
+      'remote',
+      'group',
+      'noSandbox',
+      'allowOrigins',
+      'emulation',
+      'proxy',
+      'acknowledge',
+    ])
+      if (isSet(input[key]))
+        issue(
+          ctx,
+          [key],
+          `${key} is Chrome-only: with browser "firefox" open accepts only port, url and headless`
+        );
+  }
   if (
     typeof input.group === 'string' &&
     input.group !== 'false' &&
@@ -835,6 +867,35 @@ const refineOpenInput = (input: RefineInput, ctx: RefineCtx) => {
     for (const key of ['url', 'headless', 'noSandbox', 'cookies'])
       if (isSet(input[key]))
         issue(ctx, [key], `attach cannot combine with ${key}`);
+  }
+  if (isSet(input.remote)) {
+    if (input.acknowledge !== true)
+      issue(
+        ctx,
+        ['acknowledge'],
+        "remote requires acknowledge: true, only after the user explicitly agrees to send this session's pages, cookies and typed input to the remote browser's provider"
+      );
+    if (
+      typeof input.remote === 'string' &&
+      !/^(?:wss?|https?):\/\/[^\s/]+/i.test(input.remote.trim())
+    )
+      issue(
+        ctx,
+        ['remote'],
+        'remote needs a ws://, wss://, http:// or https:// URL'
+      );
+    for (const key of [
+      'headless',
+      'attach',
+      'defaultBrowser',
+      'noSandbox',
+      'cookies',
+      'group',
+      'proxy',
+      'launch',
+    ])
+      if (isSet(input[key]))
+        issue(ctx, [key], `remote cannot combine with ${key}`);
   }
   if (input.defaultBrowser === true) {
     if (input.acknowledge !== true)
