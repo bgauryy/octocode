@@ -1,0 +1,240 @@
+//! An open text file: its edits, undo, and saving that never writes over a change on disk.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+
+use super::MAX_EDITOR_BYTES;
+use super::save::{Stamp, gone, stamp, write_file};
+use crate::editor::highlight::Language;
+use crate::editor::history::History;
+
+/// An open text file.
+#[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts about the file on disk; the views read each by name"
+)]
+pub struct Editor {
+    pub path: PathBuf,
+    pub text: String,
+    /// The text holds edits not yet on disk: a save is pending, or failed.
+    pub dirty: bool,
+    /// The file on disk as seen at the last open, reload or save.
+    stamp: Option<Stamp>,
+    /// An explicit save was refused because the file changed on disk; the next one
+    /// overwrites it.
+    overwrite: bool,
+    /// The file changed on disk under unsaved edits: they are not saved until the user
+    /// chooses between them and the file on disk.
+    pub disk_changed: bool,
+    /// The file is gone from disk since it was read. Its text stays and its tab says so;
+    /// saving after a pause waits, and only a save the user asks for writes it again.
+    pub deleted: bool,
+    /// Why the last save failed, until one succeeds.
+    pub save_error: Option<String>,
+    /// When the newest unsaved edit was made; saving after a pause counts from it. `None`
+    /// when nothing waits for that save (no edits, or the last try failed).
+    edited_at: Option<Instant>,
+    /// Undo and redo of the text, kept as long as the tab.
+    pub history: History,
+    /// Tells this editor's text widget and scroll position apart from every other tab's,
+    /// however tabs move.
+    pub id: u64,
+    /// A line (1-based) to bring to the top of the view on the next frame.
+    pub scroll_to_line: Option<u32>,
+    /// What the editor view keeps between frames (the laid-out, colored text).
+    pub view: crate::editor::view::Cache,
+    /// Where the text cursor is, as a count of characters from the start; `None` until the
+    /// editor has had the keyboard.
+    pub cursor: Option<usize>,
+    /// Monotonic edit counter incremented on every user edit, plugin edit, undo/redo, or disk reload.
+    pub revision: u64,
+    /// The language the text is colored in: chosen when the file opens and again when the
+    /// plugins load (`App::languages`).
+    pub language: Option<Arc<Language>>,
+}
+
+/// A new number for each editor, so that its widget state is its own.
+fn next_editor_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Reads a text file for editing: up to [`MAX_EDITOR_BYTES`], UTF-8.
+fn read_text(path: &Path) -> Result<String> {
+    let size = std::fs::metadata(path)
+        .with_context(|| format!("could not read {}", path.display()))?
+        .len();
+    if size > MAX_EDITOR_BYTES {
+        bail!(
+            "{} is {} KiB; files over {} KiB open read-only",
+            path.display(),
+            size / 1024,
+            MAX_EDITOR_BYTES / 1024
+        );
+    }
+    let bytes =
+        std::fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("{} is not UTF-8 text", path.display()))
+}
+
+impl Editor {
+    pub fn open(path: &Path) -> Result<Self> {
+        let stamp = stamp(path);
+        let text = read_text(path)?;
+        Ok(Self {
+            path: path.to_owned(),
+            history: History::new(&text),
+            text,
+            dirty: false,
+            stamp,
+            overwrite: false,
+            disk_changed: false,
+            deleted: false,
+            save_error: None,
+            edited_at: None,
+            id: next_editor_id(),
+            scroll_to_line: None,
+            view: crate::editor::view::Cache::default(),
+            cursor: None,
+            revision: 0,
+            language: crate::editor::highlight::builtin_shared(path),
+        })
+    }
+
+    /// The text was typed into: recorded for undo (joined by word) and saved after a pause.
+    pub fn typed(&mut self, now: Instant) {
+        self.history.typed(&self.text);
+        self.edited(now);
+    }
+
+    /// The app changed the text (a conflict resolved, a plugin's result): one undo step.
+    pub fn changed(&mut self, now: Instant) {
+        self.history.step(&self.text);
+        self.edited(now);
+    }
+
+    fn edited(&mut self, now: Instant) {
+        self.dirty = true;
+        self.revision = self.revision.wrapping_add(1);
+        self.edited_at = Some(now);
+    }
+
+    /// Takes back the newest change; returns where the text cursor goes, in characters.
+    pub fn undo(&mut self, now: Instant) -> Option<usize> {
+        let cursor = self.history.undo(&mut self.text)?;
+        self.edited(now);
+        Some(cursor)
+    }
+
+    /// Does the change undone last again; returns where the text cursor goes.
+    pub fn redo(&mut self, now: Instant) -> Option<usize> {
+        let cursor = self.history.redo(&mut self.text)?;
+        self.edited(now);
+        Some(cursor)
+    }
+
+    /// How long until the edits are due to be saved after `delay` without typing: zero when
+    /// due now, `None` when no save waits (nothing unsaved, the last try failed, or the file
+    /// changed on disk and the user has to choose).
+    pub fn save_due_in(&self, now: Instant, delay: Duration) -> Option<Duration> {
+        if !self.dirty || self.disk_changed || self.deleted {
+            return None;
+        }
+        let edited = self.edited_at?;
+        Some(delay.saturating_sub(now.saturating_duration_since(edited)))
+    }
+
+    /// Writes the text. A file that changed on disk since it was read is not overwritten:
+    /// that is an error, and the edits stay. With `explicit` (the user asked to save) the
+    /// first such save says so and the next one overwrites.
+    pub fn save(&mut self, explicit: bool) -> Result<()> {
+        // A deleted file is written again only when the user asks: a save after a pause,
+        // on leaving the tab or on closing would bring back what was deleted on purpose.
+        self.deleted = gone(&self.path);
+        if self.deleted && !explicit {
+            return Err(self.failed(anyhow::anyhow!(
+                "{} was deleted on disk; save it to write it again",
+                self.path.display()
+            )));
+        }
+        if !self.deleted && self.changed_on_disk() {
+            let overwrite = explicit && std::mem::replace(&mut self.overwrite, true);
+            if !overwrite {
+                self.disk_changed = true;
+                return Err(self.failed(anyhow::anyhow!(
+                    "{} changed on disk since it was read; your edits are kept and not saved",
+                    self.path.display()
+                )));
+            }
+        }
+        if let Err(err) = write_file(&self.path, self.text.as_bytes()) {
+            return Err(self.failed(err));
+        }
+        self.dirty = false;
+        self.overwrite = false;
+        self.disk_changed = false;
+        self.deleted = false;
+        self.save_error = None;
+        self.edited_at = None;
+        self.stamp = stamp(&self.path);
+        Ok(())
+    }
+
+    /// Notes a failed save: it is not tried again after a pause until the next edit.
+    fn failed(&mut self, err: anyhow::Error) -> anyhow::Error {
+        self.save_error = Some(format!("{err:#}"));
+        self.edited_at = None;
+        err
+    }
+
+    /// Saves over a file that changed on disk: the user chose their edits.
+    pub fn keep_mine(&mut self) -> Result<()> {
+        self.overwrite = true;
+        self.save(true)
+    }
+
+    /// Takes the file as it is on disk in place of the edits, as one undo step.
+    pub fn reload(&mut self) -> Result<()> {
+        let stamp = stamp(&self.path);
+        let text = read_text(&self.path)?;
+        self.text = text;
+        self.history.step(&self.text);
+        self.revision = self.revision.wrapping_add(1);
+        self.stamp = stamp;
+        self.dirty = false;
+        self.overwrite = false;
+        self.disk_changed = false;
+        self.save_error = None;
+        self.edited_at = None;
+        Ok(())
+    }
+
+    fn changed_on_disk(&self) -> bool {
+        stamp(&self.path) != self.stamp
+    }
+
+    /// Follows the file on disk: a clean editor takes its new content (one undo step, so
+    /// it can be taken back); one with unsaved edits keeps them and notes the change, so
+    /// they are not saved over it.
+    pub fn reload_if_changed(&mut self) {
+        // A deleted file keeps its text; once it is back, it is compared as any other.
+        self.deleted = gone(&self.path);
+        if self.deleted || !self.changed_on_disk() {
+            return;
+        }
+        if self.dirty {
+            self.disk_changed = true;
+            return;
+        }
+        // A file that grew past the editing limit or stopped being text stays as it was; the
+        // next save asks before writing it.
+        let _ = self.reload();
+    }
+}
+
+#[cfg(test)]
+mod tests;

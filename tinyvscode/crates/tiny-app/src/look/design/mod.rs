@@ -1,0 +1,158 @@
+//! The design language: every size the UI uses, in one place, and the few controls every
+//! view shares (list rows, icon buttons, tabs, title bars, pills, buttons).
+//!
+//! Colors come from the [`crate::look::theme::Theme`], through the egui visuals it sets
+//! ([`crate::look::theme::Theme::visuals`]); this module holds the rest. A view takes its spacing,
+//! row height, radius and text sizes from here, so the Source Control list, the file tree,
+//! search results and plugin views all look like one product.
+//!
+//! The grid is 4 points. The sizes people already know from VS Code are kept, as read from
+//! its source: rows and the status bar are 22 points high (`ExplorerDelegate.ITEM_HEIGHT`,
+//! `StatusbarPart.HEIGHT`), the rail of view icons is 48 wide (`activitybarPart.ts`), and
+//! editor tabs and view title rows are 35 high (`TAB_HEIGHT`, `PaneView` header).
+
+mod controls;
+mod paint;
+mod tab;
+
+pub use controls::{IconButton, button, pill, primary_button, title_bar};
+pub use paint::{
+    hover_fill, label_galley, line_color, list_row, one_line, padded, paint_left, row_text,
+    selected_fill, tight,
+};
+pub use tab::{TabKind, tab};
+
+use eframe::egui::{Context, FontFamily, FontId, TextStyle, Vec2};
+
+/// The spacing unit. Gaps and paddings are multiples of it.
+pub const UNIT: f32 = 4.0;
+/// The height of a list row, a small button and the status bar.
+pub const ROW: f32 = 22.0;
+/// The height of an editor tab, a terminal tab and the title row of a view or panel.
+pub const TAB: f32 = 35.0;
+/// The narrowest an editor or terminal tab gets.
+pub const TAB_MIN: f32 = 80.0;
+/// The widest an editor or terminal tab gets; a longer title ends in an ellipsis.
+pub const TAB_MAX: f32 = 220.0;
+/// The thickness of the accent line that marks the active tab, the active rail item and a
+/// selected diff line.
+pub const MARK: f32 = 2.0;
+/// The corner radius of buttons, rows, pills and dialogs.
+pub const RADIUS: u8 = 4;
+/// The width of the rail of view icons, and the height of one of its items.
+pub const RAIL: f32 = 48.0;
+/// The size of an icon on the rail.
+pub const RAIL_ICON: f32 = 21.0;
+/// How far a nested row is indented per level.
+pub const INDENT: f32 = 12.0;
+/// The padding inside panels and dialogs.
+pub const PAD: i8 = 8;
+/// The height of a count pill (the Source Control group counts, search file counts).
+pub const PILL_HEIGHT: f32 = 16.0;
+/// The corner radius of a count pill: half its height, so its ends are round.
+pub const PILL: u8 = 8;
+/// The height of the count badge on a rail icon.
+pub const BADGE_HEIGHT: f32 = 14.0;
+/// The text of the count badge on a rail icon.
+pub const BADGE: f32 = 9.5;
+/// The side of a square icon button in a title bar, a list row or a tab.
+pub const ICON_BUTTON: f32 = 20.0;
+/// The size of the glyph in an icon button.
+pub const ICON: f32 = 14.0;
+/// The height of a primary or dialog button (the commit button, "Trust this folder").
+pub const BUTTON: f32 = 26.0;
+/// The width kept for the status letter at the right of a Source Control row, so letters
+/// line up in one column.
+pub const LETTER: f32 = 16.0;
+/// What a line of code (diff, read-only viewer) adds to its font's row height, so lines
+/// are not cramped.
+pub const CODE_LEADING: f32 = 4.0;
+/// The width of a scroll bar while the pointer is on it; at rest it is a thin line.
+pub const SCROLL_BAR: f32 = 8.0;
+/// The width of the command palette and the other pop-up lists.
+pub const OVERLAY_WIDTH: f32 = 600.0;
+/// How far below the top of the window the pop-up list opens.
+pub const OVERLAY_TOP: f32 = 48.0;
+/// The most rows the pop-up list shows before it scrolls.
+pub const OVERLAY_ROWS: f32 = 14.0;
+/// The narrowest a drop-down menu gets.
+pub const MENU_WIDTH: f32 = 200.0;
+/// The widest a dialog gets.
+pub const DIALOG_WIDTH: f32 = 440.0;
+/// The right panel of plugin views: its first width and the widths it may be dragged to.
+pub const PLUGIN_PANEL_WIDTH: f32 = 280.0;
+pub const PLUGIN_PANEL_WIDTH_RANGE: std::ops::RangeInclusive<f32> = 180.0..=640.0;
+/// The bottom panel of plugin views: its first height and the heights it may be dragged to.
+pub const PLUGIN_PANEL_HEIGHT: f32 = 180.0;
+pub const PLUGIN_PANEL_HEIGHT_RANGE: std::ops::RangeInclusive<f32> = 80.0..=600.0;
+/// The width of the list of commands on the welcome screen.
+pub const WELCOME_WIDTH: f32 = 360.0;
+
+/// How long the pointer rests on a symbol before its hover box is asked for. Not measured
+/// against VS Code: short enough to feel at once, long enough not to fire while the pointer
+/// crosses text.
+pub const HOVER_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+/// How long typing pauses before suggestions are asked for, so a burst asks once; also how
+/// long the selected suggestion rests before its details are asked for.
+pub const SUGGEST_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+/// The most lines of a definition the Cmd+hover preview shows.
+pub const PREVIEW_LINES: usize = 12;
+/// The widest and tallest the hover, preview and signature boxes get; longer docs scroll.
+pub const POPUP_WIDTH: f32 = 520.0;
+pub const POPUP_HEIGHT: f32 = 320.0;
+/// The suggestion list: its width, the rows it shows before it scrolls, and the width of the
+/// box beside it with the selected item's details.
+pub const SUGGEST_WIDTH: f32 = 340.0;
+pub const SUGGEST_ROWS: usize = 10;
+pub const SUGGEST_DOCS_WIDTH: f32 = 380.0;
+/// The underline of a problem: the height of its waves and the width of each half wave (and
+/// half the gap between the dots of an information or hint).
+pub const WAVE_HEIGHT: f32 = 2.0;
+pub const WAVE_STEP: f32 = 2.0;
+
+/// Text sizes, in points.
+pub const TEXT: f32 = 13.0;
+/// Section headings (in capitals), counts and secondary lines.
+pub const SMALL: f32 = 11.0;
+/// The text of status bar items.
+pub const STATUS_TEXT: f32 = 12.0;
+/// Dialog titles.
+pub const TITLE: f32 = 16.0;
+/// The name on the welcome screen.
+pub const HERO: f32 = 26.0;
+
+/// Gives egui the sizes above. `code_size` is the settings' size for the terminal, the
+/// diff and the editor.
+pub fn apply(ctx: &Context, code_size: f32) {
+    ctx.all_styles_mut(|style| {
+        let proportional = |size| FontId::new(size, FontFamily::Proportional);
+        style
+            .text_styles
+            .insert(TextStyle::Body, proportional(TEXT));
+        style
+            .text_styles
+            .insert(TextStyle::Button, proportional(TEXT));
+        style
+            .text_styles
+            .insert(TextStyle::Small, proportional(SMALL));
+        style
+            .text_styles
+            .insert(TextStyle::Heading, proportional(TITLE));
+        style
+            .text_styles
+            .insert(TextStyle::Monospace, FontId::monospace(code_size));
+
+        let spacing = &mut style.spacing;
+        spacing.item_spacing = Vec2::new(1.5 * UNIT, UNIT);
+        spacing.button_padding = Vec2::new(2.0 * UNIT, 0.75 * UNIT);
+        spacing.interact_size.y = ROW;
+        spacing.indent = INDENT;
+        spacing.menu_margin = (1.5 * UNIT).into();
+        spacing.window_margin = (3.0 * UNIT).into();
+        // Scroll bars float over the content as a thin line and widen under the pointer.
+        spacing.scroll.floating = true;
+        spacing.scroll.bar_width = SCROLL_BAR;
+        spacing.scroll.floating_allocated_width = 0.0;
+        spacing.scroll.dormant_handle_opacity = 0.0;
+    });
+}

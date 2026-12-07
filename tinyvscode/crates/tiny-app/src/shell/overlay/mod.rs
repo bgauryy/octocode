@@ -1,0 +1,180 @@
+//! The pop-up list at the top of the window: quick open, commands and branches; and the
+//! prompt that asks for a file or folder name.
+//!
+//! `list` ranks, draws and answers the lists; `prompt` is the name box.
+
+use eframe::egui::{self, Context};
+
+use crate::app::{Action, App};
+
+mod lean_overlays;
+mod list;
+mod open_path;
+mod prompt;
+mod recent;
+
+#[cfg(test)]
+mod tests;
+
+pub use prompt::NameFor;
+
+/// Rows shown at once. The list is a view of the best matches; typing narrows it.
+const VISIBLE_ROWS: usize = 40;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverlayKind {
+    Files,
+    Commands,
+    Branches,
+    /// The color themes; moving through the list previews each one.
+    Themes,
+    /// The items of this folder in the app's trash, newest first, to restore one.
+    Deleted,
+    /// One line of text: a name for a new file or folder, or a new name.
+    Prompt(NameFor),
+    /// Fuzzy recent project & warm workspace switcher (`Cmd/Ctrl+Alt+P`).
+    Recent,
+    /// Path input + native OS dialog fallback for opening/saving folders & workspace files.
+    OpenPath(crate::app::workspace::PathPurpose),
+    /// `Cmd/Ctrl+T` (`Go to Symbol in Workspace…`).
+    Symbols,
+    /// `Cmd/Ctrl+Shift+B` (`Tasks: Run Task…`).
+    Tasks,
+    /// `View: Show File Timeline` (Git commits + local file-save snapshots).
+    Timeline,
+    /// `Profiles: Switch Profile…` (isolated stack profiles).
+    Profiles,
+}
+
+/// Whether the pointer was pressed outside the overlay's window on this frame. That closes
+/// the overlay as Escape does, as VS Code's Quick Open closes when it loses focus and Zed's
+/// modals close on a press outside them.
+fn pressed_outside(ctx: &Context, window: Option<egui::Rect>) -> bool {
+    ctx.input(|input| {
+        outside(
+            window,
+            input.pointer.any_pressed(),
+            input.pointer.press_origin(),
+        )
+    })
+}
+
+fn outside(window: Option<egui::Rect>, pressed: bool, at: Option<egui::Pos2>) -> bool {
+    pressed && matches!((window, at), (Some(window), Some(at)) if !window.contains(at))
+}
+
+/// Dims what is behind the overlay, so it does not read as part of the views it covers.
+/// Panels draw on the background layer too, and were drawn before this.
+fn dim_behind(ctx: &Context, app: &App) {
+    ctx.layer_painter(egui::LayerId::background()).rect_filled(
+        ctx.content_rect(),
+        0.0,
+        app.theme.background.gamma_multiply(0.55),
+    );
+}
+
+pub struct Overlay {
+    kind: OverlayKind,
+    query: String,
+    cursor: usize,
+    fresh: bool,
+    /// The rows on show, and the query and candidate count they were ranked for. Ranking
+    /// reads every candidate, so it runs when one of the two changes, not on every frame.
+    rows: Vec<String>,
+    rows_for: Option<(String, usize)>,
+    /// Where each file row's name starts (after its folder), for the files list.
+    name_at: Vec<usize>,
+    /// The cursor moved by a key: scroll its row into view on this frame.
+    follow: bool,
+    /// The theme on preview, in the theme picker.
+    previewed: Option<String>,
+    /// Why the prompt's name was refused, shown under the box until the text changes.
+    error: Option<String>,
+    /// The prompt's name was sent and its result has not come back yet.
+    waiting: bool,
+}
+
+/// How a `[tasks]` entry of the settings is listed.
+const TASK_PREFIX: &str = "Task: ";
+const TRUST: &str = "Trust This Folder";
+
+impl Overlay {
+    pub fn new(kind: OverlayKind) -> Self {
+        let query = match &kind {
+            OverlayKind::Prompt(what) => what.start().0,
+            _ => String::new(),
+        };
+        Self {
+            kind,
+            query,
+            cursor: 0,
+            fresh: true,
+            rows: Vec::new(),
+            rows_for: None,
+            name_at: Vec::new(),
+            follow: false,
+            previewed: None,
+            error: None,
+            waiting: false,
+        }
+    }
+
+    /// What the overlay lists, for a scripted run's report.
+    pub fn kind(&self) -> &OverlayKind {
+        &self.kind
+    }
+
+    /// Whether this is the prompt for a name.
+    pub fn is_prompt(&self) -> bool {
+        matches!(self.kind, OverlayKind::Prompt(_))
+    }
+
+    /// For a scripted run: types `name` into the prompt and presses Enter.
+    pub fn type_name(&mut self, name: &str) -> Option<Action> {
+        let OverlayKind::Prompt(what) = &self.kind else {
+            return None;
+        };
+        name.clone_into(&mut self.query);
+        if let Some(problem) = what.problem(name) {
+            self.error = Some(problem.to_owned());
+            return None;
+        }
+        self.waiting = true;
+        self.error = None;
+        Some(Action::Named(what.clone(), name.to_owned()))
+    }
+
+    /// The name was refused: the prompt stays open with the reason under the box.
+    pub fn refuse(&mut self, reason: String) {
+        self.error = Some(reason);
+        self.waiting = false;
+    }
+
+    /// An overlay with text already typed into it.
+    pub fn with_query(kind: OverlayKind, query: String) -> Self {
+        Self {
+            query,
+            ..Self::new(kind)
+        }
+    }
+
+    /// Draws the overlay. Returns `false` once it should close.
+    pub fn show(&mut self, ctx: &Context, app: &mut App) -> bool {
+        match &self.kind {
+            OverlayKind::Prompt(what) => {
+                let what = what.clone();
+                self.show_prompt(ctx, app, &what)
+            }
+            OverlayKind::Recent => self.show_recent(ctx, app),
+            OverlayKind::Symbols => self.show_symbols(ctx, app),
+            OverlayKind::Tasks => self.show_tasks(ctx, app),
+            OverlayKind::Timeline => self.show_timeline(ctx, app),
+            OverlayKind::Profiles => self.show_profiles(ctx, app),
+            OverlayKind::OpenPath(purpose) => {
+                let purpose = *purpose;
+                self.show_open_path(ctx, app, purpose)
+            }
+            _ => self.show_list(ctx, app),
+        }
+    }
+}

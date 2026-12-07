@@ -1,0 +1,135 @@
+//! Themes: the colors of the window, the diff and the terminal.
+//!
+//! Two are built in. Others are files in `~/.tinyeditor/themes/`: a small TOML format of
+//! this app, or a VS Code color theme (`*-color-theme.json`), which is read as data and
+//! translated key by key. A color a file does not give falls back to the built-in theme of
+//! the same kind (dark or light).
+
+mod color;
+pub(crate) mod install;
+#[cfg(test)]
+mod tests;
+mod themes;
+mod toml_file;
+mod visuals;
+mod vscode;
+
+use std::path::Path;
+
+use alacritty_terminal::vte::ansi::Rgb;
+use anyhow::{Context as _, Result, bail};
+use eframe::egui::Color32;
+
+use crate::terminal::session::Palette;
+pub use color::{contrast, mix};
+use color::{is_dark, parse_color};
+pub use themes::Themes;
+pub use vscode::strip_jsonc;
+
+/// The picker's entry that forgets the picked theme.
+pub const FOLLOW_SETTINGS: &str = "Follow the settings file";
+
+/// The largest theme file read.
+const MAX_THEME_BYTES: u64 = 4 << 20;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Theme {
+    pub name: String,
+    pub dark: bool,
+    /// Behind the editor, the diff and text boxes.
+    pub background: Color32,
+    /// Behind the side bar, the terminal tabs and the status bar.
+    pub panel: Color32,
+    pub text: Color32,
+    pub weak_text: Color32,
+    /// Selection, the active item and links.
+    pub accent: Color32,
+    pub border: Color32,
+    /// Added and removed lines; the diff draws them translucent.
+    pub added: Color32,
+    pub removed: Color32,
+    /// The "M" of a modified file in the change list. Unset in a theme file: the terminal's
+    /// yellow.
+    pub modified: Color32,
+    pub terminal: Palette,
+}
+
+fn rgb(color: Color32) -> Rgb {
+    Rgb {
+        r: color.r(),
+        g: color.g(),
+        b: color.b(),
+    }
+}
+
+impl Theme {
+    /// The color of text drawn on the accent (the commit button, a count badge): white or
+    /// black, whichever reads better on this theme's accent.
+    pub fn on_accent(&self) -> Color32 {
+        if is_dark(self.accent) {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        }
+    }
+
+    pub fn dark() -> Self {
+        Self {
+            name: "Dark".to_owned(),
+            dark: true,
+            background: Color32::from_rgb(0x1f, 0x1f, 0x1f),
+            panel: Color32::from_rgb(0x18, 0x18, 0x18),
+            text: Color32::from_rgb(0xcc, 0xcc, 0xcc),
+            weak_text: Color32::from_rgb(0x8b, 0x8b, 0x8b),
+            accent: Color32::from_rgb(0x2f, 0x81, 0xf7),
+            border: Color32::from_rgb(0x2b, 0x2b, 0x2b),
+            added: Color32::from_rgb(0x2e, 0xa0, 0x43),
+            removed: Color32::from_rgb(0xf8, 0x51, 0x49),
+            modified: Color32::from_rgb(0xe2, 0xc0, 0x8d),
+            terminal: Palette::DARK,
+        }
+    }
+
+    pub fn light() -> Self {
+        Self {
+            name: "Light".to_owned(),
+            dark: false,
+            background: Color32::from_rgb(0xff, 0xff, 0xff),
+            panel: Color32::from_rgb(0xf6, 0xf6, 0xf6),
+            text: Color32::from_rgb(0x2b, 0x2b, 0x2b),
+            weak_text: Color32::from_rgb(0x76, 0x76, 0x76),
+            accent: Color32::from_rgb(0x09, 0x69, 0xda),
+            border: Color32::from_rgb(0xdd, 0xdd, 0xdd),
+            added: Color32::from_rgb(0x1a, 0x7f, 0x37),
+            removed: Color32::from_rgb(0xcf, 0x22, 0x2e),
+            modified: Color32::from_rgb(0x9a, 0x67, 0x00),
+            terminal: Palette::LIGHT,
+        }
+    }
+
+    fn base(dark: bool) -> Self {
+        if dark { Self::dark() } else { Self::light() }
+    }
+
+    /// Reads a theme file by its extension.
+    pub fn load(path: &Path) -> Result<Self> {
+        let size = std::fs::metadata(path)
+            .with_context(|| format!("could not read {}", path.display()))?
+            .len();
+        if size > MAX_THEME_BYTES {
+            bail!("{} is too large for a theme", path.display());
+        }
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("could not read {}", path.display()))?;
+        let stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let theme = match path.extension().and_then(|ext| ext.to_str()) {
+            Some("toml") => Self::from_toml(&text, &stem),
+            Some("json" | "jsonc") => Self::from_vscode(&text, &stem),
+            _ => bail!("{} is neither .toml nor .json", path.display()),
+        };
+        theme.with_context(|| format!("{} is not a theme", path.display()))
+    }
+}

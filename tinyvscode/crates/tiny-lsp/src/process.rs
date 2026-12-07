@@ -1,0 +1,189 @@
+//! Running helper programs for detection and installs: each in its own process group (so a
+//! cancel or a timeout stops its children too), with standard input closed and an explicit
+//! program path, and finding programs on a search path without touching the process
+//! environment.
+
+use std::ffi::{OsStr, OsString};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How often a waiting loop looks at a child.
+pub(crate) const POLL: Duration = Duration::from_millis(20);
+
+/// Makes the command the leader of a new process group (Unix), so [`kill_group`] reaches every
+/// process it starts.
+pub(crate) fn own_group(command: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command
+}
+
+/// Stops a child started with [`own_group`] and everything it started: on Unix its process
+/// group; on Windows its process tree (`taskkill /T`, which finds descendants through the
+/// still-running parent, so this runs before the child itself is killed). Waits only for
+/// `taskkill`, never for the processes.
+pub(crate) fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(pid) {
+        signal(-pid, libc::SIGKILL);
+    }
+    #[cfg(not(unix))]
+    {
+        // A tree that is already gone, or no `taskkill`: the caller still kills the child.
+        let _ = tree_kill(pid).status();
+    }
+}
+
+/// `taskkill /T /F /PID <pid>`: forcibly ends a Windows process and its descendants. The
+/// program is the system's own copy (`%SystemRoot%\System32\taskkill.exe`), not one a
+/// search path or a workspace could put first; it runs without a console window.
+#[cfg_attr(
+    all(unix, not(test)),
+    expect(
+        dead_code,
+        reason = "Windows only; built everywhere so its test runs everywhere"
+    )
+)]
+pub(crate) fn tree_kill(pid: u32) -> Command {
+    let program = std::env::var_os("SystemRoot").map_or_else(
+        || PathBuf::from("taskkill.exe"),
+        |root| PathBuf::from(root).join("System32").join("taskkill.exe"),
+    );
+    let mut command = Command::new(program);
+    command
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        /// `CREATE_NO_WINDOW`: no console flashes up for the helper.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// `kill(2)`: sends `signal` to `pid` (a negative pid names a process group); `true` when the
+/// target exists and the signal was sent.
+#[cfg(unix)]
+#[expect(
+    unsafe_code,
+    reason = "std has no safe call to signal a process group; kill(2) takes plain integers"
+)]
+fn signal(pid: i32, signal: i32) -> bool {
+    // SAFETY: `kill` takes plain integers and has no memory effects; callers pass a pid or
+    // the negated id of a process group this crate created.
+    unsafe { libc::kill(pid, signal) == 0 }
+}
+
+/// Whether a process still exists (signal 0 only checks).
+#[cfg(all(test, unix))]
+pub(crate) fn alive(pid: i32) -> bool {
+    signal(pid, 0)
+}
+
+/// Kills the child's group (tree, on Windows) and the child, and reaps it.
+pub(crate) fn stop(child: &mut Child) {
+    kill_group(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Whether `path` is a file this user may execute.
+pub(crate) fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    meta.is_file()
+}
+
+/// The program's path: itself when it names a path (it holds a separator), otherwise the first
+/// executable of that name in `search_path` (a `PATH`-style list).
+pub fn which(program: &str, search_path: &OsStr) -> Option<PathBuf> {
+    if program.is_empty() {
+        return None;
+    }
+    if program.contains('/') || program.contains(std::path::MAIN_SEPARATOR) {
+        let path = PathBuf::from(program);
+        return is_executable(&path).then_some(path);
+    }
+    let suffixes: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat", ""]
+    } else {
+        &[""]
+    };
+    std::env::split_paths(search_path).find_map(|dir| {
+        suffixes.iter().find_map(|suffix| {
+            let candidate = dir.join(format!("{program}{suffix}"));
+            is_executable(&candidate).then_some(candidate)
+        })
+    })
+}
+
+/// `PATH`-style list of `dirs`, without repeats, in order.
+pub(crate) fn join_paths(dirs: impl IntoIterator<Item = PathBuf>) -> OsString {
+    let mut seen = Vec::new();
+    for dir in dirs {
+        if !dir.as_os_str().is_empty() && !seen.contains(&dir) {
+            seen.push(dir);
+        }
+    }
+    std::env::join_paths(seen).unwrap_or_default()
+}
+
+/// Runs `program` with `args` in `cwd` and returns its standard output when it exits with
+/// success within `within`; past that the process group is killed and the answer is `None`.
+pub(crate) fn run_bounded(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    within: Duration,
+) -> Option<String> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = own_group(&mut command).spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    // Read on a thread so a chatty program cannot block on a full pipe while we wait.
+    let (sent, text) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = String::new();
+        let _ = (&mut stdout).take(1 << 20).read_to_string(&mut out);
+        let _ = sent.send(out);
+    });
+    let deadline = Instant::now() + within;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL),
+            Ok(Some(_)) => return None,
+            _ => {
+                stop(&mut child);
+                return None;
+            }
+        }
+    }
+    // A process the program left behind may hold the pipe open: the same bound applies.
+    text.recv_timeout(deadline.saturating_duration_since(Instant::now()) + POLL)
+        .ok()
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,38 @@
+# Dark 2017: the look of VS Code's "2017 Dark (Visual Studio - C/C++)" theme.
+# Editor colors: microsoft/vscode-cpptools, Themes/themes/cpptools_dark_vs.json. That file sets only the editor
+# colors; side bar, button, border, git and terminal colors are VS Code's built-in dark defaults
+# (microsoft/vscode: workbench/common/theme.ts, terminalColorRegistry.ts, extensions/git/package.json; MIT).
+# The license of the cpptools theme file itself was not checked.
+# weak_text is VS Code's description color (foreground at 70%) over the side bar; border is panel.border
+# (#808080 at 35%) over the editor.
+
+name = "Dark 2017"
+dark = true
+background = "#1e1e1e"
+panel = "#252526"
+text = "#d4d4d4"
+weak_text = "#9a9a9a"
+accent = "#0e639c"
+border = "#404040"
+added = "#81b88b"
+removed = "#c74e39"
+
+[terminal]
+foreground = "#cccccc"
+background = "#252526"
+black = "#000000"
+red = "#cd3131"
+green = "#0dbc79"
+yellow = "#e5e510"
+blue = "#2472c8"
+magenta = "#bc3fbc"
+cyan = "#11a8cd"
+white = "#e5e5e5"
+bright_black = "#666666"
+bright_red = "#f14c4c"
+bright_green = "#23d18b"
+bright_yellow = "#f5f543"
+bright_blue = "#3b8eea"
+bright_magenta = "#d670d6"
+bright_cyan = "#29b8db"
+bright_white = "#e5e5e5"

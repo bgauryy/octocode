@@ -1,0 +1,30 @@
+# How tinyeditor handles background work
+
+tinyeditor renders local code, diffs and terminals in a native window. Three design choices affect what you
+notice while working: a workspace search starts on demand, Git refresh slows down as a repository gets more
+expensive to read, and a shell can stay alive when its window closes. The limits below describe individual
+components. For observed memory, CPU and UI behavior, see the [measured runs](PERFORMANCE_RUNS.md).
+
+## Rendering and extension output
+
+| Component | What the code does | What this means in use |
+|---|---|---|
+| Editor and terminal | egui draws the window using the glow backend. Terminal state uses Alacritty. Web tabs use the platform webview on macOS and Windows. | Ordinary editing avoids an Electron renderer. Opening a Markdown preview or web tab adds a webview. [App dependencies](../crates/tiny-app/Cargo.toml) · [Web tab implementation](../crates/tiny-app/src/shell/web/mod.rs) |
+| WebAssembly plugins | wasmi limits linear memory to 64 MiB and meters each call. The plugin log retains 200 lines of up to 1,000 characters each. | Repeated plugin logging evicts old lines. The editor, terminals and other plugins have their own allocations. [Runtime limits](../crates/tiny-plugin/src/lib.rs) · [Log handling](../crates/tiny-plugin/src/linker.rs) |
+| Agent chat | The Agent Client Protocol panel appends streamed chunks to the current message and bounds conversation history (`MAX_CHAT_ENTRIES = 256`, `MAX_ENTRY_BYTES = 256 KiB` per entry). | Long agent sessions evict the oldest chat entries and cap individual streamed outputs cleanly. [Chat storage](../crates/tiny-app/src/agent/acp.rs) |
+
+## Git refresh, search and language servers
+
+| When | What happens | Where work can still grow |
+|---|---|---|
+| A local repository is open | The Git worker coalesces refresh requests. Its next periodic refresh waits roughly 20 times the last read cost, subject to the configured minimum and a ceiling of at least 15 seconds. After a successful refresh, it waits for a signal while unfocused. | A focused repository still incurs Git status reads. A slow Git command can be expensive on its own. [Git refresh loop](../crates/tiny-app/src/shell/watch.rs) |
+| You search a folder | An in-process ripgrep walker uses up to four threads per walk and respects ignore rules. Search results stream back in batches, and `App::receive_bounded` caps per-frame UI message draining so typing frames stay responsive. Both UI search replacement/closing and MCP `notifications/cancelled` (`$/cancelRequest`) or client socket/stdio disconnect propagate an atomic `CancelToken` directly to the active walk workers. | Searching unignored multi-gigabyte text trees still reads files until the match cap, scope limit, or cancellation signal triggers. [Walker](../crates/tiny-search/src/walk.rs) · [UI search](../crates/tiny-app/src/shell/search_view/mod.rs) · [MCP cancellation](../crates/tiny-agent/src/mcp.rs) · [Bridge search](../crates/tiny-app/src/agent/bridge/search.rs) |
+| You open and close a file with a configured language server | In a trusted folder, the editor starts the server on demand. Closing a tab sends LSP `didClose`, drops `egui` widget/scroll state, and parks edited undo history (`History::park` drops the full-file `seen` buffer while keeping compact diff steps and a `(len, hash)` fingerprint; untouched files retain nothing). | Each external server manages its own heap and caches. Closing a file can leave the server running for the workspace until idle or workspace teardown. [Server selection](../crates/tiny-app/src/app/servers/mod.rs) · [Worker](../crates/tiny-app/src/app/server_worker/mod.rs) · [Parked history](../crates/tiny-app/src/editor/history.rs) |
+
+## Editor behavior and platform scope
+
+- **Long lines.** The MCP `read` tool pages by line and copies the selected text with its line ending. Disk reads have a file-size limit, and MCP messages have a framing limit. Search snippets have a separate display limit. [Read result](../crates/tiny-agent/src/window.rs) · [Disk reads](../crates/tiny-app/src/agent/bridge.rs) · [MCP framing](../crates/tiny-agent/src/rpc.rs) · [Search limits](../crates/tiny-search/src/query.rs)
+- **Popups.** Hover, completion and signature help compute side-clamped bounds strictly above or below the target row and active caret line so no popup covers the active line. `Escape` dismisses the top-most popup layer (`completion` → `signature` → `hover`) even when pointer interaction removed editor focus, returning keyboard focus to the editor and preserving the caret. [Popup placement](../crates/tiny-app/src/lsp/place.rs) · [Key handling](../crates/tiny-app/src/lsp/typing.rs)
+- **Scroll position.** Each editor tab has its own scroll identifier. Rendered Markdown preview blocks carry `data-source-line` and `data-source-byte` markers; the embedded webview tracks the top-most visible block plus pixel offset over IPC and restores that reading position across HTML preview refreshes and tab switches. [Editor scroll state](../crates/tiny-app/src/editor/view/mod.rs) · [Markdown anchors](../crates/tiny-app/src/markdown/preview.rs) · [Preview scroll restore](../crates/tiny-app/src/shell/web/native.rs)
+- **Persistent terminals.** A local PTY daemon keeps workspace shells available for reattachment and exposes `TAG_LIST` session inspection (`id`, `shell_pid`, `attached`, `exited`). Startup and session reconciliation keep every session referenced in `Store` (`all_persisted_terminal_ids`) while reaping detached unreferenced helper sessions. Remote-SSH, WSL and Dev Container workspace servers are outside this editor's documented local-folder workflow. [Daemon lifecycle](../crates/tiny-app/src/terminal/daemon/server.rs) · [Session classification](../crates/tiny-app/src/terminal/daemon/client.rs) · [Launch modes](../crates/tiny-app/src/main.rs)
+- **Multiple displays.** The editor saves sidebar width in the workspace session. Device-specific scrolling, redraw after sleep and restoring sizes across displays need tests on the target hardware. [Session state](../crates/tiny-app/src/app/session.rs)

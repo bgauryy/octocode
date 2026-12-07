@@ -1,0 +1,152 @@
+//! The editor's requests: definition, hover, completion, resolve and signature help.
+
+use std::path::Path;
+
+use anyhow::{Context, Result, anyhow};
+use serde_json::{Value, json};
+
+use super::{Location, REQUEST_TIMEOUT, RequestId, Server, path_of, uri};
+use crate::features::{self, Completion, Completions, Hover, Position, Signatures};
+
+/// `TextDocumentPositionParams` for a file and a position.
+pub(super) fn at_params(path: &Path, at: Position) -> Value {
+    json!({
+        "textDocument": { "uri": uri(path) },
+        "position": { "line": at.line, "character": at.character }
+    })
+}
+
+impl Server {
+    /// What the symbol at `at` is, as Markdown. `on` runs on the reader thread with the
+    /// answer (`None` when the server has nothing to say there).
+    pub fn hover(
+        &mut self,
+        path: &Path,
+        at: Position,
+        on: impl FnOnce(Result<Option<Hover>>) + Send + 'static,
+    ) -> Result<RequestId> {
+        self.call("textDocument/hover", at_params(path, at), move |answer| {
+            on(answer
+                .map(|value| features::hover_of(&value))
+                .map_err(|message| anyhow!(message)));
+        })
+    }
+
+    /// What may be typed at `at`. `trigger` is the character whose typing asked, if one did
+    /// (else the user or a typed word asked). `on` runs on the reader thread.
+    pub fn completion(
+        &mut self,
+        path: &Path,
+        at: Position,
+        trigger: Option<&str>,
+        on: impl FnOnce(Result<Completions>) + Send + 'static,
+    ) -> Result<RequestId> {
+        let mut params = at_params(path, at);
+        params["context"] = match trigger {
+            Some(character) => json!({ "triggerKind": 2, "triggerCharacter": character }),
+            None => json!({ "triggerKind": 1 }),
+        };
+        self.call("textDocument/completion", params, move |answer| {
+            on(answer
+                .map(|value| features::completions_of(&value))
+                .map_err(|message| anyhow!(message)));
+        })
+    }
+
+    /// Asks the server to fill in an item's details (documentation, detail, extra edits).
+    /// Fields the answer leaves out keep their first values. `on` runs on the reader thread.
+    pub fn resolve_completion(
+        &mut self,
+        item: &Completion,
+        on: impl FnOnce(Result<Completion>) + Send + 'static,
+    ) -> Result<RequestId> {
+        let sent = item.raw().clone();
+        self.call("completionItem/resolve", sent.clone(), move |answer| {
+            on(answer
+                .map_err(|message| anyhow!(message))
+                .and_then(|value| {
+                    features::resolved_of(&sent, &value)
+                        .context("the language server resolved an item without a label")
+                }));
+        })
+    }
+
+    /// The signatures of the call around `at`, with the parameter being typed. `trigger` is
+    /// the character whose typing asked, if one did. `on` runs on the reader thread.
+    pub fn signature_help(
+        &mut self,
+        path: &Path,
+        at: Position,
+        trigger: Option<&str>,
+        on: impl FnOnce(Result<Option<Signatures>>) + Send + 'static,
+    ) -> Result<RequestId> {
+        let mut params = at_params(path, at);
+        params["context"] = match trigger {
+            Some(character) => {
+                json!({ "triggerKind": 2, "triggerCharacter": character, "isRetrigger": false })
+            }
+            None => json!({ "triggerKind": 1, "isRetrigger": false }),
+        };
+        self.call("textDocument/signatureHelp", params, move |answer| {
+            on(answer
+                .map(|value| features::signatures_of(&value))
+                .map_err(|message| anyhow!(message)));
+        })
+    }
+    /// Where the symbol at a position (1-based line and UTF-16 column) is defined; `None`
+    /// when the server knows no definition. Waits for the answer: call it off the UI thread.
+    pub fn definition(&mut self, path: &Path, line: u32, column: u32) -> Result<Option<Location>> {
+        let result = self.request_within(
+            "textDocument/definition",
+            json!({
+                "textDocument": { "uri": uri(path) },
+                "position": {
+                    "line": line.saturating_sub(1),
+                    "character": column.saturating_sub(1)
+                }
+            }),
+            REQUEST_TIMEOUT,
+        )?;
+        Ok(location_of(&result))
+    }
+
+    /// [`Server::definition`] without waiting, at a protocol position: `on` runs on the
+    /// reader thread with the answer, and the request can be cancelled (a definition preview
+    /// the pointer has left).
+    pub fn definition_with(
+        &mut self,
+        path: &Path,
+        at: Position,
+        on: impl FnOnce(Result<Option<Location>>) + Send + 'static,
+    ) -> Result<RequestId> {
+        self.call(
+            "textDocument/definition",
+            at_params(path, at),
+            move |answer| {
+                on(answer
+                    .map(|value| location_of(&value))
+                    .map_err(|message| anyhow!(message)));
+            },
+        )
+    }
+}
+
+/// The first place of a `textDocument/definition` answer: one location, a list of them, or
+/// a list of links. A line or column past `u32` is no place.
+pub(super) fn location_of(result: &Value) -> Option<Location> {
+    let location = match result {
+        Value::Array(list) => list.first()?,
+        Value::Null => return None,
+        other => other,
+    };
+    let target = location.get("uri").or_else(|| location.get("targetUri"))?;
+    let range = location
+        .get("range")
+        .or_else(|| location.get("targetSelectionRange"))?;
+    let start = features::position(range.get("start")?)?;
+    Some(Location {
+        path: path_of(target.as_str()?)?,
+        line: start.line.saturating_add(1),
+        column: start.character.saturating_add(1),
+    })
+}

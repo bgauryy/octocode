@@ -1,0 +1,34 @@
+# One Dark. Colors computed from Atom's one-dark-syntax (styles/colors.less) and one-dark-ui
+# (styles/ui-variables*.less): https://github.com/atom/atom/tree/master/packages. License: MIT (GitHub Inc.).
+# Atom shipped no terminal colors: the ANSI rows assign the syntax hues. accent is the UI's @accent-bg-color.
+
+name = "One Dark"
+dark = true
+background = "#282c34"
+panel = "#21252b"
+text = "#abb2bf"
+weak_text = "#828997"
+accent = "#4d78cc"
+border = "#181a1f"
+added = "#98c379"
+removed = "#e06c75"
+
+[terminal]
+foreground = "#abb2bf"
+background = "#21252b"
+black = "#353b45"
+red = "#e06c75"
+green = "#98c379"
+yellow = "#e5c07b"
+blue = "#61afef"
+magenta = "#c678dd"
+cyan = "#56b6c2"
+white = "#abb2bf"
+bright_black = "#5c6370"
+bright_red = "#e06c75"
+bright_green = "#98c379"
+bright_yellow = "#e5c07b"
+bright_blue = "#61afef"
+bright_magenta = "#c678dd"
+bright_cyan = "#56b6c2"
+bright_white = "#ffffff"

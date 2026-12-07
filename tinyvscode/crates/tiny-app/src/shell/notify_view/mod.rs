@@ -1,0 +1,226 @@
+//! Notifications on screen: the toasts of a [`tiny_notify::Center`] at the bottom right above
+//! the status bar, the bell in the status bar with the unread count, and the history it opens.
+//!
+//! The center keeps the rules (replace by key, expiry, the queue, "Don't ask again"); this module
+//! only draws and collects what the user clicked. The app applies the clicks after the frame
+//! ([`Notifications::apply`]) and routes each answer by its [`Source`].
+//!
+//! Nothing here is rebuilt per frame from data alone: the bell's label is rebuilt when the unread
+//! count changes, and the toast buttons are split into shown and "More" by position, without a
+//! list.
+
+use std::time::Instant;
+
+use eframe::egui::{
+    self, Align2, Context, Id, Order, Popup, RectAlign, Response, RichText, ScrollArea, Vec2,
+};
+use tiny_config::Store;
+use tiny_notify::{Center, Limits, NeverStore, Source};
+
+use crate::look::design;
+use crate::look::icons;
+use crate::look::theme::Theme;
+
+mod draw;
+
+#[cfg(test)]
+use draw::on_toast;
+use draw::{history_row, toast};
+
+/// The most toasts on screen at once; the rest wait.
+const TOASTS: usize = 3;
+/// The most notifications the history keeps.
+const HISTORY: usize = 200;
+/// The most buttons drawn on a toast; the rest go under "More".
+const MAX_PRIMARY: usize = 3;
+
+/// "Don't ask again", remembered in the state store ([`Store::never`]). Without a store nothing
+/// is remembered and everything is shown.
+pub(crate) struct NeverChoices<'a>(pub(crate) Option<&'a Store>);
+
+impl NeverStore for NeverChoices<'_> {
+    fn get(&self, never_key: &str) -> bool {
+        self.0.is_some_and(|store| store.never(never_key))
+    }
+
+    fn set(&mut self, never_key: &str) {
+        if let Some(store) = self.0 {
+            // A failed write only means the question comes back after a restart.
+            let _ = store.set_never(never_key);
+        }
+    }
+}
+
+/// What the user did to a toast this frame.
+enum Event {
+    Click { key: String, button: String },
+    Dismiss { key: String },
+}
+
+/// A notification the user answered: the button's id, or `None` when it was closed.
+pub(crate) struct Answer {
+    pub(crate) key: String,
+    pub(crate) button: Option<String>,
+    pub(crate) source: Source,
+}
+
+/// The center and what its drawing keeps between frames.
+pub(crate) struct Notifications {
+    pub(crate) center: Center,
+    /// Clicks of this frame, applied by [`Self::apply`].
+    events: Vec<Event>,
+    /// The unread count the bell's label was built for, and the label.
+    bell: (usize, String),
+    /// The history pop-up was open last frame.
+    history_open: bool,
+}
+
+impl Notifications {
+    pub(crate) fn new() -> Self {
+        Self {
+            center: Center::new(Limits {
+                visible: TOASTS,
+                expire_after: crate::app::NOTICE_FOR,
+                history: HISTORY,
+            }),
+            events: Vec::new(),
+            bell: (0, icons::BELL.to_owned()),
+            history_open: false,
+        }
+    }
+
+    /// Starts the timers of new toasts, removes expired ones, and asks for a frame when the next
+    /// one expires, so an idle window draws nothing in between.
+    pub(crate) fn tick(&mut self, ctx: &Context) {
+        let now = Instant::now();
+        if let Some(next) = self.center.tick(now) {
+            ctx.request_repaint_after(next.saturating_duration_since(now));
+        }
+    }
+
+    /// Whether something of this module lies over the editor area, so a web view steps aside.
+    pub(crate) fn covers_editor(&self) -> bool {
+        self.center.visible().next().is_some() || self.history_open
+    }
+
+    /// The text of the newest notice on screen, as given to `App::notify` (for scripted runs).
+    pub(crate) fn latest_notice(&self) -> Option<&str> {
+        self.center
+            .visible()
+            .rev()
+            .find_map(|n| n.key.strip_prefix(tiny_notify::NOTICE_KEY_PREFIX))
+    }
+
+    /// The bell's label: the bell, with the unread count when there is one.
+    pub(crate) fn bell_label(&mut self) -> &str {
+        let unread = self.center.unread();
+        if self.bell.0 != unread {
+            self.bell = match unread {
+                0 => (0, icons::BELL.to_owned()),
+                n => (n, format!("{} {n}", icons::BELL)),
+            };
+        }
+        &self.bell.1
+    }
+
+    pub(crate) fn bell_tip(&self) -> &'static str {
+        if self.center.unread() == 0 {
+            "Notifications. Click to see the history."
+        } else {
+            "Unread notifications. Click to see the history."
+        }
+    }
+
+    /// The history, in a pop-up above the bell; opening it marks everything read.
+    pub(crate) fn history(&mut self, bell: &Response, theme: &Theme) {
+        crate::shell::smoke::publish_button(&bell.ctx, "Notifications", bell.rect);
+        let center = &self.center;
+        let shown = Popup::menu(bell).align(RectAlign::TOP_END).show(|ui| {
+            ui.set_min_width(design::DIALOG_WIDTH);
+            let total = center.history().len();
+            if total == 0 {
+                ui.label(
+                    RichText::new("No notifications")
+                        .size(design::SMALL)
+                        .color(theme.weak_text),
+                );
+                return;
+            }
+            ScrollArea::vertical()
+                .id_salt("notification-history")
+                .max_height(design::OVERLAY_ROWS * design::ROW)
+                .show_rows(ui, design::ROW, total, |ui, rows| {
+                    design::tight(ui, |ui| {
+                        for record in center.history().skip(rows.start).take(rows.len()) {
+                            history_row(ui, theme, &record.notification);
+                        }
+                    });
+                });
+        });
+        self.history_open = shown.is_some();
+        if self.history_open && self.center.unread() > 0 {
+            self.center.mark_read();
+        }
+    }
+
+    /// The toasts, oldest at the top, above the status bar at the right. The open history
+    /// lists them, so they step aside for it.
+    pub(crate) fn toasts(&mut self, ctx: &Context, theme: &Theme) {
+        if self.history_open || self.center.visible().next().is_none() {
+            return;
+        }
+        let Self { center, events, .. } = self;
+        let pad = f32::from(design::PAD);
+        egui::Area::new(Id::unique("toasts"))
+            .order(Order::Foreground)
+            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-pad, -(design::ROW + pad)))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0 * design::UNIT;
+                for notification in center.visible() {
+                    toast(ui, theme, notification, events);
+                }
+            });
+    }
+
+    /// Applies this frame's clicks to the center and returns the answers, for the app to route
+    /// by source. "Don't ask again" is recorded in `store` and answered like any button.
+    pub(crate) fn apply(&mut self, store: &mut dyn NeverStore) -> Vec<Answer> {
+        if self.events.is_empty() {
+            return Vec::new();
+        }
+        let mut answers = Vec::new();
+        for event in std::mem::take(&mut self.events) {
+            match event {
+                Event::Click { key, button } => {
+                    if let Some(clicked) = self.center.click(&key, &button, store) {
+                        answers.push(Answer {
+                            key: clicked.key,
+                            button: Some(clicked.button),
+                            source: clicked.source,
+                        });
+                    }
+                }
+                Event::Dismiss { key } => {
+                    let source = self
+                        .center
+                        .visible()
+                        .find(|n| n.key == key)
+                        .map(|n| n.source.clone());
+                    if let Some(source) = source
+                        && self.center.dismiss(&key)
+                    {
+                        answers.push(Answer {
+                            key,
+                            button: None,
+                            source,
+                        });
+                    }
+                }
+            }
+        }
+        answers
+    }
+}
+
+#[cfg(test)]
+mod tests;

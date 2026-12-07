@@ -1,0 +1,34 @@
+# Catppuccin Latte. Palette and ANSI colors: https://github.com/catppuccin/palette (palette.json).
+# License: MIT (Copyright (c) 2021 Catppuccin).
+
+name = "Catppuccin Latte"
+dark = false
+background = "#eff1f5"
+panel = "#e6e9ef"
+text = "#4c4f69"
+weak_text = "#6c6f85"
+accent = "#8839ef"
+border = "#ccd0da"
+added = "#40a02b"
+removed = "#d20f39"
+modified = "#a86d0e"      # a darker yellow: the palette yellow is 2.2:1 on panel
+
+[terminal]
+foreground = "#4c4f69"
+background = "#e6e9ef"
+black = "#5c5f77"
+red = "#d20f39"
+green = "#40a02b"
+yellow = "#df8e1d"
+blue = "#1e66f5"
+magenta = "#ea76cb"
+cyan = "#179299"
+white = "#acb0be"
+bright_black = "#6c6f85"
+bright_red = "#de293e"
+bright_green = "#49af3d"
+bright_yellow = "#eea02d"
+bright_blue = "#456eff"
+bright_magenta = "#fe85d8"
+bright_cyan = "#2d9fa8"
+bright_white = "#bcc0cc"

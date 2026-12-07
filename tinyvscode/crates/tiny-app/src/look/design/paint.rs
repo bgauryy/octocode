@@ -1,0 +1,96 @@
+//! Painting helpers every view shares: list rows and their text, fills and lines.
+
+use std::sync::Arc;
+
+use eframe::egui::text::{LayoutJob, TextWrapping};
+use eframe::egui::{
+    Color32, FontId, Frame, Galley, Margin, Pos2, Rect, Response, Sense, TextFormat, TextStyle, Ui,
+    Vec2,
+};
+
+use super::{PAD, ROW, UNIT};
+
+/// The text of a list row: parts in different colors on one line, with a gap between them
+/// (a name and its dimmer detail, a line number and its text). Empty parts are left out.
+pub fn row_text(ui: &Ui, parts: &[(&str, Color32)]) -> LayoutJob {
+    let font = TextStyle::Body.resolve(ui.style());
+    let mut text = LayoutJob::default();
+    for (part, color) in parts.iter().filter(|(part, _)| !part.is_empty()) {
+        let gap = if text.is_empty() { 0.0 } else { 2.0 * UNIT };
+        text.append(part, gap, TextFormat::simple(font.clone(), *color));
+    }
+    text
+}
+
+/// Lays out `job` on one line no wider than `width`, ending in an ellipsis when it is cut.
+pub fn one_line(ui: &Ui, mut job: LayoutJob, width: f32) -> Arc<Galley> {
+    job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
+    ui.painter().layout_job(job)
+}
+
+/// `text` in one color and size, on one line no wider than `width`.
+pub fn label_galley(ui: &Ui, text: &str, size: f32, color: Color32, width: f32) -> Arc<Galley> {
+    let job = LayoutJob::single_section(
+        text.to_owned(),
+        TextFormat::simple(FontId::proportional(size), color),
+    );
+    one_line(ui, job, width)
+}
+
+/// Paints a galley with its left edge at `left`, centered vertically in `rect`.
+pub fn paint_left(ui: &Ui, rect: Rect, left: f32, galley: Arc<Galley>) {
+    let pos = Pos2::new(left, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(pos, galley, ui.visuals().text_color());
+}
+
+/// The fill under the pointer: a row, a tab, an icon button.
+pub fn hover_fill(ui: &Ui) -> Color32 {
+    ui.visuals().widgets.hovered.weak_bg_fill
+}
+
+/// The fill of the selected row.
+pub fn selected_fill(ui: &Ui) -> Color32 {
+    ui.visuals().selection.bg_fill
+}
+
+/// The color of separators and borders.
+pub fn line_color(ui: &Ui) -> Color32 {
+    ui.visuals().widgets.noninteractive.bg_stroke.color
+}
+
+/// A list row: the whole available width, [`ROW`] high, with the hover fill under the
+/// pointer and the selected fill when `selected`. The caller paints the content in the
+/// returned rectangle.
+pub fn list_row(ui: &mut Ui, selected: bool) -> (Rect, Response) {
+    let size = Vec2::new(ui.available_width(), ROW);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if selected {
+        Some(selected_fill(ui))
+    } else if response.hovered() {
+        Some(hover_fill(ui))
+    } else {
+        None
+    };
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect, 0.0, fill);
+    }
+    (rect, response)
+}
+
+/// Draws `add` with the panel padding at its left and right: boxes, buttons and text in a
+/// side bar, while list rows run the full width.
+pub fn padded<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::NONE
+        .inner_margin(Margin::symmetric(PAD, 0))
+        .show(ui, add)
+        .inner
+}
+
+/// Lays out a list without gaps between rows, so hover fills meet.
+pub fn tight<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(ui)
+    })
+    .inner
+}

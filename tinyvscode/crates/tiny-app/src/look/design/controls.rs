@@ -1,0 +1,192 @@
+//! The shared controls: icon buttons, title bars, count pills and buttons.
+
+use eframe::egui::{
+    Align, Button, Color32, CornerRadius, Layout, Pos2, Rect, Response, Sense, Stroke, StrokeKind,
+    Ui, UiBuilder, Vec2, Widget,
+};
+
+use super::{
+    BUTTON, ICON, ICON_BUTTON, PILL, PILL_HEIGHT, RADIUS, SMALL, TAB, TEXT, UNIT, hover_fill,
+    label_galley, paint_left,
+};
+
+/// A small frameless button with a glyph or a short word, and a tooltip. `on` draws it as a
+/// toggle that is switched on (the search options).
+pub struct IconButton<'a> {
+    glyph: &'a str,
+    tooltip: &'a str,
+    size: f32,
+    on: Option<bool>,
+}
+
+impl<'a> IconButton<'a> {
+    pub fn new(glyph: &'a str, tooltip: &'a str) -> Self {
+        Self {
+            glyph,
+            tooltip,
+            size: ICON,
+            on: None,
+        }
+    }
+
+    /// A toggle: drawn with the accent while `on`.
+    pub fn toggle(glyph: &'a str, tooltip: &'a str, on: bool) -> Self {
+        Self {
+            size: SMALL,
+            on: Some(on),
+            ..Self::new(glyph, tooltip)
+        }
+    }
+
+    /// The glyph at another text size.
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+}
+
+impl Widget for IconButton<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let visuals = ui.visuals().clone();
+        let enabled = ui.is_enabled();
+        let on = self.on == Some(true);
+        let color = if !enabled {
+            visuals.weak_text_color()
+        } else if on {
+            visuals.text_color()
+        } else if self.on.is_some() {
+            visuals.weak_text_color()
+        } else {
+            visuals.text_color()
+        };
+        let galley = label_galley(ui, self.glyph, self.size, color, f32::INFINITY);
+        let width = (galley.size().x + 1.5 * UNIT).max(ICON_BUTTON);
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(width, ICON_BUTTON), Sense::click());
+        let radius = CornerRadius::same(RADIUS);
+        if on {
+            let tint = crate::look::theme::mix(visuals.panel_fill, visuals.hyperlink_color, 0.25);
+            ui.painter().rect_filled(rect, radius, tint);
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0, visuals.hyperlink_color),
+                StrokeKind::Inside,
+            );
+        } else if enabled && response.is_pointer_button_down_on() {
+            ui.painter()
+                .rect_filled(rect, radius, visuals.widgets.active.weak_bg_fill);
+        } else if enabled && response.hovered() {
+            ui.painter().rect_filled(rect, radius, hover_fill(ui));
+        }
+        let pos = rect.center() - galley.size() / 2.0;
+        ui.painter().galley(pos, galley, color);
+        if self.tooltip.is_empty() {
+            response
+        } else if enabled {
+            response.on_hover_text(self.tooltip)
+        } else {
+            response.on_disabled_hover_text(self.tooltip)
+        }
+    }
+}
+
+/// The title row of a view or panel: its name in small capitals at the left, and at the
+/// right whatever `toolbar` adds, laid out right to left (put the most used action first).
+pub fn title_bar(ui: &mut Ui, title: &str, toolbar: impl FnOnce(&mut Ui)) {
+    let size = Vec2::new(ui.available_width(), TAB);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let left = rect.left() + 2.5 * UNIT;
+    let galley = label_galley(
+        ui,
+        &title.to_uppercase(),
+        SMALL,
+        ui.visuals().text_color(),
+        rect.width() / 2.0,
+    );
+    paint_left(ui, rect, left, galley);
+    let tools = Rect::from_min_max(
+        Pos2::new(rect.center().x, rect.top()),
+        Pos2::new(rect.right() - 1.5 * UNIT, rect.bottom()),
+    );
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(tools)
+            .layout(Layout::right_to_left(Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = UNIT / 2.0;
+            toolbar(ui);
+        },
+    );
+}
+
+/// Paints a count in a rounded pill whose right edge is at `right`, centered on `y`.
+/// Returns the pill's rectangle, so buttons can go to its left.
+pub fn pill(ui: &Ui, right: f32, y: f32, count: usize) -> Rect {
+    let visuals = ui.visuals();
+    let galley = label_galley(
+        ui,
+        &count.to_string(),
+        SMALL,
+        visuals.text_color(),
+        f32::INFINITY,
+    );
+    let width = (galley.size().x + 2.5 * UNIT).max(PILL_HEIGHT);
+    let rect = Rect::from_min_max(
+        Pos2::new(right - width, y - PILL_HEIGHT / 2.0),
+        Pos2::new(right, y + PILL_HEIGHT / 2.0),
+    );
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(PILL),
+        visuals.widgets.inactive.bg_fill,
+    );
+    let pos = rect.center() - galley.size() / 2.0;
+    ui.painter().galley(pos, galley, visuals.text_color());
+    rect
+}
+
+/// The one primary action of a place (commit, trust, a dialog's answer): filled with the
+/// accent. `text_color` is the color that reads on it ([`crate::look::theme::Theme::on_accent`]).
+pub fn primary_button(ui: &mut Ui, text: &str, text_color: Color32, width: f32) -> Response {
+    let visuals = ui.visuals().clone();
+    let enabled = ui.is_enabled();
+    let galley = label_galley(ui, text, TEXT, text_color, f32::INFINITY);
+    let width = width.max(galley.size().x + 4.0 * UNIT);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, BUTTON), Sense::click());
+    let accent = visuals.hyperlink_color;
+    // Disabled is neutral, not a faded accent: a pale accent leaves a light label unreadable
+    // on light themes.
+    let fill = if !enabled {
+        crate::look::theme::mix(visuals.panel_fill, visuals.text_color(), 0.12)
+    } else if response.is_pointer_button_down_on() {
+        crate::look::theme::mix(accent, text_color, 0.2)
+    } else if response.hovered() {
+        crate::look::theme::mix(accent, text_color, 0.1)
+    } else {
+        accent
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS), fill);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            CornerRadius::same(RADIUS),
+            Stroke::new(1.0, visuals.selection.stroke.color),
+            StrokeKind::Outside,
+        );
+    }
+    let color = if enabled {
+        text_color
+    } else {
+        visuals.weak_text_color()
+    };
+    let pos = rect.center() - galley.size() / 2.0;
+    ui.painter().galley(pos, galley, color);
+    response
+}
+
+/// A secondary button, as high as a primary one.
+pub fn button(ui: &mut Ui, text: &str) -> Response {
+    ui.add(Button::new(text).min_size(Vec2::new(0.0, BUTTON)))
+}

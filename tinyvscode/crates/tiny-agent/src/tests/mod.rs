@@ -1,0 +1,219 @@
+//! Unit and socket tests for `tiny-agent` (`MCP` protocol, built-in tools, proxy, sockets, and plugin tools).
+
+mod acp;
+#[cfg(unix)]
+mod cancel;
+mod plugins;
+mod protocol;
+mod proxy;
+mod sockets;
+mod tools;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{Result, bail};
+use serde_json::{Map, Value, json};
+
+use crate::mcp::Session;
+use crate::plugin_tools::DynamicToolSpec;
+use crate::window::{
+    CallContext, DISMISSED, Edit, Notice, ReadResult, SearchMatch, SearchQuery, SearchResult,
+    Window,
+};
+
+pub(super) struct FakeWindow {
+    pub files: BTreeMap<String, (String, bool)>,
+    pub opened: Vec<(String, Option<usize>, bool)>,
+    pub answer_button: Option<String>,
+    pub calls: Vec<(String, Option<String>)>,
+    pub search_runs: usize,
+    pub stop_after: Option<usize>,
+    pub unsaved_skipped: Vec<String>,
+    pub dynamic_tools: Vec<DynamicToolSpec>,
+    pub plugin_calls: Vec<(String, String, Value)>,
+}
+
+impl FakeWindow {
+    pub fn with_files(items: &[(&str, &str, bool)]) -> Self {
+        Self {
+            files: items
+                .iter()
+                .map(|(p, t, u)| ((*p).to_owned(), ((*t).to_owned(), *u)))
+                .collect(),
+            opened: Vec::new(),
+            answer_button: Some("yes".to_owned()),
+            calls: Vec::new(),
+            search_runs: 0,
+            stop_after: None,
+            unsaved_skipped: Vec::new(),
+            dynamic_tools: Vec::new(),
+            plugin_calls: Vec::new(),
+        }
+    }
+
+    pub fn record(&mut self, call: &CallContext) {
+        self.calls.push((
+            call.tool.to_owned(),
+            call.client.as_ref().map(|c| c.name.clone()),
+        ));
+    }
+}
+
+impl Window for FakeWindow {
+    fn read(
+        &mut self,
+        call: &CallContext,
+        path: &str,
+        line: Option<usize>,
+        limit: Option<usize>,
+    ) -> Result<ReadResult> {
+        self.record(call);
+        let Some((full, unsaved)) = self.files.get(path).cloned() else {
+            bail!("no file `{path}`");
+        };
+        Ok(ReadResult::from_text(&full, line, limit, Some(unsaved)))
+    }
+
+    fn search(&mut self, call: &CallContext, query: &SearchQuery) -> Result<SearchResult> {
+        self.record(call);
+        self.search_runs += 1;
+        let mut matches = Vec::new();
+        let mut unread_beyond = false;
+        'files: for (path, (text, _)) in &self.files {
+            if let Some(prefix) = &query.path
+                && path != prefix
+                && !path.starts_with(&format!("{prefix}/"))
+            {
+                continue;
+            }
+            for (idx, line_text) in text.lines().enumerate() {
+                for _ in line_text.match_indices(&query.text) {
+                    if self.stop_after.is_some_and(|cap| matches.len() >= cap) {
+                        unread_beyond = true;
+                        break 'files;
+                    }
+                    matches.push(SearchMatch {
+                        path: path.clone(),
+                        line: idx + 1,
+                        text: line_text.to_owned(),
+                    });
+                }
+            }
+        }
+        Ok(SearchResult {
+            matches,
+            unread_beyond,
+            not_searched: self.unsaved_skipped.clone(),
+        })
+    }
+
+    fn edit(&mut self, call: &CallContext, path: &str, edit: &Edit) -> Result<String> {
+        self.record(call);
+        let Some((text, _)) = self.files.get_mut(path) else {
+            bail!("no file `{path}`");
+        };
+        *text = edit.apply(text)?;
+        Ok("Saved.".to_owned())
+    }
+
+    fn write(&mut self, call: &CallContext, path: &str, content: &str) -> Result<String> {
+        self.record(call);
+        self.files
+            .insert(path.to_owned(), (content.to_owned(), false));
+        Ok("Saved.".to_owned())
+    }
+
+    fn context(&mut self, call: &CallContext) -> Result<Value> {
+        self.record(call);
+        let tabs: Vec<&str> = self.files.keys().map(String::as_str).collect();
+        Ok(json!({ "root": "/work/demo", "activeTab": tabs.first().copied(), "openTabs": tabs }))
+    }
+
+    fn open(
+        &mut self,
+        call: &CallContext,
+        path: &str,
+        line: Option<usize>,
+        diff: bool,
+    ) -> Result<String> {
+        self.record(call);
+        self.opened.push((path.to_owned(), line, diff));
+        Ok(String::new())
+    }
+
+    fn notify(&mut self, call: &CallContext, _notice: &Notice) -> Result<Option<String>> {
+        self.record(call);
+        Ok(self.answer_button.clone())
+    }
+
+    fn plugin_tools(&self) -> Vec<DynamicToolSpec> {
+        self.dynamic_tools.clone()
+    }
+
+    fn plugin_tool(
+        &mut self,
+        call: &CallContext,
+        plugin_id: &str,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value> {
+        self.record(call);
+        self.plugin_calls.push((
+            plugin_id.to_owned(),
+            tool_name.to_owned(),
+            Value::Object(arguments.clone()),
+        ));
+        Ok(json!({
+            "plugin": plugin_id,
+            "tool": tool_name,
+            "args": arguments,
+        }))
+    }
+}
+
+pub(super) fn call_tool(session: &mut Session, window: &mut FakeWindow, body: Value) -> Value {
+    let mut req = Map::new();
+    req.insert("jsonrpc".into(), Value::String("2.0".into()));
+    req.insert("id".into(), json!(1));
+    req.insert("method".into(), Value::String("tools/call".into()));
+    req.insert("params".into(), body);
+    let line = Value::Object(req).to_string();
+    session
+        .answer(&line, window)
+        .expect("request produces a reply")
+}
+
+pub(super) fn result_texts(reply: &Value) -> Vec<String> {
+    reply["result"]["content"]
+        .as_array()
+        .expect("tool content array")
+        .iter()
+        .map(|item| item["text"].as_str().expect("text item").to_owned())
+        .collect()
+}
+
+pub(super) struct TempDir(pub PathBuf);
+
+impl TempDir {
+    pub fn new(tag: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = PathBuf::from("/tmp").join(format!("ta-{}-{tag}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        Self(dir)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) const UNUSED_DISMISSED: &str = DISMISSED;

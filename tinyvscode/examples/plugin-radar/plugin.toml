@@ -1,0 +1,102 @@
+# Manifest v1 showcase plugin: Workspace Radar.
+# Demonstrates Chrome-Extension-style capabilities, Ed25519 signing (`plugin.sig`),
+# Left Rail + Right Panel `ViewNode` widgets, clickable Footer status + dropdown menus,
+# `tiny.call` host operations, `[[on]]` events, CSP-locked HTML form, and MCP agent tool.
+manifest_version = 1
+id = "radar"
+name = "Workspace Radar"
+version = "1.0.0"
+description = "Tracks TODO, FIXME, and SAFETY markers across changed files, publishes inline editor diagnostics, and exposes an MCP scan tool."
+author = "tinyeditor"
+homepage = "https://github.com/bgauryy/tiny-editor"
+icon = "📡"
+form = "pages/settings.html"
+
+permissions = [
+  "read:workspace",
+  "diagnostics",
+  "storage",
+  "ui",
+  "events",
+  "agent",
+]
+
+[[trigger]]
+kind = "startup"
+
+[[trigger]]
+kind = "view"
+values = ["radar.panel"]
+
+[[trigger]]
+kind = "agent_tool"
+values = ["scan_markers"]
+
+[[command]]
+id = "radar.scan"
+title = "Radar: Scan Workspace Markers"
+
+[[command]]
+id = "radar.settings"
+title = "Radar: Configure Marker Filter…"
+
+[[keybinding]]
+command = "radar.scan"
+key = "Cmd/Ctrl+Alt+R"
+when = "editor"
+
+[[view]]
+id = "radar.rail"
+title = "Radar"
+placement = "rail"
+icon = "📡"
+
+[[view]]
+id = "radar.panel"
+title = "Marker Radar"
+placement = "right"
+icon = "📡"
+
+[[status]]
+id = "radar.status"
+title = "Radar"
+align = "right"
+priority = 40
+tooltip = "Workspace Radar markers (click to toggle panel)"
+click = { kind = "toggle_view", view = "radar.panel" }
+
+[[menu]]
+where = "status"
+target = "radar.status"
+command = "radar.scan"
+
+[[menu]]
+where = "panel"
+target = "radar.panel"
+command = "radar.settings"
+
+[[menu]]
+where = "editor"
+command = "radar.scan"
+extensions = ["rs", "toml", "md", "js", "mjs", "ts"]
+
+[[on]]
+event = "file:saved"
+
+[[on]]
+event = "git:status-changed"
+
+[[on]]
+event = "ui:view-action"
+
+[[on]]
+event = "ui:form-submitted"
+
+[agent.context]
+summary = "Workspace Radar scans changed files for TODO/FIXME/SAFETY markers and publishes inline diagnostics."
+
+[[agent.tool]]
+name = "scan_markers"
+description = "Scan changed workspace files for structured TODO, FIXME, or SAFETY markers."
+read_only = true
+input_schema = { type = "object", properties = { tag = { type = "string", description = "Optional marker prefix filter (TODO, FIXME, SAFETY)" } }, additionalProperties = false }

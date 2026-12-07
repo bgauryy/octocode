@@ -1,0 +1,267 @@
+//! The settings file, themes, text size and trust.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use tiny_config::{Config, ConfigFile, Store};
+use tiny_notify::Source;
+
+use crate::agent::Agent;
+use crate::look::theme::Themes;
+use crate::shell::notify_view::NeverChoices;
+
+use super::tabs::Tab;
+use super::{App, SIZE_CHOICE, THEME_CHOICE};
+
+/// What a new `config.toml` contains: every setting, commented out, at its default.
+pub(super) const CONFIG_TEMPLATE: &str = "\
+# tinyeditor settings. Saving this file applies it; no restart is needed.
+
+# theme = \"Dark\"          # Dark, Light, or a theme in the themes folder. Unset: follow the system.
+# font_size = 13          # Terminal, diff and editor text, in points.
+# shell = \"/bin/zsh\"      # Unset: your login shell.
+# scrollback = 10000      # Lines each terminal keeps.
+# refresh_min_secs = 2    # Shortest pause between two reads of the working tree.
+# autosave_ms = 1000      # Save edits this long after the last keystroke; 0: save only with Cmd/Ctrl+S.
+# menu_bar = \"auto\"       # auto | top | compact | off
+# startup_welcome = true  # Show the Welcome screen when opening an empty window.
+# workspace_warm_lsp = 2  # Warm background workspaces keeping live language servers.
+# workspace_lsp_idle_secs = 600 # Idle seconds before a parked workspace retires its LSP.
+# bracket_colorization = true   # Native rainbow bracket depth colorization.
+# bracket_guides = true         # Active enclosing bracket highlight and vertical guide.
+# linked_editing = true         # Auto-close `>` and linked HTML/JSX tag renames.
+# sticky_scroll = true          # Pin enclosing fn/struct/class/def/# headers at top of viewport.
+# error_lens = true             # Inline diagnostic summary after each line's end.
+# error_lens_max_problems = 25  # Cap inline diagnostics per file to prevent UI lag.
+# update_imports_on_rename = true # Rewrite relative JS/TS/CSS/Markdown imports on file rename.
+
+# [tasks]                 # Command lines offered in the command palette.
+# test = \"cargo test\"
+
+# [agent]                 # Coding agents.
+# mcp = true              # Let agents reach this window through `tinyeditor --mcp`; false: no socket.
+# command = \"claude\"      # The agent Cmd+L starts.
+# protocol = \"terminal\"   # terminal: it runs in a terminal tab; acp: it talks to a panel (ACP).
+
+# [plugins]               # Plugin registry & extra publisher Ed25519 keys.
+# registry_url = \"https://raw.githubusercontent.com/bgauryy/tiny-editor/main/plugins/index.toml\"
+# trusted_keys = []
+
+# [keys]                  # Plugin shortcut overrides (`\"<id>.<cmd>\" = \"Alt+R\"` or `\"none\"`) and scoped secrets.
+";
+
+impl App {
+    /// Puts the settings into effect. Returns what could not be applied.
+    pub(super) fn apply_config(&mut self) -> Option<String> {
+        if let Ok(mut shared) = self.shared_config.write() {
+            *shared = self.config.clone();
+        }
+        crate::look::design::apply(&self.ctx, self.code_size());
+        self.refresh_min_secs
+            .store(self.config.refresh_min_secs, Ordering::Relaxed);
+        // The environment wins, then the theme picked in the app, then the settings file.
+        let picked = self
+            .store
+            .as_ref()
+            .and_then(|store| store.choice(THEME_CHOICE).ok().flatten());
+        let wanted = crate::env("THEME")
+            .map(|name| name.to_string_lossy().into_owned())
+            .or(picked)
+            .or_else(|| self.config.theme.clone());
+        let (themes, notice) = Themes::load(&self.home.join("themes"), wanted.as_deref());
+        themes.apply(&self.ctx);
+        self.themes = themes;
+        self.apply_agent();
+        // A changed `[lsp]` command replaces the server its open files use.
+        crate::editor::prefs::EditorPrefs::from_config(&self.config).publish(&self.ctx);
+        self.reconcile_lsp();
+        notice
+    }
+
+    /// Serves the MCP socket while `[agent] mcp` is on, and closes it when it is turned off.
+    /// A socket that cannot start goes to the bell's history, never to a toast: the user did not
+    /// ask for it at that moment.
+    pub(super) fn apply_agent(&mut self) {
+        if self.workspace_spec.is_empty() {
+            self.agent.stop_socket();
+            return;
+        }
+        if self.config.agent.mcp == self.agent.socket().is_some() {
+            return;
+        }
+        // Closing the old socket removes its file before a new one binds the same path.
+        self.agent.stop_socket();
+        if !self.config.agent.mcp {
+            return;
+        }
+        match Agent::start(&self.home, &self.root, self.tx.clone(), self.ctx.clone()) {
+            Ok(agent) => self.agent.adopt_socket(agent),
+            Err(err) => {
+                let why = tiny_notify::Notification::new(
+                    "agent.socket",
+                    "Coding agents cannot reach this window",
+                    tiny_notify::Level::Warning,
+                    Source::App,
+                )
+                .body(format!("{err:#}"));
+                let never = NeverChoices(self.store.as_deref());
+                self.notifications.center.record(why, &never);
+            }
+        }
+    }
+
+    /// The size of the code text: the size picked with the zoom commands, else the
+    /// settings' size.
+    pub(super) fn code_size(&self) -> f32 {
+        self.store
+            .as_ref()
+            .and_then(|store| store.choice(SIZE_CHOICE).ok().flatten())
+            .and_then(|size| size.parse().ok())
+            .unwrap_or(self.config.font_size)
+    }
+
+    /// Makes the code text larger or smaller by `steps` points and remembers it; zero steps
+    /// forgets the picked size.
+    pub(super) fn zoom(&mut self, steps: i8) {
+        let range = Config::FONT_SIZES;
+        let size = (self.code_size() + f32::from(steps)).clamp(*range.start(), *range.end());
+        let picked = (steps != 0).then(|| size.to_string());
+        if let Some(store) = &self.store
+            && let Err(err) = store.set_choice(SIZE_CHOICE, picked.as_deref())
+        {
+            self.fail(err);
+        }
+        crate::look::design::apply(&self.ctx, self.code_size());
+    }
+
+    /// Shows a theme without choosing it.
+    pub(crate) fn preview_theme(&mut self, name: &str) {
+        match self.picker_themes.iter().find(|theme| theme.name == name) {
+            Some(theme) => {
+                self.themes.choose(theme.clone());
+                self.themes.apply(&self.ctx);
+            }
+            // The entry that follows the settings: show what they give.
+            None => {
+                let _ = self.apply_config();
+            }
+        }
+    }
+
+    /// Remembers the picked theme, or with `None` goes back to the one in effect.
+    pub(super) fn choose_theme(&mut self, name: Option<String>) {
+        if let Some(name) = name
+            && let Some(store) = &self.store
+        {
+            // "Follow the settings" forgets the pick.
+            let pick = (name != crate::look::theme::FOLLOW_SETTINGS).then_some(name.as_str());
+            if let Err(err) = store.set_choice(THEME_CHOICE, pick) {
+                self.fail(err);
+            }
+        }
+        if let Some(problem) = self.apply_config() {
+            self.notify(problem, true);
+        }
+    }
+
+    /// Re-reads the settings file when it changed on disk.
+    pub(super) fn check_config(&mut self) {
+        match self.config_file.poll() {
+            None => {}
+            Some(Ok((config, unknown))) => {
+                self.config = config;
+                let problem = self
+                    .apply_config()
+                    .or_else(|| unknown_keys_notice(&unknown));
+                match problem {
+                    Some(problem) => self.notify(problem, true),
+                    None => self.notify("Settings applied", false),
+                }
+            }
+            // The previous settings stay in effect.
+            Some(Err(err)) => self.fail(err),
+        }
+    }
+
+    /// Compares open files and the settings file with the disk.
+    pub(super) fn check_disk(&mut self) {
+        self.disk_checked = Instant::now();
+        for tab in &mut self.tabs {
+            if let Tab::Editor(editor) = tab {
+                editor.reload_if_changed();
+            }
+        }
+        self.check_config();
+    }
+
+    pub(super) fn trust(&mut self, folder: &Path) {
+        if let Some(store) = &self.store
+            && let Err(err) = store.trust(folder)
+        {
+            // The folder is trusted for this window even when that could not be saved.
+            self.fail(err);
+        } else {
+            self.notify(format!("{} is trusted", folder.display()), false);
+        }
+        for extra in &mut self.extra_roots {
+            if extra.path.starts_with(folder) {
+                extra.restricted = false;
+                if let Some(repo) = &extra.repo {
+                    repo.set_restricted(false);
+                }
+            }
+        }
+        if self.root.starts_with(folder) {
+            if let Some(repo) = &self.repo {
+                repo.set_restricted(false);
+            }
+            self.restricted = false;
+        }
+        self.show_terminal = true;
+        self.focus_terminal = true;
+        self.refresh_status();
+        self.plan_lsp_offers();
+        // The open files get their language servers now.
+        self.reconcile_lsp();
+    }
+}
+
+pub(super) fn unknown_keys_notice(unknown: &[String]) -> Option<String> {
+    (!unknown.is_empty()).then(|| {
+        format!(
+            "config.toml: unknown setting {} (ignored)",
+            unknown.join(", ")
+        )
+    })
+}
+
+pub(super) fn read_config(home: &Path, problems: &mut Vec<String>) -> (Config, ConfigFile) {
+    let mut config_file = ConfigFile::new(home);
+    let config = match config_file.poll() {
+        Some(Ok((config, unknown))) => {
+            problems.extend(unknown_keys_notice(&unknown));
+            config
+        }
+        Some(Err(err)) => {
+            problems.push(format!("{err:#}"));
+            Config::default()
+        }
+        None => Config::default(),
+    };
+    (config, config_file)
+}
+
+pub(super) fn open_store(home: &Path, problems: &mut Vec<String>) -> Option<Arc<Store>> {
+    match Store::open(home) {
+        Ok((store, notice)) => {
+            problems.extend(notice);
+            Some(Arc::new(store))
+        }
+        Err(err) => {
+            problems.push(format!("{err:#}"));
+            None
+        }
+    }
+}

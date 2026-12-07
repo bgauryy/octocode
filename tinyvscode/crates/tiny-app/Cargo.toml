@@ -1,0 +1,52 @@
+[package]
+name = "tiny-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "tinyeditor"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+tiny-git = { path = "../tiny-git" }
+tiny-plugin = { path = "../tiny-plugin" }
+tiny-search = { path = "../tiny-search" }
+tiny-lsp = { path = "../tiny-lsp" }
+tiny-notify = { path = "../tiny-notify" }
+tiny-agent = { path = "../tiny-agent" }
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+# Only to switch on the symbol fonts (arrows, icons) for the egui that eframe re-exports.
+egui = { version = "0.38.0", default-features = false, features = ["monochrome_emoji_fonts"] }
+alacritty_terminal = "0.26.0"
+# Already in the tree through eframe; used only to save the scripted-run screenshot.
+png = "0.18.1"
+# Already in the tree through zip: zlib decompression for inline terminal PNGs and Kitty `o=z`.
+flate2 = { version = "1.1.11", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "1.2.3"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+tiny-config = { version = "0.1.0", path = "../tiny-config" }
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+
+# Already in the tree through alacritty_terminal (`rustix-openpty`): safe termios & fcntl.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "termios"] }
+
+# The system's own web view (WKWebView, WebView2) for web, image, SVG and PDF tabs. Linux is
+# left out: there it needs GTK and WebKitGTK inside the app.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+wry = "0.58.2"
+
+# Already in the tree through wry: Cmd+Q asks the window to close (quit.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

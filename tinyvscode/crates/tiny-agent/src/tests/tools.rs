@@ -1,0 +1,232 @@
+//! Built-in tool validation, paging, path confinement, and notification tests.
+
+use serde_json::{Value, json};
+
+use crate::mcp::Session;
+use crate::rpc::INVALID_PARAMS;
+use crate::search::DEFAULT_PAGE;
+use crate::window::count_occurrences;
+
+use super::{FakeWindow, UNUSED_DISMISSED, call_tool, result_texts};
+
+#[test]
+fn tool_schema_checks_types_required_fields_and_unknown_keys() {
+    let mut session = Session::default();
+    let mut win = FakeWindow::with_files(&[("a.rs", "hi\n", false)]);
+
+    let unknown = call_tool(&mut session, &mut win, json!({ "name": "bogus" }));
+    assert_eq!(unknown["error"]["code"], INVALID_PARAMS);
+    assert!(
+        unknown["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("read")
+    );
+
+    let missing = call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "read", "arguments": {} }),
+    );
+    assert_eq!(missing["error"]["code"], INVALID_PARAMS);
+    assert!(
+        missing["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("`path`")
+    );
+
+    let extra = call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "read", "arguments": { "path": "a.rs", "wat": 1 } }),
+    );
+    assert_eq!(extra["error"]["code"], INVALID_PARAMS);
+    assert!(
+        extra["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("`wat`")
+    );
+
+    let zero = call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "read", "arguments": { "path": "a.rs", "line": 0 } }),
+    );
+    assert_eq!(zero["error"]["code"], INVALID_PARAMS);
+}
+
+#[test]
+fn read_pages_by_line_and_reports_unsaved_buffer() {
+    let mut session = Session::default();
+    let mut win = FakeWindow::with_files(&[("src/lib.rs", "one\ntwo\nthree\nfour\n", true)]);
+
+    let page1 = call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "read", "arguments": { "path": "src/lib.rs", "line": 1, "limit": 2 } }),
+    );
+    assert_eq!(page1["result"]["isError"], false);
+    let texts = result_texts(&page1);
+    let head: Value = serde_json::from_str(&texts[0]).unwrap();
+    assert_eq!(head["unsaved"], true);
+    assert_eq!(head["totalLines"], 4);
+    assert_eq!(head["nextLine"], 3);
+    assert_eq!(texts[1], "one\ntwo\n");
+
+    let page2 = call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "read", "arguments": { "path": "src/lib.rs", "line": 3, "limit": 5 } }),
+    );
+    let texts2 = result_texts(&page2);
+    let head2: Value = serde_json::from_str(&texts2[0]).unwrap();
+    assert!(head2.get("nextLine").is_none());
+    assert_eq!(texts2[1], "three\nfour\n");
+}
+
+#[test]
+fn search_pages_cached_hits_and_surfaces_incomplete_scope() {
+    let mut session = Session::default();
+    let mut win = FakeWindow::with_files(&[
+        ("a.rs", "needle one\nplain\nneedle two\n", false),
+        ("b.rs", "needle three\nneedle four\nneedle five\n", false),
+    ]);
+    win.stop_after = Some(4);
+    win.unsaved_skipped = vec!["dirty.rs".to_owned()];
+
+    let p1 = call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "search", "arguments": { "text": "needle", "limit": 2 } }),
+    );
+    let body1: Value = serde_json::from_str(&result_texts(&p1)[0]).unwrap();
+    assert_eq!(body1["matches"].as_array().unwrap().len(), 2);
+    assert_eq!(body1["total"], 4);
+    assert_eq!(body1["nextOffset"], 2);
+    assert_eq!(body1["unreadBeyond"], true);
+    assert_eq!(body1["unsavedNotSearched"], json!(["dirty.rs"]));
+    assert_eq!(win.search_runs, 1);
+
+    // Paging with offset > 0 and the same query reuses the kept result even if files change.
+    call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "write", "arguments": { "path": "c.rs", "content": "needle six\n" } }),
+    );
+    let p2 = call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "search", "arguments": { "text": "needle", "offset": 2, "limit": 2 } }),
+    );
+    let body2: Value = serde_json::from_str(&result_texts(&p2)[0]).unwrap();
+    assert_eq!(body2["matches"].as_array().unwrap().len(), 2);
+    assert!(body2.get("nextOffset").is_none());
+    assert_eq!(
+        win.search_runs, 1,
+        "page two must come from the kept result"
+    );
+
+    // Offset 0 runs a fresh search.
+    call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "search", "arguments": { "text": "needle" } }),
+    );
+    assert_eq!(win.search_runs, 2);
+}
+
+#[test]
+fn search_uses_default_page_when_limit_omitted() {
+    let mut session = Session::default();
+    let mut body = String::new();
+    for i in 0..150 {
+        use std::fmt::Write as _;
+        let _ = writeln!(body, "hit {i}");
+    }
+    let mut win = FakeWindow::with_files(&[("big.txt", &body, false)]);
+    let reply = call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "search", "arguments": { "text": "hit" } }),
+    );
+    let page: Value = serde_json::from_str(&result_texts(&reply)[0]).unwrap();
+    assert_eq!(page["matches"].as_array().unwrap().len(), DEFAULT_PAGE);
+    assert_eq!(page["nextOffset"], DEFAULT_PAGE);
+}
+
+#[test]
+fn edit_write_open_notify_and_overlapping_occurrences_behave() {
+    assert_eq!(count_occurrences("aaaa", "aa"), 3);
+
+    let mut session = Session::default();
+    let mut win = FakeWindow::with_files(&[("main.rs", "fn a() {}\nfn b() {}\n", false)]);
+
+    let escape = call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "read", "arguments": { "path": "../secret" } }),
+    );
+    assert_eq!(escape["result"]["isError"], true);
+    assert!(result_texts(&escape)[0].contains("`..`"));
+
+    let git_dir = call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "read", "arguments": { "path": ".Git/config" } }),
+    );
+    assert_eq!(git_dir["result"]["isError"], true);
+
+    let abs = call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "write", "arguments": { "path": "/etc/passwd", "content": "x" } }),
+    );
+    assert_eq!(abs["result"]["isError"], true);
+
+    let ambig = call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "edit", "arguments": { "path": "main.rs", "oldText": "fn ", "newText": "pub fn " } }),
+    );
+    assert_eq!(ambig["result"]["isError"], true);
+    assert!(result_texts(&ambig)[0].contains("2 times"));
+
+    let edited = call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "edit", "arguments": { "path": "main.rs", "oldText": "fn a()", "newText": "pub fn a()" } }),
+    );
+    assert_eq!(edited["result"]["isError"], false);
+    assert_eq!(win.files["main.rs"].0, "pub fn a() {}\nfn b() {}\n");
+
+    call_tool(
+        &mut session,
+        &mut win,
+        json!({ "name": "open", "arguments": { "path": "main.rs", "line": 2, "diff": true } }),
+    );
+    assert_eq!(win.opened, vec![("main.rs".to_owned(), Some(2), true)]);
+
+    win.answer_button = None;
+    let dismissed = call_tool(
+        &mut session,
+        &mut win,
+        json!({
+            "name": "notify",
+            "arguments": { "title": "Ship?", "buttons": [{ "id": "go", "label": "Ship" }] }
+        }),
+    );
+    let body: Value = serde_json::from_str(&result_texts(&dismissed)[0]).unwrap();
+    assert_eq!(body["button"], UNUSED_DISMISSED);
+
+    let reserved = call_tool(
+        &mut session,
+        &mut win,
+        json!({
+            "name": "notify",
+            "arguments": { "title": "Bad", "buttons": [{ "id": "dismissed", "label": "No" }] }
+        }),
+    );
+    assert_eq!(reserved["result"]["isError"], true);
+}

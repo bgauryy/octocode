@@ -1,0 +1,193 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use super::*;
+
+fn tiny_png_b64() -> String {
+    // Build a real 2x2 RGBA PNG in-memory using `::png::Encoder`.
+    let mut png_bytes = Vec::new();
+    {
+        let mut enc = ::png::Encoder::new(&mut png_bytes, 2, 2);
+        enc.set_color(::png::ColorType::Rgba);
+        enc.set_depth(::png::BitDepth::Eight);
+        let mut writer = enc.write_header().unwrap();
+        let pixels: [u8; 16] = [
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+        ];
+        writer.write_image_data(&pixels).unwrap();
+    }
+    encode_b64(&png_bytes)
+}
+
+fn encode_b64(bytes: &[u8]) -> String {
+    const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let digit = |index: u8| char::from(LUT[usize::from(index)]);
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(digit(b0 >> 2));
+        out.push(digit(((b0 & 0x03) << 4) | (b1 >> 4)));
+        if chunk.len() > 1 {
+            out.push(digit(((b1 & 0x0F) << 2) | (b2 >> 6)));
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(digit(b2 & 0x3F));
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[test]
+fn kitty_chunked_png_query_and_file_rejection_work_byte_by_byte() {
+    let b64 = tiny_png_b64();
+    let mid = b64.len() / 2;
+    let stream = format!(
+        "hello\x1b_Gi=7,a=q,t=d,f=24,s=1,v=1;AAAA\x1b\\\
+         \x1b_Gi=9,a=T,f=100,c=6,r=3,m=1;{}\x1b\\\
+         \x1b_Gm=0;{}\x1b\\\
+         \x1b_Gi=11,a=T,t=f;L2V0Yy9wYXNzd2Q=\x1b\\world",
+        &b64[..mid],
+        &b64[mid..]
+    );
+
+    let mut scanner = EscapeScanner::new();
+    let mut pass = Vec::new();
+    let mut cmds = Vec::new();
+    // Feed 1 byte at a time to prove chunk-split resilience.
+    for b in stream.bytes() {
+        scanner.feed(&[b], &mut pass, &mut cmds);
+    }
+
+    let mut all_text = Vec::new();
+    for c in &cmds {
+        if let ScannerCommand::FlushPassthrough(chunk) = c {
+            all_text.extend_from_slice(chunk);
+        }
+    }
+    all_text.extend_from_slice(&pass);
+    assert_eq!(std::str::from_utf8(&all_text).unwrap(), "helloworld");
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        ScannerCommand::PtyReply(r) if r == b"\x1b_Gi=7;OK\x1b\\"
+    )));
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        ScannerCommand::StoreImage {
+            id: Some(9),
+            image,
+            place: Some(CellSizing { cols: Some(6), rows: Some(3), do_not_move_cursor: false }),
+        } if image.width == 2 && image.height == 2 && image.byte_len() == 16
+    )));
+    // `t=f` must be rejected with an error reply and never stored.
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        ScannerCommand::PtyReply(r) if std::str::from_utf8(r).unwrap().contains("Gi=11;EBADF")
+    )));
+}
+
+#[test]
+fn kitty_zlib_rgba_iterm2_osc1337_and_osc7_cwd_parse_cleanly() {
+    let raw_rgba = [128u8; 16]; // 2x2 RGBA
+    // Valid RFC 1950 zlib stream with one stored deflate block (len=16, nlen=0xFFEF) + Adler-32.
+    let mut zlib = vec![0x78, 0x01, 0x01, 16, 0, 0xEF, 0xFF];
+    zlib.extend_from_slice(&raw_rgba);
+    let (mut s1, mut s2) = (1u32, 0u32);
+    for &b in &raw_rgba {
+        s1 = (s1 + u32::from(b)) % 65_521;
+        s2 = (s2 + s1) % 65_521;
+    }
+    zlib.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+    let compressed_b64 = encode_b64(&zlib);
+    let png_b64 = tiny_png_b64();
+
+    let stream = format!(
+        "\x1b_Ga=T,f=32,s=2,v=2,o=z;{compressed_b64}\x1b\\\
+         \x1b]1337;File=inline=1;width=8;height=4:{png_b64}\x07\
+         \x1b]7;file://localhost/tmp/%D7%A9%D7%9C%D7%95%D7%9D\x1b\\"
+    );
+
+    let mut scanner = EscapeScanner::new();
+    let mut pass = Vec::new();
+    let mut cmds = Vec::new();
+    scanner.feed(stream.as_bytes(), &mut pass, &mut cmds);
+
+    assert!(pass.is_empty());
+    let stored_count = cmds
+        .iter()
+        .filter(|c| matches!(c, ScannerCommand::StoreImage { .. }))
+        .count();
+    assert_eq!(stored_count, 2);
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        ScannerCommand::CwdChanged(p) if p == &PathBuf::from("/tmp/שלום")
+    )));
+}
+
+#[test]
+fn image_store_enforces_lru_memory_budget() {
+    let mut store = TerminalImageStore::new();
+    let chunk_w = 1024u32;
+    let chunk_h = 1024u32; // 4 MiB each
+    let buf = Arc::new(vec![0u8; usize::try_from(chunk_w * chunk_h * 4).unwrap()]);
+
+    // Insert 8 x 4 MiB = 32 MiB; budget is 24 MiB so oldest 2 must be evicted.
+    for id in 1..=8u32 {
+        store.insert_image(
+            Some(id),
+            DecodedImage {
+                width: chunk_w,
+                height: chunk_h,
+                rgba: Arc::clone(&buf),
+            },
+        );
+    }
+    assert!(store.total_bytes() <= MAX_IMAGE_STORE_BYTES);
+    assert!(!store.has_image(1));
+    assert!(!store.has_image(2));
+    assert!(store.has_image(8));
+}
+
+#[test]
+fn osc133_prompt_marks_parse_and_shift_with_scrollback() {
+    let mut scanner = EscapeScanner::new();
+    let mut pass = Vec::new();
+    let mut cmds = Vec::new();
+    scanner.feed(
+        b"out\n\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;42\x07\x1b]133;A\x1b\\",
+        &mut pass,
+        &mut cmds,
+    );
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, ScannerCommand::PromptStart))
+    );
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, ScannerCommand::CommandFinished(Some(42))))
+    );
+
+    let mut store = TerminalImageStore::new();
+    store.record_prompt(0);
+    store.record_command_finished(Some(0));
+    store.record_prompt(3);
+    store.on_grid_scrolled(2, -10);
+    assert_eq!(
+        store.prompts().iter().copied().collect::<Vec<_>>(),
+        vec![
+            PromptMark {
+                abs_line: -2,
+                exit_code: Some(0),
+            },
+            PromptMark {
+                abs_line: 1,
+                exit_code: None,
+            },
+        ]
+    );
+}

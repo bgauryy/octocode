@@ -1,0 +1,621 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "manifest_version": {
+      "type": "number",
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1
+    },
+    "homepage": {
+      "type": "string",
+      "pattern": "^https:\\/\\/\\S+$"
+    },
+    "icon": {
+      "type": "string",
+      "minLength": 1
+    },
+    "form": {
+      "type": "string",
+      "minLength": 1
+    },
+    "permissions": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "read:workspace",
+          "write:editor",
+          "diagnostics",
+          "storage",
+          "ui",
+          "events",
+          "net:http",
+          "agent",
+          "terminal"
+        ]
+      }
+    },
+    "host_permissions": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "trigger": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "startup",
+              "language",
+              "file_glob",
+              "command",
+              "view",
+              "agent_tool"
+            ]
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "command": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "keybinding": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "minLength": 1
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "when": {
+            "default": "always",
+            "type": "string",
+            "enum": [
+              "editor",
+              "files",
+              "terminal",
+              "always"
+            ]
+          }
+        },
+        "required": [
+          "command",
+          "key",
+          "when"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "view": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "default": "",
+            "type": "string"
+          },
+          "icon": {
+            "type": "string",
+            "minLength": 1
+          },
+          "placement": {
+            "default": "side",
+            "type": "string",
+            "enum": [
+              "side",
+              "right",
+              "bottom",
+              "rail"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "placement"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "status": {
+      "default": [],
+      "maxItems": 2,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "default": "",
+            "type": "string"
+          },
+          "align": {
+            "default": "right",
+            "type": "string",
+            "enum": [
+              "left",
+              "right"
+            ]
+          },
+          "priority": {
+            "default": 0,
+            "type": "integer",
+            "minimum": -1000,
+            "maximum": 1000
+          },
+          "tooltip": {
+            "type": "string"
+          },
+          "click": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "command"
+                  },
+                  "command": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "kind",
+                  "command"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "toggle_view"
+                  },
+                  "view": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "kind",
+                  "view"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "open_form"
+                  },
+                  "form": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "menu"
+                  },
+                  "menu": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "kind",
+                  "menu"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "align",
+          "priority"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "menu": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "where": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder",
+              "editor",
+              "tab",
+              "change",
+              "search",
+              "terminal",
+              "status",
+              "panel",
+              "plugin_row"
+            ]
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "extensions": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "selection": {
+            "default": false,
+            "type": "boolean"
+          },
+          "result": {
+            "default": "tab",
+            "type": "string",
+            "enum": [
+              "tab",
+              "replace",
+              "copy",
+              "notice"
+            ]
+          }
+        },
+        "required": [
+          "where",
+          "command",
+          "extensions",
+          "selection",
+          "result"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "on": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "file:opened",
+              "file:saved",
+              "file:closed",
+              "file:created",
+              "file:renamed",
+              "file:deleted",
+              "editor:active-changed",
+              "editor:selection-changed",
+              "git:status-changed",
+              "git:committed",
+              "git:branch-switched",
+              "action:invoked",
+              "ui:notification",
+              "ui:view-action",
+              "ui:form-submitted",
+              "agent:tool-called"
+            ]
+          },
+          "extensions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "glob": {
+            "type": "string",
+            "minLength": 1
+          },
+          "commands": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": [
+          "event"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "language": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "extensions": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            }
+          },
+          "line_comments": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "block_comment": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "string",
+                "minLength": 1
+              }
+            ],
+            "items": false,
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "quotes": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1
+            }
+          },
+          "short_single_quote": {
+            "default": false,
+            "type": "boolean"
+          },
+          "long_strings": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "string",
+                  "minLength": 1
+                }
+              ],
+              "items": false,
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "keywords": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": [
+          "extensions",
+          "line_comments",
+          "quotes",
+          "short_single_quote",
+          "long_strings",
+          "keywords"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "server": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "languages": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            }
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "name",
+          "languages",
+          "command"
+        ],
+        "additionalProperties": {}
+      }
+    },
+    "agent": {
+      "type": "object",
+      "properties": {
+        "context": {
+          "type": "object",
+          "properties": {
+            "summary": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "summary"
+          ],
+          "additionalProperties": false
+        },
+        "tool": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,47}$"
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "read_only": {
+                "default": true,
+                "type": "boolean"
+              },
+              "input_schema": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              }
+            },
+            "required": [
+              "name",
+              "description",
+              "read_only",
+              "input_schema"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "manifest_version",
+    "id",
+    "name",
+    "version",
+    "description",
+    "permissions",
+    "host_permissions",
+    "trigger",
+    "command",
+    "keybinding",
+    "view",
+    "status",
+    "menu",
+    "on",
+    "language",
+    "server"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,286 @@
+//! `tinyeditor --mcp`: the stdio MCP server an agent starts, which forwards tool calls to the window.
+//!
+//! It answers `initialize`, `ping` and `tools/list` itself, and checks each `tools/call` against
+//! the tool table, so none of that needs a window. A valid call goes to the window socket found
+//! for the current folder at that call, as the same request with one addition: the client the
+//! agent named in `initialize` (`clientInfo`) under `params._meta["tinyeditor/client"]`
+//! ([`CLIENT_META_KEY`]), so the window can show who acts. The proxy always sets or removes that
+//! key itself, so an agent cannot name another client. The window's reply line goes back unchanged. With no window, the call's result is `isError: true` and names the folder
+//! to open; a window that opens later is found on the next call.
+//!
+//! The connection to a window stays open while discovery keeps choosing the same socket, so the
+//! window's run-once search pages survive from one call to the next. When discovery chooses
+//! another socket (a newer window), the proxy connects to it. A socket that refuses the
+//! connection, or is gone, is skipped for the next candidate ([`socket::candidates`]: same folder,
+//! then folders above, newest first): a window killed without cleanup leaves its file. Nothing is
+//! deleted, and no connection is opened except to send the call. A call is sent again only when it
+//! could not be written to a kept connection; once written, a lost reply is reported, never
+//! retried, since the window may have applied it.
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+
+use crate::mcp::{Step, answer_common_with, initialize_client};
+use crate::plugin_tools;
+use crate::rpc;
+use crate::socket::{self, SOCKET_ENV};
+use crate::tools::{self, error_result};
+use crate::window::{CLIENT_META_KEY, ClientInfo};
+
+#[cfg(unix)]
+mod concurrent;
+
+/// Runs the proxy on `stdin` and `stdout` until the agent closes `stdin`. `home` is the app's home
+/// folder (holding `run/`), `cwd` the folder whose window serves the calls. `TINYEDITOR_SOCKET`,
+/// when set, names the socket instead.
+pub fn run_proxy(stdin: impl Read, stdout: impl Write, home: &Path, cwd: &Path) -> io::Result<()> {
+    let socket = std::env::var_os(SOCKET_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    Proxy::new(home, cwd, socket).run(&mut BufReader::new(stdin), &mut { stdout })
+}
+
+/// Concurrent Unix stdio proxy entrypoint that monitors `stdin` while forwarding `tools/call`
+/// so `notifications/cancelled` and `stdin` disconnect reach the active window call immediately.
+#[cfg(unix)]
+pub fn run_proxy_concurrent(
+    stdin: impl Read + Send,
+    mut stdout: impl Write,
+    home: &Path,
+    cwd: &Path,
+) -> io::Result<()> {
+    let socket = std::env::var_os(SOCKET_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    Proxy::new(home, cwd, socket).run_concurrent(stdin, &mut stdout)
+}
+
+/// The proxy's state: where to look for a window, and the kept connection.
+pub struct Proxy {
+    home: PathBuf,
+    cwd: PathBuf,
+    socket: Option<PathBuf>,
+    connection: Option<Connection>,
+    client: Option<ClientInfo>,
+}
+
+struct Connection {
+    path: PathBuf,
+    reader: BufReader<Stream>,
+}
+
+#[cfg(unix)]
+type Stream = std::os::unix::net::UnixStream;
+#[cfg(not(unix))]
+type Stream = std::fs::File;
+
+#[cfg(unix)]
+fn connect(path: &Path) -> io::Result<Stream> {
+    Stream::connect(path)
+}
+
+#[cfg(not(unix))]
+fn connect(_path: &Path) -> io::Result<Stream> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Unix sockets are not available on this platform",
+    ))
+}
+
+/// Why a call did not reach the window, or got no reply.
+enum Failure {
+    /// No window listens there (connection refused, or no file): try the next candidate.
+    Absent(io::Error),
+    /// Nothing was sent: safe to try another connection.
+    NotSent(io::Error),
+    /// Sent; the reply was lost. The window may have applied the call.
+    Lost(io::Error),
+}
+
+impl Proxy {
+    /// A proxy for `cwd`; `socket` names the window socket directly instead of discovering it.
+    pub fn new(home: &Path, cwd: &Path, socket: Option<PathBuf>) -> Self {
+        Self {
+            home: home.to_owned(),
+            cwd: cwd.to_owned(),
+            socket,
+            connection: None,
+            client: None,
+        }
+    }
+
+    /// Answers every line of `reader` on `writer` until the end of the input.
+    pub fn run(&mut self, reader: &mut impl BufRead, writer: &mut impl Write) -> io::Result<()> {
+        while let Some(line) = rpc::read_line(reader)? {
+            if let Some(reply) = self.answer(&line) {
+                rpc::write_message(writer, &reply)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The reply to one line from the agent, if any.
+    pub fn answer(&mut self, line: &str) -> Option<Value> {
+        let message = rpc::parse(line);
+        if let Some(client) = initialize_client(&message) {
+            self.client = client;
+        }
+        let dynamic = plugin_tools::load_index(&self.home);
+        match answer_common_with(message, &dynamic) {
+            Step::Reply(reply) => Some(reply),
+            Step::Silent => None,
+            Step::Call { id, mut params } => Some(
+                if let Err(error) = tools::check_call_any(&params, &dynamic) {
+                    rpc::error_response(id, &error)
+                } else {
+                    set_client_meta(&mut params, self.client.as_ref());
+                    let request = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params });
+                    self.forward(id, &request.to_string())
+                },
+            ),
+        }
+    }
+
+    /// The client learned from the last `initialize`; `None` before one.
+    pub fn client(&self) -> Option<&ClientInfo> {
+        self.client.as_ref()
+    }
+
+    fn forward(&mut self, id: Value, line: &str) -> Value {
+        let candidates = match self.targets() {
+            Ok(candidates) => candidates,
+            Err(err) => return rpc::response(id, error_result(&format!("{err:#}"))),
+        };
+        let mut absent = Vec::new();
+        for path in candidates {
+            match self.try_window(&path, line) {
+                Ok(reply) => return reply,
+                Err(Failure::Absent(err)) => absent.push((path, err)),
+                Err(Failure::NotSent(err)) => {
+                    return rpc::response(id, error_result(&self.unreachable(&path, &err)));
+                }
+                Err(Failure::Lost(err)) => {
+                    self.connection = None;
+                    let text = format!(
+                        "The tinyeditor window at {} closed the connection before answering ({err}). The call may or \
+                         may not have been applied: check with `read` or `context` before repeating it.",
+                        path.display()
+                    );
+                    return rpc::response(id, error_result(&text));
+                }
+            }
+        }
+        let text = match absent.as_slice() {
+            [] => self.no_window(),
+            [(path, err)] if self.socket.is_some() => self.unreachable(path, err),
+            stale => format!(
+                "{} {} socket file(s) were found, but no window answers on them (a window that was killed leaves its \
+                 file): {}.",
+                self.no_window(),
+                stale.len(),
+                stale
+                    .iter()
+                    .map(|(path, _)| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        rpc::response(id, error_result(&text))
+    }
+
+    /// The sockets to try, in order: the override alone, or every discovered candidate.
+    fn targets(&self) -> anyhow::Result<Vec<PathBuf>> {
+        match &self.socket {
+            Some(path) => Ok(vec![path.clone()]),
+            None => socket::candidates(&self.home, &self.cwd),
+        }
+    }
+
+    /// Sends `line` to the window at `path`: on the kept connection when it is to `path` (sent
+    /// again on a new one only when it could not be written), else on a new connection, which
+    /// replaces the kept one only once it is open.
+    fn try_window(&mut self, path: &Path, line: &str) -> Result<Value, Failure> {
+        if self.connection.as_ref().is_some_and(|c| c.path == path) {
+            match self.exchange(line) {
+                Err(Failure::NotSent(_)) => self.connection = None,
+                outcome => return outcome,
+            }
+        }
+        let stream = connect(path).map_err(|err| match err.kind() {
+            io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound => Failure::Absent(err),
+            _ => Failure::NotSent(err),
+        })?;
+        self.connection = Some(Connection {
+            path: path.to_owned(),
+            reader: BufReader::new(stream),
+        });
+        self.exchange(line)
+    }
+
+    /// Sends `line` on the kept connection and reads the reply line.
+    fn exchange(&mut self, line: &str) -> Result<Value, Failure> {
+        let Some(connection) = &mut self.connection else {
+            return Err(Failure::NotSent(io::Error::from(
+                io::ErrorKind::NotConnected,
+            )));
+        };
+        let mut bytes = line.as_bytes().to_vec();
+        bytes.push(b'\n');
+        let stream = connection.reader.get_mut();
+        stream
+            .write_all(&bytes)
+            .and_then(|()| stream.flush())
+            .map_err(Failure::NotSent)?;
+        let reply = match rpc::read_line(&mut connection.reader) {
+            Ok(Some(reply)) => reply,
+            Ok(None) => return Err(Failure::Lost(io::Error::from(io::ErrorKind::UnexpectedEof))),
+            Err(err) => return Err(Failure::Lost(err)),
+        };
+        serde_json::from_str(&reply)
+            .map_err(|err| Failure::Lost(io::Error::new(io::ErrorKind::InvalidData, err)))
+    }
+
+    fn no_window(&self) -> String {
+        format!(
+            "No tinyeditor window is open on {} or a folder above it. Ask the user to open the project folder in \
+             tinyeditor, then call again.",
+            self.cwd.display()
+        )
+    }
+
+    fn unreachable(&self, path: &Path, err: &io::Error) -> String {
+        let named = if self.socket.is_some() {
+            format!(" ({SOCKET_ENV})")
+        } else {
+            String::new()
+        };
+        format!(
+            "The tinyeditor window socket {}{named} does not answer ({err}); the window may have closed. Ask the user \
+             to open {} in tinyeditor, then call again.",
+            path.display(),
+            self.cwd.display()
+        )
+    }
+}
+
+/// Sets `params._meta[CLIENT_META_KEY]` to `client`, or removes it when there is none, keeping
+/// every other `_meta` entry (such as `progressToken`).
+pub(crate) fn set_client_meta(params: &mut Map<String, Value>, client: Option<&ClientInfo>) {
+    match (params.get_mut("_meta"), client) {
+        (Some(Value::Object(meta)), Some(client)) => {
+            meta.insert(CLIENT_META_KEY.into(), client.to_value());
+        }
+        (Some(Value::Object(meta)), None) => {
+            meta.remove(CLIENT_META_KEY);
+        }
+        (_, Some(client)) => {
+            params.insert(
+                "_meta".into(),
+                json!({ CLIENT_META_KEY: client.to_value() }),
+            );
+        }
+        (_, None) => {}
+    }
+}

@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/tiny-config", "crates/tiny-git", "crates/tiny-plugin", "crates/tiny-search", "crates/tiny-lsp", "crates/tiny-notify", "crates/tiny-agent", "crates/tiny-app"]
+exclude = ["examples/plugin-summary", "examples/plugin-todo", "examples/plugin-panel", "examples/plugin-radar"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.95"
+
+[workspace.dependencies]
+anyhow = "1.0.105"
+tempfile = "3.27.0"
+
+# The strict profile (RFC 2026-12-07-tinyeditor-structure-and-lints). Every crate inherits it with
+# `[lints] workspace = true`; gates run clippy with `-D warnings`, so a warning fails them too. Tests may unwrap,
+# expect, panic and print (clippy.toml). A lint is allowed only locally: #[expect(lint, reason = "...")].
+[workspace.lints.rust]
+unsafe_code = "deny"              # one local #[expect] each: shell/quit.rs (macOS Cmd+Q), tiny-lsp process::signal
+unsafe_op_in_unsafe_fn = "deny"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"              # production code uses `?` with context or expect("invariant")
+panic = "warn"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "warn"             # the CLI entry point allows it locally, with its reason
+print_stderr = "warn"
+allow_attributes_without_reason = "warn"
+undocumented_unsafe_blocks = "deny"
+# Pedantic lints left off, each for a reason:
+module_name_repetitions = "allow" # `lsp::LspOffer` reads better than the alternatives
+missing_errors_doc = "allow"      # internal crates; errors are anyhow values with context
+missing_panics_doc = "allow"
+must_use_candidate = "allow"      # noise on getters; `#[must_use]` stays on Result and builders
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

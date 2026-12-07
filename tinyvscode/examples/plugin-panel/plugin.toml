@@ -1,0 +1,27 @@
+# The manifest of an interface 4 plugin. Install: copy this file and the built module, renamed
+# plugin.wasm, into ~/.tinyeditor/plugins/panel/.
+name = "panel"
+api = 4
+# notify lets the plugin post notifications with buttons.
+permissions = ["notify"]
+
+[[command]]
+id = "panel.ask"
+title = "Panel: Ask for a Review"
+
+# In a panel at the right of the window rather than the side bar.
+[[view]]
+id = "panel.review"
+title = "Review"
+placement = "right"
+
+# A click on a button of the plugin's notification calls its `tiny_on` export.
+[[on]]
+event = "notification"
+
+# Data the app reads without running the module: highlighting for `.review` files.
+[[language]]
+extensions = ["review"]
+line_comments = ["#"]
+quotes = ['"']
+keywords = ["approve", "reject", "change", "file"]

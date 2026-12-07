@@ -1,0 +1,34 @@
+# Dracula. Palette and ANSI colors: https://github.com/dracula/visual-studio-code (src/dracula.yml),
+# spec at https://draculatheme.com/spec. License: MIT (Copyright (c) Dracula Theme).
+# accent is the palette's Comment blue: Purple and Pink are too light for white button text.
+
+name = "Dracula"
+dark = true
+background = "#282a36"
+panel = "#21222c"
+text = "#f8f8f2"
+weak_text = "#6272a4"
+accent = "#6272a4"
+border = "#44475a"
+added = "#50fa7b"
+removed = "#ff5555"
+
+[terminal]
+foreground = "#f8f8f2"
+background = "#21222c"
+black = "#21222c"
+red = "#ff5555"
+green = "#50fa7b"
+yellow = "#f1fa8c"
+blue = "#bd93f9"
+magenta = "#ff79c6"
+cyan = "#8be9fd"
+white = "#f8f8f2"
+bright_black = "#6272a4"
+bright_red = "#ff6e6e"
+bright_green = "#69ff94"
+bright_yellow = "#ffffa5"
+bright_blue = "#d6acff"
+bright_magenta = "#ff92df"
+bright_cyan = "#a4ffff"
+bright_white = "#ffffff"

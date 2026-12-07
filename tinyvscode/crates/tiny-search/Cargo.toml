@@ -1,0 +1,27 @@
+[package]
+name = "tiny-search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# ripgrep's own library crates, linked in: the search needs no `rg`, `git` or `grep` on the
+# machine. None has default features worth having; the SIMD switches stay off (the regex
+# engine already uses SIMD through memchr), and PCRE2 and grep-cli are not taken. The newest
+# releases of the grep crates need Rust 1.96; these are the newest that build on 1.95.
+[dependencies]
+anyhow.workspace = true
+# The regular-expression matcher: literal or regex text, smart case, whole words.
+grep-regex = "0.1.14"
+# Reads files line by line around the matcher: binary detection, BOM-sniffed UTF-16.
+grep-searcher = "0.1.17"
+# The `Matcher` trait, to find where on a line the match is.
+grep-matcher = "0.1.9"
+# The parallel directory walk with ripgrep's ignore rules (.gitignore, .ignore, .rgignore).
+ignore = "0.4.35"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

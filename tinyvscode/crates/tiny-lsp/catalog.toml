@@ -1,0 +1,1183 @@
+# The language-server catalog tinyeditor offers, compiled into the binary (`tiny_lsp::catalog`).
+#
+# Source: the verified install matrix of 2026-12-06 (each server's own README, docs, source or release
+# page). A person decides every field except a release asset's `size` and `sha256` and an empty `tag`:
+# `node scripts/lsp-lock.mjs` fills those from the GitHub release API. Never type a hash by hand.
+#
+# [[language]]   name, the file extensions (lowercase, no dot), exact file names, and the build manifests
+#                that name the language (`*.csproj` matches by suffix).
+# [[server]]     name; languages: the extensions it serves; command: the stdio launch line; runtime;
+#                preferred: the extensions it is the first offer for (at most one standalone server per
+#                extension); standalone = false: never offered alone (it needs another server or options
+#                this client does not send); requires: programs it needs at run time; home: the folder under
+#                the servers directory when several entries share one install; notes.
+# [[server.install]]  kind = npm | uv | go | cargo | rustup | gem | dotnet | cs | ghcup | brew | release |
+#                bundled. rustup, ghcup and brew install outside the server home (global). bundled only
+#                detects a server a toolchain ships (`detect` is run with a short bound).
+# [[server.install.asset]]  release assets: platform (darwin-arm64, darwin-x64, linux-x64, linux-arm64,
+#                linux-x64-musl, linux-arm64-musl, any), name and bin (`{tag}` and `{version}`, the tag
+#                without a leading `v`, are replaced), archive (raw, gz, zip, tar.gz, tar.xz).
+
+# ---------------------------------------------------------------------------------------------- languages
+
+[[language]]
+name = "rust"
+extensions = ["rs"]
+manifests = ["Cargo.toml"]
+
+[[language]]
+name = "python"
+extensions = ["py", "pyi"]
+manifests = ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "Pipfile"]
+
+[[language]]
+name = "typescript"
+extensions = ["ts", "tsx", "mts", "cts"]
+manifests = ["package.json", "tsconfig.json"]
+
+[[language]]
+name = "javascript"
+extensions = ["js", "jsx", "mjs", "cjs"]
+manifests = ["package.json", "jsconfig.json"]
+
+[[language]]
+name = "c"
+extensions = ["c", "h"]
+manifests = ["CMakeLists.txt", "meson.build", "compile_commands.json"]
+
+[[language]]
+name = "cpp"
+extensions = ["cpp", "cc", "cxx", "c++", "hpp", "hh", "hxx", "h++", "ipp"]
+manifests = ["CMakeLists.txt", "meson.build", "compile_commands.json"]
+
+[[language]]
+name = "objective-c"
+extensions = ["m", "mm"]
+
+[[language]]
+name = "go"
+extensions = ["go"]
+manifests = ["go.mod", "go.work"]
+
+[[language]]
+name = "java"
+extensions = ["java"]
+manifests = ["pom.xml", "build.gradle", "build.gradle.kts"]
+
+[[language]]
+name = "kotlin"
+extensions = ["kt", "kts"]
+manifests = ["pom.xml", "build.gradle", "build.gradle.kts"]
+
+[[language]]
+name = "csharp"
+extensions = ["cs"]
+manifests = ["*.csproj", "*.sln"]
+
+[[language]]
+name = "zig"
+extensions = ["zig", "zon"]
+manifests = ["build.zig"]
+
+[[language]]
+name = "html"
+extensions = ["html", "htm"]
+
+[[language]]
+name = "css"
+extensions = ["css", "scss", "less"]
+
+[[language]]
+name = "json"
+extensions = ["json", "jsonc"]
+
+[[language]]
+name = "vue"
+extensions = ["vue"]
+
+[[language]]
+name = "svelte"
+extensions = ["svelte"]
+
+[[language]]
+name = "astro"
+extensions = ["astro"]
+
+[[language]]
+name = "php"
+extensions = ["php"]
+manifests = ["composer.json"]
+
+[[language]]
+name = "ruby"
+extensions = ["rb", "rake", "gemspec"]
+filenames = ["Gemfile", "Rakefile"]
+manifests = ["Gemfile"]
+
+[[language]]
+name = "lua"
+extensions = ["lua"]
+
+[[language]]
+name = "swift"
+extensions = ["swift"]
+manifests = ["Package.swift"]
+
+[[language]]
+name = "dart"
+extensions = ["dart"]
+manifests = ["pubspec.yaml"]
+
+[[language]]
+name = "scala"
+extensions = ["scala", "sc", "sbt"]
+manifests = ["build.sbt"]
+
+[[language]]
+name = "elixir"
+extensions = ["ex", "exs"]
+manifests = ["mix.exs"]
+
+[[language]]
+name = "haskell"
+extensions = ["hs", "lhs"]
+manifests = ["stack.yaml", "*.cabal", "cabal.project"]
+
+[[language]]
+name = "shell"
+extensions = ["sh", "bash"]
+
+[[language]]
+name = "yaml"
+extensions = ["yaml", "yml"]
+
+[[language]]
+name = "toml"
+extensions = ["toml"]
+
+[[language]]
+name = "sql"
+extensions = ["sql"]
+
+[[language]]
+name = "markdown"
+extensions = ["md", "markdown"]
+
+[[language]]
+name = "dockerfile"
+extensions = ["dockerfile"]
+filenames = ["Dockerfile", "Containerfile"]
+manifests = ["Dockerfile", "Containerfile"]
+
+[[language]]
+name = "terraform"
+extensions = ["tf", "tfvars"]
+
+[[language]]
+name = "cmake"
+extensions = ["cmake"]
+filenames = ["CMakeLists.txt"]
+manifests = ["CMakeLists.txt"]
+
+[[language]]
+name = "typst"
+extensions = ["typ"]
+
+[[language]]
+name = "latex"
+extensions = ["tex", "bib", "sty", "cls"]
+
+# ------------------------------------------------------------------------------------------------ servers
+
+[[server]]
+name = "rust-analyzer"
+languages = ["rs"]
+command = "rust-analyzer"
+runtime = "none"
+preferred = ["rs"]
+notes = "rustup's component matches the project's toolchain; the release binary is the latest weekly."
+[[server.install]]
+kind = "bundled"
+detect = ["rustup", "which", "rust-analyzer"]
+provider = "rustup"
+[[server.install]]
+kind = "rustup"
+component = "rust-analyzer"
+[[server.install]]
+kind = "release"
+repo = "rust-lang/rust-analyzer"
+tag = "2026-11-30"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "rust-analyzer-aarch64-apple-darwin.gz"
+archive = "gz"
+bin = "rust-analyzer"
+size = 14382831
+sha256 = "117f70bf115bb3a280606e1b38d72ebf3782c8ba47d1ed1c71c58d302c2f047a"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "rust-analyzer-x86_64-apple-darwin.gz"
+archive = "gz"
+bin = "rust-analyzer"
+size = 15061747
+sha256 = "99e52ed45f12012fd008b3060c03613aecf27088fcf7f7cad40fcd6a6b675e41"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "rust-analyzer-x86_64-unknown-linux-gnu.gz"
+archive = "gz"
+bin = "rust-analyzer"
+size = 15754079
+sha256 = "15adb90cfe2abc96b96806de31f644e3230cc47e632c3da9af1912d0f53f1ba7"
+[[server.install.asset]]
+platform = "linux-arm64"
+name = "rust-analyzer-aarch64-unknown-linux-gnu.gz"
+archive = "gz"
+bin = "rust-analyzer"
+size = 15192179
+sha256 = "963b8bbe50952e433ac93d9158050605b6453953aa8ad729d1b6d2930f644fc7"
+[[server.install.asset]]
+platform = "linux-x64-musl"
+name = "rust-analyzer-x86_64-unknown-linux-musl.gz"
+archive = "gz"
+bin = "rust-analyzer"
+size = 15857756
+sha256 = "d251baae7b884360a6c0b40c9c1b15292936686c06183624a26b1742c9bd7f2a"
+[[server.install]]
+kind = "brew"
+formula = "rust-analyzer"
+
+[[server]]
+name = "basedpyright"
+languages = ["py", "pyi"]
+command = "basedpyright-langserver --stdio"
+runtime = "python"
+preferred = ["py", "pyi"]
+notes = "The PyPI wheel brings its own Node through nodejs-wheel; the npm package needs Node 14 or later."
+[[server.install]]
+kind = "uv"
+package = "basedpyright"
+bin = "basedpyright-langserver"
+[[server.install]]
+kind = "npm"
+package = "basedpyright"
+bin = "basedpyright-langserver"
+
+[[server]]
+name = "ty"
+languages = ["py", "pyi"]
+command = "ty server"
+runtime = "none"
+notes = "Astral's type checker; young, fast."
+[[server.install]]
+kind = "uv"
+package = "ty"
+[[server.install]]
+kind = "release"
+repo = "astral-sh/ty"
+tag = "1.2.0"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "ty-aarch64-apple-darwin.tar.gz"
+archive = "tar.gz"
+bin = "ty-aarch64-apple-darwin/ty"
+size = 14787518
+sha256 = "69872f78b5d4ec7c3dfe081108f03c1aeb3e53ca4f2a8c5225c2bc75d1eabf87"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "ty-x86_64-apple-darwin.tar.gz"
+archive = "tar.gz"
+bin = "ty-x86_64-apple-darwin/ty"
+size = 15309579
+sha256 = "25734908d4b673fc5ea3f838221cea272a604a1dc0aae8d5517a73b55bc67d26"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "ty-x86_64-unknown-linux-gnu.tar.gz"
+archive = "tar.gz"
+bin = "ty-x86_64-unknown-linux-gnu/ty"
+size = 18207950
+sha256 = "0a87791fed72d42e92779072b89538cfe512cd0157c7078ca5dad9594fbcbe13"
+[[server.install.asset]]
+platform = "linux-arm64"
+name = "ty-aarch64-unknown-linux-gnu.tar.gz"
+archive = "tar.gz"
+bin = "ty-aarch64-unknown-linux-gnu/ty"
+size = 15107072
+sha256 = "78410fd2079ecf64131714b997800c86916232697dd835f9d01f236d92781da8"
+[[server.install.asset]]
+platform = "linux-x64-musl"
+name = "ty-x86_64-unknown-linux-musl.tar.gz"
+archive = "tar.gz"
+bin = "ty-x86_64-unknown-linux-musl/ty"
+size = 15874564
+sha256 = "3be5556dde298328e670db4f4088618e8e1a5666acb67ba1c4f48c7c8ffcb6bf"
+
+[[server]]
+name = "pyright"
+languages = ["py", "pyi"]
+command = "pyright-langserver --stdio"
+runtime = "node"
+notes = "Outside the verified matrix; launch line as octocode's engine uses it."
+[[server.install]]
+kind = "npm"
+package = "pyright"
+bin = "pyright-langserver"
+
+[[server]]
+name = "pylsp"
+languages = ["py", "pyi"]
+command = "pylsp"
+runtime = "python"
+notes = "Outside the verified matrix; package python-lsp-server, as octocode's engine names it."
+[[server.install]]
+kind = "uv"
+package = "python-lsp-server"
+bin = "pylsp"
+
+[[server]]
+name = "ruff"
+languages = ["py", "pyi"]
+command = "ruff server"
+runtime = "none"
+notes = "A linter and formatter: diagnostics only, no go to definition."
+[[server.install]]
+kind = "uv"
+package = "ruff"
+[[server.install]]
+kind = "release"
+repo = "astral-sh/ruff"
+tag = "0.17.6"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "ruff-aarch64-apple-darwin.tar.gz"
+archive = "tar.gz"
+bin = "ruff-aarch64-apple-darwin/ruff"
+size = 9496139
+sha256 = "72a886253072cd1bb6a5978a33a5a7add848ee315a8b0f1589f164a11c26328d"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "ruff-x86_64-apple-darwin.tar.gz"
+archive = "tar.gz"
+bin = "ruff-x86_64-apple-darwin/ruff"
+size = 10124482
+sha256 = "5e554db9c2663e1b84911446cab0a9fd4aa6d9a14dc751a4869d2f92209dcb70"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "ruff-x86_64-unknown-linux-gnu.tar.gz"
+archive = "tar.gz"
+bin = "ruff-x86_64-unknown-linux-gnu/ruff"
+size = 10250218
+sha256 = "94b33791f48cd54ab35ad673a443a5c001d3e6d87effeaba9899070b700d45f3"
+[[server.install.asset]]
+platform = "linux-arm64"
+name = "ruff-aarch64-unknown-linux-gnu.tar.gz"
+archive = "tar.gz"
+bin = "ruff-aarch64-unknown-linux-gnu/ruff"
+size = 9747726
+sha256 = "d4eea36ee6228f6c6bbcf0aea4ebf66fe0e595eedc6cffe628d7b8ba3623390f"
+[[server.install.asset]]
+platform = "linux-x64-musl"
+name = "ruff-x86_64-unknown-linux-musl.tar.gz"
+archive = "tar.gz"
+bin = "ruff-x86_64-unknown-linux-musl/ruff"
+size = 10371489
+sha256 = "3c8d5a4264558df8b1587ce32409b658069b6a1ef5bfe4d279431eb1db62a183"
+
+[[server]]
+name = "typescript-language-server"
+languages = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+command = "typescript-language-server --stdio"
+runtime = "node"
+preferred = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+notes = "Needs the typescript package beside it (installed with it); package.json asks for Node 22.22.2 or later."
+[[server.install]]
+kind = "npm"
+package = "typescript-language-server"
+extra = ["typescript"]
+
+[[server]]
+name = "vtsls"
+languages = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+command = "vtsls --stdio"
+runtime = "node"
+notes = "VS Code's TypeScript extension as a language server; Node 18 or later."
+[[server.install]]
+kind = "npm"
+package = "@vtsls/language-server"
+bin = "vtsls"
+
+[[server]]
+name = "biome"
+languages = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "json", "jsonc", "css"]
+command = "biome lsp-proxy"
+runtime = "none"
+notes = "A linter and formatter: diagnostics only. lsp-proxy starts a daemon beside the proxy."
+[[server.install]]
+kind = "npm"
+package = "@biomejs/biome"
+bin = "biome"
+[[server.install]]
+kind = "release"
+repo = "biomejs/biome"
+tag_prefix = "@biomejs/biome@"
+tag = "@biomejs/biome@2.6.10"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "biome-darwin-arm64"
+archive = "raw"
+bin = "biome"
+size = 76112592
+sha256 = "2021b7210f3c6325b815ad53b2dbc6a51cad3938780968b938e992039abe24a4"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "biome-darwin-x64"
+archive = "raw"
+bin = "biome"
+size = 79787480
+sha256 = "9c30ff311ce77153e89357f8149fcdaf8241290269f727250a08a334e94d4fdc"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "biome-linux-x64"
+archive = "raw"
+bin = "biome"
+size = 87397592
+sha256 = "9a81ccc455f1705939cd3220f8b5bc77cd726e2ab81cb7e9e60ecf1b1421bfc6"
+[[server.install.asset]]
+platform = "linux-arm64"
+name = "biome-linux-arm64"
+archive = "raw"
+bin = "biome"
+size = 79568112
+sha256 = "3ffda97c1aaaf5bb7a5feb769a5ecd33abacc6bba2fd0ee78eefc97f73fdb823"
+[[server.install.asset]]
+platform = "linux-x64-musl"
+name = "biome-linux-x64-musl"
+archive = "raw"
+bin = "biome"
+size = 83545640
+sha256 = "560c8abd9d0d3de7f38ec43dc22e34fce94201ff8fc8bde4ba62d6d599afee1c"
+[[server.install]]
+kind = "brew"
+formula = "biome"
+
+[[server]]
+name = "clangd"
+languages = ["c", "h", "cpp", "cc", "cxx", "c++", "hpp", "hh", "hxx", "h++", "ipp", "m", "mm"]
+command = "clangd"
+runtime = "none"
+preferred = ["c", "h", "cpp", "cc", "cxx", "c++", "hpp", "hh", "hxx", "h++", "ipp", "m", "mm"]
+notes = "No linux-arm64 release asset: use the system package (apt install clangd). Homebrew's llvm is keg-only, so its clangd is not on PATH."
+[[server.install]]
+kind = "bundled"
+detect = ["xcrun", "--find", "clangd"]
+os = ["macos"]
+provider = "Xcode Command Line Tools"
+[[server.install]]
+kind = "release"
+repo = "clangd/clangd"
+tag = "23.1.0"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "clangd-mac-{tag}.zip"
+archive = "zip"
+bin = "clangd_{tag}/bin/clangd"
+size = 100060151
+sha256 = "1082e6638223b785ca2daf0939f13afcd0bb95c84ee9a4bbaff4745365159253"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "clangd-mac-{tag}.zip"
+archive = "zip"
+bin = "clangd_{tag}/bin/clangd"
+size = 100060151
+sha256 = "1082e6638223b785ca2daf0939f13afcd0bb95c84ee9a4bbaff4745365159253"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "clangd-linux-{tag}.zip"
+archive = "zip"
+bin = "clangd_{tag}/bin/clangd"
+size = 117949007
+sha256 = "e53b1a96196095faedb7642cf64964f7fb9ad4a0c1f00dd2c172a3d9dcbafdfd"
+
+[[server]]
+name = "gopls"
+languages = ["go"]
+command = "gopls"
+runtime = "go"
+preferred = ["go"]
+requires = ["go"]
+[[server.install]]
+kind = "go"
+module = "golang.org/x/tools/gopls"
+
+[[server]]
+name = "jdtls"
+languages = ["java"]
+command = "jdtls"
+runtime = "java"
+preferred = ["java"]
+requires = ["java", "python3"]
+notes = "Needs Java 25 or later; the jdtls wrapper script needs Python 3.9. Not on GitHub Releases (download.eclipse.org), so no pinned download here."
+[[server.install]]
+kind = "brew"
+formula = "jdtls"
+
+[[server]]
+name = "csharp-ls"
+languages = ["cs"]
+command = "csharp-ls"
+runtime = "dotnet"
+preferred = ["cs"]
+requires = ["dotnet"]
+notes = "Needs the .NET 11 SDK or later."
+[[server.install]]
+kind = "dotnet"
+package = "csharp-ls"
+
+[[server]]
+name = "zls"
+languages = ["zig", "zon"]
+command = "zls"
+runtime = "none"
+preferred = ["zig", "zon"]
+requires = ["zig"]
+notes = "A tagged ZLS release works with the same tagged Zig release only; check `zig version`."
+[[server.install]]
+kind = "release"
+repo = "zigtools/zls"
+tag = "0.17.0"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "zls-aarch64-macos.tar.xz"
+archive = "tar.xz"
+bin = "zls"
+size = 1045676
+sha256 = "2e451358b4f7e2d4b1fccb65db177dbb321c5a98e95f67e09aa72d6ecfb39d20"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "zls-x86_64-macos.tar.xz"
+archive = "tar.xz"
+bin = "zls"
+size = 1214848
+sha256 = "0801481ebf0027620db6729968c069401c7b80f376d35f9f91f480d72c393523"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "zls-x86_64-linux.tar.xz"
+archive = "tar.xz"
+bin = "zls"
+size = 4070752
+sha256 = "dfa4514e1868803fdf2ae56832c88b9d400094d70ea6bb136b57bcc91af10258"
+[[server.install.asset]]
+platform = "linux-arm64"
+name = "zls-aarch64-linux.tar.xz"
+archive = "tar.xz"
+bin = "zls"
+size = 3832280
+sha256 = "0d314f3cab30da770328e1b8c84ab89bb308e56dbc26a85ac82429ff02b44873"
+[[server.install]]
+kind = "brew"
+formula = "zls"
+
+[[server]]
+name = "vscode-html-language-server"
+languages = ["html", "htm"]
+command = "vscode-html-language-server --stdio"
+runtime = "node"
+preferred = ["html", "htm"]
+home = "vscode-langservers-extracted"
+notes = "From vscode-langservers-extracted; --stdio is the vscode-languageserver transport flag (not in its README)."
+[[server.install]]
+kind = "npm"
+package = "vscode-langservers-extracted"
+bin = "vscode-html-language-server"
+
+[[server]]
+name = "vscode-css-language-server"
+languages = ["css", "scss", "less"]
+command = "vscode-css-language-server --stdio"
+runtime = "node"
+preferred = ["css", "scss", "less"]
+home = "vscode-langservers-extracted"
+notes = "From vscode-langservers-extracted; --stdio is the vscode-languageserver transport flag (not in its README)."
+[[server.install]]
+kind = "npm"
+package = "vscode-langservers-extracted"
+bin = "vscode-css-language-server"
+
+[[server]]
+name = "vscode-json-language-server"
+languages = ["json", "jsonc"]
+command = "vscode-json-language-server --stdio"
+runtime = "node"
+preferred = ["json", "jsonc"]
+home = "vscode-langservers-extracted"
+notes = "From vscode-langservers-extracted; --stdio is the vscode-languageserver transport flag (not in its README)."
+[[server.install]]
+kind = "npm"
+package = "vscode-langservers-extracted"
+bin = "vscode-json-language-server"
+
+[[server]]
+name = "tailwindcss-language-server"
+languages = ["html", "css", "js", "jsx", "ts", "tsx", "vue", "svelte", "astro"]
+command = "tailwindcss-language-server --stdio"
+runtime = "node"
+standalone = false
+notes = "Tailwind class completion beside the file's own server, not a replacement for it; Node 18 or later."
+[[server.install]]
+kind = "npm"
+package = "@tailwindcss/language-server"
+bin = "tailwindcss-language-server"
+
+[[server]]
+name = "vue-language-server"
+languages = ["vue"]
+command = "vue-language-server --stdio"
+runtime = "node"
+standalone = false
+notes = "Since v3 it needs a TypeScript server running @vue/typescript-plugin beside it; this client runs one server per file."
+[[server.install]]
+kind = "npm"
+package = "@vue/language-server"
+bin = "vue-language-server"
+
+[[server]]
+name = "svelte-language-server"
+languages = ["svelte"]
+command = "svelteserver --stdio"
+runtime = "node"
+preferred = ["svelte"]
+notes = "Node 18 or later."
+[[server.install]]
+kind = "npm"
+package = "svelte-language-server"
+bin = "svelteserver"
+
+[[server]]
+name = "astro-ls"
+languages = ["astro"]
+command = "astro-ls --stdio"
+runtime = "node"
+standalone = false
+notes = "Requires the typescript.tsdk initialization option, which this client does not send."
+[[server.install]]
+kind = "npm"
+package = "@astrojs/language-server"
+bin = "astro-ls"
+
+[[server]]
+name = "intelephense"
+languages = ["php"]
+command = "intelephense --stdio"
+runtime = "node"
+preferred = ["php"]
+notes = "Node 12 or later; some features need a paid licence key."
+[[server.install]]
+kind = "npm"
+package = "intelephense"
+
+[[server]]
+name = "phpactor"
+languages = ["php"]
+command = "phpactor language-server"
+runtime = "php"
+requires = ["php"]
+notes = "Needs PHP 8.2 or later."
+[[server.install]]
+kind = "release"
+repo = "phpactor/phpactor"
+tag = "2026.11.22.0"
+[[server.install.asset]]
+platform = "any"
+name = "phpactor.phar"
+archive = "raw"
+bin = "phpactor"
+size = 4816289
+sha256 = "1ae84e18348754a94ad28b14d3ec341aded0d2c082be61e155bc33fc42690659"
+
+[[server]]
+name = "ruby-lsp"
+languages = ["rb", "rake", "gemspec"]
+command = "ruby-lsp"
+runtime = "ruby"
+preferred = ["rb", "rake", "gemspec"]
+requires = ["ruby"]
+notes = "Ruby 3.0 or later."
+[[server.install]]
+kind = "gem"
+package = "ruby-lsp"
+
+[[server]]
+name = "lua-language-server"
+languages = ["lua"]
+command = "lua-language-server"
+runtime = "none"
+preferred = ["lua"]
+notes = "The release is a whole tree; the binary stays inside it."
+[[server.install]]
+kind = "release"
+repo = "LuaLS/lua-language-server"
+tag = "3.19.2"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "lua-language-server-{version}-darwin-arm64.tar.gz"
+archive = "tar.gz"
+bin = "bin/lua-language-server"
+size = 3286148
+sha256 = "79149584320a23bd5fcd5bc31f47a1975acd8a4560a0e89036bb1016fa61687f"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "lua-language-server-{version}-darwin-x64.tar.gz"
+archive = "tar.gz"
+bin = "bin/lua-language-server"
+size = 2337043
+sha256 = "6f2174ece5ec63bcd9d5b22b2c902445c1cd9045fafe48c62602448ebf4c09cc"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "lua-language-server-{version}-linux-x64.tar.gz"
+archive = "tar.gz"
+bin = "bin/lua-language-server"
+size = 3696210
+sha256 = "93ad326b10f6c00911dd8c450fa098332dbd8f9f45d1052f5636a2d54479b947"
+[[server.install.asset]]
+platform = "linux-arm64"
+name = "lua-language-server-{version}-linux-arm64.tar.gz"
+archive = "tar.gz"
+bin = "bin/lua-language-server"
+size = 2633728
+sha256 = "17b8e401a874440adeb649e5024c364f2bb9d15156c74a40e56d1ae9a1b2e4f2"
+[[server.install]]
+kind = "brew"
+formula = "lua-language-server"
+
+[[server]]
+name = "kotlin-lsp"
+languages = ["kt", "kts"]
+command = "kotlin-lsp --stdio"
+runtime = "java"
+preferred = ["kt", "kts"]
+notes = "JetBrains' server; replaces the deprecated fwcd kotlin-language-server. Downloads are on download.jetbrains.com, not GitHub, so no pinned download here."
+[[server.install]]
+kind = "brew"
+formula = "JetBrains/utils/kotlin-lsp"
+
+[[server]]
+name = "sourcekit-lsp"
+languages = ["swift"]
+command = "sourcekit-lsp"
+runtime = "swift"
+preferred = ["swift"]
+notes = "Ships with Xcode and every Swift toolchain."
+[[server.install]]
+kind = "bundled"
+detect = ["xcrun", "--find", "sourcekit-lsp"]
+os = ["macos"]
+provider = "Xcode or a Swift toolchain"
+[[server.install]]
+kind = "bundled"
+os = ["linux"]
+provider = "a Swift toolchain"
+
+[[server]]
+name = "dart"
+languages = ["dart"]
+command = "dart language-server"
+runtime = "dart"
+preferred = ["dart"]
+notes = "The Dart SDK's analysis server; --protocol=lsp is added when absent."
+[[server.install]]
+kind = "bundled"
+provider = "the Dart or Flutter SDK"
+
+[[server]]
+name = "metals"
+languages = ["scala", "sc", "sbt"]
+command = "metals"
+runtime = "java"
+preferred = ["scala", "sc", "sbt"]
+requires = ["java"]
+notes = "A JVM (the docs name Java 11 or 17) and Coursier's cs."
+[[server.install]]
+kind = "cs"
+package = "metals"
+
+[[server]]
+name = "elixir-ls"
+languages = ["ex", "exs"]
+command = "language_server.sh"
+runtime = "elixir"
+preferred = ["ex", "exs"]
+requires = ["elixir"]
+notes = "The launcher installs the release's VERSION on first start; Elixir and Erlang/OTP must be recent."
+[[server.install]]
+kind = "release"
+repo = "elixir-lsp/elixir-ls"
+tag = "v0.31.1"
+[[server.install.asset]]
+platform = "any"
+name = "elixir-ls-{tag}.zip"
+archive = "zip"
+bin = "language_server.sh"
+size = 20147
+sha256 = "bac08322ea3698157eb2373bb5b65e38c15df9dd41e1c06f142f874367fa472f"
+
+[[server]]
+name = "haskell-language-server"
+languages = ["hs", "lhs"]
+command = "haskell-language-server-wrapper --lsp"
+runtime = "haskell"
+preferred = ["hs", "lhs"]
+notes = "The binary must match the project's GHC; ghcup picks it. Release archives are per distribution and GHC, so no pinned download here."
+[[server.install]]
+kind = "ghcup"
+package = "hls"
+
+[[server]]
+name = "bash-language-server"
+languages = ["sh", "bash"]
+command = "bash-language-server start"
+runtime = "node"
+preferred = ["sh", "bash"]
+notes = "Node 20 or later; shellcheck on PATH adds lint diagnostics."
+[[server.install]]
+kind = "npm"
+package = "bash-language-server"
+
+[[server]]
+name = "yaml-language-server"
+languages = ["yaml", "yml"]
+command = "yaml-language-server --stdio"
+runtime = "node"
+preferred = ["yaml", "yml"]
+notes = "Node 22.13 or later."
+[[server.install]]
+kind = "npm"
+package = "yaml-language-server"
+
+[[server]]
+name = "taplo"
+languages = ["toml"]
+command = "taplo lsp stdio"
+runtime = "none"
+preferred = ["toml"]
+notes = "The release build includes the language server."
+[[server.install]]
+kind = "release"
+repo = "tamasfe/taplo"
+tag = "0.10.0"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "taplo-darwin-aarch64.gz"
+archive = "gz"
+bin = "taplo"
+size = 4616415
+sha256 = "713734314c3e71894b9e77513c5349835eefbd52908445a0d73b0c7dc469347d"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "taplo-darwin-x86_64.gz"
+archive = "gz"
+bin = "taplo"
+size = 4921954
+sha256 = "898122cde3a0b1cd1cbc2d52d3624f23338218c91b5ddb71518236a4c2c10ef2"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "taplo-linux-x86_64.gz"
+archive = "gz"
+bin = "taplo"
+size = 5116068
+sha256 = "8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156"
+[[server.install.asset]]
+platform = "linux-arm64"
+name = "taplo-linux-aarch64.gz"
+archive = "gz"
+bin = "taplo"
+size = 4631779
+sha256 = "033681d01eec8376c3fd38fa3703c79316f5e14bb013d859943b60a07bccdcc3"
+[[server.install]]
+kind = "cargo"
+package = "taplo-cli"
+bin = "taplo"
+
+[[server]]
+name = "sqruff"
+languages = ["sql"]
+command = "sqruff lsp"
+runtime = "none"
+preferred = ["sql"]
+notes = "A SQL linter and formatter for many dialects: diagnostics only. Linux assets are static (musl)."
+[[server.install]]
+kind = "release"
+repo = "quarylabs/sqruff"
+tag = "v0.44.0"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "sqruff-darwin-aarch64.tar.gz"
+archive = "tar.gz"
+bin = "sqruff"
+size = 7969348
+sha256 = "a4246a192080b9d9d6ef3a747fce3cba4daed42da3c80a097670cd4ed4c4fa41"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "sqruff-darwin-x86_64.tar.gz"
+archive = "tar.gz"
+bin = "sqruff"
+size = 9295119
+sha256 = "ebc6c05781c2144cf581549ee9288138401a9df94162117d0d96554c23dbc7a7"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "sqruff-linux-x86_64-musl.tar.gz"
+archive = "tar.gz"
+bin = "sqruff"
+size = 9470719
+sha256 = "3d0dd223770e99fb17199c16327bdf15bf238261a001815aa172f140817d7e9a"
+[[server.install.asset]]
+platform = "linux-arm64"
+name = "sqruff-linux-aarch64-musl.tar.gz"
+archive = "tar.gz"
+bin = "sqruff"
+size = 8821781
+sha256 = "51f7be35efb9585aafd9240323792bedef7e5bd3dd48bcc686c7b7b60be4cc32"
+[[server.install]]
+kind = "uv"
+package = "sqruff"
+[[server.install]]
+kind = "cargo"
+package = "sqruff"
+[[server.install]]
+kind = "brew"
+formula = "sqruff"
+
+[[server]]
+name = "postgres-language-server"
+languages = ["sql"]
+command = "postgres-language-server lsp-proxy"
+runtime = "none"
+notes = "PostgreSQL only; reads the database schema when configured."
+[[server.install]]
+kind = "release"
+repo = "supabase-community/postgres-language-server"
+tag = "0.28.2"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "postgres-language-server_aarch64-apple-darwin"
+archive = "raw"
+bin = "postgres-language-server"
+size = 26489696
+sha256 = "e6d113284280977265e9d9000a47d9600d0fb58fe6d5d076726328678f5a66ec"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "postgres-language-server_x86_64-apple-darwin"
+archive = "raw"
+bin = "postgres-language-server"
+size = 27181760
+sha256 = "8c709d766ea9c6715a150dbca7c9c0e07dc0b6e585ba329449b0a22839921eca"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "postgres-language-server_x86_64-unknown-linux-gnu"
+archive = "raw"
+bin = "postgres-language-server"
+size = 28907544
+sha256 = "82ff82e39be65824378afa5d02626a1b42e8d8e48f97cb4938e4d477c8a9be52"
+[[server.install.asset]]
+platform = "linux-arm64"
+name = "postgres-language-server_aarch64-unknown-linux-gnu"
+archive = "raw"
+bin = "postgres-language-server"
+size = 26839408
+sha256 = "7be7de3660df047fd712f8fca4d6c42ecf1515daad952715eb02e29053ce256c"
+[[server.install]]
+kind = "brew"
+formula = "postgres-language-server"
+
+[[server]]
+name = "marksman"
+languages = ["md", "markdown"]
+command = "marksman server"
+runtime = "none"
+preferred = ["md", "markdown"]
+[[server.install]]
+kind = "release"
+repo = "artempyanykh/marksman"
+tag = "2026-02-08"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "marksman-macos"
+archive = "raw"
+bin = "marksman"
+size = 43856208
+sha256 = "6a801c17b5ac0dba69787c5282b3b3bd416e66c96253fae098d311c6bbd1833b"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "marksman-macos"
+archive = "raw"
+bin = "marksman"
+size = 43856208
+sha256 = "6a801c17b5ac0dba69787c5282b3b3bd416e66c96253fae098d311c6bbd1833b"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "marksman-linux-x64"
+archive = "raw"
+bin = "marksman"
+size = 22500875
+sha256 = "be5098e8213219269c47fc0d916a66fa31ce0602ec967475c722260aabf26087"
+[[server.install.asset]]
+platform = "linux-arm64"
+name = "marksman-linux-arm64"
+archive = "raw"
+bin = "marksman"
+size = 21851058
+sha256 = "db8e124527f7f8048e3e6c91821b9c52ef173d92c01e47d221bf1337afd962fb"
+[[server.install]]
+kind = "brew"
+formula = "marksman"
+
+[[server]]
+name = "dockerfile-language-server"
+languages = ["dockerfile"]
+command = "docker-langserver --stdio"
+runtime = "node"
+preferred = ["dockerfile"]
+notes = "npm package dockerfile-language-server-nodejs; its GitHub releases are stale."
+[[server.install]]
+kind = "npm"
+package = "dockerfile-language-server-nodejs"
+bin = "docker-langserver"
+
+[[server]]
+name = "terraform-ls"
+languages = ["tf", "tfvars"]
+command = "terraform-ls serve"
+runtime = "none"
+preferred = ["tf", "tfvars"]
+notes = "Downloads are on releases.hashicorp.com, not GitHub, so no pinned download here."
+[[server.install]]
+kind = "brew"
+formula = "hashicorp/tap/terraform-ls"
+
+[[server]]
+name = "neocmakelsp"
+languages = ["cmake"]
+command = "neocmakelsp stdio"
+runtime = "none"
+preferred = ["cmake"]
+[[server.install]]
+kind = "release"
+repo = "neocmakelsp/neocmakelsp"
+tag = "v0.12.0"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "neocmakelsp-universal-apple-darwin.tar.gz"
+archive = "tar.gz"
+bin = "neocmakelsp"
+size = 7241629
+sha256 = "39d0887ccc4cec0b8c8cf9c42aa5481aad27fa7198cebaabd3e581403f702ff8"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "neocmakelsp-universal-apple-darwin.tar.gz"
+archive = "tar.gz"
+bin = "neocmakelsp"
+size = 7241629
+sha256 = "39d0887ccc4cec0b8c8cf9c42aa5481aad27fa7198cebaabd3e581403f702ff8"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "neocmakelsp-x86_64-unknown-linux-gnu.tar.gz"
+archive = "tar.gz"
+bin = "neocmakelsp"
+size = 3629476
+sha256 = "fae7bf87e114b0748fef5aa8c464b8413a2022925a2a61821bae5e2a9a7fdda2"
+[[server.install.asset]]
+platform = "linux-arm64"
+name = "neocmakelsp-aarch64-unknown-linux-gnu.tar.gz"
+archive = "tar.gz"
+bin = "neocmakelsp"
+size = 3353877
+sha256 = "4a2e989b0c2de01452955ac4f7a5de8a82eda5ca2501d3d40272886f3a3726c8"
+[[server.install]]
+kind = "cargo"
+package = "neocmakelsp"
+
+[[server]]
+name = "tinymist"
+languages = ["typ"]
+command = "tinymist lsp"
+runtime = "none"
+preferred = ["typ"]
+notes = "An odd patch version is a nightly build."
+[[server.install]]
+kind = "release"
+repo = "Myriad-Dreamin/tinymist"
+tag = "v0.15.14"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "tinymist-darwin-arm64"
+archive = "raw"
+bin = "tinymist"
+size = 64973584
+sha256 = "0aa0ab60b37c35654dd67b3f56dec23b7c9bd5509e24a382e095edfcf4937bc5"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "tinymist-darwin-x64"
+archive = "raw"
+bin = "tinymist"
+size = 71070984
+sha256 = "35f8718ed8f3dcb58cac5dc9e5c2d884adebbab27a44f4892c32730223dce06b"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "tinymist-linux-x64"
+archive = "raw"
+bin = "tinymist"
+size = 77542368
+sha256 = "703486bbe46564b376f52ea8189affdae8d78ddb2d9620461d708b3a9bba43cb"
+[[server.install.asset]]
+platform = "linux-arm64"
+name = "tinymist-linux-arm64"
+archive = "raw"
+bin = "tinymist"
+size = 63958104
+sha256 = "5887f99e9c101d6957de4a10a73d1ffed89cebb568001fa08699d7dc7d30d888"
+[[server.install]]
+kind = "cargo"
+package = "tinymist-cli"
+git = "https://github.com/Myriad-Dreamin/tinymist"
+bin = "tinymist"
+
+[[server]]
+name = "texlab"
+languages = ["tex", "bib", "sty", "cls"]
+command = "texlab"
+runtime = "none"
+preferred = ["tex", "bib", "sty", "cls"]
+notes = "A TeX distribution builds the documents; texlab only reads them."
+[[server.install]]
+kind = "release"
+repo = "latex-lsp/texlab"
+tag = "v5.26.0"
+[[server.install.asset]]
+platform = "darwin-arm64"
+name = "texlab-aarch64-macos.tar.gz"
+archive = "tar.gz"
+bin = "texlab"
+size = 10154621
+sha256 = "af7972ffd230711ba04ada9b69cc32ce9111d9196ba69538062872faefdbee56"
+[[server.install.asset]]
+platform = "darwin-x64"
+name = "texlab-x86_64-macos.tar.gz"
+archive = "tar.gz"
+bin = "texlab"
+size = 10253264
+sha256 = "6091611f756b28e1a57612b130c196df4b0bb6e22dde5cf5d890578513397daf"
+[[server.install.asset]]
+platform = "linux-x64"
+name = "texlab-x86_64-linux.tar.gz"
+archive = "tar.gz"
+bin = "texlab"
+size = 10439323
+sha256 = "8697bd5e479d4584b14b7eed5c320c80ec4e1d91ebefbb6801e6bf38e9971300"
+[[server.install.asset]]
+platform = "linux-arm64"
+name = "texlab-aarch64-linux.tar.gz"
+archive = "tar.gz"
+bin = "texlab"
+size = 10383190
+sha256 = "a85cdfcd22454b8d8550f4b0f0620c45ab51760f302fac7a12bc18a890f70f8c"
+[[server.install]]
+kind = "brew"
+formula = "texlab"

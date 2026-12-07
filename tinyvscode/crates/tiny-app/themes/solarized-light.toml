@@ -1,0 +1,35 @@
+# Solarized Light. Palette and ANSI mapping: https://github.com/altercation/solarized (README.md),
+# https://ethanschoonover.com/solarized/. License: MIT (Copyright (c) 2011 Ethan Schoonover).
+# text is base02 and weak_text base00, darker than the default body text, for contrast on base2.
+
+name = "Solarized Light"
+dark = false
+background = "#fdf6e3"
+panel = "#eee8d5"
+text = "#073642"
+weak_text = "#657b83"
+accent = "#268bd2"
+border = "#93a1a1"
+added = "#859900"
+removed = "#dc322f"
+modified = "#946b00"      # a darker yellow: the palette yellow is 2.6:1 on panel
+
+[terminal]
+foreground = "#073642"
+background = "#eee8d5"
+black = "#073642"
+red = "#dc322f"
+green = "#859900"
+yellow = "#b58900"
+blue = "#268bd2"
+magenta = "#d33682"
+cyan = "#2aa198"
+white = "#eee8d5"
+bright_black = "#002b36"
+bright_red = "#cb4b16"
+bright_green = "#586e75"
+bright_yellow = "#657b83"
+bright_blue = "#839496"
+bright_magenta = "#6c71c4"
+bright_cyan = "#93a1a1"
+bright_white = "#fdf6e3"

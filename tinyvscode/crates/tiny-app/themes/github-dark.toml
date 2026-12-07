@@ -1,0 +1,33 @@
+# GitHub Dark. Key mapping: https://github.com/primer/github-vscode-theme (src/theme.js); values:
+# @primer/primitives 7.17.1 (dist/json/colors/dark.json). License: MIT (Copyright (c) Primer / GitHub Inc.).
+
+name = "GitHub Dark"
+dark = true
+background = "#0d1117"
+panel = "#010409"
+text = "#e6edf3"
+weak_text = "#848d97"
+accent = "#1f6feb"
+border = "#30363d"
+added = "#3fb950"
+removed = "#f85149"
+
+[terminal]
+foreground = "#e6edf3"
+background = "#010409"
+black = "#484f58"
+red = "#ff7b72"
+green = "#3fb950"
+yellow = "#d29922"
+blue = "#58a6ff"
+magenta = "#bc8cff"
+cyan = "#39c5cf"
+white = "#b1bac4"
+bright_black = "#6e7681"
+bright_red = "#ffa198"
+bright_green = "#56d364"
+bright_yellow = "#e3b341"
+bright_blue = "#79c0ff"
+bright_magenta = "#d2a8ff"
+bright_cyan = "#56d4dd"
+bright_white = "#ffffff"

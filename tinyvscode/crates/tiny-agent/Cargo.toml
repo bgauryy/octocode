@@ -1,0 +1,18 @@
+[package]
+name = "tiny-agent"
+description = "The MCP server tinyeditor offers to coding agents: protocol, tools, paging, proxy. No UI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+serde_json = "1.0.154"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

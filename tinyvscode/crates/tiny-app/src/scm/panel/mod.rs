@@ -1,0 +1,187 @@
+//! The Source Control view: commit box, Staged Changes, Changes and recent commits.
+
+mod commit_box;
+mod list;
+
+use eframe::egui::{RichText, ScrollArea, Ui};
+use tiny_git::{Change, DiffKind, Status};
+
+use crate::app::App;
+use crate::look::design;
+
+/// A collapsible section of the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Group {
+    Staged,
+    Changes,
+    Commits,
+}
+
+impl Group {
+    /// The position of the group's flag in `App::collapsed`.
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Staged => "Staged Changes",
+            Self::Changes => "Changes",
+            Self::Commits => "Commits",
+        }
+    }
+}
+
+/// One row of the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScmRow {
+    /// A section header with the number of rows the section has, shown or not.
+    Header(Group, usize),
+    /// A change of that group, as its index into `Status::changes`.
+    Change(DiffKind, usize),
+    /// A recent commit, as its index into `App::commits`.
+    Commit(usize),
+}
+
+/// The list top to bottom: Staged Changes when there are any, Changes, then the recent
+/// commits when there are any. A collapsed group keeps its header and drops its rows.
+pub(crate) fn rows(status: &Status, collapsed: [bool; 3], commits: usize) -> Vec<ScmRow> {
+    let group = |kind: DiffKind, belongs: fn(&Change) -> bool| {
+        status
+            .changes
+            .iter()
+            .enumerate()
+            .filter(move |(_, change)| belongs(change))
+            .map(move |(index, _)| ScmRow::Change(kind, index))
+    };
+    let mut rows = Vec::with_capacity(status.changes.len() + commits + 3);
+    let section = |rows: &mut Vec<ScmRow>, group: Group, members: Vec<ScmRow>| {
+        rows.push(ScmRow::Header(group, members.len()));
+        if !collapsed[group.index()] {
+            rows.extend(members);
+        }
+    };
+    let staged: Vec<ScmRow> = group(DiffKind::Staged, Change::is_staged).collect();
+    if !staged.is_empty() {
+        section(&mut rows, Group::Staged, staged);
+    }
+    section(
+        &mut rows,
+        Group::Changes,
+        group(DiffKind::Unstaged, Change::is_unstaged).collect(),
+    );
+    if commits > 0 {
+        section(
+            &mut rows,
+            Group::Commits,
+            (0..commits).map(ScmRow::Commit).collect(),
+        );
+    }
+    rows
+}
+
+impl App {
+    pub(crate) fn scm_panel(&mut self, ui: &mut Ui) {
+        if self.repo.is_none() {
+            design::padded(ui, |ui| {
+                ui.add_space(design::UNIT);
+                ui.label(RichText::new("No source control").color(self.theme.text));
+                ui.label(
+                    RichText::new(
+                        "This folder is not inside a git repository. Files, search and the \
+                         terminal still work.",
+                    )
+                    .size(design::SMALL)
+                    .color(self.theme.weak_text),
+                );
+            });
+            return;
+        }
+
+        design::padded(ui, |ui| self.commit_box(ui));
+        ui.add_space(design::UNIT);
+        if self.status.changes.is_empty() {
+            design::padded(ui, |ui| {
+                ui.label(
+                    RichText::new("No changes: the working tree is clean.")
+                        .size(design::SMALL)
+                        .color(self.theme.weak_text),
+                );
+            });
+        }
+
+        // Only the rows in view are laid out, so a repository with tens of thousands of
+        // changed files scrolls like one with ten.
+        let rows = std::mem::take(&mut self.scm_rows);
+        let mut actions = Vec::new();
+        design::tight(ui, |ui| {
+            ScrollArea::vertical().auto_shrink(false).show_rows(
+                ui,
+                design::ROW,
+                rows.len(),
+                |ui, range| {
+                    for row in &rows[range] {
+                        match *row {
+                            ScmRow::Header(group, count) => {
+                                self.group_header(ui, group, count, &mut actions);
+                            }
+                            ScmRow::Change(kind, index) => {
+                                if let Some(change) = self.status.changes.get(index) {
+                                    self.change_row(ui, change, kind, &mut actions);
+                                }
+                            }
+                            ScmRow::Commit(index) => self.commit_row(ui, index, &mut actions),
+                        }
+                    }
+                },
+            );
+        });
+        self.scm_rows = rows;
+        self.actions.extend(actions);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tiny_git::parse_status;
+
+    use super::*;
+
+    #[test]
+    fn rows_list_each_group_under_its_header() {
+        let open = [false; 3];
+        let clean = rows(&Status::default(), open, 0);
+        assert_eq!(clean, [ScmRow::Header(Group::Changes, 0)]);
+
+        // One path staged and modified again, one untracked; two commits.
+        let raw = "1 MM N... 100644 100644 100644 a b both.rs\0? new.rs\0";
+        let status = parse_status(raw.as_bytes());
+        assert_eq!(
+            rows(&status, open, 2),
+            [
+                ScmRow::Header(Group::Staged, 1),
+                ScmRow::Change(DiffKind::Staged, 0),
+                ScmRow::Header(Group::Changes, 2),
+                ScmRow::Change(DiffKind::Unstaged, 0),
+                ScmRow::Change(DiffKind::Unstaged, 1),
+                ScmRow::Header(Group::Commits, 2),
+                ScmRow::Commit(0),
+                ScmRow::Commit(1),
+            ]
+        );
+
+        // A folded group keeps its header and its count.
+        let mut folded = open;
+        folded[Group::Changes.index()] = true;
+        folded[Group::Commits.index()] = true;
+        assert_eq!(
+            rows(&status, folded, 2),
+            [
+                ScmRow::Header(Group::Staged, 1),
+                ScmRow::Change(DiffKind::Staged, 0),
+                ScmRow::Header(Group::Changes, 2),
+                ScmRow::Header(Group::Commits, 2),
+            ]
+        );
+    }
+}

@@ -1,0 +1,269 @@
+//! Full command catalog (`COMMANDS`): keyboard-first navigation, native replacements,
+//! stack profiles, tasks/tests, and process/plugin guardrails.
+
+use eframe::egui::{Key, Modifiers};
+use tiny_git::SyncVerb;
+
+use super::{
+    COMMAND, COMMAND_ALT, COMMAND_SHIFT, CTRL, CTRL_SHIFT, Command, command, keys, shell_first,
+    welcome,
+};
+use crate::app::{Action, OnActive, SideView};
+use crate::shell::overlay::{NameFor, OverlayKind};
+
+pub const COMMANDS: &[Command] = &[
+    welcome("Go to File…", shell_first(COMMAND, Key::P), || {
+        Action::Open(OverlayKind::Files)
+    }),
+    welcome(
+        "Go to Symbol in Workspace…",
+        shell_first(COMMAND, Key::T),
+        || Action::Open(OverlayKind::Symbols),
+    ),
+    welcome("Show All Commands", keys(COMMAND_SHIFT, Key::P), || {
+        Action::Open(OverlayKind::Commands)
+    }),
+    welcome("File: Open Recent…", keys(COMMAND_ALT, Key::P), || {
+        Action::Open(OverlayKind::Recent)
+    }),
+    welcome("Search: Find in Files", keys(COMMAND_SHIFT, Key::F), || {
+        Action::FocusSearch
+    }),
+    command(
+        "Selection: Add Next Occurrence",
+        shell_first(COMMAND, Key::D),
+        || Action::AddNextOccurrence,
+    ),
+    command("File: New File…", shell_first(COMMAND, Key::N), || {
+        Action::OnActive(OnActive::NewFile)
+    }),
+    command("File: New Folder…", None, || {
+        Action::OnActive(OnActive::NewFolder)
+    }),
+    command("File: New Window", keys(COMMAND_SHIFT, Key::N), || {
+        Action::NewWindow
+    }),
+    command("File: Open…", shell_first(COMMAND, Key::O), || {
+        Action::PromptOpenFileOrFolder
+    }),
+    command("File: Open Folder…", keys(COMMAND_ALT, Key::O), || {
+        Action::PromptOpenFolder
+    }),
+    command("File: Open Workspace from File…", None, || {
+        Action::PromptOpenWorkspaceFile
+    }),
+    command("File: Add Folder to Workspace…", None, || {
+        Action::PromptAddFolderToWorkspace
+    }),
+    command("File: Save Workspace As…", None, || {
+        Action::PromptSaveWorkspaceAs
+    }),
+    command("File: Duplicate Workspace", None, || {
+        Action::DuplicateWorkspace
+    }),
+    command("File: Save", shell_first(COMMAND, Key::S), || Action::Save),
+    command("File: Save As…", keys(COMMAND_SHIFT, Key::S), || {
+        Action::PromptSaveAs
+    }),
+    command("File: Save All", keys(COMMAND_ALT, Key::S), || {
+        Action::SaveAll
+    }),
+    command("File: Toggle Auto Save", None, || Action::ToggleAutoSave),
+    command("File: Revert File", None, || Action::RevertFile),
+    command("File: Close Folder", None, || Action::CloseWorkspace),
+    command("Window: Close Window", keys(COMMAND_SHIFT, Key::W), || {
+        Action::CloseWindow
+    }),
+    command("Edit: Undo", keys(COMMAND, Key::Z), || Action::Undo),
+    command("Edit: Redo", keys(COMMAND_SHIFT, Key::Z), || Action::Redo),
+    command("File: Rename…", keys(Modifiers::NONE, Key::F2), || {
+        Action::OnActive(OnActive::Rename)
+    }),
+    command("File: Duplicate", None, || {
+        Action::OnActive(OnActive::Duplicate)
+    }),
+    command("File: Delete", None, || Action::OnActive(OnActive::Delete)),
+    command("File: Undo File Operation", None, || {
+        Action::UndoFileOperation
+    }),
+    command("File: Restore Deleted…", None, || {
+        Action::Open(OverlayKind::Deleted)
+    }),
+    command("File: Copy Path", None, || {
+        Action::OnActive(OnActive::CopyPath)
+    }),
+    command("File: Copy Relative Path", None, || {
+        Action::OnActive(OnActive::CopyRelativePath)
+    }),
+    command("File: Reveal in Finder", None, || {
+        Action::OnActive(OnActive::Reveal)
+    }),
+    command("View: Show File Timeline", None, || {
+        Action::Open(OverlayKind::Timeline)
+    }),
+    command("Git: Switch Branch…", None, || {
+        Action::Open(OverlayKind::Branches)
+    }),
+    command("Git: Stage All Changes", None, || Action::StageAll),
+    command("Git: Unstage All Changes", None, || Action::UnstageAll),
+    command("Git: Commit", None, || Action::Commit),
+    command("Git: Fetch", None, || Action::Sync(SyncVerb::Fetch)),
+    command("Git: Pull", None, || Action::Sync(SyncVerb::Pull)),
+    command("Git: Push", None, || Action::Sync(SyncVerb::Push)),
+    command("Git: Stash Changes", None, || Action::Stash),
+    command("Git: Pop Latest Stash", None, || Action::PopStash),
+    command("Go: Back", keys(COMMAND_ALT, Key::ArrowLeft), || {
+        Action::JumpBack
+    }),
+    command("Go: Forward", keys(COMMAND_ALT, Key::ArrowRight), || {
+        Action::JumpForward
+    }),
+    welcome("Go to Next Change", keys(Modifiers::NONE, Key::F7), || {
+        Action::NextChange(true)
+    }),
+    command(
+        "Go to Previous Change",
+        keys(Modifiers::SHIFT, Key::F7),
+        || Action::NextChange(false),
+    ),
+    command("Go to Definition", keys(Modifiers::NONE, Key::F12), || {
+        Action::GoToDefinition
+    }),
+    command("Language Server: Restart", None, || {
+        Action::RestartLanguageServer
+    }),
+    command("Trigger Suggest", shell_first(CTRL, Key::Space), || {
+        Action::TriggerSuggest
+    }),
+    command("Problems: Show Errors and Warnings", None, || {
+        Action::ShowProblems
+    }),
+    command("Tasks: Run Task…", keys(COMMAND_SHIFT, Key::B), || {
+        Action::Open(OverlayKind::Tasks)
+    }),
+    command("Testing: Run Tests", keys(COMMAND_SHIFT, Key::T), || {
+        Action::RunTests
+    }),
+    command(
+        "View: Show Source Control",
+        keys(CTRL_SHIFT, Key::G),
+        || Action::ShowView(SideView::SourceControl),
+    ),
+    command("View: Show Files", keys(COMMAND_SHIFT, Key::E), || {
+        Action::ShowView(SideView::Files)
+    }),
+    command("View: Show Plugins", keys(COMMAND_SHIFT, Key::X), || {
+        Action::ShowView(SideView::Plugins)
+    }),
+    command(
+        "View: Toggle Side Bar",
+        shell_first(COMMAND, Key::B),
+        || Action::ToggleSidebar,
+    ),
+    command("View: Toggle Sticky Scroll", None, || {
+        Action::ToggleStickyScroll
+    }),
+    command("View: Toggle Inline Error Lens", None, || {
+        Action::ToggleErrorLens
+    }),
+    command("View: Toggle Bracket Colorization", None, || {
+        Action::ToggleBracketColorization
+    }),
+    command("View: Toggle Linked Editing", None, || {
+        Action::ToggleLinkedEditing
+    }),
+    command("View: Next Tab", keys(CTRL, Key::Tab), || {
+        Action::CycleTab(true)
+    }),
+    command("View: Previous Tab", keys(CTRL_SHIFT, Key::Tab), || {
+        Action::CycleTab(false)
+    }),
+    command("View: Close Tab", shell_first(COMMAND, Key::W), || {
+        Action::CloseTab
+    }),
+    command("View: Close Other Tabs", None, || {
+        Action::OnActive(OnActive::CloseOtherTabs)
+    }),
+    command("View: Close All Tabs", None, || Action::CloseAllTabs),
+    command("View: Toggle Terminal", keys(CTRL, Key::Backtick), || {
+        Action::ToggleTerminal
+    }),
+    welcome(
+        "Terminal: New Terminal",
+        keys(CTRL_SHIFT, Key::Backtick),
+        || Action::NewTerminal,
+    ),
+    command(
+        "Terminal: Split Terminal",
+        shell_first(COMMAND, Key::Backslash),
+        || Action::SplitTerminal,
+    ),
+    command("Terminal: Find in Terminal", None, || {
+        Action::Terminal(crate::app::TerminalDo::Find)
+    }),
+    command("Terminal: Clear Terminal", None, || {
+        Action::Terminal(crate::app::TerminalDo::Clear)
+    }),
+    command("Terminal: Rename Terminal…", None, || {
+        Action::RenameTerminal
+    }),
+    command("Terminal: Close Terminal", None, || Action::CloseTerminal),
+    command("View: Toggle Maximized Panel", None, || {
+        Action::ToggleMaximizeTerminal
+    }),
+    command("Browser: New Tab", None, || {
+        Action::OpenBrowser(String::new())
+    }),
+    command(
+        "Markdown: Open Preview",
+        keys(COMMAND_SHIFT, Key::V),
+        || Action::PreviewMarkdown,
+    ),
+    command("HTML: Open Live Preview", None, || Action::PreviewMarkdown),
+    command("Profiles: Switch Profile…", None, || {
+        Action::Open(OverlayKind::Profiles)
+    }),
+    command("Profiles: Create Profile…", None, || {
+        Action::Open(OverlayKind::Prompt(NameFor::NewProfile))
+    }),
+    command("Developer: Open Process Explorer", None, || {
+        Action::OpenProcessExplorer
+    }),
+    command("Help: Start Extension Bisect", None, || {
+        Action::StartPluginBisect
+    }),
+    command("Help: Stop Extension Bisect", None, || {
+        Action::StopPluginBisect
+    }),
+    welcome(
+        "Preferences: Open Settings",
+        shell_first(COMMAND, Key::Comma),
+        || Action::OpenSettings,
+    ),
+    command("Preferences: Color Theme", None, || {
+        Action::Open(OverlayKind::Themes)
+    }),
+    command(
+        "Preferences: Larger Text",
+        keys(COMMAND, Key::Equals),
+        || Action::Zoom(1),
+    ),
+    command(
+        "Preferences: Smaller Text",
+        keys(COMMAND, Key::Minus),
+        || Action::Zoom(-1),
+    ),
+    command(
+        "Preferences: Reset Text Size",
+        keys(COMMAND, Key::Num0),
+        || Action::Zoom(0),
+    ),
+    welcome("Agent: Open", shell_first(COMMAND, Key::L), || {
+        Action::OpenAgent
+    }),
+    command("View: Toggle Agent Panel", None, || {
+        Action::ToggleAgentPanel
+    }),
+    command("Help: Welcome", None, || Action::OpenWelcome),
+    command("Refresh", None, || Action::Refresh),
+];

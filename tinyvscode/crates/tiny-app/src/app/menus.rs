@@ -1,0 +1,77 @@
+//! Right-click menus: opening the one a view asked for, and what it lists.
+
+use eframe::egui::Context;
+
+use crate::shell::menu;
+use crate::shell::menu::PluginEntry;
+
+use super::App;
+
+impl App {
+    /// Opens the menu a view asked for on this frame, and draws the one that is open.
+    pub(super) fn context_menu(&mut self, ctx: &Context) {
+        let serial = self.menu_serial + 1;
+        if let Some(open) = menu::take_request(ctx, serial, |target| self.menu_items(target)) {
+            self.menu_serial = serial;
+            self.menu = Some(open);
+        }
+        if let Some(open) = &self.menu {
+            match menu::show(ctx, open) {
+                menu::Shown::StillOpen => {}
+                menu::Shown::Closed => self.menu = None,
+                menu::Shown::Chosen(action) => {
+                    self.actions.push(action);
+                    self.menu = None;
+                }
+            }
+        }
+        menu::publish(ctx, self.menu.as_ref());
+    }
+
+    /// The entries of the menu for `target`. Called once, when the menu opens.
+    pub(super) fn menu_items(&self, target: &menu::Target) -> Vec<menu::Item> {
+        let plugins: Vec<PluginEntry> = self
+            .plugins
+            .iter()
+            .enumerate()
+            .flat_map(|(index, loaded)| {
+                loaded.active_menus().iter().filter_map(move |entry| {
+                    let command = loaded
+                        .commands()
+                        .iter()
+                        .find(|command| command.id == entry.command)?;
+                    Some(PluginEntry {
+                        plugin: index,
+                        name: loaded.name.clone(),
+                        command: entry.command.clone(),
+                        title: command.title.clone(),
+                        place: entry.place,
+                        extensions: entry.extensions.clone(),
+                        selection: entry.selection,
+                        result: entry.result,
+                    })
+                })
+            })
+            .collect();
+        menu::items(
+            target,
+            &menu::Env {
+                root: &self.root,
+                restricted: self.restricted,
+                // A delete goes to the app's trash and Undo brings it back: no question.
+                trash: true,
+                previews: crate::shell::web::EMBEDDED,
+                changes: &self.status.changes,
+                plugins: &plugins,
+            },
+        )
+    }
+
+    /// Opens a right-click menu for a scripted run, as a right-click on it would.
+    pub(super) fn open_scripted_menu(&mut self, spec: &str) {
+        match menu::scripted_key(spec, &self.root) {
+            Some(key) => menu::open_scripted(&self.ctx, key),
+            None => self.notify(format!("unknown scripted menu {spec}"), true),
+        }
+    }
+}

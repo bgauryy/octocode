@@ -1,0 +1,301 @@
+# Grammars tinyeditor offers for languages its built-in table lacks (`highlight::grammars`).
+#
+# Each entry is a plugin `[[language]]` entry (interface 4) plus `name` (the plugin folder is
+# `lang-<name>`) and `title` (what the offer says). Opening a file whose extension, or whole
+# lowercase file name, is listed here and no language covers offers "Add <title> highlighting?";
+# accepting writes `~/.tinyeditor/plugins/lang-<name>/plugin.toml`, which the user can edit or delete.
+#
+# extensions: lowercase, without the dot; an entry may be a whole file name (`dockerfile`) for files
+# with no telling extension. The tokenizer checks line comments before block comments, so a block
+# opener that starts with a line marker (`#=` after `#`) would never open: leave it out.
+
+[[language]]
+name = "elixir"
+title = "Elixir"
+extensions = ["ex", "exs"]
+line_comments = ["#"]
+quotes = ['"', "'"]
+long_strings = [['"""', '"""'], ["'''", "'''"]]
+keywords = [
+  "after", "alias", "and", "case", "catch", "cond", "def", "defmacro", "defmodule", "defp",
+  "defprotocol", "defimpl", "defstruct", "do", "else", "end", "false", "fn", "for", "if", "import",
+  "in", "nil", "not", "or", "quote", "raise", "receive", "require", "rescue", "true", "try",
+  "unless", "unquote", "use", "when", "with",
+]
+
+[[language]]
+name = "zig"
+title = "Zig"
+extensions = ["zig", "zon"]
+line_comments = ["//"]
+quotes = ['"', "'"]
+short_single_quote = true
+keywords = [
+  "align", "and", "anyerror", "anytype", "asm", "break", "catch", "comptime", "const", "continue",
+  "defer", "else", "enum", "errdefer", "error", "export", "extern", "false", "fn", "for", "if",
+  "inline", "null", "or", "orelse", "packed", "pub", "return", "struct", "switch", "test", "true",
+  "try", "undefined", "union", "unreachable", "usingnamespace", "var", "void", "while",
+]
+
+[[language]]
+name = "haskell"
+title = "Haskell"
+extensions = ["hs"]
+line_comments = ["--"]
+block_comment = ["{-", "-}"]
+quotes = ['"', "'"]
+short_single_quote = true
+keywords = [
+  "case", "class", "data", "default", "deriving", "do", "else", "family", "forall", "if", "import",
+  "in", "infix", "infixl", "infixr", "instance", "let", "module", "newtype", "of", "qualified",
+  "then", "type", "where",
+]
+
+[[language]]
+name = "php"
+title = "PHP"
+extensions = ["php"]
+line_comments = ["//", "#"]
+block_comment = ["/*", "*/"]
+quotes = ['"', "'"]
+keywords = [
+  "abstract", "array", "as", "break", "case", "catch", "class", "const", "continue", "default",
+  "do", "echo", "else", "elseif", "enum", "extends", "false", "final", "finally", "fn", "for",
+  "foreach", "function", "if", "implements", "interface", "match", "namespace", "new", "null",
+  "private", "protected", "public", "readonly", "require", "return", "static", "switch", "throw",
+  "trait", "true", "try", "use", "while", "yield",
+]
+
+[[language]]
+name = "dart"
+title = "Dart"
+extensions = ["dart"]
+line_comments = ["//"]
+block_comment = ["/*", "*/"]
+quotes = ['"', "'"]
+long_strings = [['"""', '"""'], ["'''", "'''"]]
+keywords = [
+  "abstract", "async", "await", "break", "case", "catch", "class", "const", "continue", "default",
+  "do", "dynamic", "else", "enum", "extends", "false", "final", "finally", "for", "if",
+  "implements", "import", "in", "is", "late", "mixin", "new", "null", "required", "return",
+  "static", "super", "switch", "this", "throw", "true", "try", "var", "void", "while", "with",
+  "yield",
+]
+
+[[language]]
+name = "ocaml"
+title = "OCaml"
+extensions = ["ml", "mli"]
+block_comment = ["(*", "*)"]
+quotes = ['"', "'"]
+short_single_quote = true
+keywords = [
+  "and", "as", "begin", "class", "do", "done", "else", "end", "exception", "external", "false",
+  "fun", "function", "functor", "if", "in", "include", "let", "match", "method", "module",
+  "mutable", "of", "open", "rec", "sig", "struct", "then", "true", "try", "type", "val", "when",
+  "while", "with",
+]
+
+[[language]]
+name = "nim"
+title = "Nim"
+extensions = ["nim", "nims", "nimble"]
+line_comments = ["#"]
+quotes = ['"', "'"]
+short_single_quote = true
+long_strings = [['"""', '"""']]
+keywords = [
+  "and", "as", "break", "case", "const", "continue", "discard", "elif", "else", "end", "enum",
+  "except", "export", "false", "finally", "for", "from", "func", "if", "import", "in", "include",
+  "is", "iterator", "let", "macro", "method", "mod", "nil", "not", "object", "of", "or", "proc",
+  "raise", "ref", "return", "template", "true", "try", "tuple", "type", "var", "when", "while",
+  "yield",
+]
+
+[[language]]
+name = "erlang"
+title = "Erlang"
+extensions = ["erl", "hrl"]
+line_comments = ["%"]
+quotes = ['"', "'"]
+keywords = [
+  "after", "and", "andalso", "band", "begin", "bnot", "bor", "case", "catch", "div", "end", "fun",
+  "if", "not", "of", "or", "orelse", "receive", "rem", "try", "when", "xor",
+]
+
+[[language]]
+name = "clojure"
+title = "Clojure"
+extensions = ["clj", "cljs", "cljc", "edn"]
+line_comments = [";"]
+quotes = ['"']
+keywords = [
+  "def", "defmacro", "defn", "defprotocol", "defrecord", "do", "false", "fn", "if",
+  "let", "loop", "nil", "ns", "quote", "recur", "true", "when",
+]
+
+[[language]]
+name = "perl"
+title = "Perl"
+extensions = ["pl", "pm"]
+line_comments = ["#"]
+quotes = ['"', "'"]
+keywords = [
+  "and", "else", "elsif", "eq", "for", "foreach", "if", "last", "local", "my", "ne", "next", "not",
+  "or", "our", "package", "return", "sub", "unless", "until", "use", "while",
+]
+
+[[language]]
+name = "r"
+title = "R"
+extensions = ["r"]
+line_comments = ["#"]
+quotes = ['"', "'"]
+keywords = [
+  "break", "else", "FALSE", "for", "function", "if", "in", "Inf", "NA", "NaN", "next", "NULL",
+  "repeat", "return", "TRUE", "while",
+]
+
+[[language]]
+name = "julia"
+title = "Julia"
+extensions = ["jl"]
+line_comments = ["#"]
+quotes = ['"', "'"]
+short_single_quote = true
+long_strings = [['"""', '"""']]
+keywords = [
+  "abstract", "baremodule", "begin", "break", "catch", "const", "continue", "do", "else",
+  "elseif", "end", "export", "false", "finally", "for", "function", "global", "if", "import",
+  "in", "let", "local", "macro", "module", "mutable", "nothing", "quote", "return", "struct",
+  "true", "try", "using", "where", "while",
+]
+
+[[language]]
+name = "terraform"
+title = "Terraform"
+extensions = ["tf", "tfvars", "hcl"]
+line_comments = ["#", "//"]
+block_comment = ["/*", "*/"]
+quotes = ['"']
+keywords = [
+  "data", "dynamic", "else", "false", "for", "for_each", "if", "in", "locals", "module", "null",
+  "output", "provider", "resource", "terraform", "true", "variable",
+]
+
+[[language]]
+name = "dockerfile"
+title = "Dockerfile"
+extensions = ["dockerfile", "containerfile"]
+line_comments = ["#"]
+quotes = ['"', "'"]
+keywords = [
+  "ADD", "ARG", "AS", "CMD", "COPY", "ENTRYPOINT", "ENV", "EXPOSE", "FROM", "HEALTHCHECK", "LABEL",
+  "ONBUILD", "RUN", "SHELL", "STOPSIGNAL", "USER", "VOLUME", "WORKDIR",
+]
+
+[[language]]
+name = "makefile"
+title = "Makefile"
+extensions = ["mk", "mak", "makefile", "gnumakefile"]
+line_comments = ["#"]
+quotes = ['"', "'"]
+keywords = [
+  "define", "else", "endef", "endif", "export", "ifdef", "ifeq", "ifndef", "ifneq", "include",
+  "override", "unexport", "vpath",
+]
+
+[[language]]
+name = "cmake"
+title = "CMake"
+extensions = ["cmake", "cmakelists.txt"]
+line_comments = ["#"]
+quotes = ['"']
+keywords = [
+  "add_executable", "add_library", "add_subdirectory", "else", "elseif", "endforeach",
+  "endfunction", "endif", "endmacro", "endwhile", "find_package", "foreach", "function", "if",
+  "include", "macro", "option", "project", "set", "target_link_libraries", "while",
+]
+
+[[language]]
+name = "html"
+title = "HTML"
+extensions = ["html", "htm", "xhtml"]
+block_comment = ["<!--", "-->"]
+quotes = ['"', "'"]
+keywords = [
+  "a", "body", "button", "div", "form", "head", "html", "img", "input", "link", "meta", "script",
+  "section", "span", "style", "table", "template", "title",
+]
+
+[[language]]
+name = "xml"
+title = "XML"
+extensions = ["xml", "svg", "xsd", "xsl", "plist"]
+block_comment = ["<!--", "-->"]
+quotes = ['"', "'"]
+keywords = []
+
+[[language]]
+name = "vue"
+title = "Vue"
+extensions = ["vue"]
+line_comments = ["//"]
+block_comment = ["<!--", "-->"]
+quotes = ['"', "'"]
+long_strings = [["`", "`"]]
+keywords = [
+  "async", "await", "const", "default", "else", "export", "false", "for", "function", "if",
+  "import", "let", "null", "return", "script", "style", "template", "this", "true",
+]
+
+[[language]]
+name = "svelte"
+title = "Svelte"
+extensions = ["svelte"]
+line_comments = ["//"]
+block_comment = ["<!--", "-->"]
+quotes = ['"', "'"]
+long_strings = [["`", "`"]]
+keywords = [
+  "async", "await", "const", "each", "else", "export", "false", "function", "if", "import", "let",
+  "null", "return", "script", "style", "then", "true",
+]
+
+[[language]]
+name = "proto"
+title = "Protocol Buffers"
+extensions = ["proto"]
+line_comments = ["//"]
+block_comment = ["/*", "*/"]
+quotes = ['"', "'"]
+keywords = [
+  "bool", "bytes", "double", "enum", "extend", "false", "float", "import", "int32", "int64", "map",
+  "message", "oneof", "option", "optional", "package", "repeated", "reserved", "returns", "rpc",
+  "service", "string", "syntax", "true", "uint32", "uint64",
+]
+
+[[language]]
+name = "graphql"
+title = "GraphQL"
+extensions = ["graphql", "gql"]
+line_comments = ["#"]
+quotes = ['"']
+long_strings = [['"""', '"""']]
+keywords = [
+  "directive", "enum", "extend", "false", "fragment", "implements", "input", "interface",
+  "mutation", "null", "on", "query", "scalar", "schema", "subscription", "true", "type", "union",
+]
+
+[[language]]
+name = "nix"
+title = "Nix"
+extensions = ["nix"]
+line_comments = ["#"]
+block_comment = ["/*", "*/"]
+quotes = ['"']
+long_strings = [["''", "''"]]
+keywords = [
+  "assert", "else", "false", "if", "import", "in", "inherit", "let", "null", "or", "rec", "then",
+  "true", "with",
+]

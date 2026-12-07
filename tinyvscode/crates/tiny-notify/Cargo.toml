@@ -1,0 +1,13 @@
+[package]
+name = "tiny-notify"
+description = "Notifications of tinyeditor: title, body, buttons, progress and history. No UI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

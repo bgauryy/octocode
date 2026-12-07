@@ -1,0 +1,26 @@
+[package]
+name = "tiny-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.22.1"
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = { version = "0.11.3", default-features = false }
+toml = "1.2.3"
+# Without the default `wat` feature: plugins are binary modules, and the text-format parser it
+# pulls in is about half a megabyte. `validate` stays: modules come from outside.
+wasmi = { version = "2.0.5", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+wat = "1.264.0"
+tempfile.workspace = true
+
+[lints]
+workspace = true

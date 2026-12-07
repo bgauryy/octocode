@@ -1,0 +1,218 @@
+//! One frame of a terminal pane: size the grid to the pane, take focus and input, keep the
+//! Find matches current, then paint.
+
+use alacritty_terminal::term::TermMode;
+use eframe::egui::{self, EventFilter, FontId, Pos2, Rect, Response, Sense, Ui, Vec2};
+
+use super::{LEFT_GUTTER, RIGHT_GUTTER, TermView, color, find_bar_rect, jump_bottom_rect, sat_u16};
+use crate::look::design;
+use crate::terminal::session::{GridSize, Palette, Terminal};
+
+/// Where a frame draws: the grid `rect` inside the pane `outer`, the size of one `cell`, the
+/// font and the palette.
+pub(super) struct Frame<'a> {
+    pub(super) rect: Rect,
+    pub(super) outer: Rect,
+    pub(super) cell: Vec2,
+    pub(super) font: FontId,
+    pub(super) palette: &'a Palette,
+}
+
+impl TermView {
+    /// Fills `ui` with the terminal, in the colors of `palette` and the style's monospace
+    /// font. `grab_focus` moves keyboard focus to it; `split_indicator` marks the focused
+    /// pane when several split terminals share the viewport. Returns whether this terminal
+    /// pane (or its Find bar) holds focus.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        terminal: &mut Terminal,
+        grab_focus: bool,
+        split_indicator: bool,
+        palette: &Palette,
+    ) -> bool {
+        let font: FontId = egui::TextStyle::Monospace.resolve(ui.style());
+        let (cell_w, cell_h) =
+            ui.fonts_mut(|fonts| (fonts.glyph_width(&font, 'M'), fonts.row_height(&font)));
+        let cell = Vec2::new(cell_w.max(1.0), cell_h.max(1.0));
+
+        // The terminal's background fills the pane; the grid keeps breathing room for prompt
+        // dots on the left and the floating scrollbar on the right.
+        let outer = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(outer, Sense::click_and_drag());
+        let outer_painter = ui.painter_at(outer);
+        outer_painter.rect_filled(outer, 0.0, color(palette.background));
+        let rect = grid_rect(outer);
+        fit_grid(ui, terminal, rect, cell);
+
+        // Reserve clicks inside overlays (Find bar / Jump-to-bottom pill) before stealing focus.
+        let find_rect = self.find_open.then(|| find_bar_rect(outer));
+        let ptr_in_find = find_rect
+            .zip(ui.input(|i| i.pointer.interact_pos()))
+            .is_some_and(|(r, p)| r.contains(p));
+        let focused = self.take_focus(ui, terminal, &response, grab_focus, ptr_in_find);
+
+        let mut snapshot = terminal.snapshot(palette);
+        if snapshot.display_offset == 0 {
+            terminal.mark_output_seen();
+        }
+
+        // Compute Jump-to-bottom pill rect when scrolled into history so clicks don't start a selection.
+        let bottom_pill = (snapshot.display_offset > 0).then(|| jump_bottom_rect(outer));
+        let ptr_in_overlay = ptr_in_find
+            || bottom_pill
+                .zip(ui.input(|i| i.pointer.interact_pos()))
+                .is_some_and(|(r, p)| r.contains(p));
+        if !ptr_in_overlay {
+            self.mouse(ui, terminal, &response, rect, cell, &snapshot);
+        }
+        attach_menu(ui, terminal, &response);
+
+        if self.refresh_find(terminal) {
+            snapshot = terminal.snapshot(palette);
+        }
+        let search_hits = self.find_hits.clone();
+
+        let frame = Frame {
+            rect,
+            outer,
+            cell,
+            font,
+            palette,
+        };
+        self.paint(ui, terminal, &snapshot, &frame, &search_hits, focused);
+        if let Some(pill_rect) = bottom_pill {
+            Self::paint_bottom_pill(ui, &outer_painter, pill_rect, terminal, &response);
+        }
+
+        // 7. Focused pane accent hairline when multiple split terminals are shown side by side.
+        let mut find_has_focus = false;
+        if self.find_open {
+            find_has_focus = self.draw_find_bar(ui, outer, terminal, &search_hits, &response);
+        }
+        let any_focused = focused || find_has_focus;
+        if split_indicator && any_focused {
+            let bar = Rect::from_min_size(outer.min, Vec2::new(outer.width(), design::MARK));
+            outer_painter.rect_filled(bar, 0.0, ui.visuals().hyperlink_color);
+        }
+        any_focused
+    }
+
+    /// Takes keyboard focus when asked or clicked, tells a program that wants them about focus
+    /// changes, and handles the keyboard while focused. Returns whether the pane has focus.
+    fn take_focus(
+        &mut self,
+        ui: &Ui,
+        terminal: &mut Terminal,
+        response: &Response,
+        grab_focus: bool,
+        ptr_in_find: bool,
+    ) -> bool {
+        if (grab_focus && !self.find_focus_input)
+            || (!ptr_in_find && (response.clicked() || response.drag_started()))
+        {
+            response.request_focus();
+        }
+        let focused = response.has_focus();
+
+        // Emit DECSET `?1004` focus transitions (`CSI I` / `CSI O`) for editors like Neovim/Helix/tmux.
+        if focused != self.had_focus {
+            self.had_focus = focused;
+            if terminal.mode().contains(TermMode::FOCUS_IN_OUT) {
+                let seq: &'static [u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
+                terminal.write(seq);
+            }
+            if !focused {
+                self.ime_preedit.clear();
+            }
+        }
+
+        if focused {
+            // Tab, arrows and Escape belong to the shell, not to egui's focus navigation.
+            ui.memory_mut(|memory| {
+                memory.set_focus_lock_filter(
+                    response.id,
+                    EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                    },
+                );
+            });
+            self.keyboard_and_ime(ui, terminal);
+        }
+        focused
+    }
+
+    /// Search matches for the floating Find bar, cached across frames by `(query,
+    /// content_epoch)`. Returns whether it scrolled to a new query's last match, so the
+    /// snapshot must be taken again.
+    fn refresh_find(&mut self, terminal: &Terminal) -> bool {
+        if !self.find_open || self.find_query.is_empty() {
+            self.find_last_query.clear();
+            self.find_cached_epoch = None;
+            self.find_hits.clear();
+            return false;
+        }
+        let epoch = terminal.content_epoch();
+        let query_changed = self.find_query != self.find_last_query;
+        if !query_changed && self.find_cached_epoch == Some(epoch) {
+            return false;
+        }
+        self.find_hits = terminal.search(&self.find_query);
+        self.find_cached_epoch = Some(epoch);
+        if query_changed {
+            self.find_last_query = self.find_query.clone();
+            if let Some(last_idx) = self.find_hits.len().checked_sub(1) {
+                self.find_active = last_idx;
+                terminal.scroll_to_abs_line(self.find_hits[last_idx].abs_line);
+                return true;
+            }
+            self.find_active = 0;
+        } else if !self.find_hits.is_empty() {
+            self.find_active = self.find_active.min(self.find_hits.len() - 1);
+        }
+        false
+    }
+}
+
+/// The grid inside the pane, past the gutters.
+fn grid_rect(outer: Rect) -> Rect {
+    Rect::from_min_max(
+        outer.min + Vec2::new(LEFT_GUTTER, design::UNIT * 1.5),
+        Pos2::new(
+            (outer.right() - RIGHT_GUTTER).max(outer.left() + LEFT_GUTTER + 4.0),
+            (outer.bottom() - design::UNIT * 0.5).max(outer.top() + design::UNIT * 2.0),
+        ),
+    )
+}
+
+/// Resizes the terminal to the cells that fit `rect`, telling it the cell size in pixels.
+fn fit_grid(ui: &Ui, terminal: &mut Terminal, rect: Rect, cell: Vec2) {
+    let ppp = ui.ctx().pixels_per_point().max(1.0);
+    terminal.resize_with_pixels(
+        GridSize {
+            columns: sat_u16(rect.width() / cell.x).max(2),
+            lines: sat_u16(rect.height() / cell.y).max(1),
+        },
+        (
+            sat_u16((cell.x * ppp).round().max(1.0)),
+            sat_u16((cell.y * ppp).round().max(1.0)),
+        ),
+    );
+}
+
+/// A program that asked for the mouse gets the right button too; Shift keeps it for the
+/// menu, as it keeps the left button for selecting.
+fn attach_menu(ui: &Ui, terminal: &Terminal, response: &Response) {
+    let program_has_mouse = terminal.mode().intersects(TermMode::MOUSE_MODE)
+        && !ui.input(|input| input.modifiers.shift);
+    if !program_has_mouse {
+        crate::shell::menu::attach(ui, response, crate::shell::menu::key::terminal(), || {
+            crate::shell::menu::Target::Terminal {
+                selection: terminal.selection_text(),
+            }
+        });
+    }
+}

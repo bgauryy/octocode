@@ -1,0 +1,274 @@
+//! The home folder of `tinyeditor`: the settings file a person edits and the state store the
+//! app writes.
+#![forbid(unsafe_code)]
+
+mod profiles;
+mod store;
+#[cfg(test)]
+mod tests;
+mod workspace;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+pub use profiles::{
+    DEFAULT_EXCLUDE_GLOBS, RECOMMENDED_MAX_PLUGINS, create_profile, list_profiles,
+    resolve_profile_home, sanitize_profile_name,
+};
+
+pub use store::{
+    FolderTerminals, Grant, MAX_RECENT_ENTRIES, MAX_TERMINAL_SNAPSHOTS, PLUGIN_STORAGE_BYTES,
+    PluginScope, RecentEntry, RecentKind, SavedTerminal, Session, SessionTab, Store,
+    TERMINAL_SNAPSHOT_BYTES,
+};
+pub use workspace::{
+    MAX_WORKSPACE_ROOTS, WorkspaceFolderSpec, WorkspaceSpec, is_workspace_file, strip_jsonc,
+};
+
+/// How the top application menu bar is rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MenuBarMode {
+    /// Inline `File | Edit | … | Help` above `960 pt`, collapsing to `☰` on narrow windows.
+    #[default]
+    Auto,
+    /// Always show inline top menu items.
+    Top,
+    /// Always collapse top menu into `☰`.
+    Compact,
+    /// Hide the top menu row (`Alt` / `Cmd+Shift+P` still open commands).
+    Off,
+}
+
+/// How the agent started with `Cmd+L` talks to the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentProtocol {
+    /// The agent runs in a terminal tab and reaches the window through `tinyeditor --mcp`.
+    #[default]
+    Terminal,
+    /// The agent speaks the Agent Client Protocol to a panel of the window.
+    Acp,
+}
+
+/// The `[agent]` table: whether coding agents may reach the window, and the agent it starts.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AgentConfig {
+    pub mcp: bool,
+    pub command: Option<String>,
+    pub protocol: AgentProtocol,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            mcp: true,
+            command: None,
+            protocol: AgentProtocol::default(),
+        }
+    }
+}
+
+/// The `[plugins]` and `[plugins.<id>]` settings in `config.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PluginsConfig {
+    /// Optional catalog `URL` override (`default`: `bgauryy/tiny-editor` formal index).
+    pub registry_url: Option<String>,
+    /// Extra `Ed25519` public keys (`base64`) trusted as publisher roots.
+    pub trusted_keys: Vec<String>,
+    /// Per-plugin `[plugins.<id>]` user settings read via `config.get`.
+    #[serde(flatten)]
+    pub settings: BTreeMap<String, toml::Value>,
+}
+
+impl PluginsConfig {
+    /// Reads `[plugins.<plugin_id>].<key>` as `serde_json::Value` for `config.get`.
+    pub fn plugin_setting(&self, plugin_id: &str, key: &str) -> Option<serde_json::Value> {
+        let val = self.settings.get(plugin_id)?.as_table()?.get(key)?;
+        serde_json::to_value(val).ok()
+    }
+}
+
+/// The home folder: `TINYEDITOR_HOME`, else `.tinyeditor` in the user's home folder.
+pub fn home() -> PathBuf {
+    if let Some(dir) = std::env::var_os("TINYEDITOR_HOME") {
+        return PathBuf::from(dir);
+    }
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join(".tinyeditor")
+}
+
+/// Creates the home folder and its sub-folders.
+pub fn ensure_home(home: &Path) -> Result<()> {
+    for dir in [home.to_owned(), home.join("themes"), home.join("plugins")] {
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("could not create {}", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// The settings of `config.toml`. Every key is optional.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each top-level boolean maps 1:1 to a user-toggleable setting in config.toml"
+)]
+pub struct Config {
+    pub theme: Option<String>,
+    pub font_size: f32,
+    pub shell: Option<String>,
+    pub scrollback: usize,
+    pub refresh_min_secs: u64,
+    pub autosave_ms: u64,
+    pub menu_bar: MenuBarMode,
+    pub startup_welcome: bool,
+    pub workspace_warm_lsp: usize,
+    pub workspace_lsp_idle_secs: u64,
+    pub bracket_colorization: bool,
+    pub bracket_guides: bool,
+    pub linked_editing: bool,
+    pub sticky_scroll: bool,
+    pub error_lens: bool,
+    pub error_lens_max_problems: usize,
+    pub update_imports_on_rename: bool,
+    pub exclude_globs: Vec<String>,
+    pub tasks: BTreeMap<String, String>,
+    pub lsp: BTreeMap<String, String>,
+    pub agent: AgentConfig,
+    /// `[plugins]` and `[plugins.<id>]` tables.
+    pub plugins: PluginsConfig,
+    /// `[keys]` user shortcut overrides (`command_id -> chord`).
+    pub keys: BTreeMap<String, String>,
+}
+
+impl Config {
+    pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
+    pub const MAX_WARM_LSP_SLOTS: usize = 8;
+    const KEYS: [&str; 23] = [
+        "theme",
+        "font_size",
+        "shell",
+        "scrollback",
+        "refresh_min_secs",
+        "autosave_ms",
+        "menu_bar",
+        "startup_welcome",
+        "workspace_warm_lsp",
+        "workspace_lsp_idle_secs",
+        "bracket_colorization",
+        "bracket_guides",
+        "linked_editing",
+        "sticky_scroll",
+        "error_lens",
+        "error_lens_max_problems",
+        "update_imports_on_rename",
+        "exclude_globs",
+        "tasks",
+        "lsp",
+        "agent",
+        "plugins",
+        "keys",
+    ];
+
+    /// Parses the text of a settings file. Unknown top-level keys are returned in the second value.
+    pub fn parse(text: &str) -> Result<(Self, Vec<String>)> {
+        let table: toml::Table = text.parse().map_err(|err| anyhow::anyhow!("{err}"))?;
+        let unknown = table
+            .keys()
+            .filter(|key| !Self::KEYS.contains(&key.as_str()))
+            .cloned()
+            .collect();
+        let mut config: Self = table
+            .try_into()
+            .map_err(|err: toml::de::Error| anyhow::anyhow!("{err}"))?;
+        config.font_size = config
+            .font_size
+            .clamp(*Self::FONT_SIZES.start(), *Self::FONT_SIZES.end());
+        config.refresh_min_secs = config.refresh_min_secs.max(1);
+        config.workspace_warm_lsp = config.workspace_warm_lsp.min(Self::MAX_WARM_LSP_SLOTS);
+        config.workspace_lsp_idle_secs = config.workspace_lsp_idle_secs.max(30);
+        config.error_lens_max_problems = config.error_lens_max_problems.clamp(1, 200);
+        Ok((config, unknown))
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            theme: None,
+            font_size: 13.0,
+            shell: None,
+            scrollback: 10_000,
+            refresh_min_secs: 2,
+            autosave_ms: 1000,
+            menu_bar: MenuBarMode::Auto,
+            startup_welcome: true,
+            workspace_warm_lsp: 2,
+            workspace_lsp_idle_secs: 600,
+            bracket_colorization: true,
+            bracket_guides: true,
+            linked_editing: true,
+            sticky_scroll: true,
+            error_lens: true,
+            error_lens_max_problems: 25,
+            update_imports_on_rename: true,
+            exclude_globs: DEFAULT_EXCLUDE_GLOBS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            tasks: BTreeMap::new(),
+            lsp: BTreeMap::new(),
+            agent: AgentConfig::default(),
+            plugins: PluginsConfig::default(),
+            keys: BTreeMap::new(),
+        }
+    }
+}
+
+/// The settings file on disk, re-read when it changes.
+pub struct ConfigFile {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+}
+
+impl ConfigFile {
+    pub fn new(home: &Path) -> Self {
+        Self {
+            path: home.join("config.toml"),
+            modified: None,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn poll(&mut self) -> Option<Result<(Config, Vec<String>)>> {
+        let modified = std::fs::metadata(&self.path)
+            .and_then(|meta| meta.modified())
+            .ok();
+        let seen = modified.or(Some(SystemTime::UNIX_EPOCH));
+        if self.modified == seen {
+            return None;
+        }
+        self.modified = seen;
+        if modified.is_none() {
+            return Some(Ok((Config::default(), Vec::new())));
+        }
+        let parsed = std::fs::read_to_string(&self.path)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| Config::parse(&text))
+            .with_context(|| format!("{} was not loaded", self.path.display()));
+        Some(parsed)
+    }
+}

@@ -1,0 +1,34 @@
+# Nord. Palette: https://github.com/nordtheme/nord (src/nord.css); ANSI mapping:
+# https://github.com/nordtheme/visual-studio-code. License: MIT (Copyright (c) Sven Greb).
+# panel is nord1 (Nord has nothing darker than nord0); weak_text is nord9, since nord3 is unreadable on nord1.
+
+name = "Nord"
+dark = true
+background = "#2e3440"
+panel = "#3b4252"
+text = "#d8dee9"
+weak_text = "#81a1c1"
+accent = "#5e81ac"
+border = "#4c566a"
+added = "#a3be8c"
+removed = "#bf616a"
+
+[terminal]
+foreground = "#d8dee9"
+background = "#3b4252"
+black = "#3b4252"
+red = "#bf616a"
+green = "#a3be8c"
+yellow = "#ebcb8b"
+blue = "#81a1c1"
+magenta = "#b48ead"
+cyan = "#88c0d0"
+white = "#e5e9f0"
+bright_black = "#4c566a"
+bright_red = "#bf616a"
+bright_green = "#a3be8c"
+bright_yellow = "#ebcb8b"
+bright_blue = "#81a1c1"
+bright_magenta = "#b48ead"
+bright_cyan = "#8fbcbb"
+bright_white = "#eceff4"

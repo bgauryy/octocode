@@ -1,0 +1,34 @@
+# Catppuccin Mocha. Palette and ANSI colors: https://github.com/catppuccin/palette (palette.json).
+# License: MIT (Copyright (c) 2021 Catppuccin).
+# accent is Mauve from the Latte flavor: every Mocha accent is too light for white button text.
+
+name = "Catppuccin Mocha"
+dark = true
+background = "#1e1e2e"
+panel = "#181825"
+text = "#cdd6f4"
+weak_text = "#9399b2"
+accent = "#8839ef"
+border = "#313244"
+added = "#a6e3a1"
+removed = "#f38ba8"
+
+[terminal]
+foreground = "#cdd6f4"
+background = "#181825"
+black = "#45475a"
+red = "#f38ba8"
+green = "#a6e3a1"
+yellow = "#f9e2af"
+blue = "#89b4fa"
+magenta = "#f5c2e7"
+cyan = "#94e2d5"
+white = "#a6adc8"
+bright_black = "#585b70"
+bright_red = "#f37799"
+bright_green = "#89d88b"
+bright_yellow = "#ebd391"
+bright_blue = "#74a8fc"
+bright_magenta = "#f2aede"
+bright_cyan = "#6bd7ca"
+bright_white = "#bac2de"

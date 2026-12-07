@@ -1,0 +1,34 @@
+# Monokai. Values from the Monokai theme bundled with VS Code: https://github.com/microsoft/vscode
+# (extensions/theme-monokai/themes/monokai-color-theme.json), MIT (Microsoft Corporation). The palette is
+# Wimer Hazenberg's (https://monokai.pro); a license for the original palette was not confirmed.
+
+name = "Monokai"
+dark = true
+background = "#272822"
+panel = "#1e1f1c"
+text = "#f8f8f2"
+weak_text = "#90908a"
+accent = "#8c6bc8"
+border = "#414339"
+added = "#a6e22e"
+removed = "#f92672"
+
+[terminal]
+foreground = "#f8f8f2"
+background = "#1e1f1c"
+black = "#333333"
+red = "#c4265e"
+green = "#86b42b"
+yellow = "#b3b42b"
+blue = "#6a7ec8"
+magenta = "#8c6bc8"
+cyan = "#56adbc"
+white = "#e3e3dd"
+bright_black = "#666666"
+bright_red = "#f92672"
+bright_green = "#a6e22e"
+bright_yellow = "#e2e22e"
+bright_blue = "#819aff"
+bright_magenta = "#ae81ff"
+bright_cyan = "#66d9ef"
+bright_white = "#f8f8f2"

@@ -1,0 +1,35 @@
+# Solarized Dark. Palette and ANSI mapping: https://github.com/altercation/solarized (README.md),
+# https://ethanschoonover.com/solarized/. License: MIT (Copyright (c) 2011 Ethan Schoonover).
+# panel is base02 (nothing is darker than base03); text is base1 and weak_text base0, one step brighter than the
+# default body text, for contrast on base02.
+
+name = "Solarized Dark"
+dark = true
+background = "#002b36"
+panel = "#073642"
+text = "#93a1a1"
+weak_text = "#839496"
+accent = "#268bd2"
+border = "#586e75"
+added = "#859900"
+removed = "#dc322f"
+
+[terminal]
+foreground = "#93a1a1"
+background = "#073642"
+black = "#073642"
+red = "#dc322f"
+green = "#859900"
+yellow = "#b58900"
+blue = "#268bd2"
+magenta = "#d33682"
+cyan = "#2aa198"
+white = "#eee8d5"
+bright_black = "#002b36"
+bright_red = "#cb4b16"
+bright_green = "#586e75"
+bright_yellow = "#657b83"
+bright_blue = "#839496"
+bright_magenta = "#6c71c4"
+bright_cyan = "#93a1a1"
+bright_white = "#fdf6e3"

@@ -1,0 +1,232 @@
+//! `Tab::Welcome`: the full-canvas Home screen shown on empty-window launch, `--welcome`,
+//! `File: Close Folder`, and `Help: Welcome`.
+
+mod widgets;
+
+use eframe::egui::{self, RichText, ScrollArea, Ui};
+use tiny_config::RecentEntry;
+use widgets::{welcome_card, welcome_link_row};
+
+use crate::app::{Action, App, SideView};
+use crate::look::design;
+use crate::look::icons;
+use crate::shell::overlay::OverlayKind;
+
+/// Store `CHOICES` key overriding `config.startup_welcome` from the Welcome checkbox.
+pub(crate) const STARTUP_WELCOME_CHOICE: &str = "startup.welcome";
+
+impl App {
+    pub(crate) fn startup_welcome_enabled(&self) -> bool {
+        self.store
+            .as_ref()
+            .and_then(|s| s.choice(STARTUP_WELCOME_CHOICE).ok().flatten())
+            .map_or(self.config.startup_welcome, |v| v != "0")
+    }
+
+    pub(crate) fn welcome_screen(&mut self, ui: &mut Ui) {
+        ScrollArea::vertical()
+            .id_salt("welcome-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let avail_w = ui.available_width();
+                let max_w = avail_w.min(960.0);
+                let side_margin = ((avail_w - max_w) * 0.5).max(16.0);
+                ui.add_space(5.0 * design::UNIT);
+                ui.horizontal(|ui| {
+                    ui.add_space(side_margin);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(max_w);
+                        self.draw_welcome_header(ui);
+                        ui.add_space(6.0 * design::UNIT);
+                        if max_w >= 720.0 {
+                            let col_w = (max_w - 8.0 * design::UNIT) * 0.5;
+                            ui.horizontal_top(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(col_w);
+                                    self.draw_welcome_left(ui, col_w);
+                                });
+                                ui.add_space(6.0 * design::UNIT);
+                                ui.vertical(|ui| {
+                                    ui.set_width(col_w);
+                                    self.draw_welcome_right(ui, col_w);
+                                });
+                            });
+                        } else {
+                            self.draw_welcome_left(ui, max_w);
+                            ui.add_space(5.0 * design::UNIT);
+                            self.draw_welcome_right(ui, max_w);
+                        }
+                        ui.add_space(6.0 * design::UNIT);
+                        self.draw_welcome_footer(ui);
+                        ui.add_space(4.0 * design::UNIT);
+                    });
+                });
+            });
+    }
+
+    fn draw_welcome_header(&self, ui: &mut Ui) {
+        ui.label(
+            RichText::new("tinyeditor")
+                .size(design::HERO + 4.0)
+                .color(self.theme.text)
+                .strong(),
+        );
+        ui.add_space(design::UNIT * 0.5);
+        ui.label(
+            RichText::new("Code, Git, persistent shells and coding agents — in one native window")
+                .size(design::TEXT)
+                .color(self.theme.weak_text),
+        );
+    }
+
+    fn draw_welcome_left(&mut self, ui: &mut Ui, width: f32) {
+        crate::shell::panels::heading(ui, "Start");
+        ui.add_space(design::UNIT);
+        let start_items: &[(&str, &str, &str, Action)] = &[
+            (
+                icons::NEW,
+                "New File…",
+                "File: New File…",
+                Action::OnActive(crate::app::OnActive::NewFile),
+            ),
+            (
+                icons::OPEN,
+                "Open File or Folder…",
+                "File: Open…",
+                Action::PromptOpenFileOrFolder,
+            ),
+            (
+                icons::FOLDER_OPEN,
+                "Open Folder…",
+                "File: Open Folder…",
+                Action::PromptOpenFolder,
+            ),
+            (
+                icons::WORKSPACE,
+                "Open Workspace from File…",
+                "File: Open Workspace from File…",
+                Action::PromptOpenWorkspaceFile,
+            ),
+            (
+                icons::PLUGINS,
+                "Open Coding Agent",
+                "Agent: Open",
+                Action::OpenAgent,
+            ),
+        ];
+        for (icon, label, cmd_title, act) in start_items {
+            if welcome_link_row(ui, width, icon, label, cmd_title, self.theme.accent) {
+                self.actions.push(act.clone());
+            }
+        }
+
+        ui.add_space(5.0 * design::UNIT);
+        let recent: Vec<RecentEntry> = self
+            .store
+            .as_ref()
+            .and_then(|s| s.recent_entries().ok())
+            .unwrap_or_default();
+        ui.horizontal(|ui| {
+            crate::shell::panels::heading(ui, "Recent");
+            if recent.iter().any(|r| !r.pinned) {
+                ui.add_space(2.0 * design::UNIT);
+                let clear_btn = egui::Button::new(
+                    RichText::new("Clear")
+                        .size(design::SMALL)
+                        .color(self.theme.weak_text),
+                )
+                .frame(false);
+                if ui
+                    .add(clear_btn)
+                    .on_hover_text("Clear unpinned recent items")
+                    .clicked()
+                {
+                    self.actions.push(Action::ClearRecent);
+                }
+            }
+        });
+        ui.add_space(design::UNIT);
+        if recent.is_empty() {
+            ui.label(
+                RichText::new("Folders and .code-workspace files you open appear here.")
+                    .size(design::SMALL)
+                    .color(self.theme.weak_text),
+            );
+            return;
+        }
+        for entry in recent.iter().take(8) {
+            self.draw_welcome_recent_row(ui, width, entry);
+        }
+        if recent.len() > 8
+            && welcome_link_row(
+                ui,
+                width,
+                icons::MORE,
+                "More Recent Workspaces…",
+                "File: Open Recent…",
+                self.theme.accent,
+            )
+        {
+            self.actions.push(Action::Open(OverlayKind::Recent));
+        }
+    }
+
+    fn draw_welcome_right(&mut self, ui: &mut Ui, width: f32) {
+        self.draw_welcome_background_card(ui, width);
+        crate::shell::panels::heading(ui, "Get Started");
+        ui.add_space(design::UNIT);
+        let theme_desc = format!(
+            "Current theme: {} — preview or import VS Code themes",
+            self.theme.name
+        );
+        let cards: &[(&str, &str, Action)] = &[
+            (
+                "Choose Color Theme",
+                &theme_desc,
+                Action::Open(OverlayKind::Themes),
+            ),
+            (
+                "Multi-Project in One Window",
+                "Switch workspaces with Cmd/Ctrl+Alt+P while dev servers & agents keep running.",
+                Action::Open(OverlayKind::Recent),
+            ),
+            (
+                "Plugins & Language Servers",
+                "Browse signed WASM extensions and one-click language servers.",
+                Action::ShowView(SideView::Plugins),
+            ),
+            (
+                "Configure tinyeditor",
+                "Edit config.toml for tasks, keybindings, warm LSP slots, and agent protocol.",
+                Action::OpenSettings,
+            ),
+        ];
+        for (title, desc, act) in cards {
+            if welcome_card(ui, width, title, desc, self.theme.panel, self.theme.accent) {
+                self.actions.push(act.clone());
+            }
+            ui.add_space(1.5 * design::UNIT);
+        }
+    }
+
+    fn draw_welcome_footer(&mut self, ui: &mut Ui) {
+        ui.separator();
+        ui.add_space(design::UNIT);
+        let mut show_on_startup = self.startup_welcome_enabled();
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(
+                    &mut show_on_startup,
+                    "Show welcome page when opening an empty window",
+                )
+                .changed()
+                && let Some(store) = &self.store
+            {
+                let _ = store.set_choice(
+                    STARTUP_WELCOME_CHOICE,
+                    Some(if show_on_startup { "1" } else { "0" }),
+                );
+            }
+        });
+    }
+}

@@ -1,0 +1,184 @@
+//! What language servers and their offers send back: a server started or exited, problems,
+//! answers to an editor's questions, and offer plans.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Result;
+use tiny_notify::NeverStore;
+
+use crate::lsp::offer::Plan;
+use crate::shell::notify_view::NeverChoices;
+
+use super::App;
+use super::msg::Msg;
+use super::server_worker::{Jobs, LspJob, spawn_lsp_worker};
+use super::servers::{Applied, Running, ServerId};
+use super::tabs::Tab;
+
+impl App {
+    /// A server of generation `generation` started (or did not). One no longer wanted (a
+    /// restart or a settings change replaced it, or no open file uses it) is dropped; else
+    /// each open document it serves is sent to it once.
+    pub(super) fn on_lsp_started(
+        &mut self,
+        server: ServerId,
+        generation: u64,
+        result: Result<tiny_lsp::Server>,
+    ) {
+        if self.lsp.starting.get(&server) != Some(&generation) {
+            return;
+        }
+        self.lsp.starting.remove(&server);
+        let started = match result {
+            Ok(started) => started,
+            Err(err) => {
+                // Reported once; started again only by a restart or a new choice.
+                self.lsp.failed.insert(server);
+                return self.fail(err);
+            }
+        };
+        let jobs = Jobs::default();
+        // An exit is its own event, so an idle server that crashes is noticed at once.
+        let (tx, ctx, closing) = (self.tx.clone(), self.ctx.clone(), jobs.clone());
+        let exited = server.clone();
+        started.on_exit(Box::new(move || {
+            closing.close();
+            let _ = tx.send(Msg::LspExited {
+                server: exited,
+                generation,
+            });
+            ctx.request_repaint();
+        }));
+        let capabilities = Arc::new(started.capabilities().clone());
+        spawn_lsp_worker(
+            started,
+            jobs.clone(),
+            self.lsp_offers.catalog(),
+            self.tx.clone(),
+            self.ctx.clone(),
+        );
+        self.lsp.running.insert(
+            server.clone(),
+            Running {
+                generation,
+                jobs,
+                capabilities,
+            },
+        );
+        let mut used = false;
+        for (path, text) in self.open_documents() {
+            if !self.restricted
+                && self.server_for_key(&self.file_key(&path)).as_ref() == Some(&server)
+            {
+                used = true;
+                self.lsp_sync(&path, text, false);
+            }
+        }
+        if !used {
+            self.drop_server(&server);
+        }
+    }
+
+    /// The server of generation `generation` exited; one started since is not touched. Its
+    /// files lose their problems and pop-ups until a restart.
+    pub(super) fn on_lsp_exited(&mut self, server: ServerId, generation: u64) {
+        let current = self
+            .lsp
+            .running
+            .get(&server)
+            .is_some_and(|running| running.generation == generation);
+        if !current {
+            return;
+        }
+        self.drop_server(&server);
+        self.notify(
+            format!(
+                "Language server {server} exited. Run Language Server: Restart to start it again"
+            ),
+            true,
+        );
+        self.lsp.failed.insert(server);
+    }
+
+    /// Problems a server reports for a file. A report from a server since replaced, or about
+    /// a document version older than the one shown, is dropped; one without a version (a
+    /// closed file's, from a workspace scan) is taken.
+    pub(super) fn on_diagnostics(
+        &mut self,
+        generation: u64,
+        path: PathBuf,
+        version: Option<i32>,
+        diagnostics: Vec<tiny_lsp::Diagnostic>,
+    ) {
+        let incoming = Applied {
+            generation,
+            version,
+        };
+        if !self.lsp.is_current(generation) || !self.lsp.is_newer(&path, incoming) {
+            return;
+        }
+        if diagnostics.is_empty() {
+            self.lsp_diagnostics.remove(&path);
+        } else {
+            self.lsp_diagnostics.insert(path.clone(), diagnostics);
+        }
+        self.rebuild_diagnostics_for(&path);
+        self.lsp.applied.insert(path, incoming);
+    }
+
+    /// An editor's question goes to the server its file was sent to; an answer goes to the
+    /// editor.
+    pub(super) fn on_lsp_event(&mut self, path: PathBuf, event: crate::lsp::Event) {
+        match event {
+            crate::lsp::Event::Ask(request) => {
+                let running = self
+                    .lsp
+                    .documents
+                    .get(&path)
+                    .and_then(|server| self.lsp.running.get(server));
+                if let Some(running) = running {
+                    running.jobs.push(LspJob::Ask { path, request });
+                }
+            }
+            crate::lsp::Event::Answer { seq, answer } => {
+                let editor = self.tabs.iter_mut().find_map(|tab| match tab {
+                    Tab::Editor(editor) if editor.path == path => Some(editor),
+                    _ => None,
+                });
+                if let Some(editor) = editor {
+                    editor.view.lsp.answer(seq, answer);
+                }
+            }
+        }
+    }
+
+    pub(super) fn on_lsp_plan(&mut self, offers: Vec<Plan>) {
+        let never = NeverChoices(self.store.as_deref());
+        let is_never = |key: &str| never.get(&crate::lsp::offer::never_key(key));
+        if let Some(toast) = self.lsp_offers.project_offer(offers, is_never) {
+            self.notifications.center.post(toast, &never);
+        }
+        // Files that opened before the plan: only the languages it did not offer.
+        for toast in self.lsp_offers.deferred_offers() {
+            self.notifications.center.post(toast, &never);
+        }
+    }
+
+    /// A key's stored choice was read: its open files go to that server.
+    pub(super) fn on_lsp_chosen(&mut self, key: String, command: String) {
+        self.lsp.resolving.remove(&key);
+        self.lsp.chosen.insert(key, command);
+        self.reconcile_lsp();
+    }
+
+    pub(super) fn on_lsp_file_offer(&mut self, key: &str, offer: Option<Box<Plan>>) {
+        self.lsp.resolving.remove(key);
+        // Not asked again in this window; a Use clears it.
+        self.lsp.unserved.insert(key.to_owned());
+        if let Some(toast) = offer.and_then(|offer| self.lsp_offers.file_offer(*offer, key)) {
+            let never = NeverChoices(self.store.as_deref());
+            self.notifications.center.post(toast, &never);
+        }
+    }
+}

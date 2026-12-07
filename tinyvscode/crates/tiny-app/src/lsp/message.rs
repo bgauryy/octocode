@@ -1,0 +1,57 @@
+//! What an editor and its file's language server say to each other, through the app.
+
+use std::sync::Arc;
+
+use tiny_lsp::{Completion, Completions, Hover, Signatures};
+
+/// What the editor asks a language server about. Each `at` is a character index into the
+/// request's text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ask {
+    /// What the symbol at `at` is.
+    Hover { at: usize },
+    /// The first lines of where the symbol at `at` is defined (Cmd+hover).
+    Preview { at: usize },
+    /// Go to where the symbol at `at` is defined (Cmd+click).
+    GoTo { at: usize },
+    /// What may be typed at `at`; `trigger` is the typed character that asked, if one did.
+    Completion { at: usize, trigger: Option<String> },
+    /// The details of a suggestion the server left out of its list.
+    Resolve(Box<Completion>),
+    /// The signature of the call around `at`.
+    Signature { at: usize, trigger: Option<String> },
+}
+
+/// A question with its number and the text it is about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    pub seq: u64,
+    /// The editor's text when it asked: the worker tells the server this text first. Empty
+    /// for a resolve, which is about a suggestion and not a place.
+    pub text: String,
+    pub ask: Ask,
+}
+
+/// A server's answer, for the request of the same `seq`.
+#[derive(Debug)]
+pub enum Answer {
+    Hover(Option<Hover>),
+    /// Markdown with the definition's first lines.
+    Preview(Option<String>),
+    /// Where Cmd+click goes; the app opens it as Go to Definition does.
+    GoTo(anyhow::Result<Option<tiny_lsp::Location>>),
+    Completion(Completions),
+    /// The item with its details; `None` when the server could not give them.
+    Resolved(Option<Completion>),
+    Signature(Option<Signatures>),
+}
+
+/// What travels between an editor and its file's server, through the app.
+#[derive(Debug)]
+pub enum Event {
+    Ask(Request),
+    Answer { seq: u64, answer: Answer },
+}
+
+/// Where an editor's requests go: the app's message channel.
+pub type Sink = Arc<dyn Fn(Request) + Send + Sync>;

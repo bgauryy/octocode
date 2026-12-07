@@ -1,0 +1,12 @@
+# The manifest of an interface 2 plugin. Install: copy this file and the built module, renamed
+# plugin.wasm, into ~/.tinyeditor/plugins/summary/. It asks for no permissions.
+name = "Change Summary"
+api = 2
+
+[[command]]
+id = "summary"
+title = "Summarize changes by file type"
+
+[[command]]
+id = "checklist"
+title = "Commit checklist"

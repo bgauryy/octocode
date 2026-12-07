@@ -1,0 +1,302 @@
+//! The status bar: the workspace (trust, branch, sync, left plugin items) at the left,
+//! what belongs to the moment (a notice, right plugin items, the panel toggles) at the right.
+
+use eframe::egui::{Align, Button, Color32, Layout, Popup, RectAlign, Sense, Stroke, Ui, Vec2};
+use tiny_git::SyncVerb;
+use tiny_plugin::manifest::{StatusAlign, StatusClick};
+use tiny_plugin::{MenuPlace, ViewItem, ViewNode};
+
+use super::{status_item, with_shortcut};
+use crate::app::{Action, App};
+use crate::look::design;
+use crate::look::icons;
+use crate::look::theme::mix;
+use crate::shell::menu;
+use crate::shell::overlay::OverlayKind;
+
+impl App {
+    pub(super) fn status_bar(&mut self, ui: &mut Ui) {
+        let rect = ui.max_rect();
+        ui.painter().hline(
+            rect.x_range(),
+            rect.top() + 0.5,
+            Stroke::new(1.0, design::line_color(ui)),
+        );
+        let (text, weak) = (self.theme.text, self.theme.weak_text);
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.horizontal_centered(|ui| {
+            if self.restricted {
+                self.restricted_item(ui, text);
+            }
+            if self.repo.is_some() {
+                self.git_items(ui, text);
+            } else {
+                status_item(
+                    ui,
+                    "Not a git repository",
+                    weak,
+                    "Git features are off here",
+                );
+            }
+            self.plugin_status_items(ui, StatusAlign::Left, text);
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.right_items(ui, text);
+            });
+        });
+    }
+
+    fn restricted_item(&mut self, ui: &mut Ui, text: Color32) {
+        let warn = ui.visuals().warn_fg_color;
+        let label = format!("{} Restricted", icons::RESTRICTED);
+        let galley = design::label_galley(ui, &label, design::STATUS_TEXT, text, f32::INFINITY);
+        let width = galley.size().x + 2.0 * f32::from(design::PAD);
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(width, design::ROW), Sense::click());
+        let amount = if response.hovered() { 0.45 } else { 0.3 };
+        ui.painter()
+            .rect_filled(rect, 0.0, mix(self.theme.panel, warn, amount));
+        design::paint_left(ui, rect, rect.left() + f32::from(design::PAD), galley);
+        if response
+            .on_hover_text("This folder is not trusted. Click to see what that means.")
+            .clicked()
+        {
+            self.show_sidebar = true;
+        }
+    }
+
+    fn git_items(&mut self, ui: &mut Ui, text: Color32) {
+        let branch = self
+            .status
+            .branch
+            .clone()
+            .or_else(|| {
+                self.status
+                    .head
+                    .clone()
+                    .map(|head| format!("detached {head}"))
+            })
+            .unwrap_or_else(|| "no commits yet".to_owned());
+        if status_item(
+            ui,
+            &format!("{} {branch}", icons::BRANCH),
+            text,
+            &with_shortcut("Switch or create branch", "Git: Switch Branch…"),
+        )
+        .clicked()
+        {
+            self.actions.push(Action::Open(OverlayKind::Branches));
+        }
+        let (label, tip) = if self.status.upstream.is_some() {
+            (
+                format!(
+                    "{}{} {}{}",
+                    icons::BEHIND,
+                    self.status.behind,
+                    icons::AHEAD,
+                    self.status.ahead
+                ),
+                format!(
+                    "{} to pull, {} to push. Click to fetch, pull or push.",
+                    self.status.behind, self.status.ahead
+                ),
+            )
+        } else {
+            (
+                icons::SYNC.to_owned(),
+                "No upstream branch. Click to fetch, pull or push.".to_owned(),
+            )
+        };
+        let sync = status_item(ui, &label, text, &tip);
+        let trusted = !self.restricted;
+        let mut actions = Vec::new();
+        Popup::menu(&sync).align(RectAlign::TOP_START).show(|ui| {
+            ui.set_min_width(design::MENU_WIDTH);
+            for (label, verb) in [
+                ("Fetch", SyncVerb::Fetch),
+                ("Pull", SyncVerb::Pull),
+                ("Push", SyncVerb::Push),
+            ] {
+                let item = ui
+                    .add_enabled(trusted, Button::new(label))
+                    .on_disabled_hover_text("Off in restricted mode");
+                if item.clicked() {
+                    actions.push(Action::Sync(verb));
+                }
+            }
+        });
+        self.actions.extend(actions);
+    }
+
+    fn right_items(&mut self, ui: &mut Ui, text: Color32) {
+        let tip = self.notifications.bell_tip();
+        let bell = status_item(ui, self.notifications.bell_label(), text, tip);
+        self.notifications.history(&bell, &self.theme);
+        if status_item(
+            ui,
+            "Agent",
+            text,
+            &with_shortcut("Open the coding agent", "Agent: Open"),
+        )
+        .clicked()
+        {
+            self.actions.push(Action::OpenAgent);
+        }
+        if status_item(
+            ui,
+            "Terminal",
+            text,
+            &with_shortcut("Show or hide the terminal", "View: Toggle Terminal"),
+        )
+        .clicked()
+        {
+            self.actions.push(Action::ToggleTerminal);
+        }
+        if status_item(
+            ui,
+            "Commands",
+            text,
+            &with_shortcut("Show all commands", "Show All Commands"),
+        )
+        .clicked()
+        {
+            self.actions.push(Action::Open(OverlayKind::Commands));
+        }
+        let (errors, warnings) = self.problem_counts();
+        if errors + warnings > 0 {
+            let plural = |count: usize| if count == 1 { "" } else { "s" };
+            let label = format!(
+                "{errors} error{} · {warnings} warning{}",
+                plural(errors),
+                plural(warnings)
+            );
+            let tip = "What language servers and plugins report. Click to list them.";
+            if status_item(ui, &label, text, tip).clicked() {
+                self.actions.push(Action::ShowProblems);
+            }
+        }
+        self.plugin_status_items(ui, StatusAlign::Right, text);
+    }
+
+    fn plugin_status_items(&mut self, ui: &mut Ui, align: StatusAlign, text: Color32) {
+        let mut entries: Vec<(i32, usize, usize)> = Vec::new();
+        for (p_idx, plugin) in self.plugins.iter().enumerate() {
+            if !plugin.is_enabled() {
+                continue;
+            }
+            for (s_idx, decl) in plugin.manifest.status.iter().enumerate() {
+                if decl.align == align {
+                    entries.push((decl.priority, p_idx, s_idx));
+                }
+            }
+        }
+        entries.sort_by_key(|(prio, p, s)| (std::cmp::Reverse(*prio), *p, *s));
+
+        let mut actions = Vec::new();
+        for (_, p_idx, s_idx) in entries {
+            let plugin = &self.plugins[p_idx];
+            let decl = &plugin.manifest.status[s_idx];
+            let Some(label) = resolve_status_label(plugin, &decl.id, &decl.title) else {
+                continue;
+            };
+            let tip = decl.tooltip.as_deref().unwrap_or(plugin.name());
+            let response = status_item(ui, &label, text, tip);
+            menu::attach(
+                ui,
+                &response,
+                menu::key::plugin_status(p_idx, s_idx),
+                move || menu::Target::PluginStatus { plugin: p_idx },
+            );
+
+            let status_menus: Vec<(String, String)> = plugin
+                .active_menus()
+                .iter()
+                .filter(|m| m.place == MenuPlace::Status)
+                .filter_map(|m| {
+                    let cmd = plugin.commands().iter().find(|c| c.id == m.command)?;
+                    Some((cmd.id.clone(), cmd.title.clone()))
+                })
+                .collect();
+
+            let wants_popup = matches!(decl.click, Some(StatusClick::Menu { .. }))
+                || (decl.click.is_none() && !status_menus.is_empty());
+            if wants_popup && !status_menus.is_empty() {
+                let plugin_name = plugin.name().to_owned();
+                Popup::menu(&response)
+                    .align(RectAlign::TOP_START)
+                    .show(|ui| {
+                        ui.set_min_width(design::MENU_WIDTH);
+                        for (cid, ctitle) in &status_menus {
+                            if ui.button(ctitle.as_str()).clicked() {
+                                actions.push(Action::RunPlugin {
+                                    plugin: p_idx,
+                                    command: cid.clone(),
+                                    title: format!("{plugin_name}: {ctitle}"),
+                                });
+                            }
+                        }
+                    });
+            } else if response.clicked()
+                && let Some(click) = &decl.click
+            {
+                match click {
+                    StatusClick::Command { command } => {
+                        let cmd_title = plugin
+                            .commands()
+                            .iter()
+                            .find(|c| c.id == *command)
+                            .map_or(command.as_str(), |c| c.title.as_str());
+                        actions.push(Action::RunPlugin {
+                            plugin: p_idx,
+                            command: command.clone(),
+                            title: format!("{}: {cmd_title}", plugin.name()),
+                        });
+                    }
+                    StatusClick::ToggleView { view } => {
+                        actions.push(Action::PluginShowView {
+                            plugin_id: plugin.id.clone(),
+                            view_id: view.clone(),
+                        });
+                    }
+                    StatusClick::OpenForm { form } => {
+                        actions.push(Action::PluginOpenForm {
+                            plugin_id: plugin.id.clone(),
+                            form: form.clone(),
+                        });
+                    }
+                    StatusClick::Menu { .. } => {}
+                }
+            }
+        }
+        self.actions.extend(actions);
+    }
+}
+
+fn resolve_status_label(
+    plugin: &crate::app::LoadedPlugin,
+    status_id: &str,
+    fallback_title: &str,
+) -> Option<String> {
+    if plugin.is_v1() {
+        if let Some(first) = plugin.view_nodes.get(status_id).and_then(|n| n.first()) {
+            let text = match first {
+                ViewNode::Badge { label, .. }
+                | ViewNode::Button { label, .. }
+                | ViewNode::Row { label, .. } => label.as_str(),
+                ViewNode::Heading { text } | ViewNode::Markdown { text } => text.as_str(),
+                _ => "",
+            };
+            if !text.trim().is_empty() {
+                return Some(text.to_owned());
+            }
+        }
+    } else if let Some(ViewItem::Text(label) | ViewItem::Row { label, .. }) = plugin
+        .content
+        .get(status_id)
+        .and_then(|items| items.first())
+        && !label.trim().is_empty()
+    {
+        return Some(label.clone());
+    }
+    (!fallback_title.trim().is_empty()).then(|| fallback_title.to_owned())
+}

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Workspace Radar Settings</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin: 24px;
+      background: var(--bg, #18181b);
+      color: var(--fg, #e4e4e7);
+    }
+    h2 { margin-top: 0; font-size: 16px; }
+    label { display: block; margin: 12px 0 6px; font-size: 13px; }
+    select, input[type="text"] {
+      width: 280px;
+      padding: 6px 8px;
+      border-radius: 4px;
+      border: 1px solid var(--border, #3f3f46);
+      background: #27272a;
+      color: inherit;
+    }
+    button {
+      margin-top: 16px;
+      padding: 6px 14px;
+      border-radius: 4px;
+      border: none;
+      background: var(--accent, #3b82f6);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <h2>Workspace Radar Filter</h2>
+  <form action="tinyplugin://submit" method="GET">
+    <label for="tag">Marker Filter</label>
+    <select id="tag" name="tag">
+      <option value="ALL">All (TODO + FIXME + SAFETY)</option>
+      <option value="FIXME">FIXME only</option>
+      <option value="TODO">TODO only</option>
+      <option value="SAFETY">SAFETY only</option>
+    </select>
+    <div>
+      <button type="submit">Save Filter</button>
+    </div>
+  </form>
+</body>
+</html>

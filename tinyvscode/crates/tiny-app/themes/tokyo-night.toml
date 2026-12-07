@@ -1,0 +1,34 @@
+# Tokyo Night. Colors: https://github.com/tokyo-night/tokyo-night-vscode-theme
+# (themes/tokyo-night-color-theme.json). License: MIT (Copyright (c) 2018-present Enkia).
+# accent is the theme's button blue; added/removed are its syntax green and red.
+
+name = "Tokyo Night"
+dark = true
+background = "#1a1b26"
+panel = "#16161e"
+text = "#a9b1d6"
+weak_text = "#787c99"
+accent = "#3d59a1"
+border = "#101014"
+added = "#9ece6a"
+removed = "#f7768e"
+
+[terminal]
+foreground = "#a9b1d6"
+background = "#16161e"
+black = "#363b54"
+red = "#f7768e"
+green = "#73daca"
+yellow = "#e0af68"
+blue = "#7aa2f7"
+magenta = "#bb9af7"
+cyan = "#7dcfff"
+white = "#787c99"
+bright_black = "#363b54"
+bright_red = "#f7768e"
+bright_green = "#73daca"
+bright_yellow = "#e0af68"
+bright_blue = "#7aa2f7"
+bright_magenta = "#bb9af7"
+bright_cyan = "#7dcfff"
+bright_white = "#acb0d0"

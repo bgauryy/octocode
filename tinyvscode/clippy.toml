@@ -1,0 +1,6 @@
+# Clippy settings for the strict workspace profile (see Cargo.toml [workspace.lints]).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+too-many-lines-threshold = 100

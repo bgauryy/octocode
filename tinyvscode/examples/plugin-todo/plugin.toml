@@ -1,0 +1,42 @@
+# The manifest of an interface 3 plugin. Install: copy this file and the built module, renamed
+# plugin.wasm, into ~/.tinyeditor/plugins/todo/.
+name = "TODO"
+api = 3
+# read:workspace lets the plugin read files of the open folder and the selected text; storage
+# lets it keep a number; write:selection lets a menu entry replace the selected text.
+permissions = ["read:workspace", "storage", "write:selection"]
+
+[[command]]
+id = "todo.report"
+title = "TODO: Report"
+
+[[command]]
+id = "todo.here"
+title = "TODO: List in This File"
+
+[[command]]
+id = "todo.sort"
+title = "TODO: Sort Lines"
+
+# In the editor's right-click menu, for Rust files only.
+[[menu]]
+where = "editor"
+command = "todo.here"
+extensions = ["rs"]
+
+# With selected text: the sorted lines take its place.
+[[menu]]
+where = "editor"
+command = "todo.sort"
+selection = true
+result = "replace"
+
+[[view]]
+id = "todo.list"
+title = "TODO in changed files"
+
+[[status]]
+id = "todo.count"
+
+[[on]]
+event = "status-changed"
