@@ -1,5 +1,8 @@
 //! The settings file, themes, text size and trust.
 
+mod editor;
+pub use editor::SettingsEditor;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -57,6 +60,53 @@ pub(super) const CONFIG_TEMPLATE: &str = "\
 ";
 
 impl App {
+    pub(super) fn connect_saved_profile(&mut self, id: String, revision: &str, login: bool) {
+        if self.restricted || self.workspace_spec.is_empty() {
+            return self.notify("Open and trust a workspace to run this CLI", true);
+        }
+        self.check_config();
+        let Some(profile) = self.config.agent.profiles.get(&id) else {
+            return self.notify("Personal profile no longer exists", true);
+        };
+        if crate::agent::connections::revision(profile) != revision {
+            return self.notify(
+                "The profile changed. Reload Settings before connecting.",
+                true,
+            );
+        }
+        if login {
+            if crate::agent::login::arguments(profile).is_none() {
+                return self.notify("No vendor login for this profile", true);
+            }
+            let program = match std::env::current_exe() {
+                Ok(path) => path,
+                Err(err) => return self.fail(err.into()),
+            };
+            self.spawn_agent_terminal(
+                program.to_string_lossy().into_owned(),
+                vec![
+                    "--agent-login".into(),
+                    id,
+                    revision.into(),
+                    self.home.to_string_lossy().into_owned(),
+                ],
+            );
+        } else {
+            self.select_agent_profile(id);
+            self.open_agent();
+        }
+    }
+
+    pub(super) fn open_settings_toml(&mut self) {
+        let path = self.config_file.path().to_owned();
+        if !path.exists()
+            && let Err(err) = std::fs::write(&path, CONFIG_TEMPLATE)
+        {
+            return self.notify(format!("could not create {}: {err}", path.display()), true);
+        }
+        self.open_file_at(&path, None, true);
+    }
+
     /// Puts the settings into effect. Returns what could not be applied.
     pub(super) fn apply_config(&mut self) -> Option<String> {
         if let Ok(mut shared) = self.shared_config.write() {
@@ -109,6 +159,10 @@ impl App {
     /// A socket that cannot start goes to the bell's history, never to a toast: the user did not
     /// ask for it at that moment.
     pub(super) fn apply_agent(&mut self) {
+        self.sync_agent_profile();
+        for workspace in &mut self.parked_workspaces {
+            workspace.agent.sync_profile(&self.config);
+        }
         if self.workspace_spec.is_empty() {
             self.agent.stop_socket();
             return;

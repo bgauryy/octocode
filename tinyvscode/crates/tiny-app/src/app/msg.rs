@@ -164,7 +164,7 @@ pub enum Msg {
     /// A tool call of a coding agent, for the UI thread to answer.
     Agent(crate::agent::Request),
     /// A streamed event from the running `ACP` v1 agent child process.
-    Acp(tiny_agent::acp::AcpEvent),
+    Acp(u64, tiny_agent::acp::AcpEvent),
     /// Imports rewritten after a rename: files written on the worker, and new text for open tabs.
     ImportsRewritten {
         written: usize,

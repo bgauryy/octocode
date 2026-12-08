@@ -38,6 +38,10 @@ pub struct ExternalMcpServer {
 pub struct SpawnOptions {
     /// Command line from `[agent] command` (for example `"cursor-agent acp"`).
     pub command: String,
+    /// Exact arguments for a named profile. Legacy command lines use the existing parser.
+    pub args: Option<Vec<String>>,
+    /// Only these additional process variables pass through to this adapter.
+    pub pass_env: Vec<String>,
     /// Workspace root folder (`cwd` of the child process and `session/new`).
     pub root: PathBuf,
     /// Absolute path to the running `tinyeditor` executable for `--mcp`, when available.
@@ -64,6 +68,8 @@ impl SpawnOptions {
     pub fn new(command: impl Into<String>, root: PathBuf, allow_terminal: bool) -> Self {
         Self {
             command: command.into(),
+            args: None,
+            pass_env: Vec::new(),
             root,
             proxy_exe: None,
             socket: None,
@@ -95,7 +101,11 @@ impl AcpClient {
         mut fs: Box<dyn FsAccess>,
         on_event: impl Fn(AcpEvent) + Send + Sync + 'static,
     ) -> Result<Self> {
-        let Some((program, args)) = split_command(&options.command) else {
+        let launch = options.args.map_or_else(
+            || split_command(&options.command),
+            |args| Some((options.command.clone(), args)),
+        );
+        let Some((program, args)) = launch else {
             bail!("`[agent] command` is empty");
         };
         let mut cmd = Command::new(&program);
@@ -105,6 +115,12 @@ impl AcpClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::child_env::baseline(&mut cmd);
+        for key in &options.pass_env {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
         cmd.envs(options.env.iter().map(|(k, v)| (k, v)));
         if let Some(sock) = &options.socket {
             cmd.env("TINYEDITOR_SOCKET", sock);
@@ -200,6 +216,19 @@ impl AcpClient {
         if !ok {
             bail!("could not write ACP `initialize` request");
         }
+        Ok(())
+    }
+
+    /// Requests the authentication method the user chose from this agent's advertised methods.
+    pub fn authenticate(&self, method_id: &str) -> Result<()> {
+        let ok = self.shared.lock().ok().is_some_and(|mut g| {
+            g.send_request(
+                "authenticate",
+                &json!({"methodId":method_id}),
+                PendingKind::Authenticate,
+            )
+        });
+        anyhow::ensure!(ok, "ACP agent connection is closed");
         Ok(())
     }
 

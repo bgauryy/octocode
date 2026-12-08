@@ -1,10 +1,10 @@
 //! Menu items for `View`, `Go`, `Run`, `Terminal`, `Window`, and `Help`.
 
-use eframe::egui::{self, Ui};
+use eframe::egui::Ui;
 
 use super::{check_item, cmd_item};
 use crate::app::{Action, App};
-use crate::look::icons;
+use crate::look::{design, icons};
 use crate::shell::overlay::OverlayKind;
 
 impl App {
@@ -80,21 +80,24 @@ impl App {
 
     pub(super) fn menu_run(&self, ui: &mut Ui, out: &mut Vec<Action>) {
         cmd_item(ui, "Agent: Open", "Run Coding Agent", !self.restricted, out);
+        cmd_item(
+            ui,
+            "Agent: Open Chat as Editor",
+            "Open Chat as Editor",
+            true,
+            out,
+        );
         ui.separator();
         if self.config.tasks.is_empty() {
-            if ui.button("Configure Tasks in Settings…").clicked() {
-                out.push(Action::OpenSettings);
+            if design::menu_item(ui, "Configure Tasks in Settings…", String::new(), true).clicked()
+            {
+                out.push(Action::OpenSettingsToml);
                 ui.close();
             }
         } else {
             for name in self.config.tasks.keys() {
-                if ui
-                    .add_enabled(
-                        !self.restricted,
-                        egui::Button::new(format!("Run Task: {name}")),
-                    )
-                    .clicked()
-                {
+                let title = format!("Run Task: {name}");
+                if design::menu_item(ui, &title, String::new(), !self.restricted).clicked() {
                     out.push(Action::RunTask(name.clone()));
                     ui.close();
                 }
@@ -113,12 +116,9 @@ impl App {
             out,
         );
         if !self.extra_roots.is_empty() {
-            ui.menu_button("New Terminal in Folder", |ui| {
+            design::submenu(ui, "New Terminal in Folder", |ui| {
                 for (path, name, restricted) in self.all_workspace_roots() {
-                    if ui
-                        .add_enabled(!restricted, egui::Button::new(name))
-                        .clicked()
-                    {
+                    if design::menu_item(ui, &name, String::new(), !restricted).clicked() {
                         out.push(Action::OpenInTerminal(path));
                         ui.close();
                     }
@@ -169,7 +169,7 @@ impl App {
                 } else {
                     format!("{} {} ({pill})", icons::ACTIVE_DOT, item.name)
                 };
-                if ui.button(label).clicked() {
+                if design::menu_item(ui, &label, String::new(), true).clicked() {
                     out.push(Action::SwitchWorkspace(item.spec));
                     ui.close();
                 }

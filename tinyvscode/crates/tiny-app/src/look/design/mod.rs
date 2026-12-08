@@ -12,15 +12,20 @@
 //! editor tabs and view title rows are 35 high (`TAB_HEIGHT`, `PaneView` header).
 
 mod controls;
+mod menu;
 pub mod motion;
 mod paint;
 mod tab;
 
-pub use controls::{IconButton, button, danger_button, pill, primary_button, title_bar};
+pub use controls::{
+    IconButton, button, chosen_fill, danger_button, keycaps, pill, primary_button, segment,
+    title_bar,
+};
+pub use menu::{menu_entry, menu_item, submenu};
 pub use motion::Spring;
 pub use paint::{
     focus_outline, focus_ring, hover_fill, label_galley, line_color, list_row, list_row_draggable,
-    one_line, padded, paint_left, row_text, selected_fill, tight,
+    one_line, padded, paint_centered, paint_left, row_text, selected_fill, soft_line_color, tight,
 };
 pub use tab::{TabKind, tab};
 
@@ -41,6 +46,9 @@ pub const TAB_MAX: f32 = 220.0;
 pub const MARK: f32 = 2.0;
 /// The corner radius of buttons, rows, pills and dialogs.
 pub const RADIUS: u8 = 4;
+/// The corner radius of a box that holds other controls (the command center, the active rail
+/// item, a floating bar): one step up, so nested corners stay concentric.
+pub const RADIUS_LARGE: u8 = 6;
 /// The width of the rail of view icons, and the height of one of its items.
 pub const RAIL: f32 = 48.0;
 /// The size of an icon on the rail: VS Code's `ActivitybarPart` `ICON_SIZE`.
@@ -53,10 +61,11 @@ pub const PAD: i8 = 8;
 pub const PILL_HEIGHT: f32 = 16.0;
 /// The corner radius of a count pill: half its height, so its ends are round.
 pub const PILL: u8 = 8;
-/// The height of the count badge on a rail icon.
-pub const BADGE_HEIGHT: f32 = 14.0;
+/// The height of the count badge on a rail icon or a panel tab: a count pill's, so every
+/// count in the window is one size (16 high, at least as wide, 4 of padding at each side).
+pub const BADGE_HEIGHT: f32 = PILL_HEIGHT;
 /// The text of the count badge on a rail icon.
-pub const BADGE: f32 = 9.5;
+pub const BADGE: f32 = 10.0;
 /// The side of a square icon button in a title bar, a list row or a tab.
 pub const ICON_BUTTON: f32 = 20.0;
 /// The size of the glyph in an icon button: codicons are drawn on a 16-point grid, the size
@@ -97,8 +106,8 @@ pub const PLUGIN_PANEL_HEIGHT_RANGE: std::ops::RangeInclusive<f32> = 80.0..=600.
 pub const SPLIT_DIVIDER: f32 = 6.0;
 pub const SPLIT_MIN_PANE: f32 = 120.0;
 /// The agent chat's prompt box: its height, and how tall its text gets before it scrolls.
-pub const COMPOSER_HEIGHT: f32 = 68.0;
-pub const COMPOSER_TEXT_MAX: f32 = COMPOSER_HEIGHT - BUTTON - UNIT;
+pub const COMPOSER_HEIGHT: f32 = 84.0;
+pub const COMPOSER_TEXT_MAX: f32 = COMPOSER_HEIGHT - BUTTON - 5.0 * UNIT;
 /// The width of the list of commands on the welcome screen.
 pub const WELCOME_WIDTH: f32 = 360.0;
 
@@ -137,6 +146,9 @@ pub const REVEAL_SECS: f32 = 0.125;
 pub const TEXT: f32 = 13.0;
 /// Section headings (in capitals), counts and secondary lines.
 pub const SMALL: f32 = 11.0;
+/// The pitch of wrapped [`SMALL`] text (a toast's or a dialog's body): about 1.45 times its
+/// size, so lines of secondary text do not touch.
+pub const SMALL_LINE: f32 = 16.0;
 /// The text of status bar items.
 pub const STATUS_TEXT: f32 = 12.0;
 /// Dialog titles.

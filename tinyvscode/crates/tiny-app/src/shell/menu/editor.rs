@@ -54,7 +54,7 @@ pub(super) fn text(env: &Env, path: &Path, line: u32, selection: Option<&Selecti
     list.extend(open_changes(env, &full));
     if relative(root, &full).is_some() {
         list.push(Item::new(
-            Section::Window,
+            Section::Reveal,
             "Reveal in Files View",
             Action::RevealInTree(full),
         ));
@@ -73,12 +73,12 @@ pub(super) fn tab(
     let root = env.root;
     let mut list = Vec::new();
     list.push(
-        Item::new(Section::Window, "Close", Action::CloseTabAt(index)).command("View: Close Tab"),
+        Item::new(Section::Close, "Close", Action::CloseTabAt(index)).command("View: Close Tab"),
     );
     if count > 1 {
         list.push(
             Item::new(
-                Section::Window,
+                Section::Close,
                 "Close Others",
                 Action::CloseOtherTabs(index),
             )
@@ -87,13 +87,13 @@ pub(super) fn tab(
     }
     if index + 1 < count {
         list.push(Item::new(
-            Section::Window,
+            Section::Close,
             "Close to the Right",
             Action::CloseTabsToRight(index),
         ));
     }
     list.push(
-        Item::new(Section::Window, "Close All", Action::CloseAllTabs)
+        Item::new(Section::Close, "Close All", Action::CloseAllTabs)
             .command("View: Close All Tabs"),
     );
     let Some(path) = path else {
@@ -104,7 +104,7 @@ pub(super) fn tab(
     list.push(reveal(&full));
     if relative(root, &full).is_some() {
         list.push(Item::new(
-            Section::Window,
+            Section::Reveal,
             "Reveal in Files View",
             Action::RevealInTree(full.clone()),
         ));

@@ -221,7 +221,7 @@ impl App {
                     Popup::menu(&more).show(|ui| {
                         ui.set_min_width(design::MENU_WIDTH);
                         for cmd in plugin.commands() {
-                            if ui.button(&cmd.title).clicked() {
+                            if design::menu_item(ui, &cmd.title, String::new(), true).clicked() {
                                 actions.push(Action::RunPlugin {
                                     plugin: index,
                                     command: cmd.id.clone(),
@@ -232,13 +232,15 @@ impl App {
                         if !plugin.commands().is_empty() {
                             ui.separator();
                         }
-                        if ui.button("Uninstall").clicked() {
+                        if design::menu_item(ui, "Uninstall", String::new(), true).clicked() {
                             actions.push(Action::PluginUninstall {
                                 plugin_id: plugin.id.clone(),
                                 purge_data: false,
                             });
                         }
-                        if ui.button("Uninstall & Purge Data").clicked() {
+                        if design::menu_item(ui, "Uninstall & Purge Data", String::new(), true)
+                            .clicked()
+                        {
                             actions.push(Action::PluginUninstall {
                                 plugin_id: plugin.id.clone(),
                                 purge_data: true,

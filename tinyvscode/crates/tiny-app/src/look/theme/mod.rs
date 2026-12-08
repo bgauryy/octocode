@@ -24,6 +24,7 @@ use eframe::egui::Color32;
 use crate::terminal::session::Palette;
 pub use color::{contrast, mix};
 use color::{is_dark, parse_color};
+pub use legible::TEXT_CONTRAST;
 pub use themes::Themes;
 
 /// The picker's entry that forgets the picked theme.
@@ -42,8 +43,11 @@ pub struct Theme {
     pub panel: Color32,
     pub text: Color32,
     pub weak_text: Color32,
-    /// Selection, the active item and links.
+    /// Selection, the active item and the fill of the primary button.
     pub accent: Color32,
+    /// The accent as text (links, a command's name): held to the text floor, which the accent
+    /// itself, a mark, is not. Set by `legible`.
+    pub link: Color32,
     pub border: Color32,
     /// Added and removed lines; the diff draws them translucent.
     pub added: Color32,
@@ -66,7 +70,7 @@ fn rgb(color: Color32) -> Rgb {
 /// contrasts more (one of the two is at least 4.58:1 on any color).
 pub fn readable_on(fill: Color32) -> Color32 {
     let white = contrast(Color32::WHITE, fill);
-    if white >= legible::TEXT_CONTRAST || white >= contrast(Color32::BLACK, fill) {
+    if white >= TEXT_CONTRAST || white >= contrast(Color32::BLACK, fill) {
         Color32::WHITE
     } else {
         Color32::BLACK
@@ -92,6 +96,8 @@ impl Theme {
             // VS Code Dark Modern's `button.background` and `focusBorder`: white text on it is
             // 4.5:1, where the old #2f81f7 gave 3.9:1.
             accent: Color32::from_rgb(0x00, 0x78, 0xd4),
+            // VS Code Dark Modern's `textLink.foreground`: the accent as text is 3.6:1 here.
+            link: Color32::from_rgb(0x4d, 0xaa, 0xfc),
             border: Color32::from_rgb(0x2b, 0x2b, 0x2b),
             added: Color32::from_rgb(0x2e, 0xa0, 0x43),
             removed: Color32::from_rgb(0xf8, 0x51, 0x49),
@@ -109,6 +115,7 @@ impl Theme {
             text: Color32::from_rgb(0x2b, 0x2b, 0x2b),
             weak_text: Color32::from_rgb(0x70, 0x70, 0x70),
             accent: Color32::from_rgb(0x09, 0x69, 0xda),
+            link: Color32::from_rgb(0x09, 0x69, 0xda),
             border: Color32::from_rgb(0xdd, 0xdd, 0xdd),
             added: Color32::from_rgb(0x1a, 0x7f, 0x37),
             removed: Color32::from_rgb(0xcf, 0x22, 0x2e),

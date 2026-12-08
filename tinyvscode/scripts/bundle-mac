@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Build Tinyeditor.app and a DMG for one macOS target.
+#
+# Usage: scripts/bundle-mac [aarch64-apple-darwin|x86_64-apple-darwin]
+#
+# Writes dist/Tinyeditor-<target>.dmg (override the directory with TINYEDITOR_DIST).
+# TINYEDITOR_BIN skips cargo and packages that file instead.
+# MACOS_CODESIGN_IDENTITY signs with a Developer ID. Without it the app is ad-hoc signed.
+# Notarization runs when that identity is set and APPLE_NOTARIZATION_KEY,
+# APPLE_NOTARIZATION_KEY_ID, and APPLE_NOTARIZATION_ISSUER_ID are set.
+set -euo pipefail
+
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+# shellcheck source=release-lib.sh
+source "$ROOT/scripts/release-lib.sh"
+
+if [ "$(uname -s)" != "Darwin" ]; then
+  printf 'scripts/bundle-mac runs on macOS.\n' >&2
+  exit 1
+fi
+
+target="${1:-}"
+if [ -z "$target" ]; then
+  case "$(uname -m)" in
+    arm64) target="aarch64-apple-darwin" ;;
+    x86_64) target="x86_64-apple-darwin" ;;
+    *)
+      printf 'Pass aarch64-apple-darwin or x86_64-apple-darwin.\n' >&2
+      exit 1
+      ;;
+  esac
+fi
+
+artifact=$(release_artifact_name "$target")
+case "$artifact" in
+  *.dmg) ;;
+  *)
+    printf 'scripts/bundle-mac does not build %s.\n' "$target" >&2
+    exit 1
+    ;;
+esac
+
+version=$(release_version "$ROOT")
+[ -n "$version" ] || {
+  printf 'No workspace.package.version in Cargo.toml.\n' >&2
+  exit 1
+}
+
+release_build "$ROOT" "$target"
+bin=$(release_built_bin "$ROOT" "$target")
+[ -f "$bin" ] || {
+  printf 'Binary missing: %s\n' "$bin" >&2
+  exit 1
+}
+
+dist="${TINYEDITOR_DIST:-$ROOT/dist}"
+app="$dist/Tinyeditor.app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+sed "s/@VERSION@/$version/g" "$ROOT/scripts/macos/Info.plist" > "$app/Contents/Info.plist"
+cp "$bin" "$app/Contents/MacOS/tinyeditor"
+chmod +x "$app/Contents/MacOS/tinyeditor"
+release_stage_licenses "$app/Contents/Resources" "$ROOT"
+
+identity="${MACOS_CODESIGN_IDENTITY:-}"
+if [ -z "$identity" ]; then
+  identity="-"
+fi
+sign_args=(--force --sign "$identity")
+if [ "$identity" != "-" ]; then
+  sign_args+=(--timestamp --options runtime --entitlements "$ROOT/scripts/macos/entitlements.plist")
+fi
+codesign "${sign_args[@]}" "$app/Contents/MacOS/tinyeditor"
+codesign "${sign_args[@]}" "$app"
+
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cp -R "$app" "$stage/Tinyeditor.app"
+ln -s /Applications "$stage/Applications"
+mkdir -p "$dist"
+dmg="$dist/$artifact"
+rm -f "$dmg"
+hdiutil create -volname Tinyeditor -srcfolder "$stage" -ov -format UDZO "$dmg"
+
+if [ "$identity" != "-" ] &&
+  [ -n "${APPLE_NOTARIZATION_KEY:-}" ] &&
+  [ -n "${APPLE_NOTARIZATION_KEY_ID:-}" ] &&
+  [ -n "${APPLE_NOTARIZATION_ISSUER_ID:-}" ]; then
+  key=$(mktemp)
+  printf '%s\n' "$APPLE_NOTARIZATION_KEY" > "$key"
+  xcrun notarytool submit --wait \
+    --key "$key" \
+    --key-id "$APPLE_NOTARIZATION_KEY_ID" \
+    --issuer "$APPLE_NOTARIZATION_ISSUER_ID" \
+    "$dmg"
+  rm -f "$key"
+  xcrun stapler staple "$dmg"
+fi
+
+printf '%s\n' "$dmg"

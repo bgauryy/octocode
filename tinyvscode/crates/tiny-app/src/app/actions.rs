@@ -80,6 +80,13 @@ pub enum Action {
     /// Open a browser tab at this address; empty waits for one to be typed.
     OpenBrowser(String),
     OpenSettings,
+    OpenSettingsToml,
+    ProfileSettings(String),
+    ConnectSavedProfile {
+        id: String,
+        revision: String,
+        login: bool,
+    },
     /// Save the file in the tab on show.
     Save,
     /// Take back the newest change of the text on show.
@@ -210,6 +217,8 @@ pub enum Action {
     },
     /// Open or focus the configured coding agent (`Cmd/Ctrl+L`).
     OpenAgent,
+    OpenChatEditor,
+    MoveChatToPanel,
     /// Show or hide the right-hand Agent & Activity panel.
     ToggleAgentPanel,
     /// Switch this window in place to `WorkspaceSpec` (`Active` -> `Warm`).

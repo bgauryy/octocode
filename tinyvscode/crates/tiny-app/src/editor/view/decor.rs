@@ -61,6 +61,23 @@ fn levels(columns: &[Option<u16>], unit: u16) -> Vec<u8> {
         .collect()
 }
 
+pub(super) fn row_lines(galley: &Galley) -> Vec<Option<u32>> {
+    let mut line = 0u32;
+    let mut starts = true;
+    galley
+        .rows
+        .iter()
+        .map(|row| {
+            let this = starts.then(|| {
+                line += 1;
+                line
+            });
+            starts = row.ends_with_newline;
+            this
+        })
+        .collect()
+}
+
 /// The rows of the caret's line (several when it wraps).
 fn caret_rows(galley: &Galley, caret: usize) -> Range<usize> {
     let row = galley.layout_from_cursor(CCursor::new(caret)).row;

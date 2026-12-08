@@ -6,19 +6,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
+use crate::agent::connections::Launch;
 use anyhow::{Result, bail};
 use tiny_agent::acp::{
-    AcpCapabilities, AcpClient, AcpEvent, ExternalMcpServer, SessionSummary, SpawnOptions,
-    ToolUpdate,
+    AcpCapabilities, AcpClient, AcpEvent, SessionSummary, SpawnOptions, ToolUpdate,
 };
-use tiny_agent::event::AgentEvent;
 use tiny_agent::exec::BuildSemaphore;
-use tiny_config::McpConfig;
 use tiny_git::{AgentSandbox, MAX_SANDBOXES_PER_REPO};
 
-use super::super::bridge::shown;
 use super::super::listen::ListenerHandle;
-use super::{AcpPhase, ChatEntry, DEFAULT_AGENT_COMMAND, session_choice_key};
+use super::{AcpPhase, ChatEntry};
 use crate::app::{App, Msg};
 
 const MAX_EVENTS_PER_POLL: usize = 64;
@@ -36,6 +33,8 @@ pub(crate) struct WorktreeAgentSlot {
     pub(crate) sessions: Vec<SessionSummary>,
     pub(crate) entries: Vec<ChatEntry>,
     pub(crate) draft: String,
+    pub(crate) submitted: Option<String>,
+    pub(super) drafts: std::collections::HashMap<String, String>,
     pub(crate) phase: AcpPhase,
     pub(crate) rx: Receiver<AcpEvent>,
     pub(super) next_rev: u64,
@@ -52,23 +51,6 @@ impl WorktreeAgentSlot {
     }
 }
 
-pub(crate) fn external_mcp_from_config(mcp: &McpConfig) -> Vec<ExternalMcpServer> {
-    mcp.servers
-        .iter()
-        .filter(|(name, spec)| name.as_str() != "tinyeditor" && !spec.command.trim().is_empty())
-        .map(|(name, spec)| ExternalMcpServer {
-            name: name.clone(),
-            command: spec.command.clone(),
-            args: spec.args.clone(),
-            env: spec
-                .env
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
-        })
-        .collect()
-}
-
 impl App {
     /// Creates a new isolated `AgentSandbox` worktree (`<= 4`), binds a dedicated `MCP` socket
     /// confined to `sandbox.worktree_path`, and spawns an `ACP` agent sharing [`BuildSemaphore`].
@@ -79,6 +61,19 @@ impl App {
         if self.agent.acp.worktree_slots.len() >= MAX_SANDBOXES_PER_REPO {
             bail!("Maximum {MAX_SANDBOXES_PER_REPO} parallel worktree agents reached");
         }
+        self.sync_agent_profile();
+        let (program, args, pass_env) = match self.agent_launch()? {
+            Launch::Structured {
+                program,
+                args,
+                pass_env,
+            } => (program, args, pass_env),
+            Launch::Terminal(program, args) if self.current_profile_name().is_none() => {
+                (program, Some(args), Vec::new())
+            }
+            Launch::Terminal(..) => bail!("Select a structured agent for worktree chat"),
+        };
+        let servers = self.managed_mcp_servers()?;
         let sandbox = AgentSandbox::create(&self.home, &self.root, None)?;
         let sem: Arc<BuildSemaphore> = self
             .agent
@@ -99,15 +94,11 @@ impl App {
             let _ = AgentSandbox::remove(&self.home, &self.root, &sandbox.id);
             return Err(err);
         }
-        let command = self
-            .config
-            .agent
-            .command
-            .clone()
-            .filter(|c| !c.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_AGENT_COMMAND.to_owned());
+        let relay_env = crate::agent::connections::relay_environment(&servers);
         let options = SpawnOptions {
-            command,
+            command: program,
+            args,
+            pass_env,
             root: sandbox.worktree_path.clone(),
             proxy_exe: std::env::current_exe().ok(),
             socket: listener.primary_socket().map(Path::to_owned),
@@ -117,12 +108,13 @@ impl App {
                 self.config.agent.exec_idle_timeout_secs,
             ),
             build_semaphore: Some(sem),
-            external_mcp_servers: external_mcp_from_config(&self.config.mcp),
+            external_mcp_servers: servers,
             // The sandbox's own ports, temp folder and build output, for the agent and its commands.
             env: sandbox
                 .env_vars()
                 .into_iter()
                 .map(|(k, v)| (k.to_owned(), v))
+                .chain(relay_env)
                 .collect(),
         };
         let (slot_tx, slot_rx) = channel();
@@ -147,6 +139,8 @@ impl App {
             sessions: Vec::new(),
             entries: Vec::new(),
             draft: String::new(),
+            submitted: None,
+            drafts: std::collections::HashMap::new(),
             phase: AcpPhase::Starting,
             rx: slot_rx,
             next_rev: 0,
@@ -181,6 +175,10 @@ impl App {
 
     /// Drains queued [`AcpEvent`]s from every live worktree slot without touching root chat state.
     pub(crate) fn drain_worktree_acp_events(&mut self) {
+        let events = std::mem::take(&mut self.agent.acp.pending_events);
+        for event in events {
+            self.apply_acp_event(0, event);
+        }
         let count = self.agent.acp.worktree_slots.len();
         let mut capped = false;
         for slot_idx in 0..count {
@@ -205,9 +203,29 @@ impl App {
 
     /// Applies one streamed [`AcpEvent`] to slot `slot` (`0` = root, `1..=N` = worktree slot).
     pub(super) fn apply_acp_event(&mut self, slot: usize, event: AcpEvent) {
+        let target = match &event {
+            AcpEvent::UserChunk { session_id, .. }
+            | AcpEvent::AgentChunk { session_id, .. }
+            | AcpEvent::ThoughtChunk { session_id, .. }
+            | AcpEvent::ToolCall { session_id, .. }
+            | AcpEvent::PermissionRequest { session_id, .. }
+            | AcpEvent::TurnFinished { session_id, .. } => Some(session_id),
+            _ => None,
+        };
+        if let Some(id) = target
+            && self
+                .agent
+                .acp
+                .slot_mut(slot)
+                .is_none_or(|s| s.session_id.as_ref() != Some(id))
+        {
+            return;
+        }
         match event {
             AcpEvent::Initialized(caps) => self.on_slot_initialized(slot, caps),
             AcpEvent::SessionReady { session_id } => self.on_slot_ready(slot, session_id),
+            AcpEvent::AuthenticationRequired(message) => self.require_agent_auth(slot, message),
+            AcpEvent::Authenticated => self.resume_after_auth(slot),
             AcpEvent::SessionsListed(list) => {
                 if let Some(s) = self.agent.acp.slot_mut(slot) {
                     *s.sessions = list;
@@ -247,6 +265,9 @@ impl App {
             AcpEvent::TurnFinished { .. } => {
                 if let Some(s) = self.agent.acp.slot_mut(slot) {
                     *s.phase = AcpPhase::Idle;
+                    if s.capabilities.can_list_sessions {
+                        self.agent.acp.browser.mark_stale(slot);
+                    }
                 }
             }
             AcpEvent::Error(err) => self.on_slot_error(slot, &err),
@@ -268,7 +289,7 @@ impl App {
         if slot == 0
             && let Some(store) = &self.store
         {
-            let _ = store.set_choice(&session_choice_key(&self.root), Some(&session_id));
+            let _ = store.set_choice(&self.agent_session_key(), Some(&session_id));
         }
         let queued = {
             let Some(s) = self.agent.acp.slot_mut(slot) else {
@@ -281,10 +302,10 @@ impl App {
             {
                 let _ = client.list_sessions();
             }
-            std::mem::take(s.draft)
+            s.submitted.take()
         };
-        if !queued.trim().is_empty() {
-            self.send_slot_prompt(slot, queued.trim());
+        if let Some(queued) = queued {
+            self.send_slot_prompt(slot, &queued);
         }
     }
 
@@ -294,7 +315,7 @@ impl App {
         let saved: Option<String> = if can_load {
             self.store
                 .as_ref()
-                .and_then(|s| s.choice(&session_choice_key(&self.root)).ok().flatten())
+                .and_then(|s| s.choice(&self.agent_session_key()).ok().flatten())
         } else {
             None
         };
@@ -311,6 +332,7 @@ impl App {
             }
             if let Some(sid) = saved {
                 *s.phase = AcpPhase::LoadingSaved;
+                *s.session_id = Some(sid.clone());
                 client.load_session(&sid)
             } else {
                 client.new_session()
@@ -321,7 +343,7 @@ impl App {
         }
     }
 
-    fn on_slot_error(&mut self, slot: usize, err: &str) {
+    pub(in crate::agent) fn on_slot_error(&mut self, slot: usize, err: &str) {
         let notice = {
             let Some(mut s) = self.agent.acp.slot_mut(slot) else {
                 return;
@@ -329,6 +351,7 @@ impl App {
             if *s.phase == AcpPhase::LoadingSaved {
                 *s.phase = AcpPhase::Starting;
                 if let Some(client) = s.client.as_ref() {
+                    *s.session_id = None;
                     let _ = client.new_session();
                     return;
                 }
@@ -344,32 +367,11 @@ impl App {
     }
 
     fn on_slot_tool(&mut self, slot: usize, update: ToolUpdate) {
-        let (event_id, client_name) = {
-            let Some(s) = self.agent.acp.slot_mut(slot) else {
-                return;
-            };
-            let base = if s.capabilities.agent_name.is_empty() {
-                "acp"
-            } else {
-                s.capabilities.agent_name.as_str()
-            };
-            match &s.sandbox_id {
-                Some(sb) => (format!("acp.{sb}.{}", update.id), format!("{base} [{sb}]")),
-                None => (format!("acp.{}", update.id), base.to_owned()),
-            }
-        };
-        let mut event = AgentEvent::now(
-            event_id,
-            client_name,
-            update.title.clone(),
-            update.outcome.clone(),
-        );
-        if let Some((path, line)) = update.locations.first() {
-            event = event.with_target(shown(Path::new(path)), *line, update.has_diff);
-        }
-        self.agent.activity.upsert(event);
+        let generation = self.agent.acp.connection_id;
         if let Some(mut s) = self.agent.acp.slot_mut(slot) {
-            s.merge_tool(update);
+            self.agent
+                .activity
+                .upsert(s.merge_tool(update, generation, slot));
         }
     }
 }

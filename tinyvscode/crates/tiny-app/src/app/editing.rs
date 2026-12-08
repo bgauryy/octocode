@@ -347,6 +347,8 @@ impl App {
                 | Tab::Web(_)
                 | Tab::Commit(_)
                 | Tab::MultiReview(_)
+                | Tab::Chat
+                | Tab::Settings(_)
                 | Tab::Welcome => {}
             }
         }

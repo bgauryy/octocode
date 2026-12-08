@@ -10,6 +10,9 @@ use crate::app::{App, Tab};
 use crate::look::design::{self, TabKind};
 use crate::shell::menu::{self, TabShows};
 
+const CHAT_TAB_TITLE_CHARS: usize = 48;
+const CHAT_TAB_TOOLTIP_CHARS: usize = 120;
+
 impl App {
     fn tab_title(&self, tab: &Tab, duplicate_names: &HashMap<String, usize>) -> (String, bool) {
         let name = |path: &Path| {
@@ -57,6 +60,8 @@ impl App {
             Tab::Output { title, .. } => (title.clone(), false),
             Tab::Commit(view) => (view.title(), false),
             Tab::MultiReview(rv) => (format!("Review: {}", rv.client), false),
+            Tab::Chat => (self.chat_editor_title(CHAT_TAB_TITLE_CHARS), false),
+            Tab::Settings(_) => ("Settings".to_owned(), false),
             Tab::Welcome => ("Welcome".to_owned(), false),
         }
     }
@@ -86,6 +91,8 @@ impl App {
             Tab::Output { title, .. } => title.clone(),
             Tab::Commit(view) => view.title(),
             Tab::MultiReview(rv) => format!("Multi-file changeset review for {}", rv.client),
+            Tab::Chat => self.chat_editor_title(CHAT_TAB_TOOLTIP_CHARS),
+            Tab::Settings(_) => "Personal Settings".to_owned(),
             Tab::Welcome => "tinyeditor Welcome".to_owned(),
         }
     }

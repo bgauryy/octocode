@@ -201,13 +201,12 @@ fn draw_row(
             look.weak,
         );
     }
-    let icon_x = chevron_x + design::INDENT;
+    // Half the chevron, a gap and half the icon: the chevron no longer touches the folder.
+    let icon_x = chevron_x + design::ICON + 0.5 * design::UNIT;
     paint_icon(ui, look, node, egui::pos2(icon_x, rect.center().y));
-    // The file in the tab on show keeps a mark while another row is selected.
-    if look.open.as_ref() == Some(&node.path) && !marked {
-        let bar = Rect::from_min_size(rect.min, egui::vec2(design::MARK, rect.height()));
-        ui.painter()
-            .rect_filled(bar, 0.0, ui.visuals().selection.stroke.color);
+    // The file in the tab on show keeps a quiet fill while another row is selected.
+    if look.open.as_ref() == Some(&node.path) && !marked && !response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, design::hover_fill(ui));
     }
     let left = icon_x + design::ICON / 2.0 + 1.5 * design::UNIT;
     let galley = design::label_galley(

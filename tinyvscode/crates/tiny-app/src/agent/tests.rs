@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use serde_json::{Value, json};
-use tiny_agent::acp::{AcpCapabilities, AcpEvent, PermissionOption, ToolUpdate};
+mod chat_stream;
+use chat_stream::sample_acp_events;
 use tiny_agent::event::{AgentEvent, Outcome};
 
 use super::acp::ChatEntry;
@@ -52,69 +53,11 @@ fn a_request_is_either_taken_or_given_up_never_both() {
     assert!(given_up.abandon() && !given_up.take());
 }
 
-fn sample_acp_events() -> Vec<AcpEvent> {
-    let s = "sess-42".to_owned();
-    let cap = AcpCapabilities {
-        agent_name: "cursor-agent".into(),
-        agent_version: Some("1.0".into()),
-        can_load_session: true,
-        can_list_sessions: true,
-    };
-    let tool = |outcome, locations, has_diff| AcpEvent::ToolCall {
-        session_id: s.clone(),
-        update: ToolUpdate {
-            id: "tc-1".into(),
-            title: "Edit file".into(),
-            outcome,
-            locations,
-            has_diff,
-        },
-    };
-    let opt = PermissionOption {
-        option_id: "allow".into(),
-        name: "Allow once".into(),
-        kind: "allow_once".into(),
-    };
-    let mut evs = vec![
-        AcpEvent::Initialized(cap),
-        AcpEvent::SessionReady {
-            session_id: s.clone(),
-        },
-    ];
-    for t in ["Checking ", "file."] {
-        evs.push(AcpEvent::ThoughtChunk {
-            session_id: s.clone(),
-            text: t.into(),
-        });
-    }
-    for t in ["Updated ", "`src_a.rs`."] {
-        evs.push(AcpEvent::AgentChunk {
-            session_id: s.clone(),
-            text: t.into(),
-        });
-    }
-    evs.extend([
-        tool(Outcome::Running, vec![("src_a.rs".into(), Some(1))], true),
-        tool(Outcome::Ok("done".into()), vec![], false),
-        AcpEvent::PermissionRequest {
-            request_id: 9,
-            session_id: s.clone(),
-            title: "Allow write?".into(),
-            options: vec![opt],
-        },
-        AcpEvent::TurnFinished {
-            session_id: s,
-            stop_reason: "end_turn".into(),
-        },
-    ]);
-    evs
-}
-
 #[test]
 fn acp_chunks_coalesce_and_tool_calls_feed_both_chat_and_activity_panel() {
     let (home, ws) = (tmp_dir(), tmp_dir());
-    write(ws.path().join("src_a.rs"), "fn main() {}\n").unwrap();
     let mut app = App::for_test(home.path().into(), ws.path().into(), true);
+    write(ws.path().join("src_a.rs"), "fn main() {}\n").unwrap();
     app.config.agent.mcp = false;
     app.config.agent.protocol = tiny_config::AgentProtocol::Acp;
     let ev = AgentEvent::now("mcp.1", "claude-code", "edit", Outcome::Ok(String::new()))
@@ -130,9 +73,14 @@ fn acp_chunks_coalesce_and_tool_calls_feed_both_chat_and_activity_panel() {
     assert!(matches!(&ent[1], ChatEntry::Agent { text, .. } if text == "Updated `src_a.rs`."));
     assert!(matches!(
         &ent[2],
-        ChatEntry::Tool(t) if t.locations.len() == 1 && t.has_diff && matches!(t.outcome, Outcome::Ok(_))
+        ChatEntry::Tool(t) if t.title == "Edit file" && t.locations.len() == 1 && t.has_diff && matches!(t.outcome, Outcome::Ok(_))
     ));
 
+    let activity = app.agent.activity.iter().next().unwrap();
+    assert_eq!(
+        (activity.tool.as_str(), activity.path.as_deref()),
+        ("Edit file", Some("src_a.rs"))
+    );
     app.show_agent_panel = true;
     let ctx = crate::look::typeface::test_context();
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));

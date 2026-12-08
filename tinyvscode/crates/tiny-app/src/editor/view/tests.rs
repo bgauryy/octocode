@@ -194,3 +194,20 @@ fn viewport_windowed_galley_covers_large_450k_buffer_and_reuses_cache_under_fram
         warm_samples[14]
     );
 }
+
+#[test]
+fn same_length_in_place_edit_invalidates_the_galley() {
+    let ctx = crate::look::typeface::test_context();
+    let colors = CodeColors::of(&Theme::dark());
+    let font = FontId::monospace(13.0);
+    let mut cache = Cache::default();
+    let mut text = String::from("abc");
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let first = cache.galley(ui, &text, None, &font, colors, f32::INFINITY);
+        text.replace_range(1..2, "d");
+        let changed = cache.galley(ui, &text, None, &font, colors, f32::INFINITY);
+        assert_eq!(changed.text(), "adc");
+        assert!(!Arc::ptr_eq(&first, &changed));
+    });
+    out.textures_delta.clear();
+}

@@ -39,6 +39,7 @@ impl Theme {
         let surfaces = [self.panel, self.background];
         self.weak_text = lift(self.weak_text, self.text, &surfaces, TEXT_CONTRAST);
         self.accent = lift(self.accent, self.text, &surfaces, MARK_CONTRAST);
+        self.link = lift(self.accent, self.text, &surfaces, TEXT_CONTRAST);
         for status in [&mut self.added, &mut self.removed, &mut self.modified] {
             *status = lift(*status, self.text, &surfaces, MARK_CONTRAST);
         }

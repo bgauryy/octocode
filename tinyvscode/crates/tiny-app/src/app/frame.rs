@@ -151,7 +151,7 @@ impl eframe::App for App {
 
     fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
         if let Some(smoke) = &mut self.smoke {
-            smoke.inject(raw_input);
+            smoke.inject(ctx, raw_input);
         }
         Self::inject_scripted_bench_input(ctx, raw_input);
     }

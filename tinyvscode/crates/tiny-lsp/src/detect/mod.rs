@@ -25,7 +25,7 @@ pub use offer::{
     Finder, Offer, OfferAction, SystemFinder, action_for_server, offer_for_file, plan_offer,
 };
 
-pub use crate::process::which;
+pub use crate::process::{installed_version, which};
 
 #[cfg(test)]
 mod tests;

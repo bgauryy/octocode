@@ -162,8 +162,7 @@ fn entry(ui: &mut Ui, item: &Item) -> Option<Action> {
         .and_then(crate::shell::commands::find)
         .map(|command| crate::shell::commands::Keymap::label_in(ui.ctx(), command))
         .unwrap_or_default();
-    let button = egui::Button::new(item.title.as_str()).shortcut_text(keys);
-    let response = ui.add_enabled(item.disabled.is_none(), button);
+    let response = design::menu_item(ui, &item.title, keys, item.disabled.is_none());
     let response = match item.disabled {
         Some(reason) => response.on_disabled_hover_text(reason),
         None => response,
@@ -204,7 +203,7 @@ pub fn show(ctx: &Context, open: &Open) -> Shown {
                 continue;
             }
             drawn_groups.push(group);
-            ui.menu_button(group, |ui| {
+            design::submenu(ui, group, |ui| {
                 ui.set_min_width(design::MENU_WIDTH);
                 for inner in open
                     .items

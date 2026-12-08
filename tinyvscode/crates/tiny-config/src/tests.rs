@@ -203,8 +203,7 @@ fn v7_rejects_reserved_tinyeditor_mcp_server() {
         "tinyeditor".to_owned(),
         McpServerSpec {
             command: "echo".to_owned(),
-            args: Vec::new(),
-            env: BTreeMap::new(),
+            ..McpServerSpec::default()
         },
     );
     assert!(direct.validate().is_err());

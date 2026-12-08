@@ -14,6 +14,7 @@ use crate::look::design;
 
 mod bottom;
 mod breadcrumbs;
+mod chat_editor;
 mod dialogs;
 mod dnd_editor;
 mod dnd_zones;
@@ -87,8 +88,7 @@ fn menu_command(ui: &mut Ui, title: &str, label: &str, enabled: bool, actions: &
         return;
     };
     let keys = crate::shell::commands::Keymap::label_in(ui.ctx(), command);
-    let item = egui::Button::new(label).shortcut_text(keys);
-    if ui.add_enabled(enabled, item).clicked() {
+    if design::menu_item(ui, label, keys, enabled).clicked() {
         actions.push((command.action)());
     }
 }

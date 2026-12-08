@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{Align, Button, Color32, Id, Layout, Popup, RectAlign, Sense, Stroke, Ui, Vec2};
+use eframe::egui::{Align, Color32, Id, Layout, Popup, RectAlign, Sense, Ui, Vec2};
 use tiny_git::SyncVerb;
 use tiny_plugin::manifest::{StatusAlign, StatusClick};
 use tiny_plugin::{MenuPlace, ViewItem, ViewNode};
@@ -19,12 +19,7 @@ use crate::shell::overlay::OverlayKind;
 
 impl App {
     pub(super) fn status_bar(&mut self, ui: &mut Ui) {
-        let rect = ui.max_rect();
-        ui.painter().hline(
-            rect.x_range(),
-            rect.top() + 0.5,
-            Stroke::new(1.0, design::line_color(ui)),
-        );
+        // The line above the bar is the panel's own separator: a second one here doubled it.
         let (text, weak) = (self.theme.text, self.theme.weak_text);
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.horizontal_centered(|ui| {
@@ -42,6 +37,7 @@ impl App {
                 );
             }
             self.problems_item(ui, text);
+            self.workspace_items(ui, text);
             self.plugin_status_items(ui, StatusAlign::Left, text);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -121,8 +117,7 @@ impl App {
                 ("Pull", SyncVerb::Pull),
                 ("Push", SyncVerb::Push),
             ] {
-                let item = ui
-                    .add_enabled(trusted, Button::new(label))
+                let item = design::menu_item(ui, label, String::new(), trusted)
                     .on_disabled_hover_text("Off in restricted mode");
                 if item.clicked() {
                     actions.push(Action::Sync(verb));
@@ -137,15 +132,21 @@ impl App {
         let bell = status_item(ui, self.notifications.bell_label(), text, tip);
         self.notifications.history(&bell, &self.theme);
         self.editor_items(ui, text);
+        self.plugin_status_items(ui, StatusAlign::Right, text);
+    }
+
+    /// The window's own items (commands, terminal, agent): at the left with the other
+    /// workspace items, so the right keeps to the file on show, as VS Code scopes its bar.
+    fn workspace_items(&mut self, ui: &mut Ui, text: Color32) {
         if status_item(
             ui,
-            "Agent",
+            "Commands",
             text,
-            &with_shortcut(ui.ctx(), "Open the coding agent", "Agent: Open"),
+            &with_shortcut(ui.ctx(), "Show all commands", "Show All Commands"),
         )
         .clicked()
         {
-            self.actions.push(Action::OpenAgent);
+            self.actions.push(Action::Open(OverlayKind::Commands));
         }
         if status_item(
             ui,
@@ -163,15 +164,14 @@ impl App {
         }
         if status_item(
             ui,
-            "Commands",
+            "Agent",
             text,
-            &with_shortcut(ui.ctx(), "Show all commands", "Show All Commands"),
+            &with_shortcut(ui.ctx(), "Open the coding agent", "Agent: Open"),
         )
         .clicked()
         {
-            self.actions.push(Action::Open(OverlayKind::Commands));
+            self.actions.push(Action::OpenAgent);
         }
-        self.plugin_status_items(ui, StatusAlign::Right, text);
     }
 
     /// The errors and warnings language servers and plugins report, always shown as VS Code
@@ -282,7 +282,7 @@ impl App {
                     .show(|ui| {
                         ui.set_min_width(design::MENU_WIDTH);
                         for (cid, ctitle) in &status_menus {
-                            if ui.button(ctitle.as_str()).clicked() {
+                            if design::menu_item(ui, ctitle, String::new(), true).clicked() {
                                 actions.push(Action::RunPlugin {
                                     plugin: p_idx,
                                     command: cid.clone(),

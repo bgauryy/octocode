@@ -64,9 +64,11 @@ impl App {
                 self.theme.weak_text
             };
             if active {
-                let marker =
-                    egui::Rect::from_min_size(rect.min, Vec2::new(design::MARK, rect.height()));
-                ui.painter().rect_filled(marker, 0.0, self.theme.accent);
+                ui.painter().rect_filled(
+                    rect.shrink(1.5 * design::UNIT),
+                    egui::CornerRadius::same(design::RADIUS_LARGE),
+                    design::chosen_fill(ui),
+                );
             }
             if let Some(tex) = tex_id {
                 let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(20.0));
@@ -353,10 +355,11 @@ impl App {
         actions: &mut Vec<Action>,
     ) {
         ui.set_min_width(design::MENU_WIDTH);
-        if ui.button("Refresh View").clicked() {
+        if design::menu_item(ui, "Refresh View", String::new(), true).clicked() {
             self.refresh_plugin_view_by_id(chosen_plugin, chosen_view);
         }
-        if self.plugins[chosen_idx].form_path().is_some() && ui.button("Plugin Settings…").clicked()
+        if self.plugins[chosen_idx].form_path().is_some()
+            && design::menu_item(ui, "Plugin Settings…", String::new(), true).clicked()
         {
             actions.push(Action::PluginOpenForm {
                 plugin_id: chosen_plugin.to_owned(),
@@ -378,7 +381,7 @@ impl App {
         if !panel_menus.is_empty() {
             ui.separator();
             for (cid, ctitle) in panel_menus {
-                if ui.button(&ctitle).clicked() {
+                if design::menu_item(ui, &ctitle, String::new(), true).clicked() {
                     actions.push(Action::RunPlugin {
                         plugin: chosen_idx,
                         command: cid,

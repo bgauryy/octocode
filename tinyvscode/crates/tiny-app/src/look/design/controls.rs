@@ -135,7 +135,7 @@ pub fn pill(ui: &Ui, right: f32, y: f32, count: usize) -> Rect {
         visuals.text_color(),
         f32::INFINITY,
     );
-    let width = (galley.size().x + 2.5 * UNIT).max(PILL_HEIGHT);
+    let width = (galley.size().x + 2.0 * UNIT).max(PILL_HEIGHT);
     let rect = Rect::from_min_max(
         Pos2::new(right - width, y - PILL_HEIGHT / 2.0),
         Pos2::new(right, y + PILL_HEIGHT / 2.0),
@@ -145,8 +145,7 @@ pub fn pill(ui: &Ui, right: f32, y: f32, count: usize) -> Rect {
         CornerRadius::same(PILL),
         visuals.widgets.inactive.bg_fill,
     );
-    let pos = rect.center() - galley.size() / 2.0;
-    ui.painter().galley(pos, galley, visuals.text_color());
+    super::paint_centered(ui, rect.center(), galley, visuals.text_color());
     rect
 }
 
@@ -214,4 +213,71 @@ fn filled_button(
 /// A secondary button, as high as a primary one.
 pub fn button(ui: &mut Ui, text: &str) -> Response {
     ui.add(Button::new(text).min_size(Vec2::new(0.0, BUTTON)))
+}
+
+/// The fill of the chosen one of a few choices side by side (the bottom panel's views, the
+/// diff's Unified and Split): neutral, so the accent stays for actions and marks.
+pub fn chosen_fill(ui: &Ui) -> Color32 {
+    let visuals = ui.visuals();
+    crate::look::theme::mix(visuals.panel_fill, visuals.text_color(), 0.13)
+}
+
+/// One of a few choices side by side, as a word: filled while `chosen`, dimmer otherwise.
+pub fn segment(ui: &mut Ui, text: &str, tooltip: &str, chosen: bool) -> Response {
+    let visuals = ui.visuals().clone();
+    let color = if chosen {
+        visuals.text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    let galley = label_galley(ui, text, SMALL, color, f32::INFINITY);
+    let size = Vec2::new(galley.size().x + 3.0 * UNIT, ICON_BUTTON);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let radius = CornerRadius::same(RADIUS);
+    if chosen {
+        ui.painter().rect_filled(rect, radius, chosen_fill(ui));
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, radius, hover_fill(ui));
+    }
+    let pos = rect.center() - galley.size() / 2.0;
+    ui.painter().galley(pos, galley, color);
+    super::focus_ring(ui, &response);
+    response.on_hover_text(tooltip)
+}
+
+/// The side of a keycap and the gap between two.
+const KEYCAP: f32 = 18.0;
+
+/// Paints a shortcut (`Cmd+Shift+P`) as keycaps, one per key, ending at `right` and centered
+/// on `y`. Returns the left edge of the first cap, so a title can stop before it.
+pub fn keycaps(ui: &Ui, right: f32, y: f32, keys: &str) -> f32 {
+    let visuals = ui.visuals();
+    let (weak, line) = (
+        visuals.weak_text_color(),
+        visuals.widgets.noninteractive.bg_stroke.color,
+    );
+    // `Cmd++` is the plus key: an empty part after a `+` stands for it.
+    let mut parts: Vec<&str> = keys.split('+').filter(|part| !part.is_empty()).collect();
+    if keys.ends_with('+') && !keys.is_empty() {
+        parts.push("+");
+    }
+    let mut cursor = right;
+    for part in parts.into_iter().rev() {
+        let galley = label_galley(ui, part, SMALL, weak, f32::INFINITY);
+        let width = (galley.size().x + 2.0 * UNIT).max(KEYCAP);
+        let rect = Rect::from_min_max(
+            Pos2::new(cursor - width, y - KEYCAP / 2.0),
+            Pos2::new(cursor, y + KEYCAP / 2.0),
+        );
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(RADIUS),
+            Stroke::new(1.0, line),
+            StrokeKind::Inside,
+        );
+        let pos = rect.center() - galley.size() / 2.0;
+        ui.painter().galley(pos, galley, weak);
+        cursor -= width + UNIT;
+    }
+    cursor + UNIT
 }

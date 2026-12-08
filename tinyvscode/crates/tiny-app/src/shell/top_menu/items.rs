@@ -7,6 +7,7 @@ use eframe::egui::{self, Ui};
 use tiny_config::RecentEntry;
 
 use crate::app::{Action, App, Clip, Tab};
+use crate::look::design;
 use crate::look::icons;
 
 pub(super) fn cmd_item(
@@ -19,14 +20,8 @@ pub(super) fn cmd_item(
     let Some(cmd) = crate::shell::commands::find(cmd_title) else {
         return;
     };
-    let keys = cmd
-        .keys
-        .map(crate::shell::commands::Keys::label)
-        .unwrap_or_default();
-    if ui
-        .add_enabled(enabled, egui::Button::new(label).shortcut_text(keys))
-        .clicked()
-    {
+    let keys = crate::shell::commands::Keymap::label_in(ui.ctx(), cmd);
+    if design::menu_item(ui, label, keys, enabled).clicked() {
         out.push((cmd.action)());
         ui.close();
     }
@@ -40,23 +35,25 @@ pub(super) fn check_item(
     act: Action,
     out: &mut Vec<Action>,
 ) {
-    let prefix = if checked {
-        format!("{}  {label}", icons::CHECK)
-    } else {
-        format!("    {label}")
-    };
     let keys = cmd_title
         .and_then(crate::shell::commands::find)
-        .and_then(|c| c.keys)
-        .map(crate::shell::commands::Keys::label)
+        .map(|command| crate::shell::commands::Keymap::label_in(ui.ctx(), command))
         .unwrap_or_default();
-    if ui
-        .add(egui::Button::new(prefix).shortcut_text(keys))
-        .clicked()
-    {
+    if ui.add(design::menu_entry(label, keys, checked)).clicked() {
         out.push(act);
         ui.close();
     }
+}
+
+/// The shortcut of a clipboard entry: the platform's command key and `key`, written as every
+/// other shortcut of the menus is.
+fn clip_keys(key: egui::Key) -> String {
+    crate::shell::commands::Keys {
+        modifiers: egui::Modifiers::COMMAND,
+        key,
+        shell_first: false,
+    }
+    .label()
 }
 
 impl App {
@@ -130,6 +127,13 @@ impl App {
         );
         ui.separator();
         cmd_item(ui, "Preferences: Open Settings", "Settings…", true, out);
+        cmd_item(
+            ui,
+            "Preferences: Open Settings (TOML)",
+            "Open Settings (TOML)",
+            true,
+            out,
+        );
         ui.separator();
         cmd_item(ui, "File: Revert File", "Revert File", has_editor, out);
         cmd_item(
@@ -144,7 +148,7 @@ impl App {
     }
 
     fn submenu_open_recent(&self, ui: &mut Ui, out: &mut Vec<Action>) {
-        ui.menu_button("Open Recent", |ui| {
+        design::submenu(ui, "Open Recent", |ui| {
             ui.set_min_width(240.0);
             cmd_item(
                 ui,
@@ -166,13 +170,16 @@ impl App {
                     } else {
                         entry.label.clone()
                     };
-                    if ui.button(prefix).on_hover_text(&entry.subtitle).clicked() {
+                    if design::menu_item(ui, &prefix, String::new(), true)
+                        .on_hover_text(&entry.subtitle)
+                        .clicked()
+                    {
                         out.push(Action::SwitchWorkspace(entry.spec.clone()));
                         ui.close();
                     }
                 }
                 ui.separator();
-                if ui.button("Clear Recently Opened").clicked() {
+                if design::menu_item(ui, "Clear Recently Opened", String::new(), true).clicked() {
                     out.push(Action::ClearRecent);
                     ui.close();
                 }
@@ -188,7 +195,7 @@ impl App {
         if ui
             .add_enabled(
                 has_editor,
-                egui::Button::new("Cut").shortcut_text("Cmd/Ctrl+X"),
+                design::menu_entry("Cut", clip_keys(egui::Key::X), false),
             )
             .clicked()
         {
@@ -198,7 +205,7 @@ impl App {
         if ui
             .add_enabled(
                 has_editor,
-                egui::Button::new("Copy").shortcut_text("Cmd/Ctrl+C"),
+                design::menu_entry("Copy", clip_keys(egui::Key::C), false),
             )
             .clicked()
         {
@@ -208,7 +215,7 @@ impl App {
         if ui
             .add_enabled(
                 has_editor,
-                egui::Button::new("Paste").shortcut_text("Cmd/Ctrl+V"),
+                design::menu_entry("Paste", clip_keys(egui::Key::V), false),
             )
             .clicked()
         {
@@ -232,7 +239,7 @@ impl App {
         if ui
             .add_enabled(
                 has_editor,
-                egui::Button::new("Select All").shortcut_text("Cmd/Ctrl+A"),
+                design::menu_entry("Select All", clip_keys(egui::Key::A), false),
             )
             .clicked()
         {

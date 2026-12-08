@@ -23,6 +23,7 @@ use crate::rpc::{
 #[derive(Debug, Clone)]
 pub(super) enum PendingKind {
     Initialize,
+    Authenticate,
     SessionNew,
     SessionList,
     SessionLoad { session_id: String },
@@ -147,11 +148,24 @@ fn handle_response(
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("ACP request failed");
-        emit(AcpEvent::Error(msg.to_owned()));
+        if matches!(kind, PendingKind::Authenticate)
+            || (err["code"] == -32000
+                && matches!(
+                    kind,
+                    PendingKind::SessionNew
+                        | PendingKind::SessionLoad { .. }
+                        | PendingKind::Prompt { .. }
+                ))
+        {
+            emit(AcpEvent::AuthenticationRequired(msg.to_owned()));
+        } else if !matches!(kind, PendingKind::SessionList) || err["code"] != -32000 {
+            emit(AcpEvent::Error(msg.to_owned()));
+        }
         return;
     }
     let result = body.get("result").unwrap_or(&Value::Null);
     match kind {
+        PendingKind::Authenticate => emit(AcpEvent::Authenticated),
         PendingKind::Initialize => emit(AcpEvent::Initialized(parse_capabilities(result))),
         PendingKind::SessionNew => {
             if let Some(session_id) = result

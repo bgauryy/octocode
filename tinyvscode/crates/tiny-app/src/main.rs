@@ -29,6 +29,10 @@ Opens FOLDER, a .code-workspace file, or the Welcome screen in one native window
   --profile NAME       Open in an isolated stack profile (<home>/profiles/NAME)
   --trust              Trust FOLDER: let git and the shell run what the folder configures
   --headless           Serve FOLDER's workspace MCP tools headlessly without opening a GUI window
+  --agents CMD ...     List and manage personal agent profiles, MCP servers and credentials
+  --agent-api ID       Serve a personal API agent over ACP on stdin/stdout
+  --mcp-server ID      Connect to one enabled personal MCP server over stdin/stdout
+  --test-mcp-server ID Open a saved server explicitly for a connection test
   --mcp                Serve the tools of the window open on FOLDER (default: the current
                        folder) to a coding agent, as an MCP server on stdin/stdout
   --pty-daemon         Run the background PTY host that keeps shells alive across restarts
@@ -148,6 +152,21 @@ fn parse_cli() -> Option<CliFlags> {
             Some("--plugin") => {
                 let home = effective_cli_home();
                 if let Err(err) = host::cli::run_plugin_cli(&home, args) {
+                    fail(format!("{err:#}"));
+                }
+                return None;
+            }
+            Some(
+                mode @ ("--agent-login" | "--agent-terminal" | "--agent-api" | "--mcp-server"
+                | "--test-mcp-server"),
+            ) => {
+                if let Err(err) = agent::connect_cli::run(mode, args, &effective_cli_home()) {
+                    fail(format!("{err:#}"));
+                }
+                return None;
+            }
+            Some("--agents") => {
+                if let Err(err) = agent::manage_cli::run(&effective_cli_home(), args) {
                     fail(format!("{err:#}"));
                 }
                 return None;

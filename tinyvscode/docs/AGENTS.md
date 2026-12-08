@@ -2,6 +2,56 @@
 
 `tinyeditor` gives coding agents live, revision-checked access to open tabs, multi-root workspaces, language servers, and plugin tools while keeping builds throttled and changesets reversible.
 
+## Connect from Settings
+
+Open **File → Settings**. The left menu has **Installed CLIs**, **API Providers & Models**, **MCP Servers** and **Credentials**. Select a profile in the right-hand agent panel to switch chats. **Open Chat as Editor** moves a structured chat into an editor tab and preserves the draft and connection. Terminal profiles open the vendor CLI in a PTY tab. Saving a profile or opening its history sends no model request.
+
+The chat tab shows the conversation title. Press Enter for a new line and Cmd+Enter (Ctrl+Enter on Windows and Linux) to send. **Stop** interrupts the active response. **Copy** beneath a reply copies its Markdown. In a main workspace chat, the **+** inside the composer inserts a reference to an open file. You can edit the reference before sending. In an empty chat, a suggested question opens as a draft.
+
+Open **Sessions** in a structured chat to search the active provider’s history, start a new session or return to a previous conversation. A wide editor shows the list beside the conversation. A narrow dock opens the list in place and returns to the conversation on selection. **Archive** hides a session from Recent for this profile and workspace. Open **Archived → Restore** to put it back. Archiving keeps the provider transcript. **Connect** starts a selected profile that is currently offline.
+
+| Connection | Choose in Settings | How it runs |
+|---|---|---|
+| Claude Code or Codex subscription | Installed CLIs → terminal, with the vendor executable | Use the vendor's interactive sign-in and terminal. Reopen the profile to return to its terminal. |
+| Antigravity, Cursor, FreeHand or another ACP CLI | Installed CLIs → ACP, with the executable and one argument per line | For example, use `agy` with argument `acp`. The installed executable must successfully negotiate ACP. Session listing and resume follow the capabilities it advertises. If the provider requests authentication, choose its sign-in method in chat. Tinyeditor retries the session after the provider confirms authentication. |
+| Codex native chat with an OpenAI API key | Installed CLIs → Codex app-server | Save the profile, bind the credential and connect. Tinyeditor starts the installed executable against a separate Codex home for this account and workspace. |
+| A model at your own endpoint | API Providers & Models → Add | Choose OpenAI-compatible chat, Anthropic Messages or Gemini GenerateContent. Enter the base URL, model ID and auth method. **Discover models** queries the catalog. **Send test prompt** runs inference on the selected billing account. |
+
+For an API key, save the keychain-backed profile and open **Credentials** to store or replace its key. The settings file contains a reference. A named process environment variable is also supported for headless launches. Remote credentials require HTTPS. Unauthenticated HTTP uses a loopback IP. For example, an OpenAI-compatible local server can use this personal configuration:
+
+```toml
+[agent]
+default_profile = "local"
+
+[agent.profiles.local]
+kind = "api"
+wire = "openai-chat"
+base_url = "http://127.0.0.1:11434/v1"
+auth = "none"
+models = ["your-installed-model"]
+default_model = "your-installed-model"
+```
+
+In **MCP Servers**, add a stdio executable and its arguments or a Streamable HTTP URL. Test the saved definition, enable it, then select it in the structured profile's MCP server checklist. Use an absolute executable path when approving a managed stdio server. Bind its secret variables in **Credentials**. The agent receives a Tinyeditor connector. The broker delivers the key to its intended executable or HTTP origin. HTTP supports public or bearer-authenticated request/response servers, including SSE responses that finish with the request. OAuth enrollment and long-lived server-initiated streams are unsupported.
+
+The OpenAI-compatible Tiny harness offers workspace read, search, edit, write and supported shell calls when connected to the editor. It also discovers tools from the selected MCP servers. External tool calls, mutations and shell commands require approval. The Anthropic and Gemini direct adapters currently support text turns. Direct chats save completed turns under the personal profile's `agent-history/` directory. Reopening a chat replays its journal without repeating inference. History contains local conversation text. Vendor terminals keep the history behavior of the installed CLI.
+
+### Headless connections
+
+Run these commands in the intended workspace. Put `--profile NAME` before the operation when using a named editor profile.
+
+| Command | Result |
+|---|---|
+| `tinyeditor --agents list` | Print profile IDs, model IDs, the default profile and registered MCP servers as JSON. |
+| `tinyeditor --agents save-profile ID < profile.json` | Validate and save a JSON profile with the same fields as the TOML profile table. Select it with `tinyeditor --agents use ID`. |
+| `tinyeditor --agents save-server ID < server.json` | Save a personal MCP definition through the same writer as Settings. |
+| `tinyeditor --agents set-key profile ID` | Read a new key from a private stdin pipe, such as a secret manager's output, and put it in the OS credential store. For MCP use `set-key server ID` or `set-key server-env ID VARIABLE`. |
+| `tinyeditor --agent-api ID` | Start the named Tiny API or Codex profile as an ACP stdio agent. Initialize and start or load a session for the current directory. |
+| `tinyeditor --mcp-server ID` | Open the stdio transport to one enabled personal MCP server. |
+| `tinyeditor --headless FOLDER` | Explicitly open a workspace host for editor MCP operations. Use `tinyeditor --mcp` to attach to its tools. |
+
+To give a standalone OpenAI-compatible chat the headless host’s workspace tools, launch the host with `TINYEDITOR_HEADLESS_READY=1 tinyeditor --headless FOLDER`. It prints its socket path to stderr. Start `tinyeditor --agent-api ID` in that folder with `TINYEDITOR_SOCKET` set to the printed path. The ACP client handles tool-approval requests. A client that advertises terminal support must also implement the ACP terminal methods to run Bash.
+
 ## Choose an agent mode (`Cmd/Ctrl+L`)
 
 Configure `[agent]` in `~/.tinyeditor/config.toml` and press `Cmd/Ctrl+L` (**Agent: Open**):
@@ -26,10 +76,11 @@ args = ["-y", "@modelcontextprotocol/server-github"]
 
 ## Connect external MCP clients (`tinyeditor --mcp`)
 
-Register `tinyeditor --mcp` as a stdio MCP server started in your project folder:
+In your project folder, run the command for your installed CLI to register the editor tools. Start Tinyeditor in that workspace before asking the CLI to read a file.
 
 ```bash
 claude mcp add tinyeditor -- tinyeditor --mcp
+codex mcp add tinyeditor -- tinyeditor --mcp
 ```
 
 How routing works:

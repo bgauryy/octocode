@@ -107,6 +107,7 @@ fn build_command(spec: &ExecSpec, heavy: bool) -> Command {
         (raw_prog, raw_args)
     };
     let mut cmd = Command::new(&prog);
+    crate::child_env::baseline(&mut cmd);
     cmd.args(&args);
     own_group(&mut cmd);
     if heavy {

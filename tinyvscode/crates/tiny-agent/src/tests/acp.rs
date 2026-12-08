@@ -39,148 +39,7 @@ impl FsAccess for MemoryFs {
     }
 }
 
-const FAKE_ACP_PY: &str = r#"import json, sys
-
-cancelled = False
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
-
-for raw in sys.stdin:
-    msg = json.loads(raw)
-    method = msg.get("method")
-    mid = msg.get("id")
-    params = msg.get("params") or {}
-    if method == "initialize":
-        send({
-            "jsonrpc": "2.0",
-            "id": mid,
-            "result": {
-                "protocolVersion": 1,
-                "agentInfo": {"name": "fake-acp", "version": "1.2.0"},
-                "agentCapabilities": {
-                    "loadSession": True,
-                    "sessionCapabilities": {"list": {}}
-                }
-            }
-        })
-    elif method == "session/new":
-        mcp = params.get("mcpServers") or []
-        assert len(mcp) == 1 and mcp[0]["name"] == "tinyeditor"
-        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-1"}})
-    elif method == "session/list":
-        send({
-            "jsonrpc": "2.0",
-            "id": mid,
-            "result": {
-                "sessions": [
-                    {"sessionId": "sess-old", "title": "Fix parser", "updatedAt": "12:00"}
-                ]
-            }
-        })
-    elif method == "session/load":
-        sid = params["sessionId"]
-        send({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": "Restored history."}
-                }
-            }
-        })
-        send({"jsonrpc": "2.0", "id": mid, "result": {}})
-    elif method == "session/cancel":
-        cancelled = True
-    elif method == "session/prompt":
-        sid = params["sessionId"]
-        text = params["prompt"][0]["text"]
-        if text == "cancel-me":
-            while True:
-                line = sys.stdin.readline()
-                if not line:
-                    break
-                inner = json.loads(line)
-                if inner.get("method") == "session/cancel":
-                    send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}})
-                    break
-            continue
-        # Unknown update variant must be ignored cleanly.
-        send({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {"sessionId": sid, "update": {"sessionUpdate": "unknown_future_event"}}
-        })
-        send({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "agent_thought_chunk",
-                    "content": {"type": "text", "text": "Checking file..."}
-                }
-            }
-        })
-        # Read unsaved editor text through fs/read_text_file.
-        send({"jsonrpc": "2.0", "id": 91, "method": "fs/read_text_file", "params": {"path": "src/main.rs"}})
-        read_reply = json.loads(sys.stdin.readline())
-        current = read_reply["result"]["content"]
-        # Ask permission before editing.
-        send({
-            "jsonrpc": "2.0",
-            "id": 92,
-            "method": "session/request_permission",
-            "params": {
-                "sessionId": sid,
-                "toolCall": {"toolCallId": "tc-1", "title": "Write src/main.rs"},
-                "options": [
-                    {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
-                    {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
-                ]
-            }
-        })
-        perm_reply = json.loads(sys.stdin.readline())
-        chosen = perm_reply["result"]["outcome"]["optionId"]
-        if chosen == "allow":
-            send({
-                "jsonrpc": "2.0",
-                "method": "session/update",
-                "params": {
-                    "sessionId": sid,
-                    "update": {
-                        "sessionUpdate": "tool_call",
-                        "toolCallId": "tc-1",
-                        "title": "Edit src/main.rs",
-                        "status": "completed",
-                        "locations": [{"path": "src/main.rs", "line": 2}],
-                        "content": [{"type": "diff", "path": "src/main.rs"}]
-                    }
-                }
-            })
-            send({
-                "jsonrpc": "2.0",
-                "id": 93,
-                "method": "fs/write_text_file",
-                "params": {"path": "src/main.rs", "content": current + "// agent\n"}
-            })
-            _ = json.loads(sys.stdin.readline())
-        send({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": "Updated `src/main.rs`."}
-                }
-            }
-        })
-        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
-"#;
+const FAKE_ACP_PY: &str = include_str!("fixtures/agent.py");
 
 fn recv_until<F: Fn(&AcpEvent) -> bool>(rx: &Receiver<AcpEvent>, pred: F) -> Vec<AcpEvent> {
     let mut seen = Vec::new();
@@ -226,6 +85,20 @@ fn activity_log_upserts_in_place_and_bounds_length() {
     assert_eq!(top.outcome, Outcome::Ok("done".to_owned()));
 }
 
+fn authenticate_fixture(client: &AcpClient, rx: &Receiver<AcpEvent>) {
+    let init = recv_until(rx, |ev| matches!(ev, AcpEvent::Initialized(_)));
+    let Some(AcpEvent::Initialized(caps)) = init.last() else {
+        panic!("agent did not initialize")
+    };
+    assert_eq!(caps.agent_name, "fake-acp");
+    assert!(caps.can_list_sessions && caps.can_load_session);
+    assert_eq!(caps.auth_methods[0].1, "Test account");
+    client.new_session().unwrap();
+    recv_until(rx, |ev| matches!(ev, AcpEvent::AuthenticationRequired(_)));
+    client.authenticate(&caps.auth_methods[0].0).unwrap();
+    recv_until(rx, |ev| matches!(ev, AcpEvent::Authenticated));
+}
+
 #[test]
 fn acp_client_drives_prompt_fs_permission_sessions_and_cancel() {
     let dir = tempfile::TempDir::new().expect("tempdir");
@@ -241,6 +114,8 @@ fn acp_client_drives_prompt_fs_permission_sessions_and_cancel() {
         SpawnOptions {
             command: format!("python3 \"{}\"", script.display()),
             root: dir.path().to_owned(),
+            args: None,
+            pass_env: Vec::new(),
             proxy_exe: Some(PathBuf::from("/usr/local/bin/tinyeditor")),
             socket: Some(dir.path().join("win.sock")),
             allow_terminal: true,
@@ -259,12 +134,7 @@ fn acp_client_drives_prompt_fs_permission_sessions_and_cancel() {
     )
     .expect("spawn acp");
 
-    let init = recv_until(&rx, |ev| matches!(ev, AcpEvent::Initialized(_)));
-    assert!(matches!(
-        init.last(),
-        Some(AcpEvent::Initialized(caps)) if caps.agent_name == "fake-acp" && caps.can_list_sessions && caps.can_load_session
-    ));
-
+    authenticate_fixture(&client, &rx);
     client.new_session().expect("new session");
     recv_until(
         &rx,

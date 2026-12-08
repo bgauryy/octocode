@@ -19,12 +19,7 @@ pub(crate) const TOP_BAR_HEIGHT: f32 = 32.0;
 impl App {
     pub(crate) fn top_bar(&mut self, ui: &mut Ui) {
         let total_w = ui.available_width();
-        let bar_rect = ui.max_rect();
-        ui.painter().hline(
-            bar_rect.x_range(),
-            bar_rect.bottom() - 0.5,
-            Stroke::new(1.0, design::line_color(ui)),
-        );
+        // The line under the bar is the panel's own separator: a second one here doubled it.
 
         ui.horizontal_centered(|ui| {
             ui.add_space(f32::from(design::PAD));
@@ -72,11 +67,12 @@ impl App {
     fn draw_center_command_pill(&mut self, ui: &mut Ui, width: f32) {
         let height = design::ROW + 2.0;
         let (pill_rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-        let bg = mix(self.theme.panel, self.theme.text, 0.06);
+        // A text box's fill: the hint reaches the text floor on it, as it does not on a tint.
+        let bg = self.theme.background;
         let border = design::line_color(ui);
         ui.painter().rect(
             pill_rect,
-            CornerRadius::same(design::RADIUS + 2),
+            CornerRadius::same(design::RADIUS_LARGE),
             bg,
             Stroke::new(1.0, border),
             egui::StrokeKind::Inside,
@@ -94,7 +90,7 @@ impl App {
         ui.painter().vline(
             ws_rect.right(),
             pill_rect.y_range().shrink(4.0),
-            Stroke::new(1.0, border),
+            Stroke::new(1.0, design::soft_line_color(ui)),
         );
         self.draw_search_half(ui, search_rect);
     }
@@ -109,7 +105,7 @@ impl App {
         if ws_resp.hovered() {
             ui.painter().rect_filled(
                 ws_rect,
-                CornerRadius::same(design::RADIUS + 2),
+                CornerRadius::same(design::RADIUS_LARGE),
                 design::hover_fill(ui),
             );
         }
@@ -152,7 +148,7 @@ impl App {
         if search_resp.hovered() {
             ui.painter().rect_filled(
                 search_rect,
-                CornerRadius::same(design::RADIUS + 2),
+                CornerRadius::same(design::RADIUS_LARGE),
                 design::hover_fill(ui),
             );
         }

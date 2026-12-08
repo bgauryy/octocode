@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tinyeditor
+Comment=Native code editor
+Exec=tinyeditor %F
+Terminal=false
+Categories=Development;TextEditor;
+StartupNotify=true

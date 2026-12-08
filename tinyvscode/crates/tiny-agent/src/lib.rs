@@ -3,6 +3,9 @@
 #![forbid(unsafe_code)]
 
 pub mod acp;
+pub mod codex;
+pub mod child_env;
+pub mod direct;
 pub mod event;
 pub mod exec;
 mod exec_runner;

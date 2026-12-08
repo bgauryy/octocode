@@ -7,7 +7,6 @@ use std::time::Duration;
 use tiny_agent::acp::AcpEvent;
 
 use super::{JumpEntry, MAX_WARM_WORKSPACES, ParkedSummary, ParkedWorkspace, WorkspaceAttention};
-use crate::agent::AcpPhase;
 use crate::app::App;
 use crate::app::msg::Msg;
 use crate::app::tabs::Tab;
@@ -197,27 +196,9 @@ impl App {
                             }
                         }
                     }
-                    Msg::Acp(ev) => match ev {
-                        AcpEvent::TurnFinished { .. } => {
-                            parked.agent.acp.phase = AcpPhase::Idle;
-                            parked.attention = WorkspaceAttention::AgentFinished;
-                            notices.push(format!(
-                                "[{}] Coding agent finished",
-                                parked.spec.display_name()
-                            ));
-                        }
-                        AcpEvent::PermissionRequest { .. } => {
-                            parked.attention = WorkspaceAttention::PermissionNeeded;
-                            notices.push(format!(
-                                "[{}] Coding agent needs permission",
-                                parked.spec.display_name()
-                            ));
-                        }
-                        AcpEvent::Exited(_) | AcpEvent::Error(_) => {
-                            parked.agent.acp.phase = AcpPhase::Idle;
-                        }
-                        _ => {}
-                    },
+                    Msg::Acp(generation, ev) => {
+                        parked.note_agent_event(generation, ev, &mut notices);
+                    }
                     win_msg @ (Msg::HandoffOpen { .. }
                     | Msg::PickedPath { .. }
                     | Msg::PluginWork { .. }
@@ -357,5 +338,32 @@ impl App {
                 });
             }
         }
+    }
+}
+
+impl ParkedWorkspace {
+    fn note_agent_event(&mut self, generation: u64, event: AcpEvent, notices: &mut Vec<String>) {
+        let Some(session) = self
+            .agent
+            .connections
+            .session_for(&mut self.agent.acp, generation)
+        else {
+            return;
+        };
+        let notice = match &event {
+            AcpEvent::TurnFinished { .. } => {
+                Some((WorkspaceAttention::AgentFinished, "Coding agent finished"))
+            }
+            AcpEvent::PermissionRequest { .. } => Some((
+                WorkspaceAttention::PermissionNeeded,
+                "Coding agent needs permission",
+            )),
+            _ => None,
+        };
+        if let Some((attention, message)) = notice {
+            self.attention = attention;
+            notices.push(format!("[{}] {message}", self.spec.display_name()));
+        }
+        session.pending_events.push_back(event);
     }
 }

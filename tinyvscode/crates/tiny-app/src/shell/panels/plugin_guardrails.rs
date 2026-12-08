@@ -17,7 +17,7 @@ impl App {
         let tone = if over_cap {
             ui.visuals().warn_fg_color
         } else {
-            self.theme.accent
+            self.theme.weak_text
         };
 
         design::padded(ui, |ui| {
@@ -29,11 +29,6 @@ impl App {
                 {
                     actions.push(Action::Open(OverlayKind::Profiles));
                 }
-                ui.label(
-                    RichText::new(format!("Active: {enabled}/{RECOMMENDED_MAX_PLUGINS} cap"))
-                        .size(design::SMALL)
-                        .color(tone),
-                );
                 if ui
                     .small_button("Process Explorer")
                     .on_hover_text("Inspect live LSP, plugin worker and memory footprint")
@@ -52,6 +47,15 @@ impl App {
                 {
                     actions.push(Action::StartPluginBisect);
                 }
+                // After the buttons, so they stay together when the row wraps.
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("{enabled} of {RECOMMENDED_MAX_PLUGINS} active"))
+                            .size(design::SMALL)
+                            .color(tone),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Extend),
+                );
             });
 
             if over_cap {

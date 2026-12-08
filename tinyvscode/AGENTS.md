@@ -5,12 +5,14 @@ Standalone Rust Cargo workspace (`edition = "2024"`, `rust-version = "1.95"`, in
 | Need | Path |
 |---|---|
 | Documentation index | [`docs/README.md`](docs/README.md) |
+| Install and release files | [`docs/RELEASING.md`](docs/RELEASING.md) |
 | User features, shortcuts, and `config.toml` settings | [`README.md`](README.md) · [`docs/FEATURES.md`](docs/FEATURES.md) |
 | Architecture, roots, runtime flows, and efficiency bounds | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
 | Coding-agent MCP/ACP setup, tools, QoS, and CoW sandboxes | [`docs/AGENTS.md`](docs/AGENTS.md) |
 | Plugin manifest, WebAssembly ABI, and host operations | [`docs/PLUGINS.md`](docs/PLUGINS.md) |
 | Plugin scaffolding, Zod v4 schemas, and signing CLI | [`skills/create-plugin/SKILL.md`](skills/create-plugin/SKILL.md) |
 | Multi-agent lane coordination | [`skills/agents-working-together/SKILL.md`](skills/agents-working-together/SKILL.md) |
+| VS Code benchmark playbook and measured results | [`benchmark/VSCODE_COMPARISSON.md`](benchmark/VSCODE_COMPARISSON.md) · [`benchmark/VSCODE_COMPARISSON_RESULTS_2026-12-08.md`](benchmark/VSCODE_COMPARISSON_RESULTS_2026-12-08.md) |
 
 ## Runtime modes and crate graph
 
@@ -48,6 +50,7 @@ Inside the `octocode` monorepo, run every `cargo` command through the build-slot
 slot() { OCTOCODE_LANE=tinyeditor node ../packages/octocode-native/scripts/build-slot.cjs -- "$@"; }
 
 sh scripts/check-structure.sh
+bash scripts/check-release.sh
 slot cargo clippy --workspace --all-targets -- -D warnings
 slot cargo test --workspace --no-fail-fast
 slot cargo build --release -p tiny-app

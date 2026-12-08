@@ -47,7 +47,7 @@ impl App {
                 format!("{} {pill}", icons::ACTIVE_DOT)
             };
             let gal =
-                design::label_galley(ui, &badge, design::SMALL, self.theme.accent, width * 0.35);
+                design::label_galley(ui, &badge, design::SMALL, self.theme.link, width * 0.35);
             right -= gal.size().x;
             design::paint_left(ui, rect, right, gal);
             right -= 2.0 * design::UNIT;
@@ -61,7 +61,7 @@ impl App {
         job.append(
             &entry.label,
             0.0,
-            egui::TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), self.theme.accent),
+            egui::TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), self.theme.link),
         );
         if !entry.subtitle.is_empty() {
             job.append(

@@ -2,7 +2,7 @@
 
 use eframe::egui::Color32;
 
-use crate::look::theme::{Theme, contrast, mix};
+use crate::look::theme::{TEXT_CONTRAST, Theme, contrast, mix};
 
 /// The diff's colors, mixed from the theme so the tints read on any background: a line's
 /// fill, a stronger one for its gutter, and stronger still once selected.
@@ -50,10 +50,10 @@ impl Colors {
         // Line numbers stay readable on a tinted gutter (Dracula's bright green): weak text
         // where it reads, else moved toward the text color until it does.
         let number_on = |fill: Color32| {
-            [0.0, 0.35, 0.7, 1.0]
+            [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
                 .into_iter()
                 .map(|amount| mix(theme.weak_text, theme.text, amount))
-                .find(|color| contrast(*color, fill) >= 3.0)
+                .find(|color| contrast(*color, fill) >= TEXT_CONTRAST)
                 .unwrap_or(theme.text)
         };
         Self {

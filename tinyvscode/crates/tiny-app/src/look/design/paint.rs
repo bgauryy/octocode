@@ -129,3 +129,23 @@ pub fn focus_outline(ui: &Ui, ys: std::ops::RangeInclusive<f32>) {
         StrokeKind::Inside,
     );
 }
+
+/// Paints `galley` with its ink (not its line box) centered on `center`, on whole pixels: a
+/// digit in a count pill or badge then sits in the middle, where a line box leaves it low.
+pub fn paint_centered(ui: &Ui, center: Pos2, galley: Arc<Galley>, color: Color32) {
+    let ink = galley.mesh_bounds;
+    let pos = center - ink.center().to_vec2();
+    let scale = ui.ctx().pixels_per_point();
+    let snapped = Pos2::new(
+        (pos.x * scale).round() / scale,
+        (pos.y * scale).round() / scale,
+    );
+    ui.painter().galley(snapped, galley, color);
+}
+
+/// The color of a divider inside one surface (between a form's navigation and its fields,
+/// the two halves of the command center): half as strong as [`line_color`], which stays for
+/// the edges between regions, so inner structure recedes.
+pub fn soft_line_color(ui: &Ui) -> Color32 {
+    crate::look::theme::mix(line_color(ui), ui.visuals().panel_fill, 0.5)
+}

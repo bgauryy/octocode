@@ -368,7 +368,7 @@ fn draw_modal_row(
     job.append(
         &format!("[{}] ", row.badge),
         0.0,
-        TextFormat::simple(FontId::monospace(design::SMALL), app.theme.accent),
+        TextFormat::simple(FontId::monospace(design::SMALL), app.theme.link),
     );
     job.append(
         &row.primary,

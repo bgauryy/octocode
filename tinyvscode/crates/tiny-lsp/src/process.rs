@@ -159,7 +159,41 @@ pub(crate) fn run_bounded(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = own_group(&mut command).spawn().ok()?;
+    bounded_stdout(&mut command, within)
+}
+
+/// Reads installed CLI version information without passing provider credentials to the child.
+pub fn installed_version(program: &str, cwd: &Path) -> Option<(PathBuf, String)> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths(std::env::split_paths(&path).filter(|dir| dir.is_absolute())).ok()?;
+    let resolved = which(program, &path).filter(|path| path.is_absolute())?;
+    let mut command = Command::new(&resolved);
+    command
+        .arg("--version")
+        .env_clear()
+        .env("PATH", path)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    let output = bounded_stdout(&mut command, Duration::from_secs(5))?;
+    let first = output
+        .lines()
+        .next()?
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(256)
+        .collect();
+    Some((resolved, first))
+}
+
+fn bounded_stdout(command: &mut Command, within: Duration) -> Option<String> {
+    let mut child = own_group(command).spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     // Read on a thread so a chatty program cannot block on a full pipe while we wait.
     let (sent, text) = std::sync::mpsc::channel();

@@ -2,6 +2,7 @@
 //! app writes.
 #![forbid(unsafe_code)]
 
+mod agents;
 mod profiles;
 mod store;
 #[cfg(test)]
@@ -15,6 +16,10 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+pub use agents::{
+    AgentKind, AgentProfile, ApiWire, AuthKind, CredentialState, McpConfig, McpServerSpec,
+    McpTransport, PersonalSettings, canonical_endpoint, codex_executable,
+};
 pub use profiles::{
     DEFAULT_EXCLUDE_GLOBS, RECOMMENDED_MAX_PLUGINS, create_profile, list_profiles,
     resolve_profile_home, sanitize_profile_name,
@@ -64,6 +69,8 @@ pub struct AgentConfig {
     pub protocol: AgentProtocol,
     pub max_concurrent_builds: usize,
     pub exec_idle_timeout_secs: u64,
+    pub default_profile: Option<String>,
+    pub profiles: BTreeMap<String, AgentProfile>,
 }
 
 impl Default for AgentConfig {
@@ -74,6 +81,8 @@ impl Default for AgentConfig {
             protocol: AgentProtocol::default(),
             max_concurrent_builds: 2,
             exec_idle_timeout_secs: 120,
+            default_profile: None,
+            profiles: BTreeMap::new(),
         }
     }
 }
@@ -99,37 +108,21 @@ impl PluginsConfig {
     }
 }
 
-/// One external stdio `MCP` server declared under `[mcp.servers.<name>]`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct McpServerSpec {
-    pub command: String,
-    pub args: Vec<String>,
-    pub env: BTreeMap<String, String>,
-}
-
-/// The `[mcp]` table: external stdio `MCP` servers declared under `[mcp.servers.<name>]`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct McpConfig {
-    pub servers: BTreeMap<String, McpServerSpec>,
-}
-
-impl McpConfig {
-    /// Validates every configured `[mcp.servers.<name>]` entry.
+impl AgentConfig {
+    /// Validates the named profiles and their default selection.
     pub fn validate(&self) -> Result<()> {
-        for (name, spec) in &self.servers {
-            if name == "tinyeditor" {
-                bail!(
-                    "`[mcp.servers.tinyeditor]` is reserved for the built-in workspace MCP server"
-                );
+        if let Some(default) = &self.default_profile
+            && !self.profiles.contains_key(default)
+        {
+            bail!("the default agent profile must reference a configured profile");
+        }
+        for (id, profile) in &self.profiles {
+            if sanitize_profile_name(id)? != *id {
+                bail!("profile IDs cannot contain whitespace");
             }
-            if name.trim().is_empty() {
-                bail!("`[mcp.servers]` entries must have a non-empty server name");
-            }
-            if spec.command.trim().is_empty() {
-                bail!("`[mcp.servers.{name}]` requires a non-empty `command`");
-            }
+            profile
+                .validate()
+                .map_err(|err| anyhow::anyhow!("invalid agent profile {id}: {err}"))?;
         }
         Ok(())
     }
@@ -188,7 +181,7 @@ pub struct Config {
     pub tasks: BTreeMap<String, String>,
     pub lsp: BTreeMap<String, String>,
     pub agent: AgentConfig,
-    /// `[mcp]` external stdio `MCP` servers (`[mcp.servers.<name>]`).
+    /// Personal stdio and HTTP MCP server definitions.
     pub mcp: McpConfig,
     /// `[plugins]` and `[plugins.<id>]` tables.
     pub plugins: PluginsConfig,
@@ -230,15 +223,30 @@ impl Config {
 
     /// Parses the text of a settings file. Unknown top-level keys are returned in the second value.
     pub fn parse(text: &str) -> Result<(Self, Vec<String>)> {
-        let table: toml::Table = text.parse().map_err(|err| anyhow::anyhow!("{err}"))?;
+        let table: toml::Table = text.parse().map_err(|err: toml::de::Error| {
+            let line = settings_error_line(text, &err);
+            anyhow::anyhow!("invalid settings TOML at line {line}")
+        })?;
         let unknown = table
             .keys()
             .filter(|key| !Self::KEYS.contains(&key.as_str()))
             .cloned()
             .collect();
-        let mut config: Self = table
-            .try_into()
-            .map_err(|err: toml::de::Error| anyhow::anyhow!("{err}"))?;
+        let mut config: Self = table.try_into().map_err(|err: toml::de::Error| {
+            // Compute a source span only on the diagnostic path. Never echo a credential line.
+            let err = toml::from_str::<Self>(text).err().unwrap_or(err);
+            let line = settings_error_line(text, &err);
+            let key = text
+                .lines()
+                .nth(line - 1)
+                .and_then(|source| source.split_once('='))
+                .map(|(key, _)| key.trim())
+                .filter(|key| Self::KEYS.contains(key) || *key == "protocol");
+            match key {
+                Some(key) => anyhow::anyhow!("invalid settings value for {key} at line {line}"),
+                None => anyhow::anyhow!("invalid settings value at line {line}"),
+            }
+        })?;
         config.font_size = config
             .font_size
             .clamp(*Self::FONT_SIZES.start(), *Self::FONT_SIZES.end());
@@ -249,9 +257,20 @@ impl Config {
         config.error_lens_max_problems = config.error_lens_max_problems.clamp(1, 200);
         config.agent.max_concurrent_builds = config.agent.max_concurrent_builds.clamp(1, 8);
         config.agent.exec_idle_timeout_secs = config.agent.exec_idle_timeout_secs.max(5);
+        config.agent.validate()?;
         config.mcp.validate()?;
         Ok((config, unknown))
     }
+}
+
+fn settings_error_line(text: &str, error: &toml::de::Error) -> usize {
+    let offset = error.span().map_or(0, |span| span.start);
+    text.as_bytes()
+        .iter()
+        .take(offset)
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        + 1
 }
 
 impl Default for Config {

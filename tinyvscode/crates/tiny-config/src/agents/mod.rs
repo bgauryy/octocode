@@ -1,0 +1,245 @@
+//! Typed personal agent profiles and external connector definitions.
+
+mod credentials;
+mod executable;
+mod mcp;
+mod settings;
+mod vault;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeSet;
+
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+use url::{Host, Url};
+
+pub use credentials::CredentialState;
+pub use executable::codex_executable;
+pub use mcp::{McpConfig, McpServerSpec, McpTransport};
+pub use settings::PersonalSettings;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentKind {
+    #[default]
+    Terminal,
+    Acp,
+    Codex,
+    Api,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApiWire {
+    #[serde(rename = "openai-chat")]
+    OpenAiChat,
+    AnthropicMessages,
+    GeminiGenerateContent,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuthKind {
+    #[default]
+    None,
+    External,
+    Env,
+    Keychain,
+    Oauth,
+}
+
+/// A named agent definition. Remote credentials are stored independently of the definition.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct AgentProfile {
+    pub kind: AgentKind,
+    pub program: Option<String>,
+    pub args: Vec<String>,
+    pub wire: Option<ApiWire>,
+    pub base_url: Option<String>,
+    pub auth: AuthKind,
+    pub credential_ref: Option<String>,
+    pub api_key_env: Option<String>,
+    pub models: Vec<String>,
+    pub mcp_servers: Vec<String>,
+    pub default_model: Option<String>,
+    #[doc(hidden)]
+    pub approved_executable: Option<String>,
+}
+
+impl AgentProfile {
+    pub fn validate(&self) -> Result<()> {
+        let mut selected = BTreeSet::new();
+        for id in &self.mcp_servers {
+            validate_id(id)?;
+            if id == "tinyeditor" || !selected.insert(id) {
+                bail!("MCP server selections must be unique external server IDs");
+            }
+        }
+        match self.kind {
+            AgentKind::Api => self.validate_api(),
+            AgentKind::Terminal | AgentKind::Acp => self.validate_program(),
+            AgentKind::Codex => self.validate_codex(),
+        }
+    }
+
+    fn validate_api(&self) -> Result<()> {
+        if self.wire.is_none() {
+            bail!("an API profile requires a wire dialect");
+        }
+        let endpoint = canonical_endpoint(
+            self.base_url.as_deref().unwrap_or_default(),
+            self.auth == AuthKind::None,
+        )?;
+        if self.auth == AuthKind::None && !loopback(&endpoint) {
+            bail!("unauthenticated API profiles require a loopback IP address");
+        }
+        if matches!(self.auth, AuthKind::External | AuthKind::Oauth) {
+            bail!("API profiles require keychain, env, or explicit loopback authentication");
+        }
+        if self.program.is_some() || !self.args.is_empty() || self.approved_executable.is_some() {
+            bail!("an API profile cannot configure a program or arguments");
+        }
+        self.validate_models()?;
+        validate_auth(
+            self.auth,
+            self.credential_ref.as_deref(),
+            self.api_key_env.as_deref(),
+        )
+    }
+
+    fn validate_codex(&self) -> Result<()> {
+        validate_command(self.program.as_deref().unwrap_or("codex"), &self.args)?;
+        if !self.args.is_empty() {
+            bail!("a Codex app-server profile uses fixed launch arguments");
+        }
+        if self.wire.is_some() || self.base_url.is_some() {
+            bail!("a Codex app-server profile uses the fixed OpenAI API destination");
+        }
+        if !matches!(self.auth, AuthKind::Keychain | AuthKind::Env) {
+            bail!("a Codex app-server profile requires an API key");
+        }
+        self.validate_models()?;
+        validate_auth(
+            self.auth,
+            self.credential_ref.as_deref(),
+            self.api_key_env.as_deref(),
+        )
+    }
+
+    fn validate_models(&self) -> Result<()> {
+        let mut models = BTreeSet::new();
+        if self
+            .models
+            .iter()
+            .any(|model| !valid_text(model) || !models.insert(model.as_str()))
+        {
+            bail!("model IDs must be nonempty, unique, and free of control characters");
+        }
+        if self
+            .default_model
+            .as_deref()
+            .is_some_and(|model| !models.contains(model))
+        {
+            bail!("the default model must belong to the profile's model catalog");
+        }
+        Ok(())
+    }
+
+    fn validate_program(&self) -> Result<()> {
+        validate_command(self.program.as_deref().unwrap_or_default(), &self.args)?;
+        if !matches!(self.auth, AuthKind::External | AuthKind::None) {
+            bail!("a CLI profile uses its vendor's credentials");
+        }
+        if self.wire.is_some()
+            || self.base_url.is_some()
+            || self.credential_ref.is_some()
+            || self.api_key_env.is_some()
+            || !self.models.is_empty()
+            || self.default_model.is_some()
+            || self.approved_executable.is_some()
+        {
+            bail!("a CLI profile cannot configure API connection fields");
+        }
+        Ok(())
+    }
+}
+
+/// Parse the destination that will be shown before dispatch and used for binding.
+/// Plain HTTP requires an explicit unauthenticated loopback connection.
+pub fn canonical_endpoint(raw: &str, allow_loopback_http: bool) -> Result<Url> {
+    if !valid_text(raw) || raw.trim() != raw || raw.contains('\\') {
+        bail!("the endpoint URL is invalid");
+    }
+    let (scheme, rest) = raw
+        .split_once("://")
+        .ok_or_else(|| anyhow::anyhow!("an absolute endpoint URL is required"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') || !matches!(scheme, "https" | "http") {
+        bail!("an HTTP(S) endpoint without embedded credentials is required");
+    }
+    let url = Url::parse(raw).map_err(|_| anyhow::anyhow!("the endpoint URL is invalid"))?;
+    if url.host().is_none() || url.query().is_some() || url.fragment().is_some() {
+        bail!("the endpoint cannot include a query string or fragment");
+    }
+    if url.scheme() != "https" && !(allow_loopback_http && loopback(&url)) {
+        bail!("the endpoint requires HTTPS or explicit unauthenticated loopback HTTP");
+    }
+    Ok(url)
+}
+
+fn loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(addr)) => addr.is_loopback(),
+        Some(Host::Ipv6(addr)) => addr.is_loopback(),
+        _ => false,
+    }
+}
+
+fn valid_text(value: &str) -> bool {
+    !value.trim().is_empty() && !value.chars().any(char::is_control)
+}
+
+fn validate_id(id: &str) -> Result<()> {
+    if crate::sanitize_profile_name(id)? != id {
+        bail!("connection IDs cannot contain whitespace");
+    }
+    Ok(())
+}
+
+fn validate_command(program: &str, args: &[String]) -> Result<()> {
+    if !valid_text(program) || args.iter().any(|arg| arg.contains('\0')) {
+        bail!("a valid executable and separate arguments are required");
+    }
+    Ok(())
+}
+
+fn valid_env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn valid_ref(reference: &str) -> bool {
+    reference.len() <= 255
+        && !reference.is_empty()
+        && reference
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'/'))
+}
+
+fn validate_auth(auth: AuthKind, reference: Option<&str>, var: Option<&str>) -> Result<()> {
+    let valid = match auth {
+        AuthKind::Env => reference.is_none() && var.is_some_and(valid_env_name),
+        AuthKind::Keychain | AuthKind::Oauth => var.is_none() && reference.is_none_or(valid_ref),
+        AuthKind::External | AuthKind::None => reference.is_none() && var.is_none(),
+    };
+    if !valid {
+        bail!("configure only the credential source selected by auth");
+    }
+    Ok(())
+}

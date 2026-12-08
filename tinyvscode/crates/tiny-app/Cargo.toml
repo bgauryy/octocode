@@ -10,7 +10,9 @@ name = "tinyeditor"
 path = "src/main.rs"
 
 [dependencies]
+tempfile.workspace = true
 anyhow.workspace = true
+sha2 = { version = "0.11.3", default-features = false }
 tiny-git = { path = "../tiny-git" }
 tiny-plugin = { path = "../tiny-plugin" }
 tiny-search = { path = "../tiny-search" }
@@ -51,8 +53,7 @@ wry = "0.58.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 
-[dev-dependencies]
-tempfile.workspace = true
+
 
 [lints]
 workspace = true

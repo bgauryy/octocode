@@ -43,7 +43,7 @@ pub(super) fn path_with_line(root: &Path, full: &Path, line: u32) -> String {
 
 pub(super) fn reveal(full: &Path) -> Item {
     Item::new(
-        Section::Window,
+        Section::Reveal,
         "Reveal in Finder",
         Action::Reveal(full.to_owned()),
     )
@@ -154,7 +154,7 @@ pub(super) fn file(env: &Env, path: &Path) -> Vec<Item> {
     modify(&mut list, env, &full, true);
     list.push(reveal(&full));
     list.push(Item::new(
-        Section::Window,
+        Section::Reveal,
         "Open in Default App",
         Action::OpenExternally(full),
     ));

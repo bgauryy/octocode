@@ -74,6 +74,9 @@ fn output_content(ui: &mut Ui, text: &str, active: usize) {
     }
 }
 
+/// A row of the empty editor's command list: a list row with room for its keycaps.
+const WELCOME_ROW: f32 = design::ROW + design::UNIT;
+
 impl App {
     pub(super) fn central(&mut self, ui: &mut Ui) {
         let full_rect = ui.available_rect_before_wrap();
@@ -304,6 +307,8 @@ impl App {
                 }
             }
             Some(Tab::Output { text, .. }) => output_content(ui, text, index),
+            Some(Tab::Chat) => self.chat_editor(ui),
+            Some(Tab::Settings(_)) => self.settings_pane(ui, index),
             Some(Tab::Welcome) => self.welcome_screen(ui),
             None => {}
         }
@@ -315,7 +320,7 @@ impl App {
             .filter(|command| command.welcome)
             .collect();
         let height =
-            design::points(entries.len()) * design::ROW + design::HERO + 10.0 * design::UNIT;
+            design::points(entries.len()) * WELCOME_ROW + design::HERO + 10.0 * design::UNIT;
         ui.add_space(((ui.available_height() - height) / 2.0).max(0.0));
         let folder = self.workspace_spec.display_name();
         ui.vertical_centered(|ui| {
@@ -337,7 +342,7 @@ impl App {
                 let btn = egui::Button::new(
                     RichText::new(warm_label)
                         .size(design::SMALL)
-                        .color(self.theme.accent),
+                        .color(self.theme.link),
                 )
                 .frame(false);
                 if ui.add(btn).clicked() {
@@ -346,7 +351,7 @@ impl App {
             }
             ui.add_space(5.0 * design::UNIT);
             for command in entries {
-                let size = Vec2::new(design::WELCOME_WIDTH, design::ROW);
+                let size = Vec2::new(design::WELCOME_WIDTH, WELCOME_ROW);
                 let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                 if response.hovered() {
                     ui.painter().rect_filled(
@@ -357,22 +362,15 @@ impl App {
                 }
                 let pad = 2.0 * design::UNIT;
                 let keys = crate::shell::commands::Keymap::label_in(ui.ctx(), command);
-                let keys = design::label_galley(
-                    ui,
-                    &keys,
-                    design::TEXT,
-                    self.theme.weak_text,
-                    rect.width() / 2.0,
-                );
+                let keys_left = design::keycaps(ui, rect.right() - pad, rect.center().y, &keys);
                 let title = design::label_galley(
                     ui,
                     command.title,
                     design::TEXT,
-                    self.theme.accent,
-                    rect.width() - keys.size().x - 3.0 * pad,
+                    self.theme.link,
+                    keys_left - rect.left() - 2.0 * pad,
                 );
                 design::paint_left(ui, rect, rect.left() + pad, title);
-                design::paint_left(ui, rect, rect.right() - pad - keys.size().x, keys);
                 if response.clicked() {
                     self.actions.push((command.action)());
                 }

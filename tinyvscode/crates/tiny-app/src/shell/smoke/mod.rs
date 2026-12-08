@@ -88,6 +88,8 @@ pub struct Smoke {
     saved: Arc<AtomicBool>,
     /// Input for the coming frames, one batch per frame, first first.
     input: VecDeque<Input>,
+    /// Root UI frame to which the most recent batch was delivered.
+    last_input_frame: Option<u64>,
     /// A hover or suggestion request (`TINYEDITOR_SMOKE_HOVER`, `_COMPLETE`) and where.
     probe: Option<(Probe, u32, u32)>,
     probe_nonce: u64,
@@ -188,6 +190,7 @@ impl Smoke {
             step: Step::Settling,
             saved,
             input: VecDeque::new(),
+            last_input_frame: None,
             probe,
             probe_nonce: 0,
             probe_sent: None,
@@ -211,6 +214,11 @@ impl Smoke {
         }
         if self.saved.load(Ordering::Relaxed) {
             ctx.send_viewport_cmd(ViewportCommand::Close);
+            return SmokeStep::Wait;
+        }
+        // tick runs before the widgets. Let them process the final batch before looking up
+        // another button, applying another action, or starting the screenshot settle period.
+        if !self.input.is_empty() || self.last_input_frame == Some(ctx.cumulative_frame_nr()) {
             return SmokeStep::Wait;
         }
         let elapsed = self.started.elapsed();

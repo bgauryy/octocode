@@ -5,22 +5,28 @@ Native single-binary code editor, line/hunk Git client, persistent multi-pane te
 | Topic | Reference |
 |---|---|
 | Documentation index | [All user guides](docs/README.md) |
-| Features, workspaces, Git, terminals, and `config.toml` | [Features and workflows](docs/FEATURES.md) · [Run](#run) · [Keys](#keys) · [Saving and undo](#saving-and-undo) |
+| Features, workspaces, Git, terminals, and `config.toml` | [Features and workflows](docs/FEATURES.md) · [Build and run](#build-and-run) · [Keys](#keys) · [Saving and undo](#saving-and-undo) |
 | Architecture, roots, flows, and efficiency | [Architecture and efficiency](docs/ARCHITECTURE.md) |
 | Coding agents (MCP, ACP, build QoS, and sandboxes) | [Coding agents guide](docs/AGENTS.md) · [Quick setup](#coding-agents-mcp-and-acp) |
 | Plugins | [Plugin platform](docs/PLUGINS.md) · [`create-plugin` skill](skills/create-plugin/SKILL.md) · [CLI quick reference](#plugins) |
 | Contributor and agent engineering rules | [Workspace engineering rules](AGENTS.md) |
+| Install and publish | [Release tinyeditor](docs/RELEASING.md) |
 
-## Run
+## Build and run
 
 Prerequisites: Rust 1.95 or newer and `git` on `PATH`.
 
 ```bash
-./start.sh                                       # build if needed and open current folder
+./build.sh                                       # build release binary (target/release/tinyeditor)
+./build.sh --dev                                 # build fast incremental debug binary
+./build.sh --app                                 # build release + dist/Tinyeditor.app & DMG (macOS)
+
+./start.sh                                       # start built release binary on current folder
 ./start.sh --welcome                             # open Welcome screen
 ./start.sh --trust /path/to/project              # open and trust a folder or .code-workspace
 ./start.sh -r /path/to/file.rs                   # open in active window
-./start.sh -d /path/to/project                   # launch detached
+./start.sh -d --trust /path/to/project           # launch detached in background
+./start.sh --dev --trust /path/to/project        # launch target/debug/tinyeditor
 ```
 
 Direct binary modes (`cargo build --release`):
@@ -50,6 +56,8 @@ target/release/tinyeditor --install <path>       # import color themes from VS C
 | Sessions and trust | Per-workspace serialized session restore (tabs, splits, panels, terminals), stack profiles (`profiles/<name>/`), restricted mode for untrusted folders, and `7`-day / `1 GiB` undoable file trash. |
 
 ### Coding agents (MCP and ACP)
+
+Open **File → Settings** to configure installed CLIs, API providers and models, MCP servers and credentials. Choose a profile in the right panel. **Open Chat as Editor** moves the conversation into an editor tab. [Connection setup and headless commands](docs/AGENTS.md#connect-from-settings)
 
 Press `Cmd/Ctrl+L` (**Agent: Open**) to start or focus `[agent] command` (default `claude`):
 - `protocol = "terminal"` (default): starts the agent in a PTY tab with `TINYEDITOR_SOCKET` set alongside the **Activity** panel and changeset revert controls.
@@ -152,7 +160,7 @@ Run `tinyeditor --keys` or press `Cmd/Ctrl+Shift+P` for the full Command Palette
 | Cmd/Ctrl+− | Zoom out |
 | Cmd/Ctrl+0 | Reset zoom |
 
-Palette file and tab commands without default shortcuts: “File: New Folder…”, “File: Open Workspace from File…”, “File: Add Folder to Workspace…”, “File: Save Workspace As…”, “File: Duplicate Workspace”, “File: Toggle Auto Save”, “File: Revert File”, “File: Undo File Operation”, “File: Restore Deleted…”, “File: Close Folder”, “File: Duplicate”, “File: Delete”, “File: Copy Path”, “File: Copy Relative Path”, “File: Reveal in Finder”, “View: Close Other Tabs”, and “View: Close All Tabs”.
+Palette file and tab commands without default shortcuts: `File: New Folder…`, `File: Open Workspace from File…`, `File: Add Folder to Workspace…`, `File: Save Workspace As…`, `File: Duplicate Workspace`, `File: Toggle Auto Save`, `File: Revert File`, `File: Undo File Operation`, `File: Restore Deleted…`, `File: Close Folder`, `File: Duplicate`, `File: Delete`, `File: Copy Path`, `File: Copy Relative Path`, `File: Reveal in Finder`, `View: Close Other Tabs`, and `View: Close All Tabs`.
 
 ## Saving and undo
 

@@ -255,6 +255,8 @@ fn parked_context(parked: &ParkedWorkspace, roots: &WorkspaceRoots) -> Value {
                 Tab::Commit(_) => ("commit", false),
                 Tab::MultiReview(_) => ("review", false),
                 Tab::Output { .. } => ("output", false),
+                Tab::Chat => ("chat", false),
+                Tab::Settings(_) => ("settings", false),
                 Tab::Welcome => ("welcome", false),
             };
             let rel = tab.path().and_then(|p| roots.relative_shown(p));

@@ -5,7 +5,7 @@
 use eframe::egui::{
     Align, Layout, Popup, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
-use tiny_config::AgentProtocol;
+
 use tiny_plugin::Placement;
 
 use crate::agent::AgentTab;
@@ -143,9 +143,8 @@ impl App {
             rect.y_range(),
             Stroke::new(1.0, design::line_color(ui)),
         );
-        let acp_mode =
-            self.config.agent.protocol == AgentProtocol::Acp || self.agent.acp.client.is_some();
-        if !acp_mode {
+        let acp_mode = self.structured_profile_selected() || self.agent.acp.client.is_some();
+        if !acp_mode || self.chat_editor_index().is_some() {
             self.agent.tab = AgentTab::Activity;
         }
         let plugin_tabs = self.right_plugin_tabs();
@@ -196,6 +195,37 @@ impl App {
         self.actions.extend(actions);
     }
 
+    fn plugin_tab_buttons(
+        &mut self,
+        ui: &mut Ui,
+        plugin_tabs: &[RightPluginTab],
+        active_plugin_idx: usize,
+        showing_agent: bool,
+    ) {
+        for (t_idx, (t_p_idx, plugin_key, view_key, label)) in plugin_tabs.iter().enumerate() {
+            let sel = !showing_agent && t_idx == active_plugin_idx;
+            let fg = if sel {
+                self.theme.text
+            } else {
+                self.theme.weak_text
+            };
+            let resp = ui.selectable_label(
+                sel,
+                RichText::new(label.as_str()).size(design::SMALL).color(fg),
+            );
+            let menu_key = crate::shell::menu::key::plugin_panel(*t_p_idx, view_key);
+            let menu_p = *t_p_idx;
+            crate::shell::menu::attach_row(ui, &resp, menu_key, move || {
+                crate::shell::menu::Target::PluginPanel { plugin: menu_p }
+            });
+            if resp.clicked() {
+                self.show_plugin_right = true;
+                self.selected_right_view = Some((plugin_key.clone(), view_key.clone()));
+                self.ui_state.right_panel_focus = RightPanelFocus::Plugin;
+            }
+        }
+    }
+
     fn draw_right_panel_header(
         &mut self,
         ui: &mut Ui,
@@ -208,19 +238,17 @@ impl App {
         let bar_rect = ui
             .allocate_exact_size(Vec2::new(ui.available_width(), design::TAB), Sense::hover())
             .0;
-        let mut new_session = false;
-        let mut load_sid: Option<String> = None;
         ui.scope_builder(
             UiBuilder::new()
                 .max_rect(bar_rect.shrink2(Vec2::new(design::UNIT * 1.5, 0.0)))
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                if acp_mode {
+                if acp_mode && self.chat_editor_index().is_none() {
                     let sel = showing_agent && self.agent.tab == AgentTab::Chat;
                     let resp = design::tab(
                         ui,
                         design::TabKind::Panel,
-                        "Agent",
+                        "Chat",
                         sel,
                         false,
                         "Chat with the coding agent",
@@ -254,31 +282,7 @@ impl App {
                     self.ui_state.right_panel_focus = RightPanelFocus::Agent;
                     self.agent.tab = AgentTab::Activity;
                 }
-                for (t_idx, (t_p_idx, plugin_key, view_key, label)) in
-                    plugin_tabs.iter().enumerate()
-                {
-                    let sel = !showing_agent && t_idx == active_plugin_idx;
-                    let fg = if sel {
-                        self.theme.text
-                    } else {
-                        self.theme.weak_text
-                    };
-                    let resp = ui.selectable_label(
-                        sel,
-                        RichText::new(label.as_str()).size(design::SMALL).color(fg),
-                    );
-                    let menu_key = crate::shell::menu::key::plugin_panel(*t_p_idx, view_key);
-                    let menu_p = *t_p_idx;
-                    crate::shell::menu::attach_row(ui, &resp, menu_key, move || {
-                        crate::shell::menu::Target::PluginPanel { plugin: menu_p }
-                    });
-                    if resp.clicked() {
-                        self.show_plugin_right = true;
-                        self.selected_right_view = Some((plugin_key.clone(), view_key.clone()));
-                        self.ui_state.right_panel_focus = RightPanelFocus::Plugin;
-                    }
-                }
-
+                self.plugin_tab_buttons(ui, plugin_tabs, active_plugin_idx, showing_agent);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let close = ui.add(IconButton::new(icons::CLOSE, "Hide right panel"));
                     publish_button(ui.ctx(), "Hide agent panel", close.rect);
@@ -287,7 +291,13 @@ impl App {
                         self.show_plugin_right = false;
                     }
                     if showing_agent || plugin_tabs.is_empty() {
-                        self.agent_panel_toolbar_buttons(ui, &mut new_session, &mut load_sid);
+                        if acp_mode && self.agent.tab == AgentTab::Chat {
+                            let open = ui.add(IconButton::new(icons::OPEN, "Open Chat as Editor"));
+                            publish_button(ui.ctx(), "Open Chat as Editor", open.rect);
+                            if open.clicked() {
+                                actions.push(Action::OpenChatEditor);
+                            }
+                        }
                     } else if let Some((c_idx, c_plugin, c_view, _)) =
                         plugin_tabs.get(active_plugin_idx)
                     {
@@ -299,11 +309,9 @@ impl App {
                 });
             },
         );
-        if new_session {
-            self.start_new_acp_session();
-        }
-        if let Some(sid) = load_sid {
-            self.switch_acp_session(&sid);
+        if showing_agent || plugin_tabs.is_empty() {
+            let width = ui.available_width();
+            ui.horizontal_wrapped(|ui| self.agent_panel_toolbar_buttons(ui, self.agent.tab, width));
         }
     }
 }

@@ -286,12 +286,6 @@ impl App {
                 CornerRadius::same(design::RADIUS),
                 mix(self.theme.panel, self.theme.text, 0.13),
             );
-            let mark = Rect::from_min_size(
-                Pos2::new(bg_rect.left(), bg_rect.top() + ROW_INSET),
-                Vec2::new(design::MARK, bg_rect.height() - 2.0 * ROW_INSET),
-            );
-            ui.painter()
-                .rect_filled(mark, CornerRadius::same(1), self.theme.accent);
         } else if hovered {
             ui.painter().rect_filled(
                 bg_rect,

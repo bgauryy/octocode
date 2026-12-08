@@ -42,6 +42,8 @@ pub use popup::{
 /// The groups of a menu, in the order every menu shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Section {
+    /// Closing editor tabs: first, as VS Code's tab menu has it.
+    Close,
     Open,
     New,
     Clipboard,
@@ -50,6 +52,8 @@ pub enum Section {
     Change,
     Modify,
     Window,
+    /// Showing the file elsewhere: Finder, the Files view.
+    Reveal,
     Plugins,
 }
 

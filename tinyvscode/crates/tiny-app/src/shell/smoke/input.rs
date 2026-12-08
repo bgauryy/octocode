@@ -11,6 +11,7 @@ use super::Smoke;
 /// One frame's worth of input a scripted run gives the window.
 pub(super) enum Input {
     Events(Vec<Event>),
+    Text(char, Option<Id>),
     /// What the window's close button sends.
     CloseRequest,
 }
@@ -114,11 +115,9 @@ impl Smoke {
             }),
             // Typed into the widget with the keyboard, one character per frame.
             "text" => {
-                self.input.extend(
-                    argument
-                        .chars()
-                        .map(|c| Input::Events(vec![Event::Text(c.to_string())])),
-                );
+                let target = ctx.memory(egui::Memory::focused);
+                self.input
+                    .extend(argument.chars().map(|c| Input::Text(c, target)));
                 Ok(())
             }
             _ => return None,
@@ -141,8 +140,31 @@ impl Smoke {
     }
 
     /// Gives this frame's queued input to the window, before egui reads it.
-    pub fn inject(&mut self, raw_input: &mut RawInput) {
+    pub fn inject(&mut self, ctx: &Context, raw_input: &mut RawInput) {
+        let Some(next) = self.input.front() else {
+            return;
+        };
+        let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
+        // eframe also calls raw_input_hook for child viewports and logic-only ticks.
+        // Neither has rendered the root widget that must receive the next batch.
+        if raw_input.viewport_id != ViewportId::ROOT || self.last_input_frame == Some(frame) {
+            return;
+        }
+        if !matches!(next, Input::CloseRequest)
+            && (!raw_input.focused || raw_input.viewport().visible() == Some(false))
+        {
+            return;
+        }
+        if let Input::Text(_, target) = next {
+            let focused = ctx.memory(egui::Memory::focused);
+            if focused.is_none() || target.is_some_and(|id| Some(id) != focused) {
+                return;
+            }
+        }
+        self.last_input_frame = Some(frame);
+        self.acted_at = Some(std::time::Instant::now());
         match self.input.pop_front() {
+            Some(Input::Text(c, _)) => raw_input.events.push(Event::Text(c.to_string())),
             Some(Input::Events(events)) => raw_input.events.extend(events),
             Some(Input::CloseRequest) => raw_input
                 .viewports
@@ -154,3 +176,6 @@ impl Smoke {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

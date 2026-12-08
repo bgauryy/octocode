@@ -50,7 +50,6 @@ impl LocalStream {
         }
     }
 
-    /// Creates a new independently owned handle to the underlying socket.
     pub fn try_clone(&self) -> io::Result<Self> {
         match self {
             #[cfg(unix)]
@@ -59,7 +58,15 @@ impl LocalStream {
         }
     }
 
-    /// Shuts down both read and write halves of the underlying connection.
+    /// Forwards end-of-input while allowing outstanding responses to finish.
+    pub fn shutdown_write(&self) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.shutdown(Shutdown::Write),
+            Self::Tcp(stream) => stream.shutdown(Shutdown::Write),
+        }
+    }
+
     pub fn shutdown(&self) -> io::Result<()> {
         match self {
             #[cfg(unix)]

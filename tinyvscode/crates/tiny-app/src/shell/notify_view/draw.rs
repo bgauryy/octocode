@@ -1,8 +1,8 @@
 //! Drawing one toast, its buttons and a history row.
 
 use eframe::egui::{
-    self, Align, Color32, Frame, Label, Layout, Margin, Popup, ProgressBar, RectAlign, RichText,
-    Spinner, Ui, Vec2,
+    Align, Color32, Frame, Label, Layout, Margin, Popup, ProgressBar, RectAlign, RichText, Spinner,
+    Ui, Vec2,
 };
 use tiny_notify::{Button, Level, Notification};
 
@@ -78,25 +78,35 @@ fn fitting(ui: &Ui, n: &Notification, width: f32, gap: f32) -> usize {
     fit_count(widths, under_more, width, gap, design::ICON_BUTTON)
 }
 
-/// A strip in the level's color along the left edge of `rect`.
-fn level_strip(ui: &Ui, rect: egui::Rect, color: Color32) {
-    let strip = egui::Rect::from_min_max(
-        rect.left_top(),
-        egui::pos2(rect.left() + design::MARK, rect.bottom()),
-    );
-    ui.painter().rect_filled(strip, 0.0, color);
+/// The glyph that says a notification is not plain information, in the level's color.
+fn level_glyph(level: Level) -> Option<&'static str> {
+    match level {
+        Level::Info => None,
+        Level::Success => Some(icons::CHECK),
+        Level::Warning => Some(icons::WARNING),
+        Level::Error => Some(icons::ERROR),
+    }
 }
 
 pub(super) fn toast(ui: &mut Ui, theme: &Theme, n: &Notification, events: &mut Vec<Event>) {
     let color = level_color(ui, theme, n.level);
     let frame = Frame::window(ui.style()).inner_margin(Margin::same(design::PAD));
-    let shown = frame.show(ui, |ui| {
+    frame.show(ui, |ui| {
         let width = design::TOAST_WIDTH - 2.0 * f32::from(design::PAD);
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = design::UNIT;
         ui.horizontal_top(|ui| {
-            ui.scope(|ui| {
-                ui.set_width(width - design::ICON_BUTTON - design::UNIT);
+            // The title is centered on the close button's row, so a one-line title and its ×
+            // share a middle; a longer title wraps down from there.
+            let title = Vec2::new(
+                width - design::ICON_BUTTON - design::UNIT,
+                design::ICON_BUTTON,
+            );
+            ui.allocate_ui_with_layout(title, Layout::left_to_right(Align::Center), |ui| {
+                ui.set_width(title.x);
+                if let Some(glyph) = level_glyph(n.level) {
+                    ui.label(RichText::new(glyph).size(design::ICON).color(color));
+                }
                 ui.add(
                     Label::new(
                         RichText::new(&n.title)
@@ -116,6 +126,7 @@ pub(super) fn toast(ui: &mut Ui, theme: &Theme, n: &Notification, events: &mut V
                 Label::new(
                     RichText::new(body)
                         .size(design::SMALL)
+                        .line_height(Some(design::SMALL_LINE))
                         .color(theme.weak_text),
                 )
                 .wrap(),
@@ -153,10 +164,10 @@ pub(super) fn toast(ui: &mut Ui, theme: &Theme, n: &Notification, events: &mut V
             }
         }
         if !n.buttons.is_empty() {
+            ui.add_space(design::UNIT);
             buttons(ui, theme, n, events);
         }
     });
-    level_strip(ui, shown.response.rect, color);
 }
 
 /// The buttons of a toast, at its right: up to [`MAX_PRIMARY`] drawn, as many as fit on the
@@ -211,7 +222,6 @@ fn buttons(ui: &mut Ui, theme: &Theme, n: &Notification, events: &mut Vec<Event>
 /// the whole body in the tooltip.
 pub(super) fn history_row(ui: &mut Ui, theme: &Theme, n: &Notification) {
     let (rect, response) = design::list_row(ui, false);
-    level_strip(ui, rect, level_color(ui, theme, n.level));
     let first_line = n
         .body
         .as_deref()
@@ -220,6 +230,10 @@ pub(super) fn history_row(ui: &mut Ui, theme: &Theme, n: &Notification) {
     let job = design::row_text(
         ui,
         &[
+            (
+                level_glyph(n.level).unwrap_or_default(),
+                level_color(ui, theme, n.level),
+            ),
             (n.title.as_str(), theme.text),
             (first_line, theme.weak_text),
         ],

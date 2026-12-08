@@ -122,19 +122,28 @@ impl App {
         let mut stage_all = false;
         Popup::menu(&more).align(RectAlign::BOTTOM_END).show(|ui| {
             ui.set_min_width(design::MENU_WIDTH);
-            let commit_btn = ui.button("Commit");
+            let commit_btn = design::menu_item(ui, "Commit", String::new(), true);
             crate::shell::smoke::publish_button(ui.ctx(), "Commit", commit_btn.rect);
             if commit_btn.clicked() {
                 amend = false;
                 self.actions.push(Action::Commit);
             }
-            let stage_btn = ui.button("Stage All and Commit");
+            let stage_btn = design::menu_item(ui, "Stage All and Commit", String::new(), true);
             crate::shell::smoke::publish_button(ui.ctx(), "Stage All and Commit", stage_btn.rect);
             if stage_btn.clicked() {
                 stage_all = true;
             }
             ui.separator();
-            ui.checkbox(&mut amend, "Amend Last Commit");
+            if ui
+                .add(design::menu_entry(
+                    "Amend Last Commit",
+                    String::new(),
+                    amend,
+                ))
+                .clicked()
+            {
+                amend = !amend;
+            }
         });
         if amend != self.amend {
             self.amend = amend;

@@ -34,10 +34,12 @@ impl App {
                 self.theme.weak_text
             };
             if active {
-                // The marker VS Code draws beside the active view.
-                let marker =
-                    egui::Rect::from_min_size(rect.min, Vec2::new(design::MARK, rect.height()));
-                ui.painter().rect_filled(marker, 0.0, self.theme.accent);
+                // The active view sits on a quiet rounded fill; no colored edge.
+                ui.painter().rect_filled(
+                    rect.shrink(1.5 * design::UNIT),
+                    CornerRadius::same(design::RADIUS_LARGE),
+                    design::chosen_fill(ui),
+                );
             }
             ui.painter().text(
                 rect.center(),
@@ -52,24 +54,32 @@ impl App {
                 } else {
                     badge.to_string()
                 };
-                let galley = design::label_galley(
-                    ui,
-                    &text,
-                    design::BADGE,
-                    self.theme.on_accent(),
-                    f32::INFINITY,
+                // Three characters (`99+`) go a little smaller, so the badge stays compact.
+                let size = if text.len() > 2 {
+                    design::BADGE - 1.0
+                } else {
+                    design::BADGE
+                };
+                let galley =
+                    design::label_galley(ui, &text, size, self.theme.on_accent(), f32::INFINITY);
+                // On the upper right corner of the item's highlight, half out of it on both
+                // sides: clear of the icon, and a wider count grows to the left.
+                let frame = rect.shrink(1.5 * design::UNIT);
+                let out = 0.5 * design::UNIT;
+                let width = (galley.size().x + 2.0 * design::UNIT).max(design::BADGE_HEIGHT);
+                let pill = egui::Rect::from_min_size(
+                    egui::pos2(frame.right() + out - width, frame.top() - out),
+                    Vec2::new(width, design::BADGE_HEIGHT),
                 );
-                let center = rect.center() + Vec2::splat(design::RAIL_ICON / 2.0);
-                let width = (galley.size().x + 1.5 * design::UNIT).max(design::BADGE_HEIGHT);
-                let pill =
-                    egui::Rect::from_center_size(center, Vec2::new(width, design::BADGE_HEIGHT));
+                // A ring in the rail's color sets it apart from the highlight under it.
+                ui.painter().rect_filled(
+                    pill.expand(1.0),
+                    CornerRadius::same(design::PILL + 1),
+                    self.theme.panel,
+                );
                 ui.painter()
                     .rect_filled(pill, CornerRadius::same(design::PILL), self.theme.accent);
-                ui.painter().galley(
-                    pill.center() - galley.size() / 2.0,
-                    galley,
-                    self.theme.on_accent(),
-                );
+                design::paint_centered(ui, pill.center(), galley, self.theme.on_accent());
             }
             let shortcut_title = match view {
                 SideView::SourceControl => "View: Show Source Control",
@@ -247,13 +257,14 @@ impl App {
                 actions,
             );
             let unstaged: Vec<_> = self.status.unstaged().cloned().collect();
-            if ui
-                .add_enabled(
-                    !unstaged.is_empty(),
-                    egui::Button::new("Discard All Changes…"),
-                )
-                .on_disabled_hover_text("No unstaged changes to discard")
-                .clicked()
+            if design::menu_item(
+                ui,
+                "Discard All Changes…",
+                String::new(),
+                !unstaged.is_empty(),
+            )
+            .on_disabled_hover_text("No unstaged changes to discard")
+            .clicked()
             {
                 actions.push(Action::ConfirmDiscard(unstaged));
             }
@@ -322,7 +333,7 @@ impl App {
                     let link = egui::Button::new(
                         RichText::new(format!("Trust everything in {name}"))
                             .size(design::SMALL)
-                            .color(self.theme.accent),
+                            .color(self.theme.link),
                     )
                     .frame(false);
                     if ui

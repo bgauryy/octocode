@@ -10,7 +10,6 @@ use super::App;
 use super::actions::{Action, OnActive};
 use super::file_ops::Unsaved;
 use super::msg::Msg;
-use super::settings::CONFIG_TEMPLATE;
 
 #[expect(
     clippy::large_enum_variant,
@@ -33,6 +32,8 @@ pub enum Tab {
     },
     /// Full-canvas Welcome home screen (`--welcome`, empty launch, or `File: Close Folder`).
     Welcome,
+    Settings(Box<super::settings::SettingsEditor>),
+    Chat,
 }
 
 impl Tab {
@@ -46,6 +47,8 @@ impl Tab {
             | Self::Output { .. }
             | Self::Commit(_)
             | Self::MultiReview(_)
+            | Self::Chat
+            | Self::Settings(_)
             | Self::Welcome => None,
         }
     }
@@ -155,6 +158,8 @@ impl App {
                 | Tab::Web(_)
                 | Tab::Commit(_)
                 | Tab::MultiReview(_)
+                | Tab::Chat
+                | Tab::Settings(_)
                 | Tab::Welcome => {}
             }
             if activate {
@@ -175,16 +180,6 @@ impl App {
             line,
             activate,
         });
-    }
-
-    pub(super) fn open_settings(&mut self) {
-        let path = self.config_file.path().to_owned();
-        if !path.exists()
-            && let Err(err) = std::fs::write(&path, CONFIG_TEMPLATE)
-        {
-            return self.notify(format!("could not create {}: {err}", path.display()), true);
-        }
-        self.open_file_at(&path, None, true);
     }
 
     /// Points the tabs of a renamed file, or of the files in a renamed folder, at the new
@@ -211,6 +206,8 @@ impl App {
                 | Tab::Output { .. }
                 | Tab::Commit(_)
                 | Tab::MultiReview(_)
+                | Tab::Chat
+                | Tab::Settings(_)
                 | Tab::Welcome => {}
             }
         }
@@ -322,6 +319,9 @@ impl App {
             self.selected = None;
             self.diff = None;
             self.watch_selected();
+        }
+        if matches!(&self.tabs[index], Tab::Settings(editor) if editor.return_focus_to_chat) {
+            self.agent.acp.focus_input = true;
         }
         if let Tab::Editor(editor) = self.tabs.remove(index) {
             let closed_path = editor.path.clone();

@@ -328,6 +328,9 @@ pub const COMMANDS: &[Command] = &[
         shell_first(COMMAND, Key::Comma),
         || Action::OpenSettings,
     ),
+    command("Preferences: Open Settings (TOML)", None, || {
+        Action::OpenSettingsToml
+    }),
     command("Preferences: Color Theme", None, || {
         Action::Open(OverlayKind::Themes)
     }),
@@ -346,6 +349,12 @@ pub const COMMANDS: &[Command] = &[
         keys(COMMAND, Key::Num0),
         || Action::Zoom(0),
     ),
+    command("Agent: Open Chat as Editor", None, || {
+        Action::OpenChatEditor
+    }),
+    command("Agent: Move Chat to Right Panel", None, || {
+        Action::MoveChatToPanel
+    }),
     welcome("Agent: Open", shell_first(COMMAND, Key::L), || {
         Action::OpenAgent
     }),

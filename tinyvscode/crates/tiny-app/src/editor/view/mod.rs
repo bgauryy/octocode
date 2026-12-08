@@ -10,7 +10,6 @@ mod tests;
 mod text_area;
 pub(crate) mod windowed_edit;
 
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use eframe::egui::text::LayoutJob;
@@ -44,6 +43,7 @@ type StickyCache = ((u64, usize), Arc<Vec<crate::editor::sticky::StickyHeader>>)
 #[derive(Default)]
 pub struct Cache {
     galley: Option<Box<(Key, Arc<Galley>)>>,
+    galley_contains_source: bool,
     row_lines: Vec<Option<u32>>,
     /// Cached per-line start [`State`] + line byte offsets for viewport-windowed syntax coloring.
     line_index: Option<Box<LineIndex>>,
@@ -101,9 +101,7 @@ impl PartialEq for LanguageId {
 }
 
 pub(crate) fn hash_str(text: &str) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
+    egui::epaint::util::hash(text)
 }
 
 impl Cache {
@@ -143,6 +141,14 @@ impl Cache {
             .map_or((&[], &[]), |(_, _, st, ss)| (st.as_slice(), ss.as_slice()))
     }
 
+    fn layout_text_hash(&self, text: &str) -> u64 {
+        // The galley already owns an immutable copy. Comparing bytes also detects in-place edits.
+        self.galley
+            .as_deref()
+            .filter(|(_, galley)| self.galley_contains_source && galley.text() == text)
+            .map_or_else(|| hash_str(text), |(key, _)| key.text)
+    }
+
     fn galley(
         &mut self,
         ui: &Ui,
@@ -152,7 +158,7 @@ impl Cache {
         colors: CodeColors,
         wrap: f32,
     ) -> Arc<Galley> {
-        let text_hash = hash_str(text);
+        let text_hash = self.layout_text_hash(text);
         let row = design::code_row(ui, font).height;
         let (line_starts_len, window) = {
             let (starts, _) = self.ensure_line_index(text, text_hash, language);
@@ -248,9 +254,10 @@ impl Cache {
             section.format.valign = egui::Align::Center;
         }
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        self.galley_contains_source = galley.text() == text;
         self.text_hash = key.text;
         self.layouts += 1;
-        self.row_lines = row_lines(&galley);
+        self.row_lines = decor::row_lines(&galley);
         self.galley = Some(Box::new((key, Arc::clone(&galley))));
         galley
     }
@@ -286,23 +293,6 @@ impl Cache {
             }
         }
     }
-}
-
-fn row_lines(galley: &Galley) -> Vec<Option<u32>> {
-    let mut line = 0u32;
-    let mut starts = true;
-    galley
-        .rows
-        .iter()
-        .map(|row| {
-            let this = starts.then(|| {
-                line += 1;
-                line
-            });
-            starts = row.ends_with_newline;
-            this
-        })
-        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

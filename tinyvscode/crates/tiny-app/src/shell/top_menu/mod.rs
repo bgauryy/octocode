@@ -81,7 +81,7 @@ impl App {
         Popup::menu(&btn).show(|ui| {
             ui.set_min_width(design::MENU_WIDTH + 20.0);
             for section in TOP_MENUS {
-                ui.menu_button(section, |ui| {
+                design::submenu(ui, section, |ui| {
                     ui.set_min_width(design::MENU_WIDTH + 40.0);
                     self.populate_top_menu_section(ui, section);
                 });

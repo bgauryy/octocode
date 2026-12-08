@@ -56,7 +56,47 @@ release binary, all **398 workspace unit/integration tests** plus **2 real langu
 (`gopls`, `rust-analyzer`) passed (`400/400`, 0 failures), `cargo clippy --workspace --all-targets -- -D warnings`
 reported 0 warnings, and `scripts/check-structure.sh` passed.
 
-## Idle workspace
+## Idle workspace (December 8, 2026 — VS Code 1.149.0 vs tinyeditor `33afd2e2`)
+
+Measured on macOS arm64 (`Darwin 25.6.0`, 14 CPUs, `normal` memory pressure) against `tinyeditor`
+(`10,132,336` bytes / `9.66 MiB`, SHA-256 `33afd2e26339ef6b7bc223dda1c49b29f3316467b6729a723ea42e607f45874c`)
+and `/Applications/Visual Studio Code.app` (`1.149.0`, commit `fd90a6deb021003d28f232fd2199a70348aa3d28`,
+`1.54 GiB` bundle on disk). Each round opened the same Git workspace (`500` Rust/TypeScript files,
+`2,000` gitignored files in `venv/` and `node_modules/`, a `100,000`-line `4.4 MiB` `src/big.rs`, and a
+`16,388`-byte single-line `wide.log`) with a fresh isolated profile. Both **macOS physical footprint**
+(`top` MEM / `vmmap` — no shared-library double-counting) and **summed process-tree RSS** were recorded:
+
+| Configuration | Rounds | Median physical footprint | Median summed tree RSS | Processes / Threads / Open FDs | `vmmap` runtime heap (`DefaultMalloc` vs V8 + PartitionAlloc) |
+|---|---:|---:|---:|---:|---|
+| `tinyeditor --headless` | 3 | **2.67 MiB** (`2.61 / 2.67 / 2.70`) | **11.61 MiB** (`11.55 / 11.61 / 11.64`) | `1` / `2` / `8` | `320 KiB` dirty `malloc`; `0` V8 / GPU |
+| `tinyeditor` GUI + PTY shell | 3 | **158.09 MiB** (`157.42 / 159.72 / 158.09`) | **155.22 MiB** (`150.05 / 156.63 / 155.22`) | `7` / `48` / `205` | `18.4 MiB` live Rust `malloc` (`89.9 MiB` Metal `IOSurface` + `IOAccelerator`) |
+| VS Code 1.149.0 (`chat.disableAIFeatures: true`) | 3 | **783.09 MiB** (`783.09 / 780.13 / 821.05`) | **1,420.08 MiB** (`1,420.08 / 1,390.75 / 1,459.20`) | `7` / `153` / `427` | Renderer alone: `194.6 MiB` V8 (`Tag 255`) + `173.5 MiB` PartitionAlloc (`Tag 253`) |
+| VS Code 1.149.0 (default AI, `--disable-extensions`) | 2 | **1,225.28 MiB** (`1,214.34 / 1,236.22`) | **1,980.56 MiB** (`1,976.17 / 1,984.95`) | `10` / `221` / `567` | Adds `copilot-runtime` + extra `Code Helper` workers |
+
+Alternating workload runs (`compare-runs.mjs --rounds 5 --warmup 1`):
+- **Cold CLI dispatch (`code --version` vs `tinyeditor --keys`):** `109.41 ms` vs **`21.61 ms`** wall (`-80.3%`, `verdict: lower`) and `83 ms` vs **`5 ms`** CPU (`-94.0%`, `verdict: lower`).
+- **100,000-file search (`50k` tracked + `50k` ignored `venv/`):** `50/50` matches in every round; `1,081.37 ms` (`rg`) vs `1,183.36 ms` (`tinyeditor --mcp` over JSON-RPC + socket, `verdict: within-spread`).
+- **2,000-file rewrite burst (`400` tracked + `1,600` ignored, `8.2 s` window):** **`40 ms`** tree CPU in `tinyeditor` GUI vs **`240 ms`** in VS Code 1.149.0 with AI off (`6.0×` lower).
+- **Tail-line MCP edit scaling (`1k`, `10k`, `50k`, `100k` lines):** `40.90 → 67.05 → 67.24 → 65.49 ms` median (`exponent = 0.10`, `nearestPower = 0`).
+- **24-cycle `--headless` retention (`search` + `100k`-line `read` + `wasm_eval`):** `16.27 MiB` (`c1`) → `17.64 MiB` (`c10`) → **`17.66 MiB` flat across `c15..c24`** (`latePerCycle = 0.002 MiB/cycle`).
+
+### Terminal scaling, 800k-line ANSI flood & heavy process load (December 8, 2026)
+
+Measured with an isolated `ZDOTDIR` (`/bin/zsh -f -i` on real `/dev/ttys*` PTYs) across `tinyeditor` GUI +
+`--pty-daemon` and VS Code `1.149.0` (`chat.disableAIFeatures: true`, `--disable-extensions`) + `pty-host`:
+
+| Terminal / process workload | `tinyeditor` GUI + `--pty-daemon` | VS Code 1.149.0 (AI off) + `pty-host` | Ratio / delta |
+|---|---:|---:|---|
+| `1` live interactive `/bin/zsh` PTY (footprint / RSS / FDs) | **149.38 MiB** / **135.73 MiB** / `79` (`0.0%` CPU) | 1,125.99 MiB / 1,546.94 MiB / `495` (`17.6%` CPU) | **7.54×** lower footprint (**11.40×** lower RSS) |
+| `5` live interactive `/bin/zsh` PTYs (footprint / RSS / FDs) | **136.33 MiB** / **149.30 MiB** / `171` (`0.0%` CPU) | 1,113.20 MiB / 1,601.47 MiB / `540` (`11.1%` CPU) | **8.17×** lower footprint (**10.73×** lower RSS) |
+| `10` live interactive `/bin/zsh` PTYs (footprint / RSS / FDs) | **146.22 MiB** / **161.03 MiB** / `286` (`0.0%` CPU) | 1,197.44 MiB / 1,652.56 MiB / `603` (`12.2%` CPU) | **8.19×** lower footprint (**10.26×** lower RSS) |
+| `20` live interactive `/bin/zsh` PTYs (footprint / RSS / FDs) | **172.59 MiB** / **196.45 MiB** / `516` (`0.0%` CPU) | 1,439.95 MiB / 1,800.38 MiB / `725` (`13.6%` CPU) | **8.34×** lower footprint (**+1.22** vs **+16.52 MiB/PTY**) |
+| `8 × 100,000`-line (`81.63 MiB`) 24-bit ANSI RGB + Unicode flood | **2,307.5 ms** (`346,696` lines/s, `7,300 ms` CPU, **156.41 MiB** settled RSS) | 3,310.1 ms (`241,685` lines/s, `9,420 ms` CPU, 2,595.83 MiB settled RSS) | **1.43×** faster drain; **+22.1 MiB** vs **+942.8 MiB** retained RSS |
+| `64` concurrent ticking child workers across `8` PTYs | **449.25 MiB** footprint / `123` threads / **4.3% CPU** | 1,499.00 MiB footprint / `268` threads / 73.1% CPU | **3.34×** lower footprint; **17.0×** lower CPU |
+| `1,600` rapid fork+exec spawns across `8` PTYs | `2,501.4 ms` (`640/s`), **550 ms** editor+PTY CPU, `0` zombies | `2,376.8 ms` (`673/s`), 1,420 ms editor+PTY CPU, `0` zombies | **2.58×** lower editor+PTY CPU; **`0/5` grandchild survivors** on `TAG_KILL` |
+| Keystroke-to-frame under `54,382`-chunk PTY flood + `200`-file search | **5.71 ms median**, **13.45 ms p95**, **15.08 ms slowest** (`50` keys) | — | Every frame inside `16.67 ms` (60 Hz) budget |
+
+## Idle workspace (December 7 baseline)
 
 Both editors opened the same local Git folder. It contained 400 source fixtures, 1,600 ignored files under
 `venv/`, and a long text file. Each launch used a fresh profile. VS Code launched with user extensions

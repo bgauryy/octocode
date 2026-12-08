@@ -241,23 +241,11 @@ impl App {
     }
 
     /// Spawns `[agent] command` in a daemon-backed PTY tab with `TINYEDITOR_SOCKET` set.
-    pub(crate) fn spawn_agent_terminal(&mut self, command: &str) -> Option<u64> {
+    pub(crate) fn spawn_agent_terminal(&mut self, prog: String, words: Vec<String>) -> Option<u64> {
         if self.workspace_spec.is_empty() {
             self.notify("Open a folder first to run a coding agent", true);
             return None;
         }
-        let mut words = match tiny_lsp::split_command(command) {
-            Ok(w) if !w.is_empty() => w,
-            Ok(_) => {
-                self.notify("`[agent] command` is empty", true);
-                return None;
-            }
-            Err(err) => {
-                self.fail(err);
-                return None;
-            }
-        };
-        let prog = words.remove(0);
         let label = prog
             .rsplit('/')
             .next()

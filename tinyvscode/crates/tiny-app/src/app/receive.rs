@@ -180,7 +180,7 @@ impl App {
             Msg::FileUndone(op, result) => self.file_undone(op, result),
             Msg::Plugins(plugins, errors) => self.on_plugins(plugins, &errors),
             Msg::Agent(request) => crate::agent::handle(self, request),
-            Msg::Acp(event) => self.on_acp_event(event),
+            Msg::Acp(generation, event) => self.route_acp_event(generation, event),
             Msg::AgentChangeset(work) => self.on_changeset_work(*work),
             Msg::Replaced(tally) => self.on_replaced(tally),
             msg @ (Msg::PickedPath { .. }

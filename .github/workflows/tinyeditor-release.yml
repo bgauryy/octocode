@@ -1,0 +1,135 @@
+# Publish tinyeditor from the octocode monorepo.
+# Tags: tinyeditor-v* (must match tinyvscode workspace.package.version, for example tinyeditor-v0.1.0).
+# A standalone tinyeditor repository uses tinyvscode/.github/workflows/release.yml on tags v*.
+name: tinyeditor release
+
+on:
+  push:
+    tags:
+      - "tinyeditor-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    working-directory: tinyvscode
+
+jobs:
+  macos:
+    name: macOS ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            asset: Tinyeditor-aarch64-apple-darwin.dmg
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: Tinyeditor-x86_64-apple-darwin.dmg
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.target }}
+      - name: Check the tag matches Cargo.toml
+        run: scripts/check-release.sh
+      - name: Bundle
+        env:
+          CI: "true"
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          APPLE_NOTARIZATION_KEY: ${{ secrets.APPLE_NOTARIZATION_KEY }}
+          APPLE_NOTARIZATION_KEY_ID: ${{ secrets.APPLE_NOTARIZATION_KEY_ID }}
+          APPLE_NOTARIZATION_ISSUER_ID: ${{ secrets.APPLE_NOTARIZATION_ISSUER_ID }}
+        run: scripts/bundle-mac ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: tinyvscode/dist/${{ matrix.asset }}
+
+  linux:
+    name: Linux ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            asset: tinyeditor-x86_64-unknown-linux-gnu.tar.gz
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: tinyeditor-aarch64-unknown-linux-gnu.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install OpenGL, Wayland, and X11 headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libegl1-mesa-dev libgl1-mesa-dev
+      - name: Check the tag matches Cargo.toml
+        run: scripts/check-release.sh
+      - name: Bundle
+        env:
+          CI: "true"
+        run: scripts/bundle-linux ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: tinyvscode/dist/${{ matrix.asset }}
+
+  windows:
+    name: Windows ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            asset: tinyeditor-x86_64-pc-windows-msvc.zip
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            asset: tinyeditor-aarch64-pc-windows-msvc.zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.target }}
+      - name: Bundle
+        shell: pwsh
+        env:
+          CI: "true"
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+        run: scripts/bundle-windows.ps1 -Target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: tinyvscode/dist/${{ matrix.asset }}
+
+  publish:
+    name: GitHub Release
+    needs: [macos, linux, windows]
+    if: startsWith(github.ref, 'refs/tags/tinyeditor-v')
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: "."
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "tinyeditor ${GITHUB_REF_NAME}" \
+            --notes "Install steps are in tinyvscode/docs/RELEASING.md at this tag. Windows files are tinyeditor-x86_64-pc-windows-msvc.zip and tinyeditor-aarch64-pc-windows-msvc.zip. macOS files are Tinyeditor-aarch64-apple-darwin.dmg and Tinyeditor-x86_64-apple-darwin.dmg. Linux files are tinyeditor-x86_64-unknown-linux-gnu.tar.gz and tinyeditor-aarch64-unknown-linux-gnu.tar.gz."

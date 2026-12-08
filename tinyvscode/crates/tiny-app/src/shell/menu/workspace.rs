@@ -104,7 +104,7 @@ pub(super) fn workspace_root(env: &Env, path: &Path, can_remove: bool) -> Vec<It
     );
     list.push(
         Item::new(
-            Section::Window,
+            Section::Reveal,
             "Reveal in Finder",
             Action::Reveal(path.to_owned()),
         )

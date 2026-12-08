@@ -28,10 +28,14 @@ impl TermView {
         let bar = find_bar_rect(outer);
         let visuals = ui.visuals().clone();
         let painter = ui.painter_at(bar.expand(2.0));
-        painter.rect_filled(bar, CornerRadius::same(6), visuals.panel_fill);
+        painter.rect_filled(
+            bar,
+            CornerRadius::same(design::RADIUS_LARGE),
+            visuals.panel_fill,
+        );
         painter.rect_stroke(
             bar,
-            CornerRadius::same(6),
+            CornerRadius::same(design::RADIUS_LARGE),
             Stroke::new(1.0, design::line_color(ui)),
             egui::StrokeKind::Inside,
         );

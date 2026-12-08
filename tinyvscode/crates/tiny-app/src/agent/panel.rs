@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align, Color32, Layout, Popup, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2,
+    self, Align, Color32, Layout, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2,
 };
 use tiny_agent::event::{AgentEvent, Outcome};
 use tiny_git::DiffKind;
@@ -12,62 +12,48 @@ use tiny_git::DiffKind;
 use super::acp::AgentTab;
 use crate::app::{Action, App, Msg, Selected};
 use crate::look::design::{self, IconButton};
-use crate::look::icons;
+use crate::look::{file_icons, icons};
 use crate::scm::diff::multi_buffer::{MultiBufferReview, MultiReviewAction};
 use crate::shell::smoke::publish_button;
 
 impl App {
-    pub(crate) fn agent_panel_toolbar_buttons(
-        &mut self,
-        ui: &mut Ui,
-        new_session: &mut bool,
-        load_sid: &mut Option<String>,
-    ) {
+    pub(crate) fn agent_panel_toolbar_buttons(&mut self, ui: &mut Ui, tab: AgentTab, width: f32) {
         self.drain_worktree_acp_events();
-        if self.agent.tab == AgentTab::Activity && !self.agent.activity.is_empty() {
-            let clear = ui.add(IconButton::new(icons::DISCARD, "Clear activity"));
-            if clear.clicked() {
+        let settings = if tab == AgentTab::Chat {
+            ui.scope(|ui| {
+                ui.spacing_mut().combo_width = 0.0;
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                let inactive = &mut ui.visuals_mut().widgets.inactive;
+                inactive.bg_fill = Color32::TRANSPARENT;
+                inactive.weak_bg_fill = Color32::TRANSPARENT;
+                inactive.bg_stroke = egui::Stroke::NONE;
+                self.profile_picker(ui);
+            });
+            self.session_controls(ui, width);
+            let settings = ui.add(IconButton::new(file_icons::CONFIG, "Configure this agent"));
+            settings.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "Agent settings")
+            });
+            publish_button(ui.ctx(), "Agent settings", settings.rect);
+            settings
+        } else {
+            if !self.agent.activity.is_empty()
+                && ui
+                    .add(IconButton::new(icons::DISCARD, "Clear activity"))
+                    .clicked()
+            {
                 self.agent.activity.clear();
             }
-        }
-        let slot = self.agent.acp.clamp_active_slot();
-        let has_client = if slot == 0 {
-            self.agent.acp.client.is_some()
-        } else {
-            self.agent.acp.worktree_slots[slot - 1].client.is_some()
+            self.profile_picker(ui);
+            ui.small_button("Settings…")
+                .on_hover_text("Configure this agent")
         };
-        if self.agent.tab == AgentTab::Chat && has_client {
-            let (sessions, active_sid) = if slot == 0 {
-                (
-                    self.agent.acp.sessions.clone(),
-                    self.agent.acp.session_id.clone(),
-                )
-            } else {
-                let wt = &self.agent.acp.worktree_slots[slot - 1];
-                (wt.sessions.clone(), wt.session_id.clone())
-            };
-            let more = ui.add(IconButton::new(icons::MORE, "ACP sessions"));
-            publish_button(ui.ctx(), "ACP sessions", more.rect);
-            Popup::menu(&more).show(|ui| {
-                ui.set_min_width(design::MENU_WIDTH);
-                if ui.button("New Session").clicked() {
-                    *new_session = true;
-                }
-                if !sessions.is_empty() {
-                    ui.separator();
-                    for summary in &sessions {
-                        let active = active_sid.as_deref() == Some(summary.id.as_str());
-                        let label = if active {
-                            format!("{} {}", icons::CHECK, summary.title)
-                        } else {
-                            summary.title.clone()
-                        };
-                        if ui.button(label).clicked() {
-                            *load_sid = Some(summary.id.clone());
-                        }
-                    }
-                }
-            });
+        if settings.clicked() {
+            self.actions.push(
+                self.current_profile_name()
+                    .map(str::to_owned)
+                    .map_or(Action::OpenSettings, Action::ProfileSettings),
+            );
         }
     }
 

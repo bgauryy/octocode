@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Build a Linux tar.gz for one target: binary, desktop file, and licenses.
+#
+# Usage: scripts/bundle-linux [x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu]
+#
+# Writes dist/tinyeditor-<target>.tar.gz (override the directory with TINYEDITOR_DIST).
+# TINYEDITOR_BIN skips cargo and packages that file instead.
+set -euo pipefail
+
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+# shellcheck source=release-lib.sh
+source "$ROOT/scripts/release-lib.sh"
+
+target="${1:-}"
+if [ -z "$target" ]; then
+  case "$(uname -m)" in
+    x86_64) target="x86_64-unknown-linux-gnu" ;;
+    aarch64 | arm64) target="aarch64-unknown-linux-gnu" ;;
+    *)
+      printf 'Pass x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu.\n' >&2
+      exit 1
+      ;;
+  esac
+fi
+
+artifact=$(release_artifact_name "$target")
+case "$artifact" in
+  *.tar.gz) ;;
+  *)
+    printf 'scripts/bundle-linux does not build %s.\n' "$target" >&2
+    exit 1
+    ;;
+esac
+
+release_build "$ROOT" "$target"
+bin=$(release_built_bin "$ROOT" "$target")
+[ -f "$bin" ] || {
+  printf 'Binary missing: %s\n' "$bin" >&2
+  exit 1
+}
+
+dist="${TINYEDITOR_DIST:-$ROOT/dist}"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+root_dir="$stage/tinyeditor"
+mkdir -p "$root_dir/bin" "$root_dir/share/applications"
+cp "$bin" "$root_dir/bin/tinyeditor"
+chmod +x "$root_dir/bin/tinyeditor"
+cp "$ROOT/scripts/linux/tinyeditor.desktop" "$root_dir/share/applications/tinyeditor.desktop"
+release_stage_licenses "$root_dir/share/licenses/tinyeditor" "$ROOT"
+
+mkdir -p "$dist"
+archive="$dist/$artifact"
+rm -f "$archive"
+tar -C "$stage" -czf "$archive" tinyeditor
+printf '%s\n' "$archive"

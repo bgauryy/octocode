@@ -2,16 +2,29 @@
 //! and the answers to their tool calls against this window.
 
 mod acp;
+mod acp_auth;
 mod bridge;
 pub(crate) mod changeset;
+mod composer;
+mod empty_chat;
+mod context_files;
+pub(crate) mod connect_cli;
+mod connect_cli_stdio;
+pub(crate) mod connections;
 mod fs_access;
 mod listen;
 pub(crate) mod locks;
+pub(crate) mod login;
 pub(crate) mod lsp_tools;
+pub(crate) mod manage_cli;
+mod mcp_relay;
 pub(crate) mod panel;
 mod panel_chat;
+mod remote_mcp;
 pub(crate) mod revert;
 pub(crate) mod roots;
+mod sessions_view;
+mod transcript;
 mod ui;
 
 use std::collections::HashMap;
@@ -29,7 +42,7 @@ use tiny_agent::window::{DiagnosticsQuery, Edit, LspQuery, Notice};
 
 use crate::app::Msg;
 
-pub(crate) use acp::{AcpPhase, AcpSession, AgentTab};
+pub(crate) use acp::{AcpPhase, AcpSession, AgentTab, ChatEntry};
 use bridge::Bridge;
 use changeset::ChangesetTracker;
 use listen::ListenerHandle;
@@ -181,6 +194,7 @@ pub(crate) struct Agent {
     pub(crate) tab: AgentTab,
     pub(crate) terminal_id: Option<u64>,
     pub(crate) acp: AcpSession,
+    pub(crate) connections: connections::Connections,
 }
 
 impl Agent {
@@ -221,6 +235,7 @@ impl Agent {
             tab: AgentTab::default(),
             terminal_id: None,
             acp: AcpSession::default(),
+            connections: connections::Connections::default(),
         })
     }
 

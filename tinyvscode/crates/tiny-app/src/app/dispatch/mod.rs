@@ -90,7 +90,14 @@ impl App {
             Action::TriggerSuggest => self.trigger_suggest(),
             Action::ShowProblems => self.show_problems(),
             Action::OpenBrowser(address) => self.open_browser(&address),
-            Action::OpenSettings => self.open_settings(),
+            Action::OpenSettings => self.open_settings(None),
+            Action::OpenSettingsToml => self.open_settings_toml(),
+            Action::ProfileSettings(id) => self.open_settings(Some(id)),
+            Action::ConnectSavedProfile {
+                id,
+                revision,
+                login,
+            } => self.connect_saved_profile(id, &revision, login),
             Action::Save => {
                 self.save_tab(self.active_tab, true);
             }
@@ -144,6 +151,8 @@ impl App {
             Action::ToggleTerminalList => self.show_terminal_list = !self.show_terminal_list,
             Action::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
             Action::OpenAgent => self.open_agent(),
+            Action::OpenChatEditor => self.place_chat_in_editor(),
+            Action::MoveChatToPanel => self.place_chat_in_panel(),
             Action::ToggleAgentPanel => self.toggle_right_panel(),
             Action::Refresh => self.refresh(),
             Action::Trust(folder) => self.trust(&folder),

@@ -14,6 +14,8 @@ pub struct AcpCapabilities {
     pub agent_version: Option<String>,
     pub can_load_session: bool,
     pub can_list_sessions: bool,
+    /// Provider-owned authentication methods (wire ID and display name).
+    pub auth_methods: Vec<(String, String)>,
 }
 
 /// Summary of an earlier session returned by `session/list`.
@@ -46,6 +48,8 @@ pub struct ToolUpdate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcpEvent {
     Initialized(AcpCapabilities),
+    AuthenticationRequired(String),
+    Authenticated,
     SessionReady {
         session_id: String,
     },
@@ -120,6 +124,18 @@ pub(super) fn parse_capabilities(result: &Value) -> AcpCapabilities {
         agent_version,
         can_load_session,
         can_list_sessions,
+        auth_methods: result["authMethods"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|method| {
+                let id = method["id"].as_str().filter(|id| !id.is_empty())?;
+                Some((
+                    id.to_owned(),
+                    method["name"].as_str().unwrap_or(id).to_owned(),
+                ))
+            })
+            .collect(),
     }
 }
 
@@ -202,7 +218,7 @@ fn parse_tool_update(update: &Value, root: &Path) -> Option<ToolUpdate> {
         .or_else(|| update.get("kind"))
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .unwrap_or("tool")
+        .unwrap_or_default()
         .to_owned();
     let status = update
         .get("status")

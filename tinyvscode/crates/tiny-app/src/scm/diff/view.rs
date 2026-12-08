@@ -131,16 +131,10 @@ fn toolbar(
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = design::UNIT / 2.0;
                 // Right to left: Split, then Unified.
-                if ui
-                    .add(IconButton::toggle("Split", "Side by side", *split))
-                    .clicked()
-                {
+                if design::segment(ui, "Split", "Side by side", *split).clicked() {
                     *split = true;
                 }
-                if ui
-                    .add(IconButton::toggle("Unified", "One column", !*split))
-                    .clicked()
-                {
+                if design::segment(ui, "Unified", "One column", !*split).clicked() {
                     *split = false;
                 }
             });

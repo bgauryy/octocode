@@ -221,7 +221,7 @@ impl App {
             );
             super::menu_command(
                 ui,
-                "Preferences: Open Settings",
+                "Preferences: Open Settings (TOML)",
                 "Configure [lsp] in Settings…",
                 true,
                 &mut actions,

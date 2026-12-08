@@ -31,7 +31,12 @@ impl App {
                 path: selected.change.path.clone(),
                 staged: selected.kind == DiffKind::Staged,
             }),
-            Tab::Output { .. } | Tab::Commit(_) | Tab::MultiReview(_) | Tab::Welcome => None,
+            Tab::Output { .. }
+            | Tab::Commit(_)
+            | Tab::MultiReview(_)
+            | Tab::Chat
+            | Tab::Settings(_)
+            | Tab::Welcome => None,
         };
         let tabs: Vec<SessionTab> = self.tabs.iter().filter_map(tab).collect();
         let active = self.tabs.get(self.active_tab).and_then(tab);

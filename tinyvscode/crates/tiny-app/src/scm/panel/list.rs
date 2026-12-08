@@ -209,7 +209,7 @@ impl App {
             text.append(
                 &format!("{} ", icons::UNSAVED),
                 0.0,
-                TextFormat::simple(body.clone(), self.theme.accent),
+                TextFormat::simple(body.clone(), self.theme.link),
             );
         }
         let mut name_format = TextFormat::simple(body, self.theme.text);
@@ -269,6 +269,7 @@ impl App {
                 TextFormat::simple(FontId::monospace(design::SMALL), self.theme.accent),
             );
         }
+        let mut subject_gap = 0.0;
         if let Some(first_ref) = commit
             .refs
             .split(',')
@@ -276,15 +277,22 @@ impl App {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            text.append(
-                &format!("[{first_ref}] "),
-                0.0,
-                TextFormat::simple(FontId::monospace(design::SMALL), self.theme.accent),
-            );
+            // The branch or tag as a tinted chip in the row's own font, as VS Code's graph
+            // labels its refs: `HEAD -> main` reads as `main`, `tag: v1` as `v1`.
+            let name = first_ref
+                .strip_prefix("HEAD -> ")
+                .or_else(|| first_ref.strip_prefix("tag: "))
+                .unwrap_or(first_ref);
+            let chip = TextFormat {
+                background: crate::look::theme::mix(self.theme.panel, self.theme.accent, 0.16),
+                ..TextFormat::simple(FontId::proportional(design::SMALL), self.theme.text)
+            };
+            text.append(&format!("\u{2009}{name}\u{2009}"), 0.0, chip);
+            subject_gap = 1.5 * design::UNIT;
         }
         text.append(
             &commit.subject,
-            0.0,
+            subject_gap,
             TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), self.theme.text),
         );
         text.append(

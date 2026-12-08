@@ -1,0 +1,304 @@
+//! Editable drafts. Selecting a row only copies metadata into memory.
+use egui::Ui;
+use tiny_config::{AgentKind, AgentProfile, ApiWire, AuthKind, McpServerSpec};
+
+use super::fields::{api, cli, server_form};
+use super::operations::Change;
+
+pub(super) enum Form {
+    Profile {
+        id: String,
+        existing: bool,
+        spec: AgentProfile,
+        default: bool,
+        args: String,
+        models: String,
+        remove: bool,
+    },
+    Server {
+        id: String,
+        existing: bool,
+        spec: McpServerSpec,
+        args: String,
+        remove: bool,
+    },
+    ServerEnv {
+        id: String,
+        destination: String,
+        variable: String,
+        existing: bool,
+        secret: Option<String>,
+        remove: bool,
+    },
+    Credential {
+        id: String,
+        server: bool,
+        auth: AuthKind,
+        destination: String,
+        binding: String,
+        secret: Option<String>,
+        remove: bool,
+    },
+}
+
+pub(super) fn new_profile(api: bool) -> AgentProfile {
+    AgentProfile {
+        kind: if api {
+            AgentKind::Api
+        } else {
+            AgentKind::Terminal
+        },
+        wire: api.then_some(ApiWire::OpenAiChat),
+        auth: if api {
+            AuthKind::Keychain
+        } else {
+            AuthKind::External
+        },
+        ..Default::default()
+    }
+}
+
+impl Form {
+    pub(super) fn profile(id: String, spec: AgentProfile, existing: bool, default: bool) -> Self {
+        let args = spec.args.join("\n");
+        let models = spec.models.join("\n");
+        Self::Profile {
+            id,
+            existing,
+            spec,
+            default,
+            args,
+            models,
+            remove: false,
+        }
+    }
+
+    pub(super) fn server(id: String, spec: McpServerSpec, existing: bool) -> Self {
+        let args = spec.args.join("\n");
+        Self::Server {
+            id,
+            existing,
+            spec,
+            args,
+            remove: false,
+        }
+    }
+
+    pub(super) fn credential(
+        id: &str,
+        server: bool,
+        auth: AuthKind,
+        destination: &str,
+        binding: Option<&str>,
+    ) -> Self {
+        Self::Credential {
+            id: id.into(),
+            server,
+            auth,
+            destination: destination.into(),
+            binding: binding.unwrap_or("Unbound").into(),
+            secret: None,
+            remove: false,
+        }
+    }
+
+    pub(super) fn connect_button(
+        &self,
+        ui: &mut Ui,
+        config: &tiny_config::Config,
+        restricted: bool,
+    ) -> Option<crate::app::Action> {
+        let Self::Profile {
+            id,
+            existing: true,
+            spec,
+            args,
+            models,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if spec.kind == AgentKind::Api {
+            return None;
+        }
+        let saved = config.agent.profiles.get(id)?;
+        let current = spec == saved
+            && args.lines().eq(saved.args.iter().map(String::as_str))
+            && models.lines().eq(saved.models.iter().map(String::as_str));
+        let boot = if saved.kind == AgentKind::Terminal {
+            "Open vendor terminal"
+        } else {
+            "Connect agent"
+        };
+        let connect = ui
+            .add_enabled(current && !restricted, egui::Button::new(boot))
+            .clicked();
+        let login = crate::agent::login::arguments(saved).is_some_and(|argv| {
+            let program = saved.program.as_deref().unwrap_or_default();
+            ui.add_enabled(current && !restricted, egui::Button::new("Sign in…"))
+                .on_hover_text(format!("{program} {}", argv.join(" ")))
+                .clicked()
+        });
+        (login || connect).then(|| crate::app::Action::ConnectSavedProfile {
+            id: id.clone(),
+            revision: crate::agent::connections::revision(saved),
+            login,
+        })
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        restricted: bool,
+        config: &tiny_config::Config,
+    ) -> Option<Change> {
+        match self {
+            Self::Profile {
+                id,
+                existing,
+                spec,
+                default,
+                args,
+                models,
+                remove,
+            } => {
+                name(ui, id, *existing);
+                if spec.kind == AgentKind::Api {
+                    api(ui, spec, models);
+                    spec.models = lines(models);
+                    if *existing {
+                        if ui
+                            .button("Test connection / discover models")
+                            .on_hover_text("Read the saved endpoint’s model catalog")
+                            .clicked()
+                        {
+                            return Some(Change::Discover(id.clone(), spec.clone()));
+                        }
+                        if let Some(model) = &spec.default_model {
+                            ui.label(format!("Test inference sends “Reply with OK.” to {model} using this API account. Provider charges may apply."));
+                            if ui.button("Send test prompt").clicked() {
+                                return Some(Change::TestPrompt(id.clone(), spec.clone()));
+                            }
+                        }
+                    }
+                } else {
+                    cli(ui, spec, args);
+                    if spec.kind == AgentKind::Codex {
+                        super::layout::caption(ui, "Model IDs (one per line)");
+                        ui.text_edit_multiline(models);
+                        optional(ui, "Default model ID", &mut spec.default_model);
+                    } else {
+                        models.clear();
+                        spec.default_model = None;
+                    }
+                    if ui
+                        .add_enabled(
+                            !restricted && spec.program.is_some(),
+                            egui::Button::new("Check installation"),
+                        )
+                        .on_hover_text("Run the displayed executable with --version")
+                        .clicked()
+                    {
+                        return Some(Change::Version(spec.program.clone().unwrap_or_default()));
+                    }
+                }
+                if spec.kind == AgentKind::Terminal {
+                    spec.mcp_servers.clear();
+                } else {
+                    super::fields::server_grants(ui, spec, config);
+                }
+                ui.checkbox(default, "Use as default profile");
+                if save(ui) {
+                    spec.args = lines(args);
+                    spec.models = lines(models);
+                    return Some(Change::Profile(
+                        id.clone(),
+                        spec.clone(),
+                        *default,
+                        !*existing,
+                    ));
+                }
+                removal(ui, *existing, remove).then(|| Change::RemoveProfile(id.clone()))
+            }
+            Self::Server {
+                id,
+                existing,
+                spec,
+                args,
+                remove,
+            } => {
+                name(ui, id, *existing);
+                server_form(ui, spec, args);
+                spec.args = lines(args);
+                if *existing
+                    && ui
+                        .add_enabled(!restricted, egui::Button::new("Test displayed server"))
+                        .on_hover_text("Initialize this saved server and inspect its capabilities")
+                        .clicked()
+                {
+                    return Some(Change::TestServer(id.clone(), spec.clone()));
+                }
+                if save(ui) {
+                    return Some(Change::Server(id.clone(), spec.clone(), !*existing));
+                }
+                removal(ui, *existing, remove).then(|| Change::RemoveServer(id.clone()))
+            }
+            Self::Credential { .. } | Self::ServerEnv { .. } => self.show_credential(ui),
+        }
+    }
+}
+
+/// The form's one primary action, set a little apart from its fields.
+fn save(ui: &mut Ui) -> bool {
+    ui.add_space(2.0 * crate::look::design::UNIT);
+    let on_accent = crate::look::theme::readable_on(ui.visuals().hyperlink_color);
+    crate::look::design::primary_button(ui, "Save", on_accent, 0.0).clicked()
+}
+
+pub(super) fn removal(ui: &mut Ui, existing: bool, confirm: &mut bool) -> bool {
+    if !existing {
+        return false;
+    }
+    if *confirm {
+        return crate::look::design::danger_button(ui, "Confirm Removal", 0.0).clicked();
+    }
+    if ui.button("Remove…").clicked() {
+        *confirm = true;
+    }
+    false
+}
+
+fn name(ui: &mut Ui, id: &mut String, existing: bool) {
+    super::layout::caption(ui, "Name");
+    ui.add_enabled(!existing, egui::TextEdit::singleline(id));
+}
+
+pub(super) fn optional(ui: &mut Ui, label: &str, text: &mut Option<String>) {
+    super::layout::caption(ui, label);
+    let current = text.get_or_insert_default();
+    ui.text_edit_singleline(current);
+    if current.is_empty() {
+        *text = None;
+    }
+}
+
+fn lines(s: &str) -> Vec<String> {
+    s.lines().map(str::to_owned).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cli_arguments_keep_spaces_and_literal_shell_syntax() {
+        assert_eq!(lines("two words\n$(echo)\n"), ["two words", "$(echo)"]);
+    }
+    #[test]
+    fn new_api_profile_requires_a_deliberate_connection() {
+        let spec = new_profile(true);
+        assert_eq!(spec.auth, AuthKind::Keychain);
+        assert!(spec.base_url.is_none());
+        assert!(spec.models.is_empty());
+    }
+}

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build (if missing or out of date) and launch tinyeditor.
+# Launch an already-built tinyeditor binary (run ./build.sh first to compile).
 #
 # Usage:
 #   ./start.sh                          # Open current folder (or Welcome if launched from Finder)
@@ -7,37 +7,53 @@
 #   ./start.sh [PATH]                   # Open a folder, file, or .code-workspace
 #   ./start.sh --trust [FOLDER]         # Open and trust FOLDER (enables tasks, LSP & git hooks)
 #   ./start.sh -r [PATH]                # Reuse the most recently active tinyeditor window
-#   ./start.sh --dev [ARGS...]          # Build & run debug profile (fast incremental compile)
-#   ./start.sh --rebuild [ARGS...]      # Force a fresh build before launching
-#   ./start.sh --no-build [ARGS...]     # Skip source staleness check and run existing binary
+#   ./start.sh --dev [ARGS...]          # Launch target/debug/tinyeditor instead of release
+#   ./start.sh --build [ARGS...]        # Run ./build.sh first, then launch
 #   ./start.sh -d | --detach [ARGS...]  # Detach GUI window in the background and return prompt
 set -eu
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PROFILE="release"
-FORCE_BUILD=0
-SKIP_BUILD=0
+RUN_BUILD=0
 DETACH=0
 
-# Parse wrapper-only flags before forwarding all remaining flags/paths to tinyeditor.
-pass_args=""
+usage() {
+    cat <<'EOF'
+Usage: ./start.sh [WRAPPER_OPTIONS] [--] [TINYEDITOR_ARGS...]
+
+Wrapper options (must precede tinyeditor arguments):
+  --dev, --debug       Launch debug binary (target/debug/tinyeditor) instead of release
+  --build, --rebuild   Run ./build.sh for the selected profile before launching
+  -d, --detach, --bg   Start detached in the background and return the shell prompt
+  --help-start         Show this wrapper help
+
+Common tinyeditor arguments:
+  [FOLDER|FILE]        Open folder, file, or .code-workspace
+  --trust [FOLDER]     Open and trust folder (shells, tasks, language servers)
+  --welcome            Open Welcome screen
+  -r [PATH]            Open in active tinyeditor window
+  --headless [FOLDER]  Run headless MCP workspace server (no GUI)
+  --mcp [FOLDER]       Run stdio MCP server for coding agents
+EOF
+}
+
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --dev|--debug)
             PROFILE="debug"
             shift
             ;;
-        --rebuild|--build)
-            FORCE_BUILD=1
-            shift
-            ;;
-        --no-build)
-            SKIP_BUILD=1
+        --build|--rebuild)
+            RUN_BUILD=1
             shift
             ;;
         -d|--detach|--bg)
             DETACH=1
             shift
+            ;;
+        --help-start)
+            usage
+            exit 0
             ;;
         --)
             shift
@@ -48,43 +64,23 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
-unset pass_args
+
+if [ "$RUN_BUILD" -eq 1 ]; then
+    if [ "$PROFILE" = "debug" ]; then
+        "$ROOT_DIR/build.sh" --dev
+    else
+        "$ROOT_DIR/build.sh"
+    fi
+fi
 
 BIN="$ROOT_DIR/target/$PROFILE/tinyeditor"
-
-needs_build() {
-    [ "$FORCE_BUILD" -eq 1 ] && return 0
-    [ ! -x "$BIN" ] && return 0
-    [ "$SKIP_BUILD" -eq 1 ] && return 1
-    if [ "$ROOT_DIR/Cargo.toml" -nt "$BIN" ] || [ "$ROOT_DIR/Cargo.lock" -nt "$BIN" ]; then
-        return 0
+if [ ! -x "$BIN" ]; then
+    if [ "$PROFILE" = "debug" ]; then
+        printf 'tinyeditor: %s is not built. Run ./build.sh --dev first (or ./start.sh --dev --build).\n' "$BIN" >&2
+    else
+        printf 'tinyeditor: %s is not built. Run ./build.sh first (or ./start.sh --build).\n' "$BIN" >&2
     fi
-    stale=$(find "$ROOT_DIR/crates" \
-        \( -name '*.rs' -o -name 'Cargo.toml' -o -name '*.toml' \) \
-        -newer "$BIN" -print -quit 2>/dev/null || true)
-    [ -n "$stale" ]
-}
-
-build_editor() {
-    echo "tinyeditor: building ($PROFILE)..." >&2
-    (
-        cd "$ROOT_DIR"
-        SLOT_SCRIPT="$ROOT_DIR/../packages/octocode-native/scripts/build-slot.cjs"
-        if [ "$PROFILE" = "release" ]; then
-            set -- cargo build --release -p tiny-app
-        else
-            set -- cargo build -p tiny-app
-        fi
-        if [ -f "$SLOT_SCRIPT" ] && command -v node >/dev/null 2>&1; then
-            OCTOCODE_LANE="${OCTOCODE_LANE:-start}" node "$SLOT_SCRIPT" -- "$@"
-        else
-            "$@"
-        fi
-    )
-}
-
-if needs_build; then
-    build_editor
+    exit 1
 fi
 
 if [ "$DETACH" -eq 1 ]; then

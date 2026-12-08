@@ -63,7 +63,9 @@ pub(super) fn draw_row(
         .or_else(|| (look.current == Some(row)).then_some("current"));
     let mut right = rect.right() - pad;
     if let Some(detail) = detail {
-        let galley = design::label_galley(ui, detail, design::SMALL, look.weak, rect.width() / 3.0);
+        // Secondary text is held to the text floor on the panel, not on the selection fill.
+        let color = if selected { look.text } else { look.weak };
+        let galley = design::label_galley(ui, detail, design::SMALL, color, rect.width() / 3.0);
         right -= galley.size().x;
         design::paint_left(ui, rect, right, galley);
         right -= 2.0 * design::UNIT;

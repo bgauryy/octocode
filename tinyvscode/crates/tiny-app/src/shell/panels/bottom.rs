@@ -29,11 +29,7 @@ impl App {
     ) {
         let size = Vec2::new(ui.available_width(), design::TAB);
         let (rect, bar_resp) = ui.allocate_exact_size(size, Sense::click());
-        ui.painter().hline(
-            rect.x_range(),
-            rect.top() + 0.5,
-            Stroke::new(1.0, design::line_color(ui)),
-        );
+        // The line above is the panel's own separator; only the one under the header is ours.
         ui.painter().hline(
             rect.x_range(),
             rect.bottom() - 0.5,
@@ -95,7 +91,7 @@ impl App {
                 design::label_galley(ui, b, design::BADGE, self.theme.text, f32::INFINITY)
             });
             let badge_w = badge_galley.as_ref().map_or(0.0, |g| {
-                (g.size().x + 2.0 * design::UNIT).max(design::PILL_HEIGHT) + design::UNIT
+                (g.size().x + 2.0 * design::UNIT).max(design::BADGE_HEIGHT) + design::UNIT
             });
             let w = galley.size().x + 4.0 * design::UNIT + badge_w;
             let pill_rect = Rect::from_min_size(
@@ -111,7 +107,7 @@ impl App {
                 ui.painter().rect_filled(
                     pill_rect,
                     CornerRadius::same(design::RADIUS),
-                    mix(self.theme.panel, self.theme.text, 0.13),
+                    design::chosen_fill(ui),
                 );
             } else if resp.hovered() {
                 ui.painter().rect_filled(
@@ -122,7 +118,7 @@ impl App {
             }
             design::paint_left(ui, pill_rect, pill_rect.left() + 2.0 * design::UNIT, galley);
             if let Some(bg) = badge_galley {
-                let bw = (bg.size().x + 2.0 * design::UNIT).max(design::PILL_HEIGHT);
+                let bw = (bg.size().x + 2.0 * design::UNIT).max(design::BADGE_HEIGHT);
                 let brect = Rect::from_center_size(
                     Pos2::new(
                         pill_rect.right() - 2.0 * design::UNIT - bw * 0.5,
@@ -137,8 +133,7 @@ impl App {
                 };
                 ui.painter()
                     .rect_filled(brect, CornerRadius::same(design::PILL), bfill);
-                ui.painter()
-                    .galley(brect.center() - bg.size() * 0.5, bg, self.theme.text);
+                design::paint_centered(ui, brect.center(), bg, self.theme.text);
             }
             if resp.clicked() {
                 self.bottom_view = view;
@@ -235,7 +230,11 @@ impl App {
                 "Ctrl+Shift+H"
             };
             if ui
-                .add(egui::Button::new("Find in Terminal").shortcut_text(find_shortcut))
+                .add(design::menu_entry(
+                    "Find in Terminal",
+                    find_shortcut.into(),
+                    false,
+                ))
                 .clicked()
             {
                 menu_actions.push(Action::Terminal(TerminalDo::Find));
@@ -246,7 +245,11 @@ impl App {
                 "Ctrl+Shift+K"
             };
             if ui
-                .add(egui::Button::new("Clear Terminal").shortcut_text(clear_shortcut))
+                .add(design::menu_entry(
+                    "Clear Terminal",
+                    clear_shortcut.into(),
+                    false,
+                ))
                 .clicked()
             {
                 menu_actions.push(Action::Terminal(TerminalDo::Clear));
@@ -264,7 +267,7 @@ impl App {
             } else {
                 "Show Terminal List"
             };
-            if ui.button(toggle_lbl).clicked() {
+            if design::menu_item(ui, toggle_lbl, String::new(), true).clicked() {
                 menu_actions.push(Action::ToggleTerminalList);
             }
             menu_command(
