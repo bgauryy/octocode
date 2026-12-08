@@ -81,6 +81,22 @@ impl SlotMut<'_> {
         }
     }
 
+    pub(in crate::agent) fn finish_compaction(
+        &mut self,
+        result: Result<serde_json::Value, String>,
+    ) {
+        *self.phase = super::AcpPhase::Idle;
+        let note = match result {
+            Ok(value) if value["compacted"] == true => format!(
+                "Model context reduced from {} to {} bytes.",
+                value["beforeBytes"], value["afterBytes"]
+            ),
+            Ok(_) => "There is no earlier context to shorten with this summary.".to_owned(),
+            Err(message) => message,
+        };
+        self.push_entry(ChatEntry::Note(note));
+    }
+
     pub(in crate::agent) fn failed_load(&mut self, error: &str) {
         if let Some(mut queued) = self.submitted.take() {
             if !self.draft.is_empty() {
@@ -207,5 +223,23 @@ impl SlotMut<'_> {
             );
         }
         event
+    }
+}
+
+impl crate::app::App {
+    pub(super) fn close_slot_tools(&mut self, slot: usize) {
+        let generation = self.agent.acp.connection_id;
+        if let Some(mut s) = self.agent.acp.slot_mut(slot) {
+            s.close_tool_cards(generation, slot, &mut self.agent.activity);
+        }
+    }
+
+    pub(super) fn on_slot_tool(&mut self, slot: usize, update: ToolUpdate) {
+        let generation = self.agent.acp.connection_id;
+        if let Some(mut s) = self.agent.acp.slot_mut(slot) {
+            self.agent
+                .activity
+                .upsert(s.merge_tool(update, generation, slot));
+        }
     }
 }

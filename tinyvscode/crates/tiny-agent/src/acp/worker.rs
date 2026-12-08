@@ -198,7 +198,7 @@ fn handle_response(
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
-                session_ready(session_id.to_owned(), result, emit);
+                super::models::session_ready(session_id.to_owned(), result, emit);
             } else {
                 emit(AcpEvent::Error(
                     "ACP session/new returned no sessionId".to_owned(),
@@ -207,7 +207,7 @@ fn handle_response(
         }
         PendingKind::SessionList => unreachable!("handled above"),
         PendingKind::SessionLoad { session_id } => {
-            session_ready(session_id, result, emit);
+            super::models::session_ready(session_id, result, emit);
         }
         PendingKind::SetModel { session_id } => emit(
             super::models::update(session_id.clone(), result, true).unwrap_or_else(|| {
@@ -236,20 +236,6 @@ fn handle_response(
             });
         }
     }
-}
-
-/// Publish the initial catalog, including a confirmed absence, for each new or restored chat.
-fn session_ready(session_id: String, result: &Value, emit: &(dyn Fn(AcpEvent) + Send + Sync)) {
-    emit(AcpEvent::SessionReady {
-        session_id: session_id.clone(),
-    });
-    emit(
-        super::models::update(session_id.clone(), result, false).unwrap_or(AcpEvent::Models {
-            session_id,
-            options: None,
-            ack: false,
-        }),
-    );
 }
 
 #[expect(

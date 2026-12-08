@@ -8,7 +8,7 @@ Open **File → Settings**. Personal Settings writes to `~/.tinyeditor/config.to
 
 The chat tab shows the conversation title. Press Enter for a new line and Cmd+Enter (Ctrl+Enter on Windows and Linux) to send. **Stop** interrupts the active response. **Copy** beneath a reply copies its Markdown. In a main workspace chat, the **+** inside the composer inserts a reference to an open file. You can edit the reference before sending. In an empty chat, a suggested question opens as a draft.
 
-Open **Sessions** to search the selected provider’s history. Choose a title to return to the chat, **Archive** to move it out of Recent, or **Archived → Restore** to bring it back. The local state database remembers the last open chat and archive choices for this workspace and profile. The direct agent keeps its conversations in separate private journals. Returning to a chat or browsing its history uses zero model requests. If reopening fails, the chat shows the reason and recovers the draft. Choose a session or start a new one before sending.
+Open **Sessions** to search the selected provider's history. Choose a title to return to the chat, **Archive** to move it out of Recent, or **Archived → Restore** to bring it back. The local state database remembers the last open chat and archive choices for this workspace and profile. The direct agent keeps its conversations in separate private journals. Returning to a chat or browsing its history uses zero model requests. If reopening fails, the chat shows the reason and recovers the draft. Choose a session or start a new one before sending.
 
 
 While a turn is active, the chat shows **Working…** and keeps **Stop** available. Expand **Reasoning summary** when the provider supplies a public summary. Tool cards show progress, approval state and available output. The assistant answer renders Markdown with language-aware code fences. Supported Mermaid diagrams render locally in chat. Use **Show source** to inspect the diagram text. Unknown languages, incomplete fences and unsupported diagrams stay readable as source.
@@ -112,7 +112,7 @@ An agent connected to `tinyeditor --agent-mcp PROFILE` can call `agent_session_m
 
 In an idle Tiny Agent chat, enter `/compact SUMMARY`. Include completed decisions, open work, relevant file references and any denied operations. The harness can also call `agent_session_compact` with the loaded `sessionId` and a `summary`. The receipt reports the context size in bytes before and after the checkpoint. The operation uses the supplied text and makes zero model calls. Reopening the chat still shows the original conversation. The checkpoint affects subsequent model requests in that chat. The model can request the same operation with its built-in `compact` tool. Vendor-owned chats use the commands advertised by their provider.
 
-When an agent requests `delegate`, the approval identifies the child model, task and excerpt it will receive. The advisory card shows the task and returned answer. The child receives only the approved task and context and has no tools.
+When an agent requests `delegate`, the approval identifies the child model, task and excerpt it receives. The advisory card shows the task and returned answer. The child receives only the approved task and context and has no tools.
 
 
 ### Share a local skill directory over MCP
@@ -181,7 +181,7 @@ How routing works:
 | Tool | Read-only | Purpose and key parameters |
 |---|---|---|
 | `read` | Yes | Reads open unsaved tabs or streams closed disk files in `64 KiB` chunks (`path`, `line`, `limit`), returning `totalLines`, `nextLine`, `unsaved`, and a `<len>:<fnv1a64>` `revision` token. |
-| `search` | Yes | Searches workspace roots and unsaved open buffers (`query`, `path`, `regex`, `caseSensitive`, `wholeWord`, `offset`, `limit`); carries `unreadBeyond: true` through the final page whenever hits exceed `5,000`. |
+| `search` | Yes | Searches workspace roots and unsaved open buffers (`text`, `path`, `regex`, `matchCase`, `wholeWord`, `offset`, `limit`); carries `unreadBeyond: true` through the final page whenever hits exceed `5,000`. |
 | `edit` | No | Replaces one exact occurrence of `oldText` with `newText` through the editor or confined disk lock; pass `expectedRevision` from `read` to prevent stale overwrites. |
 | `write` | No | Creates or replaces a confined workspace file; refuses to overwrite an open tab with unsaved user edits unless `expectedRevision` matches. |
 | `context` | Yes | Returns workspace root(s), open tabs, focused tab, selected Git change, restricted-mode flag, and active plugin context/skills. |

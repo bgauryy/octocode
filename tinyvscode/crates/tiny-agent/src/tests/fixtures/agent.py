@@ -43,7 +43,7 @@ for raw in sys.stdin:
             send({"jsonrpc":"2.0","id":mid,"result":{"sessions":[{"sessionId":"sess-new","cwd":directory},{"sessionId":"other","cwd":directory+"/other"}],"nextCursor":"older"}})
         else:
             assert params["cwd"] == directory and params["cursor"] == "older"
-            send({"jsonrpc":"2.0","id":mid,"result":{"sessions":[{"sessionId":"sess-new"},{"title":"bad"},{"sessionId":"sess-old","title":"Fix parser","updatedAt":"12:00"}],"_meta":{"tinyeditor/unreadableJournals":1}}})
+            send({"jsonrpc":"2.0","id":mid,"result":{"sessions":[{"sessionId":"sess-new","cwd":directory},{"sessionId":"unscoped"},{"sessionId":"sess-old","cwd":directory,"title":"Fix parser","updatedAt":"12:00"}],"_meta":{"tinyeditor/unreadableJournals":1}}})
     elif method == "session/load":
         sid = params["sessionId"]
         send({

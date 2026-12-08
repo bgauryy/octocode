@@ -291,6 +291,15 @@ fn v9_headless_event_loop_serves_context_read_edit_cas_without_gui() {
             .contains("fn hi() -> i32 { 2 }")
     );
 
+    std::fs::write(ws.path().join("hello.rs"), "externally saved\n").unwrap();
+    let (external_rev, external_body) = rpc.read_rev("hello.rs");
+    assert_eq!(external_body, "externally saved\n");
+    rpc.edit_file("hello.rs", "externally saved", "continued", &external_rev);
+    assert_eq!(
+        std::fs::read_to_string(ws.path().join("hello.rs")).unwrap(),
+        "continued\n"
+    );
+
     drop(rpc);
     stop.store(true, Ordering::Release);
     handle.join().expect("join").expect("headless ok");

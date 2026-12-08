@@ -83,6 +83,24 @@ impl AcpClient {
     }
 }
 
+/// Publish the initial catalog, including a confirmed absence, for each new or restored chat.
+pub(super) fn session_ready(
+    session_id: String,
+    result: &Value,
+    emit: &(dyn Fn(AcpEvent) + Send + Sync),
+) {
+    emit(AcpEvent::SessionReady {
+        session_id: session_id.clone(),
+    });
+    emit(
+        update(session_id.clone(), result, false).unwrap_or(AcpEvent::Models {
+            session_id,
+            options: None,
+            ack: false,
+        }),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

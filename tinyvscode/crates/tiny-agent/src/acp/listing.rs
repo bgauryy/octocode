@@ -14,6 +14,21 @@ pub(super) struct Listing {
     unreadable: u64,
 }
 
+impl super::AcpClient {
+    /// Requests the agent's saved sessions for this workspace (`session/list`).
+    pub fn list_sessions(&self) -> Result<()> {
+        let ok = self
+            .shared
+            .lock()
+            .ok()
+            .is_some_and(|mut g| g.start_listing(&self.root));
+        if !ok {
+            bail!("ACP agent connection is closed");
+        }
+        Ok(())
+    }
+}
+
 impl Shared {
     pub(super) fn start_listing(&mut self, root: &Path) -> bool {
         if self.listing.is_some() {
@@ -81,18 +96,17 @@ impl Listing {
             );
         }
         for item in sessions {
-            if let Some(root) = item.get("cwd")
-                && !root.is_null()
-            {
-                let Some(root) = root.as_str() else {
-                    self.unreadable = self.unreadable.saturating_add(1);
-                    continue;
-                };
-                if Path::new(root) != Path::new(&self.cwd) {
-                    continue;
-                }
+            let Some(root) = item["cwd"]
+                .as_str()
+                .map(Path::new)
+                .filter(|p| p.is_absolute())
+            else {
+                self.unreadable = self.unreadable.saturating_add(1);
+                continue;
+            };
+            if root != Path::new(&self.cwd) {
+                continue;
             }
-            // Earlier ACP implementations omit the per-row cwd and scope the whole list to the request.
             let Some(id) = item
                 .get("sessionId")
                 .or_else(|| item.get("id"))
@@ -159,10 +173,10 @@ mod tests {
         let mut shared = Shared {
             stdin: None,
             next_id: 1,
-            pending: Default::default(),
-            permissions: Default::default(),
+            pending: std::collections::HashMap::new(),
+            permissions: std::collections::HashMap::new(),
             next_perm: 0,
-            stderr_tail: Default::default(),
+            stderr_tail: std::collections::VecDeque::new(),
             listing: Some(Listing::default()),
         };
         assert!(shared.start_listing(Path::new("/ws")));

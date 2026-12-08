@@ -9,9 +9,7 @@ use std::sync::mpsc::{Receiver, channel};
 use crate::agent::connections::Launch;
 use crate::agent::inline_review::ChatReviews;
 use anyhow::{Result, bail};
-use tiny_agent::acp::{
-    AcpCapabilities, AcpClient, AcpEvent, SessionSummary, SpawnOptions, ToolUpdate,
-};
+use tiny_agent::acp::{AcpCapabilities, AcpClient, AcpEvent, SessionSummary, SpawnOptions};
 use tiny_agent::exec::BuildSemaphore;
 use tiny_git::{AgentSandbox, MAX_SANDBOXES_PER_REPO};
 
@@ -210,24 +208,12 @@ impl App {
 
     /// Applies one streamed [`AcpEvent`] to slot `slot` (`0` = root, `1..=N` = worktree slot).
     pub(super) fn apply_acp_event(&mut self, slot: usize, event: AcpEvent) {
-        let target = match &event {
-            AcpEvent::Models { session_id, .. }
-            | AcpEvent::ContextCompacted { session_id, .. }
-            | AcpEvent::ModelError { session_id, .. }
-            | AcpEvent::UserChunk { session_id, .. }
-            | AcpEvent::AgentChunk { session_id, .. }
-            | AcpEvent::ThoughtChunk { session_id, .. }
-            | AcpEvent::ToolCall { session_id, .. }
-            | AcpEvent::PermissionRequest { session_id, .. }
-            | AcpEvent::TurnFinished { session_id, .. } => Some(session_id),
-            _ => None,
-        };
-        if let Some(id) = target
+        if let Some(id) = event.bound_session()
             && self
                 .agent
                 .acp
                 .slot_mut(slot)
-                .is_none_or(|s| s.session_id.as_ref() != Some(id))
+                .is_none_or(|s| s.session_id.as_deref() != Some(id))
         {
             return;
         }
@@ -242,18 +228,7 @@ impl App {
             }
             AcpEvent::ContextCompacted { result, .. } => {
                 if let Some(mut s) = self.agent.acp.slot_mut(slot) {
-                    *s.phase = AcpPhase::Idle;
-                    let note = match result {
-                        Ok(value) if value["compacted"] == true => format!(
-                            "Model context reduced from {} to {} bytes.",
-                            value["beforeBytes"], value["afterBytes"]
-                        ),
-                        Ok(_) => {
-                            "There is no earlier context to shorten with this summary.".to_owned()
-                        }
-                        Err(message) => message,
-                    };
-                    s.push_entry(ChatEntry::Note(note));
+                    s.finish_compaction(result);
                 }
             }
             AcpEvent::ModelError { message, .. } => self.on_slot_error(slot, &message),
@@ -262,24 +237,12 @@ impl App {
             AcpEvent::AuthenticationRequired(message) => self.require_agent_auth(slot, message),
             AcpEvent::Authenticated => self.resume_after_auth(slot),
             AcpEvent::SessionListError(message) => {
-                self.notify(format!("Could not refresh chat history. {message}"), true)
+                self.notify(format!("Could not refresh chat history. {message}"), true);
             }
             AcpEvent::SessionsListed {
-                sessions: list,
+                sessions,
                 unreadable,
-            } => {
-                if unreadable > 0 {
-                    self.notify(
-                        format!(
-                            "Chat history is incomplete. {unreadable} entries could not be read."
-                        ),
-                        true,
-                    );
-                }
-                if let Some(s) = self.agent.acp.slot_mut(slot) {
-                    *s.sessions = list;
-                }
-            }
+            } => self.finish_listing(slot, sessions, unreadable),
             AcpEvent::UserChunk { text, .. } => {
                 if let Some(mut s) = self.agent.acp.slot_mut(slot) {
                     s.append_user(&text);
@@ -341,6 +304,18 @@ impl App {
         }
     }
 
+    fn finish_listing(&mut self, slot: usize, sessions: Vec<SessionSummary>, unreadable: u64) {
+        if unreadable > 0 {
+            self.notify(
+                format!("Chat history is incomplete. {unreadable} entries could not be read."),
+                true,
+            );
+        }
+        if let Some(s) = self.agent.acp.slot_mut(slot) {
+            *s.sessions = sessions;
+        }
+    }
+
     fn on_slot_ready(&mut self, slot: usize, session_id: String) {
         if slot == 0
             && let Some(store) = &self.store
@@ -388,21 +363,5 @@ impl App {
             }
         };
         self.notify(notice, true);
-    }
-
-    fn close_slot_tools(&mut self, slot: usize) {
-        let generation = self.agent.acp.connection_id;
-        if let Some(mut s) = self.agent.acp.slot_mut(slot) {
-            s.close_tool_cards(generation, slot, &mut self.agent.activity);
-        }
-    }
-
-    fn on_slot_tool(&mut self, slot: usize, update: ToolUpdate) {
-        let generation = self.agent.acp.connection_id;
-        if let Some(mut s) = self.agent.acp.slot_mut(slot) {
-            self.agent
-                .activity
-                .upsert(s.merge_tool(update, generation, slot));
-        }
     }
 }

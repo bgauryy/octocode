@@ -7,7 +7,6 @@
 #[path = "headless_lsp.rs"]
 mod headless_lsp;
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -94,7 +93,6 @@ fn run_headless_until(
         Arc::clone(&agent.diag_pulse),
     );
     let started = std::time::Instant::now();
-    let mut mem_buffers: HashMap<PathBuf, String> = HashMap::new();
     let poll_step = if stop.is_some() {
         Duration::from_millis(50)
     } else {
@@ -118,15 +116,7 @@ fn run_headless_until(
                 if !req.ticket.take() {
                     continue;
                 }
-                serve_headless_call(
-                    req.call,
-                    &root,
-                    restricted,
-                    &ws_roots,
-                    &mut mem_buffers,
-                    &mut lsp,
-                    &mut agent,
-                );
+                serve_headless_call(req.call, &root, restricted, &ws_roots, &mut lsp, &mut agent);
             }
             Ok(_) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -143,15 +133,14 @@ fn serve_headless_call(
     root: &Path,
     restricted: bool,
     ws_roots: &WorkspaceRoots,
-    mem_buffers: &mut HashMap<PathBuf, String>,
     lsp: &mut HeadlessLspManager,
     agent: &mut Agent,
 ) {
     match call {
         Call::Text { full, reply } => {
-            let hit = mem_buffers.get(&full).cloned();
-            lsp.sync_file(&full, hit.as_deref(), false, false);
-            let _ = reply.send(hit.map(|t| (t, false)));
+            lsp.sync_file(&full, None, false, false);
+            // Headless has no unsaved tabs. The reader streams the current file from disk.
+            let _ = reply.send(None);
         }
         Call::Unsaved { reply } => {
             let _ = reply.send(Vec::new());
@@ -162,7 +151,7 @@ fn serve_headless_call(
             edit,
             reply,
         } => {
-            let res = apply_headless_edit(ws_roots, mem_buffers, lsp, &full, &shown, &edit);
+            let res = apply_headless_edit(ws_roots, lsp, &full, &shown, &edit);
             let _ = reply.send(Some(res));
         }
         Call::Write {
@@ -174,7 +163,6 @@ fn serve_headless_call(
         } => {
             let res = apply_headless_write(
                 ws_roots,
-                mem_buffers,
                 lsp,
                 &full,
                 &shown,
@@ -197,12 +185,7 @@ fn serve_headless_call(
             let _ = reply.send(lsp.answer_diagnostics(&query));
         }
         Call::Lsp { query, reply } => {
-            let mem_text = query
-                .path
-                .as_deref()
-                .and_then(|raw| ws_roots.resolve(raw).ok())
-                .and_then(|r| mem_buffers.get(&r.full).map(String::as_str));
-            let _ = reply.send(lsp.prepare_lsp(&query, mem_text));
+            let _ = reply.send(lsp.prepare_lsp(&query));
         }
         Call::Open { shown, reply, .. } => {
             let _ = reply.send(Ok(format!("headless: noted {shown}")));
@@ -222,30 +205,24 @@ fn serve_headless_call(
 
 fn apply_headless_edit(
     ws_roots: &WorkspaceRoots,
-    mem_buffers: &mut HashMap<PathBuf, String>,
     lsp: &mut HeadlessLspManager,
     full: &Path,
     shown: &str,
     edit: &tiny_agent::window::Edit,
 ) -> Result<String> {
     let resolved = ws_roots.resolve(shown)?;
-    let cur = std::fs::read_to_string(full)
-        .ok()
-        .or_else(|| mem_buffers.get(full).cloned())
-        .with_context(|| format!("reading `{shown}`"))?;
+    let cur = std::fs::read_to_string(full).with_context(|| format!("reading `{shown}`"))?;
     let rev = file_revision(cur.as_bytes());
     check_revision(&rev, edit.expected_revision.as_deref(), shown)?;
     let next = edit.apply(&cur)?;
     crate::editor::fileops::write_file(&resolved.root, &resolved.root_rel, next.as_bytes())?;
     let new_rev = file_revision(next.as_bytes());
     lsp.sync_file(full, Some(&next), true, true);
-    mem_buffers.insert(full.to_path_buf(), next);
     Ok(format!("revision={new_rev}"))
 }
 
 fn apply_headless_write(
     ws_roots: &WorkspaceRoots,
-    mem_buffers: &mut HashMap<PathBuf, String>,
     lsp: &mut HeadlessLspManager,
     full: &Path,
     shown: &str,
@@ -254,10 +231,7 @@ fn apply_headless_write(
 ) -> Result<String> {
     let resolved = ws_roots.resolve(shown)?;
     if full.symlink_metadata().is_ok() {
-        let cur = std::fs::read_to_string(full)
-            .ok()
-            .or_else(|| mem_buffers.get(full).cloned())
-            .with_context(|| format!("reading `{shown}`"))?;
+        let cur = std::fs::read_to_string(full).with_context(|| format!("reading `{shown}`"))?;
         let rev = file_revision(cur.as_bytes());
         check_revision(&rev, expected_revision, shown)?;
     } else if let Some(exp) = expected_revision.filter(|value| *value != ABSENT_REVISION) {
@@ -271,7 +245,6 @@ fn apply_headless_write(
     )?;
     let new_rev = file_revision(content.as_bytes());
     lsp.sync_file(full, Some(&content), true, true);
-    mem_buffers.insert(full.to_path_buf(), content);
     Ok(format!("revision={new_rev}"))
 }
 
@@ -313,7 +286,6 @@ fn sync_slot(
     let owned;
     let body = match text {
         Some(t) => t,
-        None if server.is_open(path) => return Ok(()),
         None => {
             if cap && !std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_HEADLESS_SYNC_BYTES) {
                 return Ok(());

@@ -104,6 +104,24 @@ pub enum AcpEvent {
     Exited(Option<String>),
 }
 
+impl AcpEvent {
+    /// Updates applicable only to a session that the client has already opened.
+    pub fn bound_session(&self) -> Option<&str> {
+        match self {
+            Self::Models { session_id, .. }
+            | Self::ContextCompacted { session_id, .. }
+            | Self::ModelError { session_id, .. }
+            | Self::UserChunk { session_id, .. }
+            | Self::AgentChunk { session_id, .. }
+            | Self::ThoughtChunk { session_id, .. }
+            | Self::ToolCall { session_id, .. }
+            | Self::PermissionRequest { session_id, .. }
+            | Self::TurnFinished { session_id, .. } => Some(session_id),
+            _ => None,
+        }
+    }
+}
+
 /// File-system callbacks the `ACP` client serves (`fs/read_text_file` and `fs/write_text_file`).
 pub trait FsAccess: Send + 'static {
     fn read_text_file(

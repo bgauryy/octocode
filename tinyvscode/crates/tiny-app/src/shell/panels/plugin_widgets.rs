@@ -18,7 +18,8 @@ fn paint_row(
     (text, weak): (Color32, Color32),
 ) {
     let job = design::row_text(ui, &[(label, text), (detail, weak)]);
-    let left = rect.left() + 2.5 * design::UNIT;
+    // On the line the headings, texts and controls of the view start at.
+    let left = rect.left() + f32::from(design::PAD);
     let galley = design::one_line(ui, job, rect.right() - left);
     design::paint_left(ui, rect, left, galley);
 }
@@ -87,12 +88,13 @@ pub(super) fn render_view_nodes(
         view_idx,
     } = *vctx;
     let colors = (theme.text, theme.weak_text);
+    // The room between two parts is set here, by what they are, not by the layout.
+    ui.spacing_mut().item_spacing.y = 0.0;
     for (node_idx, node) in nodes.iter().enumerate() {
+        ui.add_space(gap(node_idx.checked_sub(1).map(|at| &nodes[at]), node));
         match node {
             ViewNode::Heading { text } => {
-                ui.add_space(design::UNIT);
                 design::padded(ui, |ui| heading(ui, text));
-                ui.add_space(design::UNIT * 0.5);
             }
             ViewNode::Markdown { text } => {
                 if text.trim().is_empty() {
@@ -100,7 +102,12 @@ pub(super) fn render_view_nodes(
                 } else {
                     design::padded(ui, |ui| {
                         ui.add(
-                            egui::Label::new(RichText::new(text.as_str()).color(theme.text)).wrap(),
+                            egui::Label::new(
+                                RichText::new(text.as_str())
+                                    .color(theme.text)
+                                    .line_height(Some(TEXT_LINE)),
+                            )
+                            .wrap(),
                         );
                     });
                 }
@@ -249,7 +256,23 @@ pub(super) fn render_view_nodes(
         }
     }
     if nodes.is_empty() {
+        ui.add_space(2.0 * design::UNIT);
         design::padded(ui, |ui| note(ui, "Nothing to show."));
+    }
+    ui.add_space(2.0 * design::UNIT);
+}
+
+/// The line height of a view's running text.
+const TEXT_LINE: f32 = 18.0;
+
+/// The room above `node`, which follows `before`: rows of a list meet, a heading sits close
+/// to what it names and apart from what came before it, and everything else is a step apart.
+fn gap(before: Option<&ViewNode>, node: &ViewNode) -> f32 {
+    match (before, node) {
+        (Some(ViewNode::Row { .. }), ViewNode::Row { .. }) => 0.0,
+        (Some(ViewNode::Heading { .. }), _) => design::UNIT,
+        (Some(_), ViewNode::Heading { .. }) => 4.0 * design::UNIT,
+        _ => 2.0 * design::UNIT,
     }
 }
 
@@ -309,19 +332,24 @@ pub(super) fn draw_badge_pill(
     tone: BadgeTone,
     theme: &crate::look::theme::Theme,
 ) {
-    let fg = match tone {
+    let tone_color = match tone {
         BadgeTone::Neutral => theme.weak_text,
-        BadgeTone::Info => theme.accent,
+        BadgeTone::Info => theme.link,
         BadgeTone::Ok => theme.added,
         BadgeTone::Warn => ui.visuals().warn_fg_color,
         BadgeTone::Error => ui.visuals().error_fg_color,
     };
+    // A tinted fill with text that stays readable on it; no outline.
+    let fill = mix(theme.panel, tone_color, 0.14);
     Frame::NONE
-        .fill(mix(theme.panel, fg, 0.16))
-        .stroke(Stroke::new(1.0, mix(theme.panel, fg, 0.45)))
+        .fill(fill)
         .corner_radius(CornerRadius::same(design::PILL))
-        .inner_margin(Margin::symmetric(6, 2))
+        .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(label).size(design::SMALL).color(fg));
+            ui.label(
+                RichText::new(label)
+                    .size(design::SMALL)
+                    .color(theme.text_on(tone_color, fill)),
+            );
         });
 }

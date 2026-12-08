@@ -252,19 +252,6 @@ impl AcpClient {
         Ok(())
     }
 
-    /// Requests the agent's saved sessions for this workspace (`session/list`).
-    pub fn list_sessions(&self) -> Result<()> {
-        let ok = self
-            .shared
-            .lock()
-            .ok()
-            .is_some_and(|mut g| g.start_listing(&self.root));
-        if !ok {
-            bail!("ACP agent connection is closed");
-        }
-        Ok(())
-    }
-
     /// Resumes an earlier session (`session/load`).
     pub fn load_session(&self, session_id: &str) -> Result<()> {
         let params = json!({

@@ -208,7 +208,7 @@ impl HeadlessLspManager {
         format_diagnostics_page(&self.roots, rows, t.as_deref(), query, status, &r)
     }
 
-    pub(super) fn prepare_lsp(&mut self, query: &LspQuery, mem_text: Option<&str>) -> LspPlan {
+    pub(super) fn prepare_lsp(&mut self, query: &LspQuery) -> LspPlan {
         self.reap();
         if query.action == LspAction::Symbols {
             return self.prepare_symbols(query);
@@ -233,7 +233,7 @@ impl HeadlessLspManager {
         let slot = &mut self.servers[idx];
         slot.3 = Instant::now();
         let (tx, rx) = channel();
-        match super::sync_slot(&mut slot.2, &cat, &path, mem_text, false, false) {
+        match super::sync_slot(&mut slot.2, &cat, &path, None, false, false) {
             Err(e) => {
                 let _ = tx.send(Err(e));
             }

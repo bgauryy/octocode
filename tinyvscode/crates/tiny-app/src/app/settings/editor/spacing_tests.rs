@@ -5,19 +5,7 @@ use std::collections::HashMap;
 
 #[test]
 fn settings_action_targets_have_gaps_and_selectable_lists_are_contiguous() {
-    let parent = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../.octocode/tmp/tiny-app-tests");
-    std::fs::create_dir_all(&parent).unwrap();
-    let home = tempfile::tempdir_in(parent).unwrap();
-    write_fixture(home.path());
-    let mut app = App::for_test(home.path().into(), home.path().into(), true);
-    app.open_settings(None);
-    let Tab::Settings(editor) = &mut app.tabs[0] else {
-        unreachable!()
-    };
-    let loaded = editor.pending.take().unwrap().recv().unwrap();
-    assert!(loaded.settings.is_some(), "{}", loaded.status);
-    editor.settings = loaded.settings;
+    let (home, mut editor) = opened_settings();
     for width in [340., 980.] {
         for section in [
             Section::Api,
@@ -146,17 +134,7 @@ command="/usr/bin/true"
 fn form_inputs_and_actions_stay_inside_the_details_pane() {
     use super::forms::Form;
     use tiny_config::AuthKind;
-    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../.octocode/tmp/tiny-app-tests");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let home = tempfile::tempdir_in(scratch).unwrap();
-    write_fixture(home.path());
-    let mut app = App::for_test(home.path().into(), home.path().into(), true);
-    app.open_settings(None);
-    let Tab::Settings(editor) = &mut app.tabs[0] else {
-        unreachable!()
-    };
-    editor.settings = editor.pending.take().unwrap().recv().unwrap().settings;
+    let (home, mut editor) = opened_settings();
     for width in [300.0, 980.0] {
         let cfg = &editor.settings.as_ref().unwrap().config;
         let drafts = [
@@ -245,4 +223,21 @@ fn form_inputs_and_actions_stay_inside_the_details_pane() {
             }
         }
     }
+}
+
+fn opened_settings() -> (tempfile::TempDir, Box<super::SettingsEditor>) {
+    let parent = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../.octocode/tmp/tiny-app-tests");
+    std::fs::create_dir_all(&parent).unwrap();
+    let home = tempfile::tempdir_in(parent).unwrap();
+    write_fixture(home.path());
+    let mut app = App::for_test(home.path().into(), home.path().into(), true);
+    app.open_settings(None);
+    let Tab::Settings(mut editor) = app.tabs.remove(0) else {
+        unreachable!()
+    };
+    let loaded = editor.pending.take().unwrap().recv().unwrap();
+    assert!(loaded.settings.is_some(), "{}", loaded.status);
+    editor.settings = loaded.settings;
+    (home, editor)
 }

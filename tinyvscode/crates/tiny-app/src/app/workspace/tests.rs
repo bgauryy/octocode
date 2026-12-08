@@ -313,7 +313,7 @@ fn tool_location_places_the_caret_on_new_and_existing_editor_tabs() {
             assert_eq!(editor.path, path);
             let expected = editor.buf.line_start_offsets((line - 1) as usize).1;
             assert_eq!(editor.cursor, Some(expected), "open {name}:{line}");
-            let mut output = app.ctx.run_ui(Default::default(), |ui| {
+            let mut output = app.ctx.run_ui(egui::RawInput::default(), |ui| {
                 crate::editor::view::show(ui, editor);
             });
             output.textures_delta.clear();
